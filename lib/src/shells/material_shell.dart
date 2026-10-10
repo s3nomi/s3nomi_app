@@ -104,15 +104,7 @@ class _MaterialShellState extends State<MaterialShell> {
                 },
               ),
               DurabilityInspectorView(
-                item: _inspectingItem ??
-                    ObjectMetadata(
-                      key: 'sample.bin',
-                      sizeBytes: BigInt.zero,
-                      lastModifiedEpochMs: 1775800000000,
-                      dataMap: 'autonomi://datamap/sample',
-                      batchOffset: BigInt.zero,
-                      fileLength: BigInt.zero,
-                    ),
+                item: _inspectingItem,
                 onBack: () {
                   setState(() {
                     _inspectingItem = null;

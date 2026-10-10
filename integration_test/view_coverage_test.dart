@@ -5,12 +5,25 @@ import 'package:integration_test/integration_test.dart';
 import 'package:s3nomi_app/main.dart';
 import 'package:s3nomi_app/src/models/app_state.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
+import '../test/test_helpers/s3nomi_fixture.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  late S3nomiTestFixture fixture;
 
   setUpAll(() async {
     await RustLib.init();
+    final port = await S3nomiTestFixture.findAvailablePort();
+    fixture = S3nomiTestFixture(
+      port: port,
+      tenant: 'driver-tenant',
+      bucket: 'driver-bucket',
+    );
+    await fixture.start();
+  });
+
+  tearDownAll(() async {
+    await fixture.stop();
   });
 
   group('Flutter Driver View Coverage Tests', () {
@@ -19,11 +32,17 @@ void main() {
       await tester.pumpWidget(S3nomiApp(session: session));
       await tester.pumpAndSettle();
 
-      // 1. Connection View: exercise autofill and connection
+      // 1. Connection View: exercise live server start button presence and connect with live credentials
       expect(find.byKey(const Key('view_connection')), findsOneWidget);
-      final autofillBtn = find.byKey(const Key('btn_autofill'));
-      await tester.ensureVisible(autofillBtn);
-      await tester.tap(autofillBtn);
+      expect(find.byKey(const Key('btn_start_local_server')), findsOneWidget);
+
+      // Enter live server credentials from real running fixture
+      await tester.enterText(find.byKey(const Key('input_endpoint')), fixture.credentials.endpoint);
+      await tester.enterText(find.byKey(const Key('input_tenant')), fixture.credentials.tenant);
+      await tester.enterText(find.byKey(const Key('input_bucket')), fixture.credentials.bucket);
+      await tester.enterText(find.byKey(const Key('input_access_key')), fixture.credentials.accessKey);
+      await tester.enterText(find.byKey(const Key('input_secret_key')), fixture.credentials.secretKey);
+      await tester.enterText(find.byKey(const Key('input_passphrase')), 'TestPassphrase!2026');
       await tester.pumpAndSettle();
 
       final connectBtn = find.byKey(const Key('btn_connect'));
@@ -31,13 +50,6 @@ void main() {
       await tester.tap(connectBtn);
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
-
-      final offlineBtn = find.byKey(const Key('btn_offline_demo'));
-      if (offlineBtn.evaluate().isNotEmpty) {
-        await tester.ensureVisible(offlineBtn);
-        await tester.tap(offlineBtn);
-        await tester.pumpAndSettle();
-      }
 
       // 2. Bucket Explorer View: exercise quota, drag-and-drop zone, bucket creation
       expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);

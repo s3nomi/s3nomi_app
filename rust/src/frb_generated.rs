@@ -41,7 +41,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -186125288;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -605180266;
 
 // Section: executor
 
@@ -2284,6 +2284,36 @@ fn wire__crate__api__client__is_endpoint_secure_impl(
         },
     )
 }
+fn wire__crate__api__client__is_local_s3nomi_running_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "is_local_s3nomi_running",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_port = <u16>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>(crate::api::client::is_local_s3nomi_running(api_port))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__client__object_metadata_format_size_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -2409,6 +2439,73 @@ fn wire__crate__api__client__resolve_screen_mode_impl(
             deserializer.end();
             transform_result_sse::<_, ()>((move || {
                 let output_ok = Ok::<_, ()>(crate::api::client::resolve_screen_mode(api_width_dp))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__client__start_local_s3nomi_gateway_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "start_local_s3nomi_gateway",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_port = <u16>::sse_decode(&mut deserializer);
+            let api_tenant = <String>::sse_decode(&mut deserializer);
+            let api_bucket = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::client::start_local_s3nomi_gateway(
+                        api_port, api_tenant, api_bucket,
+                    )?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__client__stop_local_s3nomi_gateway_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "stop_local_s3nomi_gateway",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_pid = <u32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, String>((move || {
+                let output_ok = crate::api::client::stop_local_s3nomi_gateway(api_pid)?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -2774,6 +2871,32 @@ impl SseDecode for Vec<u8> {
     }
 }
 
+impl SseDecode for crate::api::client::LocalServerInfo {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_pid = <u32>::sse_decode(deserializer);
+        let mut var_port = <u16>::sse_decode(deserializer);
+        let mut var_endpoint = <String>::sse_decode(deserializer);
+        let mut var_tenant = <String>::sse_decode(deserializer);
+        let mut var_bucket = <String>::sse_decode(deserializer);
+        let mut var_accessKey = <String>::sse_decode(deserializer);
+        let mut var_secretKey = <String>::sse_decode(deserializer);
+        let mut var_isRunning = <bool>::sse_decode(deserializer);
+        let mut var_message = <String>::sse_decode(deserializer);
+        return crate::api::client::LocalServerInfo {
+            pid: var_pid,
+            port: var_port,
+            endpoint: var_endpoint,
+            tenant: var_tenant,
+            bucket: var_bucket,
+            access_key: var_accessKey,
+            secret_key: var_secretKey,
+            is_running: var_isRunning,
+            message: var_message,
+        };
+    }
+}
+
 impl SseDecode for crate::api::client::ObjectMetadata {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2860,6 +2983,13 @@ impl SseDecode for u16 {
     }
 }
 
+impl SseDecode for u32 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        deserializer.cursor.read_u32::<NativeEndian>().unwrap()
+    }
+}
+
 impl SseDecode for u64 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2912,6 +3042,12 @@ fn pde_ffi_dispatcher_primary_impl(
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
         51 => wire__crate__api__simple__init_app_impl(port, ptr, rust_vec_len, data_len),
+        58 => wire__crate__api__client__start_local_s3nomi_gateway_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
         _ => unreachable!(),
     }
 }
@@ -3089,15 +3225,17 @@ fn pde_ffi_dispatcher_sync_impl(
         49 => wire__crate__api__client__get_preset_details_impl(ptr, rust_vec_len, data_len),
         50 => wire__crate__api__simple__greet_impl(ptr, rust_vec_len, data_len),
         52 => wire__crate__api__client__is_endpoint_secure_impl(ptr, rust_vec_len, data_len),
-        53 => {
+        53 => wire__crate__api__client__is_local_s3nomi_running_impl(ptr, rust_vec_len, data_len),
+        54 => {
             wire__crate__api__client__object_metadata_format_size_impl(ptr, rust_vec_len, data_len)
         }
-        54 => wire__crate__api__client__parse_metrics_response_impl(ptr, rust_vec_len, data_len),
-        55 => wire__crate__api__client__resolve_design_system_impl(ptr, rust_vec_len, data_len),
-        56 => wire__crate__api__client__resolve_screen_mode_impl(ptr, rust_vec_len, data_len),
-        57 => wire__crate__api__client__validate_bucket_name_impl(ptr, rust_vec_len, data_len),
-        58 => wire__crate__api__client__validate_endpoint_impl(ptr, rust_vec_len, data_len),
-        59 => wire__crate__api__client__validate_object_key_impl(ptr, rust_vec_len, data_len),
+        55 => wire__crate__api__client__parse_metrics_response_impl(ptr, rust_vec_len, data_len),
+        56 => wire__crate__api__client__resolve_design_system_impl(ptr, rust_vec_len, data_len),
+        57 => wire__crate__api__client__resolve_screen_mode_impl(ptr, rust_vec_len, data_len),
+        59 => wire__crate__api__client__stop_local_s3nomi_gateway_impl(ptr, rust_vec_len, data_len),
+        60 => wire__crate__api__client__validate_bucket_name_impl(ptr, rust_vec_len, data_len),
+        61 => wire__crate__api__client__validate_endpoint_impl(ptr, rust_vec_len, data_len),
+        62 => wire__crate__api__client__validate_object_key_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -3320,6 +3458,34 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::client::ConnectionStatus>
     for crate::api::client::ConnectionStatus
 {
     fn into_into_dart(self) -> crate::api::client::ConnectionStatus {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::client::LocalServerInfo {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.pid.into_into_dart().into_dart(),
+            self.port.into_into_dart().into_dart(),
+            self.endpoint.into_into_dart().into_dart(),
+            self.tenant.into_into_dart().into_dart(),
+            self.bucket.into_into_dart().into_dart(),
+            self.access_key.into_into_dart().into_dart(),
+            self.secret_key.into_into_dart().into_dart(),
+            self.is_running.into_into_dart().into_dart(),
+            self.message.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::client::LocalServerInfo
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::client::LocalServerInfo>
+    for crate::api::client::LocalServerInfo
+{
+    fn into_into_dart(self) -> crate::api::client::LocalServerInfo {
         self
     }
 }
@@ -3655,6 +3821,21 @@ impl SseEncode for Vec<u8> {
     }
 }
 
+impl SseEncode for crate::api::client::LocalServerInfo {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u32>::sse_encode(self.pid, serializer);
+        <u16>::sse_encode(self.port, serializer);
+        <String>::sse_encode(self.endpoint, serializer);
+        <String>::sse_encode(self.tenant, serializer);
+        <String>::sse_encode(self.bucket, serializer);
+        <String>::sse_encode(self.access_key, serializer);
+        <String>::sse_encode(self.secret_key, serializer);
+        <bool>::sse_encode(self.is_running, serializer);
+        <String>::sse_encode(self.message, serializer);
+    }
+}
+
 impl SseEncode for crate::api::client::ObjectMetadata {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -3720,6 +3901,13 @@ impl SseEncode for u16 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         serializer.cursor.write_u16::<NativeEndian>(self).unwrap();
+    }
+}
+
+impl SseEncode for u32 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        serializer.cursor.write_u32::<NativeEndian>(self).unwrap();
     }
 }
 

@@ -27,6 +27,7 @@ class _ConnectionViewState extends State<ConnectionView> {
   late TextEditingController _passphraseCtrl;
 
   bool _isConnecting = false;
+  bool _isStartingServer = false;
   String? _statusMessage;
   bool _isSuccess = false;
 
@@ -79,6 +80,60 @@ class _ConnectionViewState extends State<ConnectionView> {
         context,
         'Test credentials autofilled for tenant ${creds.tenant} and bucket ${creds.bucket}',
       );
+    }
+  }
+
+  Future<void> _startLocalServer() async {
+    setState(() {
+      _isStartingServer = true;
+      _statusMessage = null;
+    });
+    if (mounted) {
+      AppAccessibility.announce(context, 'Starting local S3nomi daemon with Autonomi devnet cluster...');
+    }
+
+    try {
+      final endpointStr = _endpointCtrl.text.trim();
+      final parsedUri = Uri.tryParse(endpointStr);
+      final port = parsedUri != null && parsedUri.hasPort ? parsedUri.port : 8080;
+      final tenant = _tenantCtrl.text.trim().isNotEmpty ? _tenantCtrl.text.trim() : 'live-tenant';
+      final bucket = _bucketCtrl.text.trim().isNotEmpty ? _bucketCtrl.text.trim() : 'live-bucket';
+
+      final info = await startLocalS3NomiGateway(
+        port: port,
+        tenant: tenant,
+        bucket: bucket,
+      );
+
+      if (mounted) {
+        setState(() {
+          _isStartingServer = false;
+          _endpointCtrl.text = info.endpoint;
+          _tenantCtrl.text = info.tenant;
+          _bucketCtrl.text = info.bucket;
+          _accessKeyCtrl.text = info.accessKey;
+          _secretKeyCtrl.text = info.secretKey;
+          if (_passphraseCtrl.text.trim().isEmpty) {
+            _passphraseCtrl.text = 'S3nomi#LiveVault2026!';
+          }
+          _statusMessage = '${info.message}. Live credentials loaded.';
+          _isSuccess = true;
+        });
+        AppAccessibility.announce(
+          context,
+          'Live S3nomi server is active on ${info.endpoint}. Live credentials loaded.',
+        );
+      }
+      await _verifyConnection();
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isStartingServer = false;
+          _isSuccess = false;
+          _statusMessage = 'Failed to start local S3nomi server: $e';
+        });
+        AppAccessibility.announce(context, 'Failed to start local S3nomi server: $e');
+      }
     }
   }
 
@@ -413,6 +468,36 @@ class _ConnectionViewState extends State<ConnectionView> {
                 },
               ),
               const SizedBox(height: 24),
+              Semantics(
+                key: const Key('btn_start_local_server'),
+                button: true,
+                label: _isStartingServer
+                    ? 'Starting local S3nomi server in progress'
+                    : 'Start Local S3nomi Server with devnet and load live credentials',
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: Colors.teal.shade700,
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size(double.infinity, 48),
+                    fixedSize: const Size.fromHeight(48),
+                  ),
+                  onPressed: (_isStartingServer || _isConnecting) ? null : _startLocalServer,
+                  icon: _isStartingServer
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : const Icon(Icons.rocket_launch_outlined),
+                  label: Text(
+                    _isStartingServer
+                        ? 'Starting Local S3nomi Server...'
+                        : 'Start Local S3nomi Server (Devnet)',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
               Row(
                 children: [
                   Expanded(

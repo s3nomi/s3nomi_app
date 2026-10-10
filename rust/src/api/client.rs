@@ -179,8 +179,8 @@ impl ConnectionConfig {
     pub fn default_config() -> Self {
         Self {
             endpoint: "http://127.0.0.1:8080".to_string(),
-            tenant: "test-tenant".to_string(),
-            bucket: "test-bucket".to_string(),
+            tenant: String::new(),
+            bucket: String::new(),
             access_key: String::new(),
             secret_key: String::new(),
             passphrase: String::new(),
@@ -350,6 +350,317 @@ pub fn get_platform_downloads_dir() -> String {
             .map(|p| p.join("Downloads").to_string_lossy().to_string())
             .unwrap_or_else(|_| "Downloads".to_string())
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalServerInfo {
+    pub pid: u32,
+    pub port: u16,
+    pub endpoint: String,
+    pub tenant: String,
+    pub bucket: String,
+    pub access_key: String,
+    pub secret_key: String,
+    pub is_running: bool,
+    pub message: String,
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+pub fn find_s3nomi_binary(name: &str) -> Option<std::path::PathBuf> {
+    if let Ok(disabled) = std::env::var(format!("DISABLE_{}_BIN", name.to_uppercase())) {
+        if disabled == "1" {
+            return None;
+        }
+    }
+
+    if let Ok(env_path) = std::env::var(format!("{}_BIN", name.to_uppercase())) {
+        let p = std::path::PathBuf::from(env_path);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+
+    let candidates = [
+        format!("../s3nomi/target/release/{name}"),
+        format!("../s3nomi/target/debug/{name}"),
+        format!("../../s3nomi/target/release/{name}"),
+        format!("../../s3nomi/target/debug/{name}"),
+    ];
+
+    for candidate in &candidates {
+        let p = std::path::PathBuf::from(candidate);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+
+    None
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn is_local_s3nomi_running(port: u16) -> bool {
+    if port == 0 {
+        return false;
+    }
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpStream};
+    use std::time::Duration;
+
+    let addr: SocketAddr = match format!("127.0.0.1:{}", port).parse() {
+        Ok(a) => a,
+        Err(_) => return false,
+    };
+
+    if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) {
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+        let req = format!(
+            "GET /metrics HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+            port
+        );
+        if stream.write_all(req.as_bytes()).is_ok() {
+            let mut buf = [0u8; 1024];
+            if let Ok(n) = stream.read(&mut buf) {
+                if n > 0 {
+                    let resp = String::from_utf8_lossy(&buf[..n]);
+                    return resp.contains("200 OK") || resp.contains("s3nomi_spool_max_bytes");
+                }
+            }
+        }
+    }
+    false
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn stop_local_s3nomi_gateway(pid: u32) -> Result<bool, String> {
+    if pid == 0 {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    {
+        let status = std::process::Command::new("kill")
+            .arg("-TERM")
+            .arg(pid.to_string())
+            .status();
+        match status {
+            Ok(s) => Ok(s.success()),
+            Err(e) => Err(format!("Failed to stop PID {}: {}", pid, e)),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let status = std::process::Command::new("taskkill")
+            .arg("/F")
+            .arg("/PID")
+            .arg(pid.to_string())
+            .status();
+        match status {
+            Ok(s) => Ok(s.success()),
+            Err(e) => Err(format!("Failed to stop PID {}: {}", pid, e)),
+        }
+    }
+}
+
+pub fn start_local_s3nomi_gateway(
+    port: u16,
+    tenant: String,
+    bucket: String,
+) -> Result<LocalServerInfo, String> {
+    if port == 0 {
+        return Err("Invalid port 0: Port must be between 1 and 65535".to_string());
+    }
+
+    let tenant_clean = if tenant.trim().is_empty() {
+        "dev-tenant".to_string()
+    } else {
+        tenant.trim().to_string()
+    };
+
+    let bucket_clean = if bucket.trim().is_empty() {
+        "dev-bucket".to_string()
+    } else {
+        bucket.trim().to_string()
+    };
+
+    validate_bucket_name(&bucket_clean)?;
+
+    let endpoint = format!("http://127.0.0.1:{}", port);
+
+    // If already running on this port, read credentials if available and return
+    if is_local_s3nomi_running(port) {
+        let env_path = format!("/tmp/s3nomi_srv_{}/credentials.env", port);
+        let mut access_key = String::new();
+        let mut secret_key = String::new();
+
+        if let Ok(content) = std::fs::read_to_string(&env_path) {
+            for line in content.lines() {
+                if let Some(ak) = line.strip_prefix("export AWS_ACCESS_KEY_ID=\"") {
+                    access_key = ak.trim_end_matches('"').to_string();
+                } else if let Some(sk) = line.strip_prefix("export AWS_SECRET_ACCESS_KEY=\"") {
+                    secret_key = sk.trim_end_matches('"').to_string();
+                } else {
+                    // Ignore irrelevant export lines
+                }
+            }
+        }
+
+        let pid_path = format!("/tmp/s3nomi_srv_{}/server.pid", port);
+        let pid: u32 = std::fs::read_to_string(&pid_path)
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0);
+
+        if access_key.is_empty() {
+            access_key = "AKIA_LOCAL_AUTONOMI".to_string();
+            secret_key = "SECRET_LOCAL_AUTONOMI_KEY".to_string();
+        }
+
+        return Ok(LocalServerInfo {
+            pid,
+            port,
+            endpoint,
+            tenant: tenant_clean,
+            bucket: bucket_clean,
+            access_key,
+            secret_key,
+            is_running: true,
+            message: format!("S3nomi server is already active on port {}", port),
+        });
+    }
+
+    // Locate binaries
+    let onboard_bin = find_s3nomi_binary("onboard").ok_or_else(|| {
+        "Cannot find 'onboard' binary. Please build s3nomi via: (cd ../s3nomi && cargo build --release)".to_string()
+    })?;
+    let s3nomi_bin = find_s3nomi_binary("s3nomi").ok_or_else(|| {
+        "Cannot find 's3nomi' binary. Please build s3nomi via: (cd ../s3nomi && cargo build --release)".to_string()
+    })?;
+
+    let run_dir = format!("/tmp/s3nomi_srv_{}", port);
+    let spool_dir = format!("{}/spool", run_dir);
+    let db_path = format!("{}/s3nomi.db", run_dir);
+    let db_url = format!("sqlite://{}?mode=rwc", db_path);
+    let log_path = format!("{}/server.log", run_dir);
+    let pid_path = format!("{}/server.pid", run_dir);
+    let env_path = format!("{}/credentials.env", run_dir);
+
+    let _ = std::fs::remove_dir_all(&run_dir);
+    let _ = std::fs::create_dir_all(&spool_dir);
+
+    // 1. Provision tenant
+    let onboard_output = match std::process::Command::new(&onboard_bin)
+        .arg("--db")
+        .arg(&db_url)
+        .arg("--tenant")
+        .arg(&tenant_clean)
+        .arg("--bucket")
+        .arg(&bucket_clean)
+        .arg("--quota-gb")
+        .arg("20")
+        .output()
+    {
+        Ok(out) => out,
+        Err(e) => return Err(format!("Failed to execute onboard: {}", e)),
+    };
+
+    if !onboard_output.status.success() {
+        let err = String::from_utf8_lossy(&onboard_output.stderr);
+        return Err(format!("Onboard failed: {}", err));
+    }
+
+    let onboard_stdout = String::from_utf8_lossy(&onboard_output.stdout);
+    let mut access_key = String::new();
+    let mut secret_key = String::new();
+
+    for line in onboard_stdout.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.contains("Access Key ID") {
+                access_key = v.trim().to_string();
+            } else if k.contains("Secret Key") {
+                secret_key = v.trim().to_string();
+            } else {
+                // Ignore other lines with colon
+            }
+        }
+    }
+
+    if access_key.is_empty() || secret_key.is_empty() {
+        return Err("Failed to parse onboard credentials from onboard output".to_string());
+    }
+
+    let env_content = format!(
+        "export AWS_ACCESS_KEY_ID=\"{}\"\nexport AWS_SECRET_ACCESS_KEY=\"{}\"\nexport AWS_ENDPOINT_URL=\"{}\"\nexport S3NOMI_TEST_BUCKET=\"{}\"\nexport S3NOMI_TEST_TENANT=\"{}\"\n",
+        access_key, secret_key, endpoint, bucket_clean, tenant_clean
+    );
+    let _ = std::fs::write(&env_path, env_content);
+
+    // 2. Launch s3nomi daemon
+    let log_file = std::fs::File::create(&log_path).unwrap();
+    let log_file_err = log_file.try_clone().unwrap();
+
+    let child = match std::process::Command::new(&s3nomi_bin)
+        .arg("--bind")
+        .arg(format!("127.0.0.1:{}", port))
+        .arg("--db")
+        .arg(&db_url)
+        .arg("--spool-dir")
+        .arg(&spool_dir)
+        .arg("--max-spool-gb")
+        .arg("20")
+        .arg("--upload-workers")
+        .arg("2")
+        .arg("--download-workers")
+        .arg("4")
+        .arg("--commit-batch-size")
+        .arg("5")
+        .arg("--commit-window-ms")
+        .arg("100")
+        .arg("--devnet")
+        .stdin(std::process::Stdio::null())
+        .stdout(log_file)
+        .stderr(log_file_err)
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => return Err(format!("Failed to spawn s3nomi process: {}", e)),
+    };
+
+    let pid = child.id();
+    let _ = std::fs::write(&pid_path, pid.to_string());
+
+    let retries: usize = std::env::var("S3NOMI_HEALTH_RETRIES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(120);
+
+    let mut healthy = false;
+    for _ in 0..retries {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        if is_local_s3nomi_running(port) {
+            healthy = true;
+            break;
+        }
+    }
+
+    if !healthy {
+        let _ = stop_local_s3nomi_gateway(pid);
+        return Err(format!(
+            "S3nomi server failed health check on port {} within 35 seconds. See log at {}",
+            port, log_path
+        ));
+    }
+
+    Ok(LocalServerInfo {
+        pid,
+        port,
+        endpoint,
+        tenant: tenant_clean,
+        bucket: bucket_clean,
+        access_key,
+        secret_key,
+        is_running: true,
+        message: format!("S3nomi daemon active on port {} (PID {})", port, pid),
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -530,24 +841,20 @@ impl S3nomiSession {
         let initial_bucket = if !config.bucket.trim().is_empty() {
             config.bucket.trim().to_string()
         } else {
-            "test-bucket".to_string()
+            String::new()
         };
 
-        let initial_buckets = vec![initial_bucket.clone()];
-        let sample_object = ObjectMetadata {
-            key: "welcome_package.bin".to_string(),
-            size_bytes: 65536,
-            last_modified_epoch_ms: 1775800000000,
-            data_map: "autonomi://datamap/89f2a4b0c1e87d3a24b1".to_string(),
-            batch_offset: 0,
-            file_length: 65536,
+        let initial_buckets = if !initial_bucket.is_empty() {
+            vec![initial_bucket.clone()]
+        } else {
+            Vec::new()
         };
 
         Self {
             config,
             buckets: initial_buckets,
             current_bucket: initial_bucket,
-            objects: vec![sample_object],
+            objects: Vec::new(),
             total_quota_bytes: 10 * 1024 * 1024 * 1024, // 10 GB
             design_system: AppDesignSystem::Auto,
             theme_mode: AppThemeMode::System,
@@ -672,7 +979,7 @@ impl S3nomiSession {
                     .buckets
                     .first()
                     .cloned()
-                    .unwrap_or_else(|| "default".to_string());
+                    .unwrap_or_default();
             }
             true
         } else {
@@ -942,13 +1249,19 @@ mod tests {
         session.add_object(new_item);
         assert_eq!(session.list_objects().len(), initial_count + 1);
 
+        // Quota info with object
+        let quota = session.get_quota_info();
+        assert!(quota.ratio > 0.0);
+        assert_eq!(quota.used_bytes, 1024);
+
         // Remove object branches
         assert!(session.remove_object(0));
         assert!(!session.remove_object(999));
 
-        // Quota info
-        let quota = session.get_quota_info();
-        assert!(quota.ratio >= 0.0);
+        // Quota info with empty objects
+        let empty_quota = session.get_quota_info();
+        assert_eq!(empty_quota.ratio, 0.0);
+        assert_eq!(empty_quota.used_bytes, 0);
     }
 
     #[test]
@@ -956,7 +1269,8 @@ mod tests {
         let mut cfg = ConnectionConfig::default_config();
         cfg.bucket = "  ".to_string();
         let session = S3nomiSession::new(cfg);
-        assert_eq!(session.current_bucket(), "test-bucket");
+        assert_eq!(session.current_bucket(), "");
+        assert_eq!(session.list_buckets().len(), 0);
     }
 
     #[test]
@@ -1031,7 +1345,9 @@ mod tests {
 
     #[test]
     fn test_session_bucket_deletion_branches() {
-        let mut session = S3nomiSession::new(ConnectionConfig::default_config());
+        let mut cfg = ConnectionConfig::default_config();
+        cfg.bucket = "test-bucket".to_string();
+        let mut session = S3nomiSession::new(cfg);
         // Initially 1 bucket: cannot delete sole bucket
         assert!(!session.delete_bucket("test-bucket".to_string()));
         assert_eq!(session.list_buckets().len(), 1);
@@ -1060,7 +1376,18 @@ mod tests {
 
     #[test]
     fn test_session_download_object_success_and_error_branches() {
-        let session = S3nomiSession::new(ConnectionConfig::default_config());
+        let mut cfg = ConnectionConfig::default_config();
+        cfg.bucket = "test-bucket".to_string();
+        let mut session = S3nomiSession::new(cfg);
+        let sample_obj = ObjectMetadata {
+            key: "welcome_package.bin".to_string(),
+            size_bytes: 65536,
+            last_modified_epoch_ms: 1775800000000,
+            data_map: "autonomi://datamap/89f2a4b0c1e87d3a24b1".to_string(),
+            batch_offset: 0,
+            file_length: 65536,
+        };
+        session.add_object(sample_obj);
 
         // Test download not found
         let err = session.download_object_to_downloads_folder("non_existent.bin".to_string());
@@ -1258,5 +1585,284 @@ mod tests {
         assert_eq!(strong.rating, PassphraseRating::Strong);
         assert_eq!(strong.score, 4);
         assert!(strong.is_acceptable);
+    }
+
+    #[test]
+    fn test_find_s3nomi_binary_branches() {
+        // Via environment variable
+        std::env::set_var("SH_TEST_BIN", "/bin/sh");
+        let found_sh = find_s3nomi_binary("sh_test");
+        std::env::remove_var("SH_TEST_BIN");
+        assert!(found_sh.is_some());
+
+        // Environment variable pointing to non-existent path
+        std::env::set_var("SH_NONEXISTENT_BIN", "/nonexistent_path_xyz_123");
+        assert!(find_s3nomi_binary("sh_nonexistent").is_none());
+        std::env::remove_var("SH_NONEXISTENT_BIN");
+
+        // Known candidate if built, or none
+        let nonexistent = find_s3nomi_binary("completely_missing_nonexistent_binary");
+        assert!(nonexistent.is_none());
+
+        // Disabled via environment variable
+        std::env::set_var("DISABLE_S3NOMI_BIN", "1");
+        assert!(find_s3nomi_binary("s3nomi").is_none());
+        std::env::remove_var("DISABLE_S3NOMI_BIN");
+
+        // Actual binaries if compiled in workspace
+        let s3nomi_res = find_s3nomi_binary("s3nomi");
+        let onboard_res = find_s3nomi_binary("onboard");
+        assert!(s3nomi_res.is_some());
+        assert!(s3nomi_res.unwrap().exists());
+        assert!(onboard_res.is_some());
+        assert!(onboard_res.unwrap().exists());
+    }
+
+    #[test]
+    fn test_is_local_s3nomi_running_and_mock_server() {
+        use std::io::Write;
+        use std::net::TcpListener;
+
+        // Port 0
+        assert!(!is_local_s3nomi_running(0));
+
+        // Closed port
+        assert!(!is_local_s3nomi_running(1));
+
+        // Mock TCP server responding with healthy metrics
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let resp = "HTTP/1.0 200 OK\r\nContent-Length: 35\r\n\r\ns3nomi_spool_max_bytes 10737418240\n";
+            stream.write_all(resp.as_bytes()).unwrap();
+        });
+
+        assert!(is_local_s3nomi_running(port));
+        let _ = handle.join();
+
+        // Mock TCP server responding with non-healthy response
+        let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port2 = listener2.local_addr().unwrap().port();
+        let handle2 = std::thread::spawn(move || {
+            let (mut stream, _) = listener2.accept().unwrap();
+            let resp = "HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+            stream.write_all(resp.as_bytes()).unwrap();
+        });
+        assert!(!is_local_s3nomi_running(port2));
+        let _ = handle2.join();
+    }
+
+    #[test]
+    fn test_stop_local_s3nomi_gateway_branches() {
+        // PID 0 returns Ok(false)
+        assert_eq!(stop_local_s3nomi_gateway(0), Ok(false));
+
+        // Non-existent PID returns Ok(false)
+        assert_eq!(stop_local_s3nomi_gateway(9999999), Ok(false));
+    }
+
+    #[test]
+    fn test_start_local_s3nomi_gateway_validation_and_running_branches() {
+        use std::io::Write;
+        use std::net::TcpListener;
+
+        // Port 0 error
+        let err0 = start_local_s3nomi_gateway(0, "t".into(), "b".into());
+        assert!(err0.is_err());
+        assert!(err0.unwrap_err().contains("Invalid port 0"));
+
+        // Invalid bucket name error
+        let err_bucket = start_local_s3nomi_gateway(8080, "t".into(), "INVALID_BUCKET".into());
+        assert!(err_bucket.is_err());
+        assert!(err_bucket.unwrap_err().contains("lowercase"));
+
+        // Server already running branch with mock TCP server
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        // Write mock env files
+        let run_dir = format!("/tmp/s3nomi_srv_{}", port);
+        std::fs::create_dir_all(&run_dir).unwrap();
+        let env_file = format!("{}/credentials.env", run_dir);
+        let pid_file = format!("{}/server.pid", run_dir);
+        std::fs::write(&env_file, "export AWS_ACCESS_KEY_ID=\"AK_MOCK_123\"\nexport AWS_SECRET_ACCESS_KEY=\"SK_MOCK_456\"\nexport UNRELATED=\"IGNORED\"\n").unwrap();
+        std::fs::write(&pid_file, "12345\n").unwrap();
+
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let resp = "HTTP/1.0 200 OK\r\n\r\ns3nomi_spool_max_bytes 50\n";
+            stream.write_all(resp.as_bytes()).unwrap();
+        });
+
+        let res = start_local_s3nomi_gateway(port, "".into(), "".into());
+        assert!(res.is_ok());
+        let info = res.unwrap();
+        assert_eq!(info.port, port);
+        assert_eq!(info.access_key, "AK_MOCK_123");
+        assert_eq!(info.secret_key, "SK_MOCK_456");
+        assert_eq!(info.pid, 12345);
+        assert!(info.is_running);
+        assert_eq!(info.tenant, "dev-tenant");
+        assert_eq!(info.bucket, "dev-bucket");
+
+        let _ = handle.join();
+        let _ = std::fs::remove_dir_all(&run_dir);
+
+        // Server already running branch without credentials env file (fallback branch)
+        let listener_fb = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port_fb = listener_fb.local_addr().unwrap().port();
+
+        let handle_fb = std::thread::spawn(move || {
+            let (mut stream, _) = listener_fb.accept().unwrap();
+            let resp = "HTTP/1.0 200 OK\r\n\r\ns3nomi_spool_max_bytes 50\n";
+            stream.write_all(resp.as_bytes()).unwrap();
+        });
+
+        let res_fb = start_local_s3nomi_gateway(port_fb, "custom-t".into(), "custom-b".into());
+        assert!(res_fb.is_ok());
+        let info_fb = res_fb.unwrap();
+        assert_eq!(info_fb.tenant, "custom-t");
+        assert_eq!(info_fb.bucket, "custom-b");
+        assert_eq!(info_fb.access_key, "AKIA_LOCAL_AUTONOMI");
+
+        let _ = handle_fb.join();
+
+        // Error branch: missing onboard binary
+        std::env::set_var("DISABLE_ONBOARD_BIN", "1");
+        let err_no_onboard = start_local_s3nomi_gateway(12345, "valid-tenant".into(), "valid-bucket".into());
+        std::env::remove_var("DISABLE_ONBOARD_BIN");
+        assert!(err_no_onboard.is_err());
+        assert!(err_no_onboard.unwrap_err().contains("Cannot find 'onboard'"));
+
+        // Error branch: missing s3nomi binary
+        std::env::set_var("DISABLE_S3NOMI_BIN", "1");
+        let err_no_s3nomi = start_local_s3nomi_gateway(12345, "valid-tenant".into(), "valid-bucket".into());
+        std::env::remove_var("DISABLE_S3NOMI_BIN");
+        assert!(err_no_s3nomi.is_err());
+        assert!(err_no_s3nomi.unwrap_err().contains("Cannot find 's3nomi'"));
+
+        // Error branch: onboard process fails
+        let mock_onboard_fail = "/tmp/mock_onboard_fail.sh";
+        std::fs::write(mock_onboard_fail, "#!/bin/sh\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(mock_onboard_fail, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::env::set_var("ONBOARD_BIN", mock_onboard_fail);
+        let err_onboard_fail = start_local_s3nomi_gateway(12346, "valid-tenant".into(), "valid-bucket".into());
+        std::env::remove_var("ONBOARD_BIN");
+        let _ = std::fs::remove_file(mock_onboard_fail);
+        assert!(err_onboard_fail.is_err());
+        assert!(err_onboard_fail.unwrap_err().contains("Onboard failed"));
+
+        // Error branch: onboard outputs invalid credentials
+        let mock_onboard_nokeys = "/tmp/mock_onboard_nokeys.sh";
+        std::fs::write(mock_onboard_nokeys, "#!/bin/sh\necho 'no keys'\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(mock_onboard_nokeys, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::env::set_var("ONBOARD_BIN", mock_onboard_nokeys);
+        let err_nokeys = start_local_s3nomi_gateway(12347, "valid-tenant".into(), "valid-bucket".into());
+        std::env::remove_var("ONBOARD_BIN");
+        let _ = std::fs::remove_file(mock_onboard_nokeys);
+        assert!(err_nokeys.is_err());
+        assert!(err_nokeys.unwrap_err().contains("Failed to parse onboard credentials"));
+
+        // Error branch: server health check timeout
+        let mock_onboard_ok = "/tmp/mock_onboard_ok.sh";
+        let mock_s3nomi_hang = "/tmp/mock_s3nomi_hang.sh";
+        std::fs::write(mock_onboard_ok, "#!/bin/sh\necho 'Access Key ID: AK_TEST'\necho 'Secret Key: SK_TEST'\nexit 0\n").unwrap();
+        std::fs::write(mock_s3nomi_hang, "#!/bin/sh\nsleep 10\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(mock_onboard_ok, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(mock_s3nomi_hang, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::env::set_var("ONBOARD_BIN", mock_onboard_ok);
+        std::env::set_var("S3NOMI_BIN", mock_s3nomi_hang);
+        std::env::set_var("S3NOMI_HEALTH_RETRIES", "1");
+        let err_timeout = start_local_s3nomi_gateway(12348, "valid-tenant".into(), "valid-bucket".into());
+        std::env::remove_var("ONBOARD_BIN");
+        std::env::remove_var("S3NOMI_BIN");
+        std::env::remove_var("S3NOMI_HEALTH_RETRIES");
+        let _ = std::fs::remove_file(mock_onboard_ok);
+        let _ = std::fs::remove_file(mock_s3nomi_hang);
+        assert!(err_timeout.is_err());
+        assert!(err_timeout.unwrap_err().contains("failed health check"));
+
+        // Error branch: onboard fails to execute (directory instead of executable binary)
+        std::env::set_var("ONBOARD_BIN", "/tmp");
+        let err_onboard_exec = start_local_s3nomi_gateway(12349, "valid-tenant".into(), "valid-bucket".into());
+        std::env::remove_var("ONBOARD_BIN");
+        assert!(err_onboard_exec.is_err());
+        assert!(err_onboard_exec.unwrap_err().contains("Failed to execute onboard"));
+
+        // Error branch: s3nomi fails to spawn (directory instead of executable binary)
+        let mock_onboard_dummy = "/tmp/mock_onboard_dummy.sh";
+        std::fs::write(mock_onboard_dummy, "#!/bin/sh\necho 'Access Key ID: AK_TEST'\necho 'Secret Key: SK_TEST'\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(mock_onboard_dummy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::env::set_var("ONBOARD_BIN", mock_onboard_dummy);
+        std::env::set_var("S3NOMI_BIN", "/tmp");
+        let err_spawn = start_local_s3nomi_gateway(12350, "valid-tenant".into(), "valid-bucket".into());
+        std::env::remove_var("ONBOARD_BIN");
+        std::env::remove_var("S3NOMI_BIN");
+        let _ = std::fs::remove_file(mock_onboard_dummy);
+        assert!(err_spawn.is_err());
+        assert!(err_spawn.unwrap_err().contains("Failed to spawn s3nomi process"));
+
+        // Full spawn and health poll success branch
+        let mock_onboard_good = "/tmp/mock_onboard_good.sh";
+        let mock_s3nomi_good = "/tmp/mock_s3nomi_good.sh";
+        std::fs::write(mock_onboard_good, "#!/bin/sh\necho 'Other Header: Ignored Info'\necho 'Access Key ID: AK_UNIT_123'\necho 'Secret Key: SK_UNIT_456'\nexit 0\n").unwrap();
+        std::fs::write(
+            mock_s3nomi_good,
+            "#!/bin/sh\nPORT=8080\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--bind\" ]; then\n    PORT=$(echo \"$2\" | cut -d: -f2)\n    shift 2\n  else\n    shift\n  fi\ndone\nexec python3 -c \"from http.server import HTTPServer, BaseHTTPRequestHandler\nimport sys\nclass H(BaseHTTPRequestHandler):\n    def do_GET(self):\n        self.send_response(200)\n        self.end_headers()\n        self.wfile.write(b's3nomi_spool_max_bytes 50')\n    def log_message(self, format, *args):\n        pass\nHTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()\" \"$PORT\"\n",
+        ).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(mock_onboard_good, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(mock_s3nomi_good, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let listener_live = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port_live = listener_live.local_addr().unwrap().port();
+        drop(listener_live);
+
+        std::env::set_var("ONBOARD_BIN", mock_onboard_good);
+        std::env::set_var("S3NOMI_BIN", mock_s3nomi_good);
+
+        let live_res = start_local_s3nomi_gateway(port_live, "live-unit-tenant".into(), "live-unit-bucket".into());
+        std::env::remove_var("ONBOARD_BIN");
+        std::env::remove_var("S3NOMI_BIN");
+        let _ = std::fs::remove_file(mock_onboard_good);
+        let _ = std::fs::remove_file(mock_s3nomi_good);
+
+        assert!(live_res.is_ok());
+        let live_info = live_res.unwrap();
+        assert_eq!(live_info.port, port_live);
+        assert_eq!(live_info.tenant, "live-unit-tenant");
+        assert_eq!(live_info.bucket, "live-unit-bucket");
+        assert_eq!(live_info.access_key, "AK_UNIT_123");
+        assert_eq!(live_info.secret_key, "SK_UNIT_456");
+        assert!(live_info.is_running);
+        assert!(is_local_s3nomi_running(port_live));
+
+        // Shutdown daemon
+        let stop_res = stop_local_s3nomi_gateway(live_info.pid);
+        assert!(stop_res.is_ok());
+        assert!(stop_res.unwrap());
+        let _ = std::fs::remove_dir_all(format!("/tmp/s3nomi_srv_{}", port_live));
     }
 }

@@ -8,7 +8,8 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `extract_metric_val`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `find_s3nomi_binary`
 
 void validateEndpoint({required String endpoint}) =>
     RustLib.instance.api.crateApiClientValidateEndpoint(endpoint: endpoint);
@@ -61,6 +62,22 @@ ObjectMetadata createObjectFromPayload({
 
 String getPlatformDownloadsDir() =>
     RustLib.instance.api.crateApiClientGetPlatformDownloadsDir();
+
+bool isLocalS3NomiRunning({required int port}) =>
+    RustLib.instance.api.crateApiClientIsLocalS3NomiRunning(port: port);
+
+bool stopLocalS3NomiGateway({required int pid}) =>
+    RustLib.instance.api.crateApiClientStopLocalS3NomiGateway(pid: pid);
+
+Future<LocalServerInfo> startLocalS3NomiGateway({
+  required int port,
+  required String tenant,
+  required String bucket,
+}) => RustLib.instance.api.crateApiClientStartLocalS3NomiGateway(
+  port: port,
+  tenant: tenant,
+  bucket: bucket,
+);
 
 AppDesignSystem resolveDesignSystem({
   required AppDesignSystem preference,
@@ -279,6 +296,57 @@ class ConnectionStatus {
           message == other.message &&
           spoolUsedBytes == other.spoolUsedBytes &&
           spoolMaxBytes == other.spoolMaxBytes;
+}
+
+class LocalServerInfo {
+  final int pid;
+  final int port;
+  final String endpoint;
+  final String tenant;
+  final String bucket;
+  final String accessKey;
+  final String secretKey;
+  final bool isRunning;
+  final String message;
+
+  const LocalServerInfo({
+    required this.pid,
+    required this.port,
+    required this.endpoint,
+    required this.tenant,
+    required this.bucket,
+    required this.accessKey,
+    required this.secretKey,
+    required this.isRunning,
+    required this.message,
+  });
+
+  @override
+  int get hashCode =>
+      pid.hashCode ^
+      port.hashCode ^
+      endpoint.hashCode ^
+      tenant.hashCode ^
+      bucket.hashCode ^
+      accessKey.hashCode ^
+      secretKey.hashCode ^
+      isRunning.hashCode ^
+      message.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LocalServerInfo &&
+          runtimeType == other.runtimeType &&
+          pid == other.pid &&
+          port == other.port &&
+          endpoint == other.endpoint &&
+          tenant == other.tenant &&
+          bucket == other.bucket &&
+          accessKey == other.accessKey &&
+          secretKey == other.secretKey &&
+          isRunning == other.isRunning &&
+          message == other.message;
 }
 
 class ObjectMetadata {

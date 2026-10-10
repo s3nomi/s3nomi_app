@@ -41,11 +41,13 @@ class _BucketExplorerViewState extends State<BucketExplorerView> {
       final cfg = widget.session.getConfig();
 
       setState(() {
-        _buckets = buckets.isNotEmpty ? buckets : ['test-bucket'];
-        _selectedBucket = selected.isNotEmpty ? selected : _buckets.first;
+        _buckets = buckets;
+        _selectedBucket = selected.isNotEmpty
+            ? selected
+            : (_buckets.isNotEmpty ? _buckets.first : '');
         _objects = objects;
         _quota = quota;
-        _tenantName = cfg.tenant.isNotEmpty ? cfg.tenant : 'test-tenant';
+        _tenantName = cfg.tenant.isNotEmpty ? cfg.tenant : 'Default Tenant';
       });
     } catch (e) {
       debugPrint('Error loading state from Rust: $e');
@@ -317,30 +319,39 @@ class _BucketExplorerViewState extends State<BucketExplorerView> {
                       children: [
                         const Icon(Icons.folder_shared, color: Colors.blueAccent),
                         const SizedBox(width: 8),
-                        Semantics(
-                          label: 'Selected S3 bucket dropdown. Currently selected: $_selectedBucket',
-                          child: DropdownButton<String>(
-                            key: const Key('dropdown_bucket'),
-                            value: _selectedBucket,
-                            items: _buckets
-                                .map(
-                                  (b) => DropdownMenuItem(
-                                    value: b,
-                                    child: Text(b, style: const TextStyle(fontWeight: FontWeight.bold)),
-                                  ),
-                                )
-                                .toList(),
-                            onChanged: (val) {
-                              if (val != null) {
-                                widget.session.selectBucket(name: val);
-                                _loadStateFromRust();
-                                if (mounted) {
-                                  AppAccessibility.announce(context, 'Switched to bucket $val');
+                        if (_buckets.isEmpty)
+                          const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 8.0),
+                            child: Text(
+                              'No Buckets Available',
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                            ),
+                          )
+                        else
+                          Semantics(
+                            label: 'Selected S3 bucket dropdown. Currently selected: $_selectedBucket',
+                            child: DropdownButton<String>(
+                              key: const Key('dropdown_bucket'),
+                              value: _buckets.contains(_selectedBucket) ? _selectedBucket : _buckets.first,
+                              items: _buckets
+                                  .map(
+                                    (b) => DropdownMenuItem(
+                                      value: b,
+                                      child: Text(b, style: const TextStyle(fontWeight: FontWeight.bold)),
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: (val) {
+                                if (val != null) {
+                                  widget.session.selectBucket(name: val);
+                                  _loadStateFromRust();
+                                  if (mounted) {
+                                    AppAccessibility.announce(context, 'Switched to bucket $val');
+                                  }
                                 }
-                              }
-                            },
+                              },
+                            ),
                           ),
-                        ),
                         if (_buckets.length > 1) ...[
                           const SizedBox(width: 8),
                           Semantics(

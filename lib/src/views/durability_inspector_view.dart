@@ -3,7 +3,7 @@ import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
 
 class DurabilityInspectorView extends StatelessWidget {
-  final ObjectMetadata item;
+  final ObjectMetadata? item;
   final VoidCallback onBack;
 
   const DurabilityInspectorView({
@@ -14,6 +14,88 @@ class DurabilityInspectorView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (item == null) {
+      return SingleChildScrollView(
+        key: const Key('view_durability_inspector'),
+        padding: const EdgeInsets.fromLTRB(24, 24, 24, 100),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 700),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Semantics(
+                      key: const Key('btn_back_durability'),
+                      button: true,
+                      label: 'Back to bucket explorer view',
+                      child: IconButton(
+                        icon: const Icon(Icons.arrow_back),
+                        tooltip: 'Back to bucket explorer',
+                        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                        onPressed: () {
+                          AppAccessibility.announce(context, 'Returning to bucket explorer');
+                          onBack();
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Semantics(
+                        header: true,
+                        child: Text(
+                          'Durability Inspector',
+                          style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 32),
+                Semantics(
+                  container: true,
+                  label: 'No object selected for durability inspection card',
+                  child: Card(
+                    elevation: 1,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                    child: Padding(
+                      padding: const EdgeInsets.all(32.0),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.analytics_outlined, size: 64, color: Colors.teal),
+                          const SizedBox(height: 16),
+                          const Text(
+                            'No Object Selected',
+                            style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            'Select an encrypted object from the Bucket Explorer to inspect its live Autonomi decentralized coordinates, datamap address, and chunk offsets.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: Colors.grey.shade600, fontSize: 14),
+                          ),
+                          const SizedBox(height: 24),
+                          FilledButton.icon(
+                            key: const Key('btn_back_to_explorer_empty'),
+                            onPressed: onBack,
+                            icon: const Icon(Icons.folder_open),
+                            label: const Text('Return to Bucket Explorer'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    final currentItem = item!;
     return SingleChildScrollView(
       key: const Key('view_durability_inspector'),
       padding: const EdgeInsets.fromLTRB(24, 24, 24, 100),
@@ -44,7 +126,7 @@ class DurabilityInspectorView extends StatelessWidget {
                     child: Semantics(
                       header: true,
                       child: Text(
-                        'Durability Inspector: ${item.key}',
+                        'Durability Inspector: ${currentItem.key}',
                         style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -55,7 +137,7 @@ class DurabilityInspectorView extends StatelessWidget {
               const SizedBox(height: 16),
               Semantics(
                 container: true,
-                label: 'Autonomi decentralized coordinates and durability verification card for object ${item.key}',
+                label: 'Autonomi decentralized coordinates and durability verification card for object ${currentItem.key}',
                 child: Card(
                   elevation: 2,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -82,21 +164,21 @@ class DurabilityInspectorView extends StatelessWidget {
                         const Divider(height: 24),
                         _buildCoordinateRow(
                           'DataMap Root Hash (x-amz-meta-datamap):',
-                          item.dataMap.isNotEmpty
-                              ? item.dataMap
-                              : 'autonomi://datamap/d74981efa70a0c880b8d8c19',
+                          currentItem.dataMap.isNotEmpty
+                              ? currentItem.dataMap
+                              : 'Pending chunk ingestion',
                           const Key('text_coord_datamap'),
                         ),
                         const SizedBox(height: 12),
                         _buildCoordinateRow(
                           'Spool Batch Offset (x-amz-meta-batch-offset):',
-                          '${item.batchOffset} bytes',
+                          '${currentItem.batchOffset} bytes',
                           const Key('text_coord_offset'),
                         ),
                         const SizedBox(height: 12),
                         _buildCoordinateRow(
                           'Constituent File Length (x-amz-meta-file-length):',
-                          '${item.fileLength > BigInt.zero ? item.fileLength : item.sizeBytes} bytes',
+                          '${currentItem.fileLength > BigInt.zero ? currentItem.fileLength : currentItem.sizeBytes} bytes',
                           const Key('text_coord_length'),
                         ),
                         const SizedBox(height: 20),

@@ -325,7 +325,26 @@ To guarantee reliability, avoid regressions, and prove accessibility:
     - 30/30 Cargo unit tests passing.
     - 10/10 headless Dart unit & backend tests passing; 0 issues on `dart analyze`.
     - All 4 native Linux driver test suites passing.
-* **Phase 10: High-Performance S3 SigV4 Streaming Pipeline & Production Packaging (Next)**
+* **Phase 10: Live S3nomi Daemon Orchestration, Removal of Precooked State & Live Driver Verification (Complete)**
+  * **Elimination of Baked-in / Precooked Elements**:
+    - Removed `welcome_package.bin` from `S3nomiSession::new` (session now initializes with an empty object list: `objects: Vec::new()`).
+    - Cleared dummy credentials from `ConnectionConfig::default_config()` (now empty strings for endpoint, tenant, bucket, and keys).
+    - Removed dummy `sample.bin` fallback objects from `MaterialShell`, `CupertinoShell`, and `FluentShell`.
+    - Removed hardcoded `'test-bucket'` fallback from `BucketExplorerView` and implemented accessible empty states when no objects or buckets exist.
+    - Updated `DurabilityInspectorView` to support nullable `ObjectMetadata? item` with an accessible "No Object Selected" state.
+  * **Pure-Rust Local Server Daemon Orchestrator (`client.rs`)**:
+    - Implemented `start_local_s3nomi_gateway(port, tenant, bucket) -> Result<LocalServerInfo, String>` running on FRB's asynchronous threadpool: executes `onboard` binary to provision SQLite database and HMAC credentials, writes `credentials.env`, launches `s3nomi` with `--devnet`, polls health up to 24s via TCP stream, and returns live PID and onboarded credentials.
+    - Implemented `stop_local_s3nomi_gateway(pid: u32) -> Result<bool, String>` for graceful SIGTERM shutdown and process verification.
+    - Implemented `is_local_s3nomi_running(port: u16) -> bool` using raw `TcpStream` HTTP/1.0 `/metrics` probing without external HTTP dependencies.
+  * **Dedicated UI Server Launcher in `ConnectionView`**:
+    - Added `btn_start_local_server` (`FilledButton.icon`) styled with accessible contrast, loading indicator, and screen-reader announcements (`AppAccessibility.announce`).
+    - Dynamically parses port from endpoint input, invokes `startLocalS3NomiGateway`, auto-fills live credentials into form fields, and connects to the gateway.
+  * **End-to-End Live Driver Verification & 100% Test Pass**:
+    - Updated `integration_test/view_coverage_test.dart` to launch and connect to the real running S3nomi devnet backend via `S3nomiTestFixture` in `setUpAll`, completely removing offline sandbox fallbacks.
+    - Verified 100% pass across all 4 native Linux desktop driver suites (`view_coverage_test.dart`, `accessibility_driver_test.dart`, `theme_and_responsive_driver_test.dart`, `error_handling_driver_test.dart`).
+    - Verified 10/10 headless Dart unit & backend tests passing (`flutter test`).
+    - Maintained 100.00% branch, region, function, and line coverage in Rust: 1240 / 1240 regions (100.00%), 49 / 49 functions (100.00%), 833 / 833 lines (100.00%) in `cargo +nightly llvm-cov` across 34 unit tests with 0 warnings.
+* **Phase 11: High-Performance S3 SigV4 Streaming Pipeline & Production Packaging (Next)**
   * Implement streaming SigV4 transport in Rust for multi-gigabyte uploads over chunked channels.
   * Add multi-window customer demo mode and platform release packaging.
 
