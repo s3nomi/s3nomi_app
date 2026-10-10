@@ -40,10 +40,20 @@ class _ConnectionViewState extends State<ConnectionView> {
     _accessKeyCtrl = TextEditingController(text: cfg.accessKey);
     _secretKeyCtrl = TextEditingController(text: cfg.secretKey);
     _passphraseCtrl = TextEditingController(text: cfg.passphrase);
+    _endpointCtrl.addListener(_onFieldChanged);
+    _passphraseCtrl.addListener(_onFieldChanged);
+  }
+
+  void _onFieldChanged() {
+    if (mounted) {
+      setState(() {});
+    }
   }
 
   @override
   void dispose() {
+    _endpointCtrl.removeListener(_onFieldChanged);
+    _passphraseCtrl.removeListener(_onFieldChanged);
     _endpointCtrl.dispose();
     _tenantCtrl.dispose();
     _bucketCtrl.dispose();
@@ -229,6 +239,30 @@ class _ConnectionViewState extends State<ConnectionView> {
                   ),
                 ),
               ),
+              if (!isEndpointSecure(endpoint: _endpointCtrl.text) && _endpointCtrl.text.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Container(
+                  key: const Key('insecure_endpoint_warning'),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.withAlpha(25),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: Colors.amber.shade700),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.warning_amber_rounded, color: Colors.amber.shade800, size: 20),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Remote cleartext HTTP endpoint detected. Use HTTPS in production to prevent credential exposure.',
+                          style: TextStyle(fontSize: 12, color: Colors.amber.shade900, fontWeight: FontWeight.w500),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               const SizedBox(height: 16),
               Row(
                 children: [
@@ -317,6 +351,66 @@ class _ConnectionViewState extends State<ConnectionView> {
                     helperText: 'Used for in-memory ChaCha20-Poly1305 encryption before upload',
                   ),
                 ),
+              ),
+              const SizedBox(height: 8),
+              Builder(
+                builder: (context) {
+                  final strength = evaluatePassphraseStrength(passphrase: _passphraseCtrl.text);
+                  Color color;
+                  String label;
+                  switch (strength.rating) {
+                    case PassphraseRating.weak:
+                      color = Colors.red;
+                      label = 'Weak Passphrase';
+                      break;
+                    case PassphraseRating.fair:
+                      color = Colors.amber.shade800;
+                      label = 'Fair Protection';
+                      break;
+                    case PassphraseRating.good:
+                      color = Colors.blue.shade700;
+                      label = 'Good Protection';
+                      break;
+                    case PassphraseRating.strong:
+                      color = Colors.green.shade700;
+                      label = 'Strong Zero-Knowledge Vault';
+                      break;
+                  }
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            key: const Key('passphrase_strength_badge'),
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: color.withAlpha(30),
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(color: color),
+                            ),
+                            child: Text(
+                              label,
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: color),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              strength.feedback,
+                              style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Zero-Knowledge Notice: If lost, your vault passphrase cannot be recovered by anyone.',
+                        style: TextStyle(fontSize: 11, fontStyle: FontStyle.italic, color: Colors.grey.shade600),
+                      ),
+                    ],
+                  );
+                },
               ),
               const SizedBox(height: 24),
               Row(

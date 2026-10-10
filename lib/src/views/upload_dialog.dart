@@ -168,9 +168,24 @@ class _UploadDialogState extends State<UploadDialog> {
       return;
     }
 
+    final key = _keyCtrl.text.trim();
+    try {
+      validateObjectKey(key: key);
+    } catch (e) {
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Invalid object key: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
     try {
       final item = createObjectFromPayload(
-        key: _keyCtrl.text.trim(),
+        key: key,
         payloadLen: _payload!.len(),
         blake3Hash: _blake3Hash ?? 'd74981efa70a0c880b8d8c19',
         epochMs: DateTime.now().millisecondsSinceEpoch,

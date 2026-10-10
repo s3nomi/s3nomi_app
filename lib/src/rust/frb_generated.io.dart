@@ -151,6 +151,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt? dco_decode_opt_box_autoadd_u_64(dynamic raw);
 
   @protected
+  PassphraseRating dco_decode_passphrase_rating(dynamic raw);
+
+  @protected
+  PassphraseStrengthInfo dco_decode_passphrase_strength_info(dynamic raw);
+
+  @protected
   StorageQuotaInfo dco_decode_storage_quota_info(dynamic raw);
 
   @protected
@@ -302,6 +308,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BigInt? sse_decode_opt_box_autoadd_u_64(SseDeserializer deserializer);
+
+  @protected
+  PassphraseRating sse_decode_passphrase_rating(SseDeserializer deserializer);
+
+  @protected
+  PassphraseStrengthInfo sse_decode_passphrase_strength_info(
+    SseDeserializer deserializer,
+  );
 
   @protected
   StorageQuotaInfo sse_decode_storage_quota_info(SseDeserializer deserializer);
@@ -487,6 +501,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_u_64(BigInt? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_passphrase_rating(
+    PassphraseRating self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_passphrase_strength_info(
+    PassphraseStrengthInfo self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_storage_quota_info(

@@ -41,6 +41,139 @@ pub fn validate_endpoint(endpoint: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[flutter_rust_bridge::frb(sync)]
+pub fn is_endpoint_secure(endpoint: &str) -> bool {
+    let lower = endpoint.trim().to_lowercase();
+    if lower.starts_with("https://") {
+        return true;
+    }
+    lower.starts_with("http://127.0.0.1")
+        || lower.starts_with("http://localhost")
+        || lower.starts_with("http://[::1]")
+        || lower.starts_with("http://::1")
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn validate_bucket_name(name: &str) -> Result<(), String> {
+    let trimmed = name.trim();
+    if trimmed.len() < 3 || trimmed.len() > 63 {
+        return Err("Bucket name must be between 3 and 63 characters long".to_string());
+    }
+    if !trimmed.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.') {
+        return Err("Bucket name can only contain lowercase letters, numbers, hyphens, and dots".to_string());
+    }
+    let first = trimmed.chars().next().unwrap();
+    let last = trimmed.chars().last().unwrap();
+    if !first.is_ascii_alphanumeric() || !last.is_ascii_alphanumeric() {
+        return Err("Bucket name must start and end with a letter or number".to_string());
+    }
+    if trimmed.contains("..") {
+        return Err("Bucket name cannot contain consecutive periods ('..')".to_string());
+    }
+    let parts: Vec<&str> = trimmed.split('.').collect();
+    if parts.len() == 4 && parts.iter().all(|p| p.parse::<u8>().is_ok()) {
+        return Err("Bucket name must not be formatted as an IPv4 address".to_string());
+    }
+    Ok(())
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn validate_object_key(key: &str) -> Result<(), String> {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return Err("Object key cannot be empty".to_string());
+    }
+    if trimmed.len() > 1024 {
+        return Err("Object key cannot exceed 1024 bytes".to_string());
+    }
+    if trimmed.contains('\0') {
+        return Err("Object key cannot contain null bytes".to_string());
+    }
+    if trimmed.chars().any(|c| (c as u32) < 0x20) {
+        return Err("Object key cannot contain control characters".to_string());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PassphraseRating {
+    Weak,
+    Fair,
+    Good,
+    Strong,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PassphraseStrengthInfo {
+    pub rating: PassphraseRating,
+    pub score: u8,
+    pub feedback: String,
+    pub is_acceptable: bool,
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn evaluate_passphrase_strength(passphrase: &str) -> PassphraseStrengthInfo {
+    let len = passphrase.len();
+    if len == 0 {
+        return PassphraseStrengthInfo {
+            rating: PassphraseRating::Weak,
+            score: 0,
+            feedback: "Passphrase is empty. Zero-knowledge encryption requires a strong passphrase.".to_string(),
+            is_acceptable: false,
+        };
+    }
+
+    let has_lower = passphrase.chars().any(|c| c.is_ascii_lowercase());
+    let has_upper = passphrase.chars().any(|c| c.is_ascii_uppercase());
+    let has_digit = passphrase.chars().any(|c| c.is_ascii_digit());
+    let has_symbol = passphrase.chars().any(|c| !c.is_ascii_alphanumeric());
+
+    let mut score = 0u8;
+    if len >= 8 {
+        score += 1;
+    }
+    if len >= 12 {
+        score += 1;
+    }
+    let varieties = [has_lower, has_upper, has_digit, has_symbol].iter().filter(|&&v| v).count();
+    if varieties >= 3 {
+        score += 1;
+    }
+    if varieties == 4 && len >= 14 {
+        score += 1;
+    }
+
+    let (rating, feedback, is_acceptable) = match score {
+        0 | 1 => (
+            PassphraseRating::Weak,
+            "Weak: Passphrase should be at least 12 characters with mixed letters, numbers, and symbols.".to_string(),
+            false,
+        ),
+        2 => (
+            PassphraseRating::Fair,
+            "Fair: Moderate protection. Recommended: 12+ characters with symbols.".to_string(),
+            true,
+        ),
+        3 => (
+            PassphraseRating::Good,
+            "Good: Strong zero-knowledge protection for your vault.".to_string(),
+            true,
+        ),
+        _ => (
+            PassphraseRating::Strong,
+            "Strong: Excellent high-entropy cryptographic passphrase.".to_string(),
+            true,
+        ),
+    };
+
+    PassphraseStrengthInfo {
+        rating,
+        score,
+        feedback,
+        is_acceptable,
+    }
+}
+
 impl ConnectionConfig {
     #[flutter_rust_bridge::frb(sync)]
     pub fn default_config() -> Self {
@@ -507,7 +640,7 @@ impl S3nomiSession {
     #[flutter_rust_bridge::frb(sync)]
     pub fn add_bucket(&mut self, name: String) -> bool {
         let trimmed = name.trim().to_string();
-        if trimmed.is_empty() || self.buckets.contains(&trimmed) {
+        if trimmed.is_empty() || self.buckets.contains(&trimmed) || validate_bucket_name(&trimmed).is_err() {
             false
         } else {
             self.buckets.push(trimmed.clone());
@@ -1043,5 +1176,87 @@ mod tests {
 
         session.set_color_preset(AppColorPreset::ForestEmerald);
         assert_eq!(session.get_color_preset(), AppColorPreset::ForestEmerald);
+    }
+
+    #[test]
+    fn test_bucket_name_validation_and_rejection() {
+        assert!(validate_bucket_name("valid-bucket-123").is_ok());
+        assert!(validate_bucket_name("my.sub.domain.vault").is_ok());
+
+        // Too short (< 3)
+        assert!(validate_bucket_name("ab").is_err());
+        // Too long (> 63)
+        let long_name = "a".repeat(64);
+        assert!(validate_bucket_name(&long_name).is_err());
+        // Uppercase forbidden
+        assert!(validate_bucket_name("MyBucket").is_err());
+        // Invalid symbols
+        assert!(validate_bucket_name("bucket_with_underscore").is_err());
+        assert!(validate_bucket_name("bucket$money").is_err());
+        // Starting or ending with hyphen or period
+        assert!(validate_bucket_name("-leading-hyphen").is_err());
+        assert!(validate_bucket_name("trailing-hyphen-").is_err());
+        assert!(validate_bucket_name(".leading-dot").is_err());
+        assert!(validate_bucket_name("trailing-dot.").is_err());
+        // Adjacent periods
+        assert!(validate_bucket_name("two..dots").is_err());
+        // IPv4 format forbidden
+        assert!(validate_bucket_name("192.168.1.1").is_err());
+
+        // add_bucket integration
+        let mut session = S3nomiSession::new(ConnectionConfig::default_config());
+        assert!(!session.add_bucket("INVALID_NAME".to_string()));
+    }
+
+    #[test]
+    fn test_object_key_validation_branches() {
+        assert!(validate_object_key("documents/report.pdf").is_ok());
+        assert!(validate_object_key("").is_err());
+        let long_key = "k".repeat(1025);
+        assert!(validate_object_key(&long_key).is_err());
+        assert!(validate_object_key("file\0null.txt").is_err());
+        assert!(validate_object_key("file\x01ctrl.txt").is_err());
+    }
+
+    #[test]
+    fn test_is_endpoint_secure_branches() {
+        assert!(is_endpoint_secure("https://s3.amazonaws.com"));
+        assert!(is_endpoint_secure("http://127.0.0.1:8080"));
+        assert!(is_endpoint_secure("http://localhost:9120"));
+        assert!(is_endpoint_secure("http://[::1]:8080"));
+        assert!(is_endpoint_secure("http://::1:8080"));
+        assert!(!is_endpoint_secure("http://remote.insecure.gateway.org:8080"));
+    }
+
+    #[test]
+    fn test_passphrase_strength_evaluation_branches() {
+        // Empty
+        let empty = evaluate_passphrase_strength("");
+        assert_eq!(empty.rating, PassphraseRating::Weak);
+        assert_eq!(empty.score, 0);
+        assert!(!empty.is_acceptable);
+
+        // Weak (< 8 chars)
+        let weak = evaluate_passphrase_strength("short");
+        assert_eq!(weak.rating, PassphraseRating::Weak);
+        assert!(!weak.is_acceptable);
+
+        // Fair (>= 12 chars, 2 variety -> score 2)
+        let fair = evaluate_passphrase_strength("lowercase1234");
+        assert_eq!(fair.rating, PassphraseRating::Fair);
+        assert_eq!(fair.score, 2);
+        assert!(fair.is_acceptable);
+
+        // Good (>= 12 chars, 3 variety)
+        let good = evaluate_passphrase_strength("Password1234");
+        assert_eq!(good.rating, PassphraseRating::Good);
+        assert_eq!(good.score, 3);
+        assert!(good.is_acceptable);
+
+        // Strong (>= 14 chars, all 4 variety)
+        let strong = evaluate_passphrase_strength("SuperSecretVault!2026");
+        assert_eq!(strong.rating, PassphraseRating::Strong);
+        assert_eq!(strong.score, 4);
+        assert!(strong.is_acceptable);
     }
 }

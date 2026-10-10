@@ -41,7 +41,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1794051487;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -186125288;
 
 // Section: executor
 
@@ -2040,6 +2040,38 @@ fn wire__crate__api__client__create_object_from_payload_impl(
         },
     )
 }
+fn wire__crate__api__client__evaluate_passphrase_strength_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "evaluate_passphrase_strength",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_passphrase = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>(crate::api::client::evaluate_passphrase_strength(
+                    &api_passphrase,
+                ))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__client__format_bytes_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -2222,6 +2254,36 @@ fn wire__crate__api__simple__init_app_impl(
         },
     )
 }
+fn wire__crate__api__client__is_endpoint_secure_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "is_endpoint_secure",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_endpoint = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>(crate::api::client::is_endpoint_secure(&api_endpoint))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__client__object_metadata_format_size_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -2352,6 +2414,36 @@ fn wire__crate__api__client__resolve_screen_mode_impl(
         },
     )
 }
+fn wire__crate__api__client__validate_bucket_name_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "validate_bucket_name",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_name = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, String>((move || {
+                let output_ok = crate::api::client::validate_bucket_name(&api_name)?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__client__validate_endpoint_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -2377,6 +2469,36 @@ fn wire__crate__api__client__validate_endpoint_impl(
             deserializer.end();
             transform_result_sse::<_, String>((move || {
                 let output_ok = crate::api::client::validate_endpoint(&api_endpoint)?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__client__validate_object_key_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "validate_object_key",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_key = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, String>((move || {
+                let output_ok = crate::api::client::validate_object_key(&api_key)?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -2683,6 +2805,36 @@ impl SseDecode for Option<u64> {
     }
 }
 
+impl SseDecode for crate::api::client::PassphraseRating {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::client::PassphraseRating::Weak,
+            1 => crate::api::client::PassphraseRating::Fair,
+            2 => crate::api::client::PassphraseRating::Good,
+            3 => crate::api::client::PassphraseRating::Strong,
+            _ => unreachable!("Invalid variant for PassphraseRating: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::api::client::PassphraseStrengthInfo {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_rating = <crate::api::client::PassphraseRating>::sse_decode(deserializer);
+        let mut var_score = <u8>::sse_decode(deserializer);
+        let mut var_feedback = <String>::sse_decode(deserializer);
+        let mut var_isAcceptable = <bool>::sse_decode(deserializer);
+        return crate::api::client::PassphraseStrengthInfo {
+            rating: var_rating,
+            score: var_score,
+            feedback: var_feedback,
+            is_acceptable: var_isAcceptable,
+        };
+    }
+}
+
 impl SseDecode for crate::api::client::StorageQuotaInfo {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2759,7 +2911,7 @@ fn pde_ffi_dispatcher_primary_impl(
 ) {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        50 => wire__crate__api__simple__init_app_impl(port, ptr, rust_vec_len, data_len),
+        51 => wire__crate__api__simple__init_app_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -2926,20 +3078,26 @@ fn pde_ffi_dispatcher_sync_impl(
         44 => {
             wire__crate__api__client__create_object_from_payload_impl(ptr, rust_vec_len, data_len)
         }
-        45 => wire__crate__api__client__format_bytes_impl(ptr, rust_vec_len, data_len),
-        46 => wire__crate__api__client__get_all_preset_details_impl(ptr, rust_vec_len, data_len),
-        47 => {
+        45 => {
+            wire__crate__api__client__evaluate_passphrase_strength_impl(ptr, rust_vec_len, data_len)
+        }
+        46 => wire__crate__api__client__format_bytes_impl(ptr, rust_vec_len, data_len),
+        47 => wire__crate__api__client__get_all_preset_details_impl(ptr, rust_vec_len, data_len),
+        48 => {
             wire__crate__api__client__get_platform_downloads_dir_impl(ptr, rust_vec_len, data_len)
         }
-        48 => wire__crate__api__client__get_preset_details_impl(ptr, rust_vec_len, data_len),
-        49 => wire__crate__api__simple__greet_impl(ptr, rust_vec_len, data_len),
-        51 => {
+        49 => wire__crate__api__client__get_preset_details_impl(ptr, rust_vec_len, data_len),
+        50 => wire__crate__api__simple__greet_impl(ptr, rust_vec_len, data_len),
+        52 => wire__crate__api__client__is_endpoint_secure_impl(ptr, rust_vec_len, data_len),
+        53 => {
             wire__crate__api__client__object_metadata_format_size_impl(ptr, rust_vec_len, data_len)
         }
-        52 => wire__crate__api__client__parse_metrics_response_impl(ptr, rust_vec_len, data_len),
-        53 => wire__crate__api__client__resolve_design_system_impl(ptr, rust_vec_len, data_len),
-        54 => wire__crate__api__client__resolve_screen_mode_impl(ptr, rust_vec_len, data_len),
-        55 => wire__crate__api__client__validate_endpoint_impl(ptr, rust_vec_len, data_len),
+        54 => wire__crate__api__client__parse_metrics_response_impl(ptr, rust_vec_len, data_len),
+        55 => wire__crate__api__client__resolve_design_system_impl(ptr, rust_vec_len, data_len),
+        56 => wire__crate__api__client__resolve_screen_mode_impl(ptr, rust_vec_len, data_len),
+        57 => wire__crate__api__client__validate_bucket_name_impl(ptr, rust_vec_len, data_len),
+        58 => wire__crate__api__client__validate_endpoint_impl(ptr, rust_vec_len, data_len),
+        59 => wire__crate__api__client__validate_object_key_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -3187,6 +3345,52 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::client::ObjectMetadata>
     for crate::api::client::ObjectMetadata
 {
     fn into_into_dart(self) -> crate::api::client::ObjectMetadata {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::client::PassphraseRating {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Weak => 0.into_dart(),
+            Self::Fair => 1.into_dart(),
+            Self::Good => 2.into_dart(),
+            Self::Strong => 3.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::client::PassphraseRating
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::client::PassphraseRating>
+    for crate::api::client::PassphraseRating
+{
+    fn into_into_dart(self) -> crate::api::client::PassphraseRating {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::client::PassphraseStrengthInfo {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.rating.into_into_dart().into_dart(),
+            self.score.into_into_dart().into_dart(),
+            self.feedback.into_into_dart().into_dart(),
+            self.is_acceptable.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::client::PassphraseStrengthInfo
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::client::PassphraseStrengthInfo>
+    for crate::api::client::PassphraseStrengthInfo
+{
+    fn into_into_dart(self) -> crate::api::client::PassphraseStrengthInfo {
         self
     }
 }
@@ -3470,6 +3674,34 @@ impl SseEncode for Option<u64> {
         if let Some(value) = self {
             <u64>::sse_encode(value, serializer);
         }
+    }
+}
+
+impl SseEncode for crate::api::client::PassphraseRating {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::client::PassphraseRating::Weak => 0,
+                crate::api::client::PassphraseRating::Fair => 1,
+                crate::api::client::PassphraseRating::Good => 2,
+                crate::api::client::PassphraseRating::Strong => 3,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
+impl SseEncode for crate::api::client::PassphraseStrengthInfo {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <crate::api::client::PassphraseRating>::sse_encode(self.rating, serializer);
+        <u8>::sse_encode(self.score, serializer);
+        <String>::sse_encode(self.feedback, serializer);
+        <bool>::sse_encode(self.is_acceptable, serializer);
     }
 }
 

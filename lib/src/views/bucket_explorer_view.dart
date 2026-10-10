@@ -88,7 +88,11 @@ class _BucketExplorerViewState extends State<BucketExplorerView> {
               final name = nameCtrl.text.trim();
               if (name.isNotEmpty) {
                 try {
-                  widget.session.addBucket(name: name);
+                  validateBucketName(name: name);
+                  final created = widget.session.addBucket(name: name);
+                  if (!created) {
+                    throw 'Bucket $name already exists or could not be added.';
+                  }
                   _loadStateFromRust();
                   if (mounted) {
                     AppAccessibility.announce(context, 'Bucket $name created and selected');
@@ -99,7 +103,7 @@ class _BucketExplorerViewState extends State<BucketExplorerView> {
                 } catch (e) {
                   if (ctx.mounted) {
                     ScaffoldMessenger.of(ctx).showSnackBar(
-                      SnackBar(content: Text('Error adding bucket: $e'), backgroundColor: Colors.red),
+                      SnackBar(content: Text('Invalid bucket: $e'), backgroundColor: Colors.red),
                     );
                   }
                 }

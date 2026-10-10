@@ -8,10 +8,25 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `extract_metric_val`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 void validateEndpoint({required String endpoint}) =>
     RustLib.instance.api.crateApiClientValidateEndpoint(endpoint: endpoint);
+
+bool isEndpointSecure({required String endpoint}) =>
+    RustLib.instance.api.crateApiClientIsEndpointSecure(endpoint: endpoint);
+
+void validateBucketName({required String name}) =>
+    RustLib.instance.api.crateApiClientValidateBucketName(name: name);
+
+void validateObjectKey({required String key}) =>
+    RustLib.instance.api.crateApiClientValidateObjectKey(key: key);
+
+PassphraseStrengthInfo evaluatePassphraseStrength({
+  required String passphrase,
+}) => RustLib.instance.api.crateApiClientEvaluatePassphraseStrength(
+  passphrase: passphrase,
+);
 
 ConnectionStatus parseMetricsResponse({
   required int statusCode,
@@ -306,6 +321,39 @@ class ObjectMetadata {
           dataMap == other.dataMap &&
           batchOffset == other.batchOffset &&
           fileLength == other.fileLength;
+}
+
+enum PassphraseRating { weak, fair, good, strong }
+
+class PassphraseStrengthInfo {
+  final PassphraseRating rating;
+  final int score;
+  final String feedback;
+  final bool isAcceptable;
+
+  const PassphraseStrengthInfo({
+    required this.rating,
+    required this.score,
+    required this.feedback,
+    required this.isAcceptable,
+  });
+
+  @override
+  int get hashCode =>
+      rating.hashCode ^
+      score.hashCode ^
+      feedback.hashCode ^
+      isAcceptable.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PassphraseStrengthInfo &&
+          runtimeType == other.runtimeType &&
+          rating == other.rating &&
+          score == other.score &&
+          feedback == other.feedback &&
+          isAcceptable == other.isAcceptable;
 }
 
 class StorageQuotaInfo {
