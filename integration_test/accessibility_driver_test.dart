@@ -206,6 +206,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
+      final offlineBtn = find.byKey(const Key('btn_offline_demo'));
+      if (offlineBtn.evaluate().isNotEmpty) {
+        await tester.ensureVisible(offlineBtn);
+        await tester.tap(offlineBtn);
+        await tester.pumpAndSettle();
+      }
+
       // Explorer under 2.0x scale
       expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
       expect(tester.takeException(), isNull);

@@ -22,9 +22,32 @@ abstract class S3NomiPayload implements RustOpaqueInterface {
   /// Performs in-place ChaCha20-Poly1305 decryption on the buffer.
   void decryptChacha20({required U8Array32 key, required U8Array12 nonce});
 
+  /// Performs zero-knowledge ChaCha20-Poly1305 in-place decryption using a key derived
+  /// from the vault passphrase and the specified 12-byte nonce, securely zeroizing the key.
+  void decryptWithPassphrase({
+    required String passphrase,
+    required U8Array12 nonce,
+  });
+
+  /// Derives a cryptographically secure 256-bit AEAD key from a passphrase using BLAKE3 KDF.
+  static U8Array32 deriveKeyFromPassphrase({required String passphrase}) =>
+      RustLib.instance.api.crateApiPayloadS3NomiPayloadDeriveKeyFromPassphrase(
+        passphrase: passphrase,
+      );
+
   /// Performs in-place zero-knowledge ChaCha20-Poly1305 encryption on the buffer.
   /// Appends the 16-byte Poly1305 MAC tag to the payload.
   void encryptChacha20({required U8Array32 key, required U8Array12 nonce});
+
+  /// Performs zero-knowledge ChaCha20-Poly1305 in-place encryption using a key derived
+  /// from the vault passphrase and a fresh CSPRNG nonce.
+  /// Returns the 12-byte nonce (which must be stored alongside the ciphertext),
+  /// and securely zeroizes the derived key in memory.
+  U8Array12 encryptWithPassphrase({required String passphrase});
+
+  /// Generates a cryptographically secure 96-bit (12-byte) nonce using CSPRNG.
+  static U8Array12 generateNonce() =>
+      RustLib.instance.api.crateApiPayloadS3NomiPayloadGenerateNonce();
 
   /// Extract raw bytes to Dart only when explicitly needed.
   Uint8List intoBytes();

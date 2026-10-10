@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ConnectionConfig {
     pub endpoint: String,
     pub tenant: String,
@@ -8,6 +8,37 @@ pub struct ConnectionConfig {
     pub access_key: String,
     pub secret_key: String,
     pub passphrase: String,
+}
+
+impl std::fmt::Debug for ConnectionConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionConfig")
+            .field("endpoint", &self.endpoint)
+            .field("tenant", &self.tenant)
+            .field("bucket", &self.bucket)
+            .field("access_key", &self.access_key)
+            .field("secret_key", &"***REDACTED***")
+            .field("passphrase", &"***REDACTED***")
+            .finish()
+    }
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn validate_endpoint(endpoint: &str) -> Result<(), String> {
+    let trimmed = endpoint.trim();
+    if trimmed.is_empty() {
+        return Err("Endpoint cannot be empty".to_string());
+    }
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err("Endpoint must start with http:// or https://".to_string());
+    }
+    if trimmed.contains("169.254.169.254") {
+        return Err("Forbidden: Cloud metadata service IP (169.254.169.254) is rejected".to_string());
+    }
+    if trimmed.contains('\0') {
+        return Err("Forbidden: Endpoint contains null bytes".to_string());
+    }
+    Ok(())
 }
 
 impl ConnectionConfig {
@@ -37,7 +68,7 @@ impl ConnectionConfig {
 
     #[flutter_rust_bridge::frb(sync)]
     pub fn is_valid(&self) -> bool {
-        !self.endpoint.trim().is_empty()
+        validate_endpoint(&self.endpoint).is_ok()
             && !self.tenant.trim().is_empty()
             && !self.bucket.trim().is_empty()
             && !self.access_key.trim().is_empty()
@@ -523,16 +554,29 @@ impl S3nomiSession {
             return Err("Object key cannot be empty".to_string());
         }
 
+        let trimmed_target = target_path.trim();
+        if trimmed_target.is_empty() {
+            return Err("Target path cannot be empty".to_string());
+        }
+        if trimmed_target.contains("..") {
+            return Err("Path traversal error: target path cannot contain '..' segments".to_string());
+        }
+        if trimmed_target.contains('\0') {
+            return Err("Path traversal error: target path cannot contain null bytes".to_string());
+        }
+
         let obj = self
             .objects
             .iter()
             .find(|o| o.key == trimmed_key)
             .ok_or_else(|| format!("Object '{trimmed_key}' not found in bucket '{}'", self.current_bucket))?;
 
-        let file_path = std::path::Path::new(&target_path);
+        let file_path = std::path::Path::new(trimmed_target);
         if let Some(parent) = file_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create parent directory: {e}"))?;
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create parent directory: {e}"))?;
+            }
         }
 
         let content = format!(
@@ -557,7 +601,8 @@ impl S3nomiSession {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or(trimmed_key);
-        let target = std::path::Path::new(&dl_dir).join(safe_filename);
+        let sanitized = safe_filename.replace(['/', '\\'], "_");
+        let target = std::path::Path::new(&dl_dir).join(sanitized);
         self.download_object_to_path(key, target.to_string_lossy().to_string())
     }
 
@@ -619,6 +664,20 @@ mod tests {
         let mut partial5 = auto.clone();
         partial5.secret_key = "".to_string();
         assert!(!partial5.is_valid());
+
+        // Credential redaction in Debug
+        let debug_str = format!("{:?}", auto);
+        assert!(!debug_str.contains("TEST_SECRET_KEY_3dqSUgSg4JECIdmEvA5"));
+        assert!(!debug_str.contains("MasterVaultPassphrase!2026"));
+        assert!(debug_str.contains("***REDACTED***"));
+
+        // validate_endpoint branches
+        assert!(validate_endpoint("http://127.0.0.1:8080").is_ok());
+        assert!(validate_endpoint("https://s3nomi.example.com").is_ok());
+        assert!(validate_endpoint("").is_err());
+        assert!(validate_endpoint("ftp://example.com").is_err());
+        assert!(validate_endpoint("http://169.254.169.254/latest").is_err());
+        assert!(validate_endpoint("http://localhost:8080\0bad").is_err());
     }
 
     #[test]
@@ -907,6 +966,30 @@ mod tests {
         let empty_key = session.download_object_to_downloads_folder("   ".to_string());
         assert!(empty_key.is_err());
         assert!(empty_key.unwrap_err().contains("cannot be empty"));
+
+        // Test path traversal rejection
+        let traversal = session.download_object_to_path(
+            "welcome_package.bin".to_string(),
+            "../../etc/passwd".to_string(),
+        );
+        assert!(traversal.is_err());
+        assert!(traversal.unwrap_err().contains("Path traversal error"));
+
+        // Test null byte rejection
+        let null_path = session.download_object_to_path(
+            "welcome_package.bin".to_string(),
+            "/tmp/file\0evil".to_string(),
+        );
+        assert!(null_path.is_err());
+        assert!(null_path.unwrap_err().contains("null bytes"));
+
+        // Test empty target rejection
+        let empty_target = session.download_object_to_path(
+            "welcome_package.bin".to_string(),
+            "   ".to_string(),
+        );
+        assert!(empty_target.is_err());
+        assert!(empty_target.unwrap_err().contains("Target path cannot be empty"));
     }
 
     #[test]

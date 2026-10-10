@@ -150,10 +150,12 @@ class _BucketExplorerViewState extends State<BucketExplorerView> {
   }
 
   void _showUploadDialog() {
+    final cfg = widget.session.getConfig();
     showDialog(
       context: context,
       builder: (ctx) => UploadDialog(
         bucket: _selectedBucket,
+        passphrase: cfg.passphrase,
         onUploaded: (newItem) {
           try {
             widget.session.addObject(item: newItem);

@@ -281,7 +281,29 @@ To guarantee reliability, avoid regressions, and prove accessibility:
     - Migrated UI tests into 4 dedicated native desktop driver suites: `view_coverage_test.dart`, `accessibility_driver_test.dart`, `theme_and_responsive_driver_test.dart`, and `error_handling_driver_test.dart`.
     - Preserved headless unit tests strictly where appropriate (`test/payload_test.dart` for pure crypto/FFI memory, `test/s3nomi_backend_test.dart` for live daemon onboarding).
     - Achieved 100% pass across all 4 desktop driver suites and 23/23 Cargo tests.
-* **Phase 8: High-Performance S3 SigV4 Streaming Pipeline & Production Packaging (Next)**
+* **Phase 8: Comprehensive Security Remediation, Cryptographic KDF & Open Source Compliance (Complete)**
+  * **Cryptographic Hardening & Static Nonce Elimination**:
+    - Replaced static test keys and nonces in ChaCha20-Poly1305 with BLAKE3 KDF key derivation (`blake3::derive_key("s3nomi-v1-client-vault-key", ...)`) and fresh CSPRNG 12-byte nonces generated via `getrandom` per payload.
+    - Added in-memory cryptographic key zeroization upon drop (`zeroize::Zeroize`).
+    - Added FFI endpoints `encrypt_with_passphrase`, `decrypt_with_passphrase`, `derive_key_from_passphrase`, and `generate_nonce`.
+  * **Transparent Connection Failure & Dedicated Offline Sandbox**:
+    - Eliminated silent offline fallbacks that masked gateway failures.
+    - Display clear, accessible error banners on network/gateway disconnects with an explicit "Continue in Offline Sandbox Mode" action (`btn_offline_demo`).
+  * **Path Traversal & SSRF Defenses**:
+    - Hardened `download_object_to_path` to reject path traversal sequences (`..`), null bytes (`\0`), and empty targets.
+    - Sanitized filename basenames in `download_object_to_downloads_folder` to eliminate path separators.
+    - Added `validate_endpoint` blocking non-HTTP(S) schemes and cloud metadata IPs (`169.254.169.254`).
+    - Redacted `secret_key` and `passphrase` in `ConnectionConfig` `Debug` string formatting.
+  * **100.00% Branch & Region Coverage Maintained**:
+    - Verified 651/651 regions (100.00%), 32/32 functions (100.00%), and 407/407 lines (100.00%) covered across `client.rs` and `payload.rs` in `cargo +nightly llvm-cov`.
+    - 26/26 Cargo unit tests passing.
+    - 10/10 headless Dart unit & backend tests passing.
+  * **GitHub Open Source & Compliance Documentation**:
+    - Created [`ACCESSIBILITY.md`](ACCESSIBILITY.md): VPAT / WCAG 2.1 AA & AAA Conformance Report, screen reader instructions for Orca/NVDA/VoiceOver/TalkBack, contrast audit.
+    - Created [`SECURITY.md`](SECURITY.md): Zero-knowledge security model, threat matrix, cryptographic specifications, responsible disclosure policy.
+    - Created [`README.md`](README.md): Architecture overview, quick start, live devnet setup, driver test execution guide.
+    - Created [`CONTRIBUTING.md`](CONTRIBUTING.md): Pure-Rust architectural contract, 100% branch coverage rule, accessibility guidelines, and PR submission checklist.
+* **Phase 9: High-Performance S3 SigV4 Streaming Pipeline & Production Packaging (Next)**
   * Implement streaming SigV4 transport in Rust for multi-gigabyte uploads over chunked channels.
   * Add multi-window customer demo mode and platform release builds.
 

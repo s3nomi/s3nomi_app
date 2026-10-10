@@ -93,5 +93,29 @@ void main() {
         equals('d74981efa70a0c880b8d8c1985d075dbcbf679b99a5f9914e5aaf96b831a9e24'),
       );
     });
+
+    test('Passphrase encryption with fresh CSPRNG nonce and BLAKE3 KDF roundtrip', () {
+      final raw = Uint8List.fromList(List.filled(4096, 88));
+      final payload = S3NomiPayload(data: raw);
+      const passphrase = 'UltraSecureVaultPassphrase!2026';
+
+      // Verify KDF consistency and CSPRNG nonce uniqueness across bridge
+      final key1 = S3NomiPayload.deriveKeyFromPassphrase(passphrase: passphrase);
+      final key2 = S3NomiPayload.deriveKeyFromPassphrase(passphrase: passphrase);
+      expect(key1, equals(key2));
+
+      final nonce1 = S3NomiPayload.generateNonce();
+      final nonce2 = S3NomiPayload.generateNonce();
+      expect(nonce1, isNot(equals(nonce2)));
+
+      // Encrypt with passphrase
+      final nonce = payload.encryptWithPassphrase(passphrase: passphrase);
+      expect(payload.isEntropyValid(), isTrue);
+      expect(payload.computeEntropy(), greaterThanOrEqualTo(7.9));
+
+      // Decrypt with passphrase and nonce
+      payload.decryptWithPassphrase(passphrase: passphrase, nonce: nonce);
+      expect(payload.intoBytes(), equals(raw));
+    });
   });
 }

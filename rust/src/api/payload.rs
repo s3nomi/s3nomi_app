@@ -1,6 +1,7 @@
 use chacha20poly1305::aead::{AeadInPlace, KeyInit};
 use chacha20poly1305::ChaCha20Poly1305;
 use flutter_rust_bridge::frb;
+use zeroize::Zeroize;
 
 /// In-memory payload buffer held entirely on the Rust heap (or WASM linear memory).
 /// Wrapped as RustAutoOpaque so that large file chunks, ciphertexts, and buffers
@@ -83,6 +84,43 @@ impl S3nomiPayload {
     #[frb(sync)]
     pub fn blake3_digest(&self) -> String {
         blake3::hash(&self.data).to_hex().to_string()
+    }
+
+    /// Derives a cryptographically secure 256-bit AEAD key from a passphrase using BLAKE3 KDF.
+    #[frb(sync)]
+    pub fn derive_key_from_passphrase(passphrase: &str) -> [u8; 32] {
+        blake3::derive_key("s3nomi-v1-client-vault-key", passphrase.as_bytes())
+    }
+
+    /// Generates a cryptographically secure 96-bit (12-byte) nonce using CSPRNG.
+    #[frb(sync)]
+    pub fn generate_nonce() -> Result<[u8; 12], String> {
+        let mut nonce = [0u8; 12];
+        getrandom::getrandom(&mut nonce).map_err(|e| format!("Failed to generate CSPRNG nonce: {e}"))?;
+        Ok(nonce)
+    }
+
+    /// Performs zero-knowledge ChaCha20-Poly1305 in-place encryption using a key derived
+    /// from the vault passphrase and a fresh CSPRNG nonce.
+    /// Returns the 12-byte nonce (which must be stored alongside the ciphertext),
+    /// and securely zeroizes the derived key in memory.
+    #[frb(sync)]
+    pub fn encrypt_with_passphrase(&mut self, passphrase: &str) -> Result<[u8; 12], String> {
+        let mut key = Self::derive_key_from_passphrase(passphrase);
+        let nonce = Self::generate_nonce()?;
+        let res = self.encrypt_chacha20(key, nonce);
+        key.zeroize();
+        res.map(|_| nonce)
+    }
+
+    /// Performs zero-knowledge ChaCha20-Poly1305 in-place decryption using a key derived
+    /// from the vault passphrase and the specified 12-byte nonce, securely zeroizing the key.
+    #[frb(sync)]
+    pub fn decrypt_with_passphrase(&mut self, passphrase: &str, nonce: [u8; 12]) -> Result<(), String> {
+        let mut key = Self::derive_key_from_passphrase(passphrase);
+        let res = self.decrypt_chacha20(key, nonce);
+        key.zeroize();
+        res
     }
 
     /// Performs in-place zero-knowledge ChaCha20-Poly1305 encryption on the buffer.
@@ -260,6 +298,52 @@ mod tests {
         let huge_slice = payload.slice_chunk(2, usize::MAX);
         assert!(huge_slice.is_ok());
         assert_eq!(huge_slice.unwrap().len(), 3);
+    }
+
+    #[test]
+    fn test_passphrase_encryption_and_csprng_nonce() {
+        let plaintext = b"Confidential customer records to be stored zero-knowledge on Autonomi via S3nomi";
+        let mut payload = S3nomiPayload::new(plaintext.to_vec());
+        let passphrase = "CorrectHorseBatteryStaple!2026";
+
+        // Encrypt using key derived from passphrase + fresh CSPRNG nonce
+        let nonce = payload.encrypt_with_passphrase(passphrase).expect("encrypt with passphrase");
+        assert_eq!(nonce.len(), 12);
+        let ciphertext = payload.into_bytes();
+        assert_ne!(ciphertext, plaintext);
+
+        // Recreate payload from ciphertext and decrypt with matching passphrase and nonce
+        let mut ciphertext_payload = S3nomiPayload::new(ciphertext);
+        ciphertext_payload
+            .decrypt_with_passphrase(passphrase, nonce)
+            .expect("decrypt with passphrase");
+        assert_eq!(ciphertext_payload.into_bytes(), plaintext);
+    }
+
+    #[test]
+    fn test_passphrase_decryption_failure_with_wrong_passphrase() {
+        let mut payload = S3nomiPayload::new(b"Top secret vault data".to_vec());
+        let nonce = payload
+            .encrypt_with_passphrase("CorrectPassphrase123")
+            .expect("encrypt");
+
+        // Attempt decryption with incorrect passphrase
+        let err = payload.decrypt_with_passphrase("WrongPassphrase456", nonce);
+        assert!(err.is_err());
+        assert!(err.unwrap_err().contains("Decryption failure"));
+    }
+
+    #[test]
+    fn test_derive_key_and_nonce_properties() {
+        let key1 = S3nomiPayload::derive_key_from_passphrase("VaultPassword");
+        let key2 = S3nomiPayload::derive_key_from_passphrase("VaultPassword");
+        let key3 = S3nomiPayload::derive_key_from_passphrase("DifferentPassword");
+        assert_eq!(key1, key2);
+        assert_ne!(key1, key3);
+
+        let nonce1 = S3nomiPayload::generate_nonce().expect("nonce 1");
+        let nonce2 = S3nomiPayload::generate_nonce().expect("nonce 2");
+        assert_ne!(nonce1, nonce2, "CSPRNG nonces must be uniquely generated");
     }
 }
 

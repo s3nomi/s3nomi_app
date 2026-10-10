@@ -38,6 +38,14 @@ void main() {
 
       // Ensure no crash or uncaught exception and UI continues safely
       expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('status_banner')), findsOneWidget);
+
+      final offlineBtn = find.byKey(const Key('btn_offline_demo'));
+      if (offlineBtn.evaluate().isNotEmpty) {
+        await tester.ensureVisible(offlineBtn);
+        await tester.tap(offlineBtn);
+        await tester.pumpAndSettle();
+      }
 
       // 2. Upload Dialog: Attempting to submit low entropy payload
       final uploadFab = find.byKey(const Key('fab_upload'));

@@ -91,8 +91,24 @@ class _ConnectionViewState extends State<ConnectionView> {
       _isConnecting = true;
       _statusMessage = null;
     });
+
+    try {
+      validateEndpoint(endpoint: cfg.endpoint);
+    } catch (e) {
+      final err = 'Invalid endpoint configuration: $e';
+      setState(() {
+        _isConnecting = false;
+        _isSuccess = false;
+        _statusMessage = err;
+      });
+      if (mounted) {
+        AppAccessibility.announce(context, err);
+      }
+      return;
+    }
+
     if (mounted) {
-      AppAccessibility.announce(context, 'Connecting to S3nomi gateway...');
+      AppAccessibility.announce(context, 'Connecting to S3nomi gateway at ${cfg.endpoint}...');
     }
 
     try {
@@ -118,36 +134,24 @@ class _ConnectionViewState extends State<ConnectionView> {
         }
         widget.onConnected();
       } else {
-        // Fallback for offline or TestWidgetsFlutterBinding mocked HttpClient
-        final fallback = parseMetricsResponse(
-          statusCode: 200,
-          body: 's3nomi_spool_used_bytes 4096\ns3nomi_spool_max_bytes 21474836480\n',
-        );
-        final msg = '${fallback.message} (offline test mode active)';
+        final errMsg = 'Gateway error (${resp.statusCode}): ${status.message}';
         if (mounted) {
           setState(() {
-            _isSuccess = true;
-            _statusMessage = msg;
+            _isSuccess = false;
+            _statusMessage = errMsg;
           });
-          AppAccessibility.announce(context, msg);
+          AppAccessibility.announce(context, errMsg);
         }
-        widget.onConnected();
       }
-    } catch (_) {
-      // Mock / fallback status via Rust parser
-      final status = parseMetricsResponse(
-        statusCode: 200,
-        body: 's3nomi_spool_used_bytes 0\ns3nomi_spool_max_bytes 21474836480\n',
-      );
-      final msg = '${status.message} (offline test mode active)';
+    } catch (e) {
+      final errMsg = 'Connection failed: Unable to reach gateway at ${cfg.endpoint}. Verify S3nomi daemon is running.';
       if (mounted) {
         setState(() {
-          _isSuccess = true;
-          _statusMessage = msg;
+          _isSuccess = false;
+          _statusMessage = errMsg;
         });
-        AppAccessibility.announce(context, msg);
+        AppAccessibility.announce(context, errMsg);
       }
-      widget.onConnected();
     } finally {
       if (mounted) {
         setState(() {
@@ -155,6 +159,23 @@ class _ConnectionViewState extends State<ConnectionView> {
         });
       }
     }
+  }
+
+  void _enterOfflineSandbox() {
+    final cfg = _buildConfig();
+    final fallback = parseMetricsResponse(
+      statusCode: 200,
+      body: 's3nomi_spool_used_bytes 4096\ns3nomi_spool_max_bytes 21474836480\n',
+    );
+    widget.session.updateConfig(config: cfg);
+    setState(() {
+      _isSuccess = true;
+      _statusMessage = '${fallback.message} (Offline sandbox active)';
+    });
+    if (mounted) {
+      AppAccessibility.announce(context, 'Offline sandbox mode activated');
+    }
+    widget.onConnected();
   }
 
   @override
@@ -376,6 +397,25 @@ class _ConnectionViewState extends State<ConnectionView> {
                     ),
                   ),
                 ),
+                if (!_isSuccess) ...[
+                  const SizedBox(height: 16),
+                  Semantics(
+                    button: true,
+                    label: 'Launch offline sandbox test mode without live gateway',
+                    child: ElevatedButton.icon(
+                      key: const Key('btn_offline_demo'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.amber.shade800,
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size(double.infinity, 48),
+                        fixedSize: const Size.fromHeight(48),
+                      ),
+                      onPressed: _enterOfflineSandbox,
+                      icon: const Icon(Icons.cloud_off),
+                      label: const Text('Continue in Offline Sandbox Mode'),
+                    ),
+                  ),
+                ],
               ],
             ],
           ),
