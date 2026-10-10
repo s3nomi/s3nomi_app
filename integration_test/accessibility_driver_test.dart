@@ -65,12 +65,12 @@ void main() {
       expect(passSemantics.label, contains('Client-Side Master Passphrase'));
       expect(passSemantics.getSemanticsData().flagsCollection.isObscured, isTrue);
 
-      // Verify autofill button has minimum accessible size (>= 48dp)
-      final autofillSemantics = tester.getSemantics(find.byKey(const Key('btn_autofill')));
-      expect(autofillSemantics.label, contains('Autofill test credentials'));
-      expect(autofillSemantics.getSemanticsData().flagsCollection.isButton, isTrue);
-      final autofillSize = tester.getSize(find.byKey(const Key('btn_autofill')));
-      expect(autofillSize.height, greaterThanOrEqualTo(48.0));
+      // Verify start server button has minimum accessible size (>= 48dp)
+      final startServerSemantics = tester.getSemantics(find.byKey(const Key('btn_start_local_server')));
+      expect(startServerSemantics.label, contains('Start Local S3nomi Server'));
+      expect(startServerSemantics.getSemanticsData().flagsCollection.isButton, isTrue);
+      final startServerSize = tester.getSize(find.byKey(const Key('btn_start_local_server')));
+      expect(startServerSize.height, greaterThanOrEqualTo(48.0));
 
       // Verify connect button has minimum accessible size (>= 48dp)
       final connectSemantics = tester.getSemantics(find.byKey(const Key('btn_connect')));
@@ -196,22 +196,16 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('view_connection')), findsOneWidget);
 
-      // Autofill and connect under 2.0x text scale
-      await tester.ensureVisible(find.byKey(const Key('btn_autofill')));
-      await tester.tap(find.byKey(const Key('btn_autofill')));
-      await tester.pumpAndSettle();
-
+      // Trigger validation failure to instantly reveal offline fallback demo button
+      await tester.enterText(find.byKey(const Key('input_endpoint')), 'invalid-endpoint');
       await tester.ensureVisible(find.byKey(const Key('btn_connect')));
       await tester.tap(find.byKey(const Key('btn_connect')));
-      await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
-      final offlineBtn = find.byKey(const Key('btn_offline_demo'));
-      if (offlineBtn.evaluate().isNotEmpty) {
-        await tester.ensureVisible(offlineBtn);
-        await tester.tap(offlineBtn);
-        await tester.pumpAndSettle();
-      }
+      // Enter offline sandbox mode under 2.0x text scale
+      await tester.ensureVisible(find.byKey(const Key('btn_offline_demo')));
+      await tester.tap(find.byKey(const Key('btn_offline_demo')));
+      await tester.pumpAndSettle();
 
       // Explorer under 2.0x scale
       expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);

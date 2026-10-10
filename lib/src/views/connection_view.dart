@@ -64,25 +64,6 @@ class _ConnectionViewState extends State<ConnectionView> {
     super.dispose();
   }
 
-  void _autofillTestCredentials() {
-    final creds = ConnectionConfig.autofillTestCredentials();
-    setState(() {
-      _endpointCtrl.text = creds.endpoint;
-      _tenantCtrl.text = creds.tenant;
-      _bucketCtrl.text = creds.bucket;
-      _accessKeyCtrl.text = creds.accessKey;
-      _secretKeyCtrl.text = creds.secretKey;
-      _passphraseCtrl.text = creds.passphrase;
-    });
-    widget.session.updateConfig(config: creds);
-    if (mounted) {
-      AppAccessibility.announce(
-        context,
-        'Test credentials autofilled for tenant ${creds.tenant} and bucket ${creds.bucket}',
-      );
-    }
-  }
-
   Future<void> _startLocalServer() async {
     setState(() {
       _isStartingServer = true;
@@ -104,6 +85,8 @@ class _ConnectionViewState extends State<ConnectionView> {
         tenant: tenant,
         bucket: bucket,
       );
+
+      widget.session.setSpawnedServer(server: info);
 
       if (mounted) {
         setState(() {
@@ -498,48 +481,25 @@ class _ConnectionViewState extends State<ConnectionView> {
                 ),
               ),
               const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: Semantics(
-                      key: const Key('btn_autofill'),
-                      button: true,
-                      label: 'Autofill test credentials for local S3nomi Devnet',
-                      child: OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size(double.infinity, 48),
-                          fixedSize: const Size.fromHeight(48),
-                        ),
-                        onPressed: _autofillTestCredentials,
-                        icon: const Icon(Icons.auto_fix_high),
-                        label: const Text('Autofill Test'),
-                      ),
-                    ),
+              Semantics(
+                key: const Key('btn_connect'),
+                button: true,
+                label: _isConnecting ? 'Connecting to gateway in progress' : 'Connect to S3nomi Gateway',
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    minimumSize: const Size(double.infinity, 48),
+                    fixedSize: const Size.fromHeight(48),
                   ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Semantics(
-                      key: const Key('btn_connect'),
-                      button: true,
-                      label: _isConnecting ? 'Connecting to gateway in progress' : 'Connect to S3nomi Gateway',
-                      child: ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          minimumSize: const Size(double.infinity, 48),
-                          fixedSize: const Size.fromHeight(48),
-                        ),
-                        onPressed: _isConnecting ? null : _verifyConnection,
-                        icon: _isConnecting
-                            ? const SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : const Icon(Icons.login),
-                        label: const Text('Connect to Gateway'),
-                      ),
-                    ),
-                  ),
-                ],
+                  onPressed: _isConnecting ? null : _verifyConnection,
+                  icon: _isConnecting
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.login),
+                  label: const Text('Connect to Gateway'),
+                ),
               ),
               if (_statusMessage != null) ...[
                 const SizedBox(height: 20),

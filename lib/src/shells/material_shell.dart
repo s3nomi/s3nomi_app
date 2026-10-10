@@ -103,7 +103,7 @@ class _MaterialShellState extends State<MaterialShell> {
       _inspectingItem = null;
       _currentIndex = index;
     });
-    final names = ['Connection & Vault', 'Bucket Explorer', 'Durability Inspector'];
+    final names = ['Connection & Vault', 'Storage Explorer', 'Durability Inspector'];
     if (index < names.length && mounted) {
       AppAccessibility.announce(context, 'Navigated to ${names[index]}');
     }
@@ -257,7 +257,7 @@ class _MaterialShellState extends State<MaterialShell> {
                         key: Key('nav_explorer'),
                         icon: Icon(Icons.folder_outlined),
                         selectedIcon: Icon(Icons.folder),
-                        label: 'Bucket Explorer',
+                        label: 'Storage Explorer',
                       ),
                       NavigationDestination(
                         key: Key('nav_durability'),

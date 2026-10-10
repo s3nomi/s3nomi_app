@@ -1,3 +1,4 @@
+import 'dart:io' show ProcessSignal, exit;
 import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -62,6 +63,23 @@ Future<void> main() async {
 
   await RustLib.init();
   final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+
+  // Gracefully clean up database and shutdown server on process signals
+  if (!kIsWeb) {
+    try {
+      ProcessSignal.sigint.watch().listen((_) {
+        session.shutdownAndCleanupServer();
+        exit(0);
+      });
+      ProcessSignal.sigterm.watch().listen((_) {
+        session.shutdownAndCleanupServer();
+        exit(0);
+      });
+    } catch (_) {
+      // Signals not supported in headless test runners
+    }
+  }
+
   runApp(S3nomiApp(session: session));
 }
 
@@ -75,6 +93,26 @@ class S3nomiApp extends StatefulWidget {
 }
 
 class _S3nomiAppState extends State<S3nomiApp> {
+  late final AppLifecycleListener _lifecycleListener;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycleListener = AppLifecycleListener(
+      onExitRequested: () async {
+        widget.session.shutdownAndCleanupServer();
+        return AppExitResponse.exit;
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    widget.session.shutdownAndCleanupServer();
+    _lifecycleListener.dispose();
+    super.dispose();
+  }
+
   void _onThemeChanged() {
     setState(() {});
   }

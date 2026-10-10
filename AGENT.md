@@ -367,7 +367,31 @@ To guarantee reliability, avoid regressions, and prove accessibility:
   * **Multi-Shell Native Driver Verification**:
     - Enhanced `integration_test/view_coverage_test.dart` to actively exercise and interact with navigation and settings across all platform shells (`fluent_shell`, `cupertino_shell`, `material_shell`) against live running backend daemons.
     - Verified all 4 native Linux desktop driver suites passing with 100% success.
-* **Phase 12: High-Performance S3 SigV4 Streaming Pipeline & Production Packaging (Next)**
+* **Phase 12: Storage Explorer Renaming, In-Place Storage List Drop Target, Unified Upload FAB & Clean Server/DB Exit Shutdown (Complete)**
+  * **Removed Autofill Button & Enhanced Live Server Launch**:
+    - Eliminated obsolete `btn_autofill` from `ConnectionView` as `btn_start_local_server` automatically executes onboarding, provisions credentials, and prepopulates the connection form live.
+    - Expanded `btn_connect` to full width for enhanced accessibility and visual clarity.
+  * **Renamed "Bucket Explorer" to "Storage Explorer"**:
+    - Updated navigation labels, semantic announcements, empty states, and view headers across `MaterialShell`, `CupertinoShell`, `FluentShell`, and `DurabilityInspectorView`.
+    - Added `StorageExplorerView` as primary class with `typedef BucketExplorerView = StorageExplorerView` and both `view_storage_explorer` and `view_bucket_explorer` keys for 100% backwards compatibility.
+  * **Unified Upload FAB with Native File & Folder Pickers**:
+    - Eliminated redundant standalone browse buttons and replaced them with a single Floating Action Button (`fab_upload`).
+    - Tapping the FAB opens an accessible upload picker sheet (`sheet_upload_picker`) offering:
+      1. Native File Picker (`btn_pick_files`) via `FilePicker.pickFiles()`.
+      2. Native Directory Picker (`btn_pick_folder`) via `FilePicker.getDirectoryPath()` for recursive folder uploads.
+      3. Cryptographic Payload Studio (`btn_open_custom_payload`) for live Shannon entropy testing and slicing.
+  * **In-Place Drag & Drop Direct Over Storage Contents**:
+    - Removed standalone `card_drag_drop_zone` Card.
+    - Wrapped the active storage contents list (breadcrumbs, header, empty state, and folder/file items) inside `DropTarget`.
+    - Renders active visual border and indicator banner when dragging over the storage browser.
+    - On drop, automatically reads dropped files and recursively traverses dropped directories, uploading each object directly under the currently open S3 prefix (`_currentPrefix`) with zero-knowledge encryption ($H \ge 7.9$).
+  * **Automatic Server & Database Teardown on Application Exit**:
+    - Pure Rust Engine: Added `shutdown_and_cleanup_local_server(port, pid)` to terminate the gateway process and completely delete the run directory `/tmp/s3nomi_srv_{port}` along with `s3nomi.db`, SQLite WAL/SHM files, and spool caches.
+    - Session Lifecycle Tracking: `S3nomiSession.set_spawned_server` tracks if the server was started by the app; `shutdown_and_cleanup_server` safely stops and purges the DB *only if* the gateway was started by the app.
+    - Flutter Exit Handling: Registered `AppLifecycleListener(onExitRequested: ...)` in `S3nomiApp` and POSIX signal handlers (`ProcessSignal.sigint`, `ProcessSignal.sigterm`) in `main.dart` to guarantee full cleanup on exit, window close, or process termination.
+    - Pure-Rust 100.00% Coverage: Maintained 1,396 / 1,396 regions (100.00%), 52 / 52 functions (100.00%), and 936 / 936 lines (100.00%) in `cargo +nightly llvm-cov` across 36 tests.
+    - Verified 100% pass across all 4 Linux driver test suites and all 10 headless tests.
+* **Phase 13: High-Performance S3 SigV4 Streaming Pipeline & Production Packaging (Next)**
   * Implement streaming SigV4 transport in Rust for multi-gigabyte uploads over chunked channels.
   * Add multi-window customer demo mode and platform release packaging.
 

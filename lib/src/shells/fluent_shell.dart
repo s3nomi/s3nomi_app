@@ -169,7 +169,7 @@ class _FluentShellState extends State<FluentShell> {
                       _inspectingItem = null;
                       _currentIndex = index;
                     });
-                    final names = ['Connection & Vault', 'Bucket Explorer', 'Durability Inspector'];
+                    final names = ['Connection & Vault', 'Storage Explorer', 'Durability Inspector'];
                     if (index < names.length && mounted) {
                       AppAccessibility.announce(context, 'Navigated to ${names[index]}');
                     }
@@ -193,7 +193,7 @@ class _FluentShellState extends State<FluentShell> {
                     PaneItem(
                       key: const Key('nav_explorer'),
                       icon: const Icon(FluentIcons.folder),
-                      title: const Text('Bucket Explorer'),
+                      title: const Text('Storage Explorer'),
                       body: Material(
                         type: MaterialType.transparency,
                         child: BucketExplorerView(

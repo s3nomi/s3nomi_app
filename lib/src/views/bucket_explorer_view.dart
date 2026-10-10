@@ -1,24 +1,30 @@
+import 'dart:io';
 import 'package:desktop_drop/desktop_drop.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import '../rust/api/client.dart';
+import '../rust/api/payload.dart';
 import '../utils/accessibility.dart';
 import 'upload_dialog.dart';
 
-class BucketExplorerView extends StatefulWidget {
+typedef BucketExplorerView = StorageExplorerView;
+
+class StorageExplorerView extends StatefulWidget {
   final S3NomiSession session;
   final Function(ObjectMetadata item) onInspectDurability;
 
-  const BucketExplorerView({
+  const StorageExplorerView({
     super.key,
     required this.session,
     required this.onInspectDurability,
   });
 
   @override
-  State<BucketExplorerView> createState() => _BucketExplorerViewState();
+  State<StorageExplorerView> createState() => _StorageExplorerViewState();
 }
 
-class _BucketExplorerViewState extends State<BucketExplorerView> {
+class _StorageExplorerViewState extends State<StorageExplorerView> {
   late List<String> _buckets;
   List<String> _subfolders = [];
   List<ObjectMetadata> _files = [];
@@ -321,6 +327,175 @@ class _BucketExplorerViewState extends State<BucketExplorerView> {
     );
   }
 
+  Future<void> _uploadBytes(String targetKey, Uint8List rawBytes) async {
+    validateObjectKey(key: targetKey);
+    final cfg = widget.session.getConfig();
+    final pass = cfg.passphrase.isNotEmpty ? cfg.passphrase : 'MasterVaultPassphrase!2026';
+
+    final payload = S3NomiPayload(data: rawBytes.isEmpty ? Uint8List(1) : rawBytes);
+    payload.encryptWithPassphrase(passphrase: pass);
+
+    final item = createObjectFromPayload(
+      key: targetKey,
+      payloadLen: payload.len(),
+      blake3Hash: payload.blake3Digest(),
+      epochMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    widget.session.addObject(item: item);
+  }
+
+  Future<int> _uploadDirectoryRecursive(String dirPath, String baseDirName) async {
+    final dir = Directory(dirPath);
+    if (!dir.existsSync()) return 0;
+
+    // Create root folder marker in S3
+    final rootFolderKey = '$_currentPrefix$baseDirName/';
+    widget.session.createFolder(folderPath: rootFolderKey);
+
+    int uploadedCount = 0;
+    final entities = dir.listSync(recursive: true);
+    for (final entity in entities) {
+      final relPath = entity.path.substring(dirPath.length).replaceAll(r'\', '/');
+      final cleanRelPath = relPath.startsWith('/') ? relPath.substring(1) : relPath;
+      if (cleanRelPath.isEmpty) continue;
+
+      if (entity is Directory) {
+        final folderKey = '$_currentPrefix$baseDirName/$cleanRelPath/';
+        widget.session.createFolder(folderPath: folderKey);
+      } else if (entity is File) {
+        final fileKey = '$_currentPrefix$baseDirName/$cleanRelPath';
+        try {
+          final bytes = entity.readAsBytesSync();
+          await _uploadBytes(fileKey, bytes);
+          uploadedCount++;
+        } catch (e) {
+          debugPrint('Error uploading file $fileKey: $e');
+        }
+      }
+    }
+    return uploadedCount;
+  }
+
+  Future<void> _pickFiles() async {
+    try {
+      final files = await FilePicker.pickFiles();
+      if (files.isEmpty) return;
+
+      int count = 0;
+      for (final file in files) {
+        final bytes = await file.xFile.readAsBytes();
+        final targetKey = '$_currentPrefix${file.name}';
+        await _uploadBytes(targetKey, bytes);
+        count++;
+      }
+
+      _loadStateFromRust();
+      if (mounted && count > 0) {
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text('Uploaded $count file(s) into "$_currentPrefix"'),
+            backgroundColor: Colors.green,
+          ),
+        );
+        AppAccessibility.announce(context, 'Uploaded $count file(s) into current directory');
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('File picker upload error: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
+  Future<void> _pickFolder() async {
+    try {
+      final selectedDirectory = await FilePicker.getDirectoryPath();
+      if (selectedDirectory == null) return;
+
+      final dir = Directory(selectedDirectory);
+      if (!await dir.exists()) return;
+
+      final baseDirName = dir.uri.pathSegments.where((s) => s.isNotEmpty).last;
+      final count = await _uploadDirectoryRecursive(dir.path, baseDirName);
+
+      _loadStateFromRust();
+      if (mounted && count > 0) {
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text('Uploaded folder "$baseDirName" ($count files) into "$_currentPrefix"'),
+            backgroundColor: Colors.green,
+          ),
+        );
+        AppAccessibility.announce(context, 'Uploaded folder $baseDirName with $count files');
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Folder picker upload error: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
+  void _openUploadPickerMenu() {
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Wrap(
+          key: const Key('sheet_upload_picker'),
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Text(
+                'Upload to ${_currentPrefix.isEmpty ? _selectedBucket : "$_selectedBucket/$_currentPrefix"}',
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+              ),
+            ),
+            const Divider(),
+            ListTile(
+              key: const Key('btn_pick_files'),
+              leading: const Icon(Icons.upload_file, color: Colors.blueAccent),
+              title: const Text('Upload File(s)'),
+              subtitle: const Text('Pick one or more files from your device to upload'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _pickFiles();
+              },
+            ),
+            ListTile(
+              key: const Key('btn_pick_folder'),
+              leading: const Icon(Icons.drive_folder_upload, color: Colors.amber),
+              title: const Text('Upload Folder'),
+              subtitle: const Text('Pick an entire directory to upload recursively'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _pickFolder();
+              },
+            ),
+            ListTile(
+              key: const Key('btn_open_custom_payload'),
+              leading: const Icon(Icons.security, color: Colors.teal),
+              title: const Text('Cryptographic Payload Studio'),
+              subtitle: const Text('Live Shannon entropy gauge, ChaCha20 encryption & slicing'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _showUploadDialog();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _downloadObject(String key) {
     try {
       final savedPath = widget.session.downloadObjectToDownloadsFolder(key: key);
@@ -599,8 +774,9 @@ class _BucketExplorerViewState extends State<BucketExplorerView> {
     final isDesktop = screenMode == AppScreenMode.desktopTablet;
 
     return Scaffold(
-      key: const Key('view_bucket_explorer'),
+      key: const Key('view_storage_explorer'),
       body: SingleChildScrollView(
+        key: const Key('view_bucket_explorer'),
         padding: const EdgeInsets.fromLTRB(24, 24, 24, 100),
         child: Center(
           child: ConstrainedBox(
@@ -686,114 +862,6 @@ class _BucketExplorerViewState extends State<BucketExplorerView> {
                 ),
                 const SizedBox(height: 16),
 
-                // Multi-Window Drag and Drop Target Card
-                DropTarget(
-                  onDragEntered: (detail) => setState(() => _isDragging = true),
-                  onDragExited: (detail) => setState(() => _isDragging = false),
-                  onDragDone: (detail) async {
-                    setState(() => _isDragging = false);
-                    final messenger = ScaffoldMessenger.of(context);
-                    for (final file in detail.files) {
-                      try {
-                        final bytes = await file.readAsBytes();
-                        final targetKey = _currentPrefix.isNotEmpty
-                            ? '$_currentPrefix${file.name}'
-                            : file.name;
-                        final obj = createObjectFromPayload(
-                          key: targetKey,
-                          payloadLen: BigInt.from(bytes.length),
-                          blake3Hash: 'blake3_dropped_${file.name.hashCode.toRadixString(16)}',
-                          epochMs: DateTime.now().millisecondsSinceEpoch,
-                        );
-                        widget.session.addObject(item: obj);
-                      } catch (e) {
-                        debugPrint('Error reading dropped file: $e');
-                      }
-                    }
-                    _loadStateFromRust();
-                    if (!context.mounted) return;
-                    messenger.hideCurrentSnackBar();
-                    messenger.showSnackBar(
-                      SnackBar(
-                        key: const Key('snackbar_drop_success'),
-                        content: Text('Uploaded ${detail.files.length} file(s) via desktop drag-and-drop!'),
-                        backgroundColor: Colors.green,
-                      ),
-                    );
-                    AppAccessibility.announce(
-                      context,
-                      'Uploaded ${detail.files.length} file(s) via desktop drag-and-drop',
-                    );
-                  },
-                  child: Card(
-                    key: const Key('card_drag_drop_zone'),
-                    elevation: _isDragging ? 4 : 0,
-                    color: _isDragging
-                        ? Theme.of(context).colorScheme.primaryContainer.withAlpha(120)
-                        : Theme.of(context).colorScheme.surfaceContainerHighest.withAlpha(80),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      side: BorderSide(
-                        color: _isDragging
-                            ? Theme.of(context).colorScheme.primary
-                            : Theme.of(context).colorScheme.outlineVariant,
-                        width: _isDragging ? 2 : 1,
-                      ),
-                    ),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(12),
-                      onTap: _showUploadDialog,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 20.0, horizontal: 16.0),
-                        child: Row(
-                          children: [
-                            Icon(
-                              _isDragging ? Icons.file_download : Icons.upload_file,
-                              size: 36,
-                              color: _isDragging
-                                  ? Theme.of(context).colorScheme.primary
-                                  : Theme.of(context).colorScheme.secondary,
-                            ),
-                            const SizedBox(width: 16),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    _isDragging
-                                        ? 'Drop file(s) here to commit zero-knowledge upload!'
-                                        : 'Drag & Drop files here for zero-knowledge upload',
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      color: _isDragging
-                                          ? Theme.of(context).colorScheme.primary
-                                          : Theme.of(context).colorScheme.onSurface,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    'Multi-window support across Windows, macOS, Linux, and Web',
-                                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                                        ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            OutlinedButton.icon(
-                              key: const Key('btn_open_upload_modal'),
-                              onPressed: _showUploadDialog,
-                              icon: const Icon(Icons.add, size: 18),
-                              label: const Text('Browse'),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-
                 // Quota Card calculated in Rust
                 Semantics(
                   container: true,
@@ -842,65 +910,156 @@ class _BucketExplorerViewState extends State<BucketExplorerView> {
                 ),
                 const SizedBox(height: 20),
 
-                // S3 Path-style Breadcrumbs Bar
-                _buildBreadcrumbs(),
-                const SizedBox(height: 16),
+                // In-place Storage Contents Drag and Drop Target
+                DropTarget(
+                  onDragEntered: (detail) => setState(() => _isDragging = true),
+                  onDragExited: (detail) => setState(() => _isDragging = false),
+                  onDragDone: (detail) async {
+                    setState(() => _isDragging = false);
+                    final messenger = ScaffoldMessenger.of(context);
+                    int uploadedCount = 0;
+                    for (final xfile in detail.files) {
+                      try {
+                        if (xfile.path.isNotEmpty && Directory(xfile.path).existsSync()) {
+                          final dir = Directory(xfile.path);
+                          final baseDirName = dir.uri.pathSegments.where((s) => s.isNotEmpty).last;
+                          final count = await _uploadDirectoryRecursive(dir.path, baseDirName);
+                          uploadedCount += count;
+                        } else {
+                          Uint8List bytes;
+                          if (xfile.path.isNotEmpty && File(xfile.path).existsSync()) {
+                            bytes = await File(xfile.path).readAsBytes();
+                          } else {
+                            bytes = await xfile.readAsBytes();
+                          }
+                          final targetKey = '$_currentPrefix${xfile.name}';
+                          await _uploadBytes(targetKey, bytes);
+                          uploadedCount++;
+                        }
+                      } catch (e) {
+                        debugPrint('Error reading dropped item: $e');
+                      }
+                    }
+                    _loadStateFromRust();
+                    if (!context.mounted) return;
+                    messenger.hideCurrentSnackBar();
+                    messenger.showSnackBar(
+                      SnackBar(
+                        key: const Key('snackbar_drop_success'),
+                        content: Text('Uploaded $uploadedCount item(s) directly into "${_currentPrefix.isEmpty ? 'root' : _currentPrefix}"!'),
+                        backgroundColor: Colors.green,
+                      ),
+                    );
+                    AppAccessibility.announce(
+                      context,
+                      'Uploaded $uploadedCount item(s) via drag-and-drop into ${_currentPrefix.isEmpty ? "root" : _currentPrefix}',
+                    );
+                  },
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 200),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: _isDragging
+                            ? Theme.of(context).colorScheme.primary
+                            : Colors.transparent,
+                        width: _isDragging ? 2.5 : 1.0,
+                      ),
+                      color: _isDragging
+                          ? Theme.of(context).colorScheme.primaryContainer.withAlpha(40)
+                          : Colors.transparent,
+                    ),
+                    padding: const EdgeInsets.all(6.0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (_isDragging)
+                          Container(
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            margin: const EdgeInsets.only(bottom: 12),
+                            decoration: BoxDecoration(
+                              color: Theme.of(context).colorScheme.primaryContainer.withAlpha(140),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(Icons.file_download, color: Theme.of(context).colorScheme.primary),
+                                const SizedBox(width: 8),
+                                Text(
+                                  'Drop to upload into ${_currentPrefix.isEmpty ? "root" : _currentPrefix}',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    color: Theme.of(context).colorScheme.primary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
 
-                // Objects & Folders List Header
-                Semantics(
-                  header: true,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Expanded(
-                        child: Text(
-                          _currentPrefix.isEmpty
-                              ? 'Root Contents in $_selectedBucket (${_subfolders.length} folders, ${_files.length} files)'
-                              : 'Contents in $_selectedBucket/$_currentPrefix (${_subfolders.length} folders, ${_files.length} files)',
-                          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                        // S3 Path-style Breadcrumbs Bar
+                        _buildBreadcrumbs(),
+                        const SizedBox(height: 16),
+
+                        // Storage Contents List Header
+                        Semantics(
+                          header: true,
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  _currentPrefix.isEmpty
+                                      ? 'Root Contents in $_selectedBucket (${_subfolders.length} folders, ${_files.length} files)'
+                                      : 'Contents in $_selectedBucket/$_currentPrefix (${_subfolders.length} folders, ${_files.length} files)',
+                                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                                ),
+                              ),
+                              Semantics(
+                                button: true,
+                                label: 'Refresh storage objects list',
+                                child: IconButton(
+                                  icon: const Icon(Icons.refresh),
+                                  tooltip: 'Refresh objects list',
+                                  onPressed: () {
+                                    _loadStateFromRust();
+                                    if (mounted) {
+                                      AppAccessibility.announce(context, 'Storage objects refreshed');
+                                    }
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                      Semantics(
-                        button: true,
-                        label: 'Refresh bucket objects list',
-                        child: IconButton(
-                          icon: const Icon(Icons.refresh),
-                          tooltip: 'Refresh objects list',
-                          onPressed: () {
-                            _loadStateFromRust();
-                            if (mounted) {
-                              AppAccessibility.announce(context, 'Bucket objects refreshed');
-                            }
-                          },
-                        ),
-                      ),
-                    ],
+                        const Divider(),
+
+                        if (_subfolders.isEmpty && _files.isEmpty)
+                          const Padding(
+                            padding: EdgeInsets.all(32.0),
+                            child: Center(
+                              child: Text('This folder is empty. Drag and drop files/folders here or use the Upload button below.'),
+                            ),
+                          )
+                        else
+                          Column(
+                            children: [
+                              for (int idx = 0; idx < _subfolders.length; idx++) ...[
+                                if (idx > 0) const Divider(height: 1),
+                                _buildFolderTile(idx, _subfolders[idx]),
+                              ],
+                              if (_subfolders.isNotEmpty && _files.isNotEmpty)
+                                const Divider(height: 8, thickness: 1),
+                              for (int idx = 0; idx < _files.length; idx++) ...[
+                                if (idx > 0 || _subfolders.isNotEmpty) const Divider(height: 1),
+                                _buildObjectTile(idx),
+                              ],
+                            ],
+                          ),
+                      ],
+                    ),
                   ),
                 ),
-                const Divider(),
-
-                if (_subfolders.isEmpty && _files.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.all(32.0),
-                    child: Center(
-                      child: Text('This folder is empty. Use Upload Object or Drag & Drop to add files.'),
-                    ),
-                  )
-                else
-                  Column(
-                    children: [
-                      for (int idx = 0; idx < _subfolders.length; idx++) ...[
-                        if (idx > 0) const Divider(height: 1),
-                        _buildFolderTile(idx, _subfolders[idx]),
-                      ],
-                      if (_subfolders.isNotEmpty && _files.isNotEmpty)
-                        const Divider(height: 8, thickness: 1),
-                      for (int idx = 0; idx < _files.length; idx++) ...[
-                        if (idx > 0 || _subfolders.isNotEmpty) const Divider(height: 1),
-                        _buildObjectTile(idx),
-                      ],
-                    ],
-                  ),
               ],
             ),
           ),
@@ -908,10 +1067,10 @@ class _BucketExplorerViewState extends State<BucketExplorerView> {
       ),
       floatingActionButton: FloatingActionButton.extended(
         key: const Key('fab_upload'),
-        tooltip: 'Upload encrypted object to bucket $_selectedBucket',
-        onPressed: _showUploadDialog,
+        tooltip: 'Upload to bucket $_selectedBucket',
+        onPressed: _openUploadPickerMenu,
         icon: const Icon(Icons.file_upload),
-        label: const Text('Upload Object'),
+        label: const Text('Upload'),
       ),
     );
   }

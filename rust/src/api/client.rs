@@ -482,6 +482,24 @@ pub fn stop_local_s3nomi_gateway(pid: u32) -> Result<bool, String> {
     }
 }
 
+#[flutter_rust_bridge::frb(sync)]
+pub fn shutdown_and_cleanup_local_server(port: u16, pid: u32) -> Result<bool, String> {
+    let mut did_stop = false;
+    if pid > 0 {
+        if let Ok(stopped) = stop_local_s3nomi_gateway(pid) {
+            did_stop = stopped;
+        }
+    }
+    if port > 0 {
+        let run_dir = format!("/tmp/s3nomi_srv_{}", port);
+        let run_path = std::path::Path::new(&run_dir);
+        if run_path.exists() {
+            let _ = std::fs::remove_dir_all(run_path);
+        }
+    }
+    Ok(did_stop || port > 0)
+}
+
 pub fn start_local_s3nomi_gateway(
     port: u16,
     tenant: String,
@@ -854,6 +872,7 @@ pub struct S3nomiSession {
     theme_mode: AppThemeMode,
     color_preset: AppColorPreset,
     screen_layout_pref: AppScreenLayoutPreference,
+    spawned_server: Option<LocalServerInfo>,
 }
 
 impl S3nomiSession {
@@ -881,6 +900,26 @@ impl S3nomiSession {
             theme_mode: AppThemeMode::System,
             color_preset: AppColorPreset::OceanBlue,
             screen_layout_pref: AppScreenLayoutPreference::Auto,
+            spawned_server: None,
+        }
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn get_spawned_server(&self) -> Option<LocalServerInfo> {
+        self.spawned_server.clone()
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn set_spawned_server(&mut self, server: Option<LocalServerInfo>) {
+        self.spawned_server = server;
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn shutdown_and_cleanup_server(&mut self) -> bool {
+        if let Some(srv) = self.spawned_server.take() {
+            shutdown_and_cleanup_local_server(srv.port, srv.pid).unwrap_or(false)
+        } else {
+            false
         }
     }
 
@@ -2047,5 +2086,58 @@ mod tests {
         assert_eq!(deleted, 2); // docs/ marker and docs/subfolder/archive.tar.gz
         let after_delete = session.list_folders_and_files("".to_string());
         assert!(!after_delete.subfolders.contains(&"docs/".to_string()));
+    }
+
+    #[test]
+    fn test_shutdown_and_cleanup_server_and_session() {
+        // 1. Port 0, PID 0 returns Ok(false)
+        assert_eq!(shutdown_and_cleanup_local_server(0, 0), Ok(false));
+
+        // 2. Port > 0, non-existent directory
+        assert_eq!(shutdown_and_cleanup_local_server(55432, 0), Ok(true));
+
+        // 3. Port > 0, existing run dir and db file
+        let port = 55433;
+        let run_dir = format!("/tmp/s3nomi_srv_{}", port);
+        std::fs::create_dir_all(&run_dir).unwrap();
+        let db_file = format!("{}/s3nomi.db", run_dir);
+        std::fs::write(&db_file, b"sqlite dummy database content").unwrap();
+        assert!(std::path::Path::new(&db_file).exists());
+
+        let res = shutdown_and_cleanup_local_server(port, 0);
+        assert_eq!(res, Ok(true));
+        assert!(!std::path::Path::new(&run_dir).exists());
+
+        // 4. PID > 0 (dummy process pid)
+        let _ = shutdown_and_cleanup_local_server(55434, 9999998);
+
+        // 5. S3nomiSession spawned server tracking and cleanup
+        let mut session = S3nomiSession::new(ConnectionConfig::default_config());
+        assert!(session.get_spawned_server().is_none());
+        assert!(!session.shutdown_and_cleanup_server());
+
+        let port_session = 55435;
+        let session_dir = format!("/tmp/s3nomi_srv_{}", port_session);
+        std::fs::create_dir_all(&session_dir).unwrap();
+        std::fs::write(format!("{}/s3nomi.db", session_dir), b"database").unwrap();
+
+        let info = LocalServerInfo {
+            pid: 0,
+            port: port_session,
+            endpoint: format!("http://127.0.0.1:{}", port_session),
+            tenant: "test-tenant".to_string(),
+            bucket: "test-vault".to_string(),
+            access_key: "test-ak".to_string(),
+            secret_key: "test-sk".to_string(),
+            is_running: true,
+            message: "running".to_string(),
+        };
+
+        session.set_spawned_server(Some(info.clone()));
+        assert_eq!(session.get_spawned_server(), Some(info));
+        assert!(session.shutdown_and_cleanup_server());
+        assert!(session.get_spawned_server().is_none());
+        assert!(!std::path::Path::new(&session_dir).exists());
+        assert!(!session.shutdown_and_cleanup_server());
     }
 }

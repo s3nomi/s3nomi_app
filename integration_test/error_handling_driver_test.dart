@@ -54,6 +54,12 @@ void main() {
         await tester.tap(uploadFab);
         await tester.pumpAndSettle();
 
+        final studioBtn = find.byKey(const Key('btn_open_custom_payload'));
+        if (studioBtn.evaluate().isNotEmpty) {
+          await tester.tap(studioBtn);
+          await tester.pumpAndSettle();
+        }
+
         // Verify initial plaintext fails entropy requirement
         expect(find.byKey(const Key('entropy_warning_badge')), findsOneWidget);
 

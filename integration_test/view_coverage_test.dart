@@ -51,10 +51,10 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
-      // 2. Bucket Explorer View: exercise quota, drag-and-drop zone, bucket & folder creation
+      // 2. Storage Explorer View: exercise quota, in-place drop target, bucket & folder creation
+      expect(find.byKey(const Key('view_storage_explorer')), findsOneWidget);
       expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
       expect(find.byKey(const Key('card_storage_quota')), findsOneWidget);
-      expect(find.byKey(const Key('card_drag_drop_zone')), findsOneWidget);
 
       final newBucketBtn = find.byKey(const Key('btn_new_bucket'));
       await tester.ensureVisible(newBucketBtn);
@@ -86,6 +86,14 @@ void main() {
       await tester.tap(uploadFab);
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
+
+      // Open Cryptographic Payload Studio from Upload Picker sheet
+      final customPayloadOption = find.byKey(const Key('btn_open_custom_payload'));
+      if (customPayloadOption.evaluate().isNotEmpty) {
+        await tester.tap(customPayloadOption);
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+      }
 
       expect(find.byKey(const Key('dialog_upload')), findsOneWidget);
       expect(find.byKey(const Key('entropy_warning_badge')), findsOneWidget);

@@ -106,6 +106,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ConnectionConfig dco_decode_box_autoadd_connection_config(dynamic raw);
 
   @protected
+  LocalServerInfo dco_decode_box_autoadd_local_server_info(dynamic raw);
+
+  @protected
   ObjectMetadata dco_decode_box_autoadd_object_metadata(dynamic raw);
 
   @protected
@@ -149,6 +152,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ObjectMetadata dco_decode_object_metadata(dynamic raw);
+
+  @protected
+  LocalServerInfo? dco_decode_opt_box_autoadd_local_server_info(dynamic raw);
 
   @protected
   BigInt? dco_decode_opt_box_autoadd_u_64(dynamic raw);
@@ -266,6 +272,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  LocalServerInfo sse_decode_box_autoadd_local_server_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ObjectMetadata sse_decode_box_autoadd_object_metadata(
     SseDeserializer deserializer,
   );
@@ -317,6 +328,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ObjectMetadata sse_decode_object_metadata(SseDeserializer deserializer);
+
+  @protected
+  LocalServerInfo? sse_decode_opt_box_autoadd_local_server_info(
+    SseDeserializer deserializer,
+  );
 
   @protected
   BigInt? sse_decode_opt_box_autoadd_u_64(SseDeserializer deserializer);
@@ -452,6 +468,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_local_server_info(
+    LocalServerInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_object_metadata(
     ObjectMetadata self,
     SseSerializer serializer,
@@ -520,6 +542,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_object_metadata(
     ObjectMetadata self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_local_server_info(
+    LocalServerInfo? self,
     SseSerializer serializer,
   );
 

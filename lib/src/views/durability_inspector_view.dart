@@ -72,7 +72,7 @@ class DurabilityInspectorView extends StatelessWidget {
                           ),
                           const SizedBox(height: 8),
                           Text(
-                            'Select an encrypted object from the Bucket Explorer to inspect its live Autonomi decentralized coordinates, datamap address, and chunk offsets.',
+                            'Select an encrypted object from the Storage Explorer to inspect its live Autonomi decentralized coordinates, datamap address, and chunk offsets.',
                             textAlign: TextAlign.center,
                             style: TextStyle(color: Colors.grey.shade600, fontSize: 14),
                           ),
@@ -81,7 +81,7 @@ class DurabilityInspectorView extends StatelessWidget {
                             key: const Key('btn_back_to_explorer_empty'),
                             onPressed: onBack,
                             icon: const Icon(Icons.folder_open),
-                            label: const Text('Return to Bucket Explorer'),
+                            label: const Text('Return to Storage Explorer'),
                           ),
                         ],
                       ),

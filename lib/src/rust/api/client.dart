@@ -69,6 +69,12 @@ bool isLocalS3NomiRunning({required int port}) =>
 bool stopLocalS3NomiGateway({required int pid}) =>
     RustLib.instance.api.crateApiClientStopLocalS3NomiGateway(pid: pid);
 
+bool shutdownAndCleanupLocalServer({required int port, required int pid}) =>
+    RustLib.instance.api.crateApiClientShutdownAndCleanupLocalServer(
+      port: port,
+      pid: pid,
+    );
+
 Future<LocalServerInfo> startLocalS3NomiGateway({
   required int port,
   required String tenant,
@@ -129,6 +135,8 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   AppScreenLayoutPreference getScreenLayoutPreference();
 
+  LocalServerInfo? getSpawnedServer();
+
   AppThemeMode getThemeMode();
 
   List<String> listBuckets();
@@ -152,7 +160,11 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   void setScreenLayoutPreference({required AppScreenLayoutPreference pref});
 
+  void setSpawnedServer({LocalServerInfo? server});
+
   void setThemeMode({required AppThemeMode mode});
+
+  bool shutdownAndCleanupServer();
 
   void updateConfig({required ConnectionConfig config});
 }
