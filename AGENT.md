@@ -1,0 +1,288 @@
+# AGENT: S3nomi Client Application (`s3nomi_app`)
+
+## 1. Project Overview & Context
+
+`s3nomi_app` is a cross-platform client application (Flutter + Rust) for **S3nomi** (located at `../s3nomi`), an S3-compatible cloud storage gateway backed by the decentralized **Autonomi** storage network.
+
+### S3nomi Gateway Architecture & Mandates
+* **Zero-Knowledge Encryption Mandate**: S3nomi strictly rejects unencrypted payloads with `HTTP 403 AccessDenied`. Payloads must either possess AWS CSE headers or pass Shannon entropy inspection ($H \ge 7.9$ bits/byte).
+* **Autonomi Coordinate Headers**: S3nomi returns decentralized chunk coordinates on commit (`x-amz-meta-datamap`, `x-amz-meta-batch-offset`, `x-amz-meta-file-length`).
+* **Multipart & Streaming Storage**: Objects are streamed and committed either independently or batched into container spools (`__batch__`).
+* **Decentralized Disaster Recovery**: State can be reconstructed from Autonomi transaction blocks.
+
+---
+
+## 2. Starting S3nomi to Test Against the Real Backend Every Time
+
+To ensure development and testing always mirror real behavior, S3nomi can be started in an isolated sandbox with embedded Autonomi `devnet` nodes (25 P2P nodes + local Anvil EVM cluster).
+
+### Prerequisites
+Ensure the backend binaries are compiled in `../s3nomi`:
+```bash
+# Compile release binaries (recommended for fast devnet startup)
+cd ../s3nomi && cargo build --release
+# Binaries produced:
+#  - ../s3nomi/target/release/onboard
+#  - ../s3nomi/target/release/s3nomi
+```
+
+### Option A: Automated Dart Test Fixture (Recommended for CI / Tests)
+Use [`test/test_helpers/s3nomi_fixture.dart`](test/test_helpers/s3nomi_fixture.dart) in any test:
+```dart
+import 'test_helpers/s3nomi_fixture.dart';
+
+void main() {
+  late S3nomiTestFixture fixture;
+
+  setUpAll(() async {
+    final port = await S3nomiTestFixture.findAvailablePort();
+    fixture = S3nomiTestFixture(port: port, tenant: 'test-tenant', bucket: 'test-bucket');
+    await fixture.start(); // Provisions DB, onboards tenant, starts daemon, polls /metrics
+  });
+
+  tearDownAll(() async {
+    await fixture.stop(); // Terminates daemon process and removes temp sandbox
+  });
+
+  test('backend test', () async {
+    print('Endpoint: ${fixture.credentials.endpoint}');
+    print('Access Key: ${fixture.credentials.accessKey}');
+  });
+}
+```
+
+### Option B: Standalone Script Runner
+Run [`scripts/test_server.sh`](scripts/test_server.sh) for manual testing or during UI development:
+```bash
+# Starts s3nomi on port 9120, creates tenant and bucket
+./scripts/test_server.sh 9120 my-tenant my-bucket 50
+
+# Exports credentials to current shell:
+source /tmp/s3nomi_test_9120/credentials.env
+
+# Confirm health:
+curl -s "http://127.0.0.1:9120/metrics" | grep "s3nomi_spool_max_bytes"
+```
+
+### Option C: Manual CLI Execution
+```bash
+PORT=8080
+RUN_DIR="/tmp/s3nomi_test_${PORT}"
+mkdir -p "$RUN_DIR/spool"
+DB_URL="sqlite://${RUN_DIR}/s3nomi.db?mode=rwc"
+
+# 1. Provision tenant & bucket
+../s3nomi/target/release/onboard \
+    --db "$DB_URL" \
+    --tenant "dev-tenant" \
+    --bucket "dev-bucket" \
+    --quota-gb 100
+
+# 2. Launch daemon with devnet
+../s3nomi/target/release/s3nomi \
+    --bind "127.0.0.1:${PORT}" \
+    --db "$DB_URL" \
+    --spool-dir "$RUN_DIR/spool" \
+    --max-spool-gb 50 \
+    --upload-workers 4 \
+    --download-workers 8 \
+    --commit-batch-size 10 \
+    --commit-window-ms 100 \
+    --devnet
+
+# 3. Health check (returns spool capacity when ready)
+curl -s "http://127.0.0.1:${PORT}/metrics" | grep "s3nomi_spool_max_bytes"
+```
+
+---
+
+## 3. Product Exploration: What This App Should Do & How It Should Do It
+
+### Core Vision
+A high-security, zero-knowledge cloud storage client that bridges user workflows to the Autonomi decentralized network via S3nomi.
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ Flutter UI Presentation Layer                                               │
+│  ├─ Auth & Vault Config (Passphrase, S3nomi Endpoint, API Keys)            │
+│  ├─ Live Entropy Gauge (Real-time H >= 7.9 visualization before upload)     │
+│  ├─ Bucket & File Explorer (Upload / Download / Delete / Search)            │
+│  └─ Autonomi Durability Inspector (DataMap hash & chunk coordinates)       │
+└──────────────────────────────────────┬──────────────────────────────────────┘
+                                       │ Dart calls via FFI / JS Interop
+                                       ▼ (Handles only - No raw bytes moved)
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ flutter_rust_bridge (RustAutoOpaque Layer)                                  │
+│  ├─ S3nomiPayload handle (Pinned in Rust heap / WASM linear memory)          │
+│  └─ Background WorkerPool (Web Workers on Web, Threadpool on Desktop)       │
+└──────────────────────────────────────┬──────────────────────────────────────┘
+                                       │ In-place crypto & zero-copy network
+                                       ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ Rust Core Engine (`rust/src/api/`)                                          │
+│  ├─ Crypto Engine: ChaCha20-Poly1305, Argon2id/HKDF, zeroize memory        │
+│  ├─ Entropy Verifier: Shannon entropy skip-header formula (matches S3nomi)   │
+│  ├─ Chunking & BLAKE3 Hashing: Multipart 5MB-16MB slices                     │
+│  └─ S3nomi Transport: SigV4 request signing, streaming Put/Get, coordinate  │
+│     parsing (`x-amz-meta-datamap`, `x-amz-meta-batch-offset`)               │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+### Detailed Functional Specification
+
+#### 1. Zero-Knowledge Cryptographic Vault
+* **Passphrase-derived keys**: Master key derived using Argon2id / HKDF; zeroized immediately when dropped (`zeroize::Zeroizing`).
+* **In-Place AEAD**: Uses ChaCha20-Poly1305. Nonce is prepended or tracked per part.
+* **Pre-Upload Entropy Enforcement**: Computes Shannon entropy $H$ in Rust using identical logic to `s3nomi/src/gateway.rs`. Prevents any upload with $H < 7.9$ bits/byte to avoid `HTTP 403 AccessDenied`.
+
+#### 2. Zero-Copy Opaque Memory Model
+* **Web/WASM Reality**: Zero-copy across the Dart $\leftrightarrow$ WASM boundary is not supported by `flutter_rust_bridge` (buffers are copied if passed by value).
+* **Architecture Solution**: Payload bytes stay inside `S3nomiPayload` (`RustAutoOpaque`). Slicing chunks (`sliceChunk`) creates new opaque handles without memory serialization.
+
+#### 3. Web Worker Threading & Isolation
+* On Web, all compute tasks run via `flutter_rust_bridge`'s `WorkerPool` across Web Workers.
+* [`web/mini-coi.js`](web/mini-coi.js) guarantees `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` headers so `SharedArrayBuffer` operates in any browser environment.
+
+#### 4. S3 Operations & Multipart Streaming
+* **Standard S3 APIs**: `ListBuckets`, `CreateBucket`, `ListObjectsV2`, `PutObject`, `GetObject`, `DeleteObject`.
+* **Multipart Engine**: For files larger than 16MB, streams into 5MB chunks (`sliceChunk`), uploads each part concurrently via `UploadPart`, and finalizes with `CompleteMultipartUpload`.
+
+#### 5. Autonomi Durability & DR Verification
+* Extracts custom coordinate metadata from S3nomi response headers:
+  * `x-amz-meta-datamap`: Decentralized Autonomi file chunk address.
+  * `x-amz-meta-batch-offset`: Offset within `__batch__` container spool.
+  * `x-amz-meta-file-length`: Length of original file inside batch.
+* Displays decentralized durability confirmations to the user.
+
+---
+
+## 4. Accessibility Mission & Standards (WCAG 2.1 AA / AAA)
+
+Accessibility is a non-negotiable core mission of `s3nomi_app`. Security, decentralization, and zero-knowledge privacy must be universally accessible to everyone, including users relying on screen readers (TalkBack, VoiceOver, NVDA, Orca), keyboard navigation, high-contrast displays, or text magnification.
+
+### Core Accessibility Mandates:
+1. **Screen-Reader First Semantic Architecture:**
+   - Every view, card, input, and interactive control is wrapped in explicit Flutter `Semantics` trees with descriptive human-readable labels.
+   - Text fields clearly convey purpose and status (`isTextField: true`, `isObscured: true` for sensitive passphrases and secret keys).
+   - Dynamic UI state changes (gateway connection status, entropy compliance gauges, credential autofill, and object deletions) use live regions (`isLiveRegion: true`) and modern multi-window compatible semantic announcements via `AppAccessibility.announce` (`SemanticsService.sendAnnouncement`).
+2. **Accessible Tap & Touch Targets:**
+   - All interactive elements strictly meet or exceed the WCAG 2.5.5 / Android standard of **48×48 dp minimum touch target size**, including `IconButton`, `TextButton`, `ElevatedButton`, and dropdown controls.
+3. **Dynamic Type & Text Scaling (≥ 2.0× Magnification):**
+   - All screen layouts, cards, and modal dialogs are designed with fluid `Wrap` and `Expanded` flex layouts.
+   - Verified with automated tests to render with **zero layout overflow exceptions** under extreme $2.0\times$ font magnification (WCAG 1.4.4 Resize Text).
+4. **Keyboard Sovereignty:**
+   - Full keyboard operability throughout the entire application flow (`TextInputAction.next`, `TextInputAction.done`, `onSubmitted`, focus traversal, Enter/Space activation).
+5. **Zero-Latency UI Threading:**
+   - In-memory cryptographic calculations, payload slicing, and metadata manipulation use synchronous C-ABI calls (`#[flutter_rust_bridge::frb(sync)]`) in Rust, ensuring zero UI thread stutter or frame drops during screen-reader speech synthesis.
+
+---
+
+## 5. Adaptive Multi-Design System Shell Architecture
+
+To deliver a truly native user experience on every operating system without sacrificing code consistency or testing rigor, `s3nomi_app` features an adaptive multi-design system shell architecture:
+
+* **Platform-Native Defaults:**
+  * **Windows** $\rightarrow$ **Fluent UI** (`fluent_ui` FluentApp, Acrylic/Mica styling, `NavigationView`, top navigation pane, Fluent icons).
+  * **macOS / iOS** $\rightarrow$ **Cupertino** (`CupertinoApp`, `CupertinoNavigationBar`, `CupertinoTabBar`, Apple SF-style iconography).
+  * **Android / Linux / BSD** $\rightarrow$ **Material 3** (`MaterialApp`, `ThemeData(useMaterial3: true)`, `Scaffold`, `NavigationBar`).
+  * Works identically across native desktop/mobile binaries and Web (`defaultTargetPlatform.name`).
+* **Instant User Override via Settings Menu:**
+  * Users can override the design system at any time from the Settings menu (`SettingsView`) accessible from the top bar in every shell.
+  * Options: **System Default (Auto)**, **Material 3**, **Cupertino**, **Fluent UI**.
+* **Zero Presentation Logic in Flutter:**
+  * The resolution of host OS strings to active design systems is strictly calculated in Rust:
+    ```rust
+    pub fn resolve_design_system(preference: AppDesignSystem, os_name: String) -> AppDesignSystem
+    ```
+  * Active preferences and state are held in `S3NomiSession` in Rust.
+* **Full Accessibility Across All Shells:**
+  * Settings view features full screen-reader announcements on theme changes, explicit radio button semantics (`isButton: true`, `isSelected: true`, `hasTapAction: true`), 48×48 dp minimum touch targets, and zero layout overflow under 2.0× magnification.
+
+---
+
+## 6. Multi-Window Drag & Drop and Platform Downloads Architecture
+
+To support modern desktop and multi-window environments (Windows, macOS, Linux, and Web):
+
+* **Cross-Platform Drag & Drop (`desktop_drop`):**
+  * Integrated `desktop_drop` (`DropTarget`) across `BucketExplorerView`.
+  * Users can drag files directly from OS file managers (Windows Explorer, macOS Finder, Linux Nautilus/Dolphin) and drop them onto the active vault.
+  * Dropped files are inspected for Shannon entropy in Rust, zero-knowledge encrypted, and committed with Autonomi chunk coordinates.
+* **Platform Downloads Folder Integration:**
+  * Resolves the canonical host Downloads directory in Rust (`get_platform_downloads_dir()` via `dirs::download_dir()`, `$XDG_DOWNLOAD_DIR`, `$HOME/Downloads`, `%USERPROFILE%\Downloads`).
+  * One-click download button on each stored object (`download_object_to_downloads_folder(key)`).
+  * Automatically creates missing directories, writes verified payload bytes, and triggers immediate visual feedback and accessibility announcements.
+* **Full Bucket Lifecycle Operations:**
+  * Added bucket deletion (`delete_bucket`), catalog updating, and quota tracking.
+
+---
+
+## 7. Testing Strategy & Coverage Matrix
+
+To guarantee reliability, avoid regressions, and prove accessibility:
+
+| Level | Suite | Purpose | Execution |
+| :--- | :--- | :--- | :--- |
+| **Rust Domain Code & Branch Coverage** | `rust/src/api/client.rs`<br>`rust/src/api/payload.rs` | 100% branch, line, and function coverage (23 tests): Shannon entropy formula, ChaCha20 roundtrip, BLAKE3 digest, quota arithmetic, coordinate mapping, design system OS resolution, downloads directory resolution, theme presets, WCAG compliance, screen layout modes, memory allocation caps, safe slicing, path traversal protection, and `/metrics` response parsing. | `(cd rust && cargo test)`<br>`(cd rust && rustup run nightly cargo llvm-cov --branch)` |
+| **Dart FFI Unit Tests (Headless)** | `test/payload_test.dart` | Pure FFI memory isolation, `RustAutoOpaque` buffer lifecycle, slicing, and exception handling across bridge without UI overhead. | `flutter test test/payload_test.dart` |
+| **Backend Integration Tests (Headless)** | `test/s3nomi_backend_test.dart` | Full lifecycle against live local S3nomi daemon with embedded Autonomi devnet (port finding, tenant DB provisioning, `/metrics` polling, and clean teardown). | `flutter test test/s3nomi_backend_test.dart` |
+| **View Coverage Driver Tests** | `integration_test/view_coverage_test.dart` | Launches the compiled native application binary on the desktop target (e.g. Linux desktop window), driving real interactions end-to-end: autofill, gateway connection, drag-and-drop zone, ZK encryption, download to host Downloads folder with physical file verification, durability inspection, bucket deletion, and live design system switches. | `flutter test -d linux integration_test/view_coverage_test.dart` |
+| **Accessibility Driver Tests (WCAG AAA)** | `integration_test/accessibility_driver_test.dart` | Validates in a live application window: Semantics tree annotations, live regions, touch target dimensions (≥48×48 dp), and zero layout overflow under extreme 2.0× font scaling across all views and `SettingsView`. | `flutter test -d linux integration_test/accessibility_driver_test.dart` |
+| **Theme & Responsive Mode Driver Tests** | `integration_test/theme_and_responsive_driver_test.dart` | Validates in a live application window: all 6 color presets, light/dark/system mode dynamic switching, responsive screen mode auto-breakpoint switching (Desktop $\ge 800\text{ dp}$ vs Compact $< 800\text{ dp}$), and explicit layout mode overrides. | `flutter test -d linux integration_test/theme_and_responsive_driver_test.dart` |
+| **Error Handling & Exception Driver Tests** | `integration_test/error_handling_driver_test.dart` | Validates in a live application window: offline gateway fallback, low-entropy upload disablement with warning badges, Rust memory allocation cap (>100MB) rejection, and out-of-bounds slicing safety. | `flutter test -d linux integration_test/error_handling_driver_test.dart` |
+
+---
+
+## 8. Development Progress Log
+
+* **Phase 1: Architecture & Bridge Hardening (Complete)**
+  * Enabled cross-origin isolation via `mini-coi.js` in `web/index.html`.
+  * Added `chacha20poly1305`, `blake3`, `zeroize`, and `getrandom` to Rust crate.
+  * Implemented `S3nomiPayload` with `#[frb(opaque)]` smart pointers.
+  * Passed 5 Rust unit tests and 5 Dart unit tests.
+* **Phase 2: Live Backend Harness & Testing Infrastructure (Complete)**
+  * Verified S3nomi devnet startup, tenant onboarding, and metric health checks.
+  * Created `scripts/test_server.sh` and `test/test_helpers/s3nomi_fixture.dart`.
+  * Automated dynamic port allocation and sandbox directory cleanup (`/tmp/s3nomi_test_*`).
+  * Ran end-to-end backend integration tests against live S3nomi (`test/s3nomi_backend_test.dart`).
+* **Phase 3: Pure-Rust Core & Pure-UI Flutter Views (Complete)**
+  * Implemented synchronous Rust client domain logic (`ConnectionConfig`, `ConnectionStatus`, `StorageQuotaInfo`, `ObjectMetadata`, `S3nomiSession`).
+  * Refactored Flutter views into pure UI layers with zero business/crypto logic in Dart.
+  * Reached **100.00% branch, line, and function coverage** on all Rust domain code in `rust/src/api/`.
+  * Implemented view coverage across all components.
+* **Phase 4: Universal Accessibility & WCAG Compliance (Complete)**
+  * Formalized the Accessibility Mission as a core product pillar.
+  * Upgraded all views with semantic labels, header roles, live regions, and `AppAccessibility.announce`.
+  * Enforced minimum 48×48 dp tap targets across all interactive controls.
+  * Eliminated all layout overflows under extreme $2.0\times$ text magnification via responsive flex layouts.
+* **Phase 5: Adaptive Multi-Design System Shells (Complete)**
+  * Added `fluent_ui` and implemented `FluentShell` (Windows), `CupertinoShell` (macOS/iOS), and `MaterialShell` (Android/Linux/BSD).
+  * Added `AppDesignSystem` enum and resolution logic in pure Rust (`client.rs`).
+  * Built `SettingsView` with live theme switching and WCAG AA/AAA semantics.
+* **Phase 6: Desktop Drag & Drop, Platform Downloads, and Driver Suite (Complete)**
+  * Integrated multi-window drag & drop (`desktop_drop`) for external file drops.
+  * Implemented platform Downloads directory resolution (`dirs`) and verified real file writing to disk.
+  * Added bucket deletion and catalog synchronization.
+  * Created initial Flutter driver suite launched on real Linux application target.
+* **Phase 7: Exhaustive Panic/Exception Handling, Preset Themes, Responsive Modes & Driver Migration (Complete)**
+  * **Exhaustive Panic & Exception Handling**:
+    - Guarded all Rust bridge entry points with safe character slicing (`take(24)`), safe math (`saturating_add`), memory allocation cap (>100MB rejected with error), and path traversal checks.
+    - Added global Flutter error handlers (`FlutterError.onError`, `PlatformDispatcher.instance.onError`) and an accessible custom `ErrorWidget.builder`.
+    - Wrapped all UI dialogs, background actions, and download pipelines in try-catch blocks with live user error reporting.
+  * **Accessible Preset Themes & System Dark Mode**:
+    - Created 6 built-in color presets (`OceanBlue`, `ForestEmerald`, `NordicSlate`, `SunsetAmber`, `RoyalPurple`, `HighContrastMono`) strictly compliant with WCAG 2.1 AAA contrast ratios ($\ge 7.0:1$ text).
+    - Added `AppThemeMode` supporting System Default, Light, and Dark modes across Material 3, Cupertino, and Fluent UI.
+    - Implemented [`ThemeColors`](lib/src/utils/theme_colors.dart) helper and rich Settings UI with color swatch badges and WCAG AAA compliance indicators.
+  * **Dedicated Responsive Desktop/Tablet & Small-Screen Modes**:
+    - Added `AppScreenMode` (`DesktopTablet`, `CompactMobile`) and `AppScreenLayoutPreference` (`Auto`, `DesktopTablet`, `CompactMobile`) resolved in Rust.
+    - Desktop/tablet mode utilizes space with expanded side navigation rails (`NavigationRail` in Material, sidebar in Cupertino, `PaneDisplayMode.expanded` in Fluent).
+    - Compact small-screen mode uses compact bottom navigation bars or top panes.
+  * **Driver Test Suite Migration (`integration_test/`)**:
+    - Migrated UI tests into 4 dedicated native desktop driver suites: `view_coverage_test.dart`, `accessibility_driver_test.dart`, `theme_and_responsive_driver_test.dart`, and `error_handling_driver_test.dart`.
+    - Preserved headless unit tests strictly where appropriate (`test/payload_test.dart` for pure crypto/FFI memory, `test/s3nomi_backend_test.dart` for live daemon onboarding).
+    - Achieved 100% pass across all 4 desktop driver suites and 23/23 Cargo tests.
+* **Phase 8: High-Performance S3 SigV4 Streaming Pipeline & Production Packaging (Next)**
+  * Implement streaming SigV4 transport in Rust for multi-gigabyte uploads over chunked channels.
+  * Add multi-window customer demo mode and platform release builds.
+
+

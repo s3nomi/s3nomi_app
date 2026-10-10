@@ -1,0 +1,171 @@
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:integration_test/integration_test.dart';
+import 'package:s3nomi_app/main.dart';
+import 'package:s3nomi_app/src/models/app_state.dart';
+import 'package:s3nomi_app/src/rust/frb_generated.dart';
+
+void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+
+  setUpAll(() async {
+    await RustLib.init();
+  });
+
+  group('Flutter Driver View Coverage Tests', () {
+    testWidgets('Full Interactive Walkthrough of All Views and Components', (tester) async {
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      await tester.pumpWidget(S3nomiApp(session: session));
+      await tester.pumpAndSettle();
+
+      // 1. Connection View: exercise autofill and connection
+      expect(find.byKey(const Key('view_connection')), findsOneWidget);
+      final autofillBtn = find.byKey(const Key('btn_autofill'));
+      await tester.ensureVisible(autofillBtn);
+      await tester.tap(autofillBtn);
+      await tester.pumpAndSettle();
+
+      final connectBtn = find.byKey(const Key('btn_connect'));
+      await tester.ensureVisible(connectBtn);
+      await tester.tap(connectBtn);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+
+      // 2. Bucket Explorer View: exercise quota, drag-and-drop zone, bucket creation
+      expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
+      expect(find.byKey(const Key('card_storage_quota')), findsOneWidget);
+      expect(find.byKey(const Key('card_drag_drop_zone')), findsOneWidget);
+
+      final newBucketBtn = find.byKey(const Key('btn_new_bucket'));
+      await tester.ensureVisible(newBucketBtn);
+      await tester.tap(newBucketBtn);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('input_new_bucket_name')), 'integration-vault');
+      await tester.tap(find.byKey(const Key('btn_confirm_create_bucket')));
+      await tester.pumpAndSettle();
+      expect(find.text('integration-vault'), findsOneWidget);
+
+      // 3. Upload Dialog: exercise Shannon gauge, ChaCha20 encryption, commit upload
+      final uploadFab = find.byKey(const Key('fab_upload'));
+      await tester.ensureVisible(uploadFab);
+      await tester.tap(uploadFab);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('dialog_upload')), findsOneWidget);
+      expect(find.byKey(const Key('entropy_warning_badge')), findsOneWidget);
+
+      // Slice opaque chunk with ensureVisible for responsive desktop windows
+      final sliceBtn = find.byKey(const Key('btn_slice_chunk'));
+      await tester.ensureVisible(sliceBtn);
+      await tester.tap(sliceBtn);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('text_slice_chunk_info')), findsOneWidget);
+
+      // Encrypt in Rust
+      final encryptBtn = find.byKey(const Key('btn_encrypt'));
+      await tester.ensureVisible(encryptBtn);
+      await tester.tap(encryptBtn);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('entropy_success_badge')), findsOneWidget);
+
+      // Submit upload
+      final submitBtn = find.byKey(const Key('btn_submit_upload'));
+      await tester.ensureVisible(submitBtn);
+      await tester.tap(submitBtn);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+      expect(find.text('confidential_document.txt'), findsOneWidget);
+
+      // 4. Download to Platform Downloads Folder
+      final downloadBtn = find.byKey(const Key('btn_download_object_0'));
+      await tester.ensureVisible(downloadBtn);
+      await tester.tap(downloadBtn);
+      await tester.pump();
+      await Future.delayed(const Duration(milliseconds: 600));
+      await tester.pump();
+      expect(find.byKey(const Key('snackbar_download_success')), findsOneWidget);
+
+      // Verify the downloaded file physically exists on the host file system
+      final downloadsDir = getPlatformDownloadsDir();
+      final expectedDownloadedFile = File('$downloadsDir/confidential_document.txt');
+      expect(expectedDownloadedFile.existsSync(), isTrue);
+      // Clean up after test verification
+      expectedDownloadedFile.deleteSync();
+
+      await tester.pumpAndSettle();
+
+      // 5. Durability Inspector View: inspect coordinates and navigate back
+      final inspectBtn = find.byKey(const Key('btn_inspect_durability_0'));
+      await tester.ensureVisible(inspectBtn);
+      await tester.tap(inspectBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('view_durability_inspector')), findsOneWidget);
+      expect(find.byKey(const Key('text_coord_datamap')), findsOneWidget);
+      expect(find.byKey(const Key('text_coord_offset')), findsOneWidget);
+      expect(find.byKey(const Key('text_coord_length')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('btn_back_durability')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
+
+      // 6. Bucket Deletion
+      final deleteBucketBtn = find.byKey(const Key('btn_delete_bucket'));
+      if (deleteBucketBtn.evaluate().isNotEmpty) {
+        await tester.ensureVisible(deleteBucketBtn);
+        await tester.tap(deleteBucketBtn);
+        await tester.pump();
+        await Future.delayed(const Duration(milliseconds: 600));
+        await tester.pump();
+        expect(find.byKey(const Key('snackbar_bucket_deleted')), findsOneWidget);
+        await tester.pumpAndSettle();
+      }
+
+      // 7. Navigation Bar: verify switching between all destinations
+      await tester.tap(find.byKey(const Key('nav_durability')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('view_durability_inspector')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('nav_connection')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('view_connection')), findsOneWidget);
+
+      // 8. Settings & Multi-Design System Switching (exercised on real running app)
+      await tester.tap(find.byKey(const Key('open_settings_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Settings & Appearance'), findsOneWidget);
+
+      // Switch to Fluent UI (Windows)
+      final fluentOption = find.byKey(const Key('design_system_fluent'));
+      await tester.ensureVisible(fluentOption);
+      await tester.tap(fluentOption);
+      await tester.pumpAndSettle();
+      expect(session.getDesignSystem(), equals(AppDesignSystem.fluent));
+      expect(find.byKey(const ValueKey('fluent_shell')), findsOneWidget);
+
+      // Switch to Cupertino (macOS / iOS) from Fluent UI
+      await tester.tap(find.byKey(const Key('open_settings_button')));
+      await tester.pumpAndSettle();
+      final cupertinoOption = find.byKey(const Key('design_system_cupertino'));
+      await tester.ensureVisible(cupertinoOption);
+      await tester.tap(cupertinoOption);
+      await tester.pumpAndSettle();
+      expect(session.getDesignSystem(), equals(AppDesignSystem.cupertino));
+      expect(find.byKey(const ValueKey('cupertino_shell')), findsOneWidget);
+
+      // Switch back to Auto / Material from Cupertino
+      await tester.tap(find.byKey(const Key('open_settings_button')));
+      await tester.pumpAndSettle();
+      final autoOption = find.byKey(const Key('design_system_auto'));
+      await tester.ensureVisible(autoOption);
+      await tester.tap(autoOption);
+      await tester.pumpAndSettle();
+      expect(session.getDesignSystem(), equals(AppDesignSystem.auto));
+      expect(find.byKey(const ValueKey('material_shell')), findsOneWidget);
+    });
+  });
+}

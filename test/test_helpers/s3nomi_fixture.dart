@@ -1,0 +1,230 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+class S3nomiCredentials {
+  final String accessKey;
+  final String secretKey;
+  final String endpoint;
+  final String bucket;
+  final String tenant;
+
+  const S3nomiCredentials({
+    required this.accessKey,
+    required this.secretKey,
+    required this.endpoint,
+    required this.bucket,
+    required this.tenant,
+  });
+}
+
+class S3nomiTestFixture {
+  final int port;
+  final String tenant;
+  final String bucket;
+  late final Directory runDir;
+  Process? _serverProcess;
+  S3nomiCredentials? _credentials;
+
+  S3nomiCredentials get credentials => _credentials!;
+
+  S3nomiTestFixture({
+    required this.port,
+    this.tenant = 'test-tenant',
+    this.bucket = 'test-bucket',
+  }) {
+    runDir = Directory('/tmp/s3nomi_fixture_$port');
+  }
+
+  static Future<int> findAvailablePort() async {
+    final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final port = socket.port;
+    await socket.close();
+    return port;
+  }
+
+  static String? findBinary(String name) {
+    final paths = [
+      '../s3nomi/target/release/$name',
+      '../s3nomi/target/debug/$name',
+      '../../s3nomi/target/release/$name',
+      '../../s3nomi/target/debug/$name',
+    ];
+    for (final p in paths) {
+      if (File(p).existsSync()) {
+        return File(p).absolute.path;
+      }
+    }
+    return null;
+  }
+
+  Future<S3nomiCredentials> onboardTenant(
+    String tenantName,
+    String bucketName, {
+    int quotaGb = 10,
+  }) async {
+    final onboardBin = findBinary('onboard');
+    if (onboardBin == null) {
+      throw StateError('onboard binary not found');
+    }
+    final dbPath = '${runDir.path}/s3nomi.db';
+    final dbUrl = 'sqlite://$dbPath?mode=rwc';
+
+    final res = await Process.run(onboardBin, [
+      '--db',
+      dbUrl,
+      '--tenant',
+      tenantName,
+      '--bucket',
+      bucketName,
+      '--quota-gb',
+      '$quotaGb',
+    ]);
+    if (res.exitCode != 0) {
+      throw StateError('Onboard failed: ${res.stderr}');
+    }
+    final stdoutStr = res.stdout.toString();
+    final accessKeyMatch =
+        RegExp(r'Access Key ID\s*:\s*([A-Za-z0-9]+)').firstMatch(stdoutStr);
+    final secretKeyMatch =
+        RegExp(r'Secret Key\s*:\s*([A-Za-z0-9+/=]+)').firstMatch(stdoutStr);
+
+    if (accessKeyMatch == null || secretKeyMatch == null) {
+      throw StateError('Failed to parse onboard credentials:\n$stdoutStr');
+    }
+
+    return S3nomiCredentials(
+      accessKey: accessKeyMatch.group(1)!,
+      secretKey: secretKeyMatch.group(1)!,
+      endpoint: 'http://127.0.0.1:$port',
+      bucket: bucketName,
+      tenant: tenantName,
+    );
+  }
+
+  Future<void> start() async {
+    final onboardBin = findBinary('onboard');
+    final s3nomiBin = findBinary('s3nomi');
+
+    if (onboardBin == null || s3nomiBin == null) {
+      throw StateError(
+        's3nomi or onboard binary not found. Build them in ../s3nomi first.',
+      );
+    }
+
+    if (runDir.existsSync()) {
+      runDir.deleteSync(recursive: true);
+    }
+    runDir.createSync(recursive: true);
+
+    final spoolDir = Directory('${runDir.path}/spool')..createSync();
+    final dbPath = '${runDir.path}/s3nomi.db';
+    final dbUrl = 'sqlite://$dbPath?mode=rwc';
+
+    // 1. Onboard tenant
+    final onboardRes = await Process.run(onboardBin, [
+      '--db',
+      dbUrl,
+      '--tenant',
+      tenant,
+      '--bucket',
+      bucket,
+      '--quota-gb',
+      '10',
+    ]);
+
+    if (onboardRes.exitCode != 0) {
+      throw StateError('Onboard failed: ${onboardRes.stderr}');
+    }
+
+    final stdoutStr = onboardRes.stdout.toString();
+    final accessKeyMatch = RegExp(r'Access Key ID\s*:\s*([A-Za-z0-9]+)').firstMatch(stdoutStr);
+    final secretKeyMatch = RegExp(r'Secret Key\s*:\s*([A-Za-z0-9+/=]+)').firstMatch(stdoutStr);
+
+    if (accessKeyMatch == null || secretKeyMatch == null) {
+      throw StateError('Failed to parse onboard credentials:\n$stdoutStr');
+    }
+
+    _credentials = S3nomiCredentials(
+      accessKey: accessKeyMatch.group(1)!,
+      secretKey: secretKeyMatch.group(1)!,
+      endpoint: 'http://127.0.0.1:$port',
+      bucket: bucket,
+      tenant: tenant,
+    );
+
+    // 2. Launch s3nomi daemon
+    final logFile = File('${runDir.path}/server.log');
+    final logSink = logFile.openWrite();
+
+    _serverProcess = await Process.start(s3nomiBin, [
+      '--bind',
+      '127.0.0.1:$port',
+      '--db',
+      dbUrl,
+      '--spool-dir',
+      spoolDir.path,
+      '--max-spool-gb',
+      '20',
+      '--upload-workers',
+      '2',
+      '--download-workers',
+      '4',
+      '--commit-batch-size',
+      '5',
+      '--commit-window-ms',
+      '100',
+      '--devnet',
+    ]);
+
+    _serverProcess!.stdout.listen(logSink.add);
+    _serverProcess!.stderr.listen(logSink.add);
+
+    // 3. Poll health
+    final client = HttpClient();
+    final start = DateTime.now();
+    var isHealthy = false;
+
+    while (DateTime.now().difference(start).inSeconds < 45) {
+      try {
+        final req = await client.getUrl(Uri.parse('http://127.0.0.1:$port/metrics'));
+        final resp = await req.close();
+        if (resp.statusCode == 200) {
+          final body = await resp.transform(utf8.decoder).join();
+          if (body.contains('s3nomi_spool_max_bytes')) {
+            isHealthy = true;
+            break;
+          }
+        }
+      } catch (_) {
+        // Retry
+      }
+      await Future.delayed(const Duration(milliseconds: 300));
+    }
+    client.close();
+
+    if (!isHealthy) {
+      await stop();
+      throw StateError(
+        's3nomi failed health check on port $port within 45s. Log:\n${logFile.existsSync() ? logFile.readAsStringSync() : "no log"}',
+      );
+    }
+  }
+
+  Future<void> stop() async {
+    if (_serverProcess != null) {
+      _serverProcess!.kill(ProcessSignal.sigterm);
+      try {
+        await _serverProcess!.exitCode.timeout(const Duration(seconds: 3));
+      } catch (_) {
+        _serverProcess!.kill(ProcessSignal.sigkill);
+      }
+      _serverProcess = null;
+    }
+    if (runDir.existsSync()) {
+      try {
+        runDir.deleteSync(recursive: true);
+      } catch (_) {}
+    }
+  }
+}

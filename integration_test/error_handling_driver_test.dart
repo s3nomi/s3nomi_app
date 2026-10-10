@@ -1,0 +1,85 @@
+import 'dart:typed_data';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:integration_test/integration_test.dart';
+import 'package:s3nomi_app/main.dart';
+import 'package:s3nomi_app/src/models/app_state.dart';
+import 'package:s3nomi_app/src/rust/api/payload.dart';
+import 'package:s3nomi_app/src/rust/frb_generated.dart';
+
+void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+
+  setUpAll(() async {
+    await RustLib.init();
+  });
+
+  group('Exhaustive Panic & Exception Handling Driver Tests', () {
+    testWidgets('Verify Gateway, Payload, Slicing, and Download Exception Resilience', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      await tester.pumpWidget(S3nomiApp(session: session));
+      await tester.pumpAndSettle();
+
+      // 1. Unreachable / Invalid Gateway handling in ConnectionView
+      final endpointField = find.byKey(const Key('input_endpoint'));
+      await tester.enterText(endpointField, 'http://127.0.0.1:1'); // Closed port
+      final connectBtn = find.byKey(const Key('btn_connect'));
+      await tester.ensureVisible(connectBtn);
+      await tester.tap(connectBtn);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+
+      // Ensure no crash or uncaught exception and UI continues safely
+      expect(tester.takeException(), isNull);
+
+      // 2. Upload Dialog: Attempting to submit low entropy payload
+      final uploadFab = find.byKey(const Key('fab_upload'));
+      if (uploadFab.evaluate().isNotEmpty) {
+        await tester.ensureVisible(uploadFab);
+        await tester.tap(uploadFab);
+        await tester.pumpAndSettle();
+
+        // Verify initial plaintext fails entropy requirement
+        expect(find.byKey(const Key('entropy_warning_badge')), findsOneWidget);
+
+        // Submit button is disabled because zero-knowledge entropy requirement (>= 7.9) is not met
+        final submitBtn = tester.widget<ElevatedButton>(find.byKey(const Key('btn_submit_upload')));
+        expect(submitBtn.onPressed, isNull);
+
+        // Close upload dialog
+        await tester.tap(find.byKey(const Key('btn_cancel_upload')));
+        await tester.pumpAndSettle();
+      }
+
+      // 3. Download Error Handling: downloading non-existent key in Rust
+      expect(
+        () => session.downloadObjectToDownloadsFolder(key: 'completely_missing_key.bin'),
+        throwsA(anything),
+      );
+
+      // 4. Rust allocation cap resilience (> 100 MB buffer request is safely rejected)
+      expect(
+        () => S3NomiPayload.randomBytes(len: BigInt.from(150 * 1024 * 1024)),
+        throwsA(anything),
+      );
+
+      // 5. Rust slicing out-of-bounds resilience
+      final smallPayload = S3NomiPayload(data: Uint8List.fromList([1, 2, 3]));
+      expect(
+        () => smallPayload.sliceChunk(offset: BigInt.from(100), length: BigInt.from(10)),
+        throwsA(anything),
+      );
+
+      // Verify the app remains completely alive and responsive
+      expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  });
+}
