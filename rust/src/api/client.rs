@@ -276,6 +276,27 @@ impl ObjectMetadata {
     pub fn format_size(&self) -> String {
         format_bytes(self.size_bytes)
     }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn is_folder(&self) -> bool {
+        self.key.ends_with('/')
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn get_display_name(&self, prefix: String) -> String {
+        if !prefix.is_empty() && self.key.starts_with(&prefix) {
+            self.key[prefix.len()..].to_string()
+        } else {
+            self.key.clone()
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct S3FolderListing {
+    pub current_prefix: String,
+    pub subfolders: Vec<String>,
+    pub files: Vec<ObjectMetadata>,
 }
 
 #[flutter_rust_bridge::frb(sync)]
@@ -1071,6 +1092,91 @@ impl S3nomiSession {
         let total_used = self.objects.iter().map(|o| o.size_bytes).sum();
         calculate_quota(total_used, self.total_quota_bytes)
     }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn list_folders_and_files(&self, prefix: String) -> S3FolderListing {
+        let clean_prefix = if prefix == "/" {
+            String::new()
+        } else {
+            prefix.trim_start_matches('/').to_string()
+        };
+
+        let mut subfolders = Vec::new();
+        let mut files = Vec::new();
+
+        for obj in &self.objects {
+            if obj.key.starts_with(&clean_prefix) {
+                let remainder = &obj.key[clean_prefix.len()..];
+                if remainder.is_empty() {
+                    continue;
+                }
+
+                if let Some(slash_idx) = remainder.find('/') {
+                    let folder_name = &remainder[..=slash_idx];
+                    let full_subfolder = format!("{}{}", clean_prefix, folder_name);
+                    if !subfolders.contains(&full_subfolder) {
+                        subfolders.push(full_subfolder);
+                    }
+                } else {
+                    files.push(obj.clone());
+                }
+            }
+        }
+
+        subfolders.sort();
+        files.sort_by(|a, b| a.key.cmp(&b.key));
+
+        S3FolderListing {
+            current_prefix: clean_prefix,
+            subfolders,
+            files,
+        }
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn create_folder(&mut self, folder_path: String) -> bool {
+        let mut clean = folder_path.trim().trim_start_matches('/').to_string();
+        if clean.is_empty() {
+            return false;
+        }
+        if !clean.ends_with('/') {
+            clean.push('/');
+        }
+        if validate_object_key(&clean).is_err() {
+            return false;
+        }
+        if self.objects.iter().any(|o| o.key == clean) {
+            return false;
+        }
+
+        let folder_marker = ObjectMetadata {
+            key: clean,
+            size_bytes: 0,
+            last_modified_epoch_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64,
+            data_map: "autonomi://folder-marker".to_string(),
+            batch_offset: 0,
+            file_length: 0,
+        };
+        self.objects.push(folder_marker);
+        true
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn delete_folder(&mut self, folder_prefix: String) -> usize {
+        let mut clean = folder_prefix.trim().trim_start_matches('/').to_string();
+        if clean.is_empty() {
+            return 0;
+        }
+        if !clean.ends_with('/') {
+            clean.push('/');
+        }
+        let initial_len = self.objects.len();
+        self.objects.retain(|o| !o.key.starts_with(&clean));
+        initial_len - self.objects.len()
+    }
 }
 
 #[cfg(test)]
@@ -1864,5 +1970,82 @@ mod tests {
         assert!(stop_res.is_ok());
         assert!(stop_res.unwrap());
         let _ = std::fs::remove_dir_all(format!("/tmp/s3nomi_srv_{}", port_live));
+    }
+
+    #[test]
+    fn test_folder_and_path_style_s3_keys() {
+        let meta_folder = ObjectMetadata {
+            key: "documents/".to_string(),
+            size_bytes: 0,
+            last_modified_epoch_ms: 100,
+            data_map: "autonomi://folder".to_string(),
+            batch_offset: 0,
+            file_length: 0,
+        };
+        assert!(meta_folder.is_folder());
+
+        let meta_file = ObjectMetadata {
+            key: "documents/report.pdf".to_string(),
+            size_bytes: 1024,
+            last_modified_epoch_ms: 200,
+            data_map: "autonomi://file".to_string(),
+            batch_offset: 0,
+            file_length: 1024,
+        };
+        assert!(!meta_file.is_folder());
+        assert_eq!(meta_file.get_display_name("documents/".to_string()), "report.pdf");
+        assert_eq!(meta_file.get_display_name("".to_string()), "documents/report.pdf");
+
+        let mut session = S3nomiSession::new(ConnectionConfig::default_config());
+        assert!(session.create_folder("docs".to_string()));
+        assert!(!session.create_folder("docs".to_string())); // duplicate returns false
+        assert!(!session.create_folder("".to_string())); // empty returns false
+        assert!(!session.create_folder("bad\0name".to_string())); // invalid key returns false
+
+        session.add_object(meta_file);
+        session.add_object(ObjectMetadata {
+            key: "docs/subfolder/archive.tar.gz".to_string(),
+            size_bytes: 2048,
+            last_modified_epoch_ms: 300,
+            data_map: "autonomi://tar".to_string(),
+            batch_offset: 0,
+            file_length: 2048,
+        });
+        session.add_object(ObjectMetadata {
+            key: "root_file.bin".to_string(),
+            size_bytes: 512,
+            last_modified_epoch_ms: 400,
+            data_map: "autonomi://root".to_string(),
+            batch_offset: 0,
+            file_length: 512,
+        });
+
+        // Test root listing with "/" and ""
+        let root_listing = session.list_folders_and_files("/".to_string());
+        assert_eq!(root_listing.current_prefix, "");
+        assert!(root_listing.subfolders.contains(&"docs/".to_string()));
+        assert!(root_listing.subfolders.contains(&"documents/".to_string()));
+        assert_eq!(root_listing.files.len(), 1);
+        assert_eq!(root_listing.files[0].key, "root_file.bin");
+
+        // Test subfolder listing
+        let docs_listing = session.list_folders_and_files("docs/".to_string());
+        assert_eq!(docs_listing.current_prefix, "docs/");
+        assert_eq!(docs_listing.subfolders, vec!["docs/subfolder/".to_string()]);
+        assert_eq!(docs_listing.files.len(), 0);
+
+        // Test subfolder files listing
+        let sub_listing = session.list_folders_and_files("docs/subfolder/".to_string());
+        assert_eq!(sub_listing.current_prefix, "docs/subfolder/");
+        assert_eq!(sub_listing.subfolders.len(), 0);
+        assert_eq!(sub_listing.files.len(), 1);
+        assert_eq!(sub_listing.files[0].key, "docs/subfolder/archive.tar.gz");
+
+        // Test delete folder
+        assert_eq!(session.delete_folder("".to_string()), 0);
+        let deleted = session.delete_folder("docs".to_string());
+        assert_eq!(deleted, 2); // docs/ marker and docs/subfolder/archive.tar.gz
+        let after_delete = session.list_folders_and_files("".to_string());
+        assert!(!after_delete.subfolders.contains(&"docs/".to_string()));
     }
 }

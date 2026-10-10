@@ -8,7 +8,7 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `extract_metric_val`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `find_s3nomi_binary`
 
 void validateEndpoint({required String endpoint}) =>
@@ -104,9 +104,13 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   void addObject({required ObjectMetadata item});
 
+  bool createFolder({required String folderPath});
+
   String currentBucket();
 
   bool deleteBucket({required String name});
+
+  BigInt deleteFolder({required String folderPrefix});
 
   String downloadObjectToDownloadsFolder({required String key});
 
@@ -128,6 +132,8 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   AppThemeMode getThemeMode();
 
   List<String> listBuckets();
+
+  S3FolderListing listFoldersAndFiles({required String prefix});
 
   List<ObjectMetadata> listObjects();
 
@@ -369,6 +375,12 @@ class ObjectMetadata {
   String formatSize() =>
       RustLib.instance.api.crateApiClientObjectMetadataFormatSize(that: this);
 
+  String getDisplayName({required String prefix}) => RustLib.instance.api
+      .crateApiClientObjectMetadataGetDisplayName(that: this, prefix: prefix);
+
+  bool isFolder() =>
+      RustLib.instance.api.crateApiClientObjectMetadataIsFolder(that: this);
+
   @override
   int get hashCode =>
       key.hashCode ^
@@ -422,6 +434,31 @@ class PassphraseStrengthInfo {
           score == other.score &&
           feedback == other.feedback &&
           isAcceptable == other.isAcceptable;
+}
+
+class S3FolderListing {
+  final String currentPrefix;
+  final List<String> subfolders;
+  final List<ObjectMetadata> files;
+
+  const S3FolderListing({
+    required this.currentPrefix,
+    required this.subfolders,
+    required this.files,
+  });
+
+  @override
+  int get hashCode =>
+      currentPrefix.hashCode ^ subfolders.hashCode ^ files.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is S3FolderListing &&
+          runtimeType == other.runtimeType &&
+          currentPrefix == other.currentPrefix &&
+          subfolders == other.subfolders &&
+          files == other.files;
 }
 
 class StorageQuotaInfo {

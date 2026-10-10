@@ -51,7 +51,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
-      // 2. Bucket Explorer View: exercise quota, drag-and-drop zone, bucket creation
+      // 2. Bucket Explorer View: exercise quota, drag-and-drop zone, bucket & folder creation
       expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
       expect(find.byKey(const Key('card_storage_quota')), findsOneWidget);
       expect(find.byKey(const Key('card_drag_drop_zone')), findsOneWidget);
@@ -63,9 +63,24 @@ void main() {
       await tester.enterText(find.byKey(const Key('input_new_bucket_name')), 'integration-vault');
       await tester.tap(find.byKey(const Key('btn_confirm_create_bucket')));
       await tester.pumpAndSettle();
-      expect(find.text('integration-vault'), findsOneWidget);
+      expect(find.text('integration-vault'), findsAtLeastNWidgets(1));
 
-      // 3. Upload Dialog: exercise Shannon gauge, ChaCha20 encryption, commit upload
+      // Create folder inside bucket
+      final newFolderBtn = find.byKey(const Key('btn_new_folder'));
+      await tester.ensureVisible(newFolderBtn);
+      await tester.tap(newFolderBtn);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('input_new_folder_name')), 'documents');
+      await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
+
+      // Navigate into folder
+      await tester.tap(find.byKey(const Key('tile_folder_0')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('crumb_documents')), findsOneWidget);
+
+      // 3. Upload Dialog: exercise Shannon gauge, ChaCha20 encryption, commit upload inside folder
       final uploadFab = find.byKey(const Key('fab_upload'));
       await tester.ensureVisible(uploadFab);
       await tester.tap(uploadFab);
@@ -74,6 +89,7 @@ void main() {
 
       expect(find.byKey(const Key('dialog_upload')), findsOneWidget);
       expect(find.byKey(const Key('entropy_warning_badge')), findsOneWidget);
+      expect(find.text('documents/confidential_document.txt'), findsOneWidget);
 
       // Slice opaque chunk with ensureVisible for responsive desktop windows
       final sliceBtn = find.byKey(const Key('btn_slice_chunk'));
@@ -117,7 +133,16 @@ void main() {
 
       await tester.pumpAndSettle();
 
+      // Navigate back up to root bucket
+      final upBtn = find.byKey(const Key('btn_navigate_up'));
+      await tester.ensureVisible(upBtn);
+      await tester.tap(upBtn);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
+
       // 5. Durability Inspector View: inspect coordinates and navigate back
+      await tester.tap(find.byKey(const Key('tile_folder_0')));
+      await tester.pumpAndSettle();
       final inspectBtn = find.byKey(const Key('btn_inspect_durability_0'));
       await tester.ensureVisible(inspectBtn);
       await tester.tap(inspectBtn);
@@ -131,6 +156,10 @@ void main() {
       await tester.tap(find.byKey(const Key('btn_back_durability')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
+
+      // Return to root
+      await tester.tap(find.byKey(const Key('btn_navigate_up')));
+      await tester.pumpAndSettle();
 
       // 6. Bucket Deletion
       final deleteBucketBtn = find.byKey(const Key('btn_delete_bucket'));
@@ -153,7 +182,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('view_connection')), findsOneWidget);
 
-      // 8. Settings & Multi-Design System Switching (exercised on real running app)
+      // 8. Settings & Multi-Design System Switching: Exercising All Platform Shells
       await tester.tap(find.byKey(const Key('open_settings_button')));
       await tester.pumpAndSettle();
       expect(find.text('Settings & Appearance'), findsOneWidget);
@@ -166,9 +195,21 @@ void main() {
       expect(session.getDesignSystem(), equals(AppDesignSystem.fluent));
       expect(find.byKey(const ValueKey('fluent_shell')), findsOneWidget);
 
-      // Switch to Cupertino (macOS / iOS) from Fluent UI
+      // Actively exercise Fluent UI Shell navigation
+      await tester.tap(find.byKey(const Key('nav_connection')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('view_connection')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('nav_explorer')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
+
+      // Open Settings in Fluent UI (exercises right-side drawer)
       await tester.tap(find.byKey(const Key('open_settings_button')));
       await tester.pumpAndSettle();
+      expect(find.text('Settings & Appearance'), findsOneWidget);
+
+      // Switch to Cupertino (macOS / iOS) from Fluent UI
       final cupertinoOption = find.byKey(const Key('design_system_cupertino'));
       await tester.ensureVisible(cupertinoOption);
       await tester.tap(cupertinoOption);
@@ -176,15 +217,34 @@ void main() {
       expect(session.getDesignSystem(), equals(AppDesignSystem.cupertino));
       expect(find.byKey(const ValueKey('cupertino_shell')), findsOneWidget);
 
-      // Switch back to Auto / Material from Cupertino
+      // Actively exercise Cupertino Shell navigation
+      await tester.tap(find.byKey(const Key('nav_durability')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('view_durability_inspector')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('nav_explorer')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
+
+      // Open Settings in Cupertino (exercises right-side drawer)
       await tester.tap(find.byKey(const Key('open_settings_button')));
       await tester.pumpAndSettle();
-      final autoOption = find.byKey(const Key('design_system_auto'));
-      await tester.ensureVisible(autoOption);
-      await tester.tap(autoOption);
+      expect(find.text('Settings & Appearance'), findsOneWidget);
+
+      // Switch back to Material from Cupertino
+      final materialOption = find.byKey(const Key('design_system_material'));
+      await tester.ensureVisible(materialOption);
+      await tester.tap(materialOption);
       await tester.pumpAndSettle();
-      expect(session.getDesignSystem(), equals(AppDesignSystem.auto));
+      expect(session.getDesignSystem(), equals(AppDesignSystem.material));
       expect(find.byKey(const ValueKey('material_shell')), findsOneWidget);
+
+      // Actively exercise Material Shell navigation and close drawer
+      await tester.tap(find.byKey(const Key('open_settings_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Settings & Appearance'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('close_settings_button')));
+      await tester.pumpAndSettle();
     });
   });
 }

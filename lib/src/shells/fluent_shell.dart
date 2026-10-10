@@ -29,30 +29,72 @@ class _FluentShellState extends State<FluentShell> {
   ObjectMetadata? _inspectingItem;
 
   void _openSettings(BuildContext context) {
-    showDialog(
-      context: context,
-      builder: (dialogCtx) => ContentDialog(
-        title: const Text('Settings & Appearance'),
-        content: SizedBox(
-          width: 540,
-          height: 520,
-          child: Material(
-            type: MaterialType.transparency,
-            child: SettingsView(
-              session: widget.session,
-              onThemeChanged: widget.onThemeChanged,
-              onClose: () => Navigator.of(dialogCtx).pop(),
+    final width = MediaQuery.of(context).size.width;
+    final isLarge = width >= 720;
+
+    if (isLarge) {
+      showGeneralDialog(
+        context: context,
+        barrierDismissible: true,
+        barrierLabel: 'Dismiss Settings',
+        barrierColor: Colors.black.withAlpha(140),
+        transitionDuration: const Duration(milliseconds: 250),
+        pageBuilder: (dialogCtx, anim1, anim2) {
+          return Align(
+            alignment: Alignment.centerRight,
+            child: Material(
+              color: FluentTheme.of(context).scaffoldBackgroundColor,
+              elevation: 16,
+              child: SizedBox(
+                width: 440,
+                height: double.infinity,
+                child: SettingsView(
+                  session: widget.session,
+                  showHeader: true,
+                  onThemeChanged: widget.onThemeChanged,
+                  onClose: () => Navigator.of(dialogCtx).pop(),
+                ),
+              ),
+            ),
+          );
+        },
+        transitionBuilder: (dialogCtx, anim, secondaryAnim, child) {
+          return SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(1.0, 0.0),
+              end: Offset.zero,
+            ).animate(CurvedAnimation(parent: anim, curve: Curves.easeOutCubic)),
+            child: child,
+          );
+        },
+      );
+    } else {
+      showDialog(
+        context: context,
+        builder: (dialogCtx) => ContentDialog(
+          title: const Text('Settings & Appearance'),
+          content: SizedBox(
+            width: 540,
+            height: 520,
+            child: Material(
+              type: MaterialType.transparency,
+              child: SettingsView(
+                session: widget.session,
+                showHeader: false,
+                onThemeChanged: widget.onThemeChanged,
+                onClose: () => Navigator.of(dialogCtx).pop(),
+              ),
             ),
           ),
+          actions: [
+            Button(
+              child: const Text('Done'),
+              onPressed: () => Navigator.of(dialogCtx).pop(),
+            ),
+          ],
         ),
-        actions: [
-          Button(
-            child: const Text('Done'),
-            onPressed: () => Navigator.of(dialogCtx).pop(),
-          ),
-        ],
-      ),
-    );
+      );
+    }
   }
 
   @override

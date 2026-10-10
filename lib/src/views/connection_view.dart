@@ -89,15 +89,15 @@ class _ConnectionViewState extends State<ConnectionView> {
       _statusMessage = null;
     });
     if (mounted) {
-      AppAccessibility.announce(context, 'Starting local S3nomi daemon with Autonomi devnet cluster...');
+      AppAccessibility.announce(context, 'Starting local S3nomi daemon, setting up user and vault...');
     }
 
     try {
       final endpointStr = _endpointCtrl.text.trim();
       final parsedUri = Uri.tryParse(endpointStr);
       final port = parsedUri != null && parsedUri.hasPort ? parsedUri.port : 8080;
-      final tenant = _tenantCtrl.text.trim().isNotEmpty ? _tenantCtrl.text.trim() : 'live-tenant';
-      final bucket = _bucketCtrl.text.trim().isNotEmpty ? _bucketCtrl.text.trim() : 'live-bucket';
+      final tenant = _tenantCtrl.text.trim().isNotEmpty ? _tenantCtrl.text.trim() : 's3nomi-admin';
+      final bucket = _bucketCtrl.text.trim().isNotEmpty ? _bucketCtrl.text.trim() : 'vault-primary';
 
       final info = await startLocalS3NomiGateway(
         port: port,
@@ -116,12 +116,12 @@ class _ConnectionViewState extends State<ConnectionView> {
           if (_passphraseCtrl.text.trim().isEmpty) {
             _passphraseCtrl.text = 'S3nomi#LiveVault2026!';
           }
-          _statusMessage = '${info.message}. Live credentials loaded.';
+          _statusMessage = '${info.message}. User "${info.tenant}" and vault "${info.bucket}" setup complete. Live details prepopulated.';
           _isSuccess = true;
         });
         AppAccessibility.announce(
           context,
-          'Live S3nomi server is active on ${info.endpoint}. Live credentials loaded.',
+          'User ${info.tenant} and vault ${info.bucket} set up on ${info.endpoint}. Form details prepopulated.',
         );
       }
       await _verifyConnection();
@@ -472,8 +472,8 @@ class _ConnectionViewState extends State<ConnectionView> {
                 key: const Key('btn_start_local_server'),
                 button: true,
                 label: _isStartingServer
-                    ? 'Starting local S3nomi server in progress'
-                    : 'Start Local S3nomi Server with devnet and load live credentials',
+                    ? 'Starting local S3nomi server and setting up user in progress'
+                    : 'Start Local S3nomi Server, setup user and vault, and prepopulate form',
                 child: FilledButton.icon(
                   style: FilledButton.styleFrom(
                     backgroundColor: Colors.teal.shade700,
@@ -491,8 +491,8 @@ class _ConnectionViewState extends State<ConnectionView> {
                       : const Icon(Icons.rocket_launch_outlined),
                   label: Text(
                     _isStartingServer
-                        ? 'Starting Local S3nomi Server...'
-                        : 'Start Local S3nomi Server (Devnet)',
+                        ? 'Setting Up User & Starting Server...'
+                        : 'Start Local S3nomi Server (Setup User & Vault)',
                     style: const TextStyle(fontWeight: FontWeight.bold),
                   ),
                 ),

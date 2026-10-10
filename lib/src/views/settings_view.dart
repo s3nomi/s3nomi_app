@@ -6,12 +6,14 @@ import '../utils/theme_colors.dart';
 
 class SettingsView extends StatefulWidget {
   final S3NomiSession session;
+  final bool showHeader;
   final VoidCallback? onThemeChanged;
   final VoidCallback? onClose;
 
   const SettingsView({
     super.key,
     required this.session,
+    this.showHeader = true,
     this.onThemeChanged,
     this.onClose,
   });
@@ -94,33 +96,48 @@ class _SettingsViewState extends State<SettingsView> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Semantics(
-                      header: true,
-                      child: Text(
-                        'Settings & Appearance',
-                        style: theme.textTheme.headlineSmall?.copyWith(
-                          fontWeight: FontWeight.bold,
+              if (widget.showHeader) ...[
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Semantics(
+                        header: true,
+                        child: Text(
+                          'Settings & Appearance',
+                          style: theme.textTheme.headlineSmall?.copyWith(
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  if (widget.onClose != null)
-                    Semantics(
-                      label: 'Close settings',
-                      button: true,
-                      child: IconButton(
-                        key: const Key('close_settings_button'),
-                        icon: const Icon(Icons.close),
-                        onPressed: widget.onClose,
+                    if (widget.onClose != null)
+                      Semantics(
+                        label: 'Close settings',
+                        button: true,
+                        child: IconButton(
+                          key: const Key('close_settings_button'),
+                          icon: const Icon(Icons.close),
+                          onPressed: widget.onClose,
+                        ),
                       ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+              ] else if (widget.onClose != null) ...[
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: Semantics(
+                    label: 'Close settings',
+                    button: true,
+                    child: IconButton(
+                      key: const Key('close_settings_button'),
+                      icon: const Icon(Icons.close),
+                      onPressed: widget.onClose,
                     ),
-                ],
-              ),
-              const SizedBox(height: 8),
+                  ),
+                ),
+              ],
               Text(
                 'Customize design systems, accessibility preset themes, dark mode, and responsive layout behavior.',
                 style: theme.textTheme.bodyMedium?.copyWith(

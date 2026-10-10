@@ -162,6 +162,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PassphraseStrengthInfo dco_decode_passphrase_strength_info(dynamic raw);
 
   @protected
+  S3FolderListing dco_decode_s_3_folder_listing(dynamic raw);
+
+  @protected
   StorageQuotaInfo dco_decode_storage_quota_info(dynamic raw);
 
   @protected
@@ -327,6 +330,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PassphraseStrengthInfo sse_decode_passphrase_strength_info(
     SseDeserializer deserializer,
   );
+
+  @protected
+  S3FolderListing sse_decode_s_3_folder_listing(SseDeserializer deserializer);
 
   @protected
   StorageQuotaInfo sse_decode_storage_quota_info(SseDeserializer deserializer);
@@ -531,6 +537,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_passphrase_strength_info(
     PassphraseStrengthInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_s_3_folder_listing(
+    S3FolderListing self,
     SseSerializer serializer,
   );
 

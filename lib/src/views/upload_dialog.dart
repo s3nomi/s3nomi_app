@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import '../rust/api/client.dart';
@@ -7,12 +8,14 @@ import '../utils/accessibility.dart';
 
 class UploadDialog extends StatefulWidget {
   final String bucket;
+  final String prefix;
   final String? passphrase;
   final Function(ObjectMetadata item) onUploaded;
 
   const UploadDialog({
     super.key,
     required this.bucket,
+    this.prefix = '',
     this.passphrase,
     required this.onUploaded,
   });
@@ -22,10 +25,11 @@ class UploadDialog extends StatefulWidget {
 }
 
 class _UploadDialogState extends State<UploadDialog> {
-  final _keyCtrl = TextEditingController(text: 'confidential_document.txt');
+  late final TextEditingController _keyCtrl;
   final _contentCtrl = TextEditingController(
     text: 'This is plaintext company data that must never be sent in the clear.',
   );
+  final _localFileCtrl = TextEditingController();
 
   S3NomiPayload? _payload;
   double _entropy = 0.0;
@@ -36,6 +40,10 @@ class _UploadDialogState extends State<UploadDialog> {
   @override
   void initState() {
     super.initState();
+    final defaultKey = widget.prefix.isNotEmpty
+        ? (widget.prefix.endsWith('/') ? '${widget.prefix}confidential_document.txt' : '${widget.prefix}/confidential_document.txt')
+        : 'confidential_document.txt';
+    _keyCtrl = TextEditingController(text: defaultKey);
     _recomputePayload();
   }
 
@@ -43,6 +51,7 @@ class _UploadDialogState extends State<UploadDialog> {
   void dispose() {
     _keyCtrl.dispose();
     _contentCtrl.dispose();
+    _localFileCtrl.dispose();
     super.dispose();
   }
 
@@ -88,6 +97,60 @@ class _UploadDialogState extends State<UploadDialog> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Failed to generate random bytes: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
+  void _loadLocalFile() async {
+    final filePath = _localFileCtrl.text.trim();
+    if (filePath.isEmpty) return;
+    try {
+      final file = File(filePath);
+      if (!await file.exists()) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('File not found: $filePath'), backgroundColor: Colors.red),
+          );
+        }
+        return;
+      }
+      final bytes = await file.readAsBytes();
+      final fileName = filePath.contains(Platform.pathSeparator)
+          ? filePath.split(Platform.pathSeparator).last
+          : (filePath.contains('/') ? filePath.split('/').last : filePath);
+
+      final fullKey = widget.prefix.isNotEmpty
+          ? (widget.prefix.endsWith('/') ? '${widget.prefix}$fileName' : '${widget.prefix}/$fileName')
+          : fileName;
+
+      final payloadData = bytes.isEmpty ? Uint8List(4096) : bytes;
+      final payload = S3NomiPayload(data: payloadData);
+      final entropy = payload.computeEntropy();
+      final valid = payload.isEntropyValid();
+      final hash = payload.blake3Digest();
+
+      setState(() {
+        _payload = payload;
+        _keyCtrl.text = fullKey;
+        _contentCtrl.text = '[Binary/File loaded: ${bytes.length} bytes from $fileName]';
+        _entropy = entropy;
+        _isEntropyValid = valid;
+        _blake3Hash = hash;
+      });
+      if (mounted) {
+        AppAccessibility.announce(
+          context,
+          'Loaded file $fileName with ${bytes.length} bytes. BLAKE3: ${hash.length > 12 ? hash.substring(0, 12) : hash}',
+        );
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Loaded $fileName (${bytes.length} bytes)'), backgroundColor: Colors.teal),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error reading file: $e'), backgroundColor: Colors.red),
         );
       }
     }
@@ -208,11 +271,24 @@ class _UploadDialogState extends State<UploadDialog> {
   Widget build(BuildContext context) {
     return Dialog(
       key: const Key('dialog_upload'),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 650),
-        child: Padding(
-          padding: const EdgeInsets.all(24.0),
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      child: Material(
+        color: Theme.of(context).colorScheme.surface,
+        elevation: 12,
+        shadowColor: Colors.black54,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(
+            color: Theme.of(context).colorScheme.outlineVariant,
+            width: 1,
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 650),
+          child: Padding(
+            padding: const EdgeInsets.all(24.0),
           child: SingleChildScrollView(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -272,6 +348,36 @@ class _UploadDialogState extends State<UploadDialog> {
                       labelText: 'Payload Data / Text',
                       border: OutlineInputBorder(),
                     ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                // Local File Loader (handles arbitrary files and paths)
+                Semantics(
+                  label: 'Load local file from disk path',
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          key: const Key('input_local_file_path'),
+                          controller: _localFileCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Local File Path (optional)',
+                            hintText: '/path/to/local/file.bin',
+                            border: OutlineInputBorder(),
+                            prefixIcon: Icon(Icons.folder_open),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      ElevatedButton.icon(
+                        key: const Key('btn_load_local_file'),
+                        style: ElevatedButton.styleFrom(minimumSize: const Size(120, 56)),
+                        onPressed: _loadLocalFile,
+                        icon: const Icon(Icons.file_open),
+                        label: const Text('Load File'),
+                      ),
+                    ],
                   ),
                 ),
                 const SizedBox(height: 16),
@@ -470,6 +576,7 @@ class _UploadDialogState extends State<UploadDialog> {
           ),
         ),
       ),
-    );
-  }
+    ),
+  );
+}
 }

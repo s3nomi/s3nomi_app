@@ -26,23 +26,65 @@ class _MaterialShellState extends State<MaterialShell> {
   ObjectMetadata? _inspectingItem;
 
   void _openSettings(BuildContext context) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (sheetContext) => Container(
-        height: MediaQuery.of(sheetContext).size.height * 0.8,
-        decoration: BoxDecoration(
-          color: Theme.of(context).scaffoldBackgroundColor,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+    final width = MediaQuery.of(context).size.width;
+    final isLarge = width >= 720;
+
+    if (isLarge) {
+      showGeneralDialog(
+        context: context,
+        barrierDismissible: true,
+        barrierLabel: 'Dismiss Settings',
+        barrierColor: Colors.black54,
+        transitionDuration: const Duration(milliseconds: 250),
+        pageBuilder: (dialogCtx, anim1, anim2) {
+          return Align(
+            alignment: Alignment.centerRight,
+            child: Material(
+              color: Theme.of(context).scaffoldBackgroundColor,
+              elevation: 16,
+              child: SizedBox(
+                width: 440,
+                height: double.infinity,
+                child: SettingsView(
+                  session: widget.session,
+                  showHeader: true,
+                  onThemeChanged: widget.onThemeChanged,
+                  onClose: () => Navigator.of(dialogCtx).pop(),
+                ),
+              ),
+            ),
+          );
+        },
+        transitionBuilder: (dialogCtx, anim, secondaryAnim, child) {
+          return SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(1.0, 0.0),
+              end: Offset.zero,
+            ).animate(CurvedAnimation(parent: anim, curve: Curves.easeOutCubic)),
+            child: child,
+          );
+        },
+      );
+    } else {
+      showModalBottomSheet(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        builder: (sheetContext) => Container(
+          height: MediaQuery.of(sheetContext).size.height * 0.85,
+          decoration: BoxDecoration(
+            color: Theme.of(context).scaffoldBackgroundColor,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+          ),
+          child: SettingsView(
+            session: widget.session,
+            showHeader: true,
+            onThemeChanged: widget.onThemeChanged,
+            onClose: () => Navigator.of(sheetContext).pop(),
+          ),
         ),
-        child: SettingsView(
-          session: widget.session,
-          onThemeChanged: widget.onThemeChanged,
-          onClose: () => Navigator.of(sheetContext).pop(),
-        ),
-      ),
-    );
+      );
+    }
   }
 
   ThemeMode _resolveFlutterThemeMode(AppThemeMode mode) {

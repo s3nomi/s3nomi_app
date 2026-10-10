@@ -20,7 +20,9 @@ class BucketExplorerView extends StatefulWidget {
 
 class _BucketExplorerViewState extends State<BucketExplorerView> {
   late List<String> _buckets;
-  late List<ObjectMetadata> _objects;
+  List<String> _subfolders = [];
+  List<ObjectMetadata> _files = [];
+  String _currentPrefix = '';
   late String _selectedBucket;
   late StorageQuotaInfo _quota;
   late String _tenantName;
@@ -36,7 +38,7 @@ class _BucketExplorerViewState extends State<BucketExplorerView> {
     try {
       final buckets = widget.session.listBuckets();
       final selected = widget.session.currentBucket();
-      final objects = widget.session.listObjects();
+      final listing = widget.session.listFoldersAndFiles(prefix: _currentPrefix);
       final quota = widget.session.getQuotaInfo();
       final cfg = widget.session.getConfig();
 
@@ -45,12 +47,147 @@ class _BucketExplorerViewState extends State<BucketExplorerView> {
         _selectedBucket = selected.isNotEmpty
             ? selected
             : (_buckets.isNotEmpty ? _buckets.first : '');
-        _objects = objects;
+        _subfolders = listing.subfolders;
+        _files = listing.files;
         _quota = quota;
         _tenantName = cfg.tenant.isNotEmpty ? cfg.tenant : 'Default Tenant';
       });
     } catch (e) {
       debugPrint('Error loading state from Rust: $e');
+    }
+  }
+
+  void _navigateIntoFolder(String folder) {
+    setState(() {
+      _currentPrefix = folder;
+    });
+    _loadStateFromRust();
+    if (mounted) {
+      AppAccessibility.announce(context, 'Navigated into folder $folder');
+    }
+  }
+
+  void _navigateUp() {
+    if (_currentPrefix.isEmpty) return;
+    String stripped = _currentPrefix.endsWith('/')
+        ? _currentPrefix.substring(0, _currentPrefix.length - 1)
+        : _currentPrefix;
+    int lastSlash = stripped.lastIndexOf('/');
+    String parentPrefix = lastSlash >= 0 ? stripped.substring(0, lastSlash + 1) : '';
+    setState(() {
+      _currentPrefix = parentPrefix;
+    });
+    _loadStateFromRust();
+    if (mounted) {
+      AppAccessibility.announce(
+        context,
+        parentPrefix.isEmpty ? 'Navigated up to root' : 'Navigated up to $parentPrefix',
+      );
+    }
+  }
+
+  void _navigateToPrefix(String prefix) {
+    setState(() {
+      _currentPrefix = prefix;
+    });
+    _loadStateFromRust();
+    if (mounted) {
+      AppAccessibility.announce(
+        context,
+        prefix.isEmpty ? 'Navigated to bucket root' : 'Navigated to $prefix',
+      );
+    }
+  }
+
+  void _showNewFolderDialog() {
+    final nameCtrl = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Semantics(
+          header: true,
+          child: const Text('Create New S3 Folder'),
+        ),
+        content: Semantics(
+          label: 'Folder name input',
+          textField: true,
+          child: TextField(
+            key: const Key('input_new_folder_name'),
+            controller: nameCtrl,
+            autofocus: true,
+            textInputAction: TextInputAction.done,
+            decoration: InputDecoration(
+              labelText: 'Folder Name',
+              hintText: 'e.g. documents or archives',
+              prefixText: _currentPrefix.isNotEmpty ? _currentPrefix : null,
+              border: const OutlineInputBorder(),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            style: TextButton.styleFrom(minimumSize: const Size(64, 48)),
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            key: const Key('btn_confirm_create_folder'),
+            style: ElevatedButton.styleFrom(minimumSize: const Size(120, 48)),
+            onPressed: () {
+              final raw = nameCtrl.text.trim();
+              if (raw.isNotEmpty) {
+                try {
+                  final folderSegment = raw.endsWith('/') ? raw : '$raw/';
+                  final fullPath = '$_currentPrefix$folderSegment';
+                  final created = widget.session.createFolder(folderPath: fullPath);
+                  if (!created) {
+                    throw 'Folder already exists or could not be created.';
+                  }
+                  _loadStateFromRust();
+                  if (mounted) {
+                    AppAccessibility.announce(context, 'Folder $fullPath created');
+                  }
+                  if (ctx.mounted) {
+                    Navigator.of(ctx).pop();
+                  }
+                } catch (e) {
+                  if (ctx.mounted) {
+                    ScaffoldMessenger.of(ctx).showSnackBar(
+                      SnackBar(content: Text('Failed to create folder: $e'), backgroundColor: Colors.red),
+                    );
+                  }
+                }
+              }
+            },
+            child: const Text('Create Folder'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _deleteFolder(String folderPrefix) {
+    try {
+      final count = widget.session.deleteFolder(folderPrefix: folderPrefix);
+      _loadStateFromRust();
+      if (mounted) {
+        AppAccessibility.announce(context, 'Folder $folderPrefix and $count items deleted');
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            key: const Key('snackbar_folder_deleted'),
+            content: Text('Folder $folderPrefix deleted ($count items removed)'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Delete folder failed: $e'), backgroundColor: Colors.red),
+        );
+      }
     }
   }
 
@@ -95,6 +232,7 @@ class _BucketExplorerViewState extends State<BucketExplorerView> {
                   if (!created) {
                     throw 'Bucket $name already exists or could not be added.';
                   }
+                  _currentPrefix = '';
                   _loadStateFromRust();
                   if (mounted) {
                     AppAccessibility.announce(context, 'Bucket $name created and selected');
@@ -132,6 +270,7 @@ class _BucketExplorerViewState extends State<BucketExplorerView> {
       final bucketToDelete = _selectedBucket;
       final deleted = widget.session.deleteBucket(name: bucketToDelete);
       if (deleted) {
+        _currentPrefix = '';
         _loadStateFromRust();
         if (mounted) {
           AppAccessibility.announce(context, 'Bucket $bucketToDelete deleted');
@@ -161,6 +300,7 @@ class _BucketExplorerViewState extends State<BucketExplorerView> {
       context: context,
       builder: (ctx) => UploadDialog(
         bucket: _selectedBucket,
+        prefix: _currentPrefix,
         passphrase: cfg.passphrase,
         onUploaded: (newItem) {
           try {
@@ -215,18 +355,22 @@ class _BucketExplorerViewState extends State<BucketExplorerView> {
 
   void _deleteObject(int index) {
     try {
-      if (index >= 0 && index < _objects.length) {
-        final item = _objects[index];
-        final deleted = widget.session.removeObject(index: BigInt.from(index));
-        if (deleted) {
-          _loadStateFromRust();
-          if (mounted) {
-            AppAccessibility.announce(context, 'Object ${item.key} removed from bucket $_selectedBucket');
-            final messenger = ScaffoldMessenger.of(context);
-            messenger.hideCurrentSnackBar();
-            messenger.showSnackBar(
-              const SnackBar(content: Text('Object removed from bucket.')),
-            );
+      if (index >= 0 && index < _files.length) {
+        final item = _files[index];
+        final all = widget.session.listObjects();
+        final globalIdx = all.indexWhere((o) => o.key == item.key);
+        if (globalIdx >= 0) {
+          final deleted = widget.session.removeObject(index: BigInt.from(globalIdx));
+          if (deleted) {
+            _loadStateFromRust();
+            if (mounted) {
+              AppAccessibility.announce(context, 'Object ${item.key} removed from bucket $_selectedBucket');
+              final messenger = ScaffoldMessenger.of(context);
+              messenger.hideCurrentSnackBar();
+              messenger.showSnackBar(
+                const SnackBar(content: Text('Object removed from bucket.')),
+              );
+            }
           }
         }
       }
@@ -239,17 +383,173 @@ class _BucketExplorerViewState extends State<BucketExplorerView> {
     }
   }
 
-  Widget _buildObjectTile(int idx) {
-    final item = _objects[idx];
-    final kbSize = (item.sizeBytes.toInt() / 1024).toStringAsFixed(2);
+  IconData _getFileIcon(String key) {
+    final lower = key.toLowerCase();
+    if (lower.endsWith('.txt') || lower.endsWith('.md') || lower.endsWith('.doc')) {
+      return Icons.description_outlined;
+    } else if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.svg')) {
+      return Icons.image_outlined;
+    } else if (lower.endsWith('.json') || lower.endsWith('.yaml') || lower.endsWith('.xml')) {
+      return Icons.data_object_outlined;
+    } else if (lower.endsWith('.zip') || lower.endsWith('.tar') || lower.endsWith('.gz')) {
+      return Icons.folder_zip_outlined;
+    } else {
+      return Icons.lock;
+    }
+  }
+
+  Widget _buildBreadcrumbs() {
+    final segments = <MapEntry<String, String>>[];
+    if (_currentPrefix.isNotEmpty) {
+      final parts = _currentPrefix.split('/').where((p) => p.isNotEmpty).toList();
+      String accumulated = '';
+      for (final p in parts) {
+        accumulated += '$p/';
+        segments.add(MapEntry(p, accumulated));
+      }
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surfaceContainerHighest.withAlpha(50),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
+      ),
+      child: Row(
+        children: [
+          if (_currentPrefix.isNotEmpty)
+            Semantics(
+              button: true,
+              label: 'Navigate to parent folder',
+              child: IconButton(
+                key: const Key('btn_navigate_up'),
+                icon: const Icon(Icons.arrow_upward, size: 20),
+                tooltip: 'Up to parent folder',
+                constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+                onPressed: _navigateUp,
+              ),
+            ),
+          InkWell(
+            key: const Key('crumb_root'),
+            onTap: () => _navigateToPrefix(''),
+            borderRadius: BorderRadius.circular(4),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.inventory_2_outlined, size: 18, color: Colors.blueAccent),
+                  const SizedBox(width: 4),
+                  Text(
+                    _selectedBucket.isNotEmpty ? _selectedBucket : 'root',
+                    style: TextStyle(
+                      fontWeight: _currentPrefix.isEmpty ? FontWeight.bold : FontWeight.normal,
+                      color: _currentPrefix.isEmpty
+                          ? Theme.of(context).colorScheme.primary
+                          : Theme.of(context).colorScheme.onSurface,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          for (final seg in segments) ...[
+            const Icon(Icons.chevron_right, size: 16, color: Colors.grey),
+            InkWell(
+              key: Key('crumb_${seg.key}'),
+              onTap: () => _navigateToPrefix(seg.value),
+              borderRadius: BorderRadius.circular(4),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                child: Text(
+                  seg.key,
+                  style: TextStyle(
+                    fontWeight: seg.value == _currentPrefix ? FontWeight.bold : FontWeight.normal,
+                    color: seg.value == _currentPrefix
+                        ? Theme.of(context).colorScheme.primary
+                        : Theme.of(context).colorScheme.onSurface,
+                  ),
+                ),
+              ),
+            ),
+          ],
+          const Spacer(),
+          Semantics(
+            button: true,
+            label: 'Create new folder inside current prefix',
+            child: OutlinedButton.icon(
+              key: const Key('btn_new_folder'),
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(120, 36),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              ),
+              onPressed: _showNewFolderDialog,
+              icon: const Icon(Icons.create_new_folder_outlined, size: 16),
+              label: const Text('New Folder'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFolderTile(int idx, String folder) {
+    final displayName = folder.startsWith(_currentPrefix)
+        ? folder.substring(_currentPrefix.length)
+        : folder;
+
     return Semantics(
       container: true,
-      label: 'Object ${item.key}, size $kbSize kilobytes, zero-knowledge encrypted',
+      button: true,
+      label: 'Folder $displayName. Tap to open folder.',
+      child: ListTile(
+        key: Key('tile_folder_$idx'),
+        leading: const Icon(Icons.folder, color: Colors.amber, size: 28),
+        title: Text(
+          displayName,
+          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+        ),
+        subtitle: Text(
+          'Folder • S3 Path-style prefix ($folder)',
+          style: const TextStyle(fontSize: 12),
+        ),
+        onTap: () => _navigateIntoFolder(folder),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Semantics(
+              button: true,
+              label: 'Delete folder $displayName and its contents',
+              child: IconButton(
+                key: Key('btn_delete_folder_$idx'),
+                icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                tooltip: 'Delete folder $displayName',
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                onPressed: () => _deleteFolder(folder),
+              ),
+            ),
+            const Icon(Icons.chevron_right, color: Colors.grey),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildObjectTile(int idx) {
+    final item = _files[idx];
+    final displayName = item.getDisplayName(prefix: _currentPrefix);
+    final kbSize = (item.sizeBytes.toInt() / 1024).toStringAsFixed(2);
+    final icon = _getFileIcon(item.key);
+
+    return Semantics(
+      container: true,
+      label: 'Object $displayName, key ${item.key}, size $kbSize kilobytes, zero-knowledge encrypted',
       child: ListTile(
         key: Key('tile_object_$idx'),
-        leading: const Icon(Icons.lock, color: Colors.blueAccent),
-        title: Text(item.key, style: const TextStyle(fontWeight: FontWeight.w600)),
-        subtitle: Text('$kbSize KB • Autonomi Encrypted'),
+        leading: Icon(icon, color: Colors.blueAccent),
+        title: Text(displayName, style: const TextStyle(fontWeight: FontWeight.w600)),
+        subtitle: Text('$kbSize KB • Autonomi Encrypted • ${item.key}'),
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -344,6 +644,7 @@ class _BucketExplorerViewState extends State<BucketExplorerView> {
                               onChanged: (val) {
                                 if (val != null) {
                                   widget.session.selectBucket(name: val);
+                                  _currentPrefix = '';
                                   _loadStateFromRust();
                                   if (mounted) {
                                     AppAccessibility.announce(context, 'Switched to bucket $val');
@@ -395,8 +696,11 @@ class _BucketExplorerViewState extends State<BucketExplorerView> {
                     for (final file in detail.files) {
                       try {
                         final bytes = await file.readAsBytes();
+                        final targetKey = _currentPrefix.isNotEmpty
+                            ? '$_currentPrefix${file.name}'
+                            : file.name;
                         final obj = createObjectFromPayload(
-                          key: file.name,
+                          key: targetKey,
                           payloadLen: BigInt.from(bytes.length),
                           blake3Hash: 'blake3_dropped_${file.name.hashCode.toRadixString(16)}',
                           epochMs: DateTime.now().millisecondsSinceEpoch,
@@ -538,7 +842,11 @@ class _BucketExplorerViewState extends State<BucketExplorerView> {
                 ),
                 const SizedBox(height: 20),
 
-                // Objects List Header
+                // S3 Path-style Breadcrumbs Bar
+                _buildBreadcrumbs(),
+                const SizedBox(height: 16),
+
+                // Objects & Folders List Header
                 Semantics(
                   header: true,
                   child: Row(
@@ -546,7 +854,9 @@ class _BucketExplorerViewState extends State<BucketExplorerView> {
                     children: [
                       Expanded(
                         child: Text(
-                          'Objects in $_selectedBucket (${_objects.length})',
+                          _currentPrefix.isEmpty
+                              ? 'Root Contents in $_selectedBucket (${_subfolders.length} folders, ${_files.length} files)'
+                              : 'Contents in $_selectedBucket/$_currentPrefix (${_subfolders.length} folders, ${_files.length} files)',
                           style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                         ),
                       ),
@@ -569,18 +879,24 @@ class _BucketExplorerViewState extends State<BucketExplorerView> {
                 ),
                 const Divider(),
 
-                if (_objects.isEmpty)
+                if (_subfolders.isEmpty && _files.isEmpty)
                   const Padding(
                     padding: EdgeInsets.all(32.0),
                     child: Center(
-                      child: Text('No objects stored yet. Use the upload button to add encrypted objects.'),
+                      child: Text('This folder is empty. Use Upload Object or Drag & Drop to add files.'),
                     ),
                   )
                 else
                   Column(
                     children: [
-                      for (int idx = 0; idx < _objects.length; idx++) ...[
+                      for (int idx = 0; idx < _subfolders.length; idx++) ...[
                         if (idx > 0) const Divider(height: 1),
+                        _buildFolderTile(idx, _subfolders[idx]),
+                      ],
+                      if (_subfolders.isNotEmpty && _files.isNotEmpty)
+                        const Divider(height: 8, thickness: 1),
+                      for (int idx = 0; idx < _files.length; idx++) ...[
+                        if (idx > 0 || _subfolders.isNotEmpty) const Divider(height: 1),
                         _buildObjectTile(idx),
                       ],
                     ],

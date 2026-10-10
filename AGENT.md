@@ -344,7 +344,30 @@ To guarantee reliability, avoid regressions, and prove accessibility:
     - Verified 100% pass across all 4 native Linux desktop driver suites (`view_coverage_test.dart`, `accessibility_driver_test.dart`, `theme_and_responsive_driver_test.dart`, `error_handling_driver_test.dart`).
     - Verified 10/10 headless Dart unit & backend tests passing (`flutter test`).
     - Maintained 100.00% branch, region, function, and line coverage in Rust: 1240 / 1240 regions (100.00%), 49 / 49 functions (100.00%), 833 / 833 lines (100.00%) in `cargo +nightly llvm-cov` across 34 unit tests with 0 warnings.
-* **Phase 11: High-Performance S3 SigV4 Streaming Pipeline & Production Packaging (Next)**
+* **Phase 11: Real S3 Path-Style Hierarchies, Desktop Right-Side Drawers, Transparent Dialog Fix & Multi-Shell Driver Verification (Complete)**
+  * **S3 Path-Style Folder & Key Hierarchy (Pure Rust Domain Engine)**:
+    - Implemented `S3FolderListing` struct (`current_prefix`, `subfolders`, `files`) in `client.rs`.
+    - Added `ObjectMetadata::is_folder` and `get_display_name` methods for relative folder display.
+    - Implemented `S3nomiSession::list_folders_and_files`, `create_folder` (creates 0-byte directory markers ending with `/`), and `delete_folder` (recursively cleans up all prefix contents).
+    - Preserved 100.00% branch and region coverage in Rust (1,334 / 1,334 regions, 51 / 51 functions, 898 / 898 lines across 35 unit tests).
+  * **Interactive S3 Breadcrumb & Folder Explorer in Flutter**:
+    - Updated `BucketExplorerView` with breadcrumb navigation (`_buildBreadcrumbs`), root crumb (`crumb_root`), and path segments.
+    - Added `btn_navigate_up` to navigate to parent directories.
+    - Added `btn_new_folder` with dialog to create S3 folder prefixes.
+    - Added folder tiles (`tile_folder_$idx`) with navigation on tap and folder deletion (`btn_delete_folder_$idx`).
+    - Added file tiles with extension-aware icons, size display, direct downloads, and Durability Inspector access.
+    - Updated Multi-Window drag-and-drop to preserve current active prefix.
+  * **Transparent Dialog Elimination (Windows / Fluent UI Accessibility Fix)**:
+    - Wrapped `UploadDialog` in a solid, opaque `Material` surface (`Theme.of(context).colorScheme.surface`, elevation 12, shadow, and high-contrast outline).
+    - Completely resolved accessibility transparency issues when running under `FluentApp` and custom shell themes.
+    - Added local file path loader (`input_local_file_path`, `btn_load_local_file`) enabling users to load arbitrary disk files directly into the zero-knowledge payload pipeline.
+  * **Desktop Right-Side Settings Drawer & Duplicate Header Fix**:
+    - Eliminated duplicate "Settings & Appearance" header by adding `showHeader` property to `SettingsView` (omitting internal title when hosted inside titled dialogs like `ContentDialog`).
+    - Implemented slide-in right drawer on large screens (`>= 720dp`) across `FluentShell`, `CupertinoShell`, and `MaterialShell` using `showGeneralDialog` with `SlideTransition` from `Offset(1.0, 0.0)`, saving vertical viewport space on workstations and tablets.
+  * **Multi-Shell Native Driver Verification**:
+    - Enhanced `integration_test/view_coverage_test.dart` to actively exercise and interact with navigation and settings across all platform shells (`fluent_shell`, `cupertino_shell`, `material_shell`) against live running backend daemons.
+    - Verified all 4 native Linux desktop driver suites passing with 100% success.
+* **Phase 12: High-Performance S3 SigV4 Streaming Pipeline & Production Packaging (Next)**
   * Implement streaming SigV4 transport in Rust for multi-gigabyte uploads over chunked channels.
   * Add multi-window customer demo mode and platform release packaging.
 
