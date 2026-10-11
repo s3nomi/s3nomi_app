@@ -22,6 +22,9 @@ abstract class S3NomiPayload implements RustOpaqueInterface {
   /// Performs in-place ChaCha20-Poly1305 decryption on the buffer.
   void decryptChacha20({required U8Array32 key, required U8Array12 nonce});
 
+  /// Performs zero-knowledge ChaCha20-Poly1305 decryption extracting the prepended 12-byte nonce
+  void decryptEnvelope({required String passphrase});
+
   /// Performs zero-knowledge ChaCha20-Poly1305 in-place decryption using a key derived
   /// from the vault passphrase and the specified 12-byte nonce, securely zeroizing the key.
   void decryptWithPassphrase({
@@ -38,6 +41,9 @@ abstract class S3NomiPayload implements RustOpaqueInterface {
   /// Performs in-place zero-knowledge ChaCha20-Poly1305 encryption on the buffer.
   /// Appends the 16-byte Poly1305 MAC tag to the payload.
   void encryptChacha20({required U8Array32 key, required U8Array12 nonce});
+
+  /// Performs zero-knowledge ChaCha20-Poly1305 encryption prepending the 12-byte nonce
+  void encryptEnvelope({required String passphrase});
 
   /// Performs zero-knowledge ChaCha20-Poly1305 in-place encryption using a key derived
   /// from the vault passphrase and a fresh CSPRNG nonce.

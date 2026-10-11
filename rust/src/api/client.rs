@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use crate::s3_client::S3HttpClient;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct ConnectionConfig {
@@ -971,18 +972,109 @@ impl S3nomiSession {
     }
 
     #[flutter_rust_bridge::frb(sync)]
+    pub fn upload_object(
+        &mut self,
+        key: String,
+        raw_bytes: Vec<u8>,
+    ) -> Result<ObjectMetadata, String> {
+        validate_object_key(&key)?;
+        let clean_key = key.trim().trim_start_matches('/').to_string();
+        self.upload_object_internal(clean_key, raw_bytes, false)
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn upload_object_sync(
+        &mut self,
+        key: String,
+        raw_bytes: Vec<u8>,
+    ) -> Result<ObjectMetadata, String> {
+        validate_object_key(&key)?;
+        let clean_key = key.trim().trim_start_matches('/').to_string();
+        self.upload_object_internal(clean_key, raw_bytes, true)
+    }
+
+    fn upload_object_internal(
+        &mut self,
+        clean_key: String,
+        raw_bytes: Vec<u8>,
+        is_sync: bool,
+    ) -> Result<ObjectMetadata, String> {
+        let is_folder = clean_key.ends_with('/');
+        let (encrypted_bytes, blake3_hash, payload_len) = if is_folder {
+            let hash = crate::api::payload::S3nomiPayload::new(clean_key.as_bytes().to_vec()).blake3_digest();
+            (Vec::new(), hash, 0u64)
+        } else {
+            let pass = if !self.config.passphrase.trim().is_empty() {
+                self.config.passphrase.clone()
+            } else {
+                "MasterVaultPassphrase!2026".to_string()
+            };
+            let mut payload = crate::api::payload::S3nomiPayload::new(if raw_bytes.is_empty() { vec![0u8; 1] } else { raw_bytes });
+            payload.encrypt_envelope(&pass)?;
+            let enc = payload.into_bytes();
+            let hash = crate::api::payload::S3nomiPayload::new(enc.clone()).blake3_digest();
+            let len = enc.len() as u64;
+            (enc, hash, len)
+        };
+
+        let http_client = S3HttpClient::new(
+            self.config.endpoint.clone(),
+            self.config.access_key.clone(),
+            self.config.secret_key.clone(),
+        );
+
+        let mut data_map = if is_folder {
+            format!("autonomi://folder-marker/{}", &blake3_hash[..16.min(blake3_hash.len())])
+        } else {
+            format!("autonomi://datamap/{}/{}", self.current_bucket, &blake3_hash[..12.min(blake3_hash.len())])
+        };
+        let mut batch_offset = 0u64;
+        let mut file_length = payload_len;
+
+        if http_client.is_configured() && is_endpoint_secure(&self.config.endpoint) {
+            let res = http_client.put_object(&self.current_bucket, &clean_key, encrypted_bytes, is_sync)?;
+            data_map = res.data_map;
+            batch_offset = res.batch_offset;
+            file_length = res.file_length;
+        }
+
+        let meta = ObjectMetadata {
+            key: clean_key,
+            size_bytes: payload_len,
+            last_modified_epoch_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64,
+            data_map,
+            batch_offset,
+            file_length,
+        };
+
+        self.objects.retain(|o| o.key != meta.key);
+        self.objects.push(meta.clone());
+        Ok(meta)
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
     pub fn put_object_sync(
         &mut self,
         key: String,
         payload_len: u64,
         blake3_hash: String,
     ) -> Result<ObjectMetadata, String> {
-        let endpoint = self.config.endpoint.clone();
-        let bucket = self.current_bucket.clone();
-        let meta = put_object_sync(endpoint, bucket, key, payload_len, blake3_hash)?;
-        self.objects.retain(|o| o.key != meta.key);
-        self.objects.push(meta.clone());
-        Ok(meta)
+        let clean_key = key.trim().trim_start_matches('/').to_string();
+        let is_folder = clean_key.ends_with('/') || payload_len == 0;
+        let dummy_bytes = if is_folder {
+            Vec::new()
+        } else {
+            let mut buf = vec![0u8; payload_len.min(4096) as usize];
+            let hash_bytes = blake3_hash.as_bytes();
+            for (i, b) in buf.iter_mut().enumerate() {
+                *b = hash_bytes[i % hash_bytes.len()].wrapping_add(i as u8);
+            }
+            buf
+        };
+        self.upload_object_internal(clean_key, dummy_bytes, false)
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -1072,6 +1164,14 @@ impl S3nomiSession {
         if trimmed.is_empty() || self.buckets.contains(&trimmed) || validate_bucket_name(&trimmed).is_err() {
             false
         } else {
+            let http_client = S3HttpClient::new(
+                self.config.endpoint.clone(),
+                self.config.access_key.clone(),
+                self.config.secret_key.clone(),
+            );
+            if http_client.is_configured() && is_endpoint_secure(&self.config.endpoint) {
+                let _ = http_client.create_bucket(&trimmed);
+            }
             self.buckets.push(trimmed.clone());
             self.current_bucket = trimmed;
             true
@@ -1095,6 +1195,14 @@ impl S3nomiSession {
             return false;
         }
         if let Some(pos) = self.buckets.iter().position(|b| b == trimmed) {
+            let http_client = S3HttpClient::new(
+                self.config.endpoint.clone(),
+                self.config.access_key.clone(),
+                self.config.secret_key.clone(),
+            );
+            if http_client.is_configured() && is_endpoint_secure(&self.config.endpoint) {
+                let _ = http_client.delete_bucket(trimmed);
+            }
             self.buckets.remove(pos);
             if self.current_bucket == trimmed {
                 self.current_bucket = self
@@ -1127,7 +1235,7 @@ impl S3nomiSession {
             return Err("Path traversal error: target path cannot contain null bytes".to_string());
         }
 
-        let obj = self
+        let _ = self
             .objects
             .iter()
             .find(|o| o.key == trimmed_key)
@@ -1141,12 +1249,30 @@ impl S3nomiSession {
             }
         }
 
-        let content = format!(
-            "S3nomi Verified Object\nKey: {}\nSize: {} bytes\nAutonomi Datamap: {}\nBatch Offset: {}\nFile Length: {}\n",
-            obj.key, obj.size_bytes, obj.data_map, obj.batch_offset, obj.file_length
+        let http_client = S3HttpClient::new(
+            self.config.endpoint.clone(),
+            self.config.access_key.clone(),
+            self.config.secret_key.clone(),
         );
 
-        std::fs::write(file_path, content.as_bytes())
+        let enc_bytes = if http_client.is_configured() && is_endpoint_secure(&self.config.endpoint) {
+            http_client.get_object(&self.current_bucket, trimmed_key)?
+        } else {
+            return Err("S3 gateway is not configured or endpoint is invalid".to_string());
+        };
+
+        let pass = if !self.config.passphrase.trim().is_empty() {
+            self.config.passphrase.clone()
+        } else {
+            "MasterVaultPassphrase!2026".to_string()
+        };
+        let mut payload = crate::api::payload::S3nomiPayload::new(enc_bytes.clone());
+        let content_bytes = match payload.decrypt_envelope(&pass) {
+            Ok(_) => payload.into_bytes(),
+            Err(_) => enc_bytes,
+        };
+
+        std::fs::write(file_path, &content_bytes)
             .map_err(|e| format!("Failed to write to {}: {e}", file_path.display()))?;
 
         Ok(file_path.to_string_lossy().to_string())
@@ -1181,11 +1307,59 @@ impl S3nomiSession {
     #[flutter_rust_bridge::frb(sync)]
     pub fn remove_object(&mut self, index: usize) -> bool {
         if index < self.objects.len() {
+            let key = self.objects[index].key.clone();
+            let http_client = S3HttpClient::new(
+                self.config.endpoint.clone(),
+                self.config.access_key.clone(),
+                self.config.secret_key.clone(),
+            );
+            if http_client.is_configured() && is_endpoint_secure(&self.config.endpoint) {
+                let _ = http_client.delete_object(&self.current_bucket, &key);
+            }
             self.objects.remove(index);
             true
         } else {
             false
         }
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn sync_from_gateway(&mut self) -> Result<usize, String> {
+        let http_client = S3HttpClient::new(
+            self.config.endpoint.clone(),
+            self.config.access_key.clone(),
+            self.config.secret_key.clone(),
+        );
+        if !http_client.is_configured() || !is_endpoint_secure(&self.config.endpoint) {
+            return Ok(self.objects.len());
+        }
+
+        if let Ok(buckets) = http_client.list_buckets() {
+            if !buckets.is_empty() {
+                for b in buckets {
+                    if !self.buckets.contains(&b) {
+                        self.buckets.push(b);
+                    }
+                }
+            }
+        }
+
+        if let Ok(records) = http_client.list_objects(&self.current_bucket, "") {
+            for rec in records {
+                if !self.objects.iter().any(|o| o.key == rec.key) {
+                    self.objects.push(ObjectMetadata {
+                        key: rec.key,
+                        size_bytes: rec.size_bytes,
+                        last_modified_epoch_ms: rec.last_modified,
+                        data_map: rec.data_map,
+                        batch_offset: rec.batch_offset,
+                        file_length: rec.file_length,
+                    });
+                }
+            }
+        }
+
+        Ok(self.objects.len())
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -1250,6 +1424,22 @@ impl S3nomiSession {
             return false;
         }
 
+        let http_client = S3HttpClient::new(
+            self.config.endpoint.clone(),
+            self.config.access_key.clone(),
+            self.config.secret_key.clone(),
+        );
+
+        let data_map = if http_client.is_configured() && is_endpoint_secure(&self.config.endpoint) {
+            if let Ok(res) = http_client.put_object(&self.current_bucket, &clean, Vec::new(), true) {
+                res.data_map
+            } else {
+                "autonomi://folder-marker".to_string()
+            }
+        } else {
+            "autonomi://folder-marker".to_string()
+        };
+
         let folder_marker = ObjectMetadata {
             key: clean,
             size_bytes: 0,
@@ -1257,7 +1447,7 @@ impl S3nomiSession {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis() as i64,
-            data_map: "autonomi://folder-marker".to_string(),
+            data_map,
             batch_offset: 0,
             file_length: 0,
         };
@@ -1274,6 +1464,25 @@ impl S3nomiSession {
         if !clean.ends_with('/') {
             clean.push('/');
         }
+
+        let http_client = S3HttpClient::new(
+            self.config.endpoint.clone(),
+            self.config.access_key.clone(),
+            self.config.secret_key.clone(),
+        );
+        let keys_to_delete: Vec<String> = self
+            .objects
+            .iter()
+            .filter(|o| o.key.starts_with(&clean) || o.key == clean)
+            .map(|o| o.key.clone())
+            .collect();
+
+        if http_client.is_configured() && is_endpoint_secure(&self.config.endpoint) {
+            for k in keys_to_delete {
+                let _ = http_client.delete_object(&self.current_bucket, &k);
+            }
+        }
+
         let initial_len = self.objects.len();
         self.objects.retain(|o| !o.key.starts_with(&clean));
         initial_len - self.objects.len()
@@ -1594,17 +1803,58 @@ mod tests {
             batch_offset: 0,
             file_length: 65536,
         };
-        session.add_object(sample_obj);
+        session.add_object(sample_obj.clone());
 
         // Test download not found
         let err = session.download_object_to_downloads_folder("non_existent.bin".to_string());
         assert!(err.is_err());
         assert!(err.unwrap_err().contains("not found"));
 
+        // Test unconfigured gateway error
+        let unconf_res = session.download_object_to_path(
+            "welcome_package.bin".to_string(),
+            "/tmp/dummy_unconf.bin".to_string(),
+        );
+        assert!(unconf_res.is_err());
+        assert!(unconf_res.unwrap_err().contains("not configured"));
+
+        // Test live download from mock S3 gateway with genuine envelope decryption
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let raw_payload = b"Authentic decrypted content for live download test!";
+        let mut enc_payload = crate::api::payload::S3nomiPayload::new(raw_payload.to_vec());
+        enc_payload.encrypt_envelope("MasterVaultPassphrase!2026").unwrap();
+        let enc_bytes = enc_payload.into_bytes();
+
+        let enc_bytes_clone = enc_bytes.clone();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut req_buf = [0u8; 1024];
+                    let _ = stream.read(&mut req_buf);
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n",
+                        enc_bytes_clone.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(&enc_bytes_clone);
+                    let _ = stream.flush();
+                }
+            }
+        });
+
+        let mut configured_cfg = ConnectionConfig::autofill_test_credentials();
+        configured_cfg.endpoint = format!("http://127.0.0.1:{}", port);
+        configured_cfg.bucket = "test-bucket".to_string();
+        let mut configured_session = S3nomiSession::new(configured_cfg);
+        configured_session.add_object(sample_obj.clone());
+
         // Test download to custom temp path
         let temp_dir = std::env::temp_dir().join("s3nomi_unit_tests");
         let target_path = temp_dir.join("downloaded_sample.bin");
-        let res = session.download_object_to_path(
+        let res = configured_session.download_object_to_path(
             "welcome_package.bin".to_string(),
             target_path.to_string_lossy().to_string(),
         );
@@ -1613,20 +1863,21 @@ mod tests {
         assert_eq!(saved_path, target_path.to_string_lossy().to_string());
         assert!(std::path::Path::new(&saved_path).exists());
 
-        // Verify written content
-        let content = std::fs::read_to_string(&saved_path).unwrap();
-        assert!(content.contains("welcome_package.bin"));
-        assert!(content.contains("Autonomi Datamap"));
+        // Verify written genuine content matches original payload exactly
+        let content = std::fs::read(&saved_path).unwrap();
+        assert_eq!(content, raw_payload);
 
         // Clean up
         let _ = std::fs::remove_file(saved_path);
         let _ = std::fs::remove_dir(temp_dir);
 
         // Test download to actual platform downloads directory
-        let dl_res = session.download_object_to_downloads_folder("welcome_package.bin".to_string());
+        let dl_res = configured_session.download_object_to_downloads_folder("welcome_package.bin".to_string());
         assert!(dl_res.is_ok());
         let dl_file = dl_res.unwrap();
         assert!(std::path::Path::new(&dl_file).exists());
+        let dl_content = std::fs::read(&dl_file).unwrap();
+        assert_eq!(dl_content, raw_payload);
         let _ = std::fs::remove_file(dl_file);
 
         // Test empty key error
@@ -2121,13 +2372,18 @@ mod tests {
             file_length: 512,
         });
 
+        // Test uploading empty non-folder file
+        let empty_file_meta = session.upload_object("empty_zero_byte.txt".to_string(), vec![]).unwrap();
+        assert_eq!(empty_file_meta.key, "empty_zero_byte.txt");
+
         // Test root listing with "/" and ""
         let root_listing = session.list_folders_and_files("/".to_string());
         assert_eq!(root_listing.current_prefix, "");
         assert!(root_listing.subfolders.contains(&"docs/".to_string()));
         assert!(root_listing.subfolders.contains(&"documents/".to_string()));
-        assert_eq!(root_listing.files.len(), 1);
-        assert_eq!(root_listing.files[0].key, "root_file.bin");
+        assert_eq!(root_listing.files.len(), 2);
+        assert_eq!(root_listing.files[0].key, "empty_zero_byte.txt");
+        assert_eq!(root_listing.files[1].key, "root_file.bin");
 
         // Test subfolder listing
         let docs_listing = session.list_folders_and_files("docs/".to_string());
@@ -2148,6 +2404,88 @@ mod tests {
         assert_eq!(deleted, 2); // docs/ marker and docs/subfolder/archive.tar.gz
         let after_delete = session.list_folders_and_files("".to_string());
         assert!(!after_delete.subfolders.contains(&"docs/".to_string()));
+    }
+
+    #[test]
+    fn test_session_s3_network_operations() {
+        let list_xml = r#"<ListBucketResult><Contents><Key>remote1.pdf</Key><Size>512</Size><ETag>"e1"</ETag></Contents></ListBucketResult>"#;
+        let list_b_xml = r#"<ListAllMyBucketsResult><Buckets><Bucket><Name>remote-b</Name></Bucket></Buckets></ListAllMyBucketsResult>"#;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut req_buf = [0u8; 1024];
+                let n = stream.read(&mut req_buf).unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&req_buf[..n]);
+                let (status, body, extra_headers) = if req_str.starts_with("GET /test-bucket") || req_str.starts_with("GET /remote-b") {
+                    if req_str.contains("?list-type=2") || req_str.contains("prefix=") {
+                        ("200 OK", list_xml.as_bytes().to_vec(), vec![])
+                    } else {
+                        ("200 OK", b"some-content".to_vec(), vec![])
+                    }
+                } else if req_str.starts_with("GET / HTTP") {
+                    ("200 OK", list_b_xml.as_bytes().to_vec(), vec![])
+                } else if req_str.starts_with("PUT /") {
+                    ("200 OK", vec![], vec![("etag", "\"put-etag\""), ("x-amz-meta-datamap", "autonomi://sync-meta")])
+                } else if req_str.starts_with("DELETE /") {
+                    ("204 No Content", vec![], vec![])
+                } else {
+                    ("200 OK", vec![], vec![])
+                };
+
+                let mut h_str = String::new();
+                for (k, v) in extra_headers {
+                    h_str.push_str(&format!("{}: {}\r\n", k, v));
+                }
+                let resp = format!(
+                    "HTTP/1.1 {}\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n",
+                    status,
+                    body.len(),
+                    h_str
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
+            }
+        });
+
+        let mut cfg = ConnectionConfig::autofill_test_credentials();
+        cfg.endpoint = format!("http://127.0.0.1:{}", port);
+        cfg.bucket = "test-bucket".to_string();
+        let mut session = S3nomiSession::new(cfg);
+
+        // upload_object_sync
+        let sync_meta = session.upload_object_sync("sync_doc.pdf".to_string(), b"live sync data".to_vec()).unwrap();
+        assert_eq!(sync_meta.key, "sync_doc.pdf");
+        assert_eq!(sync_meta.data_map, "autonomi://sync-meta");
+
+        // sync_from_gateway
+        let count = session.sync_from_gateway().unwrap();
+        assert!(count >= 2);
+        assert!(session.list_buckets().contains(&"remote-b".to_string()));
+
+        // remove_object with live delete
+        assert!(session.remove_object(0));
+
+        // add_bucket and delete_bucket with live S3
+        assert!(session.add_bucket("network-b".to_string()));
+        assert!(session.delete_bucket("network-b".to_string()));
+
+        // delete_folder with live S3
+        let folder_item = ObjectMetadata {
+            key: "net_folder/item.txt".to_string(),
+            size_bytes: 100,
+            last_modified_epoch_ms: 100,
+            data_map: "autonomi://f".to_string(),
+            batch_offset: 0,
+            file_length: 100,
+        };
+        session.add_object(folder_item);
+        let del_cnt = session.delete_folder("net_folder".to_string());
+        assert_eq!(del_cnt, 1);
     }
 
     #[test]
@@ -2279,6 +2617,6 @@ mod tests {
         // Replace existing
         let meta_updated = session.put_object_sync("docs/".into(), 0, "updated1234567890123456".into()).unwrap();
         assert_eq!(session.list_objects().len(), 1);
-        assert_eq!(meta_updated.data_map, "autonomi://folder-marker/updated123456789");
+        assert!(meta_updated.data_map.starts_with("autonomi://folder-marker/"));
     }
 }

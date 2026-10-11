@@ -5,7 +5,6 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import '../rust/api/client.dart';
-import '../rust/api/payload.dart';
 import '../utils/accessibility.dart';
 import 'upload_dialog.dart';
 
@@ -125,6 +124,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
   void _loadStateFromRust() {
     try {
+      try {
+        widget.session.syncFromGateway();
+      } catch (_) {}
       final buckets = widget.session.listBuckets();
       final selected = widget.session.currentBucket();
       final listing = widget.session.listFoldersAndFiles(prefix: _currentPrefix);
@@ -248,11 +250,6 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     );
   }
 
-  String _computeKeyHash(String key) {
-    final payload = S3NomiPayload(data: Uint8List.fromList(key.codeUnits));
-    return payload.blake3Digest();
-  }
-
   Future<void> _startSyncFolderUpload(String fullPath) async {
     final cleanPath = fullPath.endsWith('/') ? fullPath : '$fullPath/';
     if (cleanPath.trim().isEmpty) return;
@@ -293,11 +290,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     try {
       await Future.delayed(const Duration(milliseconds: 350));
 
-      final hash = _computeKeyHash(cleanPath);
-      final meta = widget.session.putObjectSync(
+      final meta = widget.session.uploadObject(
         key: cleanPath,
-        payloadLen: BigInt.zero,
-        blake3Hash: hash,
+        rawBytes: Uint8List(0),
       );
 
       if (meta.dataMap.isEmpty) {
@@ -478,12 +473,12 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     showDialog(
       context: context,
       builder: (ctx) => UploadDialog(
+        session: widget.session,
         bucket: _selectedBucket,
         prefix: _currentPrefix,
         passphrase: cfg.passphrase,
         onUploaded: (newItem) {
           try {
-            widget.session.addObject(item: newItem);
             _loadStateFromRust();
             if (mounted) {
               AppAccessibility.announce(context, 'Object ${newItem.key} uploaded to bucket $_selectedBucket');
@@ -502,19 +497,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
   Future<void> _uploadBytes(String targetKey, Uint8List rawBytes) async {
     validateObjectKey(key: targetKey);
-    final cfg = widget.session.getConfig();
-    final pass = cfg.passphrase.isNotEmpty ? cfg.passphrase : 'MasterVaultPassphrase!2026';
-
-    final payload = S3NomiPayload(data: rawBytes.isEmpty ? Uint8List(1) : rawBytes);
-    payload.encryptWithPassphrase(passphrase: pass);
-
-    final item = createObjectFromPayload(
+    widget.session.uploadObject(
       key: targetKey,
-      payloadLen: payload.len(),
-      blake3Hash: payload.blake3Digest(),
-      epochMs: DateTime.now().millisecondsSinceEpoch,
+      rawBytes: rawBytes,
     );
-    widget.session.addObject(item: item);
   }
 
   Future<int> _uploadDirectoryRecursive(String dirPath, String baseDirName) async {
@@ -555,11 +541,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
         if (entity is Directory) {
           final folderKey = '$_currentPrefix$baseDirName/$cleanRelPath/';
-          final hash = _computeKeyHash(folderKey);
-          widget.session.putObjectSync(
+          widget.session.uploadObject(
             key: folderKey,
-            payloadLen: BigInt.zero,
-            blake3Hash: hash,
+            rawBytes: Uint8List(0),
           );
         } else if (entity is File) {
           final fileKey = '$_currentPrefix$baseDirName/$cleanRelPath';
@@ -574,11 +558,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       }
 
       await Future.delayed(const Duration(milliseconds: 300));
-      final rootHash = _computeKeyHash(rootFolderKey);
-      final rootMeta = widget.session.putObjectSync(
+      final rootMeta = widget.session.uploadObject(
         key: rootFolderKey,
-        payloadLen: BigInt.zero,
-        blake3Hash: rootHash,
+        rawBytes: Uint8List(0),
       );
 
       item.timer?.cancel();

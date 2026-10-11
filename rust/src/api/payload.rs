@@ -166,6 +166,28 @@ impl S3nomiPayload {
         })
     }
 
+    /// Performs zero-knowledge ChaCha20-Poly1305 encryption prepending the 12-byte nonce
+    #[frb(sync)]
+    pub fn encrypt_envelope(&mut self, passphrase: &str) -> Result<(), String> {
+        let nonce = self.encrypt_with_passphrase(passphrase)?;
+        let mut full = nonce.to_vec();
+        full.append(&mut self.data);
+        self.data = full;
+        Ok(())
+    }
+
+    /// Performs zero-knowledge ChaCha20-Poly1305 decryption extracting the prepended 12-byte nonce
+    #[frb(sync)]
+    pub fn decrypt_envelope(&mut self, passphrase: &str) -> Result<(), String> {
+        if self.data.len() < 12 + 16 {
+            return Err("Payload too short for ChaCha20-Poly1305 envelope".to_string());
+        }
+        let mut nonce = [0u8; 12];
+        nonce.copy_from_slice(&self.data[..12]);
+        self.data.drain(..12);
+        self.decrypt_with_passphrase(passphrase, nonce)
+    }
+
     /// Extract raw bytes to Dart only when explicitly needed.
     #[frb(sync)]
     pub fn into_bytes(self) -> Vec<u8> {
@@ -344,6 +366,29 @@ mod tests {
         let nonce1 = S3nomiPayload::generate_nonce().expect("nonce 1");
         let nonce2 = S3nomiPayload::generate_nonce().expect("nonce 2");
         assert_ne!(nonce1, nonce2, "CSPRNG nonces must be uniquely generated");
+    }
+
+    #[test]
+    fn test_envelope_encryption_roundtrip() {
+        let plaintext = b"Hello Autonomi zero-knowledge network envelope test!";
+        let mut payload = S3nomiPayload::new(plaintext.to_vec());
+        let pass = "SecurePassphrase!2026";
+
+        payload.encrypt_envelope(pass).expect("envelope encryption");
+        let encrypted = payload.into_bytes();
+        assert_eq!(encrypted.len(), 12 + plaintext.len() + 16);
+
+        let mut dec_payload = S3nomiPayload::new(encrypted.clone());
+        dec_payload.decrypt_envelope(pass).expect("envelope decryption");
+        assert_eq!(dec_payload.into_bytes(), plaintext);
+
+        // Wrong passphrase
+        let mut bad_pass_payload = S3nomiPayload::new(encrypted.clone());
+        assert!(bad_pass_payload.decrypt_envelope("WrongPassphrase").is_err());
+
+        // Payload too short
+        let mut too_short = S3nomiPayload::new(vec![1, 2, 3]);
+        assert!(too_short.decrypt_envelope(pass).is_err());
     }
 }
 

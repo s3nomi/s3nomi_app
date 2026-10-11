@@ -210,8 +210,16 @@ class S3nomiTestFixture {
       );
     }
   }
-
   Future<void> stop() async {
+    if (runDir.existsSync()) {
+      final log = File('${runDir.path}/server.log');
+      if (log.existsSync()) {
+        final lines = log.readAsLinesSync();
+        final tail = lines.length > 50 ? lines.sublist(lines.length - 50) : lines;
+        // ignore: avoid_print
+        print('=== S3NOMI SERVER LOG (TAIL 50) ===\n${tail.join('\n')}\n=== END SERVER LOG ===');
+      }
+    }
     if (_serverProcess != null) {
       _serverProcess!.kill(ProcessSignal.sigterm);
       try {

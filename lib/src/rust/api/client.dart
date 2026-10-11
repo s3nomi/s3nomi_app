@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `extract_metric_val`
+// These functions are ignored because they are not marked as `pub`: `extract_metric_val`, `upload_object_internal`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `find_s3nomi_binary`
 
@@ -186,7 +186,19 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   bool shutdownAndCleanupServer();
 
+  BigInt syncFromGateway();
+
   void updateConfig({required ConnectionConfig config});
+
+  ObjectMetadata uploadObject({
+    required String key,
+    required List<int> rawBytes,
+  });
+
+  ObjectMetadata uploadObjectSync({
+    required String key,
+    required List<int> rawBytes,
+  });
 }
 
 enum AppColorPreset {

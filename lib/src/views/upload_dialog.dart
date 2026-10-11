@@ -10,6 +10,7 @@ class UploadDialog extends StatefulWidget {
   final String bucket;
   final String prefix;
   final String? passphrase;
+  final S3NomiSession? session;
   final Function(ObjectMetadata item) onUploaded;
 
   const UploadDialog({
@@ -17,6 +18,7 @@ class UploadDialog extends StatefulWidget {
     required this.bucket,
     this.prefix = '',
     this.passphrase,
+    this.session,
     required this.onUploaded,
   });
 
@@ -247,12 +249,20 @@ class _UploadDialogState extends State<UploadDialog> {
     }
 
     try {
-      final item = createObjectFromPayload(
-        key: key,
-        payloadLen: _payload!.len(),
-        blake3Hash: _blake3Hash ?? 'd74981efa70a0c880b8d8c19',
-        epochMs: DateTime.now().millisecondsSinceEpoch,
-      );
+      final ObjectMetadata item;
+      if (widget.session != null) {
+        item = widget.session!.uploadObject(
+          key: key,
+          rawBytes: _payload!.intoBytes(),
+        );
+      } else {
+        item = createObjectFromPayload(
+          key: key,
+          payloadLen: _payload!.len(),
+          blake3Hash: _blake3Hash ?? 'd74981efa70a0c880b8d8c19',
+          epochMs: DateTime.now().millisecondsSinceEpoch,
+        );
+      }
 
       widget.onUploaded(item);
       if (mounted) {
