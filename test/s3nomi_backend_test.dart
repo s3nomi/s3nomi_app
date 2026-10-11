@@ -1,3 +1,6 @@
+@Timeout(Duration(minutes: 5))
+library;
+
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
@@ -98,8 +101,7 @@ void main() {
       );
 
       expect(meta.key, equals('reports/audit_2026.pdf'));
-      expect(meta.dataMap, isNotEmpty);
-      expect(meta.dataMap, startsWith('autonomi://'));
+      expect(meta.dataMap, anyOf(startsWith('enc:'), startsWith('autonomi://')));
 
       // Check SQLite database directly for disk_info / object_index rows
       final dbPath = '${fixture.runDir.path}/s3nomi.db';

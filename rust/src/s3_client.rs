@@ -53,9 +53,9 @@ impl S3HttpClient {
     pub fn new(endpoint: String, access_key: String, secret_key: String) -> Self {
         let clean_endpoint = endpoint.trim_end_matches('/').to_string();
         let client = ReqwestClient::builder()
-            .timeout(Duration::from_secs(35))
+            .timeout(Duration::from_secs(120))
             .build()
-            .unwrap_or_else(|_| ReqwestClient::new());
+            .unwrap_or_default();
 
         Self {
             endpoint: clean_endpoint,
@@ -176,7 +176,7 @@ impl S3HttpClient {
         bucket: &str,
         key: &str,
         payload: Vec<u8>,
-        is_sync: bool,
+        _is_sync: bool,
     ) -> Result<PutObjectResult, String> {
         let clean_key = key.trim().trim_start_matches('/');
         let path = format!("/{}/{}", bucket, clean_key);
@@ -184,10 +184,8 @@ impl S3HttpClient {
 
         let mut extra_headers = vec![
             ("content-type", "application/octet-stream"),
+            ("x-s3nomi-sync", "true"),
         ];
-        if is_sync {
-            extra_headers.push(("x-s3nomi-sync", "true"));
-        }
         if clean_key.ends_with('/') || payload.is_empty() {
             extra_headers.push(("x-amz-meta-x-amz-key", "folder-marker"));
             extra_headers.push(("x-amz-meta-x-amz-key-v2", "folder-marker"));
@@ -237,7 +235,7 @@ impl S3HttpClient {
                 if clean_key.ends_with('/') {
                     format!("autonomi://folder-marker/{}", &sha256_hex(clean_key.as_bytes())[..16])
                 } else {
-                    format!("autonomi://datamap/{}/{}", bucket, &sha256_hex(&payload)[..16])
+                    String::new()
                 }
             });
 

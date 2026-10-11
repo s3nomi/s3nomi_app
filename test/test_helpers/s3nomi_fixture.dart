@@ -153,32 +153,36 @@ class S3nomiTestFixture {
       tenant: tenant,
     );
 
-    // 2. Launch s3nomi daemon
+    // 2. Launch s3nomi daemon with OS-level file redirection to eliminate pipe deadlocks
     final logFile = File('${runDir.path}/server.log');
-    final logSink = logFile.openWrite();
 
-    _serverProcess = await Process.start(s3nomiBin, [
-      '--bind',
-      '127.0.0.1:$port',
-      '--db',
-      dbUrl,
-      '--spool-dir',
-      spoolDir.path,
-      '--max-spool-gb',
-      '20',
-      '--upload-workers',
-      '2',
-      '--download-workers',
-      '4',
-      '--commit-batch-size',
-      '5',
-      '--commit-window-ms',
-      '100',
-      '--devnet',
-    ]);
-
-    _serverProcess!.stdout.listen(logSink.add);
-    _serverProcess!.stderr.listen(logSink.add);
+    _serverProcess = await Process.start(
+      'bash',
+      [
+        '-c',
+        'exec "\$0" "\$@" > "${logFile.path}" 2>&1',
+        s3nomiBin,
+        '--bind',
+        '127.0.0.1:$port',
+        '--db',
+        dbUrl,
+        '--spool-dir',
+        spoolDir.path,
+        '--max-spool-gb',
+        '20',
+        '--upload-workers',
+        '2',
+        '--download-workers',
+        '4',
+        '--commit-batch-size',
+        '5',
+        '--commit-window-ms',
+        '100',
+        '--devnet',
+        '--log-level',
+        's3nomi=debug,ant_core=info,s3s=info,warn',
+      ],
+    );
 
     // 3. Poll health
     final client = HttpClient();
@@ -209,15 +213,24 @@ class S3nomiTestFixture {
         's3nomi failed health check on port $port within 45s. Log:\n${logFile.existsSync() ? logFile.readAsStringSync() : "no log"}',
       );
     }
+
+    // Allow Autonomi devnet P2P nodes to stabilize peer tables
+    await Future.delayed(const Duration(seconds: 8));
   }
   Future<void> stop() async {
     if (runDir.existsSync()) {
       final log = File('${runDir.path}/server.log');
       if (log.existsSync()) {
+        try {
+          log.copySync('/tmp/s3nomi_last_test.log');
+        } catch (_) {}
         final lines = log.readAsLinesSync();
-        final tail = lines.length > 50 ? lines.sublist(lines.length - 50) : lines;
+        final relevant = lines.where((l) =>
+            !l.contains('saorsa_transport') && !l.contains('saorsa_core') ||
+            l.contains('ERROR') || l.contains('WARN') || l.contains('s3nomi') || l.contains('PutObject') || l.contains('Upload') || l.contains('batch')).toList();
+        final tail = relevant.length > 100 ? relevant.sublist(relevant.length - 100) : relevant;
         // ignore: avoid_print
-        print('=== S3NOMI SERVER LOG (TAIL 50) ===\n${tail.join('\n')}\n=== END SERVER LOG ===');
+        print('=== S3NOMI FILTERED LOG (COUNT: ${tail.length}) ===\n${tail.join('\n')}\n=== END SERVER LOG ===');
       }
     }
     if (_serverProcess != null) {

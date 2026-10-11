@@ -979,7 +979,7 @@ impl S3nomiSession {
     ) -> Result<ObjectMetadata, String> {
         validate_object_key(&key)?;
         let clean_key = key.trim().trim_start_matches('/').to_string();
-        self.upload_object_internal(clean_key, raw_bytes, false)
+        self.upload_object_internal(clean_key, raw_bytes, true)
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -1074,7 +1074,7 @@ impl S3nomiSession {
             }
             buf
         };
-        self.upload_object_internal(clean_key, dummy_bytes, false)
+        self.upload_object_internal(clean_key, dummy_bytes, true)
     }
 
     #[flutter_rust_bridge::frb(sync)]
