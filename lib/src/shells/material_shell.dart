@@ -5,6 +5,7 @@ import '../utils/theme_colors.dart';
 import '../views/bucket_explorer_view.dart';
 import '../views/connection_view.dart';
 import '../views/durability_inspector_view.dart';
+import '../views/secure_code_view.dart';
 import '../views/settings_view.dart';
 
 class MaterialShell extends StatefulWidget {
@@ -24,6 +25,9 @@ class MaterialShell extends StatefulWidget {
 class _MaterialShellState extends State<MaterialShell> {
   int _currentIndex = 0;
   ObjectMetadata? _inspectingItem;
+  String? _drmFilePath;
+  String? _drmCode;
+  String? _drmTitle;
 
   void _openSettings(BuildContext context) {
     final width = MediaQuery.of(context).size.width;
@@ -103,7 +107,7 @@ class _MaterialShellState extends State<MaterialShell> {
       _inspectingItem = null;
       _currentIndex = index;
     });
-    final names = ['Connection & Vault', 'Storage Explorer', 'Durability Inspector'];
+    final names = ['Connection & Vault', 'Storage Explorer', 'Durability Inspector', 'Code Vault'];
     if (index < names.length && mounted) {
       AppAccessibility.announce(context, 'Navigated to ${names[index]}');
     }
@@ -144,12 +148,32 @@ class _MaterialShellState extends State<MaterialShell> {
                     _inspectingItem = item;
                   });
                 },
+                onOpenCodeVault: ({String? filePath, String? code, String? title}) {
+                  setState(() {
+                    _drmFilePath = filePath;
+                    _drmCode = code;
+                    _drmTitle = title;
+                    _inspectingItem = null;
+                    _currentIndex = 3;
+                  });
+                },
               ),
               DurabilityInspectorView(
                 item: _inspectingItem,
                 onBack: () {
                   setState(() {
                     _inspectingItem = null;
+                  });
+                },
+              ),
+              SecureCodeView(
+                session: widget.session,
+                initialFilePath: _drmFilePath,
+                initialCode: _drmCode,
+                customTitle: _drmTitle,
+                onBack: () {
+                  setState(() {
+                    _currentIndex = 1;
                   });
                 },
               ),
@@ -232,6 +256,11 @@ class _MaterialShellState extends State<MaterialShell> {
                               selectedIcon: Icon(Icons.verified),
                               label: Text('Durability'),
                             ),
+                            NavigationRailDestination(
+                              icon: Icon(Icons.shield_outlined, key: Key('nav_code_vault')),
+                              selectedIcon: Icon(Icons.shield),
+                              label: Text('Code Vault'),
+                            ),
                           ],
                         ),
                       ),
@@ -264,6 +293,12 @@ class _MaterialShellState extends State<MaterialShell> {
                         icon: Icon(Icons.verified_outlined),
                         selectedIcon: Icon(Icons.verified),
                         label: 'Durability Inspector',
+                      ),
+                      NavigationDestination(
+                        key: Key('nav_code_vault'),
+                        icon: Icon(Icons.shield_outlined),
+                        selectedIcon: Icon(Icons.shield),
+                        label: 'Code Vault',
                       ),
                     ],
                   ),

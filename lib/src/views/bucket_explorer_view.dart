@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
+import 'secure_code_view.dart';
 import 'upload_dialog.dart';
 
 typedef BucketExplorerView = StorageExplorerView;
@@ -85,11 +86,13 @@ class _PulsingProgressBarState extends State<PulsingProgressBar>
 class StorageExplorerView extends StatefulWidget {
   final S3NomiSession session;
   final Function(ObjectMetadata item) onInspectDurability;
+  final Function({String? filePath, String? code, String? title})? onOpenCodeVault;
 
   const StorageExplorerView({
     super.key,
     required this.session,
     required this.onInspectDurability,
+    this.onOpenCodeVault,
   });
 
   @override
@@ -188,6 +191,30 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         prefix.isEmpty ? 'Navigated to bucket root' : 'Navigated to $prefix',
       );
     }
+  }
+
+  void _openSecureCodeVault({String? filePath, String? code, String? title}) {
+    if (widget.onOpenCodeVault != null) {
+      widget.onOpenCodeVault!(filePath: filePath, code: code, title: title);
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (ctx) => SecureCodeView(
+          session: widget.session,
+          initialFilePath: filePath,
+          initialCode: code,
+          customTitle: title,
+          onBack: () => Navigator.of(ctx).pop(),
+        ),
+      ),
+    );
+  }
+
+  void _previewObjectSecureDrm(ObjectMetadata item) {
+    _openSecureCodeVault(
+      title: 'DRM Secure Preview: ${item.key}',
+    );
   }
 
   void _showNewFolderDialog() {
@@ -1026,6 +1053,17 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             ),
             Semantics(
               button: true,
+              label: 'Secure DRM preview for ${item.key}',
+              child: IconButton(
+                key: Key('btn_secure_preview_$idx'),
+                icon: const Icon(Icons.shield_outlined, color: Colors.indigoAccent),
+                tooltip: 'Secure DRM Preview',
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                onPressed: () => _previewObjectSecureDrm(item),
+              ),
+            ),
+            Semantics(
+              button: true,
               label: 'Inspect Autonomi coordinates for ${item.key}',
               child: IconButton(
                 key: Key('btn_inspect_durability_$idx'),
@@ -1141,6 +1179,20 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                         onPressed: _showNewBucketDialog,
                         icon: const Icon(Icons.create_new_folder),
                         label: const Text('New Bucket'),
+                      ),
+                    ),
+                    Semantics(
+                      button: true,
+                      label: 'Open S3nomi Code Vault anti-exfiltration DRM viewer',
+                      child: OutlinedButton.icon(
+                        key: const Key('btn_open_code_vault'),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(160, 48),
+                          fixedSize: const Size.fromHeight(48),
+                        ),
+                        onPressed: () => _openSecureCodeVault(),
+                        icon: const Icon(Icons.shield_outlined, color: Colors.blueAccent),
+                        label: const Text('Code Vault (DRM)'),
                       ),
                     ),
                   ],

@@ -8,6 +8,7 @@ import '../utils/theme_colors.dart';
 import '../views/bucket_explorer_view.dart';
 import '../views/connection_view.dart';
 import '../views/durability_inspector_view.dart';
+import '../views/secure_code_view.dart';
 import '../views/settings_view.dart';
 
 class FluentShell extends StatefulWidget {
@@ -27,6 +28,9 @@ class FluentShell extends StatefulWidget {
 class _FluentShellState extends State<FluentShell> {
   int _currentIndex = 0;
   ObjectMetadata? _inspectingItem;
+  String? _drmFilePath;
+  String? _drmCode;
+  String? _drmTitle;
 
   void _openSettings(BuildContext context) {
     final width = MediaQuery.of(context).size.width;
@@ -169,7 +173,7 @@ class _FluentShellState extends State<FluentShell> {
                       _inspectingItem = null;
                       _currentIndex = index;
                     });
-                    final names = ['Connection & Vault', 'Storage Explorer', 'Durability Inspector'];
+                    final names = ['Connection & Vault', 'Storage Explorer', 'Durability Inspector', 'Code Vault'];
                     if (index < names.length && mounted) {
                       AppAccessibility.announce(context, 'Navigated to ${names[index]}');
                     }
@@ -203,6 +207,15 @@ class _FluentShellState extends State<FluentShell> {
                               _inspectingItem = item;
                             });
                           },
+                          onOpenCodeVault: ({String? filePath, String? code, String? title}) {
+                            setState(() {
+                              _drmFilePath = filePath;
+                              _drmCode = code;
+                              _drmTitle = title;
+                              _inspectingItem = null;
+                              _currentIndex = 3;
+                            });
+                          },
                         ),
                       ),
                     ),
@@ -217,6 +230,25 @@ class _FluentShellState extends State<FluentShell> {
                           onBack: () {
                             setState(() {
                               _inspectingItem = null;
+                            });
+                          },
+                        ),
+                      ),
+                    ),
+                    PaneItem(
+                      key: const Key('nav_code_vault'),
+                      icon: const Icon(FluentIcons.security_group),
+                      title: const Text('Code Vault'),
+                      body: Material(
+                        type: MaterialType.transparency,
+                        child: SecureCodeView(
+                          session: widget.session,
+                          initialFilePath: _drmFilePath,
+                          initialCode: _drmCode,
+                          customTitle: _drmTitle,
+                          onBack: () {
+                            setState(() {
+                              _currentIndex = 1;
                             });
                           },
                         ),

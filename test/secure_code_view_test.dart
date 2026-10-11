@@ -1,0 +1,226 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:s3nomi_app/src/rust/api/client.dart';
+import 'package:s3nomi_app/src/rust/api/drm.dart';
+import 'package:s3nomi_app/src/rust/frb_generated.dart';
+import 'package:s3nomi_app/src/views/secure_code_view.dart';
+
+void main() {
+  setUpAll(() async {
+    await RustLib.init();
+  });
+
+  group('DRM Engine Rust-to-Dart FFI Tests', () {
+    test('listVaultFiles lists compile-time encrypted s3nomi source code and tests', () {
+      final files = listVaultFiles();
+      expect(files, isNotEmpty);
+      expect(files.length, greaterThanOrEqualTo(20));
+
+      final paths = files.map((f) => f.path).toList();
+      expect(paths, contains('src/gateway.rs'));
+      expect(paths, contains('src/batcher.rs'));
+      expect(paths, contains('src/transfer.rs'));
+      expect(paths, contains('src/db.rs'));
+      expect(paths, contains('src/crypto.rs'));
+      expect(paths, contains('tests/integration_test.rs'));
+      expect(paths, contains('Cargo.toml'));
+
+      // Check metadata
+      final gateway = files.firstWhere((f) => f.path == 'src/gateway.rs');
+      expect(gateway.category, equals('Core Source'));
+      expect(gateway.lineCount.toInt(), greaterThan(2000));
+      expect(gateway.sizeBytes.toInt(), greaterThan(50000));
+
+      final testFile = files.firstWhere((f) => f.path == 'tests/integration_test.rs');
+      expect(testFile.category, equals('Integration Test'));
+    });
+
+    test('renderDrmViewportFromVault produces raw RGBA pixel stream with watermark', () {
+      const tenant = 'tenant-corp-test-101';
+      final frame = renderDrmViewportFromVault(
+        filePath: 'src/gateway.rs',
+        tenantId: tenant,
+        lineOffset: BigInt.zero,
+        viewportWidth: 800,
+        viewportHeight: 600,
+        fontSize: 14.0,
+      );
+
+      expect(frame.width, equals(800));
+      expect(frame.height, equals(600));
+      expect(frame.pixels.length, equals(800 * 600 * 4));
+      expect(frame.pixels, isA<Uint8List>());
+      expect(frame.totalLines.toInt(), greaterThan(2000));
+      expect(frame.lineHeight, greaterThan(15));
+      expect(frame.watermarkDetected, isTrue);
+
+      // Verify forensic watermark verification
+      final res = verifyForensicWatermark(
+        frame: frame,
+        expectedTenantId: tenant,
+      );
+      expect(res.verified, isTrue);
+      expect(res.tenantId, equals(tenant));
+      expect(res.timestamp.toInt(), greaterThan(0));
+    });
+
+    test('renderDrmViewportFromCode handles custom snippet securely', () {
+      const snippet = 'pub fn secret_transfer() -> bool { true }';
+      const tenant = 'tenant-audit-202';
+      final frame = renderDrmViewportFromCode(
+        code: snippet,
+        tenantId: tenant,
+        lineOffset: BigInt.zero,
+        viewportWidth: 640,
+        viewportHeight: 480,
+        fontSize: 14.0,
+      );
+
+      expect(frame.width, equals(640));
+      expect(frame.height, equals(480));
+      expect(frame.totalLines.toInt(), equals(1));
+      expect(frame.watermarkDetected, isTrue);
+    });
+  });
+
+  group('SecureCodeView Dumb Canvas Widget Tests', () {
+    testWidgets('renders SecureCodeView with zero text nodes in code viewport', (tester) async {
+      final session = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: 'http://127.0.0.1:9000',
+          accessKey: 'test-key',
+          secretKey: 'test-secret',
+          bucket: 'test-bucket',
+          passphrase: 'test-passphrase-secure-1234',
+          tenant: 'test-tenant-drm',
+        ),
+      );
+
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SecureCodeView(
+            session: session,
+            initialFilePath: 'src/gateway.rs',
+          ),
+        ),
+      );
+
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettle();
+
+      // 1. Verify Dumb Canvas exists
+      expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
+
+      // 2. Verify Dumb Canvas is strictly wrapped in ExcludeSemantics
+      final excludeSemanticsFinder = find.ancestor(
+        of: find.byKey(const Key('drm_dumb_canvas')),
+        matching: find.byType(ExcludeSemantics),
+      );
+      expect(excludeSemanticsFinder, findsOneWidget);
+      final excludeWidget = tester.widget<ExcludeSemantics>(excludeSemanticsFinder);
+      expect(excludeWidget.excluding, isTrue);
+
+      // 3. Verify zero Text widgets contain source code
+      expect(find.textContaining('pub async fn'), findsNothing);
+      expect(find.textContaining('Router'), findsNothing);
+      expect(find.textContaining('Shannon'), findsNothing);
+
+      // 4. Verify security indicator badges
+      expect(find.text('ZERO TEXT NODES'), findsOneWidget);
+      expect(find.text('Pixel-Streaming DRM Active'), findsOneWidget);
+      expect(find.textContaining('Forensic Watermark: test-tenant-drm'), findsOneWidget);
+
+      // 5. Test Forensic Watermark Verification modal
+      final verifyButton = find.byKey(const Key('btn_verify_watermark'));
+      expect(verifyButton, findsOneWidget);
+      await tester.tap(verifyButton);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Forensic Watermark Verified'), findsOneWidget);
+      expect(find.textContaining('Tenant Identity: test-tenant-drm'), findsOneWidget);
+      expect(find.textContaining('BLAKE3 Keyed LSB Micro-Modulation'), findsOneWidget);
+
+      // Dismiss dialog
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+
+      // 6. Test scrolling via drag gesture
+      await tester.drag(
+        find.byKey(const Key('drm_dumb_canvas')),
+        const Offset(0, -100),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 100));
+      });
+      await tester.pumpAndSettle();
+
+      // 7. Test file switching via dropdown
+      final dropdown = find.byKey(const Key('vault_file_dropdown'));
+      expect(dropdown, findsOneWidget);
+      await tester.tap(dropdown);
+      await tester.pumpAndSettle();
+
+      final menuItems = find.byType(DropdownMenuItem<String>);
+      if (menuItems.evaluate().isNotEmpty) {
+        await tester.tap(menuItems.first, warnIfMissed: false);
+        await tester.runAsync(() async {
+          await Future.delayed(const Duration(milliseconds: 100));
+        });
+        await tester.pumpAndSettle();
+      }
+    });
+
+    testWidgets('keyboard navigation triggers line offset scroll', (tester) async {
+      final session = S3NomiSession(
+        config: ConnectionConfig.defaultConfig(),
+      );
+
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SecureCodeView(
+            session: session,
+            initialFilePath: 'src/gateway.rs',
+          ),
+        ),
+      );
+
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettle();
+
+      // Press ArrowDown to scroll
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 100));
+      });
+      await tester.pumpAndSettle();
+
+      // Press PageDown to jump
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 100));
+      });
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
+    });
+  });
+}
