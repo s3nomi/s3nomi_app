@@ -4,10 +4,17 @@
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
 import '../frb_generated.dart';
+import 'client.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`
+
+DrmPaletteInfo getDrmPaletteInfo({AppColorPreset? preset, bool? isDark}) =>
+    RustLib.instance.api.crateApiDrmGetDrmPaletteInfo(
+      preset: preset,
+      isDark: isDark,
+    );
 
 List<VaultFileInfo> listVaultFiles() =>
     RustLib.instance.api.crateApiDrmListVaultFiles();
@@ -19,6 +26,8 @@ DrmViewportFrame renderDrmViewportFromVault({
   required int viewportWidth,
   required int viewportHeight,
   required double fontSize,
+  AppColorPreset? preset,
+  bool? isDark,
 }) => RustLib.instance.api.crateApiDrmRenderDrmViewportFromVault(
   filePath: filePath,
   tenantId: tenantId,
@@ -26,6 +35,8 @@ DrmViewportFrame renderDrmViewportFromVault({
   viewportWidth: viewportWidth,
   viewportHeight: viewportHeight,
   fontSize: fontSize,
+  preset: preset,
+  isDark: isDark,
 );
 
 DrmViewportFrame renderDrmViewportFromCode({
@@ -35,6 +46,8 @@ DrmViewportFrame renderDrmViewportFromCode({
   required int viewportWidth,
   required int viewportHeight,
   required double fontSize,
+  AppColorPreset? preset,
+  bool? isDark,
 }) => RustLib.instance.api.crateApiDrmRenderDrmViewportFromCode(
   code: code,
   tenantId: tenantId,
@@ -42,6 +55,8 @@ DrmViewportFrame renderDrmViewportFromCode({
   viewportWidth: viewportWidth,
   viewportHeight: viewportHeight,
   fontSize: fontSize,
+  preset: preset,
+  isDark: isDark,
 );
 
 ForensicVerificationResult verifyForensicWatermark({
@@ -51,6 +66,41 @@ ForensicVerificationResult verifyForensicWatermark({
   frame: frame,
   expectedTenantId: expectedTenantId,
 );
+
+class DrmPaletteInfo {
+  final String bgHex;
+  final String gutterBgHex;
+  final String gutterBorderHex;
+  final String gutterTextHex;
+  final bool isDark;
+
+  const DrmPaletteInfo({
+    required this.bgHex,
+    required this.gutterBgHex,
+    required this.gutterBorderHex,
+    required this.gutterTextHex,
+    required this.isDark,
+  });
+
+  @override
+  int get hashCode =>
+      bgHex.hashCode ^
+      gutterBgHex.hashCode ^
+      gutterBorderHex.hashCode ^
+      gutterTextHex.hashCode ^
+      isDark.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DrmPaletteInfo &&
+          runtimeType == other.runtimeType &&
+          bgHex == other.bgHex &&
+          gutterBgHex == other.gutterBgHex &&
+          gutterBorderHex == other.gutterBorderHex &&
+          gutterTextHex == other.gutterTextHex &&
+          isDark == other.isDark;
+}
 
 class DrmViewportFrame {
   final Uint8List pixels;

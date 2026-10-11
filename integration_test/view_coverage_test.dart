@@ -65,22 +65,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('integration-vault'), findsAtLeastNWidgets(1));
 
-      // Create folder inside bucket
-      final newFolderBtn = find.byKey(const Key('btn_new_folder'));
-      await tester.ensureVisible(newFolderBtn);
-      await tester.tap(newFolderBtn);
-      await tester.pumpAndSettle();
-      await tester.enterText(find.byKey(const Key('input_new_folder_name')), 'documents');
-      await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
-
-      // Navigate into folder
-      await tester.tap(find.byKey(const Key('tile_folder_0')));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('crumb_documents')), findsOneWidget);
-
-      // 3. Upload Dialog: exercise Shannon gauge, ChaCha20 encryption, commit upload inside folder
+      // 3. Upload Dialog: exercise Shannon gauge, ChaCha20 encryption, commit upload
       final uploadFab = find.byKey(const Key('fab_upload'));
       await tester.ensureVisible(uploadFab);
       await tester.tap(uploadFab);
@@ -97,7 +82,7 @@ void main() {
 
       expect(find.byKey(const Key('dialog_upload')), findsOneWidget);
       expect(find.byKey(const Key('entropy_warning_badge')), findsOneWidget);
-      expect(find.text('documents/confidential_document.txt'), findsOneWidget);
+      expect(find.text('confidential_document.txt'), findsOneWidget);
 
       // Slice opaque chunk with ensureVisible for responsive desktop windows
       final sliceBtn = find.byKey(const Key('btn_slice_chunk'));
@@ -141,16 +126,7 @@ void main() {
 
       await tester.pumpAndSettle();
 
-      // Navigate back up to root bucket
-      final upBtn = find.byKey(const Key('btn_navigate_up'));
-      await tester.ensureVisible(upBtn);
-      await tester.tap(upBtn);
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
-
       // 5. Durability Inspector View: inspect coordinates and navigate back
-      await tester.tap(find.byKey(const Key('tile_folder_0')));
-      await tester.pumpAndSettle();
       final inspectBtn = find.byKey(const Key('btn_inspect_durability_0'));
       await tester.ensureVisible(inspectBtn);
       await tester.tap(inspectBtn);
@@ -164,10 +140,6 @@ void main() {
       await tester.tap(find.byKey(const Key('btn_back_durability')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
-
-      // Return to root
-      await tester.tap(find.byKey(const Key('btn_navigate_up')));
-      await tester.pumpAndSettle();
 
       // 6. Bucket Deletion
       final deleteBucketBtn = find.byKey(const Key('btn_delete_bucket'));

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../rust/api/client.dart';
 import '../rust/api/drm.dart';
 import '../utils/accessibility.dart';
+import '../utils/theme_colors.dart';
 
 class SecureCodeView extends StatefulWidget {
   final S3NomiSession session;
@@ -41,6 +42,10 @@ class _SecureCodeViewState extends State<SecureCodeView> {
   late String _tenantId;
   final double _fontSize = 14.0;
 
+  AppColorPreset? _lastPreset;
+  bool? _lastIsDark;
+  Size? _lastSize;
+
   @override
   void initState() {
     super.initState();
@@ -55,6 +60,24 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     }
 
     _loadVaultListAndRender();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final preset = widget.session.getColorPreset();
+    final changed = (_lastIsDark != null && _lastIsDark != isDark) ||
+                    (_lastPreset != null && _lastPreset != preset);
+    _lastIsDark = isDark;
+    _lastPreset = preset;
+    if (changed) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _renderCurrentViewport(size: _lastSize);
+        }
+      });
+    }
   }
 
   @override
@@ -84,10 +107,19 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     }
   }
 
-  Future<void> _renderCurrentViewport({int? newOffset, Size? size}) async {
+  Future<void> _renderCurrentViewport({
+    int? newOffset,
+    Size? size,
+    AppColorPreset? preset,
+    bool? isDark,
+  }) async {
     final currentOffset = newOffset ?? _lineOffset;
-    final width = (size?.width ?? 960).toInt().clamp(400, 3840);
-    final height = (size?.height ?? 700).toInt().clamp(300, 2160);
+    if (size != null) _lastSize = size;
+    final width = (size?.width ?? _lastSize?.width ?? 960).toInt().clamp(400, 3840);
+    final height = (size?.height ?? _lastSize?.height ?? 700).toInt().clamp(300, 2160);
+
+    final activePreset = preset ?? _lastPreset ?? widget.session.getColorPreset();
+    final activeIsDark = isDark ?? _lastIsDark ?? true;
 
     try {
       DrmViewportFrame frame;
@@ -99,6 +131,8 @@ class _SecureCodeViewState extends State<SecureCodeView> {
           viewportWidth: width,
           viewportHeight: height,
           fontSize: _fontSize,
+          preset: activePreset,
+          isDark: activeIsDark,
         );
       } else {
         frame = renderDrmViewportFromVault(
@@ -108,6 +142,8 @@ class _SecureCodeViewState extends State<SecureCodeView> {
           viewportWidth: width,
           viewportHeight: height,
           fontSize: _fontSize,
+          preset: activePreset,
+          isDark: activeIsDark,
         );
       }
 
@@ -272,20 +308,31 @@ class _SecureCodeViewState extends State<SecureCodeView> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final preset = widget.session.getColorPreset();
+    final paletteInfo = getDrmPaletteInfo(preset: preset, isDark: isDark);
+
+    final scaffoldBg = ThemeColors.parseHex(paletteInfo.gutterBgHex);
+    final barBg = ThemeColors.parseHex(paletteInfo.bgHex);
+    final borderColor = ThemeColors.parseHex(paletteInfo.gutterBorderHex);
+    final textColor = isDark ? Colors.white : const Color(0xFF0F172A);
+    final subtextColor = isDark ? Colors.white60 : const Color(0xFF475569);
+    final secondaryTextColor = isDark ? Colors.white54 : const Color(0xFF64748B);
 
     return Scaffold(
-      backgroundColor: const Color(0xFF11111B),
+      backgroundColor: scaffoldBg,
       appBar: AppBar(
-        backgroundColor: const Color(0xFF181825),
-        elevation: 2,
+        backgroundColor: barBg,
+        elevation: isDark ? 2 : 1,
+        iconTheme: IconThemeData(color: textColor),
         leading: widget.onBack != null
             ? IconButton(
                 key: const Key('btn_drm_back'),
-                icon: const Icon(Icons.arrow_back),
+                icon: Icon(Icons.arrow_back, color: textColor),
                 tooltip: 'Back',
                 onPressed: widget.onBack,
               )
-            : const Icon(Icons.shield_outlined, color: Colors.blueAccent),
+            : Icon(Icons.shield_outlined, color: theme.colorScheme.primary),
         title: Semantics(
           header: true,
           label: 'S3nomi Secure Code Vault. Anti-exfiltration pixel streaming active.',
@@ -294,17 +341,17 @@ class _SecureCodeViewState extends State<SecureCodeView> {
             children: [
               Text(
                 widget.customTitle ?? 'S3nomi Code Vault (DRM Pixel Stream)',
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.bold,
-                  color: Colors.white,
+                  color: textColor,
                 ),
               ),
               Text(
                 _directCode != null
                     ? 'S3 Object Payload Preview'
                     : 'Vault File: $_selectedFilePath',
-                style: const TextStyle(fontSize: 12, color: Colors.white60),
+                style: TextStyle(fontSize: 12, color: subtextColor),
               ),
             ],
           ),
@@ -349,7 +396,14 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       body: Column(
         children: [
           // Vault file selector strip
-          if (_directCode == null) _buildVaultFileBar(theme),
+          if (_directCode == null)
+            _buildVaultFileBar(
+              barBg: barBg,
+              borderColor: borderColor,
+              textColor: textColor,
+              subtextColor: subtextColor,
+              primaryColor: theme.colorScheme.primary,
+            ),
 
           // Main Viewport Area
           Expanded(
@@ -451,7 +505,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                               bottom: 0,
                               width: 12,
                               child: Container(
-                                color: Colors.black26,
+                                color: isDark ? Colors.black26 : Colors.black12,
                                 child: LayoutBuilder(
                                   builder: (ctx, scrollConstraints) {
                                     final total = _currentFrame!.totalLines.toDouble();
@@ -473,7 +527,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                                           height: thumbHeight,
                                           child: Container(
                                             decoration: BoxDecoration(
-                                              color: Colors.white24,
+                                              color: isDark ? Colors.white24 : Colors.black26,
                                               borderRadius: BorderRadius.circular(4),
                                             ),
                                           ),
@@ -494,27 +548,39 @@ class _SecureCodeViewState extends State<SecureCodeView> {
           ),
 
           // Bottom DRM Security Bar
-          _buildDrmSecurityBar(),
+          _buildDrmSecurityBar(
+            barBg: barBg,
+            borderColor: borderColor,
+            textColor: textColor,
+            subtextColor: subtextColor,
+            secondaryTextColor: secondaryTextColor,
+          ),
         ],
       ),
     );
   }
 
-  Widget _buildVaultFileBar(ThemeData theme) {
+  Widget _buildVaultFileBar({
+    required Color barBg,
+    required Color borderColor,
+    required Color textColor,
+    required Color subtextColor,
+    required Color primaryColor,
+  }) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      decoration: const BoxDecoration(
-        color: Color(0xFF181825),
-        border: Border(bottom: BorderSide(color: Color(0xFF313244))),
+      decoration: BoxDecoration(
+        color: barBg,
+        border: Border(bottom: BorderSide(color: borderColor)),
       ),
       child: Row(
         children: [
-          const Icon(Icons.source, size: 18, color: Colors.blueAccent),
+          Icon(Icons.source, size: 18, color: primaryColor),
           const SizedBox(width: 8),
-          const Text(
+          Text(
             'Source Vault:',
             style: TextStyle(
-              color: Colors.white70,
+              color: textColor,
               fontSize: 13,
               fontWeight: FontWeight.bold,
             ),
@@ -527,9 +593,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                 value: _selectedFilePath,
                 isDense: true,
                 isExpanded: true,
-                dropdownColor: const Color(0xFF1E1E2E),
-                style: const TextStyle(color: Colors.white, fontSize: 13),
-                icon: const Icon(Icons.arrow_drop_down, color: Colors.white70),
+                dropdownColor: barBg,
+                style: TextStyle(color: textColor, fontSize: 13),
+                icon: Icon(Icons.arrow_drop_down, color: subtextColor),
                 onChanged: (val) {
                   if (val != null) _onSelectFile(val);
                 },
@@ -540,6 +606,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                       '${f.path} (${f.category} • ${f.lineCount} lines)',
                       overflow: TextOverflow.ellipsis,
                       maxLines: 1,
+                      style: TextStyle(color: textColor),
                     ),
                   );
                 }).toList(),
@@ -551,12 +618,18 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     );
   }
 
-  Widget _buildDrmSecurityBar() {
+  Widget _buildDrmSecurityBar({
+    required Color barBg,
+    required Color borderColor,
+    required Color textColor,
+    required Color subtextColor,
+    required Color secondaryTextColor,
+  }) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      decoration: const BoxDecoration(
-        color: Color(0xFF181825),
-        border: Border(top: BorderSide(color: Color(0xFF313244))),
+      decoration: BoxDecoration(
+        color: barBg,
+        border: Border(top: BorderSide(color: borderColor)),
       ),
       child: Row(
         children: [
@@ -576,15 +649,15 @@ class _SecureCodeViewState extends State<SecureCodeView> {
           Expanded(
             child: Text(
               'Forensic Watermark: $_tenantId (BLAKE3-LSB Protected)',
-              style: const TextStyle(color: Colors.white60, fontSize: 12),
+              style: TextStyle(color: subtextColor, fontSize: 12),
               overflow: TextOverflow.ellipsis,
             ),
           ),
           if (_currentFrame != null)
             Text(
               'Line ${_lineOffset + 1} of ${_currentFrame!.totalLines}',
-              style: const TextStyle(
-                color: Colors.white54,
+              style: TextStyle(
+                color: secondaryTextColor,
                 fontSize: 12,
                 fontFamily: 'monospace',
               ),

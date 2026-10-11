@@ -106,6 +106,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_bool(dynamic raw);
 
   @protected
+  AppColorPreset dco_decode_box_autoadd_app_color_preset(dynamic raw);
+
+  @protected
+  bool dco_decode_box_autoadd_bool(dynamic raw);
+
+  @protected
   ConnectionConfig dco_decode_box_autoadd_connection_config(dynamic raw);
 
   @protected
@@ -128,6 +134,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ConnectionStatus dco_decode_connection_status(dynamic raw);
+
+  @protected
+  DrmPaletteInfo dco_decode_drm_palette_info(dynamic raw);
 
   @protected
   DrmViewportFrame dco_decode_drm_viewport_frame(dynamic raw);
@@ -172,6 +181,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ObjectMetadata dco_decode_object_metadata(dynamic raw);
+
+  @protected
+  AppColorPreset? dco_decode_opt_box_autoadd_app_color_preset(dynamic raw);
+
+  @protected
+  bool? dco_decode_opt_box_autoadd_bool(dynamic raw);
 
   @protected
   LocalServerInfo? dco_decode_opt_box_autoadd_local_server_info(dynamic raw);
@@ -290,6 +305,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
+  AppColorPreset sse_decode_box_autoadd_app_color_preset(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  bool sse_decode_box_autoadd_bool(SseDeserializer deserializer);
+
+  @protected
   ConnectionConfig sse_decode_box_autoadd_connection_config(
     SseDeserializer deserializer,
   );
@@ -322,6 +345,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ConnectionStatus sse_decode_connection_status(SseDeserializer deserializer);
+
+  @protected
+  DrmPaletteInfo sse_decode_drm_palette_info(SseDeserializer deserializer);
 
   @protected
   DrmViewportFrame sse_decode_drm_viewport_frame(SseDeserializer deserializer);
@@ -372,6 +398,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ObjectMetadata sse_decode_object_metadata(SseDeserializer deserializer);
+
+  @protected
+  AppColorPreset? sse_decode_opt_box_autoadd_app_color_preset(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer);
 
   @protected
   LocalServerInfo? sse_decode_opt_box_autoadd_local_server_info(
@@ -509,6 +543,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_app_color_preset(
+    AppColorPreset self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bool(bool self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_connection_config(
     ConnectionConfig self,
     SseSerializer serializer,
@@ -550,6 +593,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_connection_status(
     ConnectionStatus self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_drm_palette_info(
+    DrmPaletteInfo self,
     SseSerializer serializer,
   );
 
@@ -618,6 +667,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     ObjectMetadata self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_opt_box_autoadd_app_color_preset(
+    AppColorPreset? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bool(bool? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_box_autoadd_local_server_info(

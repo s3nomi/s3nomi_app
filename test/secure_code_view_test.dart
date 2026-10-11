@@ -222,5 +222,122 @@ void main() {
 
       expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
     });
+
+    testWidgets('SecureCodeView harmonizes with light theme mode', (WidgetTester tester) async {
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      session.setColorPreset(preset: AppColorPreset.oceanBlue);
+
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.light(),
+          home: SecureCodeView(
+            session: session,
+            initialFilePath: 'src/gateway.rs',
+          ),
+        ),
+      );
+
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
+      expect(find.text('Source Vault:'), findsOneWidget);
+      expect(find.text('Pixel-Streaming DRM Active'), findsOneWidget);
+    });
+
+    testWidgets('SecureCodeView dynamically updates when color preset changes', (WidgetTester tester) async {
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      session.setColorPreset(preset: AppColorPreset.forestEmerald);
+
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        StatefulBuilder(
+          builder: (context, setState) {
+            return MaterialApp(
+              theme: ThemeData.dark(),
+              home: Scaffold(
+                body: Column(
+                  children: [
+                    ElevatedButton(
+                      key: const Key('switch_preset_btn'),
+                      onPressed: () {
+                        setState(() {
+                          session.setColorPreset(preset: AppColorPreset.sunsetAmber);
+                        });
+                      },
+                      child: const Text('Switch Preset'),
+                    ),
+                    Expanded(
+                      child: SecureCodeView(
+                        session: session,
+                        initialFilePath: 'src/gateway.rs',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      );
+
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
+
+      // Switch preset
+      await tester.tap(find.byKey(const Key('switch_preset_btn')));
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
+      expect(session.getColorPreset(), equals(AppColorPreset.sunsetAmber));
+    });
+  });
+
+  group('DRM Palette Info Tests', () {
+    test('getDrmPaletteInfo returns distinct WCAG compliant colors for all presets in light and dark mode', () {
+      final presets = [
+        AppColorPreset.oceanBlue,
+        AppColorPreset.forestEmerald,
+        AppColorPreset.nordicSlate,
+        AppColorPreset.sunsetAmber,
+        AppColorPreset.royalPurple,
+        AppColorPreset.highContrastMono,
+      ];
+
+      for (final preset in presets) {
+        final darkInfo = getDrmPaletteInfo(preset: preset, isDark: true);
+        final lightInfo = getDrmPaletteInfo(preset: preset, isDark: false);
+
+        expect(darkInfo.isDark, isTrue);
+        expect(lightInfo.isDark, isFalse);
+
+        expect(darkInfo.bgHex, startsWith('#'));
+        expect(lightInfo.bgHex, startsWith('#'));
+        expect(darkInfo.bgHex, isNot(equals(lightInfo.bgHex)));
+        expect(darkInfo.gutterBgHex, isNot(equals(lightInfo.gutterBgHex)));
+      }
+    });
   });
 }

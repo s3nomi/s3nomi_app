@@ -1,3 +1,5 @@
+use crate::api::client::AppColorPreset;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VaultFileInfo {
     pub path: String,
@@ -29,6 +31,31 @@ pub struct ForensicVerificationResult {
     pub message: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DrmPaletteInfo {
+    pub bg_hex: String,
+    pub gutter_bg_hex: String,
+    pub gutter_border_hex: String,
+    pub gutter_text_hex: String,
+    pub is_dark: bool,
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn get_drm_palette_info(
+    preset: Option<AppColorPreset>,
+    is_dark: Option<bool>,
+) -> DrmPaletteInfo {
+    let is_dark_bool = is_dark.unwrap_or(true);
+    let palette = crate::drm::syntax::DrmCodePalette::for_preset(preset, is_dark_bool);
+    DrmPaletteInfo {
+        bg_hex: format!("#{:02x}{:02x}{:02x}", palette.bg.0, palette.bg.1, palette.bg.2),
+        gutter_bg_hex: format!("#{:02x}{:02x}{:02x}", palette.gutter_bg.0, palette.gutter_bg.1, palette.gutter_bg.2),
+        gutter_border_hex: format!("#{:02x}{:02x}{:02x}", palette.gutter_border.0, palette.gutter_border.1, palette.gutter_border.2),
+        gutter_text_hex: format!("#{:02x}{:02x}{:02x}", palette.gutter_text.0, palette.gutter_text.1, palette.gutter_text.2),
+        is_dark: is_dark_bool,
+    }
+}
+
 #[flutter_rust_bridge::frb(sync)]
 pub fn list_vault_files() -> Vec<VaultFileInfo> {
     crate::drm::vault::list_vault_files()
@@ -51,10 +78,13 @@ pub fn render_drm_viewport_from_vault(
     viewport_width: u32,
     viewport_height: u32,
     font_size: f32,
+    preset: Option<AppColorPreset>,
+    is_dark: Option<bool>,
 ) -> Result<DrmViewportFrame, String> {
     let now = chrono::Utc::now().timestamp() as u64;
     let code_zeroizing = crate::drm::vault::decrypt_vault_file(&file_path)?;
     let rasterizer = crate::drm::rasterizer::DrmRasterizer::new();
+    let palette = crate::drm::syntax::DrmCodePalette::for_preset(preset, is_dark.unwrap_or(true));
     let output = rasterizer.render_viewport(
         code_zeroizing.to_string(),
         &tenant_id,
@@ -63,6 +93,7 @@ pub fn render_drm_viewport_from_vault(
         viewport_width,
         viewport_height,
         font_size,
+        &palette,
     );
 
     let watermark_detected = crate::drm::watermark::extract_forensic_watermark(
@@ -94,9 +125,12 @@ pub fn render_drm_viewport_from_code(
     viewport_width: u32,
     viewport_height: u32,
     font_size: f32,
+    preset: Option<AppColorPreset>,
+    is_dark: Option<bool>,
 ) -> Result<DrmViewportFrame, String> {
     let now = chrono::Utc::now().timestamp() as u64;
     let rasterizer = crate::drm::rasterizer::DrmRasterizer::new();
+    let palette = crate::drm::syntax::DrmCodePalette::for_preset(preset, is_dark.unwrap_or(true));
     let output = rasterizer.render_viewport(
         code,
         &tenant_id,
@@ -105,6 +139,7 @@ pub fn render_drm_viewport_from_code(
         viewport_width,
         viewport_height,
         font_size,
+        &palette,
     );
 
     let watermark_detected = crate::drm::watermark::extract_forensic_watermark(
@@ -180,6 +215,8 @@ mod tests {
             900,
             600,
             14.0,
+            Some(AppColorPreset::NordicSlate),
+            Some(true),
         )
         .expect("Failed to render vault viewport");
 
@@ -212,11 +249,24 @@ pub struct SecretKey {
             800,
             400,
             14.0,
+            Some(AppColorPreset::RoyalPurple),
+            Some(false),
         )
         .expect("Failed to render code viewport");
 
         assert_eq!(frame.width, 800);
         assert_eq!(frame.height, 400);
         assert!(frame.watermark_detected);
+    }
+
+    #[test]
+    fn test_get_drm_palette_info() {
+        let info_dark = get_drm_palette_info(Some(AppColorPreset::OceanBlue), Some(true));
+        assert!(info_dark.is_dark);
+        assert_eq!(info_dark.bg_hex, "#0f172a");
+
+        let info_light = get_drm_palette_info(Some(AppColorPreset::OceanBlue), Some(false));
+        assert!(!info_light.is_dark);
+        assert_eq!(info_light.bg_hex, "#f8fafc");
     }
 }

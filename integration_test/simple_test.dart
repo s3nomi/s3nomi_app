@@ -11,7 +11,7 @@ void main() {
     final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
     await tester.pumpWidget(S3nomiApp(session: session));
     await tester.pumpAndSettle();
-    expect(find.text('S3nomi Client'), findsOneWidget);
+    expect(find.textContaining('S3nomi Client'), findsOneWidget);
     expect(find.text('S3nomi Zero-Knowledge Vault'), findsOneWidget);
   });
 }

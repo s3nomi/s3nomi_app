@@ -1,4 +1,4 @@
-use crate::drm::syntax::{tokenize_line, RgbaColor};
+use crate::drm::syntax::{tokenize_line, DrmCodePalette, RgbaColor};
 use crate::drm::watermark::apply_forensic_watermark;
 use fontdue::{Font, FontSettings};
 use zeroize::Zeroize;
@@ -38,6 +38,7 @@ impl DrmRasterizer {
         width: u32,
         height: u32,
         font_size: f32,
+        palette: &DrmCodePalette,
     ) -> DrmRasterOutput {
         let lines: Vec<&str> = code.lines().collect();
         let total_lines = lines.len();
@@ -75,7 +76,7 @@ impl DrmRasterizer {
         let mut pixels = vec![0u8; total_bytes];
 
         // 1. Fill background
-        let bg = RgbaColor::BACKGROUND;
+        let bg = palette.bg;
         for i in 0..(width * height) as usize {
             let idx = i * 4;
             pixels[idx] = bg.0;
@@ -85,8 +86,8 @@ impl DrmRasterizer {
         }
 
         // 2. Fill gutter background and vertical border
-        let gutter_bg = RgbaColor::GUTTER_BG;
-        let gutter_border = RgbaColor::GUTTER_BORDER;
+        let gutter_bg = palette.gutter_bg;
+        let gutter_border = palette.gutter_border;
         for y in 0..height {
             for x in 0..gutter_width {
                 let idx = ((y * width + x) * 4) as usize;
@@ -128,7 +129,7 @@ impl DrmRasterizer {
                     font_size,
                     num_x as i32,
                     line_y as i32 + baseline_offset,
-                    RgbaColor::GUTTER_TEXT,
+                    palette.gutter_text,
                 );
                 num_x += char_advance;
             }
@@ -139,7 +140,7 @@ impl DrmRasterizer {
             let mut text_x = (gutter_width + char_advance) as i32;
 
             for span in spans {
-                let color = span.kind.color();
+                let color = span.kind.resolve_color(palette);
                 for c in span.text.chars() {
                     if text_x >= width as i32 {
                         break;
@@ -183,7 +184,7 @@ impl DrmRasterizer {
             height as i32 - 2
         };
         let mut bx = badge_x;
-        let badge_color = RgbaColor(0x6c, 0x70, 0x86, 0x40); // 25% opacity
+        let badge_color = palette.badge;
         for c in badge_text.chars() {
             self.draw_glyph(
                 &mut pixels,
@@ -279,6 +280,7 @@ impl DrmRasterizer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::client::AppColorPreset;
     use crate::drm::watermark::extract_forensic_watermark;
 
     #[test]
@@ -295,7 +297,8 @@ pub fn test_fn() -> bool {
 
         let tenant = "tenant-audit-77";
         let ts = 1775894100;
-        let output = rasterizer.render_viewport(code, tenant, ts, 0, 800, 400, 14.0);
+        let palette = DrmCodePalette::for_preset(Some(AppColorPreset::OceanBlue), true);
+        let output = rasterizer.render_viewport(code, tenant, ts, 0, 800, 400, 14.0, &palette);
 
         assert_eq!(output.width, 800);
         assert_eq!(output.height, 400);
@@ -307,5 +310,36 @@ pub fn test_fn() -> bool {
             .expect("Watermark must be extractable from rendered pixels");
         assert_eq!(extracted.tenant_id, tenant);
         assert_eq!(extracted.timestamp, ts);
+    }
+
+    #[test]
+    fn test_rasterizer_palette_light_and_dark_rendering() {
+        let rasterizer = DrmRasterizer::new();
+        let code = "fn main() { println!(\"theme test\"); }".to_string();
+
+        let palette_dark = DrmCodePalette::for_preset(Some(AppColorPreset::ForestEmerald), true);
+        let palette_light = DrmCodePalette::for_preset(Some(AppColorPreset::ForestEmerald), false);
+
+        let out_dark = rasterizer.render_viewport(code.clone(), "t1", 100, 0, 400, 200, 14.0, &palette_dark);
+        let out_light = rasterizer.render_viewport(code, "t1", 100, 0, 400, 200, 14.0, &palette_light);
+
+        // Check far-right background pixel (outside gutter and text)
+        let check_x = 350;
+        let check_y = 50;
+        let idx = ((check_y * 400 + check_x) * 4) as usize;
+
+        // Dark forest emerald bg should match palette_dark.bg
+        // Note: LSB bits may vary slightly due to watermark, so check high 6 bits
+        assert_eq!(out_dark.pixels[idx] >> 2, palette_dark.bg.0 >> 2);
+        assert_eq!(out_dark.pixels[idx + 1] >> 2, palette_dark.bg.1 >> 2);
+        assert_eq!(out_dark.pixels[idx + 2] >> 2, palette_dark.bg.2 >> 2);
+
+        // Light forest emerald bg should match palette_light.bg
+        assert_eq!(out_light.pixels[idx] >> 2, palette_light.bg.0 >> 2);
+        assert_eq!(out_light.pixels[idx + 1] >> 2, palette_light.bg.1 >> 2);
+        assert_eq!(out_light.pixels[idx + 2] >> 2, palette_light.bg.2 >> 2);
+
+        // Dark and light outputs must differ substantially
+        assert_ne!(out_dark.pixels[idx], out_light.pixels[idx]);
     }
 }

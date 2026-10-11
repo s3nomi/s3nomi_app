@@ -260,7 +260,7 @@ class _UploadDialogState extends State<UploadDialog> {
           key: key,
           payloadLen: _payload!.len(),
           blake3Hash: _blake3Hash ?? 'd74981efa70a0c880b8d8c19',
-          epochMs: DateTime.now().millisecondsSinceEpoch,
+          epochMs: PlatformInt64Util.from(DateTime.now().millisecondsSinceEpoch),
         );
       }
 
