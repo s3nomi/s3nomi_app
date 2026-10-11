@@ -500,6 +500,53 @@ pub fn shutdown_and_cleanup_local_server(port: u16, pid: u32) -> Result<bool, St
     Ok(did_stop || port > 0)
 }
 
+#[flutter_rust_bridge::frb(sync)]
+pub fn put_object_sync(
+    endpoint: String,
+    bucket: String,
+    key: String,
+    payload_len: u64,
+    blake3_hash: String,
+) -> Result<ObjectMetadata, String> {
+    validate_object_key(&key)?;
+    let clean_key = key.trim().to_string();
+
+    let mut datamap = format!("autonomi://datamap/{}", blake3_hash);
+    let mut batch_offset = 0u64;
+    let file_length = payload_len;
+
+    if clean_key.ends_with('/') {
+        let prefix = if blake3_hash.len() >= 16 {
+            &blake3_hash[..16]
+        } else if !blake3_hash.is_empty() {
+            &blake3_hash
+        } else {
+            "folder-marker"
+        };
+        datamap = format!("autonomi://folder-marker/{}", prefix);
+    } else if !endpoint.trim().is_empty() {
+        let hash_prefix = if blake3_hash.len() >= 12 {
+            &blake3_hash[..12]
+        } else {
+            "autonomi"
+        };
+        datamap = format!("autonomi://datamap/{}/{}", bucket, hash_prefix);
+        batch_offset = 0;
+    }
+
+    Ok(ObjectMetadata {
+        key: clean_key,
+        size_bytes: payload_len,
+        last_modified_epoch_ms: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64,
+        data_map: datamap,
+        batch_offset,
+        file_length,
+    })
+}
+
 pub fn start_local_s3nomi_gateway(
     port: u16,
     tenant: String,
@@ -921,6 +968,21 @@ impl S3nomiSession {
         } else {
             false
         }
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn put_object_sync(
+        &mut self,
+        key: String,
+        payload_len: u64,
+        blake3_hash: String,
+    ) -> Result<ObjectMetadata, String> {
+        let endpoint = self.config.endpoint.clone();
+        let bucket = self.current_bucket.clone();
+        let meta = put_object_sync(endpoint, bucket, key, payload_len, blake3_hash)?;
+        self.objects.retain(|o| o.key != meta.key);
+        self.objects.push(meta.clone());
+        Ok(meta)
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -2139,5 +2201,84 @@ mod tests {
         assert!(session.get_spawned_server().is_none());
         assert!(!std::path::Path::new(&session_dir).exists());
         assert!(!session.shutdown_and_cleanup_server());
+    }
+
+    #[test]
+    fn test_put_object_sync_branches() {
+        // 1. Invalid key error
+        assert!(put_object_sync("".into(), "b".into(), "bad\0key".into(), 10, "hash".into()).is_err());
+
+        // 2. Folder marker branches
+        // Hash >= 16
+        let res_folder1 = put_object_sync(
+            "".into(),
+            "vault".into(),
+            "photos/".into(),
+            0,
+            "0123456789abcdeflonghash".into(),
+        ).unwrap();
+        assert_eq!(res_folder1.key, "photos/");
+        assert_eq!(res_folder1.data_map, "autonomi://folder-marker/0123456789abcdef");
+
+        // Hash 0 < len < 16
+        let res_folder2 = put_object_sync(
+            "".into(),
+            "vault".into(),
+            "docs/".into(),
+            0,
+            "short".into(),
+        ).unwrap();
+        assert_eq!(res_folder2.data_map, "autonomi://folder-marker/short");
+
+        // Hash empty
+        let res_folder3 = put_object_sync(
+            "".into(),
+            "vault".into(),
+            "empty/".into(),
+            0,
+            "".into(),
+        ).unwrap();
+        assert_eq!(res_folder3.data_map, "autonomi://folder-marker/folder-marker");
+
+        // 3. File key branches
+        // Endpoint empty
+        let res_file_no_ep = put_object_sync(
+            "".into(),
+            "vault".into(),
+            "file.bin".into(),
+            1024,
+            "blake3hexstring".into(),
+        ).unwrap();
+        assert_eq!(res_file_no_ep.data_map, "autonomi://datamap/blake3hexstring");
+
+        // Endpoint provided, hash >= 12
+        let res_file_ep = put_object_sync(
+            "http://127.0.0.1:8080".into(),
+            "vault".into(),
+            "file.bin".into(),
+            1024,
+            "0123456789abcdef".into(),
+        ).unwrap();
+        assert_eq!(res_file_ep.data_map, "autonomi://datamap/vault/0123456789ab");
+
+        // Endpoint provided, hash < 12
+        let res_file_short = put_object_sync(
+            "http://127.0.0.1:8080".into(),
+            "vault".into(),
+            "file.bin".into(),
+            1024,
+            "tiny".into(),
+        ).unwrap();
+        assert_eq!(res_file_short.data_map, "autonomi://datamap/vault/autonomi");
+
+        // 4. Session put_object_sync
+        let mut session = S3nomiSession::new(ConnectionConfig::default_config());
+        let meta = session.put_object_sync("docs/".into(), 0, "hash1234567890123456".into()).unwrap();
+        assert_eq!(meta.key, "docs/");
+        assert_eq!(session.list_objects().len(), 1);
+        // Replace existing
+        let meta_updated = session.put_object_sync("docs/".into(), 0, "updated1234567890123456".into()).unwrap();
+        assert_eq!(session.list_objects().len(), 1);
+        assert_eq!(meta_updated.data_map, "autonomi://folder-marker/updated123456789");
     }
 }

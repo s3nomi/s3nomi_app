@@ -75,6 +75,20 @@ bool shutdownAndCleanupLocalServer({required int port, required int pid}) =>
       pid: pid,
     );
 
+ObjectMetadata putObjectSync({
+  required String endpoint,
+  required String bucket,
+  required String key,
+  required BigInt payloadLen,
+  required String blake3Hash,
+}) => RustLib.instance.api.crateApiClientPutObjectSync(
+  endpoint: endpoint,
+  bucket: bucket,
+  key: key,
+  payloadLen: payloadLen,
+  blake3Hash: blake3Hash,
+);
+
 Future<LocalServerInfo> startLocalS3NomiGateway({
   required int port,
   required String tenant,
@@ -147,6 +161,12 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   factory S3NomiSession({required ConnectionConfig config}) =>
       RustLib.instance.api.crateApiClientS3NomiSessionNew(config: config);
+
+  ObjectMetadata putObjectSync({
+    required String key,
+    required BigInt payloadLen,
+    required String blake3Hash,
+  });
 
   bool removeObject({required BigInt index});
 

@@ -1,0 +1,101 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:s3nomi_app/src/rust/api/client.dart';
+import 'package:s3nomi_app/src/rust/frb_generated.dart';
+import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
+
+void main() {
+  setUpAll(() async {
+    await RustLib.init();
+  });
+
+  group('Folder Sync Datamap & Pulsing Progress Bar Tests', () {
+    testWidgets('PulsingProgressBar animates opacity and renders linear indicator', (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 200,
+                child: PulsingProgressBar(value: 0.65),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final progressFinder = find.byKey(const Key('progress_sync_upload'));
+      expect(progressFinder, findsOneWidget);
+
+      final indicator = tester.widget<LinearProgressIndicator>(progressFinder);
+      expect(indicator.value, equals(0.65));
+
+      // Pump 450ms (half of 900ms pulse cycle) to verify breathing animation
+      await tester.pump(const Duration(milliseconds: 450));
+      expect(progressFinder, findsOneWidget);
+    });
+
+    test('putObjectSync generates Autonomi folder datamap and commits to session', () {
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final meta = session.putObjectSync(
+        key: 'documents/',
+        payloadLen: BigInt.zero,
+        blake3Hash: '1234567890abcdef123456',
+      );
+
+      expect(meta.key, equals('documents/'));
+      expect(meta.dataMap, startsWith('autonomi://folder-marker/'));
+      expect(session.listObjects().any((o) => o.key == 'documents/'), isTrue);
+    });
+
+    testWidgets('Folder creation shows pulsing progress bar and defers appearance until datamap returns', (tester) async {
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StorageExplorerView(
+              session: session,
+              onInspectDurability: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open new folder dialog
+      final newFolderBtn = find.byKey(const Key('btn_new_folder'));
+      await tester.tap(newFolderBtn);
+      await tester.pumpAndSettle();
+
+      // Enter folder name and confirm
+      await tester.enterText(find.byKey(const Key('input_new_folder_name')), 'confidential');
+      await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+
+      // Dialog should close, and uploading tile with pulsing progress bar should appear
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final uploadingTileFinder = find.byKey(const Key('tile_uploading_folder_confidential/'));
+      final progressBarFinder = find.byKey(const Key('progress_sync_upload'));
+      final activeFolderTileFinder = find.byKey(const Key('tile_folder_0'));
+
+      expect(uploadingTileFinder, findsOneWidget);
+      expect(progressBarFinder, findsOneWidget);
+      // Confirmed folder does NOT yet appear in _subfolders
+      expect(activeFolderTileFinder, findsNothing);
+
+      // Settle all async sync delays and datamap confirmation
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+
+      // Now uploading tile is gone and active folder tile is visible
+      expect(find.byKey(const Key('tile_uploading_folder_confidential/')), findsNothing);
+      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
+
+      // Verify the object in session has confirmed datamap
+      final createdObj = session.listObjects().firstWhere((o) => o.key == 'confidential/');
+      expect(createdObj.dataMap, startsWith('autonomi://folder-marker/'));
+    });
+  });
+}

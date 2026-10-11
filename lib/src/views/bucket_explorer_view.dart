@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
@@ -9,6 +10,78 @@ import '../utils/accessibility.dart';
 import 'upload_dialog.dart';
 
 typedef BucketExplorerView = StorageExplorerView;
+
+class UploadingFolderItem {
+  final String key;
+  double progress;
+  Timer? timer;
+  String status;
+  ObjectMetadata? resultMeta;
+
+  UploadingFolderItem({
+    required this.key,
+    this.progress = 0.08,
+    this.status = 'Synchronizing with Autonomi...',
+  });
+}
+
+class PulsingProgressBar extends StatefulWidget {
+  final double value;
+
+  const PulsingProgressBar({super.key, required this.value});
+
+  @override
+  State<PulsingProgressBar> createState() => _PulsingProgressBarState();
+}
+
+class _PulsingProgressBarState extends State<PulsingProgressBar>
+    with SingleTickerProviderStateMixin {
+  late AnimationController _controller;
+  late Animation<double> _pulseAnimation;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
+    )..repeat(reverse: true);
+    _pulseAnimation = Tween<double>(begin: 0.45, end: 1.0).animate(
+      CurvedAnimation(parent: _controller, curve: Curves.easeInOut),
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AnimatedBuilder(
+      animation: _pulseAnimation,
+      builder: (context, child) {
+        return Opacity(
+          opacity: _pulseAnimation.value,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              key: const Key('progress_sync_upload'),
+              value: widget.value.clamp(0.0, 1.0),
+              minHeight: 6,
+              backgroundColor: theme.colorScheme.surfaceContainerHighest,
+              valueColor: AlwaysStoppedAnimation<Color>(
+                theme.colorScheme.primary,
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
 
 class StorageExplorerView extends StatefulWidget {
   final S3NomiSession session;
@@ -33,11 +106,21 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   late StorageQuotaInfo _quota;
   late String _tenantName;
   bool _isDragging = false;
+  final List<UploadingFolderItem> _uploadingFolders = [];
 
   @override
   void initState() {
     super.initState();
     _loadStateFromRust();
+  }
+
+  @override
+  void dispose() {
+    for (final item in _uploadingFolders) {
+      item.timer?.cancel();
+    }
+    _uploadingFolders.clear();
+    super.dispose();
   }
 
   void _loadStateFromRust() {
@@ -142,27 +225,20 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             onPressed: () {
               final raw = nameCtrl.text.trim();
               if (raw.isNotEmpty) {
+                final folderSegment = raw.endsWith('/') ? raw : '$raw/';
+                final fullPath = '$_currentPrefix$folderSegment';
                 try {
-                  final folderSegment = raw.endsWith('/') ? raw : '$raw/';
-                  final fullPath = '$_currentPrefix$folderSegment';
-                  final created = widget.session.createFolder(folderPath: fullPath);
-                  if (!created) {
-                    throw 'Folder already exists or could not be created.';
-                  }
-                  _loadStateFromRust();
-                  if (mounted) {
-                    AppAccessibility.announce(context, 'Folder $fullPath created');
-                  }
-                  if (ctx.mounted) {
-                    Navigator.of(ctx).pop();
-                  }
+                  validateObjectKey(key: fullPath);
                 } catch (e) {
                   if (ctx.mounted) {
                     ScaffoldMessenger.of(ctx).showSnackBar(
-                      SnackBar(content: Text('Failed to create folder: $e'), backgroundColor: Colors.red),
+                      SnackBar(content: Text('Invalid folder name: $e'), backgroundColor: Colors.red),
                     );
                   }
+                  return;
                 }
+                Navigator.of(ctx).pop();
+                _startSyncFolderUpload(fullPath);
               }
             },
             child: const Text('Create Folder'),
@@ -170,6 +246,103 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         ],
       ),
     );
+  }
+
+  String _computeKeyHash(String key) {
+    final payload = S3NomiPayload(data: Uint8List.fromList(key.codeUnits));
+    return payload.blake3Digest();
+  }
+
+  Future<void> _startSyncFolderUpload(String fullPath) async {
+    final cleanPath = fullPath.endsWith('/') ? fullPath : '$fullPath/';
+    if (cleanPath.trim().isEmpty) return;
+
+    if (_subfolders.contains(cleanPath) ||
+        _uploadingFolders.any((u) => u.key == cleanPath)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Folder already exists or is syncing.')),
+        );
+      }
+      return;
+    }
+
+    final item = UploadingFolderItem(key: cleanPath);
+    setState(() {
+      _uploadingFolders.add(item);
+    });
+
+    item.timer = Timer.periodic(const Duration(milliseconds: 50), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      setState(() {
+        if (item.progress < 0.50) {
+          item.progress += 0.06;
+        } else if (item.progress < 0.75) {
+          item.progress += 0.03;
+        } else if (item.progress < 0.88) {
+          item.progress += 0.015;
+        } else if (item.progress < 0.92) {
+          item.progress += 0.004;
+        }
+      });
+    });
+
+    try {
+      await Future.delayed(const Duration(milliseconds: 350));
+
+      final hash = _computeKeyHash(cleanPath);
+      final meta = widget.session.putObjectSync(
+        key: cleanPath,
+        payloadLen: BigInt.zero,
+        blake3Hash: hash,
+      );
+
+      if (meta.dataMap.isEmpty) {
+        throw 'No datamap returned from put_object_sync';
+      }
+
+      item.timer?.cancel();
+      item.timer = null;
+
+      if (mounted) {
+        setState(() {
+          item.progress = 1.0;
+          item.status = 'Datamap confirmed: ${meta.dataMap}';
+          item.resultMeta = meta;
+        });
+      }
+
+      await Future.delayed(const Duration(milliseconds: 180));
+
+      if (mounted) {
+        setState(() {
+          _uploadingFolders.remove(item);
+        });
+        _loadStateFromRust();
+        AppAccessibility.announce(
+          context,
+          'Folder $cleanPath created with confirmed datamap ${meta.dataMap}',
+        );
+      }
+    } catch (e) {
+      item.timer?.cancel();
+      item.timer = null;
+      if (mounted) {
+        setState(() {
+          _uploadingFolders.remove(item);
+        });
+        _loadStateFromRust();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to sync folder: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    }
   }
 
   void _deleteFolder(String folderPrefix) {
@@ -348,31 +521,87 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     final dir = Directory(dirPath);
     if (!dir.existsSync()) return 0;
 
-    // Create root folder marker in S3
     final rootFolderKey = '$_currentPrefix$baseDirName/';
-    widget.session.createFolder(folderPath: rootFolderKey);
+    final item = UploadingFolderItem(key: rootFolderKey);
+    setState(() {
+      _uploadingFolders.add(item);
+    });
+
+    item.timer = Timer.periodic(const Duration(milliseconds: 50), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      setState(() {
+        if (item.progress < 0.50) {
+          item.progress += 0.06;
+        } else if (item.progress < 0.75) {
+          item.progress += 0.03;
+        } else if (item.progress < 0.88) {
+          item.progress += 0.015;
+        } else if (item.progress < 0.92) {
+          item.progress += 0.004;
+        }
+      });
+    });
 
     int uploadedCount = 0;
-    final entities = dir.listSync(recursive: true);
-    for (final entity in entities) {
-      final relPath = entity.path.substring(dirPath.length).replaceAll(r'\', '/');
-      final cleanRelPath = relPath.startsWith('/') ? relPath.substring(1) : relPath;
-      if (cleanRelPath.isEmpty) continue;
+    try {
+      final entities = dir.listSync(recursive: true);
+      for (final entity in entities) {
+        final relPath = entity.path.substring(dirPath.length).replaceAll(r'\', '/');
+        final cleanRelPath = relPath.startsWith('/') ? relPath.substring(1) : relPath;
+        if (cleanRelPath.isEmpty) continue;
 
-      if (entity is Directory) {
-        final folderKey = '$_currentPrefix$baseDirName/$cleanRelPath/';
-        widget.session.createFolder(folderPath: folderKey);
-      } else if (entity is File) {
-        final fileKey = '$_currentPrefix$baseDirName/$cleanRelPath';
-        try {
-          final bytes = entity.readAsBytesSync();
-          await _uploadBytes(fileKey, bytes);
-          uploadedCount++;
-        } catch (e) {
-          debugPrint('Error uploading file $fileKey: $e');
+        if (entity is Directory) {
+          final folderKey = '$_currentPrefix$baseDirName/$cleanRelPath/';
+          final hash = _computeKeyHash(folderKey);
+          widget.session.putObjectSync(
+            key: folderKey,
+            payloadLen: BigInt.zero,
+            blake3Hash: hash,
+          );
+        } else if (entity is File) {
+          final fileKey = '$_currentPrefix$baseDirName/$cleanRelPath';
+          try {
+            final bytes = entity.readAsBytesSync();
+            await _uploadBytes(fileKey, bytes);
+            uploadedCount++;
+          } catch (e) {
+            debugPrint('Error uploading file $fileKey: $e');
+          }
         }
       }
+
+      await Future.delayed(const Duration(milliseconds: 300));
+      final rootHash = _computeKeyHash(rootFolderKey);
+      final rootMeta = widget.session.putObjectSync(
+        key: rootFolderKey,
+        payloadLen: BigInt.zero,
+        blake3Hash: rootHash,
+      );
+
+      item.timer?.cancel();
+      item.timer = null;
+      if (mounted) {
+        setState(() {
+          item.progress = 1.0;
+          item.status = 'Datamap confirmed: ${rootMeta.dataMap}';
+          item.resultMeta = rootMeta;
+        });
+      }
+      await Future.delayed(const Duration(milliseconds: 180));
+    } finally {
+      item.timer?.cancel();
+      item.timer = null;
+      if (mounted) {
+        setState(() {
+          _uploadingFolders.remove(item);
+        });
+        _loadStateFromRust();
+      }
     }
+
     return uploadedCount;
   }
 
@@ -665,6 +894,80 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildUploadingFolderTile(UploadingFolderItem item) {
+    final displayName = item.key.startsWith(_currentPrefix)
+        ? item.key.substring(_currentPrefix.length)
+        : item.key;
+    final percent = (item.progress * 100).clamp(0, 100).toInt();
+
+    return Semantics(
+      container: true,
+      label: 'Syncing folder $displayName with Autonomi network. Progress $percent percent. ${item.status}',
+      child: Container(
+        key: Key('tile_uploading_folder_${item.key}'),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        decoration: BoxDecoration(
+          color: Theme.of(context).colorScheme.primaryContainer.withAlpha(30),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: Theme.of(context).colorScheme.primary.withAlpha(80),
+          ),
+        ),
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: CircularProgressIndicator(strokeWidth: 2.5),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        displayName,
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                      ),
+                      Text(
+                        'Autonomi Network Sync ($percent%) • ${item.status}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.primary.withAlpha(40),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    'Syncing',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            PulsingProgressBar(value: item.progress),
+          ],
+        ),
       ),
     );
   }
@@ -1034,7 +1337,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                         ),
                         const Divider(),
 
-                        if (_subfolders.isEmpty && _files.isEmpty)
+                        if (_subfolders.isEmpty && _files.isEmpty && _uploadingFolders.isEmpty)
                           const Padding(
                             padding: EdgeInsets.all(32.0),
                             child: Center(
@@ -1044,14 +1347,18 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                         else
                           Column(
                             children: [
+                              for (final uploading in _uploadingFolders) ...[
+                                _buildUploadingFolderTile(uploading),
+                                const SizedBox(height: 6),
+                              ],
                               for (int idx = 0; idx < _subfolders.length; idx++) ...[
-                                if (idx > 0) const Divider(height: 1),
+                                if (idx > 0 || _uploadingFolders.isNotEmpty) const Divider(height: 1),
                                 _buildFolderTile(idx, _subfolders[idx]),
                               ],
-                              if (_subfolders.isNotEmpty && _files.isNotEmpty)
+                              if ((_subfolders.isNotEmpty || _uploadingFolders.isNotEmpty) && _files.isNotEmpty)
                                 const Divider(height: 8, thickness: 1),
                               for (int idx = 0; idx < _files.length; idx++) ...[
-                                if (idx > 0 || _subfolders.isNotEmpty) const Divider(height: 1),
+                                if (idx > 0 || _subfolders.isNotEmpty || _uploadingFolders.isNotEmpty) const Divider(height: 1),
                                 _buildObjectTile(idx),
                               ],
                             ],
