@@ -4,6 +4,7 @@
 // ignore_for_file: unused_import, unused_element, unnecessary_import, duplicate_ignore, invalid_use_of_internal_member, annotate_overrides, non_constant_identifier_names, curly_braces_in_flow_control_structures, prefer_const_literals_to_create_immutables, unused_field
 
 import 'api/client.dart';
+import 'api/drm.dart';
 import 'api/payload.dart';
 import 'api/simple.dart';
 
@@ -71,7 +72,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 1046806366;
+  int get rustContentHash => -1960782458;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -355,6 +356,8 @@ abstract class RustLibApi extends BaseApi {
 
   bool crateApiClientIsLocalS3NomiRunning({required int port});
 
+  List<VaultFileInfo> crateApiDrmListVaultFiles();
+
   String crateApiClientObjectMetadataFormatSize({required ObjectMetadata that});
 
   String crateApiClientObjectMetadataGetDisplayName({
@@ -375,6 +378,24 @@ abstract class RustLibApi extends BaseApi {
     required String key,
     required BigInt payloadLen,
     required String blake3Hash,
+  });
+
+  DrmViewportFrame crateApiDrmRenderDrmViewportFromCode({
+    required String code,
+    required String tenantId,
+    required BigInt lineOffset,
+    required int viewportWidth,
+    required int viewportHeight,
+    required double fontSize,
+  });
+
+  DrmViewportFrame crateApiDrmRenderDrmViewportFromVault({
+    required String filePath,
+    required String tenantId,
+    required BigInt lineOffset,
+    required int viewportWidth,
+    required int viewportHeight,
+    required double fontSize,
   });
 
   AppDesignSystem crateApiClientResolveDesignSystem({
@@ -402,6 +423,11 @@ abstract class RustLibApi extends BaseApi {
   void crateApiClientValidateEndpoint({required String endpoint});
 
   void crateApiClientValidateObjectKey({required String key});
+
+  ForensicVerificationResult crateApiDrmVerifyForensicWatermark({
+    required DrmViewportFrame frame,
+    required String expectedTenantId,
+  });
 
   RustArcIncrementStrongCountFnType
   get rust_arc_increment_strong_count_S3NomiPayload;
@@ -2438,6 +2464,28 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  List<VaultFileInfo> crateApiDrmListVaultFiles() {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 66)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_vault_file_info,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiDrmListVaultFilesConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiDrmListVaultFilesConstMeta =>
+      const TaskConstMeta(debugName: "list_vault_files", argNames: []);
+
+  @override
   String crateApiClientObjectMetadataFormatSize({
     required ObjectMetadata that,
   }) {
@@ -2446,7 +2494,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_box_autoadd_object_metadata(that, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 66)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 67)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -2476,7 +2524,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_box_autoadd_object_metadata(that, serializer);
           sse_encode_String(prefix, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 67)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 68)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -2502,7 +2550,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_box_autoadd_object_metadata(that, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 68)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 69)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -2532,7 +2580,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_16(statusCode, serializer);
           sse_encode_String(body, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 69)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 70)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_connection_status,
@@ -2568,7 +2616,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(key, serializer);
           sse_encode_u_64(payloadLen, serializer);
           sse_encode_String(blake3Hash, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 70)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 71)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_object_metadata,
@@ -2588,6 +2636,110 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  DrmViewportFrame crateApiDrmRenderDrmViewportFromCode({
+    required String code,
+    required String tenantId,
+    required BigInt lineOffset,
+    required int viewportWidth,
+    required int viewportHeight,
+    required double fontSize,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(code, serializer);
+          sse_encode_String(tenantId, serializer);
+          sse_encode_usize(lineOffset, serializer);
+          sse_encode_u_32(viewportWidth, serializer);
+          sse_encode_u_32(viewportHeight, serializer);
+          sse_encode_f_32(fontSize, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 72)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_drm_viewport_frame,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiDrmRenderDrmViewportFromCodeConstMeta,
+        argValues: [
+          code,
+          tenantId,
+          lineOffset,
+          viewportWidth,
+          viewportHeight,
+          fontSize,
+        ],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiDrmRenderDrmViewportFromCodeConstMeta =>
+      const TaskConstMeta(
+        debugName: "render_drm_viewport_from_code",
+        argNames: [
+          "code",
+          "tenantId",
+          "lineOffset",
+          "viewportWidth",
+          "viewportHeight",
+          "fontSize",
+        ],
+      );
+
+  @override
+  DrmViewportFrame crateApiDrmRenderDrmViewportFromVault({
+    required String filePath,
+    required String tenantId,
+    required BigInt lineOffset,
+    required int viewportWidth,
+    required int viewportHeight,
+    required double fontSize,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(filePath, serializer);
+          sse_encode_String(tenantId, serializer);
+          sse_encode_usize(lineOffset, serializer);
+          sse_encode_u_32(viewportWidth, serializer);
+          sse_encode_u_32(viewportHeight, serializer);
+          sse_encode_f_32(fontSize, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 73)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_drm_viewport_frame,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiDrmRenderDrmViewportFromVaultConstMeta,
+        argValues: [
+          filePath,
+          tenantId,
+          lineOffset,
+          viewportWidth,
+          viewportHeight,
+          fontSize,
+        ],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiDrmRenderDrmViewportFromVaultConstMeta =>
+      const TaskConstMeta(
+        debugName: "render_drm_viewport_from_vault",
+        argNames: [
+          "filePath",
+          "tenantId",
+          "lineOffset",
+          "viewportWidth",
+          "viewportHeight",
+          "fontSize",
+        ],
+      );
+
+  @override
   AppDesignSystem crateApiClientResolveDesignSystem({
     required AppDesignSystem preference,
     required String osName,
@@ -2598,7 +2750,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_app_design_system(preference, serializer);
           sse_encode_String(osName, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 71)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 74)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_app_design_system,
@@ -2624,7 +2776,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_f_64(widthDp, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 72)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 75)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_app_screen_mode,
@@ -2654,7 +2806,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_16(port, serializer);
           sse_encode_u_32(pid, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 73)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 76)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -2689,7 +2841,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 74,
+            funcId: 77,
             port: port_,
           );
         },
@@ -2717,7 +2869,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_32(pid, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 75)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 78)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -2743,7 +2895,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(name, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 76)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 79)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -2769,7 +2921,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(endpoint, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 77)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 80)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -2795,7 +2947,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(key, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 78)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 81)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -2810,6 +2962,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiClientValidateObjectKeyConstMeta =>
       const TaskConstMeta(debugName: "validate_object_key", argNames: ["key"]);
+
+  @override
+  ForensicVerificationResult crateApiDrmVerifyForensicWatermark({
+    required DrmViewportFrame frame,
+    required String expectedTenantId,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_drm_viewport_frame(frame, serializer);
+          sse_encode_String(expectedTenantId, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 82)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_forensic_verification_result,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiDrmVerifyForensicWatermarkConstMeta,
+        argValues: [frame, expectedTenantId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiDrmVerifyForensicWatermarkConstMeta =>
+      const TaskConstMeta(
+        debugName: "verify_forensic_watermark",
+        argNames: ["frame", "expectedTenantId"],
+      );
 
   RustArcIncrementStrongCountFnType
   get rust_arc_increment_strong_count_S3NomiPayload => wire
@@ -2950,6 +3132,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  DrmViewportFrame dco_decode_box_autoadd_drm_viewport_frame(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_drm_viewport_frame(raw);
+  }
+
+  @protected
   LocalServerInfo dco_decode_box_autoadd_local_server_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_local_server_info(raw);
@@ -3017,9 +3205,51 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  DrmViewportFrame dco_decode_drm_viewport_frame(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
+    return DrmViewportFrame(
+      pixels: dco_decode_list_prim_u_8_strict(arr[0]),
+      width: dco_decode_u_32(arr[1]),
+      height: dco_decode_u_32(arr[2]),
+      totalLines: dco_decode_usize(arr[3]),
+      visibleLines: dco_decode_usize(arr[4]),
+      lineHeight: dco_decode_u_32(arr[5]),
+      lineOffset: dco_decode_usize(arr[6]),
+      tenantId: dco_decode_String(arr[7]),
+      timestamp: dco_decode_u_64(arr[8]),
+      watermarkDetected: dco_decode_bool(arr[9]),
+    );
+  }
+
+  @protected
+  double dco_decode_f_32(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as double;
+  }
+
+  @protected
   double dco_decode_f_64(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as double;
+  }
+
+  @protected
+  ForensicVerificationResult dco_decode_forensic_verification_result(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return ForensicVerificationResult(
+      verified: dco_decode_bool(arr[0]),
+      tenantId: dco_decode_String(arr[1]),
+      timestamp: dco_decode_u_64(arr[2]),
+      message: dco_decode_String(arr[3]),
+    );
   }
 
   @protected
@@ -3062,6 +3292,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as Uint8List;
+  }
+
+  @protected
+  List<VaultFileInfo> dco_decode_list_vault_file_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_vault_file_info).toList();
   }
 
   @protected
@@ -3205,6 +3441,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   BigInt dco_decode_usize(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dcoDecodeU64(raw);
+  }
+
+  @protected
+  VaultFileInfo dco_decode_vault_file_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    return VaultFileInfo(
+      path: dco_decode_String(arr[0]),
+      category: dco_decode_String(arr[1]),
+      summary: dco_decode_String(arr[2]),
+      lineCount: dco_decode_usize(arr[3]),
+      sizeBytes: dco_decode_usize(arr[4]),
+    );
   }
 
   @protected
@@ -3362,6 +3613,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  DrmViewportFrame sse_decode_box_autoadd_drm_viewport_frame(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_drm_viewport_frame(deserializer));
+  }
+
+  @protected
   LocalServerInfo sse_decode_box_autoadd_local_server_info(
     SseDeserializer deserializer,
   ) {
@@ -3445,9 +3704,59 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  DrmViewportFrame sse_decode_drm_viewport_frame(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_pixels = sse_decode_list_prim_u_8_strict(deserializer);
+    var var_width = sse_decode_u_32(deserializer);
+    var var_height = sse_decode_u_32(deserializer);
+    var var_totalLines = sse_decode_usize(deserializer);
+    var var_visibleLines = sse_decode_usize(deserializer);
+    var var_lineHeight = sse_decode_u_32(deserializer);
+    var var_lineOffset = sse_decode_usize(deserializer);
+    var var_tenantId = sse_decode_String(deserializer);
+    var var_timestamp = sse_decode_u_64(deserializer);
+    var var_watermarkDetected = sse_decode_bool(deserializer);
+    return DrmViewportFrame(
+      pixels: var_pixels,
+      width: var_width,
+      height: var_height,
+      totalLines: var_totalLines,
+      visibleLines: var_visibleLines,
+      lineHeight: var_lineHeight,
+      lineOffset: var_lineOffset,
+      tenantId: var_tenantId,
+      timestamp: var_timestamp,
+      watermarkDetected: var_watermarkDetected,
+    );
+  }
+
+  @protected
+  double sse_decode_f_32(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getFloat32();
+  }
+
+  @protected
   double sse_decode_f_64(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getFloat64();
+  }
+
+  @protected
+  ForensicVerificationResult sse_decode_forensic_verification_result(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_verified = sse_decode_bool(deserializer);
+    var var_tenantId = sse_decode_String(deserializer);
+    var var_timestamp = sse_decode_u_64(deserializer);
+    var var_message = sse_decode_String(deserializer);
+    return ForensicVerificationResult(
+      verified: var_verified,
+      tenantId: var_tenantId,
+      timestamp: var_timestamp,
+      message: var_message,
+    );
   }
 
   @protected
@@ -3514,6 +3823,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var len_ = sse_decode_i_32(deserializer);
     return deserializer.buffer.getUint8List(len_);
+  }
+
+  @protected
+  List<VaultFileInfo> sse_decode_list_vault_file_info(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <VaultFileInfo>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_vault_file_info(deserializer));
+    }
+    return ans_;
   }
 
   @protected
@@ -3688,6 +4011,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  VaultFileInfo sse_decode_vault_file_info(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_path = sse_decode_String(deserializer);
+    var var_category = sse_decode_String(deserializer);
+    var var_summary = sse_decode_String(deserializer);
+    var var_lineCount = sse_decode_usize(deserializer);
+    var var_sizeBytes = sse_decode_usize(deserializer);
+    return VaultFileInfo(
+      path: var_path,
+      category: var_category,
+      summary: var_summary,
+      lineCount: var_lineCount,
+      sizeBytes: var_sizeBytes,
+    );
+  }
+
+  @protected
   void
   sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiPayload(
     S3NomiPayload self,
@@ -3855,6 +4195,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_drm_viewport_frame(
+    DrmViewportFrame self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_drm_viewport_frame(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_local_server_info(
     LocalServerInfo self,
     SseSerializer serializer,
@@ -3922,9 +4271,45 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_drm_viewport_frame(
+    DrmViewportFrame self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_list_prim_u_8_strict(self.pixels, serializer);
+    sse_encode_u_32(self.width, serializer);
+    sse_encode_u_32(self.height, serializer);
+    sse_encode_usize(self.totalLines, serializer);
+    sse_encode_usize(self.visibleLines, serializer);
+    sse_encode_u_32(self.lineHeight, serializer);
+    sse_encode_usize(self.lineOffset, serializer);
+    sse_encode_String(self.tenantId, serializer);
+    sse_encode_u_64(self.timestamp, serializer);
+    sse_encode_bool(self.watermarkDetected, serializer);
+  }
+
+  @protected
+  void sse_encode_f_32(double self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putFloat32(self);
+  }
+
+  @protected
   void sse_encode_f_64(double self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     serializer.buffer.putFloat64(self);
+  }
+
+  @protected
+  void sse_encode_forensic_verification_result(
+    ForensicVerificationResult self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bool(self.verified, serializer);
+    sse_encode_String(self.tenantId, serializer);
+    sse_encode_u_64(self.timestamp, serializer);
+    sse_encode_String(self.message, serializer);
   }
 
   @protected
@@ -3992,6 +4377,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.length, serializer);
     serializer.buffer.putUint8List(self);
+  }
+
+  @protected
+  void sse_encode_list_vault_file_info(
+    List<VaultFileInfo> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_vault_file_info(item, serializer);
+    }
   }
 
   @protected
@@ -4138,6 +4535,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void sse_encode_usize(BigInt self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     serializer.buffer.putBigUint64(self);
+  }
+
+  @protected
+  void sse_encode_vault_file_info(
+    VaultFileInfo self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.path, serializer);
+    sse_encode_String(self.category, serializer);
+    sse_encode_String(self.summary, serializer);
+    sse_encode_usize(self.lineCount, serializer);
+    sse_encode_usize(self.sizeBytes, serializer);
   }
 }
 

@@ -1,0 +1,227 @@
+use blake3::Hasher;
+
+const WATERMARK_MAGIC: &[u8; 4] = b"S3WM";
+const WATERMARK_KEY: &[u8; 32] = b"S3NOMI_FORENSIC_STEGANO_KEY_2026";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatermarkPayload {
+    pub tenant_id: String,
+    pub timestamp: u64,
+    pub verified: bool,
+}
+
+impl WatermarkPayload {
+    pub fn new(tenant_id: &str, timestamp: u64) -> Self {
+        Self {
+            tenant_id: tenant_id.to_string(),
+            timestamp,
+            verified: true,
+        }
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(WATERMARK_MAGIC);
+        let tenant_bytes = self.tenant_id.as_bytes();
+        let len = tenant_bytes.len() as u16;
+        buf.extend_from_slice(&len.to_be_bytes());
+        buf.extend_from_slice(tenant_bytes);
+        buf.extend_from_slice(&self.timestamp.to_be_bytes());
+
+        // Append 8-byte BLAKE3 keyed MAC
+        let mut hasher = Hasher::new_keyed(WATERMARK_KEY);
+        hasher.update(&buf);
+        let mac = hasher.finalize();
+        buf.extend_from_slice(&mac.as_bytes()[..8]);
+
+        buf
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() < 4 + 2 + 8 + 8 {
+            return Err("Payload too short for watermark header".to_string());
+        }
+        if &bytes[0..4] != WATERMARK_MAGIC {
+            return Err("Invalid watermark magic prefix".to_string());
+        }
+
+        let tenant_len = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
+        let expected_total_len = 4 + 2 + tenant_len + 8 + 8;
+        if bytes.len() < expected_total_len {
+            return Err("Truncated watermark payload".to_string());
+        }
+
+        let tenant_end = 6 + tenant_len;
+        let tenant_id = String::from_utf8(bytes[6..tenant_end].to_vec())
+            .map_err(|e| format!("Invalid UTF-8 in watermark tenant: {}", e))?;
+
+        let ts_bytes: [u8; 8] = bytes[tenant_end..tenant_end + 8]
+            .try_into()
+            .map_err(|_| "Failed to slice timestamp".to_string())?;
+        let timestamp = u64::from_be_bytes(ts_bytes);
+
+        let mac_slice = &bytes[tenant_end + 8..tenant_end + 16];
+
+        // Verify MAC
+        let mut hasher = Hasher::new_keyed(WATERMARK_KEY);
+        hasher.update(&bytes[0..tenant_end + 8]);
+        let expected_mac = hasher.finalize();
+        if mac_slice != &expected_mac.as_bytes()[..8] {
+            return Err("Watermark MAC verification failed (tampered payload)".to_string());
+        }
+
+        Ok(Self {
+            tenant_id,
+            timestamp,
+            verified: true,
+        })
+    }
+}
+
+/// Injects a steganographic watermark into the RGBA pixel buffer.
+///
+/// Modulates the LSB of selected background/gutter pixels deterministically.
+/// The modulation is bounded to +/- 1 in the blue channel, keeping visual distortion < 0.4%.
+pub fn apply_forensic_watermark(
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    tenant_id: &str,
+    timestamp: u64,
+) {
+    let payload = WatermarkPayload::new(tenant_id, timestamp);
+    let bytes = payload.to_bytes();
+    let total_bits = bytes.len() * 8;
+
+    let total_pixels = (width * height) as usize;
+    if total_pixels < total_bits + 128 {
+        return; // Viewport too small to safely embed watermark
+    }
+
+    // Embed payload length as 16-bit prefix at the start
+    let len_bits = (bytes.len() as u16).to_be_bytes();
+    let mut all_bits = Vec::with_capacity(16 + total_bits);
+    for byte in len_bits {
+        for bit_idx in (0..8).rev() {
+            all_bits.push((byte >> bit_idx) & 1);
+        }
+    }
+    for byte in &bytes {
+        for bit_idx in (0..8).rev() {
+            all_bits.push((byte >> bit_idx) & 1);
+        }
+    }
+
+    // Embed bits into the blue channel of pixels with stride to spread across the image
+    let stride = total_pixels / (all_bits.len() + 1);
+    let stride = std::cmp::max(1, stride);
+
+    for (i, &bit) in all_bits.iter().enumerate() {
+        let pixel_index = (i * stride) % total_pixels;
+        let byte_index = pixel_index * 4 + 2; // Blue channel in RGBA
+        if byte_index < pixels.len() {
+            pixels[byte_index] = (pixels[byte_index] & !1) | bit;
+        }
+    }
+}
+
+/// Extracts and verifies the forensic watermark from an RGBA pixel buffer.
+pub fn extract_forensic_watermark(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<WatermarkPayload, String> {
+    let total_pixels = (width * height) as usize;
+    if total_pixels < 256 {
+        return Err("Pixel buffer too small for watermark extraction".to_string());
+    }
+
+    // Read 16-bit payload length prefix
+    // Try multiple possible strides or calculate dynamic stride
+    // Since apply_forensic_watermark uses total_pixels / (all_bits.len() + 1)
+    // we search for a matching payload length
+    for test_payload_len in 22..=96 {
+        let total_bits = 16 + test_payload_len * 8;
+        let stride = total_pixels / (total_bits + 1);
+        let stride = std::cmp::max(1, stride);
+
+        // Read 16-bit length
+        let mut len_val = 0u16;
+        for i in 0..16 {
+            let pixel_idx = (i * stride) % total_pixels;
+            let byte_idx = pixel_idx * 4 + 2;
+            if byte_idx < pixels.len() {
+                let bit = pixels[byte_idx] & 1;
+                len_val = (len_val << 1) | (bit as u16);
+            }
+        }
+
+        if len_val as usize == test_payload_len {
+            // Found length match! Read the payload bytes
+            let mut extracted_bytes = Vec::with_capacity(test_payload_len);
+            for byte_num in 0..test_payload_len {
+                let mut current_byte = 0u8;
+                for bit_num in 0..8 {
+                    let bit_global_idx = 16 + byte_num * 8 + bit_num;
+                    let pixel_idx = (bit_global_idx * stride) % total_pixels;
+                    let byte_idx = pixel_idx * 4 + 2;
+                    let bit = if byte_idx < pixels.len() {
+                        pixels[byte_idx] & 1
+                    } else {
+                        0
+                    };
+                    current_byte = (current_byte << 1) | bit;
+                }
+                extracted_bytes.push(current_byte);
+            }
+
+            if let Ok(payload) = WatermarkPayload::from_bytes(&extracted_bytes) {
+                return Ok(payload);
+            }
+        }
+    }
+
+    Err("No valid forensic watermark found in pixel stream".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_watermark_payload_roundtrip() {
+        let payload = WatermarkPayload::new("tenant-safe-883", 1775892000);
+        let bytes = payload.to_bytes();
+        let decoded = WatermarkPayload::from_bytes(&bytes).expect("Should decode");
+        assert_eq!(decoded.tenant_id, "tenant-safe-883");
+        assert_eq!(decoded.timestamp, 1775892000);
+        assert!(decoded.verified);
+    }
+
+    #[test]
+    fn test_watermark_tamper_detection() {
+        let payload = WatermarkPayload::new("tenant-bank-123", 1775892000);
+        let mut bytes = payload.to_bytes();
+        // Tamper with tenant byte
+        bytes[7] ^= 0x01;
+        let err = WatermarkPayload::from_bytes(&bytes);
+        assert!(err.is_err(), "Tampered payload must fail MAC check");
+    }
+
+    #[test]
+    fn test_apply_and_extract_watermark_in_pixels() {
+        let width = 800u32;
+        let height = 600u32;
+        let mut pixels = vec![0x18; (width * height * 4) as usize];
+
+        let tenant = "tenant-enterprise-99";
+        let ts = 1775893450;
+        apply_forensic_watermark(&mut pixels, width, height, tenant, ts);
+
+        let extracted = extract_forensic_watermark(&pixels, width, height)
+            .expect("Should extract valid watermark");
+        assert_eq!(extracted.tenant_id, tenant);
+        assert_eq!(extracted.timestamp, ts);
+        assert!(extracted.verified);
+    }
+}

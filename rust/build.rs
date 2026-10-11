@@ -1,0 +1,162 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn get_file_summary(rel_path: &str) -> &'static str {
+    match rel_path {
+        "Cargo.toml" => "S3nomi Gateway manifest and crate dependencies",
+        "src/lib.rs" => "Crate entrypoint and public module exports",
+        "src/main.rs" => "CLI gateway daemon entrypoint and signal handling",
+        "src/gateway.rs" => "S3 HTTP reverse proxy, entropy check, and request routing",
+        "src/gateway_test.rs" => "S3 gateway API, headers, and entropy tests",
+        "src/batcher.rs" => "Strict actor batcher with commit window and spool compaction",
+        "src/batcher_test.rs" => "Actor batcher concurrency and commit tests",
+        "src/transfer.rs" => "Multi-part transfer engine with Autonomi coordinate tracking",
+        "src/transfer_test.rs" => "Transfer concurrency, retry, and chunking tests",
+        "src/db.rs" => "SQLite state database actor and metadata repository",
+        "src/db_test.rs" => "Database transaction and state persistence tests",
+        "src/crypto.rs" => "ChaCha20-Poly1305 AEAD envelope encryption engine",
+        "src/crypto_test.rs" => "AEAD envelope encryption roundtrip tests",
+        "src/auth.rs" => "AWS SigV4 authentication and credential validation",
+        "src/auth_test.rs" => "SigV4 canonical request and HMAC verification tests",
+        "src/recovery.rs" => "Decentralized disaster recovery ledger sequencer",
+        "src/recovery_test.rs" => "State reconstruction from Autonomi ledger tests",
+        "src/manifest.rs" => "Decentralized datamap manifest and chunk topology",
+        "src/bin/onboard.rs" => "Tenant provisioning and bucket initialization CLI",
+        "src/bin/recover.rs" => "Disaster recovery replay and reconstruction CLI",
+        "src/bin/storm.rs" => "High-throughput concurrent load testing harness",
+        "tests/integration_test.rs" => "End-to-end multi-tenant S3 roundtrip test suite",
+        "tests/disaster_recovery_test.rs" => "Simulated total gateway destruction and restore suite",
+        "tests/multipart_and_retry_test.rs" => "Chunked multipart upload and network fault injection suite",
+        "tests/s3bench_test.rs" => "High-performance S3 throughput and latency benchmarks",
+        "tests/scaled_stress_test.rs" => "Sustained high-concurrency object upload and retrieval stress suite",
+        "tests/security_redteam_test.rs" => "Adversarial red-team security and entropy bypass test suite",
+        "tests/security_harness.rs" => "Security red-team test harness utilities",
+        "benches/payload_inspection.rs" => "Shannon entropy calculation and header inspection benchmarks",
+        _ => "S3nomi proprietary component",
+    }
+}
+
+fn get_file_category(rel_path: &str) -> &'static str {
+    if rel_path.starts_with("src/bin/") {
+        "Binary"
+    } else if rel_path.starts_with("tests/") {
+        "Integration Test"
+    } else if rel_path.ends_with("_test.rs") {
+        "Unit Test"
+    } else if rel_path.starts_with("benches/") {
+        "Benchmark"
+    } else if rel_path == "Cargo.toml" {
+        "Configuration"
+    } else {
+        "Core Source"
+    }
+}
+
+fn encrypt_bytes(path: &str, plaintext: &[u8]) -> Vec<u8> {
+    const MASTER_KEY: &[u8; 32] = b"S3NOMI_DRM_PROTECTED_VAULT_KEY__";
+    let mut hasher = blake3::Hasher::new_keyed(MASTER_KEY);
+    hasher.update(path.as_bytes());
+    let mut xof = hasher.finalize_xof();
+
+    let mut ciphertext = plaintext.to_vec();
+    let mut stream_buf = [0u8; 4096];
+    let mut offset = 0;
+    while offset < ciphertext.len() {
+        let chunk_len = std::cmp::min(stream_buf.len(), ciphertext.len() - offset);
+        xof.fill(&mut stream_buf[..chunk_len]);
+        for i in 0..chunk_len {
+            ciphertext[offset + i] ^= stream_buf[i];
+        }
+        offset += chunk_len;
+    }
+    ciphertext
+}
+
+fn collect_s3nomi_files(dir: &Path, base: &Path, list: &mut Vec<PathBuf>) {
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if name != "target" && name != ".git" {
+                    collect_s3nomi_files(&path, base, list);
+                }
+            } else if path.is_file() {
+                let is_rs = path.extension().and_then(|e| e.to_str()) == Some("rs");
+                let is_cargo = path.file_name().and_then(|n| n.to_str()) == Some("Cargo.toml");
+                if is_rs || is_cargo {
+                    list.push(path);
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR not set");
+    let dest_path = Path::new(&out_dir).join("vault_data.rs");
+
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set");
+    let s3nomi_dir = Path::new(&manifest_dir).join("../../s3nomi");
+
+    println!("cargo:rerun-if-changed=../../s3nomi/src");
+    println!("cargo:rerun-if-changed=../../s3nomi/tests");
+    println!("cargo:rerun-if-changed=../../s3nomi/benches");
+    println!("cargo:rerun-if-changed=../../s3nomi/Cargo.toml");
+
+    let mut files = Vec::new();
+    if s3nomi_dir.exists() {
+        collect_s3nomi_files(&s3nomi_dir, &s3nomi_dir, &mut files);
+    }
+    files.sort();
+
+    let mut code = String::new();
+    code.push_str("// Auto-generated by build.rs - S3nomi DRM Vault storage\n\n");
+    code.push_str("#[derive(Clone, Copy, Debug)]\n");
+    code.push_str("pub struct EncryptedVaultFile {\n");
+    code.push_str("    pub path: &'static str,\n");
+    code.push_str("    pub category: &'static str,\n");
+    code.push_str("    pub summary: &'static str,\n");
+    code.push_str("    pub line_count: usize,\n");
+    code.push_str("    pub original_size: usize,\n");
+    code.push_str("    pub ciphertext: &'static [u8],\n");
+    code.push_str("}\n\n");
+
+    code.push_str("pub static VAULT_FILES: &[EncryptedVaultFile] = &[\n");
+
+    for file_path in &files {
+        let rel_path = file_path
+            .strip_prefix(&s3nomi_dir)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .replace('\\', "/");
+
+        let content = fs::read_to_string(file_path).unwrap_or_default();
+        let line_count = content.lines().count();
+        let original_size = content.as_bytes().len();
+        let category = get_file_category(&rel_path);
+        let summary = get_file_summary(&rel_path);
+        let encrypted = encrypt_bytes(&rel_path, content.as_bytes());
+
+        code.push_str("    EncryptedVaultFile {\n");
+        code.push_str(&format!("        path: {:?},\n", rel_path));
+        code.push_str(&format!("        category: {:?},\n", category));
+        code.push_str(&format!("        summary: {:?},\n", summary));
+        code.push_str(&format!("        line_count: {},\n", line_count));
+        code.push_str(&format!("        original_size: {},\n", original_size));
+        code.push_str("        ciphertext: &[\n            ");
+        for (i, byte) in encrypted.iter().enumerate() {
+            code.push_str(&format!("0x{:02x}, ", byte));
+            if (i + 1) % 16 == 0 {
+                code.push_str("\n            ");
+            }
+        }
+        code.push_str("\n        ],\n");
+        code.push_str("    },\n");
+    }
+
+    code.push_str("];\n");
+
+    fs::write(&dest_path, code).expect("Failed to write vault_data.rs");
+}

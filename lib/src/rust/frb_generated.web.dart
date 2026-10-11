@@ -7,6 +7,7 @@
 // ignore_for_file: argument_type_not_assignable
 
 import 'api/client.dart';
+import 'api/drm.dart';
 import 'api/payload.dart';
 import 'api/simple.dart';
 
@@ -108,6 +109,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ConnectionConfig dco_decode_box_autoadd_connection_config(dynamic raw);
 
   @protected
+  DrmViewportFrame dco_decode_box_autoadd_drm_viewport_frame(dynamic raw);
+
+  @protected
   LocalServerInfo dco_decode_box_autoadd_local_server_info(dynamic raw);
 
   @protected
@@ -126,7 +130,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ConnectionStatus dco_decode_connection_status(dynamic raw);
 
   @protected
+  DrmViewportFrame dco_decode_drm_viewport_frame(dynamic raw);
+
+  @protected
+  double dco_decode_f_32(dynamic raw);
+
+  @protected
   double dco_decode_f_64(dynamic raw);
+
+  @protected
+  ForensicVerificationResult dco_decode_forensic_verification_result(
+    dynamic raw,
+  );
 
   @protected
   int dco_decode_i_32(dynamic raw);
@@ -148,6 +163,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
+
+  @protected
+  List<VaultFileInfo> dco_decode_list_vault_file_info(dynamic raw);
 
   @protected
   LocalServerInfo dco_decode_local_server_info(dynamic raw);
@@ -196,6 +214,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BigInt dco_decode_usize(dynamic raw);
+
+  @protected
+  VaultFileInfo dco_decode_vault_file_info(dynamic raw);
 
   @protected
   S3NomiPayload
@@ -274,6 +295,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  DrmViewportFrame sse_decode_box_autoadd_drm_viewport_frame(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   LocalServerInfo sse_decode_box_autoadd_local_server_info(
     SseDeserializer deserializer,
   );
@@ -298,7 +324,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ConnectionStatus sse_decode_connection_status(SseDeserializer deserializer);
 
   @protected
+  DrmViewportFrame sse_decode_drm_viewport_frame(SseDeserializer deserializer);
+
+  @protected
+  double sse_decode_f_32(SseDeserializer deserializer);
+
+  @protected
   double sse_decode_f_64(SseDeserializer deserializer);
+
+  @protected
+  ForensicVerificationResult sse_decode_forensic_verification_result(
+    SseDeserializer deserializer,
+  );
 
   @protected
   int sse_decode_i_32(SseDeserializer deserializer);
@@ -324,6 +361,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
+  List<VaultFileInfo> sse_decode_list_vault_file_info(
+    SseDeserializer deserializer,
+  );
 
   @protected
   LocalServerInfo sse_decode_local_server_info(SseDeserializer deserializer);
@@ -376,6 +418,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BigInt sse_decode_usize(SseDeserializer deserializer);
+
+  @protected
+  VaultFileInfo sse_decode_vault_file_info(SseDeserializer deserializer);
 
   @protected
   void
@@ -470,6 +515,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_drm_viewport_frame(
+    DrmViewportFrame self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_local_server_info(
     LocalServerInfo self,
     SseSerializer serializer,
@@ -503,7 +554,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_drm_viewport_frame(
+    DrmViewportFrame self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_f_32(double self, SseSerializer serializer);
+
+  @protected
   void sse_encode_f_64(double self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_forensic_verification_result(
+    ForensicVerificationResult self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
@@ -532,6 +598,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_prim_u_8_strict(
     Uint8List self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_vault_file_info(
+    List<VaultFileInfo> self,
     SseSerializer serializer,
   );
 
@@ -603,6 +675,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_usize(BigInt self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_vault_file_info(VaultFileInfo self, SseSerializer serializer);
 }
 
 // Section: wire_class
