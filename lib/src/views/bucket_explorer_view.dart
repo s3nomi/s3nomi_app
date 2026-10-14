@@ -1,98 +1,46 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:fluent_ui/fluent_ui.dart' as fluent;
+import 'package:flutter/cupertino.dart' as cupertino;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
+import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
+import '../utils/folder_transfer_workers.dart';
+import 'explorer/explorer_breadcrumbs.dart';
+import 'explorer/explorer_dialogs.dart';
+import 'explorer/transfer_folder_tiles.dart';
 import 'secure_code_view.dart';
 import 'upload_dialog.dart';
 
+export '../models/folder_transfer_models.dart';
+export '../utils/folder_transfer_workers.dart';
+export '../widgets/pulsing_progress_bar.dart';
+export 'explorer/explorer_breadcrumbs.dart';
+export 'explorer/explorer_dialogs.dart';
+export 'explorer/transfer_folder_tiles.dart';
+
 typedef BucketExplorerView = StorageExplorerView;
 
-class UploadingFolderItem {
-  final String key;
-  double progress;
-  Timer? timer;
-  String status;
-  ObjectMetadata? resultMeta;
-
-  UploadingFolderItem({
-    required this.key,
-    this.progress = 0.08,
-    this.status = 'Synchronizing with Autonomi...',
-  });
-}
-
-class PulsingProgressBar extends StatefulWidget {
-  final double value;
-
-  const PulsingProgressBar({super.key, required this.value});
-
-  @override
-  State<PulsingProgressBar> createState() => _PulsingProgressBarState();
-}
-
-class _PulsingProgressBarState extends State<PulsingProgressBar>
-    with SingleTickerProviderStateMixin {
-  late AnimationController _controller;
-  late Animation<double> _pulseAnimation;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 900),
-    )..repeat(reverse: true);
-    _pulseAnimation = Tween<double>(begin: 0.45, end: 1.0).animate(
-      CurvedAnimation(parent: _controller, curve: Curves.easeInOut),
-    );
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return AnimatedBuilder(
-      animation: _pulseAnimation,
-      builder: (context, child) {
-        return Opacity(
-          opacity: _pulseAnimation.value,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(4),
-            child: LinearProgressIndicator(
-              key: const Key('progress_sync_upload'),
-              value: widget.value.clamp(0.0, 1.0),
-              minHeight: 6,
-              backgroundColor: theme.colorScheme.surfaceContainerHighest,
-              valueColor: AlwaysStoppedAnimation<Color>(
-                theme.colorScheme.primary,
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
 
 class StorageExplorerView extends StatefulWidget {
   final S3NomiSession session;
   final Function(ObjectMetadata item) onInspectDurability;
   final Function({String? filePath, String? code, String? title})? onOpenCodeVault;
+  final Future<String?> Function()? onPickDirectory;
+  final String? selectedBucket;
 
   const StorageExplorerView({
     super.key,
     required this.session,
     required this.onInspectDurability,
     this.onOpenCodeVault,
+    this.onPickDirectory,
+    this.selectedBucket,
   });
 
   @override
@@ -105,47 +53,120 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   List<ObjectMetadata> _files = [];
   String _currentPrefix = '';
   late String _selectedBucket;
-  late StorageQuotaInfo _quota;
-  late String _tenantName;
   bool _isDragging = false;
+  bool _fastMode = true;
+  Timer? _datamapPollingTimer;
   final List<UploadingFolderItem> _uploadingFolders = [];
+  final List<DownloadingFolderItem> _downloadingFolders = [];
+  final List<DeletingFolderItem> _deletingFolders = [];
+  final Set<String> _scanningFolders = {};
+
+  AppDesignSystem get _activeDesignSystem =>
+      widget.session.activeDesignSystem(osName: defaultTargetPlatform.name);
+  bool get _isCupertino => _activeDesignSystem == AppDesignSystem.cupertino;
+  bool get _isFluent => _activeDesignSystem == AppDesignSystem.fluent;
+
+  @override
+  void didUpdateWidget(StorageExplorerView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.selectedBucket != null && widget.selectedBucket != _selectedBucket) {
+      _selectedBucket = widget.selectedBucket!;
+      _currentPrefix = '';
+      _loadStateFromRust();
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    _fastMode = widget.session.isFastMode();
     _loadStateFromRust();
+    _datamapPollingTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      _pollDatamapsFromGateway();
+    });
   }
 
   @override
   void dispose() {
+    _datamapPollingTimer?.cancel();
     for (final item in _uploadingFolders) {
       item.timer?.cancel();
     }
+    for (final item in _downloadingFolders) {
+      item.timer?.cancel();
+    }
     _uploadingFolders.clear();
+    _downloadingFolders.clear();
+    _scanningFolders.clear();
     super.dispose();
   }
 
-  void _loadStateFromRust() {
+  Future<void> _pollDatamapsFromGateway() async {
     try {
-      try {
-        widget.session.syncFromGateway();
-      } catch (_) {}
-      final buckets = widget.session.listBuckets();
-      final selected = widget.session.currentBucket();
-      final listing = widget.session.listFoldersAndFiles(prefix: _currentPrefix);
-      final quota = widget.session.getQuotaInfo();
-      final cfg = widget.session.getConfig();
+      final pending = await widget.session.fetchPendingDatamaps();
+      final updated = (widget.session.applyDatamapUpdates(updates: pending)).toInt();
+      if (updated > 0 && mounted) {
+        setState(() {});
+        _loadStateFromRust(syncGateway: false);
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text('Autonomi confirmed: updated $updated datamap(s)'),
+            backgroundColor: Colors.teal,
+            duration: const Duration(seconds: 3),
+          ),
+        );
+        AppAccessibility.announce(context, 'Updated $updated datamaps from Autonomi network');
+      }
+    } catch (e) {
+      debugPrint('Datamap polling error: $e');
+    }
+  }
 
-      setState(() {
-        _buckets = buckets;
-        _selectedBucket = selected.isNotEmpty
-            ? selected
-            : (_buckets.isNotEmpty ? _buckets.first : '');
-        _subfolders = listing.subfolders;
-        _files = listing.files;
-        _quota = quota;
-        _tenantName = cfg.tenant.isNotEmpty ? cfg.tenant : 'Default Tenant';
-      });
+  bool _isDirectChildFolder(String folderKey, String prefix) {
+    final cleanKey = folderKey.endsWith('/') ? folderKey : '$folderKey/';
+    final cleanPrefix = prefix.isEmpty || prefix.endsWith('/') ? prefix : '$prefix/';
+    if (cleanKey == cleanPrefix) return false;
+    if (!cleanKey.startsWith(cleanPrefix)) return false;
+    final rel = cleanKey.substring(cleanPrefix.length);
+    final firstSlash = rel.indexOf('/');
+    return firstSlash != -1 && firstSlash == rel.length - 1;
+  }
+
+  bool _isDirectChildFile(String fileKey, String prefix) {
+    final cleanPrefix = prefix.isEmpty || prefix.endsWith('/') ? prefix : '$prefix/';
+    if (!fileKey.startsWith(cleanPrefix)) return false;
+    final rel = fileKey.substring(cleanPrefix.length);
+    return !rel.contains('/');
+  }
+
+  void _refreshFromSession() {
+    final buckets = widget.session.listBuckets();
+    final selected = widget.selectedBucket ?? widget.session.currentBucket();
+    final listing = widget.session.listFoldersAndFiles(prefix: _currentPrefix);
+
+    setState(() {
+      _buckets = buckets;
+      _selectedBucket = selected.isNotEmpty
+          ? selected
+          : (_buckets.isNotEmpty ? _buckets.first : '');
+      _subfolders = listing.subfolders;
+      _files = listing.files;
+    });
+  }
+
+  Future<void> _loadStateFromRust({bool syncGateway = true}) async {
+    try {
+      _refreshFromSession();
+      if (syncGateway) {
+        try {
+          final snapshot = await widget.session.fetchGatewaySnapshot();
+          widget.session.applyGatewaySnapshot(snapshot: snapshot);
+        } catch (_) {}
+        if (!mounted) return;
+        _refreshFromSession();
+      }
     } catch (e) {
       debugPrint('Error loading state from Rust: $e');
     }
@@ -155,7 +176,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     setState(() {
       _currentPrefix = folder;
     });
-    _loadStateFromRust();
+    _loadStateFromRust(syncGateway: false);
     if (mounted) {
       AppAccessibility.announce(context, 'Navigated into folder $folder');
     }
@@ -171,7 +192,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     setState(() {
       _currentPrefix = parentPrefix;
     });
-    _loadStateFromRust();
+    _loadStateFromRust(syncGateway: false);
     if (mounted) {
       AppAccessibility.announce(
         context,
@@ -184,7 +205,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     setState(() {
       _currentPrefix = prefix;
     });
-    _loadStateFromRust();
+    _loadStateFromRust(syncGateway: false);
     if (mounted) {
       AppAccessibility.announce(
         context,
@@ -218,64 +239,15 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   void _showNewFolderDialog() {
-    final nameCtrl = TextEditingController();
-    showDialog(
+    showExplorerNewFolderDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Semantics(
-          header: true,
-          child: const Text('Create New S3 Folder'),
-        ),
-        content: Semantics(
-          label: 'Folder name input',
-          textField: true,
-          child: TextField(
-            key: const Key('input_new_folder_name'),
-            controller: nameCtrl,
-            autofocus: true,
-            textInputAction: TextInputAction.done,
-            decoration: InputDecoration(
-              labelText: 'Folder Name',
-              hintText: 'e.g. documents or archives',
-              prefixText: _currentPrefix.isNotEmpty ? _currentPrefix : null,
-              border: const OutlineInputBorder(),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            style: TextButton.styleFrom(minimumSize: const Size(64, 48)),
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            key: const Key('btn_confirm_create_folder'),
-            style: ElevatedButton.styleFrom(minimumSize: const Size(120, 48)),
-            onPressed: () {
-              final raw = nameCtrl.text.trim();
-              if (raw.isNotEmpty) {
-                final folderSegment = raw.endsWith('/') ? raw : '$raw/';
-                final fullPath = '$_currentPrefix$folderSegment';
-                try {
-                  validateObjectKey(key: fullPath);
-                } catch (e) {
-                  if (ctx.mounted) {
-                    ScaffoldMessenger.of(ctx).showSnackBar(
-                      SnackBar(content: Text('Invalid folder name: $e'), backgroundColor: Colors.red),
-                    );
-                  }
-                  return;
-                }
-                Navigator.of(ctx).pop();
-                _startSyncFolderUpload(fullPath);
-              }
-            },
-            child: const Text('Create Folder'),
-          ),
-        ],
-      ),
+      isCupertino: _isCupertino,
+      isFluent: _isFluent,
+      currentPrefix: _currentPrefix,
+      onFolderConfirmed: (fullPath) => _startSyncFolderUpload(fullPath),
     );
   }
+
 
   Future<void> _startSyncFolderUpload(String fullPath) async {
     final cleanPath = fullPath.endsWith('/') ? fullPath : '$fullPath/';
@@ -367,129 +339,135 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     }
   }
 
-  void _deleteFolder(String folderPrefix) {
+  Future<bool> _confirmDeleteFolderDialog(String folder) {
+    return confirmDeleteFolderDialog(
+      context: context,
+      isCupertino: _isCupertino,
+      isFluent: _isFluent,
+      folder: folder,
+    );
+  }
+
+  Future<bool> _confirmDeleteFileDialog(String fileKey) {
+    return confirmDeleteFileDialog(
+      context: context,
+      isCupertino: _isCupertino,
+      isFluent: _isFluent,
+      fileKey: fileKey,
+    );
+  }
+
+  Future<void> _deleteFolder(String folderPrefix) async {
+    final clean = folderPrefix.trim();
+    if (clean.isEmpty) return;
+    final normalizedPrefix = clean.endsWith('/') ? clean : '$clean/';
+
+    if (_deletingFolders.any((d) => d.key == normalizedPrefix)) {
+      return;
+    }
+
+    final allObjects = widget.session.listObjects();
+    final keysToDelete = allObjects
+        .where((o) => o.key.startsWith(normalizedPrefix) || o.key == normalizedPrefix)
+        .map((o) => o.key)
+        .toList();
+
+    final totalCount = keysToDelete.isEmpty ? 1 : keysToDelete.length;
+
+    final deleteItem = DeletingFolderItem(
+      key: normalizedPrefix,
+      totalFiles: totalCount,
+      deletedFiles: 0,
+      progress: 0.0,
+      status: '0 of $totalCount items deleted (0%)',
+    );
+
+    setState(() {
+      _deletingFolders.add(deleteItem);
+    });
+
     try {
-      final count = widget.session.deleteFolder(folderPrefix: folderPrefix);
-      _loadStateFromRust();
+      int totalRemoved = 0;
+
+      if (keysToDelete.isEmpty) {
+        await widget.session.deleteFolderRemote(folderPrefix: normalizedPrefix);
+        final removed = widget.session.removeLocalFolder(folderPrefix: normalizedPrefix);
+        totalRemoved = removed.toInt();
+        deleteItem.deletedFiles = 1;
+        deleteItem.progress = 1.0;
+        deleteItem.status = '1 of 1 items deleted (100%)';
+        if (mounted) setState(() {});
+      } else {
+        const chunkSize = 16;
+        int lastUiUpdateMs = 0;
+
+        for (int i = 0; i < keysToDelete.length; i += chunkSize) {
+          final end = (i + chunkSize < keysToDelete.length) ? i + chunkSize : keysToDelete.length;
+          final chunk = keysToDelete.sublist(i, end);
+
+          final currentKey = chunk.last;
+          final shortName = currentKey.substring(currentKey.lastIndexOf('/') + 1);
+          deleteItem.currentFileName = shortName.isNotEmpty ? shortName : currentKey;
+
+          await widget.session.deleteRemoteObjects(keys: chunk);
+          final removed = (widget.session.removeLocalObjects(keys: chunk)).toInt();
+          totalRemoved += removed;
+
+          deleteItem.deletedFiles = end;
+          deleteItem.progress = (end / totalCount).clamp(0.0, 1.0);
+          final pct = (deleteItem.progress * 100).toInt();
+          deleteItem.status = '$end of $totalCount items deleted ($pct%)';
+
+          final now = DateTime.now().millisecondsSinceEpoch;
+          if (now - lastUiUpdateMs >= 80 || end == keysToDelete.length) {
+            lastUiUpdateMs = now;
+            if (mounted) setState(() {});
+          }
+
+          // Yield execution to Flutter event loop so frame is rendered and window events process
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+
+        // Clean up any remaining folder marker
+        await widget.session.deleteFolderRemote(folderPrefix: normalizedPrefix);
+        final leftover = widget.session.removeLocalFolder(folderPrefix: normalizedPrefix).toInt();
+        totalRemoved += leftover;
+      }
+
       if (mounted) {
-        AppAccessibility.announce(context, 'Folder $folderPrefix and $count items deleted');
-        final messenger = ScaffoldMessenger.of(context);
-        messenger.hideCurrentSnackBar();
-        messenger.showSnackBar(
+        deleteItem.progress = 1.0;
+        deleteItem.currentFileName = null;
+        setState(() {});
+      }
+
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+
+      if (mounted) {
+        setState(() {
+          _deletingFolders.remove(deleteItem);
+        });
+        _loadStateFromRust();
+
+        final itemsCount = totalRemoved > 0 ? totalRemoved : totalCount;
+        AppAccessibility.announce(context, 'Folder $folderPrefix and $itemsCount items deleted');
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        messenger?.hideCurrentSnackBar();
+        messenger?.showSnackBar(
           SnackBar(
             key: const Key('snackbar_folder_deleted'),
-            content: Text('Folder $folderPrefix deleted ($count items removed)'),
+            content: Text('Folder $folderPrefix deleted ($itemsCount items removed)'),
             backgroundColor: Colors.orange,
           ),
         );
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Delete folder failed: $e'), backgroundColor: Colors.red),
-        );
-      }
-    }
-  }
-
-  void _showNewBucketDialog() {
-    final nameCtrl = TextEditingController();
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Semantics(
-          header: true,
-          child: const Text('Create New S3 Bucket'),
-        ),
-        content: Semantics(
-          label: 'Bucket name input',
-          textField: true,
-          child: TextField(
-            key: const Key('input_new_bucket_name'),
-            controller: nameCtrl,
-            autofocus: true,
-            textInputAction: TextInputAction.done,
-            decoration: const InputDecoration(
-              labelText: 'Bucket Name',
-              border: OutlineInputBorder(),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            style: TextButton.styleFrom(minimumSize: const Size(64, 48)),
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            key: const Key('btn_confirm_create_bucket'),
-            style: ElevatedButton.styleFrom(minimumSize: const Size(120, 48)),
-            onPressed: () {
-              final name = nameCtrl.text.trim();
-              if (name.isNotEmpty) {
-                try {
-                  validateBucketName(name: name);
-                  final created = widget.session.addBucket(name: name);
-                  if (!created) {
-                    throw 'Bucket $name already exists or could not be added.';
-                  }
-                  _currentPrefix = '';
-                  _loadStateFromRust();
-                  if (mounted) {
-                    AppAccessibility.announce(context, 'Bucket $name created and selected');
-                  }
-                  if (ctx.mounted) {
-                    Navigator.of(ctx).pop();
-                  }
-                } catch (e) {
-                  if (ctx.mounted) {
-                    ScaffoldMessenger.of(ctx).showSnackBar(
-                      SnackBar(content: Text('Invalid bucket: $e'), backgroundColor: Colors.red),
-                    );
-                  }
-                }
-              }
-            },
-            child: const Text('Create Bucket'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _deleteSelectedBucket() {
-    try {
-      if (_buckets.length <= 1) {
-        final messenger = ScaffoldMessenger.of(context);
-        messenger.hideCurrentSnackBar();
-        messenger.showSnackBar(
-          const SnackBar(content: Text('Cannot delete the sole bucket.')),
-        );
-        return;
-      }
-
-      final bucketToDelete = _selectedBucket;
-      final deleted = widget.session.deleteBucket(name: bucketToDelete);
-      if (deleted) {
-        _currentPrefix = '';
+        setState(() {
+          _deletingFolders.remove(deleteItem);
+        });
         _loadStateFromRust();
-        if (mounted) {
-          AppAccessibility.announce(context, 'Bucket $bucketToDelete deleted');
-          final messenger = ScaffoldMessenger.of(context);
-          messenger.hideCurrentSnackBar();
-          messenger.showSnackBar(
-            SnackBar(
-              key: const Key('snackbar_bucket_deleted'),
-              content: Text('Bucket $bucketToDelete deleted'),
-              backgroundColor: Colors.orange,
-            ),
-          );
-        }
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Delete bucket failed: $e'), backgroundColor: Colors.red),
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(content: Text('Delete folder failed: $e'), backgroundColor: Colors.red),
         );
       }
     }
@@ -522,11 +500,33 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     );
   }
 
-  Future<void> _uploadBytes(String targetKey, Uint8List rawBytes) async {
+  Future<ObjectMetadata> _uploadBytes(String targetKey, Uint8List rawBytes, {bool? isSync}) async {
     validateObjectKey(key: targetKey);
-    widget.session.uploadObject(
+    if (isSync != null) {
+      return widget.session.uploadObjectMode(
+        key: targetKey,
+        rawBytes: rawBytes,
+        isSync: isSync,
+      );
+    }
+    return widget.session.uploadObject(
       key: targetKey,
       rawBytes: rawBytes,
+    );
+  }
+
+  Future<ObjectMetadata> _uploadFile(String targetKey, String filePath, {bool? isSync}) async {
+    validateObjectKey(key: targetKey);
+    if (isSync != null) {
+      return widget.session.uploadFileFromPathMode(
+        key: targetKey,
+        filePath: filePath,
+        isSync: isSync,
+      );
+    }
+    return widget.session.uploadFileFromPath(
+      key: targetKey,
+      filePath: filePath,
     );
   }
 
@@ -534,80 +534,381 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     final dir = Directory(dirPath);
     if (!dir.existsSync()) return 0;
 
-    final rootFolderKey = '$_currentPrefix$baseDirName/';
-    final item = UploadingFolderItem(key: rootFolderKey);
     setState(() {
-      _uploadingFolders.add(item);
+      _scanningFolders.add(baseDirName);
     });
+    if (mounted) {
+      AppAccessibility.announce(context, 'Scanning and indexing folder $baseDirName');
+    }
+    // Yield execution to allow the UI to immediately render the loading circle
+    await Future<void>.delayed(const Duration(milliseconds: 60));
 
-    item.timer = Timer.periodic(const Duration(milliseconds: 50), (timer) {
-      if (!mounted) {
-        timer.cancel();
-        return;
-      }
-      setState(() {
-        if (item.progress < 0.50) {
-          item.progress += 0.06;
-        } else if (item.progress < 0.75) {
-          item.progress += 0.03;
-        } else if (item.progress < 0.88) {
-          item.progress += 0.015;
-        } else if (item.progress < 0.92) {
-          item.progress += 0.004;
+    final rootFolderKey = '$_currentPrefix$baseDirName/';
+    final bool isTestEnv = Platform.environment.containsKey('FLUTTER_TEST');
+
+    final scanArgs = DirectoryScanArgs(
+      dirPath: dirPath,
+      baseDirName: baseDirName,
+      currentPrefix: _currentPrefix,
+    );
+
+    DirectoryScanResult scanResult;
+    try {
+      if (isTestEnv) {
+        scanResult = scanDirectoryWorker(scanArgs);
+      } else {
+        try {
+          scanResult = await compute(scanDirectoryWorker, scanArgs);
+        } catch (isolateErr, st) {
+          debugPrint('Directory scan isolate error: $isolateErr\n$st; running direct scan');
+          stderr.writeln('Directory scan isolate error: $isolateErr\n$st; running direct scan');
+          scanResult = scanDirectoryWorker(scanArgs);
         }
-      });
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _scanningFolders.remove(baseDirName);
+        });
+      }
+    }
+
+    final fileKeys = scanResult.fileKeys;
+    final filePaths = scanResult.filePaths;
+    final discoveredFolders = scanResult.discoveredFolders;
+    final folderCountMap = scanResult.folderCountMap;
+
+    final emptyFolderKeys = <String>[];
+    final nonZeroFolders = <String>[];
+    for (final folderKey in discoveredFolders) {
+      final totalCount = folderCountMap[folderKey] ?? 0;
+      if (totalCount == 0) {
+        emptyFolderKeys.add(folderKey);
+      } else {
+        nonZeroFolders.add(folderKey);
+      }
+    }
+
+    final newFolderItems = <UploadingFolderItem>[];
+    final folderItemMap = <String, UploadingFolderItem>{};
+
+    // Register root folder item
+    final rootItem = UploadingFolderItem(
+      key: rootFolderKey,
+      totalFiles: fileKeys.length,
+      completedFiles: 0,
+      progress: 0.0,
+      status: '0/${fileKeys.length} confirmed',
+    );
+    newFolderItems.add(rootItem);
+    folderItemMap[rootFolderKey] = rootItem;
+
+    for (final folderKey in nonZeroFolders) {
+      if (folderKey == rootFolderKey) continue;
+      final totalCount = folderCountMap[folderKey] ?? 0;
+      final item = UploadingFolderItem(
+        key: folderKey,
+        totalFiles: totalCount,
+        completedFiles: 0,
+        progress: 0.0,
+        status: '0/$totalCount confirmed',
+      );
+      folderItemMap[folderKey] = item;
+      if (_isDirectChildFolder(folderKey, _currentPrefix)) {
+        newFolderItems.add(item);
+      }
+    }
+
+    // Sort folders alphabetically so parent folders appear before nested subfolders
+    newFolderItems.sort((a, b) => a.key.compareTo(b.key));
+
+    // If completely empty directory (0 files anywhere)
+    if (fileKeys.isEmpty) {
+      widget.session.createFolder(folderPath: rootFolderKey);
+      _loadStateFromRust(syncGateway: false);
+      return 0;
+    }
+
+    // Immediately register active folders in UI before file uploads begin
+    setState(() {
+      _uploadingFolders.addAll(newFolderItems);
     });
 
     int uploadedCount = 0;
-    try {
-      final entities = dir.listSync(recursive: true);
-      for (final entity in entities) {
-        final relPath = entity.path.substring(dirPath.length).replaceAll(r'\', '/');
-        final cleanRelPath = relPath.startsWith('/') ? relPath.substring(1) : relPath;
-        if (cleanRelPath.isEmpty) continue;
+    int errorCount = 0;
+    Object? lastError;
+    int consecutiveErrors = 0;
+    int lastUiUpdateMs = 0;
+    int lastRustSyncMs = 0;
 
-        if (entity is Directory) {
-          final folderKey = '$_currentPrefix$baseDirName/$cleanRelPath/';
-          widget.session.uploadObject(
-            key: folderKey,
-            rawBytes: Uint8List(0),
-          );
-        } else if (entity is File) {
-          final fileKey = '$_currentPrefix$baseDirName/$cleanRelPath';
-          try {
-            final bytes = entity.readAsBytesSync();
-            await _uploadBytes(fileKey, bytes);
-            uploadedCount++;
-          } catch (e) {
-            debugPrint('Error uploading file $fileKey: $e');
+    void updateFolderProgress(String fileKey, String datamap) {
+      int updateSlash = fileKey.indexOf('/');
+      while (updateSlash != -1) {
+        final prefix = fileKey.substring(0, updateSlash + 1);
+        final item = folderItemMap[prefix];
+        if (item != null) {
+          item.completedFiles++;
+          item.progress = item.totalFiles > 0
+              ? (item.completedFiles / item.totalFiles).clamp(0.0, 1.0)
+              : 1.0;
+          item.latestDatamap = datamap;
+          item.status = '${item.completedFiles}/${item.totalFiles} confirmed';
+
+          // If a non-root subfolder completed all its files, remove it from active uploading
+          if (item.key != rootFolderKey && item.completedFiles >= item.totalFiles) {
+            _uploadingFolders.remove(item);
+            folderItemMap.remove(prefix);
           }
+        }
+        updateSlash = fileKey.indexOf('/', updateSlash + 1);
+      }
+    }
+
+    void updateFolderStatus(String fileKey, String status) {
+      int statusSlash = fileKey.indexOf('/');
+      while (statusSlash != -1) {
+        final prefix = fileKey.substring(0, statusSlash + 1);
+        final item = folderItemMap[prefix];
+        if (item != null) {
+          item.status = status;
+        }
+        statusSlash = fileKey.indexOf('/', statusSlash + 1);
+      }
+    }
+
+    try {
+      bool isolateRan = false;
+      if (!isTestEnv) {
+        // Offload all disk I/O, encryption, hashing, and HTTP PUTs to a background isolate!
+        // The main UI isolate never blocks and stays 100% responsive at 60 FPS.
+        final receivePort = ReceivePort();
+        final errorPort = ReceivePort();
+        errorPort.listen((err) {
+          debugPrint('Directory upload background isolate error: $err');
+          stderr.writeln('Directory upload background isolate error: $err');
+        });
+
+        final cfg = widget.session.getConfig();
+        final workerArgs = DirectoryUploadWorkerArgs(
+          sendPort: receivePort.sendPort,
+          endpoint: cfg.endpoint,
+          tenant: cfg.tenant,
+          bucket: widget.session.currentBucket(),
+          accessKey: cfg.accessKey,
+          secretKey: cfg.secretKey,
+          passphrase: cfg.passphrase,
+          filePaths: filePaths,
+          fileKeys: fileKeys,
+          emptyFolderKeys: emptyFolderKeys,
+          isFastMode: _fastMode,
+        );
+
+        try {
+          final isolate = await Isolate.spawn(
+            directoryUploadWorkerEntryPoint,
+            workerArgs,
+            onError: errorPort.sendPort,
+          );
+          isolateRan = true;
+
+          await for (final msg in receivePort) {
+            if (msg is Map) {
+              final type = msg['type'];
+              if (type == 'starting') {
+                final fileKey = msg['key'] as String;
+                final fileName = msg['fileName'] as String;
+                final fileSize = msg['fileSize'] as int? ?? 0;
+                final sizeStr = fileSize > 0 ? ' (${formatBytes(bytes: BigInt.from(fileSize))})' : '';
+                int statusSlash = fileKey.indexOf('/');
+                while (statusSlash != -1) {
+                  final prefix = fileKey.substring(0, statusSlash + 1);
+                  final item = folderItemMap[prefix];
+                  if (item != null) {
+                    item.currentFileName = '$fileName$sizeStr';
+                    item.status = 'Uploading $fileName$sizeStr (${item.completedFiles}/${item.totalFiles})...';
+                  }
+                  statusSlash = fileKey.indexOf('/', statusSlash + 1);
+                }
+                final now = DateTime.now().millisecondsSinceEpoch;
+                if (now - lastUiUpdateMs >= 100) {
+                  lastUiUpdateMs = now;
+                  if (mounted) setState(() {});
+                }
+              } else if (type == 'success') {
+                final fileKey = msg['key'] as String;
+                final datamap = msg['dataMap'] as String? ?? 'confirmed';
+                final meta = ObjectMetadata(
+                  key: fileKey,
+                  sizeBytes: BigInt.from(msg['sizeBytes'] as int),
+                  lastModifiedEpochMs: (msg['lastModifiedEpochMs'] as num).toInt(),
+                  dataMap: datamap,
+                  batchOffset: BigInt.from(msg['batchOffset'] as int),
+                  fileLength: BigInt.from(msg['fileLength'] as int),
+                );
+                uploadedCount++;
+
+                // Register object in main session cache
+                widget.session.addObject(item: meta);
+
+                updateFolderProgress(fileKey, datamap);
+
+                final now = DateTime.now().millisecondsSinceEpoch;
+                if (now - lastUiUpdateMs >= 100) {
+                  lastUiUpdateMs = now;
+                  if (mounted) setState(() {});
+                }
+                if (now - lastRustSyncMs >= 1000) {
+                  lastRustSyncMs = now;
+                  if (mounted) {
+                    _loadStateFromRust(syncGateway: false);
+                  }
+                }
+              } else if (type == 'file_error') {
+                final fileKey = msg['key'] as String;
+                final fileName = msg['fileName'] as String;
+                final errStr = msg['error'] as String;
+                lastError = errStr;
+                errorCount++;
+                updateFolderStatus(fileKey, 'Error on $fileName: $errStr');
+                final now = DateTime.now().millisecondsSinceEpoch;
+                if (now - lastUiUpdateMs >= 100) {
+                  lastUiUpdateMs = now;
+                  if (mounted) setState(() {});
+                }
+              } else if (type == 'done') {
+                uploadedCount = msg['uploadedCount'] as int? ?? uploadedCount;
+                if (msg['lastError'] != null) {
+                  lastError = msg['lastError'];
+                }
+                receivePort.close();
+                errorPort.close();
+                isolate.kill(priority: Isolate.immediate);
+                break;
+              } else if (type == 'fatal_error') {
+                lastError = msg['error'];
+                receivePort.close();
+                errorPort.close();
+                isolate.kill(priority: Isolate.immediate);
+                break;
+              }
+            }
+          }
+        } catch (spawnErr, st) {
+          debugPrint('Upload isolate spawn failed: $spawnErr\n$st; falling back to direct upload');
+          stderr.writeln('Upload isolate spawn failed: $spawnErr\n$st; falling back to direct upload');
+          receivePort.close();
+          errorPort.close();
+          isolateRan = false;
         }
       }
 
-      await Future.delayed(const Duration(milliseconds: 300));
-      final rootMeta = widget.session.uploadObject(
-        key: rootFolderKey,
-        rawBytes: Uint8List(0),
-      );
+      if (!isolateRan) {
+        // Fallback for Flutter widget test environments (FakeAsync)
+        for (int i = 0; i < fileKeys.length; i++) {
+          final filePath = filePaths[i];
+          final fileKey = fileKeys[i];
+          final fileName = fileKey.substring(fileKey.lastIndexOf('/') + 1);
+          int fileSize = 0;
+          try {
+            fileSize = File(filePath).lengthSync();
+          } catch (_) {}
+          final sizeStr = fileSize > 0 ? ' (${formatBytes(bytes: BigInt.from(fileSize))})' : '';
 
-      item.timer?.cancel();
-      item.timer = null;
+          int statusSlash = fileKey.indexOf('/');
+          while (statusSlash != -1) {
+            final prefix = fileKey.substring(0, statusSlash + 1);
+            final item = folderItemMap[prefix];
+            if (item != null) {
+              item.currentFileName = '$fileName$sizeStr';
+              item.status = 'Uploading $fileName$sizeStr (${item.completedFiles}/${item.totalFiles})...';
+            }
+            statusSlash = fileKey.indexOf('/', statusSlash + 1);
+          }
+
+          await Future<void>.delayed(Duration.zero);
+
+          try {
+            final meta = await _uploadFile(fileKey, filePath, isSync: !_fastMode);
+            uploadedCount++;
+            consecutiveErrors = 0;
+
+            final datamap = meta.dataMap.isNotEmpty ? meta.dataMap : 'confirmed';
+            updateFolderProgress(fileKey, datamap);
+
+            final isDirectChild = _isDirectChildFile(fileKey, _currentPrefix);
+            final now = DateTime.now().millisecondsSinceEpoch;
+            if (isDirectChild || (now - lastUiUpdateMs >= 80) || i == fileKeys.length - 1) {
+              lastUiUpdateMs = now;
+              if (mounted) {
+                setState(() {});
+                _loadStateFromRust(syncGateway: false);
+              }
+            }
+          } catch (e) {
+            lastError = e;
+            errorCount++;
+            consecutiveErrors++;
+            updateFolderStatus(fileKey, 'Error on $fileName: $e');
+            if (mounted) setState(() {});
+
+            if (consecutiveErrors >= 50) {
+              break;
+            }
+          }
+        }
+
+        for (final emptyKey in emptyFolderKeys) {
+          try {
+            widget.session.createFolder(folderPath: emptyKey);
+          } catch (_) {}
+        }
+      }
+
+      if (uploadedCount == 0 && lastError != null) {
+        throw Exception('Folder upload failed: $lastError');
+      }
+
+      final rootItem = _uploadingFolders.firstWhere(
+        (u) => u.key == rootFolderKey,
+        orElse: () => UploadingFolderItem(key: rootFolderKey),
+      );
       if (mounted) {
         setState(() {
-          item.progress = 1.0;
-          item.status = 'Datamap confirmed: ${rootMeta.dataMap}';
-          item.resultMeta = rootMeta;
+          rootItem.progress = 1.0;
+          rootItem.status = _fastMode
+              ? 'Uploaded $uploadedCount file(s) to disk (Autonomi committing in background)'
+              : 'Uploaded $uploadedCount file(s) into $baseDirName';
         });
       }
-      await Future.delayed(const Duration(milliseconds: 180));
+      await Future.delayed(const Duration(milliseconds: 150));
+
+      if (mounted && errorCount > 0) {
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 45),
+            backgroundColor: Colors.amber.shade900,
+            content: SelectableText(
+              'Uploaded $uploadedCount of ${fileKeys.length} files ($errorCount file error(s); last: $lastError)',
+              style: const TextStyle(color: Colors.white),
+            ),
+            action: SnackBarAction(
+              label: 'DISMISS',
+              textColor: Colors.white,
+              onPressed: () => messenger.hideCurrentSnackBar(),
+            ),
+          ),
+        );
+      }
     } finally {
-      item.timer?.cancel();
-      item.timer = null;
       if (mounted) {
         setState(() {
-          _uploadingFolders.remove(item);
+          for (final item in newFolderItems) {
+            _uploadingFolders.remove(item);
+          }
         });
-        _loadStateFromRust();
+        _loadStateFromRust(syncGateway: true);
       }
     }
 
@@ -621,13 +922,18 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
       int count = 0;
       for (final file in files) {
-        final bytes = await file.xFile.readAsBytes();
         final targetKey = '$_currentPrefix${file.name}';
-        await _uploadBytes(targetKey, bytes);
+        if (file.path != null && file.path!.isNotEmpty) {
+          await _uploadFile(targetKey, file.path!, isSync: !_fastMode);
+        } else {
+          final bytes = await file.xFile.readAsBytes();
+          await _uploadBytes(targetKey, bytes, isSync: !_fastMode);
+        }
         count++;
+        _loadStateFromRust(syncGateway: false);
       }
 
-      _loadStateFromRust();
+      _loadStateFromRust(syncGateway: true);
       if (mounted && count > 0) {
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
@@ -639,10 +945,23 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         );
         AppAccessibility.announce(context, 'Uploaded $count file(s) into current directory');
       }
-    } catch (e) {
+    } catch (e, st) {
+      debugPrint('File picker upload error: $e\n$st');
+      stderr.writeln('File picker upload error: $e\n$st');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('File picker upload error: $e'), backgroundColor: Colors.red),
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            content: SelectableText('File picker upload error: $e'),
+            backgroundColor: Colors.red.shade800,
+            duration: const Duration(seconds: 45),
+            action: SnackBarAction(
+              label: 'DISMISS',
+              textColor: Colors.white,
+              onPressed: () => messenger.hideCurrentSnackBar(),
+            ),
+          ),
         );
       }
     }
@@ -650,7 +969,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
   Future<void> _pickFolder() async {
     try {
-      final selectedDirectory = await FilePicker.getDirectoryPath();
+      final selectedDirectory = widget.onPickDirectory != null
+          ? await widget.onPickDirectory!()
+          : await FilePicker.getDirectoryPath();
       if (selectedDirectory == null) return;
 
       final dir = Directory(selectedDirectory);
@@ -671,16 +992,148 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         );
         AppAccessibility.announce(context, 'Uploaded folder $baseDirName with $count files');
       }
-    } catch (e) {
+    } catch (e, st) {
+      debugPrint('Folder picker upload error: $e\n$st');
+      stderr.writeln('Folder picker upload error: $e\n$st');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Folder picker upload error: $e'), backgroundColor: Colors.red),
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            content: SelectableText('Folder picker upload error: $e'),
+            backgroundColor: Colors.red.shade800,
+            duration: const Duration(seconds: 45),
+            action: SnackBarAction(
+              label: 'DISMISS',
+              textColor: Colors.white,
+              onPressed: () => messenger.hideCurrentSnackBar(),
+            ),
+          ),
         );
+        AppAccessibility.announce(context, 'Folder picker upload error: $e');
       }
     }
   }
 
   void _openUploadPickerMenu() {
+    final title = 'Upload to ${_currentPrefix.isEmpty ? _selectedBucket : "$_selectedBucket/$_currentPrefix"}';
+
+    if (_isCupertino) {
+      cupertino.showCupertinoModalPopup(
+        context: context,
+        builder: (ctx) => cupertino.CupertinoActionSheet(
+          key: const Key('sheet_upload_picker'),
+          title: Text(title, style: const TextStyle(fontFamily: '.SF Pro Text', fontWeight: FontWeight.bold)),
+          message: const Text('Select items to upload or launch Cryptographic Payload Studio'),
+          actions: [
+            cupertino.CupertinoActionSheetAction(
+              key: const Key('btn_pick_files'),
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                _pickFiles();
+              },
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: const [
+                  Icon(cupertino.CupertinoIcons.doc, size: 20, color: cupertino.CupertinoColors.activeBlue),
+                  SizedBox(width: 8),
+                  Text('Upload File(s)'),
+                ],
+              ),
+            ),
+            cupertino.CupertinoActionSheetAction(
+              key: const Key('btn_pick_folder'),
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                _pickFolder();
+              },
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: const [
+                  Icon(cupertino.CupertinoIcons.folder, size: 20, color: cupertino.CupertinoColors.systemYellow),
+                  SizedBox(width: 8),
+                  Text('Upload Folder'),
+                ],
+              ),
+            ),
+            cupertino.CupertinoActionSheetAction(
+              key: const Key('btn_open_custom_payload'),
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                _showUploadDialog();
+              },
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: const [
+                  Icon(cupertino.CupertinoIcons.shield, size: 20, color: cupertino.CupertinoColors.systemTeal),
+                  SizedBox(width: 8),
+                  Text('Cryptographic Payload Studio'),
+                ],
+              ),
+            ),
+          ],
+          cancelButton: cupertino.CupertinoActionSheetAction(
+            isDestructiveAction: true,
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+        ),
+      );
+      return;
+    }
+
+    if (_isFluent) {
+      fluent.showDialog(
+        context: context,
+        builder: (ctx) => fluent.ContentDialog(
+          key: const Key('sheet_upload_picker'),
+          title: Text(title, style: const TextStyle(fontFamily: 'Segoe UI', fontWeight: FontWeight.bold)),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              fluent.ListTile(
+                key: const Key('btn_pick_files'),
+                leading: const Icon(fluent.FluentIcons.page, color: Colors.blueAccent),
+                title: const Text('Upload File(s)'),
+                subtitle: const Text('Pick one or more files from your device to upload'),
+                onPressed: () {
+                  Navigator.of(ctx).pop();
+                  _pickFiles();
+                },
+              ),
+              fluent.ListTile(
+                key: const Key('btn_pick_folder'),
+                leading: const Icon(fluent.FluentIcons.folder, color: Colors.amber),
+                title: const Text('Upload Folder'),
+                subtitle: const Text('Pick an entire directory to upload recursively'),
+                onPressed: () {
+                  Navigator.of(ctx).pop();
+                  _pickFolder();
+                },
+              ),
+              fluent.ListTile(
+                key: const Key('btn_open_custom_payload'),
+                leading: const Icon(fluent.FluentIcons.security_group, color: Colors.teal),
+                title: const Text('Cryptographic Payload Studio'),
+                subtitle: const Text('Live Shannon entropy gauge, ChaCha20 encryption & slicing'),
+                onPressed: () {
+                  Navigator.of(ctx).pop();
+                  _showUploadDialog();
+                },
+              ),
+            ],
+          ),
+          actions: [
+            fluent.Button(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
     showModalBottomSheet(
       context: context,
       shape: const RoundedRectangleBorder(
@@ -693,7 +1146,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
               child: Text(
-                'Upload to ${_currentPrefix.isEmpty ? _selectedBucket : "$_selectedBucket/$_currentPrefix"}',
+                title,
                 style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
               ),
             ),
@@ -766,6 +1219,412 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     }
   }
 
+  Future<void> _downloadFolder(String folderPrefix) async {
+    DownloadingFolderItem? downloadItem;
+    try {
+      final selectedDirectory = widget.onPickDirectory != null
+          ? await widget.onPickDirectory!()
+          : await FilePicker.getDirectoryPath();
+      if (selectedDirectory == null) return;
+
+      final normalizedPrefix = folderPrefix.endsWith('/') ? folderPrefix : '$folderPrefix/';
+      final segments = normalizedPrefix.split('/').where((s) => s.isNotEmpty).toList();
+      final folderDirName = segments.isNotEmpty ? segments.last : 'downloaded_folder';
+
+      final targetBaseDir = Directory(
+        folderDirName.isNotEmpty ? '$selectedDirectory/$folderDirName' : selectedDirectory,
+      );
+      if (!targetBaseDir.existsSync()) {
+        targetBaseDir.createSync(recursive: true);
+      }
+
+      final allObjects = widget.session.listObjects();
+      final folderObjects = allObjects.where((o) => o.key.startsWith(normalizedPrefix)).toList();
+
+      final filesToDownload = folderObjects.where((o) {
+        final relPath = o.key.substring(normalizedPrefix.length);
+        return relPath.isNotEmpty && !relPath.endsWith('/');
+      }).toList();
+
+      // Pre-create any subdirectories
+      for (final obj in folderObjects) {
+        final relPath = obj.key.substring(normalizedPrefix.length);
+        if (relPath.isNotEmpty && relPath.endsWith('/')) {
+          final subDir = Directory('${targetBaseDir.path}/$relPath');
+          if (!subDir.existsSync()) {
+            subDir.createSync(recursive: true);
+          }
+        }
+      }
+
+      downloadItem = DownloadingFolderItem(
+        key: normalizedPrefix,
+        totalFiles: filesToDownload.length,
+        completedFiles: 0,
+        progress: filesToDownload.isEmpty ? 1.0 : 0.0,
+        status: filesToDownload.isEmpty
+            ? 'Downloaded empty folder (100%)'
+            : '0 of ${filesToDownload.length} files downloaded (0%)',
+        destinationPath: targetBaseDir.path,
+      );
+
+      setState(() {
+        _downloadingFolders.add(downloadItem!);
+      });
+
+      int downloadedFiles = 0;
+      int failedFiles = 0;
+      String? lastError;
+      int lastUiUpdateMs = 0;
+
+      for (int i = 0; i < filesToDownload.length; i++) {
+        final obj = filesToDownload[i];
+        final relPath = obj.key.substring(normalizedPrefix.length).replaceAll('\\', '/');
+        final fileName = relPath.substring(relPath.lastIndexOf('/') + 1);
+        final targetFile = File('${targetBaseDir.path}/$relPath');
+
+        downloadItem.currentFileName = fileName;
+        final currentCount = downloadedFiles + failedFiles;
+        final currentPct = filesToDownload.isNotEmpty
+            ? ((currentCount / filesToDownload.length) * 100).toInt()
+            : 0;
+        downloadItem.status = '$currentCount of ${filesToDownload.length} files downloaded ($currentPct%)';
+
+        final now = DateTime.now().millisecondsSinceEpoch;
+        if (now - lastUiUpdateMs >= 80) {
+          lastUiUpdateMs = now;
+          if (mounted) setState(() {});
+        }
+
+        try {
+          if (!targetFile.parent.existsSync()) {
+            targetFile.parent.createSync(recursive: true);
+          }
+          widget.session.downloadObjectToPath(
+            key: obj.key,
+            targetPath: targetFile.path,
+          );
+          downloadedFiles++;
+        } catch (e) {
+          failedFiles++;
+          lastError = e.toString();
+          debugPrint('Failed to download ${obj.key}: $e');
+        }
+
+        downloadItem.completedFiles = downloadedFiles + failedFiles;
+        downloadItem.progress = filesToDownload.isNotEmpty
+            ? (downloadItem.completedFiles / filesToDownload.length).clamp(0.0, 1.0)
+            : 1.0;
+        final percent = (downloadItem.progress * 100).toInt();
+        downloadItem.status = '${downloadItem.completedFiles} of ${filesToDownload.length} files downloaded ($percent%)';
+
+        if (now - lastUiUpdateMs >= 80 || i == filesToDownload.length - 1) {
+          lastUiUpdateMs = now;
+          if (mounted) setState(() {});
+        }
+
+        if (i > 0 && i % 5 == 0) {
+          await Future<void>.delayed(Duration.zero);
+        }
+      }
+
+      if (mounted) {
+        downloadItem.progress = 1.0;
+        downloadItem.currentFileName = null;
+        if (failedFiles == 0) {
+          downloadItem.status = downloadedFiles > 0
+              ? '$downloadedFiles of $downloadedFiles files downloaded (100%)'
+              : 'Downloaded empty folder (100%)';
+        } else {
+          downloadItem.status = '$downloadedFiles downloaded, $failedFiles failed';
+        }
+        setState(() {});
+
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+
+        if (downloadedFiles > 0 && failedFiles == 0) {
+          messenger.showSnackBar(
+            SnackBar(
+              key: const Key('snackbar_download_folder_success'),
+              content: Text('Downloaded folder "$folderDirName" ($downloadedFiles file${downloadedFiles == 1 ? "" : "s"}) to ${targetBaseDir.path}'),
+              backgroundColor: Colors.teal,
+              duration: const Duration(seconds: 4),
+            ),
+          );
+          AppAccessibility.announce(
+            context,
+            'Successfully downloaded folder $folderDirName ($downloadedFiles files) to ${targetBaseDir.path}',
+          );
+        } else if (downloadedFiles > 0 && failedFiles > 0) {
+          messenger.showSnackBar(
+            SnackBar(
+              key: const Key('snackbar_download_folder_warning'),
+              content: Text('Downloaded $downloadedFiles file(s) to ${targetBaseDir.path} ($failedFiles failed: $lastError)'),
+              backgroundColor: Colors.orange,
+              duration: const Duration(seconds: 6),
+            ),
+          );
+          AppAccessibility.announce(
+            context,
+            'Downloaded $downloadedFiles files with $failedFiles failures to ${targetBaseDir.path}',
+          );
+        } else if (downloadedFiles == 0 && failedFiles > 0) {
+          messenger.showSnackBar(
+            SnackBar(
+              key: const Key('snackbar_download_folder_failed'),
+              content: Text('Failed to download folder "$folderDirName": $lastError'),
+              backgroundColor: Colors.red,
+              duration: const Duration(seconds: 6),
+            ),
+          );
+          AppAccessibility.announce(context, 'Failed to download folder $folderDirName: $lastError');
+        } else {
+          // 0 files, 0 errors -> e.g. empty directory
+          messenger.showSnackBar(
+            SnackBar(
+              key: const Key('snackbar_download_folder_success'),
+              content: Text('Downloaded empty folder "$folderDirName" to ${targetBaseDir.path}'),
+              backgroundColor: Colors.teal,
+              duration: const Duration(seconds: 4),
+            ),
+          );
+          AppAccessibility.announce(context, 'Downloaded empty folder $folderDirName to ${targetBaseDir.path}');
+        }
+      }
+
+      downloadItem.timer = Timer(const Duration(milliseconds: 2500), () {
+        if (mounted) {
+          setState(() {
+            _downloadingFolders.remove(downloadItem);
+          });
+        }
+      });
+    } catch (e) {
+      if (downloadItem != null && mounted) {
+        setState(() {
+          _downloadingFolders.remove(downloadItem);
+        });
+      }
+      if (mounted) {
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            key: const Key('snackbar_download_folder_failed'),
+            content: Text('Download folder failed: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+        AppAccessibility.announce(context, 'Download folder failed: $e');
+      }
+    }
+  }
+
+  Future<void> _showFolderContextMenu(
+    BuildContext context,
+    Offset globalPosition,
+    String folder,
+  ) async {
+    final overlay = Overlay.maybeOf(context)?.context.findRenderObject() as RenderBox?;
+    final position = overlay != null
+        ? RelativeRect.fromRect(
+            globalPosition & Size.zero,
+            Offset.zero & overlay.size,
+          )
+        : RelativeRect.fromLTRB(
+            globalPosition.dx,
+            globalPosition.dy,
+            globalPosition.dx,
+            globalPosition.dy,
+          );
+
+    final openIcon = _isCupertino
+        ? const Icon(cupertino.CupertinoIcons.folder_open, size: 20, color: Colors.amber)
+        : (_isFluent
+            ? const Icon(fluent.FluentIcons.folder_open, size: 18, color: Colors.amber)
+            : const Icon(Icons.folder_open, size: 20, color: Colors.amber));
+    final downloadFolderIcon = _isCupertino
+        ? const Icon(cupertino.CupertinoIcons.cloud_download, size: 20, color: Colors.blueAccent)
+        : (_isFluent
+            ? const Icon(fluent.FluentIcons.download, size: 18, color: Colors.blueAccent)
+            : const Icon(Icons.download_for_offline_outlined, size: 20, color: Colors.blueAccent));
+    final deleteFolderIcon = _isCupertino
+        ? const Icon(cupertino.CupertinoIcons.trash, size: 20, color: Colors.redAccent)
+        : (_isFluent
+            ? const Icon(fluent.FluentIcons.delete, size: 18, color: Colors.redAccent)
+            : const Icon(Icons.delete_outline, size: 20, color: Colors.redAccent));
+
+    final selectedValue = await showMenu<String>(
+      context: context,
+      position: position,
+      items: [
+        PopupMenuItem<String>(
+          key: const Key('menu_item_open_folder'),
+          value: 'open',
+          child: Row(
+            children: [
+              openIcon,
+              const SizedBox(width: 12),
+              const Expanded(child: Text('Open Folder')),
+            ],
+          ),
+        ),
+        PopupMenuItem<String>(
+          key: const Key('menu_item_download_folder'),
+          value: 'download',
+          child: Row(
+            children: [
+              downloadFolderIcon,
+              const SizedBox(width: 12),
+              const Expanded(child: Text('Download Folder')),
+            ],
+          ),
+        ),
+        PopupMenuItem<String>(
+          key: const Key('menu_item_delete_folder'),
+          value: 'delete',
+          child: Row(
+            children: [
+              deleteFolderIcon,
+              const SizedBox(width: 12),
+              const Expanded(child: Text('Delete Folder')),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    if (!mounted || selectedValue == null) return;
+
+    switch (selectedValue) {
+      case 'open':
+        _navigateIntoFolder(folder);
+        break;
+      case 'download':
+        await _downloadFolder(folder);
+        break;
+      case 'delete':
+        final confirmed = await _confirmDeleteFolderDialog(folder);
+        if (confirmed) {
+          await _deleteFolder(folder);
+        }
+        break;
+    }
+  }
+
+  Future<void> _showFileContextMenu(
+    BuildContext context,
+    Offset globalPosition,
+    int idx,
+    ObjectMetadata item,
+  ) async {
+    final overlay = Overlay.maybeOf(context)?.context.findRenderObject() as RenderBox?;
+    final position = overlay != null
+        ? RelativeRect.fromRect(
+            globalPosition & Size.zero,
+            Offset.zero & overlay.size,
+          )
+        : RelativeRect.fromLTRB(
+            globalPosition.dx,
+            globalPosition.dy,
+            globalPosition.dx,
+            globalPosition.dy,
+          );
+
+    final downloadFileIcon = _isCupertino
+        ? const Icon(cupertino.CupertinoIcons.cloud_download, size: 20, color: Colors.blueAccent)
+        : (_isFluent
+            ? const Icon(fluent.FluentIcons.download, size: 18, color: Colors.blueAccent)
+            : const Icon(Icons.download_for_offline_outlined, size: 20, color: Colors.blueAccent));
+    final previewFileIcon = _isCupertino
+        ? const Icon(cupertino.CupertinoIcons.shield, size: 20, color: Colors.indigoAccent)
+        : (_isFluent
+            ? const Icon(fluent.FluentIcons.shield, size: 18, color: Colors.indigoAccent)
+            : const Icon(Icons.shield_outlined, size: 20, color: Colors.indigoAccent));
+    final inspectFileIcon = _isCupertino
+        ? const Icon(cupertino.CupertinoIcons.graph_square, size: 20, color: Colors.teal)
+        : (_isFluent
+            ? const Icon(fluent.FluentIcons.analytics_view, size: 18, color: Colors.teal)
+            : const Icon(Icons.analytics_outlined, size: 20, color: Colors.teal));
+    final deleteFileIcon = _isCupertino
+        ? const Icon(cupertino.CupertinoIcons.trash, size: 20, color: Colors.redAccent)
+        : (_isFluent
+            ? const Icon(fluent.FluentIcons.delete, size: 18, color: Colors.redAccent)
+            : const Icon(Icons.delete_outline, size: 20, color: Colors.redAccent));
+
+    final selectedValue = await showMenu<String>(
+      context: context,
+      position: position,
+      items: [
+        PopupMenuItem<String>(
+          key: const Key('menu_item_download_file'),
+          value: 'download',
+          child: Row(
+            children: [
+              downloadFileIcon,
+              const SizedBox(width: 12),
+              const Expanded(child: Text('Download File')),
+            ],
+          ),
+        ),
+        PopupMenuItem<String>(
+          key: const Key('menu_item_preview_file'),
+          value: 'preview',
+          child: Row(
+            children: [
+              previewFileIcon,
+              const SizedBox(width: 12),
+              const Expanded(child: Text('Secure DRM Preview')),
+            ],
+          ),
+        ),
+        PopupMenuItem<String>(
+          key: const Key('menu_item_inspect_file'),
+          value: 'inspect',
+          child: Row(
+            children: [
+              inspectFileIcon,
+              const SizedBox(width: 12),
+              const Expanded(child: Text('Inspect Coordinates', overflow: TextOverflow.ellipsis)),
+            ],
+          ),
+        ),
+        PopupMenuItem<String>(
+          key: const Key('menu_item_delete_file'),
+          value: 'delete',
+          child: Row(
+            children: [
+              deleteFileIcon,
+              const SizedBox(width: 12),
+              const Expanded(child: Text('Delete Object')),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    if (!mounted || selectedValue == null) return;
+
+    switch (selectedValue) {
+      case 'download':
+        _downloadObject(item.key);
+        break;
+      case 'preview':
+        _previewObjectSecureDrm(item);
+        break;
+      case 'inspect':
+        widget.onInspectDurability(item);
+        break;
+      case 'delete':
+        final confirmed = await _confirmDeleteFileDialog(item.key);
+        if (confirmed) {
+          _deleteObject(idx);
+        }
+        break;
+    }
+  }
+
   void _deleteObject(int index) {
     try {
       if (index >= 0 && index < _files.length) {
@@ -778,10 +1637,13 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             _loadStateFromRust();
             if (mounted) {
               AppAccessibility.announce(context, 'Object ${item.key} removed from bucket $_selectedBucket');
-              final messenger = ScaffoldMessenger.of(context);
-              messenger.hideCurrentSnackBar();
-              messenger.showSnackBar(
-                const SnackBar(content: Text('Object removed from bucket.')),
+              final messenger = ScaffoldMessenger.maybeOf(context);
+              messenger?.hideCurrentSnackBar();
+              messenger?.showSnackBar(
+                const SnackBar(
+                  key: Key('snackbar_file_deleted'),
+                  content: Text('Object removed from bucket.'),
+                ),
               );
             }
           }
@@ -789,7 +1651,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
           SnackBar(content: Text('Failed to remove object: $e'), backgroundColor: Colors.red),
         );
       }
@@ -802,7 +1664,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       return Icons.description_outlined;
     } else if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.svg')) {
       return Icons.image_outlined;
-    } else if (lower.endsWith('.json') || lower.endsWith('.yaml') || lower.endsWith('.xml')) {
+    } else if (lower.endsWith('.json') || lower.endsWith('.yaml') || lower.endsWith('.xml') || lower.endsWith('.rs') || lower.endsWith('.dart') || lower.endsWith('.js')) {
       return Icons.data_object_outlined;
     } else if (lower.endsWith('.zip') || lower.endsWith('.tar') || lower.endsWith('.gz')) {
       return Icons.folder_zip_outlined;
@@ -811,173 +1673,81 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     }
   }
 
-  Widget _buildBreadcrumbs() {
-    final segments = <MapEntry<String, String>>[];
-    if (_currentPrefix.isNotEmpty) {
-      final parts = _currentPrefix.split('/').where((p) => p.isNotEmpty).toList();
-      String accumulated = '';
-      for (final p in parts) {
-        accumulated += '$p/';
-        segments.add(MapEntry(p, accumulated));
-      }
+  IconData _getCupertinoFileIcon(String key) {
+    final lower = key.toLowerCase();
+    if (lower.endsWith('.txt') || lower.endsWith('.md') || lower.endsWith('.doc')) {
+      return cupertino.CupertinoIcons.doc_text;
+    } else if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.svg')) {
+      return cupertino.CupertinoIcons.photo;
+    } else if (lower.endsWith('.json') || lower.endsWith('.yaml') || lower.endsWith('.xml') || lower.endsWith('.rs') || lower.endsWith('.dart') || lower.endsWith('.js')) {
+      return cupertino.CupertinoIcons.chevron_left_slash_chevron_right;
+    } else if (lower.endsWith('.zip') || lower.endsWith('.tar') || lower.endsWith('.gz')) {
+      return cupertino.CupertinoIcons.archivebox;
+    } else {
+      return cupertino.CupertinoIcons.lock_fill;
     }
+  }
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerHighest.withAlpha(50),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
-      ),
-      child: Row(
-        children: [
-          if (_currentPrefix.isNotEmpty)
-            Semantics(
-              button: true,
-              label: 'Navigate to parent folder',
-              child: IconButton(
-                key: const Key('btn_navigate_up'),
-                icon: const Icon(Icons.arrow_upward, size: 20),
-                tooltip: 'Up to parent folder',
-                constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
-                onPressed: _navigateUp,
-              ),
-            ),
-          InkWell(
-            key: const Key('crumb_root'),
-            onTap: () => _navigateToPrefix(''),
-            borderRadius: BorderRadius.circular(4),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.inventory_2_outlined, size: 18, color: Colors.blueAccent),
-                  const SizedBox(width: 4),
-                  Text(
-                    _selectedBucket.isNotEmpty ? _selectedBucket : 'root',
-                    style: TextStyle(
-                      fontWeight: _currentPrefix.isEmpty ? FontWeight.bold : FontWeight.normal,
-                      color: _currentPrefix.isEmpty
-                          ? Theme.of(context).colorScheme.primary
-                          : Theme.of(context).colorScheme.onSurface,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          for (final seg in segments) ...[
-            const Icon(Icons.chevron_right, size: 16, color: Colors.grey),
-            InkWell(
-              key: Key('crumb_${seg.key}'),
-              onTap: () => _navigateToPrefix(seg.value),
-              borderRadius: BorderRadius.circular(4),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                child: Text(
-                  seg.key,
-                  style: TextStyle(
-                    fontWeight: seg.value == _currentPrefix ? FontWeight.bold : FontWeight.normal,
-                    color: seg.value == _currentPrefix
-                        ? Theme.of(context).colorScheme.primary
-                        : Theme.of(context).colorScheme.onSurface,
-                  ),
-                ),
-              ),
-            ),
-          ],
-          const Spacer(),
-          Semantics(
-            button: true,
-            label: 'Create new folder inside current prefix',
-            child: OutlinedButton.icon(
-              key: const Key('btn_new_folder'),
-              style: OutlinedButton.styleFrom(
-                minimumSize: const Size(120, 36),
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              ),
-              onPressed: _showNewFolderDialog,
-              icon: const Icon(Icons.create_new_folder_outlined, size: 16),
-              label: const Text('New Folder'),
-            ),
-          ),
-        ],
-      ),
+  IconData _getFluentFileIcon(String key) {
+    final lower = key.toLowerCase();
+    if (lower.endsWith('.txt') || lower.endsWith('.md') || lower.endsWith('.doc')) {
+      return fluent.FluentIcons.page;
+    } else if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.svg')) {
+      return fluent.FluentIcons.photo2;
+    } else if (lower.endsWith('.json') || lower.endsWith('.yaml') || lower.endsWith('.xml') || lower.endsWith('.rs') || lower.endsWith('.dart') || lower.endsWith('.js')) {
+      return fluent.FluentIcons.code;
+    } else if (lower.endsWith('.zip') || lower.endsWith('.tar') || lower.endsWith('.gz')) {
+      return fluent.FluentIcons.archive;
+    } else {
+      return fluent.FluentIcons.lock;
+    }
+  }
+
+  Widget _buildBreadcrumbs() {
+    return ExplorerBreadcrumbBar(
+      currentPrefix: _currentPrefix,
+      selectedBucket: _selectedBucket,
+      isCupertino: _isCupertino,
+      isFluent: _isFluent,
+      onNavigateUp: _navigateUp,
+      onNavigateToPrefix: _navigateToPrefix,
+      onNewFolder: _showNewFolderDialog,
+    );
+  }
+
+  Widget _buildScanningFolderTile(String folderName) {
+    return ScanningFolderTile(
+      folderName: folderName,
+      isCupertino: _isCupertino,
+      isFluent: _isFluent,
     );
   }
 
   Widget _buildUploadingFolderTile(UploadingFolderItem item) {
-    final displayName = item.key.startsWith(_currentPrefix)
-        ? item.key.substring(_currentPrefix.length)
-        : item.key;
-    final percent = (item.progress * 100).clamp(0, 100).toInt();
+    return UploadingFolderTile(
+      item: item,
+      currentPrefix: _currentPrefix,
+      isCupertino: _isCupertino,
+      isFluent: _isFluent,
+      onTap: () => _navigateIntoFolder(item.key),
+    );
+  }
 
-    return Semantics(
-      container: true,
-      label: 'Syncing folder $displayName with Autonomi network. Progress $percent percent. ${item.status}',
-      child: Container(
-        key: Key('tile_uploading_folder_${item.key}'),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.primaryContainer.withAlpha(30),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-            color: Theme.of(context).colorScheme.primary.withAlpha(80),
-          ),
-        ),
-        margin: const EdgeInsets.symmetric(vertical: 4),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const SizedBox(
-                  width: 24,
-                  height: 24,
-                  child: CircularProgressIndicator(strokeWidth: 2.5),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        displayName,
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                      ),
-                      Text(
-                        'Autonomi Network Sync ($percent%) • ${item.status}',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.primary.withAlpha(40),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Text(
-                    'Syncing',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.bold,
-                      color: Theme.of(context).colorScheme.primary,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            PulsingProgressBar(value: item.progress),
-          ],
-        ),
-      ),
+  Widget _buildDownloadingFolderTile(DownloadingFolderItem item) {
+    return DownloadingFolderTile(
+      item: item,
+      currentPrefix: _currentPrefix,
+      isCupertino: _isCupertino,
+      isFluent: _isFluent,
+    );
+  }
+
+  Widget _buildDeletingFolderTile(DeletingFolderItem item) {
+    return DeletingFolderTile(
+      item: item,
+      currentPrefix: _currentPrefix,
+      isCupertino: _isCupertino,
+      isFluent: _isFluent,
     );
   }
 
@@ -986,38 +1756,105 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         ? folder.substring(_currentPrefix.length)
         : folder;
 
+    final folderIcon = _isCupertino
+        ? const Icon(cupertino.CupertinoIcons.folder_fill, color: cupertino.CupertinoColors.systemYellow, size: 28)
+        : (_isFluent
+            ? const Icon(fluent.FluentIcons.folder_fill, color: Colors.amber, size: 26)
+            : const Icon(Icons.folder, color: Colors.amber, size: 28));
+
+    final chevronIcon = _isCupertino
+        ? const Icon(cupertino.CupertinoIcons.chevron_right, size: 16, color: cupertino.CupertinoColors.systemGrey)
+        : (_isFluent
+            ? const Icon(fluent.FluentIcons.chevron_right, size: 12, color: Colors.grey)
+            : const Icon(Icons.chevron_right, color: Colors.grey));
+
+    Widget buildOptionsButton(BuildContext btnContext) {
+      if (_isCupertino) {
+        return cupertino.CupertinoButton(
+          key: Key('btn_folder_options_$idx'),
+          padding: EdgeInsets.zero,
+          minimumSize: const Size(36, 36),
+          onPressed: () {
+            final box = btnContext.findRenderObject() as RenderBox?;
+            final pos = box != null
+                ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
+                : Offset.zero;
+            _showFolderContextMenu(btnContext, pos, folder);
+          },
+          child: const Icon(cupertino.CupertinoIcons.ellipsis, color: cupertino.CupertinoColors.systemGrey, size: 20),
+        );
+      } else if (_isFluent) {
+        return fluent.IconButton(
+          key: Key('btn_folder_options_$idx'),
+          icon: const Icon(fluent.FluentIcons.more, color: Colors.grey, size: 16),
+          onPressed: () {
+            final box = btnContext.findRenderObject() as RenderBox?;
+            final pos = box != null
+                ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
+                : Offset.zero;
+            _showFolderContextMenu(btnContext, pos, folder);
+          },
+        );
+      } else {
+        return IconButton(
+          key: Key('btn_folder_options_$idx'),
+          icon: const Icon(Icons.more_vert, color: Colors.grey),
+          tooltip: 'Folder options',
+          constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+          onPressed: () {
+            final box = btnContext.findRenderObject() as RenderBox?;
+            final pos = box != null
+                ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
+                : Offset.zero;
+            _showFolderContextMenu(btnContext, pos, folder);
+          },
+        );
+      }
+    }
+
     return Semantics(
       container: true,
       button: true,
-      label: 'Folder $displayName. Tap to open folder.',
-      child: ListTile(
-        key: Key('tile_folder_$idx'),
-        leading: const Icon(Icons.folder, color: Colors.amber, size: 28),
-        title: Text(
-          displayName,
-          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-        ),
-        subtitle: Text(
-          'Folder • S3 Path-style prefix ($folder)',
-          style: const TextStyle(fontSize: 12),
-        ),
-        onTap: () => _navigateIntoFolder(folder),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Semantics(
-              button: true,
-              label: 'Delete folder $displayName and its contents',
-              child: IconButton(
-                key: Key('btn_delete_folder_$idx'),
-                icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
-                tooltip: 'Delete folder $displayName',
-                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                onPressed: () => _deleteFolder(folder),
-              ),
+      label: 'Folder $displayName. Tap to open folder. Right click for options.',
+      child: GestureDetector(
+        key: Key('gesture_folder_$idx'),
+        behavior: HitTestBehavior.opaque,
+        onSecondaryTapDown: (details) => _showFolderContextMenu(context, details.globalPosition, folder),
+        onLongPressStart: (details) => _showFolderContextMenu(context, details.globalPosition, folder),
+        child: ListTile(
+          key: Key('tile_folder_$idx'),
+          leading: folderIcon,
+          title: Text(
+            displayName,
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: 15,
+              fontFamily: _isCupertino ? '.SF Pro Text' : (_isFluent ? 'Segoe UI' : null),
             ),
-            const Icon(Icons.chevron_right, color: Colors.grey),
-          ],
+          ),
+          subtitle: Text(
+            'Folder • S3 Path-style prefix ($folder)',
+            style: TextStyle(
+              fontSize: 12,
+              fontFamily: _isCupertino ? '.SF Pro Text' : (_isFluent ? 'Segoe UI' : null),
+            ),
+          ),
+          onTap: () => _navigateIntoFolder(folder),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Builder(
+                builder: (btnContext) {
+                  return Semantics(
+                    button: true,
+                    label: 'Options for folder $displayName',
+                    child: buildOptionsButton(btnContext),
+                  );
+                },
+              ),
+              chevronIcon,
+            ],
+          ),
         ),
       ),
     );
@@ -1027,67 +1864,358 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     final item = _files[idx];
     final displayName = item.getDisplayName(prefix: _currentPrefix);
     final kbSize = (item.sizeBytes.toInt() / 1024).toStringAsFixed(2);
-    final icon = _getFileIcon(item.key);
+
+    final fileIcon = _isCupertino
+        ? Icon(_getCupertinoFileIcon(item.key), color: cupertino.CupertinoColors.activeBlue, size: 26)
+        : (_isFluent
+            ? Icon(_getFluentFileIcon(item.key), color: Colors.blueAccent, size: 24)
+            : Icon(_getFileIcon(item.key), color: Colors.blueAccent));
+
+    final datamapCheckIcon = _isCupertino
+        ? const Icon(cupertino.CupertinoIcons.check_mark_circled_solid, size: 16, color: cupertino.CupertinoColors.systemGreen)
+        : (_isFluent
+            ? const Icon(fluent.FluentIcons.completed_solid, size: 16, color: Colors.green)
+            : const Icon(Icons.check_circle, size: 16, color: Colors.green));
+
+    final spooledIcon = _isCupertino
+        ? const Icon(cupertino.CupertinoIcons.clock, size: 12, color: Colors.amber)
+        : (_isFluent
+            ? const Icon(fluent.FluentIcons.clock, size: 12, color: Colors.amber)
+            : const Icon(Icons.hourglass_top, size: 12, color: Colors.amber));
+
+    Widget buildOptionsButton(BuildContext btnContext) {
+      if (_isCupertino) {
+        return cupertino.CupertinoButton(
+          key: Key('btn_object_options_$idx'),
+          padding: EdgeInsets.zero,
+          minimumSize: const Size(36, 36),
+          onPressed: () {
+            final box = btnContext.findRenderObject() as RenderBox?;
+            final pos = box != null
+                ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
+                : Offset.zero;
+            _showFileContextMenu(btnContext, pos, idx, item);
+          },
+          child: const Icon(cupertino.CupertinoIcons.ellipsis, color: cupertino.CupertinoColors.systemGrey, size: 20),
+        );
+      } else if (_isFluent) {
+        return fluent.IconButton(
+          key: Key('btn_object_options_$idx'),
+          icon: const Icon(fluent.FluentIcons.more, color: Colors.grey, size: 16),
+          onPressed: () {
+            final box = btnContext.findRenderObject() as RenderBox?;
+            final pos = box != null
+                ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
+                : Offset.zero;
+            _showFileContextMenu(btnContext, pos, idx, item);
+          },
+        );
+      } else {
+        return IconButton(
+          key: Key('btn_object_options_$idx'),
+          icon: const Icon(Icons.more_vert, color: Colors.grey),
+          tooltip: 'Options',
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+          onPressed: () {
+            final box = btnContext.findRenderObject() as RenderBox?;
+            final pos = box != null
+                ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
+                : Offset.zero;
+            _showFileContextMenu(btnContext, pos, idx, item);
+          },
+        );
+      }
+    }
 
     return Semantics(
       container: true,
-      label: 'Object $displayName, key ${item.key}, size $kbSize kilobytes, zero-knowledge encrypted',
-      child: ListTile(
-        key: Key('tile_object_$idx'),
-        leading: Icon(icon, color: Colors.blueAccent),
-        title: Text(displayName, style: const TextStyle(fontWeight: FontWeight.w600)),
-        subtitle: Text('$kbSize KB • Autonomi Encrypted • ${item.key}'),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Semantics(
-              button: true,
-              label: 'Download ${item.key} to platform downloads directory',
-              child: IconButton(
-                key: Key('btn_download_object_$idx'),
-                icon: const Icon(Icons.download_for_offline_outlined, color: Colors.blueAccent),
-                tooltip: 'Download to platform Downloads folder',
-                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                onPressed: () => _downloadObject(item.key),
-              ),
+      label: 'Object $displayName, key ${item.key}, size $kbSize kilobytes, zero-knowledge encrypted. Right click for options.',
+      child: GestureDetector(
+        key: Key('gesture_object_$idx'),
+        behavior: HitTestBehavior.opaque,
+        onSecondaryTapDown: (details) => _showFileContextMenu(context, details.globalPosition, idx, item),
+        onLongPressStart: (details) => _showFileContextMenu(context, details.globalPosition, idx, item),
+        child: ListTile(
+          key: Key('tile_object_$idx'),
+          leading: fileIcon,
+          title: Text(
+            displayName,
+            style: TextStyle(
+              fontWeight: FontWeight.w600,
+              fontFamily: _isCupertino ? '.SF Pro Text' : (_isFluent ? 'Segoe UI' : null),
             ),
-            Semantics(
-              button: true,
-              label: 'Secure DRM preview for ${item.key}',
-              child: IconButton(
-                key: Key('btn_secure_preview_$idx'),
-                icon: const Icon(Icons.shield_outlined, color: Colors.indigoAccent),
-                tooltip: 'Secure DRM Preview',
-                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                onPressed: () => _previewObjectSecureDrm(item),
+          ),
+          subtitle: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '$kbSize KB • Autonomi Encrypted • ${item.key}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontFamily: _isCupertino ? '.SF Pro Text' : (_isFluent ? 'Segoe UI' : null)),
               ),
-            ),
-            Semantics(
-              button: true,
-              label: 'Inspect Autonomi coordinates for ${item.key}',
-              child: IconButton(
-                key: Key('btn_inspect_durability_$idx'),
-                icon: const Icon(Icons.analytics_outlined, color: Colors.teal),
-                tooltip: 'Inspect Autonomi Coordinates',
-                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                onPressed: () => widget.onInspectDurability(item),
-              ),
-            ),
-            Semantics(
-              button: true,
-              label: 'Delete object ${item.key}',
-              child: IconButton(
-                key: Key('btn_delete_object_$idx'),
-                icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
-                tooltip: 'Delete object ${item.key}',
-                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                onPressed: () => _deleteObject(idx),
-              ),
-            ),
-          ],
+              const SizedBox(height: 3),
+              if (item.dataMap == 'spooled')
+                Wrap(
+                  children: [
+                    Tooltip(
+                      message: 'On Disk (Spooled) • Awaiting Autonomi commit',
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.withAlpha(40),
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(color: Colors.amber.withAlpha(120)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            spooledIcon,
+                            const SizedBox(width: 4),
+                            const Text(
+                              'On Disk (Spooled)',
+                              style: TextStyle(fontSize: 11, color: Colors.amber, fontWeight: FontWeight.w600),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                )
+              else if (item.dataMap.startsWith('autonomi://'))
+                Tooltip(
+                  message: 'Confirmed on Autonomi: ${item.dataMap}',
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 2.0),
+                    child: datamapCheckIcon,
+                  ),
+                ),
+            ],
+          ),
+          trailing: Builder(
+            builder: (btnContext) {
+              return Semantics(
+                button: true,
+                label: 'Options for $displayName',
+                child: buildOptionsButton(btnContext),
+              );
+            },
+          ),
         ),
       ),
     );
+  }
+
+  Widget _buildFastModeToggle() {
+    final semanticLabel = _fastMode
+        ? 'Fast Mode is active. Tap to switch to Sync Mode'
+        : 'Sync Mode is active. Tap to switch to Fast Mode';
+    final tooltipMsg = _fastMode
+        ? 'Fast Mode: Uploads spool to disk immediately (1-2ms) and commit to Autonomi in the background.'
+        : 'Sync Mode: Uploads wait for decentralized Autonomi commit before returning.';
+
+    void toggle() {
+      setState(() => _fastMode = !_fastMode);
+      widget.session.setFastMode(enabled: _fastMode);
+      if (mounted) {
+        AppAccessibility.announce(
+          context,
+          _fastMode
+              ? 'Fast mode enabled: uploads spool to disk instantly and commit asynchronously'
+              : 'Sync mode enabled: uploads wait for decentralized Autonomi commit',
+        );
+      }
+    }
+
+    if (_isCupertino) {
+      return Tooltip(
+        message: tooltipMsg,
+        child: Semantics(
+          button: true,
+          label: semanticLabel,
+          child: cupertino.CupertinoButton(
+            key: const Key('btn_toggle_fast_mode'),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            minimumSize: Size.zero,
+            color: _fastMode
+                ? cupertino.CupertinoColors.systemYellow.withAlpha(45)
+                : cupertino.CupertinoColors.systemTeal.withAlpha(45),
+            borderRadius: BorderRadius.circular(16),
+            onPressed: toggle,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  _fastMode ? cupertino.CupertinoIcons.bolt_fill : cupertino.CupertinoIcons.cloud_fill,
+                  size: 14,
+                  color: _fastMode ? cupertino.CupertinoColors.systemYellow : cupertino.CupertinoColors.systemTeal,
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  _fastMode ? 'Fast Mode' : 'Sync Mode',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: _fastMode ? cupertino.CupertinoColors.systemYellow : cupertino.CupertinoColors.systemTeal,
+                    fontFamily: '.SF Pro Text',
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } else if (_isFluent) {
+      return Tooltip(
+        message: tooltipMsg,
+        child: Semantics(
+          button: true,
+          label: semanticLabel,
+          child: fluent.Button(
+            key: const Key('btn_toggle_fast_mode'),
+            onPressed: toggle,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  _fastMode ? fluent.FluentIcons.lightning_bolt : fluent.FluentIcons.cloud,
+                  size: 14,
+                  color: _fastMode ? Colors.amber.shade800 : Colors.teal,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  _fastMode ? 'Fast Mode' : 'Sync Mode',
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, fontFamily: 'Segoe UI'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } else {
+      return Tooltip(
+        message: tooltipMsg,
+        child: Semantics(
+          button: true,
+          label: semanticLabel,
+          child: FilterChip(
+            key: const Key('btn_toggle_fast_mode'),
+            selected: _fastMode,
+            avatar: Icon(
+              _fastMode ? Icons.bolt : Icons.cloud_done,
+              size: 18,
+              color: _fastMode ? Colors.amber.shade800 : Colors.teal,
+            ),
+            label: Text(_fastMode ? 'Fast Mode' : 'Sync Mode'),
+            onSelected: (val) {
+              setState(() {
+                _fastMode = val;
+              });
+              widget.session.setFastMode(enabled: _fastMode);
+              if (mounted) {
+                AppAccessibility.announce(
+                  context,
+                  _fastMode
+                      ? 'Fast mode enabled: uploads spool to disk instantly and commit asynchronously'
+                      : 'Sync mode enabled: uploads wait for decentralized Autonomi commit',
+                );
+              }
+            },
+          ),
+        ),
+      );
+    }
+  }
+
+  Widget _buildRefreshButton() {
+    void handleRefresh() {
+      _pollDatamapsFromGateway();
+      _loadStateFromRust();
+      if (mounted) {
+        AppAccessibility.announce(context, 'Storage objects refreshed');
+      }
+    }
+
+    if (_isCupertino) {
+      return Semantics(
+        button: true,
+        label: 'Refresh storage objects list',
+        child: cupertino.CupertinoButton(
+          key: const Key('btn_refresh_objects'),
+          padding: EdgeInsets.zero,
+          minimumSize: const Size(36, 36),
+          onPressed: handleRefresh,
+          child: const Icon(cupertino.CupertinoIcons.arrow_clockwise, size: 20),
+        ),
+      );
+    } else if (_isFluent) {
+      return Semantics(
+        button: true,
+        label: 'Refresh storage objects list',
+        child: fluent.IconButton(
+          key: const Key('btn_refresh_objects'),
+          icon: const Icon(fluent.FluentIcons.refresh, size: 16),
+          onPressed: handleRefresh,
+        ),
+      );
+    } else {
+      return Semantics(
+        button: true,
+        label: 'Refresh storage objects list',
+        child: IconButton(
+          key: const Key('btn_refresh_objects'),
+          icon: const Icon(Icons.refresh),
+          tooltip: 'Refresh objects list',
+          onPressed: handleRefresh,
+        ),
+      );
+    }
+  }
+
+  Widget _buildFabUpload() {
+    if (_isCupertino) {
+      return cupertino.CupertinoButton.filled(
+        key: const Key('fab_upload'),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+        borderRadius: BorderRadius.circular(24),
+        onPressed: _openUploadPickerMenu,
+        child: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(cupertino.CupertinoIcons.cloud_upload, size: 20, color: cupertino.CupertinoColors.white),
+            SizedBox(width: 8),
+            Text(
+              'Upload',
+              style: TextStyle(fontWeight: FontWeight.w600, color: cupertino.CupertinoColors.white, fontFamily: '.SF Pro Text'),
+            ),
+          ],
+        ),
+      );
+    } else if (_isFluent) {
+      return fluent.FilledButton(
+        key: const Key('fab_upload'),
+        onPressed: _openUploadPickerMenu,
+        child: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(fluent.FluentIcons.upload, size: 16, color: Colors.white),
+            SizedBox(width: 8),
+            Text(
+              'Upload',
+              style: TextStyle(fontWeight: FontWeight.w600, color: Colors.white, fontFamily: 'Segoe UI'),
+            ),
+          ],
+        ),
+      );
+    } else {
+      return FloatingActionButton.extended(
+        key: const Key('fab_upload'),
+        tooltip: 'Upload to bucket $_selectedBucket',
+        onPressed: _openUploadPickerMenu,
+        icon: const Icon(Icons.file_upload),
+        label: const Text('Upload'),
+      );
+    }
   }
 
   @override
@@ -1098,163 +2226,20 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
     return Scaffold(
       key: const Key('view_storage_explorer'),
-      body: SingleChildScrollView(
-        key: const Key('view_bucket_explorer'),
-        padding: const EdgeInsets.fromLTRB(24, 24, 24, 100),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: isDesktop ? 1000 : 700),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // Top Action Bar
-                Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  runSpacing: 12,
-                  children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.folder_shared, color: Colors.blueAccent),
-                        const SizedBox(width: 8),
-                        if (_buckets.isEmpty)
-                          const Padding(
-                            padding: EdgeInsets.symmetric(vertical: 8.0),
-                            child: Text(
-                              'No Buckets Available',
-                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                            ),
-                          )
-                        else
-                          Semantics(
-                            label: 'Selected S3 bucket dropdown. Currently selected: $_selectedBucket',
-                            child: DropdownButton<String>(
-                              key: const Key('dropdown_bucket'),
-                              value: _buckets.contains(_selectedBucket) ? _selectedBucket : _buckets.first,
-                              items: _buckets
-                                  .map(
-                                    (b) => DropdownMenuItem(
-                                      value: b,
-                                      child: Text(b, style: const TextStyle(fontWeight: FontWeight.bold)),
-                                    ),
-                                  )
-                                  .toList(),
-                              onChanged: (val) {
-                                if (val != null) {
-                                  widget.session.selectBucket(name: val);
-                                  _currentPrefix = '';
-                                  _loadStateFromRust();
-                                  if (mounted) {
-                                    AppAccessibility.announce(context, 'Switched to bucket $val');
-                                  }
-                                }
-                              },
-                            ),
-                          ),
-                        if (_buckets.length > 1) ...[
-                          const SizedBox(width: 8),
-                          Semantics(
-                            button: true,
-                            label: 'Delete current bucket $_selectedBucket',
-                            child: IconButton(
-                              key: const Key('btn_delete_bucket'),
-                              icon: const Icon(Icons.delete_sweep_outlined, color: Colors.redAccent),
-                              tooltip: 'Delete bucket $_selectedBucket',
-                              onPressed: _deleteSelectedBucket,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                    Semantics(
-                      button: true,
-                      label: 'Create new S3 bucket',
-                      child: ElevatedButton.icon(
-                        key: const Key('btn_new_bucket'),
-                        style: ElevatedButton.styleFrom(
-                          minimumSize: const Size(140, 48),
-                          fixedSize: const Size.fromHeight(48),
-                        ),
-                        onPressed: _showNewBucketDialog,
-                        icon: const Icon(Icons.create_new_folder),
-                        label: const Text('New Bucket'),
-                      ),
-                    ),
-                    Semantics(
-                      button: true,
-                      label: 'Open S3nomi Code Vault anti-exfiltration DRM viewer',
-                      child: OutlinedButton.icon(
-                        key: const Key('btn_open_code_vault'),
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size(160, 48),
-                          fixedSize: const Size.fromHeight(48),
-                        ),
-                        onPressed: () => _openSecureCodeVault(),
-                        icon: const Icon(Icons.shield_outlined, color: Colors.blueAccent),
-                        label: const Text('Code Vault (DRM)'),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-
-                // Quota Card calculated in Rust
-                Semantics(
-                  container: true,
-                  label: 'Tenant storage quota for $_tenantName: ${_quota.usedDisplay} used out of ${_quota.totalDisplay} (${(_quota.ratio * 100).toStringAsFixed(1)} percent)',
-                  child: Card(
-                    key: const Key('card_storage_quota'),
-                    elevation: 1,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    child: Padding(
-                      padding: const EdgeInsets.all(16.0),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Wrap(
-                            alignment: WrapAlignment.spaceBetween,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            runSpacing: 6,
-                            children: [
-                              Text(
-                                'Tenant Storage Quota ($_tenantName)',
-                                style: const TextStyle(fontWeight: FontWeight.bold),
-                              ),
-                              const SizedBox(width: 12),
-                              Text(
-                                '${_quota.usedDisplay} / ${_quota.totalDisplay}',
-                                key: const Key('text_quota_stats'),
-                                style: const TextStyle(color: Colors.grey, fontSize: 12),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 10),
-                          Semantics(
-                            label: 'Storage quota usage progress bar',
-                            value: '${(_quota.ratio * 100).toStringAsFixed(0)}%',
-                            child: LinearProgressIndicator(
-                              value: _quota.ratio,
-                              minHeight: 8,
-                              backgroundColor: Colors.grey.shade200,
-                              color: Colors.blueAccent,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 20),
-
-                // In-place Storage Contents Drag and Drop Target
-                DropTarget(
-                  onDragEntered: (detail) => setState(() => _isDragging = true),
+      backgroundColor: _isCupertino
+          ? cupertino.CupertinoColors.systemGroupedBackground.resolveFrom(context)
+          : (_isFluent
+              ? fluent.FluentTheme.maybeOf(context)?.scaffoldBackgroundColor
+              : null),
+      floatingActionButton: _buildFabUpload(),
+      body: DropTarget(
+        onDragEntered: (detail) => setState(() => _isDragging = true),
                   onDragExited: (detail) => setState(() => _isDragging = false),
                   onDragDone: (detail) async {
                     setState(() => _isDragging = false);
                     final messenger = ScaffoldMessenger.of(context);
                     int uploadedCount = 0;
+                    String? dropError;
                     for (final xfile in detail.files) {
                       try {
                         if (xfile.path.isNotEmpty && Directory(xfile.path).existsSync()) {
@@ -1263,50 +2248,82 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                           final count = await _uploadDirectoryRecursive(dir.path, baseDirName);
                           uploadedCount += count;
                         } else {
-                          Uint8List bytes;
-                          if (xfile.path.isNotEmpty && File(xfile.path).existsSync()) {
-                            bytes = await File(xfile.path).readAsBytes();
-                          } else {
-                            bytes = await xfile.readAsBytes();
-                          }
                           final targetKey = '$_currentPrefix${xfile.name}';
-                          await _uploadBytes(targetKey, bytes);
+                          if (xfile.path.isNotEmpty && File(xfile.path).existsSync()) {
+                            await _uploadFile(targetKey, xfile.path, isSync: !_fastMode);
+                          } else {
+                            final bytes = await xfile.readAsBytes();
+                            await _uploadBytes(targetKey, bytes, isSync: !_fastMode);
+                          }
                           uploadedCount++;
+                          _loadStateFromRust(syncGateway: false);
                         }
                       } catch (e) {
+                        dropError = e.toString();
                         debugPrint('Error reading dropped item: $e');
                       }
                     }
-                    _loadStateFromRust();
+                    _loadStateFromRust(syncGateway: true);
                     if (!context.mounted) return;
                     messenger.hideCurrentSnackBar();
-                    messenger.showSnackBar(
-                      SnackBar(
-                        key: const Key('snackbar_drop_success'),
-                        content: Text('Uploaded $uploadedCount item(s) directly into "${_currentPrefix.isEmpty ? 'root' : _currentPrefix}"!'),
-                        backgroundColor: Colors.green,
-                      ),
-                    );
-                    AppAccessibility.announce(
-                      context,
-                      'Uploaded $uploadedCount item(s) via drag-and-drop into ${_currentPrefix.isEmpty ? "root" : _currentPrefix}',
-                    );
+                    if (dropError != null && uploadedCount == 0) {
+                      debugPrint('Drop upload failed: $dropError');
+                      stderr.writeln('Drop upload failed: $dropError');
+                      messenger.showSnackBar(
+                        SnackBar(
+                          key: const Key('snackbar_drop_error'),
+                          content: SelectableText('Upload failed: $dropError'),
+                          backgroundColor: Colors.red.shade800,
+                          duration: const Duration(seconds: 45),
+                          action: SnackBarAction(
+                            label: 'DISMISS',
+                            textColor: Colors.white,
+                            onPressed: () => messenger.hideCurrentSnackBar(),
+                          ),
+                        ),
+                      );
+                      AppAccessibility.announce(
+                        context,
+                        'Upload failed: $dropError',
+                      );
+                    } else {
+                      messenger.showSnackBar(
+                        SnackBar(
+                          key: const Key('snackbar_drop_success'),
+                          content: Text('Uploaded $uploadedCount item(s) directly into "${_currentPrefix.isEmpty ? 'root' : _currentPrefix}"!'),
+                          backgroundColor: Colors.green,
+                        ),
+                      );
+                      AppAccessibility.announce(
+                        context,
+                        'Uploaded $uploadedCount item(s) via drag-and-drop into ${_currentPrefix.isEmpty ? "root" : _currentPrefix}',
+                      );
+                    }
                   },
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: _isDragging
-                            ? Theme.of(context).colorScheme.primary
-                            : Colors.transparent,
-                        width: _isDragging ? 2.5 : 1.0,
-                      ),
-                      color: _isDragging
-                          ? Theme.of(context).colorScheme.primaryContainer.withAlpha(40)
-                          : Colors.transparent,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          decoration: BoxDecoration(
+            border: Border.all(
+              color: _isDragging
+                  ? Theme.of(context).colorScheme.primary
+                  : Colors.transparent,
+              width: _isDragging ? 2.5 : 1.0,
+            ),
+            color: _isDragging
+                ? Theme.of(context).colorScheme.primaryContainer.withAlpha(40)
+                : Colors.transparent,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Sticky Primary Bar: Breadcrumbs & New Folder button
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 20, 24, 8),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: isDesktop ? 1000 : 700,
                     ),
-                    padding: const EdgeInsets.all(6.0),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -1333,85 +2350,130 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                               ],
                             ),
                           ),
-
-                        // S3 Path-style Breadcrumbs Bar
                         _buildBreadcrumbs(),
-                        const SizedBox(height: 16),
-
-                        // Storage Contents List Header
-                        Semantics(
-                          header: true,
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  _currentPrefix.isEmpty
-                                      ? 'Root Contents in $_selectedBucket (${_subfolders.length} folders, ${_files.length} files)'
-                                      : 'Contents in $_selectedBucket/$_currentPrefix (${_subfolders.length} folders, ${_files.length} files)',
-                                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                                ),
-                              ),
-                              Semantics(
-                                button: true,
-                                label: 'Refresh storage objects list',
-                                child: IconButton(
-                                  icon: const Icon(Icons.refresh),
-                                  tooltip: 'Refresh objects list',
-                                  onPressed: () {
-                                    _loadStateFromRust();
-                                    if (mounted) {
-                                      AppAccessibility.announce(context, 'Storage objects refreshed');
-                                    }
-                                  },
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const Divider(),
-
-                        if (_subfolders.isEmpty && _files.isEmpty && _uploadingFolders.isEmpty)
-                          const Padding(
-                            padding: EdgeInsets.all(32.0),
-                            child: Center(
-                              child: Text('This folder is empty. Drag and drop files/folders here or use the Upload button below.'),
-                            ),
-                          )
-                        else
-                          Column(
-                            children: [
-                              for (final uploading in _uploadingFolders) ...[
-                                _buildUploadingFolderTile(uploading),
-                                const SizedBox(height: 6),
-                              ],
-                              for (int idx = 0; idx < _subfolders.length; idx++) ...[
-                                if (idx > 0 || _uploadingFolders.isNotEmpty) const Divider(height: 1),
-                                _buildFolderTile(idx, _subfolders[idx]),
-                              ],
-                              if ((_subfolders.isNotEmpty || _uploadingFolders.isNotEmpty) && _files.isNotEmpty)
-                                const Divider(height: 8, thickness: 1),
-                              for (int idx = 0; idx < _files.length; idx++) ...[
-                                if (idx > 0 || _subfolders.isNotEmpty || _uploadingFolders.isNotEmpty) const Divider(height: 1),
-                                _buildObjectTile(idx),
-                              ],
-                            ],
-                          ),
                       ],
                     ),
                   ),
                 ),
-              ],
-            ),
+              ),
+
+              // Scrollable Storage Contents (Expands to bottom; drag target fills all empty space)
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, viewportConstraints) {
+                    final minContentHeight = (viewportConstraints.maxHeight - 108).clamp(0.0, double.infinity);
+                    return SingleChildScrollView(
+                      key: const Key('view_bucket_explorer'),
+                      padding: const EdgeInsets.fromLTRB(24, 8, 24, 100),
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: isDesktop ? 1000 : 700,
+                            minHeight: minContentHeight,
+                          ),
+                          child: Builder(
+                          builder: (context) {
+                              final uploadingKeySet = _uploadingFolders.map((u) => u.key).toSet();
+                              final deletingKeySet = _deletingFolders.map((d) => d.key).toSet();
+                              final visibleUploadingFolders = _uploadingFolders
+                                  .where((u) => _isDirectChildFolder(u.key, _currentPrefix))
+                                  .toList();
+                              final visibleDownloadingFolders = _downloadingFolders
+                                  .where((d) => _isDirectChildFolder(d.key, _currentPrefix) || d.key == _currentPrefix)
+                                  .toList();
+                              final visibleDeletingFolders = _deletingFolders
+                                  .where((d) => _isDirectChildFolder(d.key, _currentPrefix) || d.key == _currentPrefix)
+                                  .toList();
+                              final visibleSubfolders = _subfolders
+                                  .where((f) => !uploadingKeySet.contains(f) && !deletingKeySet.contains(f))
+                                  .toList();
+                              final totalFolderCount = visibleSubfolders.length + visibleUploadingFolders.length + visibleDeletingFolders.length;
+
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Semantics(
+                                    header: true,
+                                    child: Row(
+                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            _currentPrefix.isEmpty
+                                                ? 'Root Contents in $_selectedBucket ($totalFolderCount folders, ${_files.length} files)'
+                                                : 'Contents in $_selectedBucket/$_currentPrefix ($totalFolderCount folders, ${_files.length} files)',
+                                            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                                          ),
+                                        ),
+                                        Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            _buildFastModeToggle(),
+                                            const SizedBox(width: 8),
+                                            _buildRefreshButton(),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const Divider(),
+
+                                  if (visibleSubfolders.isEmpty &&
+                                      _files.isEmpty &&
+                                      visibleUploadingFolders.isEmpty &&
+                                      visibleDownloadingFolders.isEmpty &&
+                                      visibleDeletingFolders.isEmpty &&
+                                      _scanningFolders.isEmpty)
+                                    const Padding(
+                                      padding: EdgeInsets.all(32.0),
+                                      child: Center(
+                                        child: Text('This folder is empty. Drag and drop files/folders here or use the Upload button below.'),
+                                      ),
+                                    )
+                                  else
+                                    Column(
+                                      children: [
+                                        for (final scanningName in _scanningFolders) ...[
+                                          _buildScanningFolderTile(scanningName),
+                                          const SizedBox(height: 6),
+                                        ],
+                                        for (final uploading in visibleUploadingFolders) ...[
+                                          _buildUploadingFolderTile(uploading),
+                                          const SizedBox(height: 6),
+                                        ],
+                                        for (final downloading in visibleDownloadingFolders) ...[
+                                          _buildDownloadingFolderTile(downloading),
+                                          const SizedBox(height: 6),
+                                        ],
+                                        for (final deleting in visibleDeletingFolders) ...[
+                                          _buildDeletingFolderTile(deleting),
+                                          const SizedBox(height: 6),
+                                        ],
+                                        for (int idx = 0; idx < visibleSubfolders.length; idx++) ...[
+                                          if (idx > 0 || visibleUploadingFolders.isNotEmpty || visibleDownloadingFolders.isNotEmpty || visibleDeletingFolders.isNotEmpty || _scanningFolders.isNotEmpty) const Divider(height: 1),
+                                          _buildFolderTile(idx, visibleSubfolders[idx]),
+                                        ],
+                                        if ((visibleSubfolders.isNotEmpty || visibleUploadingFolders.isNotEmpty || visibleDownloadingFolders.isNotEmpty || visibleDeletingFolders.isNotEmpty || _scanningFolders.isNotEmpty) && _files.isNotEmpty)
+                                          const Divider(height: 8, thickness: 1),
+                                        for (int idx = 0; idx < _files.length; idx++) ...[
+                                          if (idx > 0 || visibleSubfolders.isNotEmpty || visibleUploadingFolders.isNotEmpty || visibleDownloadingFolders.isNotEmpty || visibleDeletingFolders.isNotEmpty || _scanningFolders.isNotEmpty) const Divider(height: 1),
+                                          _buildObjectTile(idx),
+                                        ],
+                                      ],
+                                    ),
+                                ],
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
           ),
         ),
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        key: const Key('fab_upload'),
-        tooltip: 'Upload to bucket $_selectedBucket',
-        onPressed: _openUploadPickerMenu,
-        icon: const Icon(Icons.file_upload),
-        label: const Text('Upload'),
       ),
     );
   }

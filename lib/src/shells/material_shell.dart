@@ -6,7 +6,7 @@ import '../views/bucket_explorer_view.dart';
 import '../views/connection_view.dart';
 import '../views/durability_inspector_view.dart';
 import '../views/secure_code_view.dart';
-import '../views/settings_view.dart';
+import 'adaptive_settings_dialog.dart';
 
 class MaterialShell extends StatefulWidget {
   final S3NomiSession session;
@@ -30,65 +30,12 @@ class _MaterialShellState extends State<MaterialShell> {
   String? _drmTitle;
 
   void _openSettings(BuildContext context) {
-    final width = MediaQuery.of(context).size.width;
-    final isLarge = width >= 720;
-
-    if (isLarge) {
-      showGeneralDialog(
-        context: context,
-        barrierDismissible: true,
-        barrierLabel: 'Dismiss Settings',
-        barrierColor: Colors.black54,
-        transitionDuration: const Duration(milliseconds: 250),
-        pageBuilder: (dialogCtx, anim1, anim2) {
-          return Align(
-            alignment: Alignment.centerRight,
-            child: Material(
-              color: Theme.of(context).scaffoldBackgroundColor,
-              elevation: 16,
-              child: SizedBox(
-                width: 440,
-                height: double.infinity,
-                child: SettingsView(
-                  session: widget.session,
-                  showHeader: true,
-                  onThemeChanged: widget.onThemeChanged,
-                  onClose: () => Navigator.of(dialogCtx).pop(),
-                ),
-              ),
-            ),
-          );
-        },
-        transitionBuilder: (dialogCtx, anim, secondaryAnim, child) {
-          return SlideTransition(
-            position: Tween<Offset>(
-              begin: const Offset(1.0, 0.0),
-              end: Offset.zero,
-            ).animate(CurvedAnimation(parent: anim, curve: Curves.easeOutCubic)),
-            child: child,
-          );
-        },
-      );
-    } else {
-      showModalBottomSheet(
-        context: context,
-        isScrollControlled: true,
-        backgroundColor: Colors.transparent,
-        builder: (sheetContext) => Container(
-          height: MediaQuery.of(sheetContext).size.height * 0.85,
-          decoration: BoxDecoration(
-            color: Theme.of(context).scaffoldBackgroundColor,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-          ),
-          child: SettingsView(
-            session: widget.session,
-            showHeader: true,
-            onThemeChanged: widget.onThemeChanged,
-            onClose: () => Navigator.of(sheetContext).pop(),
-          ),
-        ),
-      );
-    }
+    showAdaptiveSettingsSheet(
+      context: context,
+      session: widget.session,
+      onThemeChanged: widget.onThemeChanged,
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+    );
   }
 
   ThemeMode _resolveFlutterThemeMode(AppThemeMode mode) {
@@ -102,12 +49,20 @@ class _MaterialShellState extends State<MaterialShell> {
     }
   }
 
+  String _selectedBucket = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedBucket = widget.session.currentBucket();
+  }
+
   void _onNavigationSelect(BuildContext context, int index) {
     setState(() {
       _inspectingItem = null;
       _currentIndex = index;
     });
-    final names = ['Connection & Vault', 'Storage Explorer', 'Durability Inspector', 'Code Vault'];
+    final names = ['Connection & Vault', 'Storage Explorer', 'Code Vault'];
     if (index < names.length && mounted) {
       AppAccessibility.announce(context, 'Navigated to ${names[index]}');
     }
@@ -130,55 +85,61 @@ class _MaterialShellState extends State<MaterialShell> {
           final screenWidth = MediaQuery.of(homeContext).size.width;
           final screenMode = widget.session.resolveScreenLayout(widthDp: screenWidth);
           final isDesktop = screenMode == AppScreenMode.desktopTablet;
-          final activeNavIndex = _inspectingItem != null ? 2 : _currentIndex;
+          final activeNavIndex = _inspectingItem != null ? 1 : _currentIndex;
 
-          final bodyViews = IndexedStack(
-            index: activeNavIndex,
-            children: [
-              ConnectionView(
-                session: widget.session,
-                onConnected: () {
-                  setState(() => _currentIndex = 1);
-                },
-              ),
-              BucketExplorerView(
-                session: widget.session,
-                onInspectDurability: (item) {
-                  setState(() {
-                    _inspectingItem = item;
-                  });
-                },
-                onOpenCodeVault: ({String? filePath, String? code, String? title}) {
-                  setState(() {
-                    _drmFilePath = filePath;
-                    _drmCode = code;
-                    _drmTitle = title;
-                    _inspectingItem = null;
-                    _currentIndex = 3;
-                  });
-                },
-              ),
-              DurabilityInspectorView(
-                item: _inspectingItem,
-                onBack: () {
-                  setState(() {
-                    _inspectingItem = null;
-                  });
-                },
-              ),
-              SecureCodeView(
-                session: widget.session,
-                initialFilePath: _drmFilePath,
-                initialCode: _drmCode,
-                customTitle: _drmTitle,
-                onBack: () {
-                  setState(() {
-                    _currentIndex = 1;
-                  });
-                },
-              ),
-            ],
-          );
+          final Widget bodyViews;
+          if (_inspectingItem != null) {
+            bodyViews = DurabilityInspectorView(
+              item: _inspectingItem,
+              onBack: () {
+                setState(() {
+                  _inspectingItem = null;
+                });
+              },
+            );
+          } else {
+            bodyViews = IndexedStack(
+              index: _currentIndex,
+              children: [
+                ConnectionView(
+                  session: widget.session,
+                  onConnected: () {
+                    setState(() => _currentIndex = 1);
+                  },
+                ),
+                BucketExplorerView(
+                  key: ValueKey('explorer_$_selectedBucket'),
+                  session: widget.session,
+                  selectedBucket: _selectedBucket.isNotEmpty ? _selectedBucket : null,
+                  onInspectDurability: (item) {
+                    setState(() {
+                      _inspectingItem = item;
+                    });
+                  },
+                  onOpenCodeVault: ({String? filePath, String? code, String? title}) {
+                    setState(() {
+                      _drmFilePath = filePath;
+                      _drmCode = code;
+                      _drmTitle = title;
+                      _inspectingItem = null;
+                      _currentIndex = 2;
+                    });
+                  },
+                ),
+                SecureCodeView(
+                  session: widget.session,
+                  initialFilePath: _drmFilePath,
+                  initialCode: _drmCode,
+                  customTitle: _drmTitle,
+                  onBack: () {
+                    setState(() {
+                      _currentIndex = 1;
+                    });
+                  },
+                ),
+              ],
+            );
+          }
 
           return Scaffold(
             appBar: AppBar(
@@ -189,12 +150,9 @@ class _MaterialShellState extends State<MaterialShell> {
                   children: [
                     const Icon(Icons.cloud_sync, color: Colors.blueAccent),
                     const SizedBox(width: 10),
-                    Flexible(
-                      child: Text(
-                        isDesktop ? 'S3nomi Client • Multi-Tier Secure Vault' : 'S3nomi Client',
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
+                    const Text('S3nomi Client', style: TextStyle(fontWeight: FontWeight.bold)),
+                    const SizedBox(width: 14),
+                    _buildBucketDropdown(),
                   ],
                 ),
               ),
@@ -252,11 +210,6 @@ class _MaterialShellState extends State<MaterialShell> {
                               label: Text('Buckets'),
                             ),
                             NavigationRailDestination(
-                              icon: Icon(Icons.verified_outlined, key: Key('nav_durability')),
-                              selectedIcon: Icon(Icons.verified),
-                              label: Text('Durability'),
-                            ),
-                            NavigationRailDestination(
                               icon: Icon(Icons.shield_outlined, key: Key('nav_code_vault')),
                               selectedIcon: Icon(Icons.shield),
                               label: Text('Code Vault'),
@@ -289,12 +242,6 @@ class _MaterialShellState extends State<MaterialShell> {
                         label: 'Storage Explorer',
                       ),
                       NavigationDestination(
-                        key: Key('nav_durability'),
-                        icon: Icon(Icons.verified_outlined),
-                        selectedIcon: Icon(Icons.verified),
-                        label: 'Durability Inspector',
-                      ),
-                      NavigationDestination(
                         key: Key('nav_code_vault'),
                         icon: Icon(Icons.shield_outlined),
                         selectedIcon: Icon(Icons.shield),
@@ -304,6 +251,109 @@ class _MaterialShellState extends State<MaterialShell> {
                   ),
           );
         },
+      ),
+    );
+  }
+
+  Widget _buildBucketDropdown() {
+    final buckets = widget.session.listBuckets();
+    if (buckets.isEmpty) return const SizedBox.shrink();
+
+    final current = widget.session.currentBucket();
+    final selected = buckets.contains(_selectedBucket)
+        ? _selectedBucket
+        : (buckets.contains(current) ? current : buckets.first);
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surfaceContainerHighest.withAlpha(90),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: Theme.of(context).colorScheme.outline.withAlpha(80)),
+          ),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<String>(
+              key: const Key('dropdown_bucket'),
+              value: selected,
+              isDense: true,
+              dropdownColor: Theme.of(context).colorScheme.surface,
+              items: buckets.map((b) {
+                return DropdownMenuItem<String>(
+                  value: b,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.folder_shared, size: 16, color: Colors.blueAccent),
+                      const SizedBox(width: 6),
+                      Text(
+                        b,
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                      ),
+                    ],
+                  ),
+                );
+              }).toList(),
+              onChanged: (val) {
+                if (val != null) {
+                  widget.session.selectBucket(name: val);
+                  setState(() {
+                    _selectedBucket = val;
+                  });
+                  AppAccessibility.announce(context, 'Switched to bucket $val');
+                }
+              },
+            ),
+          ),
+        ),
+        if (buckets.length > 1) ...[
+          const SizedBox(width: 4),
+          IconButton(
+            key: const Key('btn_delete_bucket'),
+            icon: const Icon(Icons.delete_sweep_outlined, color: Colors.redAccent, size: 20),
+            tooltip: 'Delete bucket $selected',
+            onPressed: () => _deleteSelectedBucket(selected),
+          ),
+        ],
+      ],
+    );
+  }
+
+  void _deleteSelectedBucket(String bucketName) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Delete Bucket $bucketName?'),
+        content: Text('Are you sure you want to delete bucket "$bucketName" and all its objects?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('CANCEL'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              final deleted = widget.session.deleteBucket(name: bucketName);
+              if (deleted) {
+                final remaining = widget.session.listBuckets();
+                final nextBucket = remaining.isNotEmpty ? remaining.first : '';
+                if (nextBucket.isNotEmpty) {
+                  widget.session.selectBucket(name: nextBucket);
+                }
+                setState(() {
+                  _selectedBucket = nextBucket;
+                });
+                if (mounted) {
+                  AppAccessibility.announce(context, 'Bucket $bucketName deleted');
+                }
+              }
+            },
+            child: const Text('DELETE', style: TextStyle(color: Colors.white)),
+          ),
+        ],
       ),
     );
   }

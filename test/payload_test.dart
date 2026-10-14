@@ -1,5 +1,7 @@
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 
@@ -116,6 +118,50 @@ void main() {
       // Decrypt with passphrase and nonce
       payload.decryptWithPassphrase(passphrase: passphrase, nonce: nonce);
       expect(payload.intoBytes(), equals(raw));
+    });
+
+    test('Zero-Copy: S3NomiPayload.fromFile loads directly in Rust without Dart byte copies', () {
+      final tempDir = Directory.systemTemp.createTempSync('s3nomi_zero_copy_dart_');
+      final file = File('${tempDir.path}/test_zero_copy.bin');
+      final data = Uint8List.fromList(List.generate(2048, (i) => i % 256));
+      file.writeAsBytesSync(data);
+
+      final payload = S3NomiPayload.fromFile(filePath: file.path);
+      expect(payload.len(), BigInt.from(2048));
+      expect(payload.isEmpty(), isFalse);
+      expect(payload.intoBytes(), equals(data));
+
+      tempDir.deleteSync(recursive: true);
+    });
+
+    test('Zero-Copy: S3NomiSession uploadPayload and uploadFileFromPath operate via opaque handles', () {
+      final config = ConnectionConfig.defaultConfig();
+      final session = S3NomiSession(config: config);
+
+      // 1. Upload via S3NomiPayload handle
+      final raw = Uint8List.fromList(List.filled(1024, 77));
+      final payload = S3NomiPayload(data: raw);
+      final meta1 = session.uploadPayload(key: 'opaque_payload.bin', payload: payload);
+      expect(meta1.key, equals('opaque_payload.bin'));
+      expect(meta1.sizeBytes, BigInt.from(1024 + 28)); // 1024 + 12-byte nonce + 16-byte Poly1305 MAC
+
+      // 2. Upload via file path directly in Rust
+      final tempDir = Directory.systemTemp.createTempSync('s3nomi_upload_file_');
+      final file = File('${tempDir.path}/source.bin');
+      file.writeAsBytesSync(Uint8List.fromList(List.filled(512, 99)));
+
+      final meta2 = session.uploadFileFromPath(key: 'direct_disk.bin', filePath: file.path);
+      expect(meta2.key, equals('direct_disk.bin'));
+      expect(meta2.sizeBytes, BigInt.from(512 + 28)); // 512 + 12-byte nonce + 16-byte Poly1305 MAC
+
+      // Mode variations
+      final meta3 = session.uploadFileFromPathMode(key: 'disk_sync.bin', filePath: file.path, isSync: true);
+      expect(meta3.key, equals('disk_sync.bin'));
+
+      final meta4 = session.uploadPayloadMode(key: 'payload_sync.bin', payload: payload, isSync: true);
+      expect(meta4.key, equals('payload_sync.bin'));
+
+      tempDir.deleteSync(recursive: true);
     });
   });
 }

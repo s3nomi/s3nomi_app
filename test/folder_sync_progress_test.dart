@@ -35,9 +35,9 @@ void main() {
       expect(progressFinder, findsOneWidget);
     });
 
-    test('putObjectSync generates Autonomi folder datamap and commits to session', () {
+    test('putObjectSync generates Autonomi folder datamap and commits to session', () async {
       final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
-      final meta = session.putObjectSync(
+      final meta = await session.putObjectSync(
         key: 'documents/',
         payloadLen: BigInt.zero,
         blake3Hash: '1234567890abcdef123456',

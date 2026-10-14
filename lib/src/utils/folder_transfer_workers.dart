@@ -1,0 +1,175 @@
+import 'dart:async';
+import 'dart:io';
+import 'package:flutter/foundation.dart';
+import '../models/folder_transfer_models.dart';
+import '../rust/api/client.dart';
+import '../rust/frb_generated.dart';
+
+DirectoryScanResult scanDirectoryWorker(DirectoryScanArgs args) {
+  final dir = Directory(args.dirPath);
+  final rootFolderKey = '${args.currentPrefix}${args.baseDirName}/';
+  final filePaths = <String>[];
+  final fileKeys = <String>[];
+  final discoveredFolders = <String>{rootFolderKey};
+
+  if (!dir.existsSync()) {
+    return DirectoryScanResult(
+      filePaths: filePaths,
+      fileKeys: fileKeys,
+      discoveredFolders: discoveredFolders.toList(),
+      folderCountMap: {},
+    );
+  }
+
+  try {
+    final entities = dir.listSync(recursive: true, followLinks: false);
+
+    for (final entity in entities) {
+      final relPath = entity.path.substring(args.dirPath.length).replaceAll(r'\', '/');
+      final cleanRelPath = relPath.startsWith('/') ? relPath.substring(1) : relPath;
+      if (cleanRelPath.isEmpty) continue;
+
+      if (entity is File) {
+        final fileKey = '${args.currentPrefix}${args.baseDirName}/$cleanRelPath';
+        filePaths.add(entity.path);
+        fileKeys.add(fileKey);
+
+        int slashIdx = fileKey.indexOf('/');
+        while (slashIdx != -1) {
+          discoveredFolders.add(fileKey.substring(0, slashIdx + 1));
+          slashIdx = fileKey.indexOf('/', slashIdx + 1);
+        }
+      } else if (entity is Directory) {
+        discoveredFolders.add('${args.currentPrefix}${args.baseDirName}/$cleanRelPath/');
+      }
+    }
+  } catch (e) {
+    debugPrint('Directory scan warning: $e');
+  }
+
+  // O(N) linear-time prefix frequency map across all discovered files
+  final folderCountMap = <String, int>{};
+  for (final fileKey in fileKeys) {
+    int slashIdx = fileKey.indexOf('/');
+    while (slashIdx != -1) {
+      final prefix = fileKey.substring(0, slashIdx + 1);
+      folderCountMap[prefix] = (folderCountMap[prefix] ?? 0) + 1;
+      slashIdx = fileKey.indexOf('/', slashIdx + 1);
+    }
+  }
+
+  return DirectoryScanResult(
+    filePaths: filePaths,
+    fileKeys: fileKeys,
+    discoveredFolders: discoveredFolders.toList(),
+    folderCountMap: folderCountMap,
+  );
+}
+
+void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
+  try {
+    if (!RustLib.instance.initialized) {
+      await RustLib.init();
+    }
+    final config = ConnectionConfig(
+      endpoint: args.endpoint,
+      tenant: args.tenant,
+      bucket: args.bucket,
+      accessKey: args.accessKey,
+      secretKey: args.secretKey,
+      passphrase: args.passphrase,
+    );
+    final session = S3NomiSession(config: config);
+    session.selectBucket(name: args.bucket);
+    session.setFastMode(enabled: args.isFastMode);
+
+    int uploadedCount = 0;
+    int consecutiveErrors = 0;
+    int adaptiveDelayMs = 0;
+    Object? lastError;
+
+    for (int i = 0; i < args.filePaths.length; i++) {
+      if (adaptiveDelayMs > 0) {
+        await Future<void>.delayed(Duration(milliseconds: adaptiveDelayMs));
+      }
+
+      final path = args.filePaths[i];
+      final key = args.fileKeys[i];
+      final fileName = key.substring(key.lastIndexOf('/') + 1);
+      int fileSize = 0;
+      try {
+        fileSize = File(path).lengthSync();
+      } catch (_) {}
+
+      args.sendPort.send({
+        'type': 'starting',
+        'key': key,
+        'fileName': fileName,
+        'fileSize': fileSize,
+        'index': i,
+      });
+
+      try {
+        final meta = session.uploadFileFromPathMode(
+          key: key,
+          filePath: path,
+          isSync: !args.isFastMode,
+        );
+        uploadedCount++;
+        consecutiveErrors = 0;
+        if (adaptiveDelayMs > 0) {
+          adaptiveDelayMs = (adaptiveDelayMs * 0.9).toInt();
+        }
+
+        args.sendPort.send({
+          'type': 'success',
+          'key': key,
+          'fileName': fileName,
+          'dataMap': meta.dataMap,
+          'sizeBytes': meta.sizeBytes.toInt(),
+          'batchOffset': meta.batchOffset.toInt(),
+          'fileLength': meta.fileLength.toInt(),
+          'lastModifiedEpochMs': meta.lastModifiedEpochMs.toInt(),
+          'index': i,
+        });
+      } catch (e) {
+        lastError = e;
+        consecutiveErrors++;
+        final errStr = e.toString();
+        if (errStr.contains('SlowDown') || errStr.contains('Rate limit') || errStr.contains('503')) {
+          adaptiveDelayMs = (adaptiveDelayMs == 0 ? 50 : adaptiveDelayMs * 2).clamp(10, 500);
+        }
+
+        args.sendPort.send({
+          'type': 'file_error',
+          'key': key,
+          'fileName': fileName,
+          'error': errStr,
+        });
+
+        if (consecutiveErrors >= 50) {
+          break;
+        }
+      }
+    }
+
+    // Register any empty folder markers after all files have uploaded
+    for (final emptyKey in args.emptyFolderKeys) {
+      try {
+        session.createFolder(folderPath: emptyKey);
+      } catch (_) {}
+    }
+
+    args.sendPort.send({
+      'type': 'done',
+      'uploadedCount': uploadedCount,
+      'totalCount': args.filePaths.length,
+      'lastError': lastError?.toString(),
+    });
+  } catch (e, st) {
+    args.sendPort.send({
+      'type': 'fatal_error',
+      'error': '$e\n$st',
+    });
+  }
+}

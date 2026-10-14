@@ -101,7 +101,7 @@ void main() {
       );
 
       expect(meta.key, equals('reports/audit_2026.pdf'));
-      expect(meta.dataMap, anyOf(startsWith('enc:'), startsWith('autonomi://')));
+      expect(meta.dataMap, anyOf(startsWith('enc:'), startsWith('autonomi://'), equals('spooled')));
 
       // Check SQLite database directly for disk_info / object_index rows
       final dbPath = '${fixture.runDir.path}/s3nomi.db';

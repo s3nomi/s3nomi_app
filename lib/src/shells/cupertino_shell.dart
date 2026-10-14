@@ -1,6 +1,13 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart'
-    show DefaultMaterialLocalizations, Material, MaterialType;
+    show
+        DefaultMaterialLocalizations,
+        DropdownButton,
+        DropdownButtonHideUnderline,
+        DropdownMenuItem,
+        Material,
+        MaterialType,
+        ScaffoldMessenger;
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
 import '../utils/theme_colors.dart';
@@ -8,7 +15,7 @@ import '../views/bucket_explorer_view.dart';
 import '../views/connection_view.dart';
 import '../views/durability_inspector_view.dart';
 import '../views/secure_code_view.dart';
-import '../views/settings_view.dart';
+import 'adaptive_settings_dialog.dart';
 
 class CupertinoShell extends StatefulWidget {
   final S3NomiSession session;
@@ -32,66 +39,21 @@ class _CupertinoShellState extends State<CupertinoShell> {
   String? _drmTitle;
 
   void _openSettings(BuildContext context) {
-    final width = MediaQuery.of(context).size.width;
-    final isLarge = width >= 720;
+    showAdaptiveSettingsSheet(
+      context: context,
+      session: widget.session,
+      onThemeChanged: widget.onThemeChanged,
+      backgroundColor: CupertinoTheme.of(context).scaffoldBackgroundColor,
+      isCupertino: true,
+    );
+  }
 
-    if (isLarge) {
-      showGeneralDialog(
-        context: context,
-        barrierDismissible: true,
-        barrierLabel: 'Dismiss Settings',
-        barrierColor: CupertinoColors.black.withAlpha(120),
-        transitionDuration: const Duration(milliseconds: 250),
-        pageBuilder: (dialogCtx, anim1, anim2) {
-          return Align(
-            alignment: Alignment.centerRight,
-            child: Material(
-              color: CupertinoTheme.of(context).scaffoldBackgroundColor,
-              elevation: 16,
-              child: SizedBox(
-                width: 440,
-                height: double.infinity,
-                child: SettingsView(
-                  session: widget.session,
-                  showHeader: true,
-                  onThemeChanged: widget.onThemeChanged,
-                  onClose: () => Navigator.of(dialogCtx).pop(),
-                ),
-              ),
-            ),
-          );
-        },
-        transitionBuilder: (dialogCtx, anim, secondaryAnim, child) {
-          return SlideTransition(
-            position: Tween<Offset>(
-              begin: const Offset(1.0, 0.0),
-              end: Offset.zero,
-            ).animate(CurvedAnimation(parent: anim, curve: Curves.easeOutCubic)),
-            child: child,
-          );
-        },
-      );
-    } else {
-      showCupertinoModalPopup(
-        context: context,
-        builder: (modalCtx) => Container(
-          height: MediaQuery.of(modalCtx).size.height * 0.85,
-          decoration: BoxDecoration(
-            color: CupertinoTheme.of(context).scaffoldBackgroundColor,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-          ),
-          child: Material(
-            type: MaterialType.transparency,
-            child: SettingsView(
-              session: widget.session,
-              showHeader: true,
-              onThemeChanged: widget.onThemeChanged,
-              onClose: () => Navigator.of(modalCtx).pop(),
-            ),
-          ),
-        ),
-      );
-    }
+  String _selectedBucket = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedBucket = widget.session.currentBucket();
   }
 
   void _onNavigationSelect(BuildContext context, int index) {
@@ -99,7 +61,7 @@ class _CupertinoShellState extends State<CupertinoShell> {
       _inspectingItem = null;
       _currentIndex = index;
     });
-    final names = ['Connection & Vault', 'Storage Explorer', 'Durability Inspector', 'Code Vault'];
+    final names = ['Connection & Vault', 'Storage Explorer', 'Code Vault'];
     if (index < names.length && mounted) {
       AppAccessibility.announce(context, 'Navigated to ${names[index]}');
     }
@@ -129,67 +91,79 @@ class _CupertinoShellState extends State<CupertinoShell> {
               final screenWidth = MediaQuery.of(homeContext).size.width;
               final screenMode = widget.session.resolveScreenLayout(widthDp: screenWidth);
               final isDesktop = screenMode == AppScreenMode.desktopTablet;
-              final activeNavIndex = _inspectingItem != null ? 2 : _currentIndex;
+              final activeNavIndex = _inspectingItem != null ? 1 : _currentIndex;
 
-              final bodyContent = Material(
-                type: MaterialType.transparency,
-                child: IndexedStack(
-                  index: activeNavIndex,
-                  children: [
-                    ConnectionView(
-                      session: widget.session,
-                      onConnected: () {
-                        setState(() => _currentIndex = 1);
-                      },
-                    ),
-                    BucketExplorerView(
-                      session: widget.session,
-                      onInspectDurability: (item) {
-                        setState(() {
-                          _inspectingItem = item;
-                        });
-                      },
-                      onOpenCodeVault: ({String? filePath, String? code, String? title}) {
-                        setState(() {
-                          _drmFilePath = filePath;
-                          _drmCode = code;
-                          _drmTitle = title;
-                          _inspectingItem = null;
-                          _currentIndex = 3;
-                        });
-                      },
-                    ),
-                    DurabilityInspectorView(
-                      item: _inspectingItem,
-                      onBack: () {
-                        setState(() {
-                          _inspectingItem = null;
-                        });
-                      },
-                    ),
-                    SecureCodeView(
-                      session: widget.session,
-                      initialFilePath: _drmFilePath,
-                      initialCode: _drmCode,
-                      customTitle: _drmTitle,
-                      onBack: () {
-                        setState(() {
-                          _currentIndex = 1;
-                        });
-                      },
-                    ),
-                  ],
-                ),
-              );
+              final Widget bodyContent;
+              if (_inspectingItem != null) {
+                bodyContent = Material(
+                  type: MaterialType.transparency,
+                  child: DurabilityInspectorView(
+                    item: _inspectingItem,
+                    onBack: () {
+                      setState(() {
+                        _inspectingItem = null;
+                      });
+                    },
+                  ),
+                );
+              } else {
+                bodyContent = Material(
+                  type: MaterialType.transparency,
+                  child: IndexedStack(
+                    index: _currentIndex,
+                    children: [
+                      ConnectionView(
+                        session: widget.session,
+                        onConnected: () {
+                          setState(() => _currentIndex = 1);
+                        },
+                      ),
+                      BucketExplorerView(
+                        key: ValueKey('explorer_$_selectedBucket'),
+                        session: widget.session,
+                        selectedBucket: _selectedBucket.isNotEmpty ? _selectedBucket : null,
+                        onInspectDurability: (item) {
+                          setState(() {
+                            _inspectingItem = item;
+                          });
+                        },
+                        onOpenCodeVault: ({String? filePath, String? code, String? title}) {
+                          setState(() {
+                            _drmFilePath = filePath;
+                            _drmCode = code;
+                            _drmTitle = title;
+                            _inspectingItem = null;
+                            _currentIndex = 2;
+                          });
+                        },
+                      ),
+                      SecureCodeView(
+                        session: widget.session,
+                        initialFilePath: _drmFilePath,
+                        initialCode: _drmCode,
+                        customTitle: _drmTitle,
+                        onBack: () {
+                          setState(() {
+                            _currentIndex = 1;
+                          });
+                        },
+                      ),
+                    ],
+                  ),
+                );
+              }
 
-              return CupertinoPageScaffold(
-                navigationBar: CupertinoNavigationBar(
+              return ScaffoldMessenger(
+                child: CupertinoPageScaffold(
+                  navigationBar: CupertinoNavigationBar(
                   middle: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(CupertinoIcons.cloud_upload, color: cupertinoTheme.primaryColor),
                       const SizedBox(width: 8),
-                      Text(isDesktop ? 'S3nomi Client • macOS Workstation' : 'S3nomi Client'),
+                      const Text('S3nomi Client'),
+                      const SizedBox(width: 12),
+                      _buildBucketDropdown(),
                     ],
                   ),
                   trailing: Row(
@@ -255,19 +229,11 @@ class _CupertinoShellState extends State<CupertinoShell> {
                                   ),
                                   const SizedBox(height: 12),
                                   _buildSidebarItem(
-                                    key: const Key('nav_durability'),
-                                    icon: CupertinoIcons.shield_lefthalf_fill,
-                                    label: 'Durability',
-                                    isSelected: activeNavIndex == 2,
-                                    onTap: () => _onNavigationSelect(homeContext, 2),
-                                  ),
-                                  const SizedBox(height: 12),
-                                  _buildSidebarItem(
                                     key: const Key('nav_code_vault'),
                                     icon: CupertinoIcons.shield,
                                     label: 'Code Vault',
-                                    isSelected: activeNavIndex == 3,
-                                    onTap: () => _onNavigationSelect(homeContext, 3),
+                                    isSelected: activeNavIndex == 2,
+                                    onTap: () => _onNavigationSelect(homeContext, 2),
                                   ),
                                 ],
                               ),
@@ -294,11 +260,6 @@ class _CupertinoShellState extends State<CupertinoShell> {
                                   label: 'Storage',
                                 ),
                                 BottomNavigationBarItem(
-                                  key: Key('nav_durability'),
-                                  icon: Icon(CupertinoIcons.shield_lefthalf_fill),
-                                  label: 'Durability',
-                                ),
-                                BottomNavigationBarItem(
                                   key: Key('nav_code_vault'),
                                   icon: Icon(CupertinoIcons.shield),
                                   label: 'Code Vault',
@@ -308,8 +269,9 @@ class _CupertinoShellState extends State<CupertinoShell> {
                           ],
                         ),
                 ),
-              );
-            },
+              ),
+            );
+          },
           ),
         );
       },
@@ -345,6 +307,49 @@ class _CupertinoShellState extends State<CupertinoShell> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildBucketDropdown() {
+    final buckets = widget.session.listBuckets();
+    if (buckets.isEmpty) return const SizedBox.shrink();
+
+    final current = widget.session.currentBucket();
+    final selected = buckets.contains(_selectedBucket)
+        ? _selectedBucket
+        : (buckets.contains(current) ? current : buckets.first);
+
+    return Material(
+      type: MaterialType.transparency,
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          key: const Key('dropdown_bucket'),
+          value: selected,
+          isDense: true,
+          items: buckets.map((b) {
+            return DropdownMenuItem<String>(
+              value: b,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(CupertinoIcons.folder, size: 16, color: CupertinoColors.activeBlue),
+                  const SizedBox(width: 6),
+                  Text(b, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                ],
+              ),
+            );
+          }).toList(),
+          onChanged: (val) {
+            if (val != null) {
+              widget.session.selectBucket(name: val);
+              setState(() {
+                _selectedBucket = val;
+              });
+              AppAccessibility.announce(context, 'Switched to bucket $val');
+            }
+          },
+        ),
       ),
     );
   }

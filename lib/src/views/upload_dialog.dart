@@ -117,7 +117,6 @@ class _UploadDialogState extends State<UploadDialog> {
         }
         return;
       }
-      final bytes = await file.readAsBytes();
       final fileName = filePath.contains(Platform.pathSeparator)
           ? filePath.split(Platform.pathSeparator).last
           : (filePath.contains('/') ? filePath.split('/').last : filePath);
@@ -126,8 +125,8 @@ class _UploadDialogState extends State<UploadDialog> {
           ? (widget.prefix.endsWith('/') ? '${widget.prefix}$fileName' : '${widget.prefix}/$fileName')
           : fileName;
 
-      final payloadData = bytes.isEmpty ? Uint8List(4096) : bytes;
-      final payload = S3NomiPayload(data: payloadData);
+      final payload = S3NomiPayload.fromFile(filePath: filePath);
+      final len = payload.len().toInt();
       final entropy = payload.computeEntropy();
       final valid = payload.isEntropyValid();
       final hash = payload.blake3Digest();
@@ -135,7 +134,7 @@ class _UploadDialogState extends State<UploadDialog> {
       setState(() {
         _payload = payload;
         _keyCtrl.text = fullKey;
-        _contentCtrl.text = '[Binary/File loaded: ${bytes.length} bytes from $fileName]';
+        _contentCtrl.text = '[Zero-Copy File loaded: $len bytes from $fileName]';
         _entropy = entropy;
         _isEntropyValid = valid;
         _blake3Hash = hash;
@@ -143,10 +142,10 @@ class _UploadDialogState extends State<UploadDialog> {
       if (mounted) {
         AppAccessibility.announce(
           context,
-          'Loaded file $fileName with ${bytes.length} bytes. BLAKE3: ${hash.length > 12 ? hash.substring(0, 12) : hash}',
+          'Loaded file $fileName with $len bytes. BLAKE3: ${hash.length > 12 ? hash.substring(0, 12) : hash}',
         );
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Loaded $fileName (${bytes.length} bytes)'), backgroundColor: Colors.teal),
+          SnackBar(content: Text('Loaded $fileName ($len bytes) via Zero-Copy Handle'), backgroundColor: Colors.teal),
         );
       }
     } catch (e) {
@@ -251,9 +250,9 @@ class _UploadDialogState extends State<UploadDialog> {
     try {
       final ObjectMetadata item;
       if (widget.session != null) {
-        item = widget.session!.uploadObject(
+        item = widget.session!.uploadPayload(
           key: key,
-          rawBytes: _payload!.intoBytes(),
+          payload: _payload!,
         );
       } else {
         item = createObjectFromPayload(

@@ -1,7 +1,14 @@
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/cupertino.dart' show DefaultCupertinoLocalizations;
 import 'package:flutter/material.dart'
-    show DefaultMaterialLocalizations, Material, MaterialType;
+    show
+        DefaultMaterialLocalizations,
+        DropdownButton,
+        DropdownButtonHideUnderline,
+        DropdownMenuItem,
+        Material,
+        MaterialType,
+        ScaffoldMessenger;
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
 import '../utils/theme_colors.dart';
@@ -9,7 +16,7 @@ import '../views/bucket_explorer_view.dart';
 import '../views/connection_view.dart';
 import '../views/durability_inspector_view.dart';
 import '../views/secure_code_view.dart';
-import '../views/settings_view.dart';
+import 'adaptive_settings_dialog.dart';
 
 class FluentShell extends StatefulWidget {
   final S3NomiSession session;
@@ -27,78 +34,26 @@ class FluentShell extends StatefulWidget {
 
 class _FluentShellState extends State<FluentShell> {
   int _currentIndex = 0;
+  String _selectedBucket = '';
   ObjectMetadata? _inspectingItem;
   String? _drmFilePath;
   String? _drmCode;
   String? _drmTitle;
 
-  void _openSettings(BuildContext context) {
-    final width = MediaQuery.of(context).size.width;
-    final isLarge = width >= 720;
+  @override
+  void initState() {
+    super.initState();
+    _selectedBucket = widget.session.currentBucket();
+  }
 
-    if (isLarge) {
-      showGeneralDialog(
-        context: context,
-        barrierDismissible: true,
-        barrierLabel: 'Dismiss Settings',
-        barrierColor: Colors.black.withAlpha(140),
-        transitionDuration: const Duration(milliseconds: 250),
-        pageBuilder: (dialogCtx, anim1, anim2) {
-          return Align(
-            alignment: Alignment.centerRight,
-            child: Material(
-              color: FluentTheme.of(context).scaffoldBackgroundColor,
-              elevation: 16,
-              child: SizedBox(
-                width: 440,
-                height: double.infinity,
-                child: SettingsView(
-                  session: widget.session,
-                  showHeader: true,
-                  onThemeChanged: widget.onThemeChanged,
-                  onClose: () => Navigator.of(dialogCtx).pop(),
-                ),
-              ),
-            ),
-          );
-        },
-        transitionBuilder: (dialogCtx, anim, secondaryAnim, child) {
-          return SlideTransition(
-            position: Tween<Offset>(
-              begin: const Offset(1.0, 0.0),
-              end: Offset.zero,
-            ).animate(CurvedAnimation(parent: anim, curve: Curves.easeOutCubic)),
-            child: child,
-          );
-        },
-      );
-    } else {
-      showDialog(
-        context: context,
-        builder: (dialogCtx) => ContentDialog(
-          title: const Text('Settings & Appearance'),
-          content: SizedBox(
-            width: 540,
-            height: 520,
-            child: Material(
-              type: MaterialType.transparency,
-              child: SettingsView(
-                session: widget.session,
-                showHeader: false,
-                onThemeChanged: widget.onThemeChanged,
-                onClose: () => Navigator.of(dialogCtx).pop(),
-              ),
-            ),
-          ),
-          actions: [
-            Button(
-              child: const Text('Done'),
-              onPressed: () => Navigator.of(dialogCtx).pop(),
-            ),
-          ],
-        ),
-      );
-    }
+  void _openSettings(BuildContext context) {
+    showAdaptiveSettingsSheet(
+      context: context,
+      session: widget.session,
+      onThemeChanged: widget.onThemeChanged,
+      backgroundColor: FluentTheme.of(context).scaffoldBackgroundColor,
+      isFluent: true,
+    );
   }
 
   @override
@@ -126,20 +81,21 @@ class _FluentShellState extends State<FluentShell> {
               final screenMode = widget.session.resolveScreenLayout(widthDp: screenWidth);
               final isDesktop = screenMode == AppScreenMode.desktopTablet;
 
-              return NavigationView(
-                titleBar: Container(
+              return ScaffoldMessenger(
+                child: NavigationView(
+                  titleBar: Container(
                   height: 44,
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Row(
                     children: [
                       Icon(FluentIcons.cloud, color: fluentTheme.accentColor),
                       const SizedBox(width: 8),
-                      Text(
-                        isDesktop
-                            ? 'S3nomi Client • Windows Fluent Workstation'
-                            : 'S3nomi Client',
-                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      const Text(
+                        'S3nomi Client',
+                        style: TextStyle(fontWeight: FontWeight.bold),
                       ),
+                      const SizedBox(width: 14),
+                      _buildBucketDropdown(),
                       const Spacer(),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -167,13 +123,13 @@ class _FluentShellState extends State<FluentShell> {
                   ),
                 ),
                 pane: NavigationPane(
-                  selected: _inspectingItem != null ? 2 : _currentIndex,
+                  selected: _inspectingItem != null ? 1 : _currentIndex,
                   onChanged: (index) {
                     setState(() {
                       _inspectingItem = null;
                       _currentIndex = index;
                     });
-                    final names = ['Connection & Vault', 'Storage Explorer', 'Durability Inspector', 'Code Vault'];
+                    final names = ['Connection & Vault', 'Storage Explorer', 'Code Vault'];
                     if (index < names.length && mounted) {
                       AppAccessibility.announce(context, 'Navigated to ${names[index]}');
                     }
@@ -200,39 +156,34 @@ class _FluentShellState extends State<FluentShell> {
                       title: const Text('Storage Explorer'),
                       body: Material(
                         type: MaterialType.transparency,
-                        child: BucketExplorerView(
-                          session: widget.session,
-                          onInspectDurability: (item) {
-                            setState(() {
-                              _inspectingItem = item;
-                            });
-                          },
-                          onOpenCodeVault: ({String? filePath, String? code, String? title}) {
-                            setState(() {
-                              _drmFilePath = filePath;
-                              _drmCode = code;
-                              _drmTitle = title;
-                              _inspectingItem = null;
-                              _currentIndex = 3;
-                            });
-                          },
-                        ),
-                      ),
-                    ),
-                    PaneItem(
-                      key: const Key('nav_durability'),
-                      icon: const Icon(FluentIcons.shield),
-                      title: const Text('Durability Inspector'),
-                      body: Material(
-                        type: MaterialType.transparency,
-                        child: DurabilityInspectorView(
-                          item: _inspectingItem,
-                          onBack: () {
-                            setState(() {
-                              _inspectingItem = null;
-                            });
-                          },
-                        ),
+                        child: _inspectingItem != null
+                            ? DurabilityInspectorView(
+                                item: _inspectingItem,
+                                onBack: () {
+                                  setState(() {
+                                    _inspectingItem = null;
+                                  });
+                                },
+                              )
+                            : BucketExplorerView(
+                                key: ValueKey('explorer_$_selectedBucket'),
+                                session: widget.session,
+                                selectedBucket: _selectedBucket.isNotEmpty ? _selectedBucket : null,
+                                onInspectDurability: (item) {
+                                  setState(() {
+                                    _inspectingItem = item;
+                                  });
+                                },
+                                onOpenCodeVault: ({String? filePath, String? code, String? title}) {
+                                  setState(() {
+                                    _drmFilePath = filePath;
+                                    _drmCode = code;
+                                    _drmTitle = title;
+                                    _inspectingItem = null;
+                                    _currentIndex = 2;
+                                  });
+                                },
+                              ),
                       ),
                     ),
                     PaneItem(
@@ -256,11 +207,55 @@ class _FluentShellState extends State<FluentShell> {
                     ),
                   ],
                 ),
-              );
-            },
+              ),
+            );
+          },
           ),
         );
       },
+    );
+  }
+
+  Widget _buildBucketDropdown() {
+    final buckets = widget.session.listBuckets();
+    if (buckets.isEmpty) return const SizedBox.shrink();
+
+    final current = widget.session.currentBucket();
+    final selected = buckets.contains(_selectedBucket)
+        ? _selectedBucket
+        : (buckets.contains(current) ? current : buckets.first);
+
+    return Material(
+      type: MaterialType.transparency,
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          key: const Key('dropdown_bucket'),
+          value: selected,
+          isDense: true,
+          items: buckets.map((b) {
+            return DropdownMenuItem<String>(
+              value: b,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(FluentIcons.folder, size: 16),
+                  const SizedBox(width: 6),
+                  Text(b, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                ],
+              ),
+            );
+          }).toList(),
+          onChanged: (val) {
+            if (val != null) {
+              widget.session.selectBucket(name: val);
+              setState(() {
+                _selectedBucket = val;
+              });
+              AppAccessibility.announce(context, 'Switched to bucket $val');
+            }
+          },
+        ),
+      ),
     );
   }
 }

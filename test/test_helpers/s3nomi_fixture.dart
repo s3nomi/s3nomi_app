@@ -234,13 +234,24 @@ class S3nomiTestFixture {
       }
     }
     if (_serverProcess != null) {
+      final pid = _serverProcess!.pid;
+      try {
+        await Process.run('pkill', ['-TERM', '-P', '$pid']);
+      } catch (_) {}
       _serverProcess!.kill(ProcessSignal.sigterm);
       try {
         await _serverProcess!.exitCode.timeout(const Duration(seconds: 3));
       } catch (_) {
+        try {
+          await Process.run('pkill', ['-KILL', '-P', '$pid']);
+        } catch (_) {}
         _serverProcess!.kill(ProcessSignal.sigkill);
       }
       _serverProcess = null;
+      try {
+        await Process.run('killall', ['-9', 'anvil']);
+      } catch (_) {}
+      await Future.delayed(const Duration(milliseconds: 600));
     }
     if (runDir.existsSync()) {
       try {

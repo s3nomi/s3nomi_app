@@ -1,0 +1,552 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'test_helpers/async_pump.dart';
+import 'package:s3nomi_app/src/rust/api/client.dart';
+import 'package:s3nomi_app/src/rust/frb_generated.dart';
+import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
+import 'test_helpers/s3nomi_fixture.dart';
+
+void main() {
+  setUpAll(() async {
+    await RustLib.init();
+  });
+
+  group('Right-Click Context Menus & Folder Download Tests', () {
+    testWidgets('Folder right-click displays Open, Download, and Delete menu options', (tester) async {
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      session.createFolder(folderPath: 'documents/');
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StorageExplorerView(
+              session: session,
+              onInspectDurability: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettleAsync();
+
+      // Find folder tile
+      final folderFinder = find.byKey(const Key('tile_folder_0'));
+      expect(folderFinder, findsOneWidget);
+
+      // Perform secondary tap (right-click)
+      await tester.tap(folderFinder, buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettleAsync();
+
+      // Verify folder context menu options are displayed
+      expect(find.byKey(const Key('menu_item_open_folder')), findsOneWidget);
+      expect(find.byKey(const Key('menu_item_download_folder')), findsOneWidget);
+      expect(find.byKey(const Key('menu_item_delete_folder')), findsOneWidget);
+      expect(find.text('Open Folder'), findsOneWidget);
+      expect(find.text('Download Folder'), findsOneWidget);
+      expect(find.text('Delete Folder'), findsOneWidget);
+
+      // Tapping Open Folder navigates into documents/
+      await tester.tap(find.byKey(const Key('menu_item_open_folder')));
+      await tester.pumpAndSettleAsync();
+
+      expect(find.byKey(const Key('btn_navigate_up')), findsOneWidget);
+      expect(find.byKey(const Key('crumb_documents')), findsOneWidget);
+    });
+
+    testWidgets('Folder context menu Delete Folder deletes folder', (tester) async {
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      session.createFolder(folderPath: 'to_delete/');
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StorageExplorerView(
+              session: session,
+              onInspectDurability: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettleAsync();
+
+      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
+
+      // Right-click folder
+      await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettleAsync();
+
+      // Tap Delete Folder
+      await tester.tap(find.byKey(const Key('menu_item_delete_folder')));
+      await tester.pumpAndSettleAsync();
+
+      // Confirm dialog appears
+      expect(find.byKey(const Key('dialog_confirm_delete_folder')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('btn_confirm_delete_folder')));
+      await tester.pumpAndSettleAsync();
+
+      // Verify folder is gone
+      expect(find.byKey(const Key('tile_folder_0')), findsNothing);
+      expect(find.byKey(const Key('snackbar_folder_deleted')), findsOneWidget);
+    });
+
+    testWidgets('Folder deletion confirmation dialog Cancel keeps folder intact', (tester) async {
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      session.createFolder(folderPath: 'keep_folder/');
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StorageExplorerView(
+              session: session,
+              onInspectDurability: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettleAsync();
+
+      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
+
+      // Right-click folder
+      await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettleAsync();
+
+      // Tap Delete Folder
+      await tester.tap(find.byKey(const Key('menu_item_delete_folder')));
+      await tester.pumpAndSettleAsync();
+
+      // Confirm dialog appears
+      expect(find.byKey(const Key('dialog_confirm_delete_folder')), findsOneWidget);
+
+      // Tap Cancel
+      await tester.tap(find.byKey(const Key('btn_cancel_delete_folder')));
+      await tester.pumpAndSettleAsync();
+
+      // Verify dialog dismissed and folder still exists
+      expect(find.byKey(const Key('dialog_confirm_delete_folder')), findsNothing);
+      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
+      expect(find.byKey(const Key('snackbar_folder_deleted')), findsNothing);
+    });
+
+    testWidgets('Folder deletion displays progress bar, status, and completion feedback without freezing UI', (tester) async {
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      session.createFolder(folderPath: 'big_folder/');
+      for (int i = 0; i < 20; i++) {
+        session.addObject(
+          item: ObjectMetadata(
+            key: 'big_folder/item_$i.dat',
+            sizeBytes: BigInt.from(100),
+            lastModifiedEpochMs: 1700000000000,
+            dataMap: 'spooled',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(100),
+          ),
+        );
+      }
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StorageExplorerView(
+              session: session,
+              onInspectDurability: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettleAsync();
+
+      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
+
+      // Right-click folder
+      await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettleAsync();
+
+      // Tap Delete Folder
+      await tester.tap(find.byKey(const Key('menu_item_delete_folder')));
+      await tester.pumpAndSettleAsync();
+
+      // Confirm dialog appears
+      expect(find.byKey(const Key('dialog_confirm_delete_folder')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('btn_confirm_delete_folder')));
+      await tester.pump();
+
+      // Verify the deleting folder tile and progress bar appear
+      expect(find.byKey(const Key('tile_deleting_folder_big_folder/')), findsOneWidget);
+      expect(find.byKey(const Key('progress_bar_delete_big_folder/')), findsOneWidget);
+
+      // UI should remain active and settle without hanging
+      await tester.pumpAndSettleAsync();
+
+      // Verify folder is gone and snackbar is displayed
+      expect(find.byKey(const Key('tile_folder_0')), findsNothing);
+      expect(find.byKey(const Key('tile_deleting_folder_big_folder/')), findsNothing);
+      expect(find.byKey(const Key('snackbar_folder_deleted')), findsOneWidget);
+    });
+
+    testWidgets('File right-click displays Download, Secure DRM Preview, Inspect Durability, and Delete options', (tester) async {
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'report_2026.pdf',
+          sizeBytes: BigInt.from(2048),
+          lastModifiedEpochMs: 1700000000000,
+          dataMap: 'autonomi://test_coord_123',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(2048),
+        ),
+      );
+
+      ObjectMetadata? inspectedItem;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StorageExplorerView(
+              session: session,
+              onInspectDurability: (item) {
+                inspectedItem = item;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettleAsync();
+
+      // Find object tile
+      final fileFinder = find.byKey(const Key('tile_object_0'));
+      expect(fileFinder, findsOneWidget);
+
+      // Perform secondary tap (right-click)
+      await tester.tap(fileFinder, buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettleAsync();
+
+      // Verify file context menu options are displayed
+      expect(find.byKey(const Key('menu_item_download_file')), findsOneWidget);
+      expect(find.byKey(const Key('menu_item_preview_file')), findsOneWidget);
+      expect(find.byKey(const Key('menu_item_inspect_file')), findsOneWidget);
+      expect(find.byKey(const Key('menu_item_delete_file')), findsOneWidget);
+      expect(find.text('Download File'), findsOneWidget);
+      expect(find.text('Secure DRM Preview'), findsOneWidget);
+      expect(find.text('Inspect Coordinates'), findsOneWidget);
+      expect(find.text('Delete Object'), findsOneWidget);
+
+      // Tapping Inspect Autonomi Coordinates triggers callback
+      await tester.tap(find.byKey(const Key('menu_item_inspect_file')));
+      await tester.pumpAndSettleAsync();
+
+      expect(inspectedItem, isNotNull);
+      expect(inspectedItem!.key, equals('report_2026.pdf'));
+    });
+
+    testWidgets('File context menu Delete Object removes file from bucket', (tester) async {
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'file_to_delete.txt',
+          sizeBytes: BigInt.from(512),
+          lastModifiedEpochMs: 1700000000000,
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(512),
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StorageExplorerView(
+              session: session,
+              onInspectDurability: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettleAsync();
+
+      expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
+
+      // Right-click file
+      await tester.tap(find.byKey(const Key('tile_object_0')), buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettleAsync();
+
+      // Tap Delete Object
+      await tester.tap(find.byKey(const Key('menu_item_delete_file')));
+      await tester.pumpAndSettleAsync();
+
+      // Verify confirmation dialog appears
+      expect(find.byKey(const Key('dialog_confirm_delete_file')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('btn_confirm_delete_file')));
+      await tester.pumpAndSettleAsync();
+
+      // Verify file is gone and snackbar displayed
+      expect(find.byKey(const Key('tile_object_0')), findsNothing);
+      expect(find.byKey(const Key('snackbar_file_deleted')), findsOneWidget);
+    });
+
+    testWidgets('File deletion confirmation dialog Cancel keeps file intact', (tester) async {
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'important_file.txt',
+          sizeBytes: BigInt.from(512),
+          lastModifiedEpochMs: 1700000000000,
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(512),
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StorageExplorerView(
+              session: session,
+              onInspectDurability: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettleAsync();
+
+      expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
+
+      // Right-click file
+      await tester.tap(find.byKey(const Key('tile_object_0')), buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettleAsync();
+
+      // Tap Delete Object
+      await tester.tap(find.byKey(const Key('menu_item_delete_file')));
+      await tester.pumpAndSettleAsync();
+
+      // Verify confirmation dialog appears
+      expect(find.byKey(const Key('dialog_confirm_delete_file')), findsOneWidget);
+
+      // Tap Cancel
+      await tester.tap(find.byKey(const Key('btn_cancel_delete_file')));
+      await tester.pumpAndSettleAsync();
+
+      // Verify dialog dismissed and file still exists
+      expect(find.byKey(const Key('dialog_confirm_delete_file')), findsNothing);
+      expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
+      expect(find.byKey(const Key('snackbar_file_deleted')), findsNothing);
+    });
+
+    testWidgets('Download folder from context menu creates destination directory hierarchy', (tester) async {
+      final tempDestDir = Directory.systemTemp.createTempSync('s3nomi_dl_test_');
+      addTearDown(() {
+        if (tempDestDir.existsSync()) {
+          tempDestDir.deleteSync(recursive: true);
+        }
+      });
+
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      session.createFolder(folderPath: 'assets/');
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StorageExplorerView(
+              session: session,
+              onInspectDurability: (_) {},
+              onPickDirectory: () async => tempDestDir.path,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettleAsync();
+
+      // Right-click folder
+      await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettleAsync();
+
+      // Tap Download Folder
+      await tester.tap(find.byKey(const Key('menu_item_download_folder')));
+      await tester.pumpAndSettleAsync();
+
+      // Verify the folder directory was created on disk in the selected directory
+      final downloadedFolder = Directory('${tempDestDir.path}/assets');
+      expect(downloadedFolder.existsSync(), isTrue);
+      expect(find.byKey(const Key('snackbar_download_folder_success')), findsOneWidget);
+    });
+
+    testWidgets('Folder download displays progress bar, status, and completion percentage', (tester) async {
+      final tempDestDir = Directory.systemTemp.createTempSync('s3nomi_dl_progress_test_');
+      addTearDown(() {
+        if (tempDestDir.existsSync()) {
+          tempDestDir.deleteSync(recursive: true);
+        }
+      });
+
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      session.createFolder(folderPath: 'media/');
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'media/track1.mp3',
+          sizeBytes: BigInt.from(1024),
+          lastModifiedEpochMs: 1700000000000,
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(1024),
+        ),
+      );
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'media/track2.mp3',
+          sizeBytes: BigInt.from(2048),
+          lastModifiedEpochMs: 1700000000000,
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(2048),
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StorageExplorerView(
+              session: session,
+              onInspectDurability: (_) {},
+              onPickDirectory: () async => tempDestDir.path,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettleAsync();
+
+      // Right-click media/ folder
+      await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettleAsync();
+
+      // Tap Download Folder
+      await tester.tap(find.byKey(const Key('menu_item_download_folder')));
+      await tester.pump();
+
+      // Verify the downloading folder tile appears with progress bar and percent
+      expect(find.byKey(const Key('tile_downloading_folder_media/')), findsOneWidget);
+      expect(find.byKey(const Key('progress_bar_download_media/')), findsOneWidget);
+
+      await tester.pumpAndSettleAsync();
+      expect(find.text('100%'), findsOneWidget);
+      expect(find.textContaining('2 of 2 files downloaded'), findsOneWidget);
+    });
+
+    testWidgets('Folder 3-dots options button opens folder context menu', (tester) async {
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      session.createFolder(folderPath: 'photos/');
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StorageExplorerView(
+              session: session,
+              onInspectDurability: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettleAsync();
+
+      // Tap the 3-dots button on the folder tile
+      await tester.tap(find.byKey(const Key('btn_folder_options_0')));
+      await tester.pumpAndSettleAsync();
+
+      expect(find.byKey(const Key('menu_item_open_folder')), findsOneWidget);
+      expect(find.byKey(const Key('menu_item_download_folder')), findsOneWidget);
+      expect(find.byKey(const Key('menu_item_delete_folder')), findsOneWidget);
+    });
+
+    testWidgets('File 3-dots options button opens file context menu', (tester) async {
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'data.csv',
+          sizeBytes: BigInt.from(128),
+          lastModifiedEpochMs: 1700000000000,
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(128),
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StorageExplorerView(
+              session: session,
+              onInspectDurability: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettleAsync();
+
+      // Tap the 3-dots button on the object tile
+      await tester.tap(find.byKey(const Key('btn_object_options_0')));
+      await tester.pumpAndSettleAsync();
+
+      expect(find.byKey(const Key('menu_item_download_file')), findsOneWidget);
+      expect(find.byKey(const Key('menu_item_preview_file')), findsOneWidget);
+      expect(find.byKey(const Key('menu_item_inspect_file')), findsOneWidget);
+      expect(find.byKey(const Key('menu_item_delete_file')), findsOneWidget);
+    });
+
+    test('Live End-to-End recursive folder download preserves directory tree', () async {
+      HttpOverrides.global = null;
+      final port = await S3nomiTestFixture.findAvailablePort();
+      final fixture = S3nomiTestFixture(port: port);
+      await fixture.start();
+
+      try {
+        final config = ConnectionConfig(
+          endpoint: fixture.credentials.endpoint,
+          tenant: fixture.credentials.tenant,
+          bucket: fixture.credentials.bucket,
+          accessKey: fixture.credentials.accessKey,
+          secretKey: fixture.credentials.secretKey,
+          passphrase: 'TestVaultPassphrase!2026',
+        );
+        final session = S3NomiSession(config: config);
+        session.selectBucket(name: fixture.credentials.bucket);
+
+        // Upload files in a folder structure
+        final file1Data = utf8.encode('File 1 content');
+        final file2Data = utf8.encode('File 2 nested content');
+        final file3Data = utf8.encode('File 3 deep content');
+
+        session.uploadObject(key: 'pkg/README.md', rawBytes: file1Data);
+        session.uploadObject(key: 'pkg/lib/index.js', rawBytes: file2Data);
+        session.uploadObject(key: 'pkg/lib/src/util.js', rawBytes: file3Data);
+
+        final tempDest = Directory.systemTemp.createTempSync('s3nomi_e2e_dl_');
+        addTearDown(() {
+          if (tempDest.existsSync()) {
+            tempDest.deleteSync(recursive: true);
+          }
+        });
+
+        // Test download of each file preserving path
+        final target1 = '${tempDest.path}/pkg/README.md';
+        final target2 = '${tempDest.path}/pkg/lib/index.js';
+        final target3 = '${tempDest.path}/pkg/lib/src/util.js';
+
+        session.downloadObjectToPath(key: 'pkg/README.md', targetPath: target1);
+        session.downloadObjectToPath(key: 'pkg/lib/index.js', targetPath: target2);
+        session.downloadObjectToPath(key: 'pkg/lib/src/util.js', targetPath: target3);
+
+        expect(File(target1).existsSync(), isTrue);
+        expect(File(target1).readAsStringSync(), equals('File 1 content'));
+
+        expect(File(target2).existsSync(), isTrue);
+        expect(File(target2).readAsStringSync(), equals('File 2 nested content'));
+
+        expect(File(target3).existsSync(), isTrue);
+        expect(File(target3).readAsStringSync(), equals('File 3 deep content'));
+      } finally {
+        await fixture.stop();
+      }
+    }, timeout: const Timeout(Duration(minutes: 2)));
+  });
+}

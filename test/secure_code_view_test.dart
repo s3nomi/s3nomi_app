@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'test_helpers/async_pump.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/api/drm.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
@@ -36,9 +37,9 @@ void main() {
       expect(testFile.category, equals('Integration Test'));
     });
 
-    test('renderDrmViewportFromVault produces raw RGBA pixel stream with watermark', () {
+    test('renderDrmViewportFromVault produces raw RGBA pixel stream with watermark', () async {
       const tenant = 'tenant-corp-test-101';
-      final frame = renderDrmViewportFromVault(
+      final frame = await renderDrmViewportFromVault(
         filePath: 'src/gateway.rs',
         tenantId: tenant,
         lineOffset: BigInt.zero,
@@ -65,10 +66,10 @@ void main() {
       expect(res.timestamp.toInt(), greaterThan(0));
     });
 
-    test('renderDrmViewportFromCode handles custom snippet securely', () {
+    test('renderDrmViewportFromCode handles custom snippet securely', () async {
       const snippet = 'pub fn secret_transfer() -> bool { true }';
       const tenant = 'tenant-audit-202';
-      final frame = renderDrmViewportFromCode(
+      final frame = await renderDrmViewportFromCode(
         code: snippet,
         tenantId: tenant,
         lineOffset: BigInt.zero,
@@ -116,7 +117,7 @@ void main() {
       await tester.runAsync(() async {
         await Future.delayed(const Duration(milliseconds: 200));
       });
-      await tester.pumpAndSettle();
+      await tester.pumpAndSettleAsync();
 
       // 1. Verify Dumb Canvas exists
       expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
@@ -135,24 +136,11 @@ void main() {
       expect(find.textContaining('Router'), findsNothing);
       expect(find.textContaining('Shannon'), findsNothing);
 
-      // 4. Verify security indicator badges
-      expect(find.text('ZERO TEXT NODES'), findsOneWidget);
-      expect(find.text('Pixel-Streaming DRM Active'), findsOneWidget);
-      expect(find.textContaining('Forensic Watermark: test-tenant-drm'), findsOneWidget);
-
-      // 5. Test Forensic Watermark Verification modal
-      final verifyButton = find.byKey(const Key('btn_verify_watermark'));
-      expect(verifyButton, findsOneWidget);
-      await tester.tap(verifyButton);
-      await tester.pumpAndSettle();
-
-      expect(find.text('Forensic Watermark Verified'), findsOneWidget);
-      expect(find.textContaining('Tenant Identity: test-tenant-drm'), findsOneWidget);
-      expect(find.textContaining('BLAKE3 Keyed LSB Micro-Modulation'), findsOneWidget);
-
-      // Dismiss dialog
-      await tester.tap(find.text('Close'));
-      await tester.pumpAndSettle();
+      // 4. Verify clean uncluttered UI (no badges, clean s3nomi header, line indicator)
+      expect(find.text('s3nomi'), findsOneWidget);
+      expect(find.text('ZERO TEXT NODES'), findsNothing);
+      expect(find.text('Pixel-Streaming DRM Active'), findsNothing);
+      expect(find.textContaining('Line 1 of'), findsOneWidget);
 
       // 6. Test scrolling via drag gesture
       await tester.drag(
@@ -162,13 +150,13 @@ void main() {
       await tester.runAsync(() async {
         await Future.delayed(const Duration(milliseconds: 100));
       });
-      await tester.pumpAndSettle();
+      await tester.pumpAndSettleAsync();
 
       // 7. Test file switching via dropdown
       final dropdown = find.byKey(const Key('vault_file_dropdown'));
       expect(dropdown, findsOneWidget);
       await tester.tap(dropdown);
-      await tester.pumpAndSettle();
+      await tester.pumpAndSettleAsync();
 
       final menuItems = find.byType(DropdownMenuItem<String>);
       if (menuItems.evaluate().isNotEmpty) {
@@ -176,7 +164,7 @@ void main() {
         await tester.runAsync(() async {
           await Future.delayed(const Duration(milliseconds: 100));
         });
-        await tester.pumpAndSettle();
+        await tester.pumpAndSettleAsync();
       }
     });
 
@@ -204,21 +192,21 @@ void main() {
       await tester.runAsync(() async {
         await Future.delayed(const Duration(milliseconds: 200));
       });
-      await tester.pumpAndSettle();
+      await tester.pumpAndSettleAsync();
 
       // Press ArrowDown to scroll
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.runAsync(() async {
         await Future.delayed(const Duration(milliseconds: 100));
       });
-      await tester.pumpAndSettle();
+      await tester.pumpAndSettleAsync();
 
       // Press PageDown to jump
       await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
       await tester.runAsync(() async {
         await Future.delayed(const Duration(milliseconds: 100));
       });
-      await tester.pumpAndSettle();
+      await tester.pumpAndSettleAsync();
 
       expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
     });
@@ -247,11 +235,11 @@ void main() {
       await tester.runAsync(() async {
         await Future.delayed(const Duration(milliseconds: 200));
       });
-      await tester.pumpAndSettle();
+      await tester.pumpAndSettleAsync();
 
       expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
       expect(find.text('Source Vault:'), findsOneWidget);
-      expect(find.text('Pixel-Streaming DRM Active'), findsOneWidget);
+      expect(find.text('s3nomi'), findsOneWidget);
     });
 
     testWidgets('SecureCodeView dynamically updates when color preset changes', (WidgetTester tester) async {
@@ -299,7 +287,7 @@ void main() {
       await tester.runAsync(() async {
         await Future.delayed(const Duration(milliseconds: 200));
       });
-      await tester.pumpAndSettle();
+      await tester.pumpAndSettleAsync();
 
       expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
 
@@ -308,10 +296,67 @@ void main() {
       await tester.runAsync(() async {
         await Future.delayed(const Duration(milliseconds: 200));
       });
-      await tester.pumpAndSettle();
+      await tester.pumpAndSettleAsync();
 
       expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
       expect(session.getColorPreset(), equals(AppColorPreset.sunsetAmber));
+    });
+
+    testWidgets('remembers selected file and scroll position across view remounts', (tester) async {
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      // 1. Mount first instance and scroll
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SecureCodeView(
+            session: session,
+            initialFilePath: 'src/gateway.rs',
+          ),
+        ),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettleAsync();
+
+      // Scroll down
+      await tester.drag(
+        find.byKey(const Key('drm_dumb_canvas')),
+        const Offset(0, -200),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 100));
+      });
+      await tester.pumpAndSettleAsync();
+
+      // 2. Unmount by pumping a placeholder widget
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+      await tester.pumpAndSettleAsync();
+
+      // 3. Remount SecureCodeView without specifying initialFilePath
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SecureCodeView(
+            session: session,
+          ),
+        ),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettleAsync();
+
+      // Should remember src/gateway.rs was selected
+      final dropdown = tester.widget<DropdownButton<String>>(find.byKey(const Key('vault_file_dropdown')));
+      expect(dropdown.value, equals('src/gateway.rs'));
+      // Should remember scrolled position (not reset to line 1)
+      expect(find.text('Line 1 of 500'), findsNothing);
     });
   });
 

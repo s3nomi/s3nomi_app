@@ -1,3 +1,5 @@
+import 'package:flutter/cupertino.dart' as cupertino;
+import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../rust/api/client.dart';
@@ -160,6 +162,10 @@ class _SettingsViewState extends State<SettingsView> {
                   ),
                 ),
               ),
+              const SizedBox(height: 16),
+
+              // TENANT STORAGE QUOTA SECTION
+              _buildQuotaCard(theme, active),
               const SizedBox(height: 24),
 
               // THEME MODE SECTION
@@ -618,5 +624,163 @@ class _SettingsViewState extends State<SettingsView> {
         ),
       ),
     );
+  }
+
+  Widget _buildQuotaCard(ThemeData theme, AppDesignSystem active) {
+    final quota = widget.session.getQuotaInfo();
+    final tenantName = widget.session.getConfig().tenant.isNotEmpty
+        ? widget.session.getConfig().tenant
+        : 'Default Tenant';
+    final isCupertino = active == AppDesignSystem.cupertino;
+    final isFluent = active == AppDesignSystem.fluent;
+
+    if (isCupertino) {
+      final isDark = theme.brightness == Brightness.dark;
+      return Semantics(
+        container: true,
+        label: 'Tenant storage quota for $tenantName: ${quota.usedDisplay} used out of ${quota.totalDisplay} (${(quota.ratio * 100).toStringAsFixed(1)} percent)',
+        child: Container(
+          key: const Key('card_storage_quota'),
+          padding: const EdgeInsets.all(14.0),
+          decoration: BoxDecoration(
+            color: isDark
+                ? cupertino.CupertinoColors.systemBackground.resolveFrom(context).withAlpha(180)
+                : cupertino.CupertinoColors.white,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: cupertino.CupertinoColors.systemGrey4.resolveFrom(context),
+              width: 0.5,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                runSpacing: 6,
+                children: [
+                  Text(
+                    'Tenant Storage Quota ($tenantName)',
+                    style: const TextStyle(fontWeight: FontWeight.w600, fontFamily: '.SF Pro Text'),
+                  ),
+                  const SizedBox(width: 12),
+                  Text(
+                    '${quota.usedDisplay} / ${quota.totalDisplay}',
+                    key: const Key('text_quota_stats'),
+                    style: TextStyle(
+                      color: cupertino.CupertinoColors.secondaryLabel.resolveFrom(context),
+                      fontSize: 12,
+                      fontFamily: '.SF Pro Text',
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Semantics(
+                label: 'Storage quota usage progress bar',
+                value: '${(quota.ratio * 100).toStringAsFixed(0)}%',
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: SizedBox(
+                    height: 6,
+                    child: LinearProgressIndicator(
+                      value: quota.ratio,
+                      backgroundColor: cupertino.CupertinoColors.systemGrey5.resolveFrom(context),
+                      valueColor: const AlwaysStoppedAnimation<Color>(cupertino.CupertinoColors.systemBlue),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    } else if (isFluent) {
+      return Semantics(
+        container: true,
+        label: 'Tenant storage quota for $tenantName: ${quota.usedDisplay} used out of ${quota.totalDisplay} (${(quota.ratio * 100).toStringAsFixed(1)} percent)',
+        child: fluent.Card(
+          key: const Key('card_storage_quota'),
+          padding: const EdgeInsets.all(14.0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                runSpacing: 6,
+                children: [
+                  Text(
+                    'Tenant Storage Quota ($tenantName)',
+                    style: const TextStyle(fontWeight: FontWeight.w600, fontFamily: 'Segoe UI'),
+                  ),
+                  const SizedBox(width: 12),
+                  Text(
+                    '${quota.usedDisplay} / ${quota.totalDisplay}',
+                    key: const Key('text_quota_stats'),
+                    style: const TextStyle(color: Colors.grey, fontSize: 12, fontFamily: 'Segoe UI'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Semantics(
+                label: 'Storage quota usage progress bar',
+                value: '${(quota.ratio * 100).toStringAsFixed(0)}%',
+                child: fluent.ProgressBar(
+                  value: (quota.ratio * 100).clamp(0, 100),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    } else {
+      return Semantics(
+        container: true,
+        label: 'Tenant storage quota for $tenantName: ${quota.usedDisplay} used out of ${quota.totalDisplay} (${(quota.ratio * 100).toStringAsFixed(1)} percent)',
+        child: Card(
+          key: const Key('card_storage_quota'),
+          elevation: 1,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          child: Padding(
+            padding: const EdgeInsets.all(16.0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  runSpacing: 6,
+                  children: [
+                    Text(
+                      'Tenant Storage Quota ($tenantName)',
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(width: 12),
+                    Text(
+                      '${quota.usedDisplay} / ${quota.totalDisplay}',
+                      key: const Key('text_quota_stats'),
+                      style: const TextStyle(color: Colors.grey, fontSize: 12),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Semantics(
+                  label: 'Storage quota usage progress bar',
+                  value: '${(quota.ratio * 100).toStringAsFixed(0)}%',
+                  child: LinearProgressIndicator(
+                    value: quota.ratio,
+                    minHeight: 8,
+                    backgroundColor: Colors.grey.shade200,
+                    color: Colors.blueAccent,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
   }
 }
