@@ -289,7 +289,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     try {
       await Future.delayed(const Duration(milliseconds: 350));
 
-      final meta = widget.session.uploadObject(
+      final meta = await widget.session.uploadObject(
         key: cleanPath,
         rawBytes: Uint8List(0),
       );
@@ -503,13 +503,13 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   Future<ObjectMetadata> _uploadBytes(String targetKey, Uint8List rawBytes, {bool? isSync}) async {
     validateObjectKey(key: targetKey);
     if (isSync != null) {
-      return widget.session.uploadObjectMode(
+      return await widget.session.uploadObjectMode(
         key: targetKey,
         rawBytes: rawBytes,
         isSync: isSync,
       );
     }
-    return widget.session.uploadObject(
+    return await widget.session.uploadObject(
       key: targetKey,
       rawBytes: rawBytes,
     );
@@ -518,13 +518,13 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   Future<ObjectMetadata> _uploadFile(String targetKey, String filePath, {bool? isSync}) async {
     validateObjectKey(key: targetKey);
     if (isSync != null) {
-      return widget.session.uploadFileFromPathMode(
+      return await widget.session.uploadFileFromPathMode(
         key: targetKey,
         filePath: filePath,
         isSync: isSync,
       );
     }
-    return widget.session.uploadFileFromPath(
+    return await widget.session.uploadFileFromPath(
       key: targetKey,
       filePath: filePath,
     );
@@ -1187,9 +1187,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     );
   }
 
-  void _downloadObject(String key) {
+  Future<void> _downloadObject(String key) async {
     try {
-      final savedPath = widget.session.downloadObjectToDownloadsFolder(key: key);
+      final savedPath = await widget.session.downloadObjectToDownloadsFolder(key: key);
       if (mounted) {
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
@@ -1300,7 +1300,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           if (!targetFile.parent.existsSync()) {
             targetFile.parent.createSync(recursive: true);
           }
-          widget.session.downloadObjectToPath(
+          await widget.session.downloadObjectToPath(
             key: obj.key,
             targetPath: targetFile.path,
           );

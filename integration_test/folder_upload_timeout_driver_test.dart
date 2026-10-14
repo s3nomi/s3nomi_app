@@ -181,7 +181,7 @@ void main() {
   });
 
   group('Folder Upload RequestTimeout Driver Tests (no-std-http)', () {
-    test('1. Pure-Rust S3 upload of no-std-http catches and surfaces Bad Request RequestTimeout error', () {
+    test('1. Pure-Rust S3 upload of no-std-http catches and surfaces Bad Request RequestTimeout error', () async {
       mockServer.setMode(timeout: true);
 
       final session = S3NomiSession(
@@ -202,7 +202,7 @@ void main() {
       expect(rawBytes, isNotEmpty);
 
       // Verify S3nomi HTTP 400 Bad Request: RequestTimeout is raised
-      expect(
+      await expectLater(
         () => session.uploadObject(
           key: 'no-std-http/Cargo.toml',
           rawBytes: rawBytes,
@@ -304,7 +304,7 @@ void main() {
       await tester.pumpAndSettle();
     });
 
-    test('3. UI Recovery: Upload succeeds after switching from timeout mode to normal mode', () {
+    test('3. UI Recovery: Upload succeeds after switching from timeout mode to normal mode', () async {
       mockServer.setMode(timeout: false);
 
       final session = S3NomiSession(
@@ -318,7 +318,7 @@ void main() {
         ),
       );
 
-      final meta = session.uploadObject(
+      final meta = await session.uploadObject(
         key: 'no-std-http/Cargo.toml',
         rawBytes: Uint8List.fromList(utf8.encode('[package]\nname = "no-std-http"\n')),
       );

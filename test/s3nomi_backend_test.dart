@@ -95,7 +95,7 @@ void main() {
       );
 
       final originalData = utf8.encode('Live encrypted Autonomi data storage verification!');
-      final meta = session.uploadObject(
+      final meta = await session.uploadObject(
         key: 'reports/audit_2026.pdf',
         rawBytes: originalData,
       );
@@ -136,7 +136,7 @@ conn.close()
 
       // Genuine download and decryption of live object matching original raw bytes
       final targetPath = '${fixture.runDir.path}/downloaded_audit.pdf';
-      final savedPath = session.downloadObjectToPath(
+      final savedPath = await session.downloadObjectToPath(
         key: 'reports/audit_2026.pdf',
         targetPath: targetPath,
       );

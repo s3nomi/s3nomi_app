@@ -149,14 +149,14 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// session reads (theme, listings) responsive.
   Future<void> deleteRemoteObjects({required List<String> keys});
 
-  String downloadObjectToDownloadsFolder({required String key});
+  Future<String> downloadObjectToDownloadsFolder({required String key});
 
-  String downloadObjectToPath({
+  Future<String> downloadObjectToPath({
     required String key,
     required String targetPath,
   });
 
-  S3NomiPayload downloadObjectToPayload({required String key});
+  Future<S3NomiPayload> downloadObjectToPayload({required String key});
 
   /// Network phase of a gateway sync. Takes `&self` so flutter_rust_bridge only
   /// holds a shared read lock while HTTP requests are in flight.
@@ -226,39 +226,39 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   void updateConfig({required ConnectionConfig config});
 
-  ObjectMetadata uploadFileFromPath({
+  Future<ObjectMetadata> uploadFileFromPath({
     required String key,
     required String filePath,
   });
 
-  ObjectMetadata uploadFileFromPathMode({
+  Future<ObjectMetadata> uploadFileFromPathMode({
     required String key,
     required String filePath,
     required bool isSync,
   });
 
-  ObjectMetadata uploadObject({
+  Future<ObjectMetadata> uploadObject({
     required String key,
     required List<int> rawBytes,
   });
 
-  ObjectMetadata uploadObjectMode({
+  Future<ObjectMetadata> uploadObjectMode({
     required String key,
     required List<int> rawBytes,
     required bool isSync,
   });
 
-  ObjectMetadata uploadObjectSync({
+  Future<ObjectMetadata> uploadObjectSync({
     required String key,
     required List<int> rawBytes,
   });
 
-  ObjectMetadata uploadPayload({
+  Future<ObjectMetadata> uploadPayload({
     required String key,
     required S3NomiPayload payload,
   });
 
-  ObjectMetadata uploadPayloadMode({
+  Future<ObjectMetadata> uploadPayloadMode({
     required String key,
     required S3NomiPayload payload,
     required bool isSync,

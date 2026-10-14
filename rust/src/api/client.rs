@@ -1018,7 +1018,6 @@ impl S3nomiSession {
         }
     }
 
-    #[flutter_rust_bridge::frb(sync)]
     pub fn upload_payload(
         &mut self,
         key: String,
@@ -1027,7 +1026,6 @@ impl S3nomiSession {
         self.upload_payload_mode(key, payload, !self.fast_mode)
     }
 
-    #[flutter_rust_bridge::frb(sync)]
     pub fn upload_payload_mode(
         &mut self,
         key: String,
@@ -1039,7 +1037,6 @@ impl S3nomiSession {
         self.upload_payload_internal(clean_key, payload.clone(), is_sync)
     }
 
-    #[flutter_rust_bridge::frb(sync)]
     pub fn upload_file_from_path(
         &mut self,
         key: String,
@@ -1048,7 +1045,6 @@ impl S3nomiSession {
         self.upload_file_from_path_mode(key, file_path, !self.fast_mode)
     }
 
-    #[flutter_rust_bridge::frb(sync)]
     pub fn upload_file_from_path_mode(
         &mut self,
         key: String,
@@ -1061,7 +1057,6 @@ impl S3nomiSession {
         self.upload_payload_internal(clean_key, payload, is_sync)
     }
 
-    #[flutter_rust_bridge::frb(sync)]
     pub fn upload_object(
         &mut self,
         key: String,
@@ -1073,7 +1068,6 @@ impl S3nomiSession {
         self.upload_payload_internal(clean_key, payload, !self.fast_mode)
     }
 
-    #[flutter_rust_bridge::frb(sync)]
     pub fn upload_object_mode(
         &mut self,
         key: String,
@@ -1086,7 +1080,6 @@ impl S3nomiSession {
         self.upload_payload_internal(clean_key, payload, is_sync)
     }
 
-    #[flutter_rust_bridge::frb(sync)]
     pub fn upload_object_sync(
         &mut self,
         key: String,
@@ -1404,7 +1397,6 @@ impl S3nomiSession {
         }
     }
 
-    #[flutter_rust_bridge::frb(sync)]
     pub fn download_object_to_path(&self, key: String, target_path: String) -> Result<String, String> {
         let trimmed_key = key.trim();
         if trimmed_key.is_empty() {
@@ -1443,7 +1435,6 @@ impl S3nomiSession {
         Ok(file_path.to_string_lossy().to_string())
     }
 
-    #[flutter_rust_bridge::frb(sync)]
     pub fn download_object_to_payload(&self, key: String) -> Result<crate::api::payload::S3nomiPayload, String> {
         let trimmed_key = key.trim();
         if trimmed_key.is_empty() {
@@ -1478,7 +1469,6 @@ impl S3nomiSession {
         Ok(payload)
     }
 
-    #[flutter_rust_bridge::frb(sync)]
     pub fn download_object_to_downloads_folder(&self, key: String) -> Result<String, String> {
         let trimmed_key = key.trim();
         if trimmed_key.is_empty() {

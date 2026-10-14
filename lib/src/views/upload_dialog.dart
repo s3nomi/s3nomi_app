@@ -218,7 +218,7 @@ class _UploadDialogState extends State<UploadDialog> {
     }
   }
 
-  void _submitUpload() {
+  Future<void> _submitUpload() async {
     if (!_isEntropyValid || _payload == null) {
       final messenger = ScaffoldMessenger.of(context);
       messenger.hideCurrentSnackBar();
@@ -250,7 +250,7 @@ class _UploadDialogState extends State<UploadDialog> {
     try {
       final ObjectMetadata item;
       if (widget.session != null) {
-        item = widget.session!.uploadPayload(
+        item = await widget.session!.uploadPayload(
           key: key,
           payload: _payload!,
         );

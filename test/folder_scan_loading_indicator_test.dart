@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
+import 'test_helpers/async_pump.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
@@ -64,7 +65,7 @@ void main() {
       expect(find.text('Scanning...'), findsOneWidget);
 
       // Complete execution
-      await tester.pumpAndSettle();
+      await tester.pumpAndSettleAsync();
 
       // After scan and upload complete, the scanning card is removed
       expect(find.byKey(const Key('card_scanning_test_scan_pkg')), findsNothing);

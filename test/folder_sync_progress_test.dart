@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'test_helpers/async_pump.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
@@ -87,7 +88,7 @@ void main() {
       // Settle all async sync delays and datamap confirmation
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
-      await tester.pumpAndSettle();
+      await tester.pumpAndSettleAsync();
 
       // Now uploading tile is gone and active folder tile is visible
       expect(find.byKey(const Key('tile_uploading_folder_confidential/')), findsNothing);

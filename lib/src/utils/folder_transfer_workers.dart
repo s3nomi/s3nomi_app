@@ -110,7 +110,7 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
       });
 
       try {
-        final meta = session.uploadFileFromPathMode(
+        final meta = await session.uploadFileFromPathMode(
           key: key,
           filePath: path,
           isSync: !args.isFastMode,

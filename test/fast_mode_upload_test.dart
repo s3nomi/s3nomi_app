@@ -68,10 +68,10 @@ void main() {
     testWidgets('Object with spooled datamap displays On Disk (Spooled) badge in explorer', (tester) async {
       final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
       // In fast mode, upload object returns spooled
-      session.uploadObject(
-        key: 'offline_draft.txt',
-        rawBytes: utf8.encode('Offline spooled test content'),
-      );
+      await tester.runAsync(() => session.uploadObject(
+            key: 'offline_draft.txt',
+            rawBytes: utf8.encode('Offline spooled test content'),
+          ));
 
       await tester.pumpWidget(
         MaterialApp(

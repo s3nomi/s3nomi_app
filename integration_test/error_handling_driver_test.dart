@@ -73,7 +73,7 @@ void main() {
       }
 
       // 3. Download Error Handling: downloading non-existent key in Rust
-      expect(
+      await expectLater(
         () => session.downloadObjectToDownloadsFolder(key: 'completely_missing_key.bin'),
         throwsA(anything),
       );

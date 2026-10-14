@@ -516,9 +516,9 @@ void main() {
         final file2Data = utf8.encode('File 2 nested content');
         final file3Data = utf8.encode('File 3 deep content');
 
-        session.uploadObject(key: 'pkg/README.md', rawBytes: file1Data);
-        session.uploadObject(key: 'pkg/lib/index.js', rawBytes: file2Data);
-        session.uploadObject(key: 'pkg/lib/src/util.js', rawBytes: file3Data);
+        await session.uploadObject(key: 'pkg/README.md', rawBytes: file1Data);
+        await session.uploadObject(key: 'pkg/lib/index.js', rawBytes: file2Data);
+        await session.uploadObject(key: 'pkg/lib/src/util.js', rawBytes: file3Data);
 
         final tempDest = Directory.systemTemp.createTempSync('s3nomi_e2e_dl_');
         addTearDown(() {
@@ -532,9 +532,9 @@ void main() {
         final target2 = '${tempDest.path}/pkg/lib/index.js';
         final target3 = '${tempDest.path}/pkg/lib/src/util.js';
 
-        session.downloadObjectToPath(key: 'pkg/README.md', targetPath: target1);
-        session.downloadObjectToPath(key: 'pkg/lib/index.js', targetPath: target2);
-        session.downloadObjectToPath(key: 'pkg/lib/src/util.js', targetPath: target3);
+        await session.downloadObjectToPath(key: 'pkg/README.md', targetPath: target1);
+        await session.downloadObjectToPath(key: 'pkg/lib/index.js', targetPath: target2);
+        await session.downloadObjectToPath(key: 'pkg/lib/src/util.js', targetPath: target3);
 
         expect(File(target1).existsSync(), isTrue);
         expect(File(target1).readAsStringSync(), equals('File 1 content'));
