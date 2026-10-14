@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::time::Duration;
 use chrono::{DateTime, Utc};
@@ -7,6 +8,9 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use sha2::{Digest, Sha256};
 
 type HmacSha256 = Hmac<Sha256>;
+
+/// Hard cap on objects buffered in memory by `get_object` (1 GiB).
+pub const MAX_OBJECT_BYTES: u64 = 1 << 30;
 
 fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
     let mut mac = HmacSha256::new_from_slice(key).expect("HMAC can take key of any size");
@@ -40,6 +44,31 @@ pub struct PutObjectResult {
     pub file_length: u64,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct HeadObjectResult {
+    pub key: String,
+    pub etag: String,
+    pub data_map: String,
+    pub batch_offset: u64,
+    pub file_length: u64,
+}
+
+fn get_shared_client() -> ReqwestClient {
+    static CLIENT: std::sync::OnceLock<ReqwestClient> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            ReqwestClient::builder()
+                .timeout(Duration::from_secs(30))
+                .connect_timeout(Duration::from_secs(5))
+                .pool_max_idle_per_host(32)
+                .pool_idle_timeout(Duration::from_secs(90))
+                .tcp_keepalive(Duration::from_secs(60))
+                .build()
+                .unwrap_or_default()
+        })
+        .clone()
+}
+
 #[derive(Debug, Clone)]
 pub struct S3HttpClient {
     pub endpoint: String,
@@ -52,17 +81,12 @@ pub struct S3HttpClient {
 impl S3HttpClient {
     pub fn new(endpoint: String, access_key: String, secret_key: String) -> Self {
         let clean_endpoint = endpoint.trim_end_matches('/').to_string();
-        let client = ReqwestClient::builder()
-            .timeout(Duration::from_secs(120))
-            .build()
-            .unwrap_or_default();
-
         Self {
             endpoint: clean_endpoint,
             access_key,
             secret_key,
             region: "us-east-1".to_string(),
-            client,
+            client: get_shared_client(),
         }
     }
 
@@ -92,13 +116,17 @@ impl S3HttpClient {
         let date_iso = now.format("%Y%m%dT%H%M%SZ").to_string();
         let date_stamp = now.format("%Y%m%d").to_string();
 
-        let host = if let Some(stripped) = self.endpoint.strip_prefix("http://") {
-            stripped.to_string()
-        } else if let Some(stripped) = self.endpoint.strip_prefix("https://") {
-            stripped.to_string()
-        } else {
-            self.endpoint.clone()
-        };
+        let without_scheme = self
+            .endpoint
+            .strip_prefix("http://")
+            .or_else(|| self.endpoint.strip_prefix("https://"))
+            .unwrap_or(&self.endpoint);
+        // Host is authority only (RFC 7230): drop any base path, query or fragment.
+        let host = without_scheme
+            .split(|c| c == '/' || c == '?' || c == '#')
+            .next()
+            .unwrap_or("")
+            .to_string();
 
         let payload_hash = sha256_hex(payload);
 
@@ -176,16 +204,19 @@ impl S3HttpClient {
         bucket: &str,
         key: &str,
         payload: Vec<u8>,
-        _is_sync: bool,
+        is_sync: bool,
     ) -> Result<PutObjectResult, String> {
         let clean_key = key.trim().trim_start_matches('/');
-        let path = format!("/{}/{}", bucket, clean_key);
+        let payload_len = payload.len() as u64;
+        let path = object_path(bucket, clean_key);
         let url = format!("{}{}", self.endpoint, path);
 
         let mut extra_headers = vec![
             ("content-type", "application/octet-stream"),
-            ("x-s3nomi-sync", "true"),
         ];
+        if is_sync {
+            extra_headers.push(("x-s3nomi-sync", "true"));
+        }
         if clean_key.ends_with('/') || payload.is_empty() {
             extra_headers.push(("x-amz-meta-x-amz-key", "folder-marker"));
             extra_headers.push(("x-amz-meta-x-amz-key-v2", "folder-marker"));
@@ -194,29 +225,62 @@ impl S3HttpClient {
             extra_headers.push(("x-amz-meta-x-amz-key-v2", "chacha20-poly1305"));
         }
 
-        let headers = self.sign_request("PUT", &path, "", &extra_headers, &payload, None);
+        let payload_bytes = bytes::Bytes::from(payload);
+        let max_retries = 6;
+        let mut attempt = 0;
+        let resp = loop {
+            attempt += 1;
+            let headers = self.sign_request("PUT", &path, "", &extra_headers, &payload_bytes, None);
 
-        let resp = self
-            .client
-            .put(&url)
-            .headers(headers)
-            .body(payload.clone())
-            .send()
-            .map_err(|e| {
-                let mut msg = format!("S3 PUT failed: {}", e);
-                let mut curr: &dyn std::error::Error = &e;
-                while let Some(src) = curr.source() {
-                    msg.push_str(&format!(" (caused by: {})", src));
-                    curr = src;
+            let res = self
+                .client
+                .put(&url)
+                .headers(headers)
+                .body(payload_bytes.clone())
+                .send();
+
+            match res {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_success() {
+                        break resp;
+                    }
+
+                    let err_text = resp.text().unwrap_or_default();
+                    let is_slow_down = status.as_u16() == 503
+                        || status.as_u16() == 429
+                        || err_text.contains("SlowDown")
+                        || err_text.contains("Rate limit")
+                        || err_text.contains("Server busy");
+
+                    if is_slow_down && attempt < max_retries {
+                        let base_ms = 100u64 * (1 << (attempt - 1));
+                        let jitter_ms = (std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .subsec_nanos() % 50) as u64;
+                        std::thread::sleep(Duration::from_millis(base_ms + jitter_ms));
+                        continue;
+                    }
+
+                    return Err(format!("S3 PUT returned status {}: {}", status, err_text));
                 }
-                msg
-            })?;
-
-        let status = resp.status();
-        if !status.is_success() {
-            let err_text = resp.text().unwrap_or_default();
-            return Err(format!("S3 PUT returned status {}: {}", status, err_text));
-        }
+                Err(e) => {
+                    if attempt < max_retries {
+                        let base_ms = 100u64 * (1 << (attempt - 1));
+                        std::thread::sleep(Duration::from_millis(base_ms));
+                        continue;
+                    }
+                    let mut msg = format!("S3 PUT failed: {}", e);
+                    let mut curr: &dyn std::error::Error = &e;
+                    while let Some(src) = curr.source() {
+                        msg.push_str(&format!(" (caused by: {})", src));
+                        curr = src;
+                    }
+                    return Err(msg);
+                }
+            }
+        };
 
         let resp_headers = resp.headers();
 
@@ -234,8 +298,10 @@ impl S3HttpClient {
             .unwrap_or_else(|| {
                 if clean_key.ends_with('/') {
                     format!("autonomi://folder-marker/{}", &sha256_hex(clean_key.as_bytes())[..16])
-                } else {
+                } else if is_sync {
                     String::new()
+                } else {
+                    "spooled".to_string()
                 }
             });
 
@@ -249,7 +315,7 @@ impl S3HttpClient {
             .get("x-amz-meta-file-length")
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(payload.len() as u64);
+            .unwrap_or(payload_len);
 
         Ok(PutObjectResult {
             key: clean_key.to_string(),
@@ -260,9 +326,65 @@ impl S3HttpClient {
         })
     }
 
+    pub fn head_object(&self, bucket: &str, key: &str) -> Result<HeadObjectResult, String> {
+        let clean_key = key.trim().trim_start_matches('/');
+        let path = object_path(bucket, clean_key);
+        let url = format!("{}{}", self.endpoint, path);
+
+        let headers = self.sign_request("HEAD", &path, "", &[], &[], None);
+
+        let resp = self
+            .client
+            .head(&url)
+            .headers(headers)
+            .send()
+            .map_err(|e| format!("S3 HEAD failed: {}", e))?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            let err_text = resp.text().unwrap_or_default();
+            return Err(format!("S3 HEAD returned status {}: {}", status, err_text));
+        }
+
+        let resp_headers = resp.headers();
+
+        let etag = resp_headers
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .trim_matches('"')
+            .to_string();
+
+        let data_map = resp_headers
+            .get("x-amz-meta-datamap")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+
+        let batch_offset = resp_headers
+            .get("x-amz-meta-batch-offset")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+
+        let file_length = resp_headers
+            .get("x-amz-meta-file-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+
+        Ok(HeadObjectResult {
+            key: clean_key.to_string(),
+            etag,
+            data_map,
+            batch_offset,
+            file_length,
+        })
+    }
+
     pub fn get_object(&self, bucket: &str, key: &str) -> Result<Vec<u8>, String> {
         let clean_key = key.trim().trim_start_matches('/');
-        let path = format!("/{}/{}", bucket, clean_key);
+        let path = object_path(bucket, clean_key);
         let url = format!("{}{}", self.endpoint, path);
 
         let headers = self.sign_request("GET", &path, "", &[], &[], None);
@@ -280,60 +402,135 @@ impl S3HttpClient {
             return Err(format!("S3 GET returned status {}: {}", status, err_text));
         }
 
-        resp.bytes()
-            .map(|b| b.to_vec())
-            .map_err(|e| format!("Failed to read response body: {}", e))
+        use std::io::Read;
+        let declared = resp.content_length();
+        if let Some(len) = declared {
+            if len > MAX_OBJECT_BYTES {
+                return Err(format!(
+                    "Object too large to buffer in memory ({} bytes, limit {})",
+                    len, MAX_OBJECT_BYTES
+                ));
+            }
+        }
+        let mut buf = Vec::with_capacity(declared.unwrap_or(0).min(MAX_OBJECT_BYTES).min(64 << 20) as usize);
+        resp.take(MAX_OBJECT_BYTES + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("Failed to read response body: {}", e))?;
+        if buf.len() as u64 > MAX_OBJECT_BYTES {
+            return Err(format!(
+                "Object too large to buffer in memory (limit {} bytes)",
+                MAX_OBJECT_BYTES
+            ));
+        }
+        Ok(buf)
     }
 
     pub fn delete_object(&self, bucket: &str, key: &str) -> Result<(), String> {
         let clean_key = key.trim().trim_start_matches('/');
-        let path = format!("/{}/{}", bucket, clean_key);
+        let path = object_path(bucket, clean_key);
         let url = format!("{}{}", self.endpoint, path);
 
-        let headers = self.sign_request("DELETE", &path, "", &[], &[], None);
+        let max_retries = 5;
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let headers = self.sign_request("DELETE", &path, "", &[], &[], None);
 
-        let resp = self
-            .client
-            .delete(&url)
-            .headers(headers)
-            .send()
-            .map_err(|e| format!("S3 DELETE failed: {}", e))?;
+            let res = self
+                .client
+                .delete(&url)
+                .headers(headers)
+                .send();
 
-        let status = resp.status();
-        if !status.is_success() && status.as_u16() != 404 && status.as_u16() != 204 {
-            let err_text = resp.text().unwrap_or_default();
-            return Err(format!("S3 DELETE returned status {}: {}", status, err_text));
+            match res {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_success() || status.as_u16() == 404 || status.as_u16() == 204 {
+                        return Ok(());
+                    }
+
+                    let err_text = resp.text().unwrap_or_default();
+                    let is_slow_down = status.as_u16() == 503
+                        || status.as_u16() == 429
+                        || err_text.contains("SlowDown")
+                        || err_text.contains("Rate limit")
+                        || err_text.contains("Server busy");
+
+                    if is_slow_down && attempt < max_retries {
+                        let base_ms = 100u64 * (1 << (attempt - 1));
+                        let jitter_ms = (std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .subsec_nanos() % 50) as u64;
+                        std::thread::sleep(Duration::from_millis(base_ms + jitter_ms));
+                        continue;
+                    }
+
+                    return Err(format!("S3 DELETE returned status {}: {}", status, err_text));
+                }
+                Err(e) => {
+                    if attempt < max_retries {
+                        let base_ms = 100u64 * (1 << (attempt - 1));
+                        std::thread::sleep(Duration::from_millis(base_ms));
+                        continue;
+                    }
+                    let mut msg = format!("S3 DELETE failed: {}", e);
+                    let mut curr: &dyn std::error::Error = &e;
+                    while let Some(src) = curr.source() {
+                        msg.push_str(&format!(" (caused by: {})", src));
+                        curr = src;
+                    }
+                    return Err(msg);
+                }
+            }
         }
-
-        Ok(())
     }
 
     pub fn list_objects(&self, bucket: &str, prefix: &str) -> Result<Vec<S3ObjectRecord>, String> {
         let path = format!("/{}", bucket);
-        let query = if prefix.is_empty() {
-            "list-type=2".to_string()
-        } else {
-            format!("list-type=2&prefix={}", prefix)
-        };
-        let url = format!("{}{}?{}", self.endpoint, path, query);
+        let mut all_records = Vec::new();
+        let mut continuation: Option<String> = None;
+        // Hard cap on pages to guard against a misbehaving server looping forever.
+        const MAX_PAGES: usize = 100_000;
 
-        let headers = self.sign_request("GET", &path, &query, &[], &[], None);
+        for _ in 0..MAX_PAGES {
+            // Query parameters must be sorted by name for SigV4:
+            // continuation-token < list-type < prefix.
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(token) = &continuation {
+                parts.push(format!("continuation-token={}", uri_encode(token, false)));
+            }
+            parts.push("list-type=2".to_string());
+            if !prefix.is_empty() {
+                parts.push(format!("prefix={}", uri_encode(prefix, false)));
+            }
+            let query = parts.join("&");
+            let url = format!("{}{}?{}", self.endpoint, path, query);
 
-        let resp = self
-            .client
-            .get(&url)
-            .headers(headers)
-            .send()
-            .map_err(|e| format!("S3 ListObjectsV2 failed: {}", e))?;
+            let headers = self.sign_request("GET", &path, &query, &[], &[], None);
 
-        let status = resp.status();
-        if !status.is_success() {
-            let err_text = resp.text().unwrap_or_default();
-            return Err(format!("S3 ListObjectsV2 returned status {}: {}", status, err_text));
+            let resp = self
+                .client
+                .get(&url)
+                .headers(headers)
+                .send()
+                .map_err(|e| format!("S3 ListObjectsV2 failed: {}", e))?;
+
+            let status = resp.status();
+            if !status.is_success() {
+                let err_text = resp.text().unwrap_or_default();
+                return Err(format!("S3 ListObjectsV2 returned status {}: {}", status, err_text));
+            }
+
+            let xml = resp.text().map_err(|e| format!("Failed to parse response: {}", e))?;
+            all_records.extend(parse_list_objects_xml(&xml, bucket)?);
+
+            match parse_next_continuation_token(&xml) {
+                Some(next) if continuation.as_deref() != Some(next.as_str()) => continuation = Some(next),
+                _ => return Ok(all_records),
+            }
         }
-
-        let xml = resp.text().map_err(|e| format!("Failed to parse response: {}", e))?;
-        parse_list_objects_xml(&xml, bucket)
+        Err("S3 ListObjectsV2 exceeded maximum page count".to_string())
     }
 
     pub fn list_buckets(&self) -> Result<Vec<String>, String> {
@@ -448,17 +645,32 @@ pub fn parse_list_objects_xml(xml: &str, bucket: &str) -> Result<Vec<S3ObjectRec
     Ok(records)
 }
 
+/// Returns the `NextContinuationToken` if the listing is truncated, else `None`.
+fn parse_next_continuation_token(xml: &str) -> Option<String> {
+    let truncated = extract_tag_value(xml, "IsTruncated")?;
+    if !truncated.trim().eq_ignore_ascii_case("true") {
+        return None;
+    }
+    extract_tag_value(xml, "NextContinuationToken")
+        .map(|t| t.to_string())
+        .filter(|t| !t.is_empty())
+}
+
 pub fn parse_list_buckets_xml(xml: &str) -> Result<Vec<String>, String> {
     let mut buckets = Vec::new();
     let mut pos = 0;
 
+    const CLOSE: &str = "</Bucket>";
     while let Some(start_idx) = xml[pos..].find("<Bucket>") {
         let abs_start = pos + start_idx;
-        let end_idx = match xml[abs_start..].find("</Bucket>") {
-            Some(e) => abs_start + e + 9,
+        let end_idx = match xml[abs_start..].find(CLOSE) {
+            Some(e) => abs_start + e + CLOSE.len(),
             None => break,
         };
-        let chunk = &xml[abs_start..end_idx];
+        let chunk = match xml.get(abs_start..end_idx) {
+            Some(c) => c,
+            None => break,
+        };
         pos = end_idx;
 
         if let Some(name) = extract_tag_value(chunk, "Name") {
@@ -471,16 +683,93 @@ pub fn parse_list_buckets_xml(xml: &str) -> Result<Vec<String>, String> {
     Ok(buckets)
 }
 
-fn extract_tag_value<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
-    let open_tag = format!("<{}>", tag);
-    let close_tag = format!("</{}>", tag);
-    let start = xml.find(&open_tag)? + open_tag.len();
-    let end = xml[start..].find(&close_tag)? + start;
-    Some(&xml[start..end])
+/// Finds the byte index of `<tag>` (or `</tag>` when `closing`) in `xml`
+/// without allocating. Returns (start_of_marker, end_of_marker).
+fn find_tag_marker(xml: &str, tag: &str, closing: bool) -> Option<(usize, usize)> {
+    let bytes = xml.as_bytes();
+    for (i, _) in xml.match_indices('<') {
+        let mut j = i + 1;
+        if closing {
+            if bytes.get(j) != Some(&b'/') {
+                continue;
+            }
+            j += 1;
+        }
+        if xml[j..].starts_with(tag) && bytes.get(j + tag.len()) == Some(&b'>') {
+            return Some((i, j + tag.len() + 1));
+        }
+    }
+    None
+}
+
+fn unescape_xml(s: &str) -> Cow<'_, str> {
+    if !s.contains('&') {
+        return Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        rest = &rest[amp..];
+        let decoded = rest.find(';').and_then(|semi| {
+            let ent = &rest[1..semi];
+            let ch = match ent {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ => ent.strip_prefix('#').and_then(|n| {
+                    let code = if let Some(hex) = n.strip_prefix('x').or_else(|| n.strip_prefix('X')) {
+                        u32::from_str_radix(hex, 16).ok()
+                    } else {
+                        n.parse::<u32>().ok()
+                    };
+                    code.and_then(char::from_u32)
+                }),
+            };
+            ch.map(|c| (c, semi + 1))
+        });
+        match decoded {
+            Some((c, consumed)) => {
+                out.push(c);
+                rest = &rest[consumed..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+fn extract_tag_value<'a>(xml: &'a str, tag: &str) -> Option<Cow<'a, str>> {
+    let (_, start) = find_tag_marker(xml, tag, false)?;
+    let (end, _) = find_tag_marker(&xml[start..], tag, true)?;
+    Some(unescape_xml(&xml[start..start + end]))
+}
+
+/// RFC 3986 percent-encoding as required by AWS SigV4 (unreserved chars kept).
+fn uri_encode(s: &str, keep_slash: bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'/' if keep_slash => out.push('/'),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+fn object_path(bucket: &str, key: &str) -> String {
+    format!("/{}/{}", uri_encode(bucket, false), uri_encode(key, true))
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -514,6 +803,14 @@ mod tests {
         assert!(auth.starts_with("AWS4-HMAC-SHA256 Credential=AKIA_TEST_KEY/20261011/us-east-1/s3/aws4_request"));
         assert!(auth.contains("SignedHeaders="));
         assert!(auth.contains("Signature="));
+    }
+
+    #[test]
+    fn test_uri_encoding_and_xml_unescape() {
+        assert_eq!(object_path("b", "a b/c&d~.txt"), "/b/a%20b/c%26d~.txt");
+        let xml = "<Contents><Key>file&amp;name &lt;1&gt;.txt</Key><Size>1</Size></Contents>";
+        let recs = parse_list_objects_xml(xml, "b").unwrap();
+        assert_eq!(recs[0].key, "file&name <1>.txt");
     }
 
     #[test]
@@ -575,7 +872,7 @@ mod tests {
         assert_eq!(parse_list_buckets_xml(empty_b_name_xml).unwrap().len(), 0);
     }
 
-    fn spawn_mock_s3_server(responses: Vec<(u16, Vec<(&'static str, &'static str)>, Vec<u8>)>) -> (String, std::sync::mpsc::Sender<()>) {
+    pub(crate) fn spawn_mock_s3_server(responses: Vec<(u16, Vec<(&'static str, &'static str)>, Vec<u8>)>) -> (String, std::sync::mpsc::Sender<()>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -749,6 +1046,37 @@ mod tests {
     }
 
     #[test]
+    fn test_s3_client_list_objects_paginates() {
+        let page1 = r#"<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>tok/1==</NextContinuationToken><Contents><Key>a</Key><Size>1</Size></Contents></ListBucketResult>"#;
+        let page2 = r#"<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>b</Key><Size>2</Size></Contents></ListBucketResult>"#;
+        let (ep, _tx) = spawn_mock_s3_server(vec![
+            (200, vec![], page1.as_bytes().to_vec()),
+            (200, vec![], page2.as_bytes().to_vec()),
+        ]);
+        let client = S3HttpClient::new(ep, "ak".to_string(), "sk".to_string());
+        let list = client.list_objects("b1", "").unwrap();
+        assert_eq!(list.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), vec!["a", "b"]);
+
+        assert_eq!(
+            parse_next_continuation_token("<IsTruncated>true</IsTruncated><NextContinuationToken>t</NextContinuationToken>"),
+            Some("t".to_string())
+        );
+        assert_eq!(parse_next_continuation_token("<IsTruncated>false</IsTruncated>"), None);
+        assert_eq!(parse_next_continuation_token("<ListBucketResult/>"), None);
+    }
+
+    #[test]
+    fn test_sign_request_host_excludes_base_path() {
+        let a = S3HttpClient::new("https://api.gateway.com/s3-api".to_string(), "ak".to_string(), "sk".to_string());
+        let b = S3HttpClient::new("https://api.gateway.com".to_string(), "ak".to_string(), "sk".to_string());
+        let now = Some(Utc::now());
+        let ha = a.sign_request("GET", "/b", "", &[], &[], now);
+        let hb = b.sign_request("GET", "/b", "", &[], &[], now);
+        // Same host authority => identical signatures.
+        assert_eq!(ha.get("authorization"), hb.get("authorization"));
+    }
+
+    #[test]
     fn test_s3_client_bucket_management_variations() {
         let list_xml = r#"<ListAllMyBucketsResult><Buckets><Bucket><Name>b_test</Name></Bucket></Buckets></ListAllMyBucketsResult>"#;
         let (ep, _tx) = spawn_mock_s3_server(vec![
@@ -784,6 +1112,91 @@ mod tests {
         assert!(bad.list_buckets().is_err());
         assert!(bad.create_bucket("b").is_err());
         assert!(bad.delete_bucket("b").is_err());
+    }
+
+    #[test]
+    fn test_s3_client_head_object_variations() {
+        let (ep, _tx) = spawn_mock_s3_server(vec![
+            (200, vec![
+                ("etag", "\"etag-head-1\""),
+                ("x-amz-meta-datamap", "autonomi://datamap/head123"),
+                ("x-amz-meta-batch-offset", "4096"),
+                ("x-amz-meta-file-length", "8192"),
+            ], vec![]),
+            (200, vec![], vec![]),
+            (404, vec![], b"NoSuchKey".to_vec()),
+        ]);
+
+        let client = S3HttpClient::new(ep, "ak".to_string(), "sk".to_string());
+
+        // Full metadata
+        let head1 = client.head_object("bucket1", "doc.pdf").unwrap();
+        assert_eq!(head1.key, "doc.pdf");
+        assert_eq!(head1.etag, "etag-head-1");
+        assert_eq!(head1.data_map, "autonomi://datamap/head123");
+        assert_eq!(head1.batch_offset, 4096);
+        assert_eq!(head1.file_length, 8192);
+
+        // Minimal metadata defaults
+        let head2 = client.head_object("bucket1", "empty.pdf").unwrap();
+        assert_eq!(head2.key, "empty.pdf");
+        assert_eq!(head2.etag, "");
+        assert_eq!(head2.data_map, "");
+        assert_eq!(head2.batch_offset, 0);
+        assert_eq!(head2.file_length, 0);
+
+        // 404 error
+        let head_err = client.head_object("bucket1", "missing.pdf");
+        assert!(head_err.is_err());
+        assert!(head_err.unwrap_err().contains("status 404"));
+
+        // Unreachable network
+        let bad = S3HttpClient::new("http://127.0.0.1:1".to_string(), "ak".to_string(), "sk".to_string());
+        assert!(bad.head_object("bucket1", "any").is_err());
+    }
+
+    #[test]
+    fn test_s3_client_put_and_delete_retry_slowdown_and_fallbacks() {
+        let (ep, _tx) = spawn_mock_s3_server(vec![
+            // PUT: SlowDown 503 then 200 OK
+            (503, vec![], b"SlowDown: Please reduce your request rate.".to_vec()),
+            (200, vec![("etag", "\"retry_etag\"")], vec![]),
+            // PUT: Sync with no datamap header -> empty data_map
+            (200, vec![], vec![]),
+            // PUT: Async with no datamap header -> "spooled"
+            (200, vec![], vec![]),
+            // DELETE object: 503 Rate limit then 204
+            (503, vec![], b"Rate limit exceeded".to_vec()),
+            (204, vec![], vec![]),
+            // DELETE object: 404 (idempotent success)
+            (404, vec![], b"NoSuchKey".to_vec()),
+            // DELETE object: 503 Server busy then 204
+            (503, vec![], b"Server busy".to_vec()),
+            (204, vec![], vec![]),
+        ]);
+
+        let client = S3HttpClient::new(ep, "ak".to_string(), "sk".to_string());
+
+        // PUT with retry
+        let put_retry = client.put_object("b1", "retry.dat", b"abc".to_vec(), false).unwrap();
+        assert_eq!(put_retry.etag, "retry_etag");
+
+        // PUT sync without header
+        let put_sync = client.put_object("b1", "sync.dat", b"abc".to_vec(), true).unwrap();
+        assert_eq!(put_sync.data_map, "");
+
+        // PUT async without header
+        let put_async = client.put_object("b1", "async.dat", b"abc".to_vec(), false).unwrap();
+        assert_eq!(put_async.data_map, "spooled");
+
+        // DELETE object with retry
+        assert!(client.delete_object("b1", "retry.dat").is_ok());
+
+        // DELETE object 404
+        assert!(client.delete_object("b1", "not_there.dat").is_ok());
+
+        // DELETE object with Server busy retry
+        assert!(client.delete_object("b1", "busy.dat").is_ok());
     }
 }
 

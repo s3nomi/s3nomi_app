@@ -7,9 +7,11 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `extract_metric_val`, `upload_object_internal`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
-// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `find_s3nomi_binary`
+import 'payload.dart';
+
+// These functions are ignored because they are not marked as `pub`: `collect_datamap_updates`, `extract_metric_val`, `normalize_folder_prefix`, `upload_payload_internal`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `delete_folder`, `delete_objects_batch`, `find_s3nomi_binary`, `sync_from_gateway`, `update_pending_datamaps`
 
 void validateEndpoint({required String endpoint}) =>
     RustLib.instance.api.crateApiClientValidateEndpoint(endpoint: endpoint);
@@ -75,7 +77,7 @@ bool shutdownAndCleanupLocalServer({required int port, required int pid}) =>
       pid: pid,
     );
 
-ObjectMetadata putObjectSync({
+Future<ObjectMetadata> putObjectSync({
   required String endpoint,
   required String bucket,
   required String key,
@@ -124,13 +126,28 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   void addObject({required ObjectMetadata item});
 
+  /// Local-state phase; fast, so the write lock is held briefly.
+  /// Returns the number of objects updated.
+  BigInt applyDatamapUpdates({required List<ObjectMetadata> updates});
+
+  /// Local-state phase of a gateway sync; fast, so the write lock is held briefly.
+  /// Returns the resulting number of known objects.
+  BigInt applyGatewaySnapshot({required GatewaySnapshot snapshot});
+
   bool createFolder({required String folderPath});
 
   String currentBucket();
 
   bool deleteBucket({required String name});
 
-  BigInt deleteFolder({required String folderPrefix});
+  /// Network phase of a folder delete. Takes `&self` so flutter_rust_bridge only
+  /// holds a shared read lock while HTTP requests are in flight.
+  Future<void> deleteFolderRemote({required String folderPrefix});
+
+  /// Network phase of a batch delete. Takes `&self` so flutter_rust_bridge only
+  /// holds a shared read lock while HTTP requests are in flight, keeping other
+  /// session reads (theme, listings) responsive.
+  Future<void> deleteRemoteObjects({required List<String> keys});
 
   String downloadObjectToDownloadsFolder({required String key});
 
@@ -138,6 +155,16 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     required String key,
     required String targetPath,
   });
+
+  S3NomiPayload downloadObjectToPayload({required String key});
+
+  /// Network phase of a gateway sync. Takes `&self` so flutter_rust_bridge only
+  /// holds a shared read lock while HTTP requests are in flight.
+  Future<GatewaySnapshot> fetchGatewaySnapshot();
+
+  /// Network phase: HEADs every object lacking a real datamap. Takes `&self` so
+  /// flutter_rust_bridge only holds a shared read lock during the HTTP calls.
+  Future<List<ObjectMetadata>> fetchPendingDatamaps();
 
   AppColorPreset getColorPreset();
 
@@ -153,6 +180,8 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   AppThemeMode getThemeMode();
 
+  bool isFastMode();
+
   List<String> listBuckets();
 
   S3FolderListing listFoldersAndFiles({required String prefix});
@@ -162,11 +191,18 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   factory S3NomiSession({required ConnectionConfig config}) =>
       RustLib.instance.api.crateApiClientS3NomiSessionNew(config: config);
 
-  ObjectMetadata putObjectSync({
+  Future<ObjectMetadata> putObjectSync({
     required String key,
     required BigInt payloadLen,
     required String blake3Hash,
   });
+
+  /// Local-state phase of a folder delete; fast, so the write lock is held briefly.
+  /// Returns the number of local objects removed.
+  BigInt removeLocalFolder({required String folderPrefix});
+
+  /// Local-state phase of a batch delete; fast, so the write lock is held briefly.
+  BigInt removeLocalObjects({required List<String> keys});
 
   bool removeObject({required BigInt index});
 
@@ -178,6 +214,8 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   void setDesignSystem({required AppDesignSystem system});
 
+  void setFastMode({required bool enabled});
+
   void setScreenLayoutPreference({required AppScreenLayoutPreference pref});
 
   void setSpawnedServer({LocalServerInfo? server});
@@ -186,18 +224,44 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   bool shutdownAndCleanupServer();
 
-  BigInt syncFromGateway();
-
   void updateConfig({required ConnectionConfig config});
+
+  ObjectMetadata uploadFileFromPath({
+    required String key,
+    required String filePath,
+  });
+
+  ObjectMetadata uploadFileFromPathMode({
+    required String key,
+    required String filePath,
+    required bool isSync,
+  });
 
   ObjectMetadata uploadObject({
     required String key,
     required List<int> rawBytes,
   });
 
+  ObjectMetadata uploadObjectMode({
+    required String key,
+    required List<int> rawBytes,
+    required bool isSync,
+  });
+
   ObjectMetadata uploadObjectSync({
     required String key,
     required List<int> rawBytes,
+  });
+
+  ObjectMetadata uploadPayload({
+    required String key,
+    required S3NomiPayload payload,
+  });
+
+  ObjectMetadata uploadPayloadMode({
+    required String key,
+    required S3NomiPayload payload,
+    required bool isSync,
   });
 }
 
@@ -346,6 +410,44 @@ class ConnectionStatus {
           message == other.message &&
           spoolUsedBytes == other.spoolUsedBytes &&
           spoolMaxBytes == other.spoolMaxBytes;
+}
+
+/// Result of the network phase of a gateway sync, applied to the session afterwards.
+class GatewaySnapshot {
+  final List<String> buckets;
+  final List<ObjectMetadata> objects;
+
+  /// True only when `objects` is the complete, successfully fetched remote listing
+  /// (so objects absent from it may be pruned locally).
+  final bool objectsListed;
+  final List<ObjectMetadata> datamapUpdates;
+
+  const GatewaySnapshot({
+    required this.buckets,
+    required this.objects,
+    required this.objectsListed,
+    required this.datamapUpdates,
+  });
+
+  static Future<GatewaySnapshot> default_() =>
+      RustLib.instance.api.crateApiClientGatewaySnapshotDefault();
+
+  @override
+  int get hashCode =>
+      buckets.hashCode ^
+      objects.hashCode ^
+      objectsListed.hashCode ^
+      datamapUpdates.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GatewaySnapshot &&
+          runtimeType == other.runtimeType &&
+          buckets == other.buckets &&
+          objects == other.objects &&
+          objectsListed == other.objectsListed &&
+          datamapUpdates == other.datamapUpdates;
 }
 
 class LocalServerInfo {

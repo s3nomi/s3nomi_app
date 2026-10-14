@@ -48,10 +48,27 @@ pub fn is_endpoint_secure(endpoint: &str) -> bool {
     if lower.starts_with("https://") {
         return true;
     }
-    lower.starts_with("http://127.0.0.1")
-        || lower.starts_with("http://localhost")
-        || lower.starts_with("http://[::1]")
-        || lower.starts_with("http://::1")
+    let Some(rest) = lower.strip_prefix("http://") else {
+        return false;
+    };
+    // Authority ends at the first '/', '?' or '#'; drop any userinfo.
+    let authority = rest.split(|c| c == '/' || c == '?' || c == '#').next().unwrap_or("");
+    if authority.contains('@') {
+        return false;
+    }
+    // Unbracketed "::1" (optionally with a trailing port) is tolerated for legacy configs.
+    if authority == "::1" || authority.starts_with("::1:") {
+        return true;
+    }
+    let host = if let Some(inner) = authority.strip_prefix('[') {
+        match inner.split_once(']') {
+            Some((h, tail)) if tail.is_empty() || tail.starts_with(':') => h,
+            _ => return false,
+        }
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
 }
 
 #[flutter_rust_bridge::frb(sync)]
@@ -501,7 +518,6 @@ pub fn shutdown_and_cleanup_local_server(port: u16, pid: u32) -> Result<bool, St
     Ok(did_stop || port > 0)
 }
 
-#[flutter_rust_bridge::frb(sync)]
 pub fn put_object_sync(
     endpoint: String,
     bucket: String,
@@ -682,8 +698,11 @@ pub fn start_local_s3nomi_gateway(
     let _ = std::fs::write(&env_path, env_content);
 
     // 2. Launch s3nomi daemon
-    let log_file = std::fs::File::create(&log_path).unwrap();
-    let log_file_err = log_file.try_clone().unwrap();
+    let log_file = std::fs::File::create(&log_path)
+        .map_err(|e| format!("Failed to create log file {}: {}", log_path, e))?;
+    let log_file_err = log_file
+        .try_clone()
+        .map_err(|e| format!("Failed to clone log file handle: {}", e))?;
 
     let child = match std::process::Command::new(&s3nomi_bin)
         .arg("--bind")
@@ -712,8 +731,13 @@ pub fn start_local_s3nomi_gateway(
         Err(e) => return Err(format!("Failed to spawn s3nomi process: {}", e)),
     };
 
+    let mut child = child;
     let pid = child.id();
-    let _ = std::fs::write(&pid_path, pid.to_string());
+    if let Err(e) = std::fs::write(&pid_path, pid.to_string()) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("Failed to write PID file {}: {}", pid_path, e));
+    }
 
     let retries: usize = std::env::var("S3NOMI_HEALTH_RETRIES")
         .ok()
@@ -909,6 +933,17 @@ pub fn resolve_screen_mode(width_dp: f64) -> AppScreenMode {
     }
 }
 
+/// Result of the network phase of a gateway sync, applied to the session afterwards.
+#[derive(Debug, Clone, Default)]
+pub struct GatewaySnapshot {
+    pub buckets: Vec<String>,
+    pub objects: Vec<ObjectMetadata>,
+    /// True only when `objects` is the complete, successfully fetched remote listing
+    /// (so objects absent from it may be pruned locally).
+    pub objects_listed: bool,
+    pub datamap_updates: Vec<ObjectMetadata>,
+}
+
 #[flutter_rust_bridge::frb(opaque)]
 pub struct S3nomiSession {
     config: ConnectionConfig,
@@ -921,6 +956,7 @@ pub struct S3nomiSession {
     color_preset: AppColorPreset,
     screen_layout_pref: AppScreenLayoutPreference,
     spawned_server: Option<LocalServerInfo>,
+    fast_mode: bool,
 }
 
 impl S3nomiSession {
@@ -949,7 +985,18 @@ impl S3nomiSession {
             color_preset: AppColorPreset::OceanBlue,
             screen_layout_pref: AppScreenLayoutPreference::Auto,
             spawned_server: None,
+            fast_mode: true,
         }
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn is_fast_mode(&self) -> bool {
+        self.fast_mode
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn set_fast_mode(&mut self, enabled: bool) {
+        self.fast_mode = enabled;
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -972,6 +1019,49 @@ impl S3nomiSession {
     }
 
     #[flutter_rust_bridge::frb(sync)]
+    pub fn upload_payload(
+        &mut self,
+        key: String,
+        payload: &crate::api::payload::S3nomiPayload,
+    ) -> Result<ObjectMetadata, String> {
+        self.upload_payload_mode(key, payload, !self.fast_mode)
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn upload_payload_mode(
+        &mut self,
+        key: String,
+        payload: &crate::api::payload::S3nomiPayload,
+        is_sync: bool,
+    ) -> Result<ObjectMetadata, String> {
+        validate_object_key(&key)?;
+        let clean_key = key.trim().trim_start_matches('/').to_string();
+        self.upload_payload_internal(clean_key, payload.clone(), is_sync)
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn upload_file_from_path(
+        &mut self,
+        key: String,
+        file_path: String,
+    ) -> Result<ObjectMetadata, String> {
+        self.upload_file_from_path_mode(key, file_path, !self.fast_mode)
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn upload_file_from_path_mode(
+        &mut self,
+        key: String,
+        file_path: String,
+        is_sync: bool,
+    ) -> Result<ObjectMetadata, String> {
+        validate_object_key(&key)?;
+        let clean_key = key.trim().trim_start_matches('/').to_string();
+        let payload = crate::api::payload::S3nomiPayload::from_file(&file_path)?;
+        self.upload_payload_internal(clean_key, payload, is_sync)
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
     pub fn upload_object(
         &mut self,
         key: String,
@@ -979,7 +1069,21 @@ impl S3nomiSession {
     ) -> Result<ObjectMetadata, String> {
         validate_object_key(&key)?;
         let clean_key = key.trim().trim_start_matches('/').to_string();
-        self.upload_object_internal(clean_key, raw_bytes, true)
+        let payload = crate::api::payload::S3nomiPayload::new(raw_bytes);
+        self.upload_payload_internal(clean_key, payload, !self.fast_mode)
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn upload_object_mode(
+        &mut self,
+        key: String,
+        raw_bytes: Vec<u8>,
+        is_sync: bool,
+    ) -> Result<ObjectMetadata, String> {
+        validate_object_key(&key)?;
+        let clean_key = key.trim().trim_start_matches('/').to_string();
+        let payload = crate::api::payload::S3nomiPayload::new(raw_bytes);
+        self.upload_payload_internal(clean_key, payload, is_sync)
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -990,13 +1094,83 @@ impl S3nomiSession {
     ) -> Result<ObjectMetadata, String> {
         validate_object_key(&key)?;
         let clean_key = key.trim().trim_start_matches('/').to_string();
-        self.upload_object_internal(clean_key, raw_bytes, true)
+        let payload = crate::api::payload::S3nomiPayload::new(raw_bytes);
+        self.upload_payload_internal(clean_key, payload, true)
     }
 
-    fn upload_object_internal(
+    /// Convenience wrapper (not exposed over FFI) running fetch + apply back to back.
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn update_pending_datamaps(&mut self) -> Result<usize, String> {
+        let updates = self.fetch_pending_datamaps();
+        Ok(self.apply_datamap_updates(updates))
+    }
+
+    /// Network phase: HEADs every object lacking a real datamap. Takes `&self` so
+    /// flutter_rust_bridge only holds a shared read lock during the HTTP calls.
+    pub fn fetch_pending_datamaps(&self) -> Vec<ObjectMetadata> {
+        let http_client = S3HttpClient::new(
+            self.config.endpoint.clone(),
+            self.config.access_key.clone(),
+            self.config.secret_key.clone(),
+        );
+        self.collect_datamap_updates(&http_client)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    fn collect_datamap_updates(&self, http_client: &S3HttpClient) -> Vec<ObjectMetadata> {
+        if !http_client.is_configured() || !is_endpoint_secure(&self.config.endpoint) {
+            return Vec::new();
+        }
+
+        let pending: Vec<&ObjectMetadata> = self
+            .objects
+            .iter()
+            .filter(|o| !o.key.ends_with('/') && (o.data_map == "spooled" || o.data_map.is_empty() || !o.data_map.starts_with("autonomi://")))
+            .collect();
+
+        let mut updates = Vec::new();
+        for obj in pending {
+            if let Ok(head_res) = http_client.head_object(&self.current_bucket, &obj.key) {
+                if !head_res.data_map.is_empty() && head_res.data_map.starts_with("autonomi://") {
+                    let mut updated = obj.clone();
+                    updated.data_map = head_res.data_map;
+                    if head_res.batch_offset > 0 {
+                        updated.batch_offset = head_res.batch_offset;
+                    }
+                    if head_res.file_length > 0 {
+                        updated.file_length = head_res.file_length;
+                    }
+                    updates.push(updated);
+                }
+            }
+        }
+        updates
+    }
+
+    /// Local-state phase; fast, so the write lock is held briefly.
+    /// Returns the number of objects updated.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn apply_datamap_updates(&mut self, updates: Vec<ObjectMetadata>) -> usize {
+        let mut updated_count = 0;
+        for upd in updates {
+            if let Some(obj) = self.objects.iter_mut().find(|o| o.key == upd.key) {
+                obj.data_map = upd.data_map;
+                if upd.batch_offset > 0 {
+                    obj.batch_offset = upd.batch_offset;
+                }
+                if upd.file_length > 0 {
+                    obj.file_length = upd.file_length;
+                }
+                updated_count += 1;
+            }
+        }
+        updated_count
+    }
+
+    fn upload_payload_internal(
         &mut self,
         clean_key: String,
-        raw_bytes: Vec<u8>,
+        mut payload: crate::api::payload::S3nomiPayload,
         is_sync: bool,
     ) -> Result<ObjectMetadata, String> {
         let is_folder = clean_key.ends_with('/');
@@ -1009,10 +1183,11 @@ impl S3nomiSession {
             } else {
                 "MasterVaultPassphrase!2026".to_string()
             };
-            let mut payload = crate::api::payload::S3nomiPayload::new(if raw_bytes.is_empty() { vec![0u8; 1] } else { raw_bytes });
-            payload.encrypt_envelope(&pass)?;
+            if !payload.is_entropy_valid() {
+                payload.encrypt_envelope(&pass)?;
+            }
+            let hash = payload.blake3_digest();
             let enc = payload.into_bytes();
-            let hash = crate::api::payload::S3nomiPayload::new(enc.clone()).blake3_digest();
             let len = enc.len() as u64;
             (enc, hash, len)
         };
@@ -1025,6 +1200,8 @@ impl S3nomiSession {
 
         let mut data_map = if is_folder {
             format!("autonomi://folder-marker/{}", &blake3_hash[..16.min(blake3_hash.len())])
+        } else if !is_sync {
+            "spooled".to_string()
         } else {
             format!("autonomi://datamap/{}/{}", self.current_bucket, &blake3_hash[..12.min(blake3_hash.len())])
         };
@@ -1033,7 +1210,11 @@ impl S3nomiSession {
 
         if http_client.is_configured() && is_endpoint_secure(&self.config.endpoint) {
             let res = http_client.put_object(&self.current_bucket, &clean_key, encrypted_bytes, is_sync)?;
-            data_map = res.data_map;
+            if !res.data_map.is_empty() {
+                data_map = res.data_map;
+            } else if !is_sync {
+                data_map = "spooled".to_string();
+            }
             batch_offset = res.batch_offset;
             file_length = res.file_length;
         }
@@ -1055,7 +1236,6 @@ impl S3nomiSession {
         Ok(meta)
     }
 
-    #[flutter_rust_bridge::frb(sync)]
     pub fn put_object_sync(
         &mut self,
         key: String,
@@ -1069,12 +1249,19 @@ impl S3nomiSession {
         } else {
             let mut buf = vec![0u8; payload_len.min(4096) as usize];
             let hash_bytes = blake3_hash.as_bytes();
-            for (i, b) in buf.iter_mut().enumerate() {
-                *b = hash_bytes[i % hash_bytes.len()].wrapping_add(i as u8);
+            if !hash_bytes.is_empty() {
+                for (i, b) in buf.iter_mut().enumerate() {
+                    *b = hash_bytes[i % hash_bytes.len()].wrapping_add(i as u8);
+                }
+            } else {
+                for (i, b) in buf.iter_mut().enumerate() {
+                    *b = i as u8;
+                }
             }
             buf
         };
-        self.upload_object_internal(clean_key, dummy_bytes, true)
+        let payload = crate::api::payload::S3nomiPayload::new(dummy_bytes);
+        self.upload_payload_internal(clean_key, payload, true)
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -1249,6 +1436,26 @@ impl S3nomiSession {
             }
         }
 
+        let payload = self.download_object_to_payload(trimmed_key.to_string())?;
+        std::fs::write(file_path, payload.get_data())
+            .map_err(|e| format!("Failed to write to {}: {e}", file_path.display()))?;
+
+        Ok(file_path.to_string_lossy().to_string())
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn download_object_to_payload(&self, key: String) -> Result<crate::api::payload::S3nomiPayload, String> {
+        let trimmed_key = key.trim();
+        if trimmed_key.is_empty() {
+            return Err("Object key cannot be empty".to_string());
+        }
+
+        let _ = self
+            .objects
+            .iter()
+            .find(|o| o.key == trimmed_key)
+            .ok_or_else(|| format!("Object '{trimmed_key}' not found in bucket '{}'", self.current_bucket))?;
+
         let http_client = S3HttpClient::new(
             self.config.endpoint.clone(),
             self.config.access_key.clone(),
@@ -1266,16 +1473,9 @@ impl S3nomiSession {
         } else {
             "MasterVaultPassphrase!2026".to_string()
         };
-        let mut payload = crate::api::payload::S3nomiPayload::new(enc_bytes.clone());
-        let content_bytes = match payload.decrypt_envelope(&pass) {
-            Ok(_) => payload.into_bytes(),
-            Err(_) => enc_bytes,
-        };
-
-        std::fs::write(file_path, &content_bytes)
-            .map_err(|e| format!("Failed to write to {}: {e}", file_path.display()))?;
-
-        Ok(file_path.to_string_lossy().to_string())
+        let mut payload = crate::api::payload::S3nomiPayload::new(enc_bytes);
+        let _ = payload.decrypt_envelope(&pass);
+        Ok(payload)
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -1301,7 +1501,7 @@ impl S3nomiSession {
 
     #[flutter_rust_bridge::frb(sync)]
     pub fn add_object(&mut self, item: ObjectMetadata) {
-        self.objects.insert(0, item);
+        self.objects.push(item);
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -1323,43 +1523,90 @@ impl S3nomiSession {
         }
     }
 
-    #[flutter_rust_bridge::frb(sync)]
+    /// Convenience wrapper (not exposed over FFI) running fetch + apply back to back.
+    #[flutter_rust_bridge::frb(ignore)]
     pub fn sync_from_gateway(&mut self) -> Result<usize, String> {
+        let snapshot = self.fetch_gateway_snapshot()?;
+        Ok(self.apply_gateway_snapshot(snapshot))
+    }
+
+    /// Network phase of a gateway sync. Takes `&self` so flutter_rust_bridge only
+    /// holds a shared read lock while HTTP requests are in flight.
+    pub fn fetch_gateway_snapshot(&self) -> Result<GatewaySnapshot, String> {
         let http_client = S3HttpClient::new(
             self.config.endpoint.clone(),
             self.config.access_key.clone(),
             self.config.secret_key.clone(),
         );
         if !http_client.is_configured() || !is_endpoint_secure(&self.config.endpoint) {
-            return Ok(self.objects.len());
+            return Ok(GatewaySnapshot::default());
         }
 
-        if let Ok(buckets) = http_client.list_buckets() {
-            if !buckets.is_empty() {
-                for b in buckets {
-                    if !self.buckets.contains(&b) {
-                        self.buckets.push(b);
-                    }
-                }
-            }
-        }
-
-        if let Ok(records) = http_client.list_objects(&self.current_bucket, "") {
-            for rec in records {
-                if !self.objects.iter().any(|o| o.key == rec.key) {
-                    self.objects.push(ObjectMetadata {
+        let buckets = http_client.list_buckets().unwrap_or_default();
+        let (objects, objects_listed) = match http_client.list_objects(&self.current_bucket, "") {
+            Ok(records) => (
+                records
+                    .into_iter()
+                    .map(|rec| ObjectMetadata {
                         key: rec.key,
                         size_bytes: rec.size_bytes,
                         last_modified_epoch_ms: rec.last_modified,
                         data_map: rec.data_map,
                         batch_offset: rec.batch_offset,
                         file_length: rec.file_length,
-                    });
-                }
+                    })
+                    .collect(),
+                true,
+            ),
+            Err(_) => (Vec::new(), false),
+        };
+        let datamap_updates = self.collect_datamap_updates(&http_client);
+
+        Ok(GatewaySnapshot {
+            buckets,
+            objects,
+            objects_listed,
+            datamap_updates,
+        })
+    }
+
+    /// Local-state phase of a gateway sync; fast, so the write lock is held briefly.
+    /// Returns the resulting number of known objects.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn apply_gateway_snapshot(&mut self, snapshot: GatewaySnapshot) -> usize {
+        for b in snapshot.buckets {
+            if !self.buckets.contains(&b) {
+                self.buckets.push(b);
             }
         }
 
-        Ok(self.objects.len())
+        // Only prune when the remote listing was fully and successfully retrieved;
+        // a failed/skipped listing must never wipe local state.
+        if snapshot.objects_listed {
+            let remote_keys: std::collections::HashSet<&str> =
+                snapshot.objects.iter().map(|o| o.key.as_str()).collect();
+            self.objects.retain(|o| remote_keys.contains(o.key.as_str()));
+        }
+
+        for rec in snapshot.objects {
+            if let Some(existing) = self.objects.iter_mut().find(|o| o.key == rec.key) {
+                if !rec.data_map.is_empty() && (existing.data_map == "spooled" || !existing.data_map.starts_with("autonomi://")) {
+                    existing.data_map = rec.data_map;
+                }
+                if rec.batch_offset > 0 {
+                    existing.batch_offset = rec.batch_offset;
+                }
+                if rec.file_length > 0 {
+                    existing.file_length = rec.file_length;
+                }
+            } else {
+                self.objects.push(rec);
+            }
+        }
+
+        self.apply_datamap_updates(snapshot.datamap_updates);
+
+        self.objects.len()
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -1376,7 +1623,7 @@ impl S3nomiSession {
             prefix.trim_start_matches('/').to_string()
         };
 
-        let mut subfolders = Vec::new();
+        let mut subfolders_set = std::collections::BTreeSet::new();
         let mut files = Vec::new();
 
         for obj in &self.objects {
@@ -1389,16 +1636,14 @@ impl S3nomiSession {
                 if let Some(slash_idx) = remainder.find('/') {
                     let folder_name = &remainder[..=slash_idx];
                     let full_subfolder = format!("{}{}", clean_prefix, folder_name);
-                    if !subfolders.contains(&full_subfolder) {
-                        subfolders.push(full_subfolder);
-                    }
+                    subfolders_set.insert(full_subfolder);
                 } else {
                     files.push(obj.clone());
                 }
             }
         }
 
-        subfolders.sort();
+        let subfolders: Vec<String> = subfolders_set.into_iter().collect();
         files.sort_by(|a, b| a.key.cmp(&b.key));
 
         S3FolderListing {
@@ -1431,7 +1676,7 @@ impl S3nomiSession {
         );
 
         let data_map = if http_client.is_configured() && is_endpoint_secure(&self.config.endpoint) {
-            if let Ok(res) = http_client.put_object(&self.current_bucket, &clean, Vec::new(), true) {
+            if let Ok(res) = http_client.put_object(&self.current_bucket, &clean, Vec::new(), false) {
                 res.data_map
             } else {
                 "autonomi://folder-marker".to_string()
@@ -1455,34 +1700,112 @@ impl S3nomiSession {
         true
     }
 
+    /// Convenience wrapper (not exposed over FFI) running both phases back to back.
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn delete_objects_batch(&mut self, keys: Vec<String>) -> usize {
+        self.delete_remote_objects(keys.clone());
+        self.remove_local_objects(keys)
+    }
+
+    /// Network phase of a batch delete. Takes `&self` so flutter_rust_bridge only
+    /// holds a shared read lock while HTTP requests are in flight, keeping other
+    /// session reads (theme, listings) responsive.
+    pub fn delete_remote_objects(&self, keys: Vec<String>) {
+        if keys.is_empty() {
+            return;
+        }
+
+        let http_client = std::sync::Arc::new(S3HttpClient::new(
+            self.config.endpoint.clone(),
+            self.config.access_key.clone(),
+            self.config.secret_key.clone(),
+        ));
+
+        let current_bucket = self.current_bucket.clone();
+        let is_configured = http_client.is_configured() && is_endpoint_secure(&self.config.endpoint);
+
+        if is_configured {
+            use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+            // Bounded worker pool: at most 16 workers, created once per call,
+            // each pulling the next key from a shared counter.
+            const MAX_WORKERS: usize = 16;
+            let workers = keys.len().min(MAX_WORKERS);
+            let next = AtomicUsize::new(0);
+            let keys_ref = &keys;
+            let client_ref = &http_client;
+            let bucket_ref = &current_bucket;
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    scope.spawn(|| loop {
+                        let i = next.fetch_add(1, AtomicOrdering::Relaxed);
+                        match keys_ref.get(i) {
+                            Some(k) => {
+                                let _ = client_ref.delete_object(bucket_ref, k);
+                            }
+                            None => break,
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    /// Local-state phase of a batch delete; fast, so the write lock is held briefly.
     #[flutter_rust_bridge::frb(sync)]
-    pub fn delete_folder(&mut self, folder_prefix: String) -> usize {
+    pub fn remove_local_objects(&mut self, keys: Vec<String>) -> usize {
+        let key_set: std::collections::HashSet<String> = keys.into_iter().collect();
+        let initial_len = self.objects.len();
+        self.objects.retain(|o| !key_set.contains(&o.key));
+        initial_len - self.objects.len()
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    fn normalize_folder_prefix(folder_prefix: &str) -> Option<String> {
         let mut clean = folder_prefix.trim().trim_start_matches('/').to_string();
         if clean.is_empty() {
-            return 0;
+            return None;
         }
         if !clean.ends_with('/') {
             clean.push('/');
         }
+        Some(clean)
+    }
 
-        let http_client = S3HttpClient::new(
-            self.config.endpoint.clone(),
-            self.config.access_key.clone(),
-            self.config.secret_key.clone(),
-        );
-        let keys_to_delete: Vec<String> = self
+    /// Convenience wrapper (not exposed over FFI) running both phases back to back.
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn delete_folder(&mut self, folder_prefix: String) -> usize {
+        self.delete_folder_remote(folder_prefix.clone());
+        self.remove_local_folder(folder_prefix)
+    }
+
+    /// Network phase of a folder delete. Takes `&self` so flutter_rust_bridge only
+    /// holds a shared read lock while HTTP requests are in flight.
+    pub fn delete_folder_remote(&self, folder_prefix: String) {
+        let Some(clean) = Self::normalize_folder_prefix(&folder_prefix) else {
+            return;
+        };
+
+        let mut keys_to_delete: Vec<String> = self
             .objects
             .iter()
-            .filter(|o| o.key.starts_with(&clean) || o.key == clean)
+            .filter(|o| o.key.starts_with(&clean))
             .map(|o| o.key.clone())
             .collect();
 
-        if http_client.is_configured() && is_endpoint_secure(&self.config.endpoint) {
-            for k in keys_to_delete {
-                let _ = http_client.delete_object(&self.current_bucket, &k);
-            }
+        if keys_to_delete.is_empty() {
+            keys_to_delete.push(clean);
         }
 
+        self.delete_remote_objects(keys_to_delete);
+    }
+
+    /// Local-state phase of a folder delete; fast, so the write lock is held briefly.
+    /// Returns the number of local objects removed.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn remove_local_folder(&mut self, folder_prefix: String) -> usize {
+        let Some(clean) = Self::normalize_folder_prefix(&folder_prefix) else {
+            return 0;
+        };
         let initial_len = self.objects.len();
         self.objects.retain(|o| !o.key.starts_with(&clean));
         initial_len - self.objects.len()
@@ -2011,6 +2334,11 @@ mod tests {
         assert!(is_endpoint_secure("http://[::1]:8080"));
         assert!(is_endpoint_secure("http://::1:8080"));
         assert!(!is_endpoint_secure("http://remote.insecure.gateway.org:8080"));
+        assert!(!is_endpoint_secure("http://127.0.0.1.attacker.com"));
+        assert!(!is_endpoint_secure("http://localhost.attacker.com:80"));
+        assert!(!is_endpoint_secure("http://127.0.0.1@attacker.com"));
+        assert!(!is_endpoint_secure("http://[::1].attacker.com"));
+        assert!(is_endpoint_secure("http://127.0.0.1/path"));
     }
 
     #[test]
@@ -2407,8 +2735,42 @@ mod tests {
     }
 
     #[test]
+    fn test_put_object_sync_empty_hash_does_not_panic() {
+        let mut session = S3nomiSession::new(ConnectionConfig::default_config());
+        let meta = session.put_object_sync("file.bin".into(), 100, String::new()).unwrap();
+        assert_eq!(meta.key, "file.bin");
+    }
+
+    #[test]
+    fn test_apply_gateway_snapshot_prunes_only_when_listed() {
+        let obj = |k: &str| ObjectMetadata {
+            key: k.into(),
+            size_bytes: 1,
+            last_modified_epoch_ms: 0,
+            data_map: "autonomi://x".into(),
+            batch_offset: 0,
+            file_length: 1,
+        };
+        let mut session = S3nomiSession::new(ConnectionConfig::default_config());
+        session.add_object(obj("keep"));
+        session.add_object(obj("ghost"));
+
+        // Unlisted snapshot must not prune.
+        session.apply_gateway_snapshot(GatewaySnapshot::default());
+        assert_eq!(session.list_objects().len(), 2);
+
+        session.apply_gateway_snapshot(GatewaySnapshot {
+            objects: vec![obj("keep")],
+            objects_listed: true,
+            ..GatewaySnapshot::default()
+        });
+        let keys: Vec<String> = session.list_objects().into_iter().map(|o| o.key).collect();
+        assert_eq!(keys, vec!["keep".to_string()]);
+    }
+
+    #[test]
     fn test_session_s3_network_operations() {
-        let list_xml = r#"<ListBucketResult><Contents><Key>remote1.pdf</Key><Size>512</Size><ETag>"e1"</ETag></Contents></ListBucketResult>"#;
+        let list_xml = r#"<ListBucketResult><Contents><Key>remote1.pdf</Key><Size>512</Size><ETag>"e1"</ETag></Contents><Contents><Key>sync_doc.pdf</Key><Size>14</Size><ETag>"put-etag"</ETag></Contents></ListBucketResult>"#;
         let list_b_xml = r#"<ListAllMyBucketsResult><Buckets><Bucket><Name>remote-b</Name></Bucket></Buckets></ListAllMyBucketsResult>"#;
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2618,5 +2980,182 @@ mod tests {
         let meta_updated = session.put_object_sync("docs/".into(), 0, "updated1234567890123456".into()).unwrap();
         assert_eq!(session.list_objects().len(), 1);
         assert!(meta_updated.data_map.starts_with("autonomi://folder-marker/"));
+    }
+
+    #[test]
+    fn test_client_fast_mode_and_upload_mode() {
+        let mut session = S3nomiSession::new(ConnectionConfig::default_config());
+        assert!(session.is_fast_mode());
+        session.set_fast_mode(false);
+        assert!(!session.is_fast_mode());
+
+        // upload_object_mode with sync
+        let meta_sync = session.upload_object_mode("sync_file.txt".into(), b"data".to_vec(), true).unwrap();
+        assert_eq!(meta_sync.key, "sync_file.txt");
+
+        // upload_object_mode with async
+        let meta_async = session.upload_object_mode("async_file.txt".into(), b"data".to_vec(), false).unwrap();
+        assert_eq!(meta_async.key, "async_file.txt");
+    }
+
+    #[test]
+    fn test_client_update_pending_datamaps_and_sync() {
+        // Unconfigured endpoint returns Ok(0)
+        let mut unconfigured = S3nomiSession::new(ConnectionConfig {
+            endpoint: "invalid-url".into(),
+            ..ConnectionConfig::default_config()
+        });
+        assert_eq!(unconfigured.update_pending_datamaps().unwrap(), 0);
+
+        // No pending keys
+        let mut empty_session = S3nomiSession::new(ConnectionConfig::default_config());
+        assert_eq!(empty_session.update_pending_datamaps().unwrap(), 0);
+
+        // Mock server with HEAD returning confirmed datamap, and list_objects returning updated metadata
+        let list_xml = r#"<ListBucketResult><Contents><Key>spooled.dat</Key><Size>200</Size><ETag>"e1"</ETag></Contents><Contents><Key>new_item.dat</Key><Size>300</Size><ETag>"e2"</ETag></Contents></ListBucketResult>"#;
+        let list_buckets_xml = r#"<ListAllMyBucketsResult><Buckets><Bucket><Name>test-bucket</Name></Bucket><Bucket><Name>discovered-bucket</Name></Bucket></Buckets></ListAllMyBucketsResult>"#;
+
+        let (ep, _tx) = crate::s3_client::tests::spawn_mock_s3_server(vec![
+            // HEAD for spooled.dat
+            (200, vec![
+                ("etag", "\"etag123\""),
+                ("x-amz-meta-datamap", "autonomi://confirmed-datamap-hash"),
+                ("x-amz-meta-batch-offset", "512"),
+                ("x-amz-meta-file-length", "1024"),
+            ], vec![]),
+            // list_buckets for sync_from_gateway
+            (200, vec![], list_buckets_xml.as_bytes().to_vec()),
+            // list_objects for sync_from_gateway
+            (200, vec![("x-amz-meta-datamap", "autonomi://datamap-item")], list_xml.as_bytes().to_vec()),
+        ]);
+
+        let mut session = S3nomiSession::new(ConnectionConfig {
+            endpoint: ep,
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            bucket: "test-bucket".into(),
+            ..ConnectionConfig::default_config()
+        });
+
+        session.add_object(ObjectMetadata {
+            key: "spooled.dat".into(),
+            size_bytes: 200,
+            last_modified_epoch_ms: 1000,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 200,
+        });
+
+        let updated = session.update_pending_datamaps().unwrap();
+        assert_eq!(updated, 1);
+        assert_eq!(session.list_objects()[0].data_map, "autonomi://confirmed-datamap-hash");
+        assert_eq!(session.list_objects()[0].batch_offset, 512);
+        assert_eq!(session.list_objects()[0].file_length, 1024);
+
+        // sync_from_gateway updates existing and discovers new objects/buckets
+        let count = session.sync_from_gateway().unwrap();
+        assert_eq!(count, 2);
+        assert!(session.list_buckets().contains(&"discovered-bucket".to_string()));
+    }
+
+    #[test]
+    fn test_client_download_fallback_and_remove_object() {
+        let raw_bytes = b"plain non-envelope content".to_vec();
+        let (ep, _tx) = crate::s3_client::tests::spawn_mock_s3_server(vec![
+            // GET object
+            (200, vec![], raw_bytes.clone()),
+            // DELETE object
+            (204, vec![], vec![]),
+        ]);
+
+        let mut session = S3nomiSession::new(ConnectionConfig {
+            endpoint: ep,
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            bucket: "b1".into(),
+            passphrase: "CustomPassphrase!123".into(),
+            ..ConnectionConfig::default_config()
+        });
+
+        session.add_object(ObjectMetadata {
+            key: "data.raw".into(),
+            size_bytes: raw_bytes.len() as u64,
+            last_modified_epoch_ms: 1000,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: raw_bytes.len() as u64,
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!("s3nomi_nested_{}", std::process::id()));
+        let target_file = tmp_dir.join("subfolder1").join("subfolder2").join("out.raw");
+
+        // download_object_to_path creates parent directory and falls back to raw bytes when decryption fails
+        let saved_path = session.download_object_to_path("data.raw".into(), target_file.to_string_lossy().to_string()).unwrap();
+        assert!(std::path::Path::new(&saved_path).exists());
+        assert_eq!(std::fs::read(&saved_path).unwrap(), raw_bytes);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        // Empty key error
+        assert!(session.download_object_to_downloads_folder("".into()).is_err());
+
+        // remove_object in-bounds calls gateway delete and removes from list
+        assert!(session.remove_object(0));
+        assert_eq!(session.list_objects().len(), 0);
+
+        // remove_object out-of-bounds returns false
+        assert!(!session.remove_object(999));
+    }
+
+    #[test]
+    fn test_server_helpers_edge_cases() {
+        assert!(!is_local_s3nomi_running(0));
+        assert!(!is_local_s3nomi_running(1));
+        assert_eq!(stop_local_s3nomi_gateway(0).unwrap(), false);
+    }
+
+    #[test]
+    fn test_zero_copy_payload_and_file_uploads_and_downloads() {
+        let mut session = S3nomiSession::new(ConnectionConfig::default_config());
+
+        // 1. Upload via S3nomiPayload handle
+        let raw = b"Zero-copy FFI payload content test 2026!";
+        let payload = crate::api::payload::S3nomiPayload::new(raw.to_vec());
+        let meta1 = session.upload_payload("payload_test.txt".into(), &payload).unwrap();
+        assert_eq!(meta1.key, "payload_test.txt");
+        assert_eq!(session.list_objects().len(), 1);
+
+        // Upload already-encrypted payload via upload_payload_mode
+        let mut enc_payload = crate::api::payload::S3nomiPayload::new(raw.to_vec());
+        enc_payload.encrypt_envelope("MasterVaultPassphrase!2026").unwrap();
+        let meta_enc = session.upload_payload_mode("enc_payload.bin".into(), &enc_payload, false).unwrap();
+        assert_eq!(meta_enc.key, "enc_payload.bin");
+        assert_eq!(session.list_objects().len(), 2);
+
+        // 2. Upload directly from file path on disk
+        let temp_dir = std::env::temp_dir();
+        let test_file = temp_dir.join("zero_copy_upload_source.txt");
+        std::fs::write(&test_file, b"Direct disk-to-S3 upload content without FFI copying!").unwrap();
+
+        let meta2 = session.upload_file_from_path("disk_upload.txt".into(), test_file.to_string_lossy().to_string()).unwrap();
+        assert_eq!(meta2.key, "disk_upload.txt");
+        assert_eq!(session.list_objects().len(), 3);
+
+        // upload_file_from_path_mode with sync=true
+        let meta3 = session.upload_file_from_path_mode("disk_upload_sync.txt".into(), test_file.to_string_lossy().to_string(), true).unwrap();
+        assert_eq!(meta3.key, "disk_upload_sync.txt");
+        assert_eq!(session.list_objects().len(), 4);
+
+        // Error branches for upload_file_from_path
+        assert!(session.upload_file_from_path("bad.txt".into(), "/tmp/nonexistent_file_xyz987.bin".into()).is_err());
+        assert!(session.upload_file_from_path("   ".into(), test_file.to_string_lossy().to_string()).is_err());
+        assert!(session.upload_file_from_path_mode("bad_key\0.txt".into(), test_file.to_string_lossy().to_string(), false).is_err());
+        assert!(session.upload_payload("bad_key\0.txt".into(), &payload).is_err());
+
+        let _ = std::fs::remove_file(&test_file);
+
+        // 3. download_object_to_payload error branches
+        assert!(session.download_object_to_payload("".into()).is_err());
+        assert!(session.download_object_to_payload("non_existent.txt".into()).is_err());
+        assert!(session.download_object_to_payload("payload_test.txt".into()).is_err()); // unconfigured endpoint
     }
 }

@@ -6,7 +6,7 @@ use zeroize::Zeroize;
 /// In-memory payload buffer held entirely on the Rust heap (or WASM linear memory).
 /// Wrapped as RustAutoOpaque so that large file chunks, ciphertexts, and buffers
 /// never get duplicated or moved across the Web/WASM FFI boundary by value.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 #[frb(opaque)]
 pub struct S3nomiPayload {
     data: Vec<u8>,
@@ -170,7 +170,8 @@ impl S3nomiPayload {
     #[frb(sync)]
     pub fn encrypt_envelope(&mut self, passphrase: &str) -> Result<(), String> {
         let nonce = self.encrypt_with_passphrase(passphrase)?;
-        let mut full = nonce.to_vec();
+        let mut full = Vec::with_capacity(12 + self.data.len());
+        full.extend_from_slice(&nonce);
         full.append(&mut self.data);
         self.data = full;
         Ok(())
@@ -186,6 +187,43 @@ impl S3nomiPayload {
         nonce.copy_from_slice(&self.data[..12]);
         self.data.drain(..12);
         self.decrypt_with_passphrase(passphrase, nonce)
+    }
+
+    /// Create a new payload by reading a file directly from the filesystem on the Rust side,
+    /// avoiding moving any bytes across the Dart/FFI bridge.
+    #[frb(sync)]
+    pub fn from_file(file_path: &str) -> Result<Self, String> {
+        let trimmed = file_path.trim();
+        if trimmed.is_empty() {
+            return Err("File path cannot be empty".to_string());
+        }
+        if trimmed.contains("..") {
+            return Err("Path traversal error: file path cannot contain '..' segments".to_string());
+        }
+        if trimmed.contains('\0') {
+            return Err("Path traversal error: file path cannot contain null bytes".to_string());
+        }
+        let path = std::path::Path::new(trimmed);
+        if !path.exists() {
+            return Err(format!("File does not exist: {trimmed}"));
+        }
+        let metadata = std::fs::metadata(path)
+            .map_err(|e| format!("Failed to read metadata for {trimmed}: {e}"))?;
+        if metadata.len() > 100 * 1024 * 1024 {
+            return Err(format!(
+                "File size ({} MB) exceeds maximum permitted allocation of 100 MB",
+                metadata.len() / (1024 * 1024)
+            ));
+        }
+        let data = std::fs::read(path)
+            .map_err(|e| format!("Failed to read file {trimmed}: {e}"))?;
+        Ok(Self { data })
+    }
+
+    /// Read-only access to inner data for internal Rust engine usage.
+    #[frb(ignore)]
+    pub fn get_data(&self) -> &[u8] {
+        &self.data
     }
 
     /// Extract raw bytes to Dart only when explicitly needed.
@@ -389,6 +427,34 @@ mod tests {
         // Payload too short
         let mut too_short = S3nomiPayload::new(vec![1, 2, 3]);
         assert!(too_short.decrypt_envelope(pass).is_err());
+    }
+
+    #[test]
+    fn test_from_file_and_get_data_branches() {
+        // 1. Empty path
+        assert!(S3nomiPayload::from_file("   ").is_err());
+
+        // 2. Path traversal '..'
+        assert!(S3nomiPayload::from_file("../secret.txt").is_err());
+
+        // 3. Null byte
+        assert!(S3nomiPayload::from_file("file\0.txt").is_err());
+
+        // 4. Nonexistent file
+        assert!(S3nomiPayload::from_file("/tmp/nonexistent_file_s3nomi_test_xyz123.bin").is_err());
+
+        // 5. Valid file
+        let temp_dir = std::env::temp_dir();
+        let test_file = temp_dir.join("s3nomi_zero_copy_test.txt");
+        let content = b"Zero copy FFI payload test data 2026!";
+        std::fs::write(&test_file, content).expect("write test file");
+
+        let payload = S3nomiPayload::from_file(&test_file.to_string_lossy()).expect("from_file");
+        assert_eq!(payload.len(), content.len());
+        assert_eq!(payload.get_data(), content);
+        assert_eq!(payload.into_bytes(), content.to_vec());
+
+        let _ = std::fs::remove_file(&test_file);
     }
 }
 

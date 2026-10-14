@@ -118,6 +118,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DrmViewportFrame dco_decode_box_autoadd_drm_viewport_frame(dynamic raw);
 
   @protected
+  GatewaySnapshot dco_decode_box_autoadd_gateway_snapshot(dynamic raw);
+
+  @protected
   LocalServerInfo dco_decode_box_autoadd_local_server_info(dynamic raw);
 
   @protected
@@ -151,6 +154,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ForensicVerificationResult dco_decode_forensic_verification_result(
     dynamic raw,
   );
+
+  @protected
+  GatewaySnapshot dco_decode_gateway_snapshot(dynamic raw);
 
   @protected
   int dco_decode_i_32(dynamic raw);
@@ -323,6 +329,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  GatewaySnapshot sse_decode_box_autoadd_gateway_snapshot(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   LocalServerInfo sse_decode_box_autoadd_local_server_info(
     SseDeserializer deserializer,
   );
@@ -362,6 +373,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ForensicVerificationResult sse_decode_forensic_verification_result(
     SseDeserializer deserializer,
   );
+
+  @protected
+  GatewaySnapshot sse_decode_gateway_snapshot(SseDeserializer deserializer);
 
   @protected
   int sse_decode_i_32(SseDeserializer deserializer);
@@ -564,6 +578,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_gateway_snapshot(
+    GatewaySnapshot self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_local_server_info(
     LocalServerInfo self,
     SseSerializer serializer,
@@ -617,6 +637,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_forensic_verification_result(
     ForensicVerificationResult self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_gateway_snapshot(
+    GatewaySnapshot self,
     SseSerializer serializer,
   );
 

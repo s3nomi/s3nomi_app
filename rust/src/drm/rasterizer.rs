@@ -342,4 +342,24 @@ pub fn test_fn() -> bool {
         // Dark and light outputs must differ substantially
         assert_ne!(out_dark.pixels[idx], out_light.pixels[idx]);
     }
+
+    #[test]
+    fn test_rasterizer_edge_cases_and_tabs() {
+        let rasterizer = DrmRasterizer::new();
+        let palette = DrmCodePalette::for_preset(None, true);
+
+        // Empty code
+        let empty_out = rasterizer.render_viewport("".to_string(), "t1", 100, 0, 400, 200, 14.0, &palette);
+        assert_eq!(empty_out.total_lines, 0);
+
+        // Tabs and spaces
+        let tabbed_code = "\t\tlet x = 10;\n    let y = 20;".to_string();
+        let tab_out = rasterizer.render_viewport(tabbed_code, "tenant", 12345, 0, 500, 250, 14.0, &palette);
+        assert_eq!(tab_out.total_lines, 2);
+
+        // Very small viewport (height <= line_height + 8)
+        let small_out = rasterizer.render_viewport("fn small() {}".to_string(), "t", 1, 0, 80, 16, 12.0, &palette);
+        assert_eq!(small_out.width, 80);
+        assert_eq!(small_out.height, 16);
+    }
 }

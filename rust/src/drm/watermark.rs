@@ -224,4 +224,44 @@ mod tests {
         assert_eq!(extracted.timestamp, ts);
         assert!(extracted.verified);
     }
+
+    #[test]
+    fn test_watermark_from_bytes_error_branches() {
+        // Too short
+        let short = vec![0u8; 10];
+        let err1 = WatermarkPayload::from_bytes(&short);
+        assert!(err1.is_err());
+        assert!(err1.unwrap_err().contains("Payload too short"));
+
+        // Invalid magic prefix
+        let mut bad_magic = vec![0u8; 30];
+        bad_magic[0..4].copy_from_slice(b"BAD!");
+        let err2 = WatermarkPayload::from_bytes(&bad_magic);
+        assert!(err2.is_err());
+        assert!(err2.unwrap_err().contains("Invalid watermark magic"));
+
+        // Truncated tenant string
+        let mut truncated = vec![0u8; 25];
+        truncated[0..4].copy_from_slice(WATERMARK_MAGIC);
+        truncated[4] = 0;
+        truncated[5] = 100; // says tenant is 100 bytes long, but total is only 25
+        let err3 = WatermarkPayload::from_bytes(&truncated);
+        assert!(err3.is_err());
+        assert!(err3.unwrap_err().contains("Truncated watermark"));
+    }
+
+    #[test]
+    fn test_extract_forensic_watermark_error_branches() {
+        // Too small (< 256 pixels)
+        let small_pixels = vec![0u8; 100 * 4];
+        let err1 = extract_forensic_watermark(&small_pixels, 10, 10);
+        assert!(err1.is_err());
+        assert!(err1.unwrap_err().contains("Pixel buffer too small"));
+
+        // Normal size but no valid watermark
+        let blank_pixels = vec![0u8; 20 * 20 * 4];
+        let err2 = extract_forensic_watermark(&blank_pixels, 20, 20);
+        assert!(err2.is_err());
+        assert!(err2.unwrap_err().contains("No valid forensic watermark found"));
+    }
 }

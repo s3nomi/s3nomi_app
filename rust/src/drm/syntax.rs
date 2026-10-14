@@ -606,4 +606,22 @@ mod tests {
         assert_eq!(light_mono.plain, RgbaColor(0, 0, 0, 255));
         assert!((light_mono.plain.contrast_ratio(&light_mono.bg) - 21.0).abs() < 0.1);
     }
+
+    #[test]
+    fn test_syntax_kind_color_and_escaped_tokens() {
+        assert_eq!(SyntaxKind::Keyword.color(), SyntaxKind::Keyword.resolve_color(&DrmCodePalette::for_preset(None, true)));
+        assert_eq!(SyntaxKind::StringLiteral.color(), SyntaxKind::StringLiteral.resolve_color(&DrmCodePalette::for_preset(None, true)));
+
+        // Escaped string
+        let spans_str = tokenize_line("let s = \"hello \\\"world\\\" end\";");
+        let str_span = spans_str.iter().find(|s| s.kind == SyntaxKind::StringLiteral).expect("string literal found");
+        assert_eq!(str_span.text, "\"hello \\\"world\\\" end\"");
+
+        // Char literals
+        let spans_char = tokenize_line("let c = 'x'; let esc = '\\'';");
+        let char_spans: Vec<_> = spans_char.iter().filter(|s| s.kind == SyntaxKind::StringLiteral).collect();
+        assert_eq!(char_spans.len(), 2);
+        assert_eq!(char_spans[0].text, "'x'");
+        assert_eq!(char_spans[1].text, "'\\''");
+    }
 }

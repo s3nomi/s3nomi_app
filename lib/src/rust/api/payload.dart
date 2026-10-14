@@ -8,7 +8,8 @@ import '../frb_generated.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `fmt`
+// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `get_data`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiPayload>>
 abstract class S3NomiPayload implements RustOpaqueInterface {
@@ -50,6 +51,13 @@ abstract class S3NomiPayload implements RustOpaqueInterface {
   /// Returns the 12-byte nonce (which must be stored alongside the ciphertext),
   /// and securely zeroizes the derived key in memory.
   U8Array12 encryptWithPassphrase({required String passphrase});
+
+  /// Create a new payload by reading a file directly from the filesystem on the Rust side,
+  /// avoiding moving any bytes across the Dart/FFI bridge.
+  static S3NomiPayload fromFile({required String filePath}) => RustLib
+      .instance
+      .api
+      .crateApiPayloadS3NomiPayloadFromFile(filePath: filePath);
 
   /// Generates a cryptographically secure 96-bit (12-byte) nonce using CSPRNG.
   static U8Array12 generateNonce() =>

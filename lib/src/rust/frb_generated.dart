@@ -72,7 +72,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 98078313;
+  int get rustContentHash => 1945690678;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -129,6 +129,10 @@ abstract class RustLibApi extends BaseApi {
     required String passphrase,
   });
 
+  S3NomiPayload crateApiPayloadS3NomiPayloadFromFile({
+    required String filePath,
+  });
+
   U8Array12 crateApiPayloadS3NomiPayloadGenerateNonce();
 
   Uint8List crateApiPayloadS3NomiPayloadIntoBytes({
@@ -168,6 +172,16 @@ abstract class RustLibApi extends BaseApi {
     required ObjectMetadata item,
   });
 
+  BigInt crateApiClientS3NomiSessionApplyDatamapUpdates({
+    required S3NomiSession that,
+    required List<ObjectMetadata> updates,
+  });
+
+  BigInt crateApiClientS3NomiSessionApplyGatewaySnapshot({
+    required S3NomiSession that,
+    required GatewaySnapshot snapshot,
+  });
+
   bool crateApiClientS3NomiSessionCreateFolder({
     required S3NomiSession that,
     required String folderPath,
@@ -182,9 +196,14 @@ abstract class RustLibApi extends BaseApi {
     required String name,
   });
 
-  BigInt crateApiClientS3NomiSessionDeleteFolder({
+  Future<void> crateApiClientS3NomiSessionDeleteFolderRemote({
     required S3NomiSession that,
     required String folderPrefix,
+  });
+
+  Future<void> crateApiClientS3NomiSessionDeleteRemoteObjects({
+    required S3NomiSession that,
+    required List<String> keys,
   });
 
   String crateApiClientS3NomiSessionDownloadObjectToDownloadsFolder({
@@ -196,6 +215,19 @@ abstract class RustLibApi extends BaseApi {
     required S3NomiSession that,
     required String key,
     required String targetPath,
+  });
+
+  S3NomiPayload crateApiClientS3NomiSessionDownloadObjectToPayload({
+    required S3NomiSession that,
+    required String key,
+  });
+
+  Future<GatewaySnapshot> crateApiClientS3NomiSessionFetchGatewaySnapshot({
+    required S3NomiSession that,
+  });
+
+  Future<List<ObjectMetadata>> crateApiClientS3NomiSessionFetchPendingDatamaps({
+    required S3NomiSession that,
   });
 
   AppColorPreset crateApiClientS3NomiSessionGetColorPreset({
@@ -227,6 +259,8 @@ abstract class RustLibApi extends BaseApi {
     required S3NomiSession that,
   });
 
+  bool crateApiClientS3NomiSessionIsFastMode({required S3NomiSession that});
+
   List<String> crateApiClientS3NomiSessionListBuckets({
     required S3NomiSession that,
   });
@@ -244,11 +278,21 @@ abstract class RustLibApi extends BaseApi {
     required ConnectionConfig config,
   });
 
-  ObjectMetadata crateApiClientS3NomiSessionPutObjectSync({
+  Future<ObjectMetadata> crateApiClientS3NomiSessionPutObjectSync({
     required S3NomiSession that,
     required String key,
     required BigInt payloadLen,
     required String blake3Hash,
+  });
+
+  BigInt crateApiClientS3NomiSessionRemoveLocalFolder({
+    required S3NomiSession that,
+    required String folderPrefix,
+  });
+
+  BigInt crateApiClientS3NomiSessionRemoveLocalObjects({
+    required S3NomiSession that,
+    required List<String> keys,
   });
 
   bool crateApiClientS3NomiSessionRemoveObject({
@@ -276,6 +320,11 @@ abstract class RustLibApi extends BaseApi {
     required AppDesignSystem system,
   });
 
+  void crateApiClientS3NomiSessionSetFastMode({
+    required S3NomiSession that,
+    required bool enabled,
+  });
+
   void crateApiClientS3NomiSessionSetScreenLayoutPreference({
     required S3NomiSession that,
     required AppScreenLayoutPreference pref,
@@ -295,13 +344,22 @@ abstract class RustLibApi extends BaseApi {
     required S3NomiSession that,
   });
 
-  BigInt crateApiClientS3NomiSessionSyncFromGateway({
-    required S3NomiSession that,
-  });
-
   void crateApiClientS3NomiSessionUpdateConfig({
     required S3NomiSession that,
     required ConnectionConfig config,
+  });
+
+  ObjectMetadata crateApiClientS3NomiSessionUploadFileFromPath({
+    required S3NomiSession that,
+    required String key,
+    required String filePath,
+  });
+
+  ObjectMetadata crateApiClientS3NomiSessionUploadFileFromPathMode({
+    required S3NomiSession that,
+    required String key,
+    required String filePath,
+    required bool isSync,
   });
 
   ObjectMetadata crateApiClientS3NomiSessionUploadObject({
@@ -310,10 +368,30 @@ abstract class RustLibApi extends BaseApi {
     required List<int> rawBytes,
   });
 
+  ObjectMetadata crateApiClientS3NomiSessionUploadObjectMode({
+    required S3NomiSession that,
+    required String key,
+    required List<int> rawBytes,
+    required bool isSync,
+  });
+
   ObjectMetadata crateApiClientS3NomiSessionUploadObjectSync({
     required S3NomiSession that,
     required String key,
     required List<int> rawBytes,
+  });
+
+  ObjectMetadata crateApiClientS3NomiSessionUploadPayload({
+    required S3NomiSession that,
+    required String key,
+    required S3NomiPayload payload,
+  });
+
+  ObjectMetadata crateApiClientS3NomiSessionUploadPayloadMode({
+    required S3NomiSession that,
+    required String key,
+    required S3NomiPayload payload,
+    required bool isSync,
   });
 
   StorageQuotaInfo crateApiClientCalculateQuota({
@@ -339,6 +417,8 @@ abstract class RustLibApi extends BaseApi {
   });
 
   String crateApiClientFormatBytes({required BigInt bytes});
+
+  Future<GatewaySnapshot> crateApiClientGatewaySnapshotDefault();
 
   List<ColorPresetDetails> crateApiClientGetAllPresetDetails();
 
@@ -377,7 +457,7 @@ abstract class RustLibApi extends BaseApi {
     required String body,
   });
 
-  ObjectMetadata crateApiClientPutObjectSync({
+  Future<ObjectMetadata> crateApiClientPutObjectSync({
     required String endpoint,
     required String bucket,
     required String key,
@@ -385,7 +465,7 @@ abstract class RustLibApi extends BaseApi {
     required String blake3Hash,
   });
 
-  DrmViewportFrame crateApiDrmRenderDrmViewportFromCode({
+  Future<DrmViewportFrame> crateApiDrmRenderDrmViewportFromCode({
     required String code,
     required String tenantId,
     required BigInt lineOffset,
@@ -396,7 +476,7 @@ abstract class RustLibApi extends BaseApi {
     bool? isDark,
   });
 
-  DrmViewportFrame crateApiDrmRenderDrmViewportFromVault({
+  Future<DrmViewportFrame> crateApiDrmRenderDrmViewportFromVault({
     required String filePath,
     required String tenantId,
     required BigInt lineOffset,
@@ -764,12 +844,41 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  S3NomiPayload crateApiPayloadS3NomiPayloadFromFile({
+    required String filePath,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(filePath, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 10)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData:
+              sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiPayload,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiPayloadS3NomiPayloadFromFileConstMeta,
+        argValues: [filePath],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPayloadS3NomiPayloadFromFileConstMeta =>
+      const TaskConstMeta(
+        debugName: "S3NomiPayload_from_file",
+        argNames: ["filePath"],
+      );
+
+  @override
   U8Array12 crateApiPayloadS3NomiPayloadGenerateNonce() {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 10)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 11)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_u_8_array_12,
@@ -800,7 +909,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 11)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 12)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_prim_u_8_strict,
@@ -829,7 +938,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 12)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 13)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -860,7 +969,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 13)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -889,7 +998,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_usize,
@@ -912,7 +1021,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_list_prim_u_8_loose(data, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 16)!;
         },
         codec: SseCodec(
           decodeSuccessData:
@@ -936,7 +1045,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_usize(len, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 16)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 17)!;
         },
         codec: SseCodec(
           decodeSuccessData:
@@ -972,7 +1081,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
           sse_encode_usize(offset, serializer);
           sse_encode_usize(length, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 17)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 18)!;
         },
         codec: SseCodec(
           decodeSuccessData:
@@ -1006,7 +1115,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_String(osName, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 18)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 19)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_app_design_system,
@@ -1039,7 +1148,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_String(name, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 19)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 20)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -1072,7 +1181,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_box_autoadd_object_metadata(item, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 20)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 21)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1092,6 +1201,72 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  BigInt crateApiClientS3NomiSessionApplyDatamapUpdates({
+    required S3NomiSession that,
+    required List<ObjectMetadata> updates,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
+            that,
+            serializer,
+          );
+          sse_encode_list_object_metadata(updates, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 22)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_usize,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClientS3NomiSessionApplyDatamapUpdatesConstMeta,
+        argValues: [that, updates],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClientS3NomiSessionApplyDatamapUpdatesConstMeta =>
+      const TaskConstMeta(
+        debugName: "S3NomiSession_apply_datamap_updates",
+        argNames: ["that", "updates"],
+      );
+
+  @override
+  BigInt crateApiClientS3NomiSessionApplyGatewaySnapshot({
+    required S3NomiSession that,
+    required GatewaySnapshot snapshot,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
+            that,
+            serializer,
+          );
+          sse_encode_box_autoadd_gateway_snapshot(snapshot, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 23)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_usize,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClientS3NomiSessionApplyGatewaySnapshotConstMeta,
+        argValues: [that, snapshot],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClientS3NomiSessionApplyGatewaySnapshotConstMeta =>
+      const TaskConstMeta(
+        debugName: "S3NomiSession_apply_gateway_snapshot",
+        argNames: ["that", "snapshot"],
+      );
+
+  @override
   bool crateApiClientS3NomiSessionCreateFolder({
     required S3NomiSession that,
     required String folderPath,
@@ -1105,7 +1280,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_String(folderPath, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 21)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 24)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -1136,7 +1311,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 22)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 25)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -1169,7 +1344,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_String(name, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 23)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 26)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -1189,36 +1364,79 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  BigInt crateApiClientS3NomiSessionDeleteFolder({
+  Future<void> crateApiClientS3NomiSessionDeleteFolderRemote({
     required S3NomiSession that,
     required String folderPrefix,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
             that,
             serializer,
           );
           sse_encode_String(folderPrefix, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 24)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 27,
+            port: port_,
+          );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_usize,
+          decodeSuccessData: sse_decode_unit,
           decodeErrorData: null,
         ),
-        constMeta: kCrateApiClientS3NomiSessionDeleteFolderConstMeta,
+        constMeta: kCrateApiClientS3NomiSessionDeleteFolderRemoteConstMeta,
         argValues: [that, folderPrefix],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiClientS3NomiSessionDeleteFolderConstMeta =>
+  TaskConstMeta get kCrateApiClientS3NomiSessionDeleteFolderRemoteConstMeta =>
       const TaskConstMeta(
-        debugName: "S3NomiSession_delete_folder",
+        debugName: "S3NomiSession_delete_folder_remote",
         argNames: ["that", "folderPrefix"],
+      );
+
+  @override
+  Future<void> crateApiClientS3NomiSessionDeleteRemoteObjects({
+    required S3NomiSession that,
+    required List<String> keys,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
+            that,
+            serializer,
+          );
+          sse_encode_list_String(keys, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 28,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClientS3NomiSessionDeleteRemoteObjectsConstMeta,
+        argValues: [that, keys],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClientS3NomiSessionDeleteRemoteObjectsConstMeta =>
+      const TaskConstMeta(
+        debugName: "S3NomiSession_delete_remote_objects",
+        argNames: ["that", "keys"],
       );
 
   @override
@@ -1235,7 +1453,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_String(key, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 25)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 29)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -1272,7 +1490,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
           sse_encode_String(key, serializer);
           sse_encode_String(targetPath, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 26)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 30)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -1292,6 +1510,113 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  S3NomiPayload crateApiClientS3NomiSessionDownloadObjectToPayload({
+    required S3NomiSession that,
+    required String key,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
+            that,
+            serializer,
+          );
+          sse_encode_String(key, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 31)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData:
+              sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiPayload,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiClientS3NomiSessionDownloadObjectToPayloadConstMeta,
+        argValues: [that, key],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiClientS3NomiSessionDownloadObjectToPayloadConstMeta =>
+      const TaskConstMeta(
+        debugName: "S3NomiSession_download_object_to_payload",
+        argNames: ["that", "key"],
+      );
+
+  @override
+  Future<GatewaySnapshot> crateApiClientS3NomiSessionFetchGatewaySnapshot({
+    required S3NomiSession that,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
+            that,
+            serializer,
+          );
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 32,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_gateway_snapshot,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiClientS3NomiSessionFetchGatewaySnapshotConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClientS3NomiSessionFetchGatewaySnapshotConstMeta =>
+      const TaskConstMeta(
+        debugName: "S3NomiSession_fetch_gateway_snapshot",
+        argNames: ["that"],
+      );
+
+  @override
+  Future<List<ObjectMetadata>> crateApiClientS3NomiSessionFetchPendingDatamaps({
+    required S3NomiSession that,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
+            that,
+            serializer,
+          );
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 33,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_object_metadata,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClientS3NomiSessionFetchPendingDatamapsConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClientS3NomiSessionFetchPendingDatamapsConstMeta =>
+      const TaskConstMeta(
+        debugName: "S3NomiSession_fetch_pending_datamaps",
+        argNames: ["that"],
+      );
+
+  @override
   AppColorPreset crateApiClientS3NomiSessionGetColorPreset({
     required S3NomiSession that,
   }) {
@@ -1303,7 +1628,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 27)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 34)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_app_color_preset,
@@ -1334,7 +1659,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 28)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 35)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_connection_config,
@@ -1365,7 +1690,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 29)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 36)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_app_design_system,
@@ -1396,7 +1721,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 30)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 37)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_storage_quota_info,
@@ -1428,7 +1753,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 31)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 38)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_app_screen_layout_preference,
@@ -1461,7 +1786,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 32)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 39)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_opt_box_autoadd_local_server_info,
@@ -1492,7 +1817,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 33)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 40)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_app_theme_mode,
@@ -1512,6 +1837,35 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  bool crateApiClientS3NomiSessionIsFastMode({required S3NomiSession that}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
+            that,
+            serializer,
+          );
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 41)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClientS3NomiSessionIsFastModeConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClientS3NomiSessionIsFastModeConstMeta =>
+      const TaskConstMeta(
+        debugName: "S3NomiSession_is_fast_mode",
+        argNames: ["that"],
+      );
+
+  @override
   List<String> crateApiClientS3NomiSessionListBuckets({
     required S3NomiSession that,
   }) {
@@ -1523,7 +1877,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 34)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 42)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_String,
@@ -1556,7 +1910,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_String(prefix, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 35)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 43)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_s_3_folder_listing,
@@ -1587,7 +1941,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 36)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 44)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_object_metadata,
@@ -1615,7 +1969,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_box_autoadd_connection_config(config, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 37)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 45)!;
         },
         codec: SseCodec(
           decodeSuccessData:
@@ -1633,15 +1987,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "S3NomiSession_new", argNames: ["config"]);
 
   @override
-  ObjectMetadata crateApiClientS3NomiSessionPutObjectSync({
+  Future<ObjectMetadata> crateApiClientS3NomiSessionPutObjectSync({
     required S3NomiSession that,
     required String key,
     required BigInt payloadLen,
     required String blake3Hash,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
             that,
@@ -1650,7 +2004,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(key, serializer);
           sse_encode_u_64(payloadLen, serializer);
           sse_encode_String(blake3Hash, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 38)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 46,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_object_metadata,
@@ -1670,6 +2029,72 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  BigInt crateApiClientS3NomiSessionRemoveLocalFolder({
+    required S3NomiSession that,
+    required String folderPrefix,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
+            that,
+            serializer,
+          );
+          sse_encode_String(folderPrefix, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 47)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_usize,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClientS3NomiSessionRemoveLocalFolderConstMeta,
+        argValues: [that, folderPrefix],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClientS3NomiSessionRemoveLocalFolderConstMeta =>
+      const TaskConstMeta(
+        debugName: "S3NomiSession_remove_local_folder",
+        argNames: ["that", "folderPrefix"],
+      );
+
+  @override
+  BigInt crateApiClientS3NomiSessionRemoveLocalObjects({
+    required S3NomiSession that,
+    required List<String> keys,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
+            that,
+            serializer,
+          );
+          sse_encode_list_String(keys, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 48)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_usize,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClientS3NomiSessionRemoveLocalObjectsConstMeta,
+        argValues: [that, keys],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClientS3NomiSessionRemoveLocalObjectsConstMeta =>
+      const TaskConstMeta(
+        debugName: "S3NomiSession_remove_local_objects",
+        argNames: ["that", "keys"],
+      );
+
+  @override
   bool crateApiClientS3NomiSessionRemoveObject({
     required S3NomiSession that,
     required BigInt index,
@@ -1683,7 +2108,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_usize(index, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 39)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 49)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -1716,7 +2141,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_f_64(widthDp, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 40)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 50)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_app_screen_mode,
@@ -1749,7 +2174,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_String(name, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 41)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 51)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -1782,7 +2207,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_app_color_preset(preset, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 42)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 52)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1815,7 +2240,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_app_design_system(system, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 43)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 53)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1835,6 +2260,39 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  void crateApiClientS3NomiSessionSetFastMode({
+    required S3NomiSession that,
+    required bool enabled,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
+            that,
+            serializer,
+          );
+          sse_encode_bool(enabled, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 54)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClientS3NomiSessionSetFastModeConstMeta,
+        argValues: [that, enabled],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClientS3NomiSessionSetFastModeConstMeta =>
+      const TaskConstMeta(
+        debugName: "S3NomiSession_set_fast_mode",
+        argNames: ["that", "enabled"],
+      );
+
+  @override
   void crateApiClientS3NomiSessionSetScreenLayoutPreference({
     required S3NomiSession that,
     required AppScreenLayoutPreference pref,
@@ -1848,7 +2306,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_app_screen_layout_preference(pref, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 44)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 55)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1883,7 +2341,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_opt_box_autoadd_local_server_info(server, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 45)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 56)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1916,7 +2374,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_app_theme_mode(mode, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 46)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 57)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1947,7 +2405,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 47)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 58)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -1969,37 +2427,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  BigInt crateApiClientS3NomiSessionSyncFromGateway({
-    required S3NomiSession that,
-  }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
-            that,
-            serializer,
-          );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 48)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_usize,
-          decodeErrorData: sse_decode_String,
-        ),
-        constMeta: kCrateApiClientS3NomiSessionSyncFromGatewayConstMeta,
-        argValues: [that],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiClientS3NomiSessionSyncFromGatewayConstMeta =>
-      const TaskConstMeta(
-        debugName: "S3NomiSession_sync_from_gateway",
-        argNames: ["that"],
-      );
-
-  @override
   void crateApiClientS3NomiSessionUpdateConfig({
     required S3NomiSession that,
     required ConnectionConfig config,
@@ -2013,7 +2440,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_box_autoadd_connection_config(config, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 49)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 59)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -2033,6 +2460,79 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  ObjectMetadata crateApiClientS3NomiSessionUploadFileFromPath({
+    required S3NomiSession that,
+    required String key,
+    required String filePath,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
+            that,
+            serializer,
+          );
+          sse_encode_String(key, serializer);
+          sse_encode_String(filePath, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 60)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_object_metadata,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiClientS3NomiSessionUploadFileFromPathConstMeta,
+        argValues: [that, key, filePath],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClientS3NomiSessionUploadFileFromPathConstMeta =>
+      const TaskConstMeta(
+        debugName: "S3NomiSession_upload_file_from_path",
+        argNames: ["that", "key", "filePath"],
+      );
+
+  @override
+  ObjectMetadata crateApiClientS3NomiSessionUploadFileFromPathMode({
+    required S3NomiSession that,
+    required String key,
+    required String filePath,
+    required bool isSync,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
+            that,
+            serializer,
+          );
+          sse_encode_String(key, serializer);
+          sse_encode_String(filePath, serializer);
+          sse_encode_bool(isSync, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 61)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_object_metadata,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiClientS3NomiSessionUploadFileFromPathModeConstMeta,
+        argValues: [that, key, filePath, isSync],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiClientS3NomiSessionUploadFileFromPathModeConstMeta =>
+      const TaskConstMeta(
+        debugName: "S3NomiSession_upload_file_from_path_mode",
+        argNames: ["that", "key", "filePath", "isSync"],
+      );
+
+  @override
   ObjectMetadata crateApiClientS3NomiSessionUploadObject({
     required S3NomiSession that,
     required String key,
@@ -2048,7 +2548,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
           sse_encode_String(key, serializer);
           sse_encode_list_prim_u_8_loose(rawBytes, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 50)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 62)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_object_metadata,
@@ -2068,6 +2568,43 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  ObjectMetadata crateApiClientS3NomiSessionUploadObjectMode({
+    required S3NomiSession that,
+    required String key,
+    required List<int> rawBytes,
+    required bool isSync,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
+            that,
+            serializer,
+          );
+          sse_encode_String(key, serializer);
+          sse_encode_list_prim_u_8_loose(rawBytes, serializer);
+          sse_encode_bool(isSync, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 63)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_object_metadata,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiClientS3NomiSessionUploadObjectModeConstMeta,
+        argValues: [that, key, rawBytes, isSync],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClientS3NomiSessionUploadObjectModeConstMeta =>
+      const TaskConstMeta(
+        debugName: "S3NomiSession_upload_object_mode",
+        argNames: ["that", "key", "rawBytes", "isSync"],
+      );
+
+  @override
   ObjectMetadata crateApiClientS3NomiSessionUploadObjectSync({
     required S3NomiSession that,
     required String key,
@@ -2083,7 +2620,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
           sse_encode_String(key, serializer);
           sse_encode_list_prim_u_8_loose(rawBytes, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 51)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 64)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_object_metadata,
@@ -2103,6 +2640,84 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  ObjectMetadata crateApiClientS3NomiSessionUploadPayload({
+    required S3NomiSession that,
+    required String key,
+    required S3NomiPayload payload,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
+            that,
+            serializer,
+          );
+          sse_encode_String(key, serializer);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiPayload(
+            payload,
+            serializer,
+          );
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 65)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_object_metadata,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiClientS3NomiSessionUploadPayloadConstMeta,
+        argValues: [that, key, payload],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClientS3NomiSessionUploadPayloadConstMeta =>
+      const TaskConstMeta(
+        debugName: "S3NomiSession_upload_payload",
+        argNames: ["that", "key", "payload"],
+      );
+
+  @override
+  ObjectMetadata crateApiClientS3NomiSessionUploadPayloadMode({
+    required S3NomiSession that,
+    required String key,
+    required S3NomiPayload payload,
+    required bool isSync,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
+            that,
+            serializer,
+          );
+          sse_encode_String(key, serializer);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiPayload(
+            payload,
+            serializer,
+          );
+          sse_encode_bool(isSync, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 66)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_object_metadata,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiClientS3NomiSessionUploadPayloadModeConstMeta,
+        argValues: [that, key, payload, isSync],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClientS3NomiSessionUploadPayloadModeConstMeta =>
+      const TaskConstMeta(
+        debugName: "S3NomiSession_upload_payload_mode",
+        argNames: ["that", "key", "payload", "isSync"],
+      );
+
+  @override
   StorageQuotaInfo crateApiClientCalculateQuota({
     required BigInt usedBytes,
     required BigInt totalBytes,
@@ -2113,7 +2728,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_64(usedBytes, serializer);
           sse_encode_u_64(totalBytes, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 52)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 67)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_storage_quota_info,
@@ -2138,7 +2753,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 53)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 68)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_connection_config,
@@ -2165,7 +2780,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 54)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 69)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_connection_config,
@@ -2191,7 +2806,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_box_autoadd_connection_config(that, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 55)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 70)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -2225,7 +2840,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_u_64(payloadLen, serializer);
           sse_encode_String(blake3Hash, serializer);
           sse_encode_i_64(epochMs, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 56)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 71)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_object_metadata,
@@ -2253,7 +2868,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(passphrase, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 57)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 72)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_passphrase_strength_info,
@@ -2279,7 +2894,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_64(bytes, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 58)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 73)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -2296,12 +2911,39 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "format_bytes", argNames: ["bytes"]);
 
   @override
+  Future<GatewaySnapshot> crateApiClientGatewaySnapshotDefault() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 74,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_gateway_snapshot,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClientGatewaySnapshotDefaultConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClientGatewaySnapshotDefaultConstMeta =>
+      const TaskConstMeta(debugName: "gateway_snapshot_default", argNames: []);
+
+  @override
   List<ColorPresetDetails> crateApiClientGetAllPresetDetails() {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 59)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 75)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_color_preset_details,
@@ -2328,7 +2970,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_opt_box_autoadd_app_color_preset(preset, serializer);
           sse_encode_opt_box_autoadd_bool(isDark, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 60)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 76)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_drm_palette_info,
@@ -2353,7 +2995,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 61)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 77)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -2381,7 +3023,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_app_color_preset(preset, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 62)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 78)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_color_preset_details,
@@ -2407,7 +3049,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(name, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 63)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 79)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -2432,7 +3074,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 64,
+            funcId: 80,
             port: port_,
           );
         },
@@ -2457,7 +3099,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(endpoint, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 65)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 81)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -2483,7 +3125,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_16(port, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 66)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 82)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -2508,7 +3150,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 67)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 83)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_vault_file_info,
@@ -2533,7 +3175,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_box_autoadd_object_metadata(that, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 68)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 84)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -2563,7 +3205,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_box_autoadd_object_metadata(that, serializer);
           sse_encode_String(prefix, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 69)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 85)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -2589,7 +3231,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_box_autoadd_object_metadata(that, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 70)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 86)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -2619,7 +3261,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_16(statusCode, serializer);
           sse_encode_String(body, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 71)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 87)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_connection_status,
@@ -2639,23 +3281,28 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  ObjectMetadata crateApiClientPutObjectSync({
+  Future<ObjectMetadata> crateApiClientPutObjectSync({
     required String endpoint,
     required String bucket,
     required String key,
     required BigInt payloadLen,
     required String blake3Hash,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(endpoint, serializer);
           sse_encode_String(bucket, serializer);
           sse_encode_String(key, serializer);
           sse_encode_u_64(payloadLen, serializer);
           sse_encode_String(blake3Hash, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 72)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 88,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_object_metadata,
@@ -2675,7 +3322,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  DrmViewportFrame crateApiDrmRenderDrmViewportFromCode({
+  Future<DrmViewportFrame> crateApiDrmRenderDrmViewportFromCode({
     required String code,
     required String tenantId,
     required BigInt lineOffset,
@@ -2685,9 +3332,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     AppColorPreset? preset,
     bool? isDark,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(code, serializer);
           sse_encode_String(tenantId, serializer);
@@ -2697,7 +3344,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_f_32(fontSize, serializer);
           sse_encode_opt_box_autoadd_app_color_preset(preset, serializer);
           sse_encode_opt_box_autoadd_bool(isDark, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 73)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 89,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_drm_viewport_frame,
@@ -2735,7 +3387,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  DrmViewportFrame crateApiDrmRenderDrmViewportFromVault({
+  Future<DrmViewportFrame> crateApiDrmRenderDrmViewportFromVault({
     required String filePath,
     required String tenantId,
     required BigInt lineOffset,
@@ -2745,9 +3397,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     AppColorPreset? preset,
     bool? isDark,
   }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(filePath, serializer);
           sse_encode_String(tenantId, serializer);
@@ -2757,7 +3409,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_f_32(fontSize, serializer);
           sse_encode_opt_box_autoadd_app_color_preset(preset, serializer);
           sse_encode_opt_box_autoadd_bool(isDark, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 74)!;
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 90,
+            port: port_,
+          );
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_drm_viewport_frame,
@@ -2805,7 +3462,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_app_design_system(preference, serializer);
           sse_encode_String(osName, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 75)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 91)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_app_design_system,
@@ -2831,7 +3488,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_f_64(widthDp, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 76)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 92)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_app_screen_mode,
@@ -2861,7 +3518,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_16(port, serializer);
           sse_encode_u_32(pid, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 77)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 93)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -2896,7 +3553,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 78,
+            funcId: 94,
             port: port_,
           );
         },
@@ -2924,7 +3581,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_32(pid, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 79)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 95)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
@@ -2950,7 +3607,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(name, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 80)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 96)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -2976,7 +3633,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(endpoint, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 81)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 97)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -3002,7 +3659,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(key, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 82)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 98)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -3029,7 +3686,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_box_autoadd_drm_viewport_frame(frame, serializer);
           sse_encode_String(expectedTenantId, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 83)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 99)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_forensic_verification_result,
@@ -3205,6 +3862,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  GatewaySnapshot dco_decode_box_autoadd_gateway_snapshot(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_gateway_snapshot(raw);
+  }
+
+  @protected
   LocalServerInfo dco_decode_box_autoadd_local_server_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_local_server_info(raw);
@@ -3331,6 +3994,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       tenantId: dco_decode_String(arr[1]),
       timestamp: dco_decode_u_64(arr[2]),
       message: dco_decode_String(arr[3]),
+    );
+  }
+
+  @protected
+  GatewaySnapshot dco_decode_gateway_snapshot(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return GatewaySnapshot(
+      buckets: dco_decode_list_String(arr[0]),
+      objects: dco_decode_list_object_metadata(arr[1]),
+      objectsListed: dco_decode_bool(arr[2]),
+      datamapUpdates: dco_decode_list_object_metadata(arr[3]),
     );
   }
 
@@ -3729,6 +4406,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  GatewaySnapshot sse_decode_box_autoadd_gateway_snapshot(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_gateway_snapshot(deserializer));
+  }
+
+  @protected
   LocalServerInfo sse_decode_box_autoadd_local_server_info(
     SseDeserializer deserializer,
   ) {
@@ -3881,6 +4566,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       tenantId: var_tenantId,
       timestamp: var_timestamp,
       message: var_message,
+    );
+  }
+
+  @protected
+  GatewaySnapshot sse_decode_gateway_snapshot(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_buckets = sse_decode_list_String(deserializer);
+    var var_objects = sse_decode_list_object_metadata(deserializer);
+    var var_objectsListed = sse_decode_bool(deserializer);
+    var var_datamapUpdates = sse_decode_list_object_metadata(deserializer);
+    return GatewaySnapshot(
+      buckets: var_buckets,
+      objects: var_objects,
+      objectsListed: var_objectsListed,
+      datamapUpdates: var_datamapUpdates,
     );
   }
 
@@ -4368,6 +5068,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_gateway_snapshot(
+    GatewaySnapshot self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_gateway_snapshot(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_local_server_info(
     LocalServerInfo self,
     SseSerializer serializer,
@@ -4487,6 +5196,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.tenantId, serializer);
     sse_encode_u_64(self.timestamp, serializer);
     sse_encode_String(self.message, serializer);
+  }
+
+  @protected
+  void sse_encode_gateway_snapshot(
+    GatewaySnapshot self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_list_String(self.buckets, serializer);
+    sse_encode_list_object_metadata(self.objects, serializer);
+    sse_encode_bool(self.objectsListed, serializer);
+    sse_encode_list_object_metadata(self.datamapUpdates, serializer);
   }
 
   @protected
@@ -4888,6 +5609,22 @@ class S3NomiSessionImpl extends RustOpaque implements S3NomiSession {
   void addObject({required ObjectMetadata item}) => RustLib.instance.api
       .crateApiClientS3NomiSessionAddObject(that: this, item: item);
 
+  /// Local-state phase; fast, so the write lock is held briefly.
+  /// Returns the number of objects updated.
+  BigInt applyDatamapUpdates({required List<ObjectMetadata> updates}) =>
+      RustLib.instance.api.crateApiClientS3NomiSessionApplyDatamapUpdates(
+        that: this,
+        updates: updates,
+      );
+
+  /// Local-state phase of a gateway sync; fast, so the write lock is held briefly.
+  /// Returns the resulting number of known objects.
+  BigInt applyGatewaySnapshot({required GatewaySnapshot snapshot}) =>
+      RustLib.instance.api.crateApiClientS3NomiSessionApplyGatewaySnapshot(
+        that: this,
+        snapshot: snapshot,
+      );
+
   bool createFolder({required String folderPath}) =>
       RustLib.instance.api.crateApiClientS3NomiSessionCreateFolder(
         that: this,
@@ -4900,11 +5637,21 @@ class S3NomiSessionImpl extends RustOpaque implements S3NomiSession {
   bool deleteBucket({required String name}) => RustLib.instance.api
       .crateApiClientS3NomiSessionDeleteBucket(that: this, name: name);
 
-  BigInt deleteFolder({required String folderPrefix}) =>
-      RustLib.instance.api.crateApiClientS3NomiSessionDeleteFolder(
+  /// Network phase of a folder delete. Takes `&self` so flutter_rust_bridge only
+  /// holds a shared read lock while HTTP requests are in flight.
+  Future<void> deleteFolderRemote({required String folderPrefix}) =>
+      RustLib.instance.api.crateApiClientS3NomiSessionDeleteFolderRemote(
         that: this,
         folderPrefix: folderPrefix,
       );
+
+  /// Network phase of a batch delete. Takes `&self` so flutter_rust_bridge only
+  /// holds a shared read lock while HTTP requests are in flight, keeping other
+  /// session reads (theme, listings) responsive.
+  Future<void> deleteRemoteObjects({required List<String> keys}) => RustLib
+      .instance
+      .api
+      .crateApiClientS3NomiSessionDeleteRemoteObjects(that: this, keys: keys);
 
   String downloadObjectToDownloadsFolder({required String key}) => RustLib
       .instance
@@ -4922,6 +5669,21 @@ class S3NomiSessionImpl extends RustOpaque implements S3NomiSession {
     key: key,
     targetPath: targetPath,
   );
+
+  S3NomiPayload downloadObjectToPayload({required String key}) => RustLib
+      .instance
+      .api
+      .crateApiClientS3NomiSessionDownloadObjectToPayload(that: this, key: key);
+
+  /// Network phase of a gateway sync. Takes `&self` so flutter_rust_bridge only
+  /// holds a shared read lock while HTTP requests are in flight.
+  Future<GatewaySnapshot> fetchGatewaySnapshot() => RustLib.instance.api
+      .crateApiClientS3NomiSessionFetchGatewaySnapshot(that: this);
+
+  /// Network phase: HEADs every object lacking a real datamap. Takes `&self` so
+  /// flutter_rust_bridge only holds a shared read lock during the HTTP calls.
+  Future<List<ObjectMetadata>> fetchPendingDatamaps() => RustLib.instance.api
+      .crateApiClientS3NomiSessionFetchPendingDatamaps(that: this);
 
   AppColorPreset getColorPreset() => RustLib.instance.api
       .crateApiClientS3NomiSessionGetColorPreset(that: this);
@@ -4944,6 +5706,9 @@ class S3NomiSessionImpl extends RustOpaque implements S3NomiSession {
   AppThemeMode getThemeMode() =>
       RustLib.instance.api.crateApiClientS3NomiSessionGetThemeMode(that: this);
 
+  bool isFastMode() =>
+      RustLib.instance.api.crateApiClientS3NomiSessionIsFastMode(that: this);
+
   List<String> listBuckets() =>
       RustLib.instance.api.crateApiClientS3NomiSessionListBuckets(that: this);
 
@@ -4956,7 +5721,7 @@ class S3NomiSessionImpl extends RustOpaque implements S3NomiSession {
   List<ObjectMetadata> listObjects() =>
       RustLib.instance.api.crateApiClientS3NomiSessionListObjects(that: this);
 
-  ObjectMetadata putObjectSync({
+  Future<ObjectMetadata> putObjectSync({
     required String key,
     required BigInt payloadLen,
     required String blake3Hash,
@@ -4966,6 +5731,20 @@ class S3NomiSessionImpl extends RustOpaque implements S3NomiSession {
     payloadLen: payloadLen,
     blake3Hash: blake3Hash,
   );
+
+  /// Local-state phase of a folder delete; fast, so the write lock is held briefly.
+  /// Returns the number of local objects removed.
+  BigInt removeLocalFolder({required String folderPrefix}) =>
+      RustLib.instance.api.crateApiClientS3NomiSessionRemoveLocalFolder(
+        that: this,
+        folderPrefix: folderPrefix,
+      );
+
+  /// Local-state phase of a batch delete; fast, so the write lock is held briefly.
+  BigInt removeLocalObjects({required List<String> keys}) => RustLib
+      .instance
+      .api
+      .crateApiClientS3NomiSessionRemoveLocalObjects(that: this, keys: keys);
 
   bool removeObject({required BigInt index}) => RustLib.instance.api
       .crateApiClientS3NomiSessionRemoveObject(that: this, index: index);
@@ -4987,6 +5766,9 @@ class S3NomiSessionImpl extends RustOpaque implements S3NomiSession {
       .api
       .crateApiClientS3NomiSessionSetDesignSystem(that: this, system: system);
 
+  void setFastMode({required bool enabled}) => RustLib.instance.api
+      .crateApiClientS3NomiSessionSetFastMode(that: this, enabled: enabled);
+
   void setScreenLayoutPreference({required AppScreenLayoutPreference pref}) =>
       RustLib.instance.api.crateApiClientS3NomiSessionSetScreenLayoutPreference(
         that: this,
@@ -5002,11 +5784,28 @@ class S3NomiSessionImpl extends RustOpaque implements S3NomiSession {
   bool shutdownAndCleanupServer() => RustLib.instance.api
       .crateApiClientS3NomiSessionShutdownAndCleanupServer(that: this);
 
-  BigInt syncFromGateway() => RustLib.instance.api
-      .crateApiClientS3NomiSessionSyncFromGateway(that: this);
-
   void updateConfig({required ConnectionConfig config}) => RustLib.instance.api
       .crateApiClientS3NomiSessionUpdateConfig(that: this, config: config);
+
+  ObjectMetadata uploadFileFromPath({
+    required String key,
+    required String filePath,
+  }) => RustLib.instance.api.crateApiClientS3NomiSessionUploadFileFromPath(
+    that: this,
+    key: key,
+    filePath: filePath,
+  );
+
+  ObjectMetadata uploadFileFromPathMode({
+    required String key,
+    required String filePath,
+    required bool isSync,
+  }) => RustLib.instance.api.crateApiClientS3NomiSessionUploadFileFromPathMode(
+    that: this,
+    key: key,
+    filePath: filePath,
+    isSync: isSync,
+  );
 
   ObjectMetadata uploadObject({
     required String key,
@@ -5017,6 +5816,17 @@ class S3NomiSessionImpl extends RustOpaque implements S3NomiSession {
     rawBytes: rawBytes,
   );
 
+  ObjectMetadata uploadObjectMode({
+    required String key,
+    required List<int> rawBytes,
+    required bool isSync,
+  }) => RustLib.instance.api.crateApiClientS3NomiSessionUploadObjectMode(
+    that: this,
+    key: key,
+    rawBytes: rawBytes,
+    isSync: isSync,
+  );
+
   ObjectMetadata uploadObjectSync({
     required String key,
     required List<int> rawBytes,
@@ -5024,5 +5834,25 @@ class S3NomiSessionImpl extends RustOpaque implements S3NomiSession {
     that: this,
     key: key,
     rawBytes: rawBytes,
+  );
+
+  ObjectMetadata uploadPayload({
+    required String key,
+    required S3NomiPayload payload,
+  }) => RustLib.instance.api.crateApiClientS3NomiSessionUploadPayload(
+    that: this,
+    key: key,
+    payload: payload,
+  );
+
+  ObjectMetadata uploadPayloadMode({
+    required String key,
+    required S3NomiPayload payload,
+    required bool isSync,
+  }) => RustLib.instance.api.crateApiClientS3NomiSessionUploadPayloadMode(
+    that: this,
+    key: key,
+    payload: payload,
+    isSync: isSync,
   );
 }

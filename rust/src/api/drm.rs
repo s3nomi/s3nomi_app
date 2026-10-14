@@ -70,7 +70,6 @@ pub fn list_vault_files() -> Vec<VaultFileInfo> {
         .collect()
 }
 
-#[flutter_rust_bridge::frb(sync)]
 pub fn render_drm_viewport_from_vault(
     file_path: String,
     tenant_id: String,
@@ -117,7 +116,6 @@ pub fn render_drm_viewport_from_vault(
     })
 }
 
-#[flutter_rust_bridge::frb(sync)]
 pub fn render_drm_viewport_from_code(
     code: String,
     tenant_id: String,

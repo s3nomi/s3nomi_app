@@ -19,7 +19,7 @@ DrmPaletteInfo getDrmPaletteInfo({AppColorPreset? preset, bool? isDark}) =>
 List<VaultFileInfo> listVaultFiles() =>
     RustLib.instance.api.crateApiDrmListVaultFiles();
 
-DrmViewportFrame renderDrmViewportFromVault({
+Future<DrmViewportFrame> renderDrmViewportFromVault({
   required String filePath,
   required String tenantId,
   required BigInt lineOffset,
@@ -39,7 +39,7 @@ DrmViewportFrame renderDrmViewportFromVault({
   isDark: isDark,
 );
 
-DrmViewportFrame renderDrmViewportFromCode({
+Future<DrmViewportFrame> renderDrmViewportFromCode({
   required String code,
   required String tenantId,
   required BigInt lineOffset,
