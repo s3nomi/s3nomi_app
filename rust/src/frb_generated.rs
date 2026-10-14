@@ -1518,6 +1518,7 @@ fn wire__crate__api__client__S3NomiSession_download_object_to_path_impl(
             >>::sse_decode(&mut deserializer);
             let api_key = <String>::sse_decode(&mut deserializer);
             let api_target_path = <String>::sse_decode(&mut deserializer);
+            let api_overwrite = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
@@ -1539,6 +1540,7 @@ fn wire__crate__api__client__S3NomiSession_download_object_to_path_impl(
                         &*api_that_guard,
                         api_key,
                         api_target_path,
+                        api_overwrite,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())

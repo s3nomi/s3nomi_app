@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'payload.dart';
 
-// These functions are ignored because they are not marked as `pub`: `collect_datamap_updates`, `extract_metric_val`, `normalize_folder_prefix`, `upload_payload_internal`
+// These functions are ignored because they are not marked as `pub`: `collect_datamap_updates`, `extract_metric_val`, `normalize_folder_prefix`, `stream_gateway_objects_inner`, `upload_payload_internal`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `delete_folder`, `delete_objects_batch`, `fetch_gateway_snapshot`, `find_s3nomi_binary`, `sync_from_gateway`, `update_pending_datamaps`
 
@@ -163,9 +163,12 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   Future<String> downloadObjectToDownloadsFolder({required String key});
 
+  /// Saves an object to `target_path`. If the file already exists the call fails
+  /// unless `overwrite` is true (callers should confirm with the user first).
   Future<String> downloadObjectToPath({
     required String key,
     required String targetPath,
+    required bool overwrite,
   });
 
   Future<S3NomiPayload> downloadObjectToPayload({required String key});

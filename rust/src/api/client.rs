@@ -959,6 +959,7 @@ pub struct S3nomiSession {
     fast_mode: bool,
     /// Keys observed remotely during an in-flight streamed sync (None when idle).
     sync_seen_keys: Option<std::collections::HashSet<String>>,
+    sync_bucket: String,
 }
 
 /// Owned connection details for streaming a bucket listing without borrowing the session.
@@ -975,6 +976,19 @@ pub struct GatewayListSource {
 pub fn stream_gateway_objects(
     source: GatewayListSource,
     sink: crate::frb_generated::StreamSink<Vec<ObjectMetadata>>,
+) -> Result<(), String> {
+    // Report failures through the stream itself. Returning `Err` from a stream
+    // function only rejects its (unawaited) Dart Future, which surfaces as an
+    // uncaught async error instead of reaching the caller's `await for`.
+    if let Err(e) = stream_gateway_objects_inner(source, &sink) {
+        let _ = sink.add_error(e);
+    }
+    Ok(())
+}
+
+fn stream_gateway_objects_inner(
+    source: GatewayListSource,
+    sink: &crate::frb_generated::StreamSink<Vec<ObjectMetadata>>,
 ) -> Result<(), String> {
     let http_client = S3HttpClient::new(source.endpoint.clone(), source.access_key, source.secret_key);
     if !http_client.is_configured() || !is_endpoint_secure(&source.endpoint) {
@@ -1024,6 +1038,7 @@ impl S3nomiSession {
             spawned_server: None,
             fast_mode: true,
             sync_seen_keys: None,
+            sync_bucket: String::new(),
         }
     }
 
@@ -1435,7 +1450,14 @@ impl S3nomiSession {
         }
     }
 
-    pub fn download_object_to_path(&self, key: String, target_path: String) -> Result<String, String> {
+    /// Saves an object to `target_path`. If the file already exists the call fails
+    /// unless `overwrite` is true (callers should confirm with the user first).
+    pub fn download_object_to_path(
+        &self,
+        key: String,
+        target_path: String,
+        overwrite: bool,
+    ) -> Result<String, String> {
         let trimmed_key = key.trim();
         if trimmed_key.is_empty() {
             return Err("Object key cannot be empty".to_string());
@@ -1466,9 +1488,30 @@ impl S3nomiSession {
             }
         }
 
+        if !overwrite && file_path.exists() {
+            return Err(format!(
+                "Refusing to overwrite existing file: {}",
+                file_path.display()
+            ));
+        }
+
         let payload = self.download_object_to_payload(trimmed_key.to_string())?;
-        std::fs::write(file_path, payload.get_data())
-            .map_err(|e| format!("Failed to write to {}: {e}", file_path.display()))?;
+        {
+            use std::io::Write;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true);
+            if overwrite {
+                opts.create(true).truncate(true);
+            } else {
+                // create_new closes the check-then-write race on the exists() check above.
+                opts.create_new(true);
+            }
+            let mut f = opts
+                .open(file_path)
+                .map_err(|e| format!("Failed to write to {}: {e}", file_path.display()))?;
+            f.write_all(payload.get_data())
+                .map_err(|e| format!("Failed to write to {}: {e}", file_path.display()))?;
+        }
 
         Ok(file_path.to_string_lossy().to_string())
     }
@@ -1540,7 +1583,7 @@ impl S3nomiSession {
                 n += 1;
             }
         }
-        self.download_object_to_path(key, target.to_string_lossy().to_string())
+        self.download_object_to_path(key, target.to_string_lossy().to_string(), false)
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -1695,6 +1738,7 @@ impl S3nomiSession {
     #[flutter_rust_bridge::frb(sync)]
     pub fn begin_object_sync(&mut self) {
         self.sync_seen_keys = Some(std::collections::HashSet::new());
+        self.sync_bucket = self.current_bucket.clone();
     }
 
     /// Merges one streamed page of remote objects into local state.
@@ -1735,7 +1779,8 @@ impl S3nomiSession {
     #[flutter_rust_bridge::frb(sync)]
     pub fn finish_object_sync(&mut self, complete: bool) -> usize {
         if let Some(seen) = self.sync_seen_keys.take() {
-            if complete {
+            // Never prune if the active bucket changed mid-sync.
+            if complete && self.sync_bucket == self.current_bucket {
                 self.objects.retain(|o| seen.contains(&o.key));
             }
         }
@@ -2270,6 +2315,7 @@ mod tests {
         let unconf_res = session.download_object_to_path(
             "welcome_package.bin".to_string(),
             "/tmp/dummy_unconf.bin".to_string(),
+            false,
         );
         assert!(unconf_res.is_err());
         assert!(unconf_res.unwrap_err().contains("not configured"));
@@ -2313,6 +2359,7 @@ mod tests {
         let res = configured_session.download_object_to_path(
             "welcome_package.bin".to_string(),
             target_path.to_string_lossy().to_string(),
+            false,
         );
         assert!(res.is_ok());
         let saved_path = res.unwrap();
@@ -2345,6 +2392,7 @@ mod tests {
         let traversal = session.download_object_to_path(
             "welcome_package.bin".to_string(),
             "../../etc/passwd".to_string(),
+            false,
         );
         assert!(traversal.is_err());
         assert!(traversal.unwrap_err().contains("Path traversal error"));
@@ -2353,6 +2401,7 @@ mod tests {
         let null_path = session.download_object_to_path(
             "welcome_package.bin".to_string(),
             "/tmp/file\0evil".to_string(),
+            false,
         );
         assert!(null_path.is_err());
         assert!(null_path.unwrap_err().contains("null bytes"));
@@ -2361,6 +2410,7 @@ mod tests {
         let empty_target = session.download_object_to_path(
             "welcome_package.bin".to_string(),
             "   ".to_string(),
+            false,
         );
         assert!(empty_target.is_err());
         assert!(empty_target.unwrap_err().contains("Target path cannot be empty"));
@@ -3228,17 +3278,27 @@ mod tests {
         let tmp_dir = std::env::temp_dir().join(format!("s3nomi_nested_{}", std::process::id()));
         let target_file = tmp_dir.join("subfolder1").join("subfolder2").join("out.raw");
         let err = session
-            .download_object_to_path("data.raw".into(), target_file.to_string_lossy().to_string())
+            .download_object_to_path("data.raw".into(), target_file.to_string_lossy().to_string(), false)
             .unwrap_err();
         assert!(err.contains("Failed to decrypt"), "unexpected error: {err}");
         assert!(!target_file.exists());
 
         // A correctly encrypted envelope round-trips; parent directories are created.
         let saved_path = session
-            .download_object_to_path("data.raw".into(), target_file.to_string_lossy().to_string())
+            .download_object_to_path("data.raw".into(), target_file.to_string_lossy().to_string(), false)
             .unwrap();
         assert!(std::path::Path::new(&saved_path).exists());
         assert_eq!(std::fs::read(&saved_path).unwrap(), raw_bytes);
+
+        // Existing file is refused without overwrite and left untouched.
+        std::fs::write(&target_file, b"stale").unwrap();
+        let refused = session.download_object_to_path(
+            "data.raw".into(),
+            target_file.to_string_lossy().to_string(),
+            false,
+        );
+        assert!(refused.unwrap_err().contains("Refusing to overwrite"));
+        assert_eq!(std::fs::read(&target_file).unwrap(), b"stale");
         let _ = std::fs::remove_dir_all(&tmp_dir);
 
         // Empty key error

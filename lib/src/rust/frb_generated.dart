@@ -224,6 +224,7 @@ abstract class RustLibApi extends BaseApi {
     required S3NomiSession that,
     required String key,
     required String targetPath,
+    required bool overwrite,
   });
 
   Future<S3NomiPayload> crateApiClientS3NomiSessionDownloadObjectToPayload({
@@ -1570,6 +1571,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required S3NomiSession that,
     required String key,
     required String targetPath,
+    required bool overwrite,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1581,6 +1583,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
           sse_encode_String(key, serializer);
           sse_encode_String(targetPath, serializer);
+          sse_encode_bool(overwrite, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1593,7 +1596,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiClientS3NomiSessionDownloadObjectToPathConstMeta,
-        argValues: [that, key, targetPath],
+        argValues: [that, key, targetPath, overwrite],
         apiImpl: this,
       ),
     );
@@ -1602,7 +1605,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiClientS3NomiSessionDownloadObjectToPathConstMeta =>
       const TaskConstMeta(
         debugName: "S3NomiSession_download_object_to_path",
-        argNames: ["that", "key", "targetPath"],
+        argNames: ["that", "key", "targetPath", "overwrite"],
       );
 
   @override
@@ -6043,13 +6046,17 @@ class S3NomiSessionImpl extends RustOpaque implements S3NomiSession {
             key: key,
           );
 
+  /// Saves an object to `target_path`. If the file already exists the call fails
+  /// unless `overwrite` is true (callers should confirm with the user first).
   Future<String> downloadObjectToPath({
     required String key,
     required String targetPath,
+    required bool overwrite,
   }) => RustLib.instance.api.crateApiClientS3NomiSessionDownloadObjectToPath(
     that: this,
     key: key,
     targetPath: targetPath,
+    overwrite: overwrite,
   );
 
   Future<S3NomiPayload> downloadObjectToPayload({required String key}) =>

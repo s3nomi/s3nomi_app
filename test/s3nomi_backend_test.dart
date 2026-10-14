@@ -139,6 +139,7 @@ conn.close()
       final savedPath = await session.downloadObjectToPath(
         key: 'reports/audit_2026.pdf',
         targetPath: targetPath,
+        overwrite: false,
       );
       expect(savedPath, equals(targetPath));
       final downloadedBytes = File(savedPath).readAsBytesSync();

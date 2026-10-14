@@ -60,6 +60,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   final List<DownloadingFolderItem> _downloadingFolders = [];
   final List<DeletingFolderItem> _deletingFolders = [];
   final Set<String> _scanningFolders = {};
+  int _syncGeneration = 0;
 
   AppDesignSystem get _activeDesignSystem =>
       widget.session.activeDesignSystem(osName: defaultTargetPlatform.name);
@@ -163,18 +164,24 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         try {
           final meta = await widget.session.fetchGatewayMetadata();
           widget.session.applyGatewaySnapshot(snapshot: meta);
+          // A newer sync (e.g. bucket switch) supersedes this one; a stale
+          // stream must not touch the shared session sync state.
+          final generation = ++_syncGeneration;
           widget.session.beginObjectSync();
           var complete = false;
           try {
             await for (final page in streamGatewayObjects(
               source: widget.session.objectStreamSource(),
             )) {
+              if (generation != _syncGeneration) break;
               widget.session.applyObjectPage(page: page);
               if (mounted) _refreshFromSession();
             }
-            complete = true;
+            complete = generation == _syncGeneration;
           } finally {
-            widget.session.finishObjectSync(complete: complete);
+            if (generation == _syncGeneration) {
+              widget.session.finishObjectSync(complete: complete);
+            }
           }
         } catch (_) {}
         if (!mounted) return;
@@ -1266,6 +1273,41 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         return relPath.isNotEmpty && !relPath.endsWith('/');
       }).toList();
 
+      // Ask before replacing any files that already exist at the destination.
+      final conflicts = filesToDownload.where((o) {
+        final relPath = o.key.substring(normalizedPrefix.length).replaceAll('\\', '/');
+        return File('${targetBaseDir.path}/$relPath').existsSync();
+      }).toList();
+      var overwriteExisting = false;
+      if (conflicts.isNotEmpty) {
+        if (!mounted) return;
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            key: const Key('dialog_confirm_overwrite'),
+            title: const Text('Overwrite existing files?'),
+            content: Text(
+              '${conflicts.length} file(s) already exist in ${targetBaseDir.path} '
+              'and will be replaced. Are you sure?',
+            ),
+            actions: [
+              TextButton(
+                key: const Key('btn_overwrite_cancel'),
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Cancel'),
+              ),
+              TextButton(
+                key: const Key('btn_overwrite_confirm'),
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: const Text('Overwrite'),
+              ),
+            ],
+          ),
+        );
+        if (confirmed != true) return;
+        overwriteExisting = true;
+      }
+
       // Pre-create any subdirectories
       for (final obj in folderObjects) {
         final relPath = obj.key.substring(normalizedPrefix.length);
@@ -1323,6 +1365,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           await widget.session.downloadObjectToPath(
             key: obj.key,
             targetPath: targetFile.path,
+            overwrite: overwriteExisting,
           );
           downloadedFiles++;
         } catch (e) {

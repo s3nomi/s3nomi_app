@@ -532,9 +532,9 @@ void main() {
         final target2 = '${tempDest.path}/pkg/lib/index.js';
         final target3 = '${tempDest.path}/pkg/lib/src/util.js';
 
-        await session.downloadObjectToPath(key: 'pkg/README.md', targetPath: target1);
-        await session.downloadObjectToPath(key: 'pkg/lib/index.js', targetPath: target2);
-        await session.downloadObjectToPath(key: 'pkg/lib/src/util.js', targetPath: target3);
+        await session.downloadObjectToPath(key: 'pkg/README.md', targetPath: target1, overwrite: false);
+        await session.downloadObjectToPath(key: 'pkg/lib/index.js', targetPath: target2, overwrite: false);
+        await session.downloadObjectToPath(key: 'pkg/lib/src/util.js', targetPath: target3, overwrite: false);
 
         expect(File(target1).existsSync(), isTrue);
         expect(File(target1).readAsStringSync(), equals('File 1 content'));

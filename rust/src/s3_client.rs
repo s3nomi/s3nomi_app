@@ -232,12 +232,17 @@ impl S3HttpClient {
             attempt += 1;
             let headers = self.sign_request("PUT", &path, "", &extra_headers, &payload_bytes, None);
 
-            let res = self
+            let mut req = self
                 .client
                 .put(&url)
                 .headers(headers)
-                .body(payload_bytes.clone())
-                .send();
+                .body(payload_bytes.clone());
+            if is_sync {
+                // Synchronous commits can take 90-120s to settle; override the
+                // shared client's default 30s timeout for this request only.
+                req = req.timeout(Duration::from_secs(120));
+            }
+            let res = req.send();
 
             match res {
                 Ok(resp) => {
@@ -520,6 +525,8 @@ impl S3HttpClient {
             if !prefix.is_empty() {
                 parts.push(format!("prefix={}", uri_encode(prefix, false)));
             }
+            // SigV4 requires canonical query params sorted by name.
+            parts.sort();
             let query = parts.join("&");
             let url = format!("{}{}?{}", self.endpoint, path, query);
 
