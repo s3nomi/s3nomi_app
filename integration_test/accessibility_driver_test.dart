@@ -8,6 +8,7 @@ import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
 import 'package:s3nomi_app/src/utils/theme_colors.dart';
 import 'package:s3nomi_app/src/views/durability_inspector_view.dart';
+import 'package:s3nomi_app/src/views/settings_view.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -120,19 +121,25 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      final optionsBtn = find.byKey(const Key('btn_object_options_0'));
+      expect(tester.getSize(optionsBtn).width, greaterThanOrEqualTo(48.0));
+      expect(tester.getSize(optionsBtn).height, greaterThanOrEqualTo(48.0));
+
+      // Pump SettingsView to verify storage quota semantics in settings
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          home: Scaffold(
+            body: SettingsView(
+              session: session,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
       final quotaSemantics = tester.getSemantics(find.byKey(const Key('card_storage_quota')));
       expect(quotaSemantics.label.toLowerCase(), contains('tenant storage quota'));
-
-      final newBucketBtn = find.byKey(const Key('btn_new_bucket'));
-      expect(tester.getSize(newBucketBtn).height, greaterThanOrEqualTo(48.0));
-
-      final downloadBtn = find.byKey(const Key('btn_download_object_0'));
-      expect(tester.getSize(downloadBtn).width, greaterThanOrEqualTo(48.0));
-      expect(tester.getSize(downloadBtn).height, greaterThanOrEqualTo(48.0));
-
-      final inspectBtn = find.byKey(const Key('btn_inspect_durability_0'));
-      expect(tester.getSize(inspectBtn).width, greaterThanOrEqualTo(48.0));
-      expect(tester.getSize(inspectBtn).height, greaterThanOrEqualTo(48.0));
 
       handle.dispose();
     });

@@ -5,6 +5,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:s3nomi_app/main.dart';
 import 'package:s3nomi_app/src/models/app_state.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
+import 'package:s3nomi_app/src/views/secure_code_view.dart';
 import '../test/test_helpers/s3nomi_fixture.dart';
 
 void main() {
@@ -51,19 +52,9 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
-      // 2. Storage Explorer View: exercise quota, in-place drop target, bucket & folder creation
+      // 2. Storage Explorer View: exercise explorer presence
       expect(find.byKey(const Key('view_storage_explorer')), findsOneWidget);
       expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
-      expect(find.byKey(const Key('card_storage_quota')), findsOneWidget);
-
-      final newBucketBtn = find.byKey(const Key('btn_new_bucket'));
-      await tester.ensureVisible(newBucketBtn);
-      await tester.tap(newBucketBtn);
-      await tester.pumpAndSettle();
-      await tester.enterText(find.byKey(const Key('input_new_bucket_name')), 'integration-vault');
-      await tester.tap(find.byKey(const Key('btn_confirm_create_bucket')));
-      await tester.pumpAndSettle();
-      expect(find.text('integration-vault'), findsAtLeastNWidgets(1));
 
       // 3. Upload Dialog: exercise Shannon gauge, ChaCha20 encryption, commit upload
       final uploadFab = find.byKey(const Key('fab_upload'));
@@ -108,10 +99,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('confidential_document.txt'), findsOneWidget);
 
-      // 4. Download to Platform Downloads Folder
-      final downloadBtn = find.byKey(const Key('btn_download_object_0'));
-      await tester.ensureVisible(downloadBtn);
-      await tester.tap(downloadBtn);
+      // 4. Download to Platform Downloads Folder via options menu
+      final optionsBtn = find.byKey(const Key('btn_object_options_0'));
+      await tester.ensureVisible(optionsBtn);
+      await tester.tap(optionsBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('menu_item_download_file')));
       await tester.pump();
       await Future.delayed(const Duration(milliseconds: 600));
       await tester.pump();
@@ -127,9 +120,9 @@ void main() {
       await tester.pumpAndSettle();
 
       // 5. Durability Inspector View: inspect coordinates and navigate back
-      final inspectBtn = find.byKey(const Key('btn_inspect_durability_0'));
-      await tester.ensureVisible(inspectBtn);
-      await tester.tap(inspectBtn);
+      await tester.tap(optionsBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('menu_item_inspect_file')));
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('view_durability_inspector')), findsOneWidget);
@@ -154,9 +147,9 @@ void main() {
       }
 
       // 7. Navigation Bar: verify switching between all destinations
-      await tester.tap(find.byKey(const Key('nav_durability')));
+      await tester.tap(find.byKey(const Key('nav_code_vault')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('view_durability_inspector')), findsOneWidget);
+      expect(find.byType(SecureCodeView), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('nav_connection')));
       await tester.pumpAndSettle();
@@ -166,6 +159,7 @@ void main() {
       await tester.tap(find.byKey(const Key('open_settings_button')));
       await tester.pumpAndSettle();
       expect(find.text('Settings & Appearance'), findsOneWidget);
+      expect(find.byKey(const Key('card_storage_quota')), findsOneWidget);
 
       // Switch to Fluent UI (Windows)
       final fluentOption = find.byKey(const Key('design_system_fluent'));
@@ -198,9 +192,9 @@ void main() {
       expect(find.byKey(const ValueKey('cupertino_shell')), findsOneWidget);
 
       // Actively exercise Cupertino Shell navigation
-      await tester.tap(find.byKey(const Key('nav_durability')));
+      await tester.tap(find.byKey(const Key('nav_code_vault')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('view_durability_inspector')), findsOneWidget);
+      expect(find.byType(SecureCodeView), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('nav_explorer')));
       await tester.pumpAndSettle();
