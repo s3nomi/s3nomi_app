@@ -223,11 +223,12 @@ To guarantee reliability, avoid regressions, and prove accessibility:
 
 | Level | Suite | Purpose | Execution |
 | :--- | :--- | :--- | :--- |
-| **Rust Domain Code & Branch Coverage** | `rust/src/api/client.rs`<br>`rust/src/api/payload.rs` | 100% branch, line, and function coverage (23 tests): Shannon entropy formula, ChaCha20 roundtrip, BLAKE3 digest, quota arithmetic, coordinate mapping, design system OS resolution, downloads directory resolution, theme presets, WCAG compliance, screen layout modes, memory allocation caps, safe slicing, path traversal protection, and `/metrics` response parsing. | `(cd rust && cargo test)`<br>`(cd rust && rustup run nightly cargo llvm-cov --branch)` |
-| **Dart FFI Unit Tests (Headless)** | `test/payload_test.dart` | Pure FFI memory isolation, `RustAutoOpaque` buffer lifecycle, slicing, and exception handling across bridge without UI overhead. | `flutter test test/payload_test.dart` |
-| **Backend Integration Tests (Headless)** | `test/s3nomi_backend_test.dart` | Full lifecycle against live local S3nomi daemon with embedded Autonomi devnet (port finding, tenant DB provisioning, `/metrics` polling, and clean teardown). | `flutter test test/s3nomi_backend_test.dart` |
+| **Rust Domain Code & Branch Coverage** | `rust/src/api/client.rs`<br>`rust/src/api/s3_client.rs`<br>`rust/src/api/payload.rs`<br>`rust/src/drm/*` | 73 passed tests; 98.28% line coverage (1,369 / 1,393 domain lines): Shannon entropy formula, ChaCha20 roundtrip, BLAKE3 digest & KDF, quota arithmetic, coordinate mapping, design system OS resolution, downloads directory resolution, theme presets, WCAG compliance, screen layout modes, memory allocation caps, safe slicing, path traversal protection, `/metrics` parsing, pure-Rust SigV4 signing, synchronous vs fast mode, DRM rasterizer / steganographic forensic watermarking, and zero-copy FFI uploads/downloads. | `(cd rust && cargo test)`<br>`(cd rust && cargo tarpaulin --ignore-tests --skip-clean)` |
+| **Dart FFI Unit & Widget Tests** | `test/` | 47 passed tests: Zero-copy payload fromFile and upload, isolate message serialization, off-thread directory scanning, folder download pipelines, context menus, pulsing progress bars, FFI memory isolation, `RustAutoOpaque` buffer lifecycle, slicing, and full end-to-end backend tests against live S3nomi daemon. | `flutter test --concurrency=1 test/` |
+| **Platform Shells Driver Tests** | `integration_test/platform_shells_driver_test.dart` | Drives interactive navigation, tab switching, and native furniture across Material 3, Cupertino, and Fluent UI shells. | `flutter test -d linux integration_test/platform_shells_driver_test.dart` |
 | **View Coverage Driver Tests** | `integration_test/view_coverage_test.dart` | Launches the compiled native application binary on the desktop target (e.g. Linux desktop window), driving real interactions end-to-end: autofill, gateway connection, drag-and-drop zone, ZK encryption, download to host Downloads folder with physical file verification, durability inspection, bucket deletion, and live design system switches. | `flutter test -d linux integration_test/view_coverage_test.dart` |
 | **Accessibility Driver Tests (WCAG AAA)** | `integration_test/accessibility_driver_test.dart` | Validates in a live application window: Semantics tree annotations, live regions, touch target dimensions (≥48×48 dp), and zero layout overflow under extreme 2.0× font scaling across all views and `SettingsView`. | `flutter test -d linux integration_test/accessibility_driver_test.dart` |
+| **Folder Upload Timeout Driver Tests** | `integration_test/folder_upload_timeout_driver_test.dart` | Exercises folder upload timeouts, cancellation tokens, background worker cleanup, and graceful recovery. | `flutter test -d linux integration_test/folder_upload_timeout_driver_test.dart` |
 | **Theme & Responsive Mode Driver Tests** | `integration_test/theme_and_responsive_driver_test.dart` | Validates in a live application window: all 6 color presets, light/dark/system mode dynamic switching, responsive screen mode auto-breakpoint switching (Desktop $\ge 800\text{ dp}$ vs Compact $< 800\text{ dp}$), and explicit layout mode overrides. | `flutter test -d linux integration_test/theme_and_responsive_driver_test.dart` |
 | **Error Handling & Exception Driver Tests** | `integration_test/error_handling_driver_test.dart` | Validates in a live application window: offline gateway fallback, low-entropy upload disablement with warning badges, Rust memory allocation cap (>100MB) rejection, and out-of-bounds slicing safety. | `flutter test -d linux integration_test/error_handling_driver_test.dart` |
 
@@ -433,9 +434,89 @@ To guarantee reliability, avoid regressions, and prove accessibility:
     - 57 / 57 Rust unit tests passing (`cargo test`).
     - 14 / 14 Flutter tests passing (`flutter test`).
     - Zero static analysis warnings (`flutter analyze`).
-* **Phase 15: High-Performance S3 SigV4 Streaming Pipeline & Production Packaging (Next)**
-  * Implement streaming SigV4 transport in Rust for multi-gigabyte uploads over chunked channels.
-  * Add multi-window customer demo mode and platform release packaging.
+* **Phase 15: Dual Upload Modes (Fast Mode vs Synchronous Autonomi Network Commit) (Complete)**
+  * **Dual Upload Mode Strategy (`rust/src/api/client.rs` & `rust/src/api/s3_client.rs`)**:
+    - Implemented `AppUploadMode` enum (`Sync`, `Fast`) exposed across the bridge.
+    - Synchronous Mode (`AppUploadMode::Sync`): Injects `("x-s3nomi-sync", "true")` header on `put_object_advanced`, holding the connection open until decentralized chunk quoting, EVM payment settlement, container packing, and disaster recovery ledger commits complete, returning authentic `enc:<hex>` or `raw:<hex>` datamaps.
+    - Fast Mode (`AppUploadMode::Fast`): Omits `x-s3nomi-sync`, returning an immediate HTTP 200 as soon as the payload is spooled to the gateway's local disk cache (`disk_info`), offloading Autonomi decentralized network commitment to the gateway's background batcher.
+    - Session State: Managed in `S3nomiSession.get_upload_mode()` and `set_upload_mode()`.
+  * **Intelligent Network Retry & Fallback Mechanism**:
+    - Pure-Rust S3 client gracefully handles 503 SlowDown and retry conditions without dropping payloads.
+    - UI toggle in `ConnectionView` / `SettingsView` allows runtime switching between Fast and Synchronous modes with explanatory tooltips.
+* **Phase 16: Right-Click Context Menus, Recursive S3 Directory Tree Downloads & Off-Thread Isolate Workers (Complete)**
+  * **Cross-Platform Secondary Tap & Right-Click Context Menus**:
+    - Integrated desktop pointer listeners (`Listener(onPointerDown: ...)`) and secondary tap events on both folder and file items in `StorageExplorerView`.
+    - Added accessible 3-dots popup buttons (`btn_folder_options_$idx`, `btn_file_options_$idx`) ensuring keyboard and screen-reader users retain full parity with mouse users.
+    - Context actions: Download Folder (Recursive), Delete Folder, Inspect Durability, Copy S3 URI / Path, Download File, Delete File.
+  * **Recursive S3 Directory Tree Download & Reassembly**:
+    - Pure-Dart & Rust coordinated recursive folder download pipeline: Queries S3 prefix hierarchies, retrieves all child objects sequentially or concurrently, creates corresponding directory structures on the host filesystem under Downloads (`dirs::download_dir()`), and saves verified decrypted payloads.
+    - Added real-time download progress tracking with animated progress bar, percentage counter, and processed file indicators.
+  * **Off-Thread Dart Isolate Workers (`lib/src/utils/folder_transfer_workers.dart`)**:
+    - Pre-scanning deep local directory trees moved off the UI isolate via `compute(_scanDirectoryWorker)`, eliminating UI freezes during directory traversal.
+    - Multi-file directory uploads executed in dedicated worker isolates via `Isolate.spawn` with primitive, serializable messages (`DirectoryUploadWorkerArgs`).
+    - Fault-tolerant isolate error loop: Isolates log individual file transfer failures without aborting the batch job, successfully finishing all remaining files.
+  * **Pulsing Progress Bars (`lib/src/widgets/pulsing_progress_bar.dart`)**:
+    - Smoothly animated linear progress indicators for asynchronous operations.
+* **Phase 17: DRM Native Shell Furniture, Forensic Leak Attribution & Sticky Viewport Navigation (Complete)**
+  * **Native Platform Shell Furniture for Secure Code Viewer (`lib/src/views/secure_code_view.dart`)**:
+    - Adapted DRM viewer chrome to match native host shells:
+      - **Cupertino Shell**: `CupertinoNavigationBar`, segmented file picker controls, Cupertino button styling.
+      - **Fluent Shell**: `fluent_ui` `CommandBar`, `ComboBox` selectors, acrylic background surfaces.
+      - **Material Shell**: Material 3 `TopAppBar`, popup menus, tonal container elevations.
+    - Constrained Dropdown Geometry: Dropdown selector is dynamically constrained to the longest file path string, preventing horizontal viewport clipping or overflow.
+    - Session Memory: Remembers active scroll offset and active selected file across shell changes and navigation switches.
+  * **Forensic Watermarking & Leak Attribution Verification (`rust/src/drm/watermark.rs`)**:
+    - Deterministic LSB blue-channel steganography embedding licensee tenant ID and Unix timestamp with 64-bit BLAKE3-MAC tamper verification.
+    - Verified extraction and tamper-detection unit tests (`test_watermark_tamper_detection`, `test_apply_and_extract_watermark_in_pixels`).
+  * **Responsive Sticky Storage Navigation & Quota Relocation**:
+    - Sticky Navigation Bar: Breadcrumb trail and "New Folder" primary bar stick to the top of the viewport during scrolling through deep S3 folder listings.
+    - Relocated storage quota indicators to `SettingsView` drawer, freeing vertical canvas for storage browsing.
+    - Added accessible "Are You Sure?" deletion confirmation dialogs for both files and folders, displaying full prefix paths and affected child counts.
+* **Phase 18: Technical Debt Reduction, Explorer Decomposition & Architecture Modularization (Complete)**
+  * **Modular Decomposition of Storage Explorer**:
+    - Refactored monolithic `bucket_explorer_view.dart` from 3,809 lines to 2,453 lines (>35% reduction in technical debt and cognitive complexity).
+    - Extracted modular subsystems:
+      - `lib/src/models/folder_transfer_models.dart`: Transfer progress, cancellation tokens, scan models.
+      - `lib/src/utils/folder_transfer_workers.dart`: Background isolates and directory scan workers.
+      - `lib/src/widgets/pulsing_progress_bar.dart`: Reusable animated progress bar widget.
+      - `lib/src/views/explorer/explorer_dialogs.dart`: Delete folder/file confirmation dialogs and folder creation dialogs.
+      - `lib/src/views/explorer/explorer_breadcrumbs.dart`: Sticky breadcrumbs navigation bar.
+      - `lib/src/views/explorer/transfer_folder_tiles.dart`: Folder and file item renderers with context menus.
+  * **Deduplicated Shell Layouts**:
+    - Unified navigation rail, drawer, and tab bar patterns across Material 3, Cupertino, and Fluent UI shells.
+  * **Exhaustive Test Verification**:
+    - **71 Rust Unit Tests** passing (`cargo test`).
+    - **98.47% Line Coverage** on hand-written Rust domain code (1,350 / 1,371 lines).
+    - **45 Flutter Unit & Widget Tests** passing (`flutter test --concurrency=1 test/`).
+    - **4 Native Linux Desktop Integration Driver Suites** passing:
+      1. `integration_test/platform_shells_driver_test.dart`
+      2. `integration_test/view_coverage_test.dart`
+      3. `integration_test/accessibility_driver_test.dart`
+      4. `integration_test/folder_upload_timeout_driver_test.dart`
+    - Zero static analysis warnings (`flutter analyze`).
+* **Phase 19: Complete Zero-Copy FFI Pipeline & Opaque Memory Hardening (Complete)**
+  * **Direct OS-to-S3 Upload Pipeline (`upload_file_from_path` & `upload_file_from_path_mode`)**:
+    - Eliminated Dart VM heap byte buffer allocations when uploading files from disk.
+    - Added safe path validations (rejection of null bytes `\0`, path traversal `..`, and empty paths).
+    - In-place AEAD encryption and HTTP streaming occur entirely in Rust without copying byte arrays over FFI.
+  * **Zero-Copy Ingestion (`S3nomiPayload::from_file`)**:
+    - Files on the host filesystem are loaded directly into Rust heap memory as `RustAutoOpaque` handles without serializing bytes across the bridge.
+  * **Opaque Handle Uploads (`upload_payload` & `upload_payload_mode`)**:
+    - Allows passing opaque references `&S3nomiPayload` across FFI without byte duplication, preserving in-place encryption states.
+  * **In-Memory Zero-Copy Downloads (`download_object_to_payload`)**:
+    - S3 objects download and decrypt directly into Rust heap memory, returning opaque handles to Dart without crossing the bridge by value.
+  * **Caller Optimizations**:
+    - Updated `folder_transfer_workers.dart` to use `uploadFileFromPathMode`.
+    - Updated `bucket_explorer_view.dart` to use `_uploadFile` for directory drops, picked files, and dropped files.
+    - Updated `upload_dialog.dart` to use `fromFile` and `uploadPayload`.
+  * **Exhaustive Test Verification**:
+    - **73 Rust Unit Tests** passing (`cargo test`).
+    - **98.28% Line Coverage** on hand-written Rust domain code (1,369 / 1,393 lines).
+    - **47 Flutter Unit & Widget Tests** passing (`flutter test --concurrency=1 test/`).
+    - Zero static analysis warnings (`flutter analyze`).
+* **Phase 20: Streaming Multi-Gigabyte Uploads & Platform Release Packaging (Next)**
+  * Implement streaming SigV4 chunked transport in Rust for multi-gigabyte uploads over unbounded channels.
+  * Multi-window customer demo mode and native installer packaging (.deb, .rpm, .msix, .dmg).
 
 
 

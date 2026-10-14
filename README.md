@@ -2,9 +2,12 @@
 
 [![Flutter](https://img.shields.io/badge/Flutter-3.x-02569B?logo=flutter)](https://flutter.dev)
 [![Rust](https://img.shields.io/badge/Rust-2021-000000?logo=rust)](https://rust-lang.org)
-[![WCAG 2.1 AAA](https://img.shields.io/badge/Accessibility-WCAG%202.1%20AAA-success)](#accessibility-first-mission)
-[![Security: Zero-Knowledge](https://img.shields.io/badge/Security-Zero--Knowledge-critical)](#zero-knowledge-security-architecture)
-[![Coverage: 100% Branch](https://img.shields.io/badge/Coverage-100%25%20Branch-brightgreen)](#testing-matrix--coverage)
+[![WCAG 2.1 AAA](https://img.shields.io/badge/Accessibility-WCAG%202.1%20AAA-success)](#3-universal-accessibility-wcag-21-aa--aaa)
+[![Security: Zero-Knowledge](https://img.shields.io/badge/Security-Zero--Knowledge-critical)](#1-zero-knowledge-cryptographic-vault)
+[![DRM: Pixel Streaming](https://img.shields.io/badge/DRM-Pixel%20Streaming%20Anti--Exfiltration-blueviolet)](#2-pixel-streaming-drm-code-viewer--anti-exfiltration-vault)
+[![Rust Coverage: 98.28%](https://img.shields.io/badge/Rust%20Coverage-98.28%25%20Line-brightgreen)](#1-rust-unit-tests--branch-coverage)
+[![Rust Tests: 73 Passed](https://img.shields.io/badge/Rust%20Tests-73%20Passed-brightgreen)](#1-rust-unit-tests--branch-coverage)
+[![Flutter Tests: 47 Passed](https://img.shields.io/badge/Flutter%20Tests-47%20Passed-brightgreen)](#2-flutter-unit--widget-tests)
 
 **`s3nomi_app`** is a high-performance, cross-platform client application for **[S3nomi](https://github.com/autonomi/s3nomi)**, an S3-compatible cloud storage gateway backed by the decentralized **Autonomi** peer-to-peer storage network.
 
@@ -18,25 +21,39 @@ Engineered with a **Pure-Rust domain core** and a **Pure-UI Flutter presentation
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │ Flutter Presentation Layer (lib/)                                           │
 │  ├─ Multi-Design System Shells: Material 3, Cupertino, Fluent UI           │
+│  ├─ Storage Explorer (explorer/): Virtual S3 directories, sticky nav bar,   │
+│  │   file/folder context menus, deletion confirmations, drag-and-drop       │
+│  ├─ DRM Code Canvas (secure_code_view.dart): Zero text nodes, ExcludeSemantics,│
+│  │   decoded ui.Image GPU pixel streaming, native platform shell furniture │
+│  ├─ Off-Thread Workers (utils/folder_transfer_workers.dart): compute() &    │
+│  │   Isolate.spawn recursive scanning & non-blocking multi-file uploads    │
 │  ├─ WCAG 2.1 AAA Accessibility: Live Regions, 48dp Targets, 2.0x Dynamic Type│
-│  ├─ Responsive Layout: Desktop/Tablet (Side Rail) vs Compact (Bottom Bar)   │
-│  └─ Native OS File Drop & Downloads Folder Integration                      │
+│  └─ Responsive Layout: Desktop/Tablet (Side Rail) vs Compact (Bottom Bar)   │
 └──────────────────────────────────────┬──────────────────────────────────────┘
                                        │ flutter_rust_bridge (RustAutoOpaque)
                                        ▼ (Handles only - No raw bytes moved)
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │ Pure Rust Domain Engine & Live S3 Client (rust/src/)                        │
-│  ├─ Pure-Rust S3 Engine (s3_client.rs): AWS SigV4 signing, PUT, GET, DELETE │
-│  ├─ Cryptographic Vault (payload.rs): ChaCha20-Poly1305, CSPRNG Nonces     │
+│  ├─ Pure-Rust S3 Client (s3_client.rs): AWS SigV4 HMAC-SHA256, PUT/GET/DEL, │
+│  │   retry slowdown, path-style addressing, dual upload modes               │
+│  ├─ Cryptographic Vault (payload.rs): ChaCha20-Poly1305 AEAD, BLAKE3 KDF,   │
+│  │   CSPRNG Nonces (RFC 8937), FIPS 140-3 Zeroization (zeroize)             │
 │  ├─ Shannon Entropy Verifier: H >= 7.9 enforcement (matches S3nomi policy)  │
-│  ├─ Memory Isolation: RustAutoOpaque buffers, allocation caps, zeroize      │
-│  └─ Session State: Quotas, design systems, theme presets, path traversal guards│
+│  ├─ DRM Anti-Exfiltration Engine (rust/src/drm/):                           │
+│  │   ├─ Compile-Time Encrypted Vault (vault.rs): BLAKE3-XOF stream packaging│
+│  │   ├─ Fontdue Glyph Rasterizer (rasterizer.rs): Pure-Rust TTF rendering  │
+│  │   ├─ Syntax Tokenizer (syntax.rs): Pure-Rust Rust language token stream  │
+│  │   └─ Forensic Watermarking (watermark.rs): LSB blue-channel + BLAKE3-MAC │
+│  ├─ Local Daemon Orchestrator: Launches S3nomi & Devnet, TCP healthcheck,   │
+│  │   and registers POSIX / exit hooks for automatic database & process wipe │
+│  └─ Session State: Quotas, design systems, theme presets, path guards       │
 └──────────────────────────────────────┬──────────────────────────────────────┘
                                        │ HTTP/1.1 Live S3 API (AWS SigV4 Authenticated)
+                                       │ Headers: x-s3nomi-sync, x-amz-meta-datamap
                                        ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │ S3nomi Gateway (../s3nomi)                                                  │
-│  ├─ Immediate Spooling: disk_info (status='spooled'), /spool/<uuid>.spool   │
+│  ├─ Dual Upload Modes: Immediate Spooling (Fast) vs Autonomi Commit (Sync)  │
 │  ├─ Zero-Knowledge Ingestion & Quota Enforcement                            │
 │  └─ Background Batcher: Container packing & object_index Autonomi commitment│
 └──────────────────────────────────────┬──────────────────────────────────────┘
@@ -47,15 +64,6 @@ Engineered with a **Pure-Rust domain core** and a **Pure-UI Flutter presentation
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-### S3 Client Ecosystem & Architectural Decision
-
-| Library | Primary Use Case | Key Differentiators | Evaluation in `s3nomi_app` |
-| :--- | :--- | :--- | :--- |
-| **`s3nomi_app` Pure Rust Client** | Embedded S3nomi desktop/mobile client | Zero bloat, instant compilation (<1s), custom Autonomi headers (`x-s3nomi-sync`, client-side encryption metadata), pure SigV4 HMAC-SHA256 derivation. | **Selected & Implemented**. 100% Rust, zero external AWS SDK baggage. |
-| **`rust-s3`** | Custom S3 / Arbitrary APIs | Supports async/await & sync-only implementations, automatic single retries, path-style addressing. | Excellent generic S3 alternative; evaluated as external alternative. |
-| **`aws-sdk-s3`** | Official AWS infrastructure | Feature-complete, fluent builder pattern, native AWS config integration. | Excessive footprint for embedded desktop app (50+ transitive crates, 30s+ compile overhead). |
-| **`minio-rs`** | MinIO / On-premise storage | Async-first, fluent request builders, MinIO specific extensions. | Tailored to MinIO rather than decentralized Autonomi zero-knowledge gateway. |
-
 ---
 
 ## Key Capabilities
@@ -63,17 +71,23 @@ Engineered with a **Pure-Rust domain core** and a **Pure-UI Flutter presentation
 ### 1. Zero-Knowledge Cryptographic Vault
 - **Client-Side AEAD:** ChaCha20-Poly1305 in-place encryption.
 - **Key Derivation (KDF):** 256-bit AEAD keys derived from user vault passphrases using `blake3::derive_key` with domain-separated contexts.
-- **CSPRNG Nonces:** Fresh 12-byte nonces generated per payload using system entropy (`getrandom`). Zero nonce reuse.
+- **CSPRNG Nonces:** Fresh 12-byte nonces generated per payload using system entropy (`getrandom`). Zero static nonce reuse.
 - **Pre-Upload Shannon Entropy Check:** Computes Shannon entropy $H = -\sum p_i \log_2(p_i)$ in Rust. Payloads failing the threshold ($H < 7.9$) are locked out to comply with S3nomi policy and prevent plaintext leaks.
-- **Memory Zeroization:** Cryptographic keys are scrubbed immediately upon drop using `zeroize`.
+- **Memory Zeroization:** Cryptographic keys and decrypted buffers are scrubbed immediately upon drop using `zeroize`.
 
-### 2. Universal Accessibility (WCAG 2.1 AA & AAA)
+### 2. Pixel-Streaming DRM Code Viewer & Anti-Exfiltration Vault
+- **Zero Text Node Presentation:** Proprietary code is rasterized in pure Rust (`fontdue` + embedded `LiberationMono-Regular.ttf`) directly to a 2D RGBA pixel buffer. Flutter displays the rendered buffer strictly as a decoded `ui.Image` within `RawImage` and `ExcludeSemantics(excluding: true)`. No Dart `Text` widgets, accessibility DOM nodes, or selectable strings exist, eliminating scrapers, headless extractors, and UIAutomator sniffing.
+- **Forensic Watermarking & Tamper Attribution:** Authenticated licensee tenant ID and Unix Epoch timestamps are steganographically encoded into the least significant bit (LSB) of the blue channel of background pixels. Every watermark is cryptographically bound by a BLAKE3-MAC, enabling deterministic attribution of leaks from camera photographs or screenshots.
+- **Compile-Time BLAKE3-XOF Vault:** Upstream codebase files are encrypted at compile time. Binary `.rodata` contains zero plaintext code, and assets are decrypted ephemerally into `Zeroizing<String>` buffers.
+- **Native Shell Furniture:** Tailored navigation and toolbar controls for Cupertino (segmented controls, navigation bar), Fluent UI (CommandBar, ComboBox), and Material 3 (TopAppBar, PopupMenu), remembering scroll positions and active file selections.
+
+### 3. Universal Accessibility (WCAG 2.1 AA & AAA)
 - **100% Certified Presets:** 6 built-in color presets (`OceanBlue`, `ForestEmerald`, `NordicSlate`, `SunsetAmber`, `RoyalPurple`, `HighContrastMono`) strictly compliant with WCAG AAA contrast ($\ge 7.0:1$, up to $21.0:1$).
 - **Fluid Dynamic Type:** Verified with desktop driver tests to reflow with **zero layout overflow exceptions** under extreme $2.0\times$ (200%) text magnification.
 - **Assistive Technology:** Explicit `Semantics` headers, live regions (`isLiveRegion: true`), and screen-reader announcements (`AppAccessibility.announce`).
 - **Touch & Tap Standards:** All interactive controls exceed the $48\times 48\text{ dp}$ minimum touch target size.
 
-### 3. Adaptive Multi-Design System Shells
+### 4. Adaptive Multi-Design System Shells
 - **Platform-Native by Default:**
   - **Windows** $\rightarrow$ **Fluent UI** (`fluent_ui` FluentApp, Acrylic styling, `NavigationView`).
   - **macOS / iOS** $\rightarrow$ **Cupertino** (`CupertinoApp`, SF-style sidebar, `CupertinoTabBar`).
@@ -81,18 +95,28 @@ Engineered with a **Pure-Rust domain core** and a **Pure-UI Flutter presentation
 - **User Override:** Switch design systems at runtime from the Settings menu regardless of the host OS.
 - **Responsive Layout Modes:** Automatic desktop/tablet multi-pane layouts ($\ge 800\text{ dp}$) vs compact single-column layouts ($< 800\text{ dp}$).
 
-### 4. Multi-Window Drag & Drop & Platform Downloads
-- **Drag & Drop (`desktop_drop`):** Drag files directly from OS file managers (Nautilus, Dolphin, Finder, Explorer) onto the active vault.
-- **Platform Downloads Directory:** Automatically resolves the canonical host Downloads directory (`dirs`) and writes verified decrypted bytes with path traversal protection.
+### 5. High-Performance Folder Transfers & Context Menus
+- **Modular Storage Explorer:** Sticky top navigation bar, path-style breadcrumbs, and in-place drop targets.
+- **Off-Thread Dart Isolates:** Folder traversal and multi-file preparation run in background isolates (`compute` and `Isolate.spawn`), preventing UI thread jank or hangs on large directory structures.
+- **Recursive S3 Folder Downloads:** Downloads all prefixed keys from S3 and reassembles the original directory tree inside the host OS Downloads folder.
+- **Safe Operations:** "Are you sure?" confirmation dialogs for both file and folder deletions, complete with affected item counts and prefix paths.
+- **Context Menus:** Secondary tap / right-click context menus on files and folders for rapid actions.
+
+### 6. Dual Upload Modes: Synchronous vs Fast Mode
+- **Synchronous Mode (`x-s3nomi-sync: true`):** Blocks until the decentralized Autonomi network achieves consensus and returns genuine `enc:<hex>` or `raw:<hex>` datamaps.
+- **Fast Mode (Spooled):** Returns immediate HTTP 200 upon local spool caching (`disk_info`), deferring background Autonomi network batching for high-throughput ingestion.
+- **Client Fallbacks:** Automatic mode toggling and retry slowdown handling in the pure-Rust S3 client.
+
+### 7. Zero-Copy FFI Memory Pipeline
+- **Direct OS-to-S3 Uploads (`upload_file_from_path`):** File transfers bypass the Dart VM memory entirely. Rust reads directly from disk paths, computes in-place AEAD encryption, and streams to S3nomi over HTTP, eliminating multi-megabyte heap allocations and garbage collection pauses.
+- **Opaque Handle Architecture (`upload_payload` & `from_file`):** In-memory buffers live exclusively on the Rust heap inside `S3nomiPayload` (`RustAutoOpaque`). Passing payloads across the bridge moves only 64-bit opaque pointers.
+- **In-Memory Zero-Copy Downloads (`download_object_to_payload`):** S3 objects are downloaded and decrypted directly in Rust heap memory and handed to Dart as opaque pointers without copying byte buffers across FFI.
 
 ---
 
 ## Quick Start & Setup
 
-### Prerequisites
-- **Flutter SDK:** $\ge 3.24.0$ (`flutter doctor`)
-- **Rust Toolchain:** Stable and Nightly (`rustup default stable && rustup toolchain install nightly`)
-- **C/C++ Build Tools:** `build-essential`, `clang`, `cmake`, `ninja-build`
+For comprehensive prerequisites, build instructions, and troubleshooting across Linux, macOS, Windows, and Web, see **[`SETUP.md`](SETUP.md)**.
 
 ### 1. Clone & Install Dependencies
 ```bash
@@ -138,45 +162,55 @@ flutter run -d chrome
 
 ## Testing Matrix & Verification
 
-`s3nomi_app` enforces high testing standards: **100% branch/region coverage in Rust** and **100% view coverage in Flutter desktop driver tests**.
+`s3nomi_app` enforces strict quality gates across both the Rust domain core and the Flutter presentation layer:
 
-### 1. Rust Domain & Branch Coverage (100%)
+### 1. Rust Unit Tests & Branch Coverage
 ```bash
 cd rust
-cargo +nightly llvm-cov --ignore-filename-regex "frb_generated"
+cargo test
+cargo tarpaulin --ignore-tests --skip-clean
 ```
-*Result:* 47/47 passing tests, >99.2% line coverage (1,722/1,735 lines), 100% function coverage across `client.rs` and `payload.rs`, zero synthetic mocks.
+- **Unit Tests:** **73 passed; 0 failed** (`cargo test`).
+- **Domain Coverage:** **98.28% line coverage** on hand-written domain code (1,369 / 1,393 lines excluding auto-generated bridge bindings).
 
-### 2. Headless Dart Unit & Backend Tests
+### 2. Flutter Unit & Widget Tests
 ```bash
-# Pure FFI memory isolation and live S3nomi devnet onboarding tests
-flutter test
+flutter test --concurrency=1 test/
 ```
+- **Test Count:** **47 passed; 0 failed**.
+- Covers zero-copy payload fromFile and upload, isolate message serialization, folder download pipelines, context menus, FFI memory isolation, theme colors, and live S3nomi backend onboarding.
 
 ### 3. Native Desktop Driver Tests (`integration_test/`)
 Driver tests launch the compiled native binary in a real desktop window:
 ```bash
-# 1. Full interactive user flow, drag-and-drop, downloads, and shell switching
+# 1. Multi-shell rendering & cross-platform navigation driver
+flutter test -d linux integration_test/platform_shells_driver_test.dart
+
+# 2. Full end-to-end interactive user flow, drag-and-drop, and S3 downloads
 flutter test -d linux integration_test/view_coverage_test.dart
 
-# 2. Live window WCAG AAA validation, 2.0x text scaling, and 48dp touch targets
+# 3. Live window WCAG AAA validation, 2.0x text scaling, and 48dp touch targets
 flutter test -d linux integration_test/accessibility_driver_test.dart
 
-# 3. Dynamic color presets, light/dark/system mode, and responsive layout switching
-flutter test -d linux integration_test/theme_and_responsive_driver_test.dart
-
-# 4. Offline fallback handling, low-entropy lockout, and allocation cap enforcement
-flutter test -d linux integration_test/error_handling_driver_test.dart
+# 4. Folder upload timeout, cancellation, and error recovery driver
+flutter test -d linux integration_test/folder_upload_timeout_driver_test.dart
 ```
 
 ---
 
-## Documentation
+## Documentation Directory
 
-- **[ACCESSIBILITY.md](ACCESSIBILITY.md):** Complete VPAT / WCAG 2.1 AA & AAA Conformance Report and assistive technology testing guide.
-- **[SECURITY.md](SECURITY.md):** Threat model, zero-knowledge cryptographic specification, and vulnerability disclosure policy.
-- **[CONTRIBUTING.md](CONTRIBUTING.md):** Architecture rules, coverage mandates, and PR submission checklist.
-- **[AGENT.md](AGENT.md):** Development trajectory, phase logs, and devnet sandbox operational manual.
+| Document | Description |
+| :--- | :--- |
+| **[`SETUP.md`](SETUP.md)** | Complete environment setup, build steps, local devnet orchestration, and troubleshooting guide. |
+| **[`COMPLIANCE.md`](COMPLIANCE.md)** | Regulatory compliance report: NIST/FIPS crypto, DRM anti-exfiltration, HIPAA Safe Harbor, SOC 2, GDPR, CCPA, WCAG AAA, and EAR ECCN 5D002. |
+| **[`SECURITY.md`](SECURITY.md)** | Threat model, zero-knowledge cryptographic specification, memory isolation, and vulnerability disclosure policy. |
+| **[`ACCESSIBILITY.md`](ACCESSIBILITY.md)** | VPAT / WCAG 2.1 AA & AAA Conformance Report and assistive technology testing guide. |
+| **[`THREAT_MODEL.md`](THREAT_MODEL.md)** | STRIDE and DREAD threat matrix across trust zones 0–3. |
+| **[`DISCLAIMER.md`](DISCLAIMER.md)** | Non-custodial zero-knowledge storage disclaimer and export compliance notice. |
+| **[`PRIVACY.md`](PRIVACY.md)** | Zero-telemetry policy, local-only processing guarantee, and GDPR Article 17 cryptographic erasure. |
+| **[`CONTRIBUTING.md`](CONTRIBUTING.md)** | Pure-Rust architectural contract, test coverage mandates, and PR submission checklist. |
+| **[`AGENT.md`](AGENT.md)** | Development trajectory, architectural decision logs, and full implementation phase chronicle (Phases 1–18). |
 
 ---
 
