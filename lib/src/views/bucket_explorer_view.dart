@@ -1231,9 +1231,16 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       final segments = normalizedPrefix.split('/').where((s) => s.isNotEmpty).toList();
       final folderDirName = segments.isNotEmpty ? segments.last : 'downloaded_folder';
 
-      final targetBaseDir = Directory(
+      var targetBaseDir = Directory(
         folderDirName.isNotEmpty ? '$selectedDirectory/$folderDirName' : selectedDirectory,
       );
+      if (folderDirName.isNotEmpty) {
+        var counter = 1;
+        while (targetBaseDir.existsSync()) {
+          targetBaseDir = Directory('$selectedDirectory/$folderDirName ($counter)');
+          counter++;
+        }
+      }
       if (!targetBaseDir.existsSync()) {
         targetBaseDir.createSync(recursive: true);
       }

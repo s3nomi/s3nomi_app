@@ -1465,7 +1465,9 @@ impl S3nomiSession {
             "MasterVaultPassphrase!2026".to_string()
         };
         let mut payload = crate::api::payload::S3nomiPayload::new(enc_bytes);
-        let _ = payload.decrypt_envelope(&pass);
+        payload
+            .decrypt_envelope(&pass)
+            .map_err(|e| format!("Failed to decrypt '{trimmed_key}': {e}"))?;
         Ok(payload)
     }
 
@@ -3070,9 +3072,14 @@ mod tests {
     #[test]
     fn test_client_download_fallback_and_remove_object() {
         let raw_bytes = b"plain non-envelope content".to_vec();
+        let mut enc = crate::api::payload::S3nomiPayload::new(raw_bytes.clone());
+        enc.encrypt_envelope("CustomPassphrase!123").unwrap();
+        let enc_bytes = enc.into_bytes();
         let (ep, _tx) = crate::s3_client::tests::spawn_mock_s3_server(vec![
-            // GET object
+            // GET object (plaintext, not an envelope)
             (200, vec![], raw_bytes.clone()),
+            // GET object (valid envelope)
+            (200, vec![], enc_bytes),
             // DELETE object
             (204, vec![], vec![]),
         ]);
@@ -3095,11 +3102,19 @@ mod tests {
             file_length: raw_bytes.len() as u64,
         });
 
+        // Decryption failures (e.g. non-envelope data) must surface as errors, never as raw bytes.
         let tmp_dir = std::env::temp_dir().join(format!("s3nomi_nested_{}", std::process::id()));
         let target_file = tmp_dir.join("subfolder1").join("subfolder2").join("out.raw");
+        let err = session
+            .download_object_to_path("data.raw".into(), target_file.to_string_lossy().to_string())
+            .unwrap_err();
+        assert!(err.contains("Failed to decrypt"), "unexpected error: {err}");
+        assert!(!target_file.exists());
 
-        // download_object_to_path creates parent directory and falls back to raw bytes when decryption fails
-        let saved_path = session.download_object_to_path("data.raw".into(), target_file.to_string_lossy().to_string()).unwrap();
+        // A correctly encrypted envelope round-trips; parent directories are created.
+        let saved_path = session
+            .download_object_to_path("data.raw".into(), target_file.to_string_lossy().to_string())
+            .unwrap();
         assert!(std::path::Path::new(&saved_path).exists());
         assert_eq!(std::fs::read(&saved_path).unwrap(), raw_bytes);
         let _ = std::fs::remove_dir_all(&tmp_dir);

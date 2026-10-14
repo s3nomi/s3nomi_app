@@ -490,6 +490,7 @@ impl S3HttpClient {
         let path = format!("/{}", bucket);
         let mut all_records = Vec::new();
         let mut continuation: Option<String> = None;
+        let mut seen_tokens: std::collections::HashSet<String> = std::collections::HashSet::new();
         // Hard cap on pages to guard against a misbehaving server looping forever.
         const MAX_PAGES: usize = 100_000;
 
@@ -526,7 +527,7 @@ impl S3HttpClient {
             all_records.extend(parse_list_objects_xml(&xml, bucket)?);
 
             match parse_next_continuation_token(&xml) {
-                Some(next) if continuation.as_deref() != Some(next.as_str()) => continuation = Some(next),
+                Some(next) if seen_tokens.insert(next.clone()) => continuation = Some(next),
                 _ => return Ok(all_records),
             }
         }
