@@ -1490,7 +1490,26 @@ impl S3nomiSession {
             .and_then(|n| n.to_str())
             .unwrap_or(trimmed_key);
         let sanitized = safe_filename.replace(['/', '\\'], "_");
-        let target = std::path::Path::new(&dl_dir).join(sanitized);
+        let dir = std::path::Path::new(&dl_dir);
+        let mut target = dir.join(&sanitized);
+        if target.exists() {
+            let base = std::path::Path::new(&sanitized);
+            let stem = base.file_stem().and_then(|s| s.to_str()).unwrap_or(&sanitized);
+            let ext = base.extension().and_then(|e| e.to_str());
+            let mut n = 1u32;
+            loop {
+                let name = match ext {
+                    Some(e) => format!("{} ({}).{}", stem, n, e),
+                    None => format!("{} ({})", stem, n),
+                };
+                let candidate = dir.join(name);
+                if !candidate.exists() {
+                    target = candidate;
+                    break;
+                }
+                n += 1;
+            }
+        }
         self.download_object_to_path(key, target.to_string_lossy().to_string())
     }
 

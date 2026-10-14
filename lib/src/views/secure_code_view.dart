@@ -41,6 +41,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
   int _lineOffset = 0;
   DrmViewportFrame? _currentFrame;
   ui.Image? _decodedImage;
+  int _renderSeq = 0;
   bool _isLoading = true;
   String? _errorMessage;
   final FocusNode _focusNode = FocusNode();
@@ -137,6 +138,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     AppColorPreset? preset,
     bool? isDark,
   }) async {
+    final requestId = ++_renderSeq;
     final currentOffset = newOffset ?? _lineOffset;
     if (size != null) _lastSize = size;
     final width = (size?.width ?? _lastSize?.width ?? 960).toInt().clamp(400, 3840);
@@ -184,7 +186,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
 
       final image = await completer.future;
 
-      if (!mounted) {
+      if (!mounted || requestId != _renderSeq) {
         image.dispose();
         return;
       }
