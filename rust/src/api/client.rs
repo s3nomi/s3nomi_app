@@ -957,6 +957,43 @@ pub struct S3nomiSession {
     screen_layout_pref: AppScreenLayoutPreference,
     spawned_server: Option<LocalServerInfo>,
     fast_mode: bool,
+    /// Keys observed remotely during an in-flight streamed sync (None when idle).
+    sync_seen_keys: Option<std::collections::HashSet<String>>,
+}
+
+/// Owned connection details for streaming a bucket listing without borrowing the session.
+#[derive(Debug, Clone)]
+pub struct GatewayListSource {
+    pub endpoint: String,
+    pub access_key: String,
+    pub secret_key: String,
+    pub bucket: String,
+}
+
+/// Streams the bucket listing to Dart one page at a time instead of buffering the
+/// whole catalog in Rust. Errors surface as a stream error so the caller can skip pruning.
+pub fn stream_gateway_objects(
+    source: GatewayListSource,
+    sink: crate::frb_generated::StreamSink<Vec<ObjectMetadata>>,
+) -> Result<(), String> {
+    let http_client = S3HttpClient::new(source.endpoint.clone(), source.access_key, source.secret_key);
+    if !http_client.is_configured() || !is_endpoint_secure(&source.endpoint) {
+        return Err("Gateway not configured or endpoint not secure".to_string());
+    }
+    http_client.list_objects_paged(&source.bucket, "", |page| {
+        let metas: Vec<ObjectMetadata> = page
+            .into_iter()
+            .map(|rec| ObjectMetadata {
+                key: rec.key,
+                size_bytes: rec.size_bytes,
+                last_modified_epoch_ms: rec.last_modified,
+                data_map: rec.data_map,
+                batch_offset: rec.batch_offset,
+                file_length: rec.file_length,
+            })
+            .collect();
+        sink.add(metas).map_err(|e| format!("Stream closed: {}", e))
+    })
 }
 
 impl S3nomiSession {
@@ -986,6 +1023,7 @@ impl S3nomiSession {
             screen_layout_pref: AppScreenLayoutPreference::Auto,
             spawned_server: None,
             fast_mode: true,
+            sync_seen_keys: None,
         }
     }
 
@@ -1541,8 +1579,10 @@ impl S3nomiSession {
         Ok(self.apply_gateway_snapshot(snapshot))
     }
 
-    /// Network phase of a gateway sync. Takes `&self` so flutter_rust_bridge only
-    /// holds a shared read lock while HTTP requests are in flight.
+    /// Network phase of a gateway sync that buffers the whole catalog; kept for
+    /// Rust-side callers only. FFI consumers should use `fetch_gateway_metadata` plus
+    /// `stream_gateway_objects` to avoid unbounded buffering.
+    #[flutter_rust_bridge::frb(ignore)]
     pub fn fetch_gateway_snapshot(&self) -> Result<GatewaySnapshot, String> {
         let http_client = S3HttpClient::new(
             self.config.endpoint.clone(),
@@ -1620,6 +1660,88 @@ impl S3nomiSession {
         self.objects.len()
     }
 
+    /// Network phase for everything except the object catalog (buckets + pending
+    /// datamap updates). Pair with `stream_gateway_objects` for the listing.
+    pub fn fetch_gateway_metadata(&self) -> Result<GatewaySnapshot, String> {
+        let http_client = S3HttpClient::new(
+            self.config.endpoint.clone(),
+            self.config.access_key.clone(),
+            self.config.secret_key.clone(),
+        );
+        if !http_client.is_configured() || !is_endpoint_secure(&self.config.endpoint) {
+            return Ok(GatewaySnapshot::default());
+        }
+        Ok(GatewaySnapshot {
+            buckets: http_client.list_buckets().unwrap_or_default(),
+            objects: Vec::new(),
+            objects_listed: false,
+            datamap_updates: self.collect_datamap_updates(&http_client),
+        })
+    }
+
+    /// Snapshot of what is needed to stream the current bucket's listing. Owned, so
+    /// the stream does not hold a lock on the session while pages are applied.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn object_stream_source(&self) -> GatewayListSource {
+        GatewayListSource {
+            endpoint: self.config.endpoint.clone(),
+            access_key: self.config.access_key.clone(),
+            secret_key: self.config.secret_key.clone(),
+            bucket: self.current_bucket.clone(),
+        }
+    }
+
+    /// Starts a streamed object sync: resets the set of keys seen remotely.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn begin_object_sync(&mut self) {
+        self.sync_seen_keys = Some(std::collections::HashSet::new());
+    }
+
+    /// Merges one streamed page of remote objects into local state.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn apply_object_page(&mut self, page: Vec<ObjectMetadata>) -> usize {
+        let mut index: std::collections::HashMap<String, usize> = self
+            .objects
+            .iter()
+            .enumerate()
+            .map(|(i, o)| (o.key.clone(), i))
+            .collect();
+        for rec in page {
+            if let Some(seen) = self.sync_seen_keys.as_mut() {
+                seen.insert(rec.key.clone());
+            }
+            if let Some(&i) = index.get(&rec.key) {
+                let existing = &mut self.objects[i];
+                if !rec.data_map.is_empty() && (existing.data_map == "spooled" || !existing.data_map.starts_with("autonomi://")) {
+                    existing.data_map = rec.data_map;
+                }
+                if rec.batch_offset > 0 {
+                    existing.batch_offset = rec.batch_offset;
+                }
+                if rec.file_length > 0 {
+                    existing.file_length = rec.file_length;
+                }
+                existing.last_modified_epoch_ms = rec.last_modified_epoch_ms;
+            } else {
+                index.insert(rec.key.clone(), self.objects.len());
+                self.objects.push(rec);
+            }
+        }
+        self.objects.len()
+    }
+
+    /// Ends a streamed object sync. Prunes local objects absent from the remote
+    /// listing only when `complete` is true (i.e. the stream finished without error).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn finish_object_sync(&mut self, complete: bool) -> usize {
+        if let Some(seen) = self.sync_seen_keys.take() {
+            if complete {
+                self.objects.retain(|o| seen.contains(&o.key));
+            }
+        }
+        self.objects.len()
+    }
+
     #[flutter_rust_bridge::frb(sync)]
     pub fn get_quota_info(&self) -> StorageQuotaInfo {
         let total_used = self.objects.iter().map(|o| o.size_bytes).sum();
@@ -1687,10 +1809,10 @@ impl S3nomiSession {
         );
 
         let data_map = if http_client.is_configured() && is_endpoint_secure(&self.config.endpoint) {
-            if let Ok(res) = http_client.put_object(&self.current_bucket, &clean, Vec::new(), false) {
-                res.data_map
-            } else {
-                "autonomi://folder-marker".to_string()
+            match http_client.put_object(&self.current_bucket, &clean, Vec::new(), false) {
+                Ok(res) => res.data_map,
+                // Don't fake a local marker if the gateway rejected/failed the write.
+                Err(_) => return false,
             }
         } else {
             "autonomi://folder-marker".to_string()
@@ -3181,5 +3303,89 @@ mod tests {
         assert!(session.download_object_to_payload("".into()).is_err());
         assert!(session.download_object_to_payload("non_existent.txt".into()).is_err());
         assert!(session.download_object_to_payload("payload_test.txt".into()).is_err()); // unconfigured endpoint
+    }
+
+    #[test]
+    fn test_create_folder_returns_false_when_gateway_fails() {
+        let (ep, _tx) = crate::s3_client::tests::spawn_mock_s3_server(vec![
+            (500, vec![], b"boom".to_vec()),
+            (200, vec![], vec![]),
+        ]);
+        let mut session = S3nomiSession::new(ConnectionConfig {
+            endpoint: ep,
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            bucket: "test-bucket".into(),
+            ..ConnectionConfig::default_config()
+        });
+
+        // Gateway error: no phantom folder in the local cache.
+        assert!(!session.create_folder("docs".into()));
+        assert!(session.list_objects().is_empty());
+
+        // Gateway success: folder is recorded.
+        assert!(session.create_folder("docs".into()));
+        assert_eq!(session.list_objects().len(), 1);
+        assert_eq!(session.list_objects()[0].key, "docs/");
+    }
+
+    #[test]
+    fn test_streamed_object_sync_merges_pages_and_prunes_only_when_complete() {
+        let obj = |k: &str, ts: i64| ObjectMetadata {
+            key: k.into(),
+            size_bytes: 1,
+            last_modified_epoch_ms: ts,
+            data_map: "autonomi://x".into(),
+            batch_offset: 0,
+            file_length: 1,
+        };
+        let mut session = S3nomiSession::new(ConnectionConfig::default_config());
+        session.add_object(obj("keep", 1));
+        session.add_object(obj("ghost", 1));
+
+        // Incomplete stream (e.g. network error mid-listing) must not prune.
+        session.begin_object_sync();
+        session.apply_object_page(vec![obj("keep", 2)]);
+        assert_eq!(session.finish_object_sync(false), 2);
+
+        // Complete stream across two pages: new objects added, timestamps updated, ghost pruned.
+        session.begin_object_sync();
+        session.apply_object_page(vec![obj("keep", 3)]);
+        session.apply_object_page(vec![obj("new", 4)]);
+        assert_eq!(session.finish_object_sync(true), 2);
+
+        let mut objs = session.list_objects();
+        objs.sort_by(|a, b| a.key.cmp(&b.key));
+        assert_eq!(objs.iter().map(|o| o.key.as_str()).collect::<Vec<_>>(), vec!["keep", "new"]);
+        assert_eq!(objs[0].last_modified_epoch_ms, 3);
+
+        // Finishing with no sync in flight is a harmless no-op.
+        assert_eq!(session.finish_object_sync(true), 2);
+    }
+
+    #[test]
+    fn test_fetch_gateway_metadata_and_stream_source() {
+        let list_b_xml = r#"<ListAllMyBucketsResult><Buckets><Bucket><Name>remote-b</Name></Bucket></Buckets></ListAllMyBucketsResult>"#;
+        let (ep, _tx) = crate::s3_client::tests::spawn_mock_s3_server(vec![(200, vec![], list_b_xml.as_bytes().to_vec())]);
+        let session = S3nomiSession::new(ConnectionConfig {
+            endpoint: ep.clone(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            bucket: "test-bucket".into(),
+            ..ConnectionConfig::default_config()
+        });
+
+        let meta = session.fetch_gateway_metadata().unwrap();
+        assert_eq!(meta.buckets, vec!["remote-b".to_string()]);
+        assert!(meta.objects.is_empty());
+        assert!(!meta.objects_listed); // metadata alone must never trigger pruning
+
+        let src = session.object_stream_source();
+        assert_eq!(src.endpoint, ep);
+        assert_eq!(src.bucket, "test-bucket");
+
+        // Unconfigured session yields an empty default snapshot.
+        let unconfigured = S3nomiSession::new(ConnectionConfig::default_config());
+        assert!(unconfigured.fetch_gateway_metadata().unwrap().buckets.is_empty());
     }
 }

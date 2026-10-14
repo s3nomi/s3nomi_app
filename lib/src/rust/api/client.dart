@@ -10,8 +10,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'payload.dart';
 
 // These functions are ignored because they are not marked as `pub`: `collect_datamap_updates`, `extract_metric_val`, `normalize_folder_prefix`, `upload_payload_internal`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
-// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `delete_folder`, `delete_objects_batch`, `find_s3nomi_binary`, `sync_from_gateway`, `update_pending_datamaps`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `delete_folder`, `delete_objects_batch`, `fetch_gateway_snapshot`, `find_s3nomi_binary`, `sync_from_gateway`, `update_pending_datamaps`
 
 void validateEndpoint({required String endpoint}) =>
     RustLib.instance.api.crateApiClientValidateEndpoint(endpoint: endpoint);
@@ -118,6 +118,12 @@ List<ColorPresetDetails> getAllPresetDetails() =>
 AppScreenMode resolveScreenMode({required double widthDp}) =>
     RustLib.instance.api.crateApiClientResolveScreenMode(widthDp: widthDp);
 
+/// Streams the bucket listing to Dart one page at a time instead of buffering the
+/// whole catalog in Rust. Errors surface as a stream error so the caller can skip pruning.
+Stream<List<ObjectMetadata>> streamGatewayObjects({
+  required GatewayListSource source,
+}) => RustLib.instance.api.crateApiClientStreamGatewayObjects(source: source);
+
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>>
 abstract class S3NomiSession implements RustOpaqueInterface {
   AppDesignSystem activeDesignSystem({required String osName});
@@ -133,6 +139,12 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// Local-state phase of a gateway sync; fast, so the write lock is held briefly.
   /// Returns the resulting number of known objects.
   BigInt applyGatewaySnapshot({required GatewaySnapshot snapshot});
+
+  /// Merges one streamed page of remote objects into local state.
+  BigInt applyObjectPage({required List<ObjectMetadata> page});
+
+  /// Starts a streamed object sync: resets the set of keys seen remotely.
+  void beginObjectSync();
 
   bool createFolder({required String folderPath});
 
@@ -158,13 +170,17 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   Future<S3NomiPayload> downloadObjectToPayload({required String key});
 
-  /// Network phase of a gateway sync. Takes `&self` so flutter_rust_bridge only
-  /// holds a shared read lock while HTTP requests are in flight.
-  Future<GatewaySnapshot> fetchGatewaySnapshot();
+  /// Network phase for everything except the object catalog (buckets + pending
+  /// datamap updates). Pair with `stream_gateway_objects` for the listing.
+  Future<GatewaySnapshot> fetchGatewayMetadata();
 
   /// Network phase: HEADs every object lacking a real datamap. Takes `&self` so
   /// flutter_rust_bridge only holds a shared read lock during the HTTP calls.
   Future<List<ObjectMetadata>> fetchPendingDatamaps();
+
+  /// Ends a streamed object sync. Prunes local objects absent from the remote
+  /// listing only when `complete` is true (i.e. the stream finished without error).
+  BigInt finishObjectSync({required bool complete});
 
   AppColorPreset getColorPreset();
 
@@ -190,6 +206,10 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   factory S3NomiSession({required ConnectionConfig config}) =>
       RustLib.instance.api.crateApiClientS3NomiSessionNew(config: config);
+
+  /// Snapshot of what is needed to stream the current bucket's listing. Owned, so
+  /// the stream does not hold a lock on the session while pages are applied.
+  GatewayListSource objectStreamSource();
 
   Future<ObjectMetadata> putObjectSync({
     required String key,
@@ -410,6 +430,38 @@ class ConnectionStatus {
           message == other.message &&
           spoolUsedBytes == other.spoolUsedBytes &&
           spoolMaxBytes == other.spoolMaxBytes;
+}
+
+/// Owned connection details for streaming a bucket listing without borrowing the session.
+class GatewayListSource {
+  final String endpoint;
+  final String accessKey;
+  final String secretKey;
+  final String bucket;
+
+  const GatewayListSource({
+    required this.endpoint,
+    required this.accessKey,
+    required this.secretKey,
+    required this.bucket,
+  });
+
+  @override
+  int get hashCode =>
+      endpoint.hashCode ^
+      accessKey.hashCode ^
+      secretKey.hashCode ^
+      bucket.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GatewayListSource &&
+          runtimeType == other.runtimeType &&
+          endpoint == other.endpoint &&
+          accessKey == other.accessKey &&
+          secretKey == other.secretKey &&
+          bucket == other.bucket;
 }
 
 /// Result of the network phase of a gateway sync, applied to the session afterwards.

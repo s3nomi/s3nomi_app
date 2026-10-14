@@ -35,6 +35,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       .rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession;
 
   @protected
+  AnyhowException dco_decode_AnyhowException(dynamic raw);
+
+  @protected
   S3NomiPayload
   dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiPayload(
     dynamic raw,
@@ -83,6 +86,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<List<ObjectMetadata>>
+  dco_decode_StreamSink_list_object_metadata_Sse(dynamic raw);
+
+  @protected
   String dco_decode_String(dynamic raw);
 
   @protected
@@ -116,6 +123,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DrmViewportFrame dco_decode_box_autoadd_drm_viewport_frame(dynamic raw);
+
+  @protected
+  GatewayListSource dco_decode_box_autoadd_gateway_list_source(dynamic raw);
 
   @protected
   GatewaySnapshot dco_decode_box_autoadd_gateway_snapshot(dynamic raw);
@@ -154,6 +164,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ForensicVerificationResult dco_decode_forensic_verification_result(
     dynamic raw,
   );
+
+  @protected
+  GatewayListSource dco_decode_gateway_list_source(dynamic raw);
 
   @protected
   GatewaySnapshot dco_decode_gateway_snapshot(dynamic raw);
@@ -240,6 +253,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   VaultFileInfo dco_decode_vault_file_info(dynamic raw);
 
   @protected
+  AnyhowException sse_decode_AnyhowException(SseDeserializer deserializer);
+
+  @protected
   S3NomiPayload
   sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiPayload(
     SseDeserializer deserializer,
@@ -288,6 +304,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<List<ObjectMetadata>>
+  sse_decode_StreamSink_list_object_metadata_Sse(SseDeserializer deserializer);
+
+  @protected
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
@@ -325,6 +345,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DrmViewportFrame sse_decode_box_autoadd_drm_viewport_frame(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GatewayListSource sse_decode_box_autoadd_gateway_list_source(
     SseDeserializer deserializer,
   );
 
@@ -371,6 +396,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ForensicVerificationResult sse_decode_forensic_verification_result(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GatewayListSource sse_decode_gateway_list_source(
     SseDeserializer deserializer,
   );
 
@@ -471,6 +501,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   VaultFileInfo sse_decode_vault_file_info(SseDeserializer deserializer);
 
   @protected
+  void sse_encode_AnyhowException(
+    AnyhowException self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void
   sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiPayload(
     S3NomiPayload self,
@@ -527,6 +563,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_StreamSink_list_object_metadata_Sse(
+    RustStreamSink<List<ObjectMetadata>> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_String(String self, SseSerializer serializer);
 
   @protected
@@ -574,6 +616,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_drm_viewport_frame(
     DrmViewportFrame self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_gateway_list_source(
+    GatewayListSource self,
     SseSerializer serializer,
   );
 
@@ -637,6 +685,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_forensic_verification_result(
     ForensicVerificationResult self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_gateway_list_source(
+    GatewayListSource self,
     SseSerializer serializer,
   );
 

@@ -446,6 +446,7 @@ impl S3HttpClient {
                 Ok(resp) => {
                     let status = resp.status();
                     if status.is_success() || status.as_u16() == 404 || status.as_u16() == 204 {
+                        let _ = resp.bytes();
                         return Ok(());
                     }
 
@@ -487,8 +488,22 @@ impl S3HttpClient {
     }
 
     pub fn list_objects(&self, bucket: &str, prefix: &str) -> Result<Vec<S3ObjectRecord>, String> {
-        let path = format!("/{}", bucket);
         let mut all_records = Vec::new();
+        self.list_objects_paged(bucket, prefix, |page| {
+            all_records.extend(page);
+            Ok(())
+        })?;
+        Ok(all_records)
+    }
+
+    /// Lists objects one ListObjectsV2 page at a time, handing each parsed page to
+    /// `on_page` so callers never need to buffer the whole catalog. Returning `Err`
+    /// from `on_page` aborts the listing.
+    pub fn list_objects_paged<F>(&self, bucket: &str, prefix: &str, mut on_page: F) -> Result<(), String>
+    where
+        F: FnMut(Vec<S3ObjectRecord>) -> Result<(), String>,
+    {
+        let path = format!("/{}", bucket);
         let mut continuation: Option<String> = None;
         let mut seen_tokens: std::collections::HashSet<String> = std::collections::HashSet::new();
         // Hard cap on pages to guard against a misbehaving server looping forever.
@@ -524,11 +539,11 @@ impl S3HttpClient {
             }
 
             let xml = resp.text().map_err(|e| format!("Failed to parse response: {}", e))?;
-            all_records.extend(parse_list_objects_xml(&xml, bucket)?);
+            on_page(parse_list_objects_xml(&xml, bucket)?)?;
 
             match parse_next_continuation_token(&xml) {
                 Some(next) if seen_tokens.insert(next.clone()) => continuation = Some(next),
-                _ => return Ok(all_records),
+                _ => return Ok(()),
             }
         }
         Err("S3 ListObjectsV2 exceeded maximum page count".to_string())
@@ -576,6 +591,7 @@ impl S3HttpClient {
             return Err(format!("S3 CreateBucket returned status {}: {}", status, err_text));
         }
 
+        let _ = resp.bytes();
         Ok(())
     }
 
@@ -598,6 +614,7 @@ impl S3HttpClient {
             return Err(format!("S3 DeleteBucket returned status {}: {}", status, err_text));
         }
 
+        let _ = resp.bytes();
         Ok(())
     }
 }
@@ -622,6 +639,10 @@ pub fn parse_list_objects_xml(xml: &str, bucket: &str) -> Result<Vec<S3ObjectRec
             .unwrap_or_default()
             .trim_matches('"')
             .to_string();
+        let last_modified = extract_tag_value(chunk, "LastModified")
+            .and_then(|s| DateTime::parse_from_rfc3339(s.trim()).ok())
+            .map(|dt| dt.with_timezone(&Utc).timestamp_millis())
+            .unwrap_or_else(|| Utc::now().timestamp_millis());
 
         let clean_key_hash = &sha256_hex(key.as_bytes())[..12];
         let data_map = if key.ends_with('/') {
@@ -634,7 +655,7 @@ pub fn parse_list_objects_xml(xml: &str, bucket: &str) -> Result<Vec<S3ObjectRec
             records.push(S3ObjectRecord {
                 key: key.to_string(),
                 size_bytes,
-                last_modified: Utc::now().timestamp_millis(),
+                last_modified,
                 etag,
                 data_map,
                 batch_offset: 0,
@@ -871,6 +892,86 @@ pub(crate) mod tests {
 
         let empty_b_name_xml = "<Bucket><Name>   </Name></Bucket>";
         assert_eq!(parse_list_buckets_xml(empty_b_name_xml).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn test_parse_list_objects_preserves_last_modified() {
+        let xml = r#"<ListBucketResult>
+            <Contents><Key>a.txt</Key><LastModified>2024-01-02T03:04:05.000Z</LastModified><Size>1</Size></Contents>
+            <Contents><Key>b.txt</Key><LastModified>2024-01-02T03:04:05+02:00</LastModified><Size>1</Size></Contents>
+            <Contents><Key>c.txt</Key><LastModified>not-a-date</LastModified><Size>1</Size></Contents>
+            <Contents><Key>d.txt</Key><Size>1</Size></Contents>
+        </ListBucketResult>"#;
+        let before = Utc::now().timestamp_millis();
+        let recs = parse_list_objects_xml(xml, "b").unwrap();
+        let after = Utc::now().timestamp_millis();
+
+        assert_eq!(recs[0].last_modified, 1_704_164_645_000);
+        // +02:00 offset is normalised to UTC (two hours earlier).
+        assert_eq!(recs[1].last_modified, 1_704_164_645_000 - 2 * 3_600_000);
+        // Malformed / missing tags fall back to "now".
+        for rec in &recs[2..] {
+            assert!(rec.last_modified >= before && rec.last_modified <= after);
+        }
+    }
+
+    #[test]
+    fn test_s3_client_list_objects_paged_yields_each_page_and_can_abort() {
+        let page = |key: &str, token: Option<&str>| {
+            let trunc = match token {
+                Some(t) => format!("<IsTruncated>true</IsTruncated><NextContinuationToken>{}</NextContinuationToken>", t),
+                None => "<IsTruncated>false</IsTruncated>".to_string(),
+            };
+            format!(
+                "<ListBucketResult><Contents><Key>{}</Key><Size>1</Size></Contents>{}</ListBucketResult>",
+                key, trunc
+            )
+            .into_bytes()
+        };
+
+        let (ep, _tx) = spawn_mock_s3_server(vec![
+            (200, vec![], page("p1.txt", Some("t1"))),
+            (200, vec![], page("p2.txt", None)),
+        ]);
+        let client = S3HttpClient::new(ep, "ak".to_string(), "sk".to_string());
+        let mut pages: Vec<Vec<String>> = Vec::new();
+        client
+            .list_objects_paged("b1", "", |p| {
+                pages.push(p.into_iter().map(|r| r.key).collect());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(pages, vec![vec!["p1.txt".to_string()], vec!["p2.txt".to_string()]]);
+
+        // An Err from the callback aborts before the next page is requested.
+        let (ep2, _tx2) = spawn_mock_s3_server(vec![
+            (200, vec![], page("p1.txt", Some("t1"))),
+            (200, vec![], page("p2.txt", None)),
+        ]);
+        let client2 = S3HttpClient::new(ep2, "ak".to_string(), "sk".to_string());
+        let mut calls = 0;
+        let err = client2
+            .list_objects_paged("b1", "", |_| {
+                calls += 1;
+                Err("stop".to_string())
+            })
+            .unwrap_err();
+        assert_eq!(err, "stop");
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn test_s3_client_success_responses_with_bodies_are_consumed() {
+        // delete_object / create_bucket / delete_bucket must tolerate non-empty success bodies.
+        let (ep, _tx) = spawn_mock_s3_server(vec![
+            (200, vec![], b"<DeleteResult/>".to_vec()),
+            (200, vec![], b"<CreateBucketResult/>".to_vec()),
+            (204, vec![], b"ignored".to_vec()),
+        ]);
+        let client = S3HttpClient::new(ep, "ak".to_string(), "sk".to_string());
+        assert!(client.delete_object("b1", "k").is_ok());
+        assert!(client.create_bucket("b1").is_ok());
+        assert!(client.delete_bucket("b1").is_ok());
     }
 
     pub(crate) fn spawn_mock_s3_server(responses: Vec<(u16, Vec<(&'static str, &'static str)>, Vec<u8>)>) -> (String, std::sync::mpsc::Sender<()>) {

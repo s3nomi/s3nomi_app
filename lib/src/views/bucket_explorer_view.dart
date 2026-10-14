@@ -161,8 +161,21 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       _refreshFromSession();
       if (syncGateway) {
         try {
-          final snapshot = await widget.session.fetchGatewaySnapshot();
-          widget.session.applyGatewaySnapshot(snapshot: snapshot);
+          final meta = await widget.session.fetchGatewayMetadata();
+          widget.session.applyGatewaySnapshot(snapshot: meta);
+          widget.session.beginObjectSync();
+          var complete = false;
+          try {
+            await for (final page in streamGatewayObjects(
+              source: widget.session.objectStreamSource(),
+            )) {
+              widget.session.applyObjectPage(page: page);
+              if (mounted) _refreshFromSession();
+            }
+            complete = true;
+          } finally {
+            widget.session.finishObjectSync(complete: complete);
+          }
         } catch (_) {}
         if (!mounted) return;
         _refreshFromSession();
