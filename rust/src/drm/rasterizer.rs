@@ -1,9 +1,11 @@
 use crate::drm::syntax::{tokenize_line, DrmCodePalette, RgbaColor};
 use crate::drm::watermark::apply_forensic_watermark;
 use fontdue::{Font, FontSettings};
+use std::sync::OnceLock;
 use zeroize::Zeroize;
 
 const FONT_BYTES: &[u8] = include_bytes!("../../assets/LiberationMono-Regular.ttf");
+static EMBEDDED_FONT: OnceLock<Font> = OnceLock::new();
 
 pub struct DrmRasterOutput {
     pub pixels: Vec<u8>,
@@ -16,13 +18,15 @@ pub struct DrmRasterOutput {
 }
 
 pub struct DrmRasterizer {
-    font: Font,
+    font: &'static Font,
 }
 
 impl DrmRasterizer {
     pub fn new() -> Self {
-        let font = Font::from_bytes(FONT_BYTES, FontSettings::default())
-            .expect("Failed to load embedded LiberationMono font");
+        let font = EMBEDDED_FONT.get_or_init(|| {
+            Font::from_bytes(FONT_BYTES, FontSettings::default())
+                .expect("Failed to load embedded LiberationMono font")
+        });
         Self { font }
     }
 
@@ -72,12 +76,13 @@ impl DrmRasterizer {
         let end_line = std::cmp::min(start_line + visible_lines, total_lines);
 
         // Allocate RGBA pixel buffer
-        let total_bytes = (width * height * 4) as usize;
+        let total_pixels = (width as usize) * (height as usize);
+        let total_bytes = total_pixels * 4;
         let mut pixels = vec![0u8; total_bytes];
 
         // 1. Fill background
         let bg = palette.bg;
-        for i in 0..(width * height) as usize {
+        for i in 0..total_pixels {
             let idx = i * 4;
             pixels[idx] = bg.0;
             pixels[idx + 1] = bg.1;

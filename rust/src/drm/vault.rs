@@ -1,4 +1,4 @@
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 include!(concat!(env!("OUT_DIR"), "/vault_data.rs"));
 
@@ -47,6 +47,7 @@ pub fn decrypt_vault_file(path: &str) -> Result<Zeroizing<String>, String> {
         }
         offset += chunk_len;
     }
+    stream_buf.zeroize();
 
     let text = String::from_utf8(decrypted_bytes.to_vec())
         .map_err(|e| format!("Corrupt UTF-8 in decrypted vault file: {}", e))?;

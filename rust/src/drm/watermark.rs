@@ -93,7 +93,7 @@ pub fn apply_forensic_watermark(
     let bytes = payload.to_bytes();
     let total_bits = bytes.len() * 8;
 
-    let total_pixels = (width * height) as usize;
+    let total_pixels = (width as usize) * (height as usize);
     if total_pixels < total_bits + 128 {
         return; // Viewport too small to safely embed watermark
     }
@@ -131,7 +131,7 @@ pub fn extract_forensic_watermark(
     width: u32,
     height: u32,
 ) -> Result<WatermarkPayload, String> {
-    let total_pixels = (width * height) as usize;
+    let total_pixels = (width as usize) * (height as usize);
     if total_pixels < 256 {
         return Err("Pixel buffer too small for watermark extraction".to_string());
     }
@@ -139,9 +139,12 @@ pub fn extract_forensic_watermark(
     // Read 16-bit payload length prefix
     // Try multiple possible strides or calculate dynamic stride
     // Since apply_forensic_watermark uses total_pixels / (all_bits.len() + 1)
-    // we search for a matching payload length
-    for test_payload_len in 22..=96 {
+    // we search for a matching payload length (up to 256-byte tenant IDs)
+    for test_payload_len in 22..=278 {
         let total_bits = 16 + test_payload_len * 8;
+        if total_bits - 16 + 128 > total_pixels {
+            break;
+        }
         let stride = total_pixels / (total_bits + 1);
         let stride = std::cmp::max(1, stride);
 
@@ -223,6 +226,16 @@ mod tests {
         assert_eq!(extracted.tenant_id, tenant);
         assert_eq!(extracted.timestamp, ts);
         assert!(extracted.verified);
+
+        // Long tenant ID (> 74 bytes) also extracts cleanly
+        let long_tenant = "tenant-enterprise-department-division-security-clearance-identifier-2026-xyz-999999";
+        assert!(long_tenant.len() > 74);
+        let mut pixels_long = vec![0x18; (width * height * 4) as usize];
+        apply_forensic_watermark(&mut pixels_long, width, height, long_tenant, ts);
+        let extracted_long = extract_forensic_watermark(&pixels_long, width, height)
+            .expect("Should extract long tenant watermark");
+        assert_eq!(extracted_long.tenant_id, long_tenant);
+        assert_eq!(extracted_long.timestamp, ts);
     }
 
     #[test]
