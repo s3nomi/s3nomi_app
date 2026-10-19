@@ -153,6 +153,8 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
       );
     }
 
+    final seenSegmentNames = <String>{};
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: containerDecoration,
@@ -164,53 +166,63 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
               label: 'Navigate to parent folder',
               child: upButton,
             ),
-          InkWell(
-            key: const Key('crumb_root'),
-            onTap: () => onNavigateToPrefix(''),
-            borderRadius: BorderRadius.circular(4),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  rootIcon,
-                  const SizedBox(width: 4),
-                  Text(
-                    selectedBucket.isNotEmpty ? selectedBucket : 'root',
-                    style: TextStyle(
-                      fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
-                      fontWeight: currentPrefix.isEmpty ? FontWeight.bold : FontWeight.normal,
-                      color: currentPrefix.isEmpty
-                          ? (isCupertino ? cupertino.CupertinoColors.activeBlue : Theme.of(context).colorScheme.primary)
-                          : Theme.of(context).colorScheme.onSurface,
+                  InkWell(
+                    key: const Key('crumb_root'),
+                    onTap: () => onNavigateToPrefix(''),
+                    borderRadius: BorderRadius.circular(4),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          rootIcon,
+                          const SizedBox(width: 4),
+                          Text(
+                            selectedBucket.isNotEmpty ? selectedBucket : 'root',
+                            style: TextStyle(
+                              fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                              fontWeight: currentPrefix.isEmpty ? FontWeight.bold : FontWeight.normal,
+                              color: currentPrefix.isEmpty
+                                  ? (isCupertino ? cupertino.CupertinoColors.activeBlue : Theme.of(context).colorScheme.primary)
+                                  : Theme.of(context).colorScheme.onSurface,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
+                  for (final seg in segments) ...[
+                    chevronIcon,
+                    InkWell(
+                      key: Key(seenSegmentNames.add(seg.key) ? 'crumb_${seg.key}' : 'crumb_${seg.value}'),
+                      onTap: () => onNavigateToPrefix(seg.value),
+                      borderRadius: BorderRadius.circular(4),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                        child: Text(
+                          seg.key,
+                          style: TextStyle(
+                            fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                            fontWeight: seg.value == currentPrefix ? FontWeight.bold : FontWeight.normal,
+                            color: seg.value == currentPrefix
+                                ? (isCupertino ? cupertino.CupertinoColors.activeBlue : Theme.of(context).colorScheme.primary)
+                                : Theme.of(context).colorScheme.onSurface,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
           ),
-          for (final seg in segments) ...[
-            chevronIcon,
-            InkWell(
-              key: Key('crumb_${seg.key}'),
-              onTap: () => onNavigateToPrefix(seg.value),
-              borderRadius: BorderRadius.circular(4),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                child: Text(
-                  seg.key,
-                  style: TextStyle(
-                    fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
-                    fontWeight: seg.value == currentPrefix ? FontWeight.bold : FontWeight.normal,
-                    color: seg.value == currentPrefix
-                        ? (isCupertino ? cupertino.CupertinoColors.activeBlue : Theme.of(context).colorScheme.primary)
-                        : Theme.of(context).colorScheme.onSurface,
-                  ),
-                ),
-              ),
-            ),
-          ],
-          const Spacer(),
+          const SizedBox(width: 8),
           Semantics(
             button: true,
             label: 'Create new folder inside current prefix',

@@ -358,6 +358,61 @@ void main() {
       // Should remember scrolled position (not reset to line 1)
       expect(find.text('Line 1 of 500'), findsNothing);
     });
+
+    testWidgets('displays Line 0 of 0 for empty code and guards dropdown against unknown initialFilePath', (tester) async {
+      final session = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: 'http://127.0.0.1:9000',
+          tenant: '   ',
+          bucket: 'vault-bucket',
+          accessKey: 'ak',
+          secretKey: 'sk',
+          passphrase: 'pass',
+        ),
+      );
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SecureCodeView(
+              session: session,
+              initialCode: '',
+            ),
+          ),
+        ),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettleAsync();
+
+      expect(find.text('Line 0 of 0'), findsOneWidget);
+
+      // Update widget to vault mode with a non-existent file path; dropdown should not crash
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SecureCodeView(
+              session: session,
+              initialFilePath: 'non_existent/path.rs',
+            ),
+          ),
+        ),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettleAsync();
+
+      expect(find.byKey(const Key('vault_file_dropdown')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
   });
 
   group('DRM Palette Info Tests', () {

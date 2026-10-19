@@ -143,5 +143,40 @@ void main() {
       expect(find.byKey(const Key('card_scanning_scoped_pkg')), findsNothing);
       expect(session.getConfig().bucket, equals('bucket-two'));
     });
+
+    testWidgets('ExplorerBreadcrumbBar handles deep paths and repeated folder names without overflow or duplicate keys', (tester) async {
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      session.createFolder(folderPath: 'src/lib/src/components/src/deep/nested/folder/');
+
+      tester.view.physicalSize = const Size(480, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StorageExplorerView(
+              session: session,
+              onInspectDurability: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettleAsync();
+
+      // Navigate down into nested folders with repeated 'src' segment names
+      for (int depth = 0; depth < 5; depth++) {
+        await tester.tap(find.byKey(const Key('tile_folder_0')));
+        await tester.pumpAndSettleAsync();
+      }
+
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('crumb_src')), findsOneWidget);
+      expect(find.byKey(const Key('crumb_src/lib/src/')), findsOneWidget);
+      expect(find.byKey(const Key('crumb_src/lib/src/components/src/')), findsOneWidget);
+    });
   });
 }

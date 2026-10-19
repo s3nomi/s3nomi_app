@@ -37,6 +37,7 @@ class _UploadDialogState extends State<UploadDialog> {
   double _entropy = 0.0;
   bool _isEntropyValid = false;
   bool _isEncrypted = false;
+  bool _isUploading = false;
   String? _blake3Hash;
   String? _sliceInfo;
 
@@ -120,9 +121,8 @@ class _UploadDialogState extends State<UploadDialog> {
         }
         return;
       }
-      final fileName = filePath.contains(Platform.pathSeparator)
-          ? filePath.split(Platform.pathSeparator).last
-          : (filePath.contains('/') ? filePath.split('/').last : filePath);
+      final parts = filePath.split(RegExp(r'[/\\]')).where((p) => p.isNotEmpty).toList();
+      final fileName = parts.isNotEmpty ? parts.last : filePath;
 
       final fullKey = widget.prefix.isNotEmpty
           ? (widget.prefix.endsWith('/') ? '${widget.prefix}$fileName' : '${widget.prefix}/$fileName')
@@ -226,6 +226,7 @@ class _UploadDialogState extends State<UploadDialog> {
   }
 
   Future<void> _submitUpload() async {
+    if (_isUploading) return;
     if (!_isEntropyValid || _payload == null) {
       final messenger = ScaffoldMessenger.of(context);
       messenger.hideCurrentSnackBar();
@@ -254,6 +255,10 @@ class _UploadDialogState extends State<UploadDialog> {
       return;
     }
 
+    setState(() {
+      _isUploading = true;
+    });
+
     try {
       final ObjectMetadata item;
       if (widget.session != null) {
@@ -276,6 +281,9 @@ class _UploadDialogState extends State<UploadDialog> {
       }
     } catch (e) {
       if (mounted) {
+        setState(() {
+          _isUploading = false;
+        });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Upload preparation failed: $e'), backgroundColor: Colors.red),
         );
@@ -575,7 +583,7 @@ class _UploadDialogState extends State<UploadDialog> {
                           : 'Cannot upload: Shannon entropy below 7.9',
                       child: ElevatedButton.icon(
                         key: const Key('btn_submit_upload'),
-                        onPressed: _isEntropyValid ? _submitUpload : null,
+                        onPressed: (_isEntropyValid && !_isUploading) ? _submitUpload : null,
                         style: ElevatedButton.styleFrom(
                           minimumSize: const Size(160, 48),
                           backgroundColor: Colors.blueAccent,

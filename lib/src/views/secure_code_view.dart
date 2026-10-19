@@ -56,7 +56,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
   @override
   void initState() {
     super.initState();
-    _tenantId = widget.session.getConfig().tenant;
+    _tenantId = widget.session.getConfig().tenant.trim();
     if (_tenantId.isEmpty) {
       _tenantId = 's3nomi-licensed-tenant';
     }
@@ -76,7 +76,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
   void didUpdateWidget(SecureCodeView oldWidget) {
     super.didUpdateWidget(oldWidget);
     final cfg = widget.session.getConfig();
-    final newTenant = cfg.tenant.trim().isNotEmpty ? cfg.tenant.trim() : 's3nomi-default-tenant';
+    final newTenant = cfg.tenant.trim().isNotEmpty ? cfg.tenant.trim() : 's3nomi-licensed-tenant';
     final pathChanged = widget.initialFilePath != null && widget.initialFilePath != oldWidget.initialFilePath;
     final codeChanged = widget.initialCode != oldWidget.initialCode;
     final tenantChanged = newTenant != _tenantId;
@@ -202,11 +202,12 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       }
 
       final oldImage = _decodedImage;
-      _rememberedScrollOffsets[_selectedFilePath] = currentOffset;
+      final clampedOffset = frame.lineOffset.toInt();
+      _rememberedScrollOffsets[_selectedFilePath] = clampedOffset;
       setState(() {
         _currentFrame = frame;
         _decodedImage = image;
-        _lineOffset = currentOffset;
+        _lineOffset = clampedOffset;
         _isLoading = false;
         _errorMessage = null;
       });
@@ -767,7 +768,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
             child: DropdownButtonHideUnderline(
               child: DropdownButton<String>(
                 key: const Key('vault_file_dropdown'),
-                value: _selectedFilePath,
+                value: _vaultFiles.any((f) => f.path == _selectedFilePath)
+                    ? _selectedFilePath
+                    : (_vaultFiles.isNotEmpty ? _vaultFiles.first.path : null),
                 isDense: true,
                 dropdownColor: barBg,
                 style: TextStyle(color: textColor, fontSize: 13, fontFamily: fontName),
@@ -809,6 +812,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
   }) {
     if (_currentFrame == null) return const SizedBox.shrink();
     final monoFont = isCupertino ? 'Menlo' : (isFluent ? 'Cascadia Code' : 'monospace');
+    final displayLine = _currentFrame!.totalLines > BigInt.zero ? _lineOffset + 1 : 0;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
@@ -820,7 +824,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         mainAxisAlignment: MainAxisAlignment.end,
         children: [
           Text(
-            'Line ${_lineOffset + 1} of ${_currentFrame!.totalLines}',
+            'Line $displayLine of ${_currentFrame!.totalLines}',
             style: TextStyle(
               color: secondaryTextColor,
               fontSize: isCupertino || isFluent ? 11 : 12,
