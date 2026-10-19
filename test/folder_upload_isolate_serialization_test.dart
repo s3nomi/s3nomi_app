@@ -288,6 +288,74 @@ void main() {
       // 4096-byte padded payload + 12-byte nonce + 16-byte Poly1305 tag = 4124 bytes
       expect(uploadedItem!.sizeBytes.toInt(), equals(4096 + 28));
     });
+
+    test('S3NomiSession.addObject deduplicates re-uploaded keys and updates quota accurately', () {
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'folder/report.txt',
+          sizeBytes: BigInt.from(100),
+          lastModifiedEpochMs: 1000,
+          dataMap: 'autonomi://datamap/v1',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(100),
+        ),
+      );
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'folder/report.txt',
+          sizeBytes: BigInt.from(350),
+          lastModifiedEpochMs: 2000,
+          dataMap: 'autonomi://datamap/v2',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(350),
+        ),
+      );
+
+      final objects = session.listObjects();
+      expect(objects.length, equals(1));
+      expect(objects.first.sizeBytes, equals(BigInt.from(350)));
+      expect(session.getQuotaInfo().usedBytes, equals(BigInt.from(350)));
+    });
+
+    testWidgets('showExplorerNewFolderDialog strips leading/trailing slashes and ignores slash-only input', (tester) async {
+      String? confirmedFolder;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => ElevatedButton(
+                key: const Key('btn_open_new_folder'),
+                onPressed: () => showExplorerNewFolderDialog(
+                  context: ctx,
+                  isCupertino: false,
+                  isFluent: false,
+                  currentPrefix: 'parent/',
+                  onFolderConfirmed: (path) => confirmedFolder = path,
+                ),
+                child: const Text('New Folder'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.byKey(const Key('btn_open_new_folder')));
+      await tester.pumpAndSettle();
+
+      // Entering only slashes should be ignored and keep dialog open
+      await tester.enterText(find.byKey(const Key('input_new_folder_name')), '///');
+      await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+      await tester.pumpAndSettle();
+      expect(confirmedFolder, isNull);
+
+      // Entering '/docs/' normalizes to 'parent/docs/'
+      await tester.enterText(find.byKey(const Key('input_new_folder_name')), '  /docs/  ');
+      await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+      await tester.pumpAndSettle();
+      expect(confirmedFolder, equals('parent/docs/'));
+    });
   });
 }
 

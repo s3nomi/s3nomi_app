@@ -159,13 +159,13 @@ class _ConnectionViewState extends State<ConnectionView> {
       AppAccessibility.announce(context, 'Connecting to S3nomi gateway at ${cfg.endpoint}...');
     }
 
+    final client = HttpClient();
     try {
-      final client = HttpClient();
-      final uri = Uri.parse('${cfg.endpoint}/metrics');
+      final base = cfg.endpoint.trim().replaceAll(RegExp(r'/+$'), '');
+      final uri = Uri.parse('$base/metrics');
       final req = await client.getUrl(uri).timeout(const Duration(seconds: 4));
-      final resp = await req.close();
-      final body = await resp.transform(utf8.decoder).join();
-      client.close();
+      final resp = await req.close().timeout(const Duration(seconds: 6));
+      final body = await resp.transform(utf8.decoder).join().timeout(const Duration(seconds: 6));
 
       final status = parseMetricsResponse(
         statusCode: resp.statusCode,
@@ -201,6 +201,7 @@ class _ConnectionViewState extends State<ConnectionView> {
         AppAccessibility.announce(context, errMsg);
       }
     } finally {
+      client.close(force: true);
       if (mounted) {
         setState(() {
           _isConnecting = false;

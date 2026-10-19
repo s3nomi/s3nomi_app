@@ -75,13 +75,23 @@ class _SecureCodeViewState extends State<SecureCodeView> {
   @override
   void didUpdateWidget(SecureCodeView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.initialFilePath != null && widget.initialFilePath != oldWidget.initialFilePath) {
-      _rememberedScrollOffsets[_selectedFilePath] = _lineOffset;
-      _selectedFilePath = widget.initialFilePath!;
-      _directCode = widget.initialCode;
-      _rememberedFilePath = _selectedFilePath;
-      _lineOffset = _rememberedScrollOffsets[_selectedFilePath] ?? 0;
-      _renderCurrentViewport(newOffset: _lineOffset);
+    final cfg = widget.session.getConfig();
+    final newTenant = cfg.tenant.trim().isNotEmpty ? cfg.tenant.trim() : 's3nomi-default-tenant';
+    final pathChanged = widget.initialFilePath != null && widget.initialFilePath != oldWidget.initialFilePath;
+    final codeChanged = widget.initialCode != oldWidget.initialCode;
+    final tenantChanged = newTenant != _tenantId;
+    if (pathChanged || codeChanged || tenantChanged) {
+      _tenantId = newTenant;
+      if (widget.initialFilePath != null) {
+        _rememberedScrollOffsets[_selectedFilePath] = _lineOffset;
+        _selectedFilePath = widget.initialFilePath!;
+        _rememberedFilePath = _selectedFilePath;
+        _lineOffset = _rememberedScrollOffsets[_selectedFilePath] ?? 0;
+      }
+      if (codeChanged) {
+        _directCode = widget.initialCode;
+      }
+      _renderCurrentViewport(newOffset: _lineOffset, size: _lastSize);
     }
   }
 
@@ -507,6 +517,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
           child: LayoutBuilder(
             builder: (context, constraints) {
               final viewportSize = Size(constraints.maxWidth, constraints.maxHeight);
+              _lastSize ??= viewportSize;
 
               // Auto-trigger initial or resized render if size changed significantly
               if (_currentFrame == null && !_isLoading && _errorMessage == null) {
@@ -600,7 +611,10 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                   },
                   child: GestureDetector(
                     onVerticalDragUpdate: (details) {
-                      _onScrollDelta(-details.primaryDelta!, viewportSize);
+                      final delta = details.primaryDelta;
+                      if (delta != null && delta != 0) {
+                        _onScrollDelta(-delta, viewportSize);
+                      }
                     },
                     child: Stack(
                       children: [

@@ -35,6 +35,7 @@ class FluentShell extends StatefulWidget {
 class _FluentShellState extends State<FluentShell> {
   int _currentIndex = 0;
   String _selectedBucket = '';
+  int _connectionRevision = 0;
   ObjectMetadata? _inspectingItem;
   String? _drmFilePath;
   String? _drmCode;
@@ -127,6 +128,7 @@ class _FluentShellState extends State<FluentShell> {
                   onChanged: (index) {
                     setState(() {
                       _inspectingItem = null;
+                      _selectedBucket = widget.session.currentBucket();
                       _currentIndex = index;
                     });
                     final names = ['Connection & Vault', 'Storage Explorer', 'Code Vault'];
@@ -145,7 +147,11 @@ class _FluentShellState extends State<FluentShell> {
                         child: ConnectionView(
                           session: widget.session,
                           onConnected: () {
-                            setState(() => _currentIndex = 1);
+                            setState(() {
+                              _selectedBucket = widget.session.currentBucket();
+                              _connectionRevision++;
+                              _currentIndex = 1;
+                            });
                           },
                         ),
                       ),
@@ -166,7 +172,7 @@ class _FluentShellState extends State<FluentShell> {
                                 },
                               )
                             : BucketExplorerView(
-                                key: ValueKey('explorer_$_selectedBucket'),
+                                key: ValueKey('explorer_${_selectedBucket}_$_connectionRevision'),
                                 session: widget.session,
                                 selectedBucket: _selectedBucket.isNotEmpty ? _selectedBucket : null,
                                 onInspectDurability: (item) {

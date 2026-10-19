@@ -50,6 +50,7 @@ class _MaterialShellState extends State<MaterialShell> {
   }
 
   String _selectedBucket = '';
+  int _connectionRevision = 0;
 
   @override
   void initState() {
@@ -60,6 +61,7 @@ class _MaterialShellState extends State<MaterialShell> {
   void _onNavigationSelect(BuildContext context, int index) {
     setState(() {
       _inspectingItem = null;
+      _selectedBucket = widget.session.currentBucket();
       _currentIndex = index;
     });
     final names = ['Connection & Vault', 'Storage Explorer', 'Code Vault'];
@@ -104,11 +106,15 @@ class _MaterialShellState extends State<MaterialShell> {
                 ConnectionView(
                   session: widget.session,
                   onConnected: () {
-                    setState(() => _currentIndex = 1);
+                    setState(() {
+                      _selectedBucket = widget.session.currentBucket();
+                      _connectionRevision++;
+                      _currentIndex = 1;
+                    });
                   },
                 ),
                 BucketExplorerView(
-                  key: ValueKey('explorer_$_selectedBucket'),
+                  key: ValueKey('explorer_${_selectedBucket}_$_connectionRevision'),
                   session: widget.session,
                   selectedBucket: _selectedBucket.isNotEmpty ? _selectedBucket : null,
                   onInspectDurability: (item) {

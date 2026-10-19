@@ -159,9 +159,9 @@ void showExplorerNewFolderDialog({
   final nameCtrl = TextEditingController();
 
   void submit(BuildContext dialogCtx) {
-    final raw = nameCtrl.text.trim();
+    final raw = nameCtrl.text.trim().replaceAll(RegExp(r'^/+|/+$'), '').trim();
     if (raw.isNotEmpty) {
-      final folderSegment = raw.endsWith('/') ? raw : '$raw/';
+      final folderSegment = '$raw/';
       final fullPath = '$currentPrefix$folderSegment';
       try {
         validateObjectKey(key: fullPath);
@@ -189,6 +189,7 @@ void showExplorerNewFolderDialog({
             key: const Key('input_new_folder_name'),
             controller: nameCtrl,
             autofocus: true,
+            onSubmitted: (_) => submit(ctx),
             placeholder: 'Folder Name (e.g. documents)',
             prefix: currentPrefix.isNotEmpty
                 ? Padding(
@@ -229,6 +230,7 @@ void showExplorerNewFolderDialog({
             key: const Key('input_new_folder_name'),
             controller: nameCtrl,
             autofocus: true,
+            onSubmitted: (_) => submit(ctx),
             placeholder: 'Folder Name (e.g. documents)',
             prefix: currentPrefix.isNotEmpty
                 ? Padding(
@@ -269,6 +271,7 @@ void showExplorerNewFolderDialog({
           controller: nameCtrl,
           autofocus: true,
           textInputAction: TextInputAction.done,
+          onSubmitted: (_) => submit(ctx),
           decoration: InputDecoration(
             labelText: 'Folder Name',
             hintText: 'e.g. documents or archives',

@@ -669,9 +669,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         status: '0/$totalCount confirmed',
       );
       folderItemMap[folderKey] = item;
-      if (_isDirectChildFolder(folderKey, _currentPrefix)) {
-        newFolderItems.add(item);
-      }
+      newFolderItems.add(item);
     }
 
     // Sort folders alphabetically so parent folders appear before nested subfolders
