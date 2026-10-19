@@ -408,20 +408,51 @@ impl S3HttpClient {
     }
 
     pub fn get_object(&self, bucket: &str, key: &str) -> Result<Vec<u8>, String> {
+        use std::io::Read;
         let clean_key = key.trim().trim_start_matches('/');
         let path = object_path(bucket, clean_key);
         let url = format!("{}{}", self.endpoint, path);
 
         let max_retries = 4;
         let mut attempt = 0;
-        let resp = loop {
+        loop {
             attempt += 1;
             let headers = self.sign_request("GET", &path, "", &[], &[], None);
             match self.client.get(&url).headers(headers).send() {
                 Ok(resp) => {
                     let status = resp.status();
                     if status.is_success() {
-                        break resp;
+                        let declared = resp.content_length();
+                        if let Some(len) = declared {
+                            if len > MAX_OBJECT_BYTES {
+                                return Err(format!(
+                                    "Object too large to buffer in memory ({} bytes, limit {})",
+                                    len, MAX_OBJECT_BYTES
+                                ));
+                            }
+                        }
+                        let mut buf = Vec::with_capacity(
+                            declared.unwrap_or(0).min(MAX_OBJECT_BYTES).min(64 << 20) as usize,
+                        );
+                        match resp.take(MAX_OBJECT_BYTES + 1).read_to_end(&mut buf) {
+                            Ok(_) => {
+                                if buf.len() as u64 > MAX_OBJECT_BYTES {
+                                    return Err(format!(
+                                        "Object too large to buffer in memory (limit {} bytes)",
+                                        MAX_OBJECT_BYTES
+                                    ));
+                                }
+                                return Ok(buf);
+                            }
+                            Err(e) => {
+                                if attempt < max_retries {
+                                    let base_ms = 100u64 * (1 << (attempt - 1));
+                                    std::thread::sleep(Duration::from_millis(base_ms));
+                                    continue;
+                                }
+                                return Err(format!("Failed to read response body: {}", e));
+                            }
+                        }
                     }
                     let err_text = resp.text().unwrap_or_default();
                     let is_slow_down = status.as_u16() == 503
@@ -445,29 +476,7 @@ impl S3HttpClient {
                     return Err(format!("S3 GET failed: {}", e));
                 }
             }
-        };
-
-        use std::io::Read;
-        let declared = resp.content_length();
-        if let Some(len) = declared {
-            if len > MAX_OBJECT_BYTES {
-                return Err(format!(
-                    "Object too large to buffer in memory ({} bytes, limit {})",
-                    len, MAX_OBJECT_BYTES
-                ));
-            }
         }
-        let mut buf = Vec::with_capacity(declared.unwrap_or(0).min(MAX_OBJECT_BYTES).min(64 << 20) as usize);
-        resp.take(MAX_OBJECT_BYTES + 1)
-            .read_to_end(&mut buf)
-            .map_err(|e| format!("Failed to read response body: {}", e))?;
-        if buf.len() as u64 > MAX_OBJECT_BYTES {
-            return Err(format!(
-                "Object too large to buffer in memory (limit {} bytes)",
-                MAX_OBJECT_BYTES
-            ));
-        }
-        Ok(buf)
     }
 
     pub fn delete_object(&self, bucket: &str, key: &str) -> Result<(), String> {
@@ -633,22 +642,51 @@ impl S3HttpClient {
         let path = "/";
         let url = format!("{}{}", self.endpoint, path);
 
-        let headers = self.sign_request("GET", path, "", &[], &[], None);
+        let max_retries = 4;
+        let mut attempt = 0;
+        let xml = loop {
+            attempt += 1;
+            let headers = self.sign_request("GET", path, "", &[], &[], None);
+            match self.client.get(&url).headers(headers).send() {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_success() {
+                        match resp.text() {
+                            Ok(body) => break body,
+                            Err(e) => {
+                                if attempt < max_retries {
+                                    let base_ms = 100u64 * (1 << (attempt - 1));
+                                    std::thread::sleep(Duration::from_millis(base_ms));
+                                    continue;
+                                }
+                                return Err(format!("Failed to parse response: {}", e));
+                            }
+                        }
+                    }
+                    let err_text = resp.text().unwrap_or_default();
+                    let is_slow_down = status.as_u16() == 503
+                        || status.as_u16() == 429
+                        || err_text.contains("SlowDown")
+                        || err_text.contains("Rate limit")
+                        || err_text.contains("Server busy");
+                    if is_slow_down && attempt < max_retries {
+                        let base_ms = 100u64 * (1 << (attempt - 1));
+                        std::thread::sleep(Duration::from_millis(base_ms));
+                        continue;
+                    }
+                    return Err(format!("S3 ListBuckets returned status {}: {}", status, err_text));
+                }
+                Err(e) => {
+                    if attempt < max_retries && (e.is_connect() || e.is_timeout() || e.is_request()) {
+                        let base_ms = 100u64 * (1 << (attempt - 1));
+                        std::thread::sleep(Duration::from_millis(base_ms));
+                        continue;
+                    }
+                    return Err(format!("S3 ListBuckets failed: {}", e));
+                }
+            }
+        };
 
-        let resp = self
-            .client
-            .get(&url)
-            .headers(headers)
-            .send()
-            .map_err(|e| format!("S3 ListBuckets failed: {}", e))?;
-
-        let status = resp.status();
-        if !status.is_success() {
-            let err_text = resp.text().unwrap_or_default();
-            return Err(format!("S3 ListBuckets returned status {}: {}", status, err_text));
-        }
-
-        let xml = resp.text().map_err(|e| format!("Failed to parse response: {}", e))?;
         parse_list_buckets_xml(&xml)
     }
 
@@ -656,46 +694,82 @@ impl S3HttpClient {
         let path = format!("/{}", bucket);
         let url = format!("{}{}", self.endpoint, path);
 
-        let headers = self.sign_request("PUT", &path, "", &[], &[], None);
-
-        let resp = self
-            .client
-            .put(&url)
-            .headers(headers)
-            .send()
-            .map_err(|e| format!("S3 CreateBucket failed: {}", e))?;
-
-        let status = resp.status();
-        if !status.is_success() {
-            let err_text = resp.text().unwrap_or_default();
-            return Err(format!("S3 CreateBucket returned status {}: {}", status, err_text));
+        let max_retries = 4;
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let headers = self.sign_request("PUT", &path, "", &[], &[], None);
+            match self.client.put(&url).headers(headers).send() {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_success() {
+                        let _ = resp.bytes();
+                        return Ok(());
+                    }
+                    let err_text = resp.text().unwrap_or_default();
+                    let is_slow_down = status.as_u16() == 503
+                        || status.as_u16() == 429
+                        || err_text.contains("SlowDown")
+                        || err_text.contains("Rate limit")
+                        || err_text.contains("Server busy");
+                    if is_slow_down && attempt < max_retries {
+                        let base_ms = 100u64 * (1 << (attempt - 1));
+                        std::thread::sleep(Duration::from_millis(base_ms));
+                        continue;
+                    }
+                    return Err(format!("S3 CreateBucket returned status {}: {}", status, err_text));
+                }
+                Err(e) => {
+                    if attempt < max_retries && (e.is_connect() || e.is_timeout() || e.is_request()) {
+                        let base_ms = 100u64 * (1 << (attempt - 1));
+                        std::thread::sleep(Duration::from_millis(base_ms));
+                        continue;
+                    }
+                    return Err(format!("S3 CreateBucket failed: {}", e));
+                }
+            }
         }
-
-        let _ = resp.bytes();
-        Ok(())
     }
 
     pub fn delete_bucket(&self, bucket: &str) -> Result<(), String> {
         let path = format!("/{}", bucket);
         let url = format!("{}{}", self.endpoint, path);
 
-        let headers = self.sign_request("DELETE", &path, "", &[], &[], None);
-
-        let resp = self
-            .client
-            .delete(&url)
-            .headers(headers)
-            .send()
-            .map_err(|e| format!("S3 DeleteBucket failed: {}", e))?;
-
-        let status = resp.status();
-        if !status.is_success() {
-            let err_text = resp.text().unwrap_or_default();
-            return Err(format!("S3 DeleteBucket returned status {}: {}", status, err_text));
+        let max_retries = 4;
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let headers = self.sign_request("DELETE", &path, "", &[], &[], None);
+            match self.client.delete(&url).headers(headers).send() {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_success() {
+                        let _ = resp.bytes();
+                        return Ok(());
+                    }
+                    let err_text = resp.text().unwrap_or_default();
+                    let is_slow_down = status.as_u16() == 503
+                        || status.as_u16() == 429
+                        || err_text.contains("SlowDown")
+                        || err_text.contains("Rate limit")
+                        || err_text.contains("Server busy");
+                    if is_slow_down && attempt < max_retries {
+                        let base_ms = 100u64 * (1 << (attempt - 1));
+                        std::thread::sleep(Duration::from_millis(base_ms));
+                        continue;
+                    }
+                    return Err(format!("S3 DeleteBucket returned status {}: {}", status, err_text));
+                }
+                Err(e) => {
+                    if attempt < max_retries && (e.is_connect() || e.is_timeout() || e.is_request()) {
+                        let base_ms = 100u64 * (1 << (attempt - 1));
+                        std::thread::sleep(Duration::from_millis(base_ms));
+                        continue;
+                    }
+                    return Err(format!("S3 DeleteBucket failed: {}", e));
+                }
+            }
         }
-
-        let _ = resp.bytes();
-        Ok(())
     }
 }
 
@@ -1387,6 +1461,7 @@ pub(crate) mod tests {
     fn test_s3_client_list_get_head_retry_on_slowdown() {
         let page1_xml = r#"<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>tok-2</NextContinuationToken><Contents><Key>a.txt</Key><Size>1</Size></Contents></ListBucketResult>"#;
         let page2_xml = r#"<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>b.txt</Key><Size>2</Size></Contents></ListBucketResult>"#;
+        let buckets_xml = r#"<ListAllMyBucketsResult><Buckets><Bucket><Name>b1</Name></Bucket></Buckets></ListAllMyBucketsResult>"#;
         let (ep, _tx) = spawn_mock_s3_server(vec![
             // List page 1: 503 SlowDown then 200 OK
             (503, vec![], b"SlowDown".to_vec()),
@@ -1400,6 +1475,15 @@ pub(crate) mod tests {
             // GET: 503 Server busy then 200 OK
             (503, vec![], b"Server busy".to_vec()),
             (200, vec![], b"hello".to_vec()),
+            // ListBuckets: 503 SlowDown then 200 OK
+            (503, vec![], b"SlowDown".to_vec()),
+            (200, vec![], buckets_xml.as_bytes().to_vec()),
+            // CreateBucket: 429 Rate limit then 200 OK
+            (429, vec![], b"Rate limit".to_vec()),
+            (200, vec![], vec![]),
+            // DeleteBucket: 503 Server busy then 204 No Content
+            (503, vec![], b"Server busy".to_vec()),
+            (204, vec![], vec![]),
         ]);
 
         let client = S3HttpClient::new(ep, "ak".to_string(), "sk".to_string());
@@ -1413,5 +1497,10 @@ pub(crate) mod tests {
 
         let data = client.get_object("b1", "a.txt").unwrap();
         assert_eq!(data, b"hello");
+
+        let buckets = client.list_buckets().unwrap();
+        assert_eq!(buckets, vec!["b1".to_string()]);
+        assert!(client.create_bucket("b2").is_ok());
+        assert!(client.delete_bucket("b2").is_ok());
     }
 }

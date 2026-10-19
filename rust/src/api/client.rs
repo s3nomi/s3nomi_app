@@ -97,7 +97,7 @@ pub fn validate_bucket_name(name: &str) -> Result<(), String> {
 
 #[flutter_rust_bridge::frb(sync)]
 pub fn validate_object_key(key: &str) -> Result<(), String> {
-    let trimmed = key.trim();
+    let trimmed = key.trim().trim_start_matches('/');
     if trimmed.is_empty() {
         return Err("Object key cannot be empty".to_string());
     }
@@ -533,19 +533,19 @@ pub fn put_object_sync(
     let file_length = payload_len;
 
     if clean_key.ends_with('/') {
-        let prefix = if blake3_hash.len() >= 16 {
-            &blake3_hash[..16]
+        let prefix: String = if blake3_hash.chars().count() >= 16 {
+            blake3_hash.chars().take(16).collect()
         } else if !blake3_hash.is_empty() {
-            &blake3_hash
+            blake3_hash
         } else {
-            "folder-marker"
+            "folder-marker".to_string()
         };
         datamap = format!("autonomi://folder-marker/{}", prefix);
     } else if !endpoint.trim().is_empty() {
-        let hash_prefix = if blake3_hash.len() >= 12 {
-            &blake3_hash[..12]
+        let hash_prefix: String = if blake3_hash.chars().count() >= 12 {
+            blake3_hash.chars().take(12).collect()
         } else {
-            "autonomi"
+            "autonomi".to_string()
         };
         datamap = format!("autonomi://datamap/{}/{}", bucket, hash_prefix);
         batch_offset = 0;
@@ -1467,7 +1467,7 @@ impl S3nomiSession {
         if trimmed_target.is_empty() {
             return Err("Target path cannot be empty".to_string());
         }
-        if trimmed_target.contains("..") {
+        if trimmed_target.split(['/', '\\']).any(|seg| seg == "..") {
             return Err("Path traversal error: target path cannot contain '..' segments".to_string());
         }
         if trimmed_target.contains('\0') {
@@ -1593,7 +1593,11 @@ impl S3nomiSession {
 
     #[flutter_rust_bridge::frb(sync)]
     pub fn add_object(&mut self, item: ObjectMetadata) {
-        self.objects.push(item);
+        if let Some(existing) = self.objects.iter_mut().find(|o| o.key == item.key) {
+            *existing = item;
+        } else {
+            self.objects.push(item);
+        }
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -1693,6 +1697,8 @@ impl S3nomiSession {
                 if rec.file_length > 0 {
                     existing.file_length = rec.file_length;
                 }
+                existing.size_bytes = rec.size_bytes;
+                existing.last_modified_epoch_ms = rec.last_modified_epoch_ms;
             } else {
                 self.objects.push(rec);
             }
@@ -1768,6 +1774,7 @@ impl S3nomiSession {
                 if rec.file_length > 0 {
                     existing.file_length = rec.file_length;
                 }
+                existing.size_bytes = rec.size_bytes;
                 existing.last_modified_epoch_ms = rec.last_modified_epoch_ms;
             } else {
                 index.insert(rec.key.clone(), self.objects.len());
@@ -3461,5 +3468,72 @@ mod tests {
         // Unconfigured session yields an empty default snapshot.
         let unconfigured = S3nomiSession::new(ConnectionConfig::default_config());
         assert!(unconfigured.fetch_gateway_metadata().unwrap().buckets.is_empty());
+    }
+
+    #[test]
+    fn test_validate_object_key_rejects_slash_only_and_add_object_deduplicates() {
+        assert!(validate_object_key("/").is_err());
+        assert!(validate_object_key("///").is_err());
+        assert!(validate_object_key("  /  ").is_err());
+
+        let mut session = S3nomiSession::new(ConnectionConfig::default_config());
+        session.add_object(ObjectMetadata {
+            key: "dup.bin".into(),
+            size_bytes: 100,
+            last_modified_epoch_ms: 10,
+            data_map: "autonomi://datamap/old".into(),
+            batch_offset: 0,
+            file_length: 100,
+        });
+        session.add_object(ObjectMetadata {
+            key: "dup.bin".into(),
+            size_bytes: 250,
+            last_modified_epoch_ms: 20,
+            data_map: "autonomi://datamap/new".into(),
+            batch_offset: 0,
+            file_length: 250,
+        });
+        assert_eq!(session.list_objects().len(), 1);
+        assert_eq!(session.list_objects()[0].size_bytes, 250);
+        assert_eq!(session.get_quota_info().used_bytes, 250);
+
+        // apply_gateway_snapshot and apply_object_page update size_bytes and last_modified_epoch_ms
+        session.apply_gateway_snapshot(GatewaySnapshot {
+            buckets: vec![],
+            objects: vec![ObjectMetadata {
+                key: "dup.bin".into(),
+                size_bytes: 512,
+                last_modified_epoch_ms: 30,
+                data_map: "autonomi://datamap/new2".into(),
+                batch_offset: 0,
+                file_length: 512,
+            }],
+            objects_listed: true,
+            datamap_updates: vec![],
+        });
+        assert_eq!(session.list_objects()[0].size_bytes, 512);
+        assert_eq!(session.list_objects()[0].last_modified_epoch_ms, 30);
+
+        session.apply_object_page(vec![ObjectMetadata {
+            key: "dup.bin".into(),
+            size_bytes: 1024,
+            last_modified_epoch_ms: 40,
+            data_map: "autonomi://datamap/new3".into(),
+            batch_offset: 0,
+            file_length: 1024,
+        }]);
+        assert_eq!(session.list_objects()[0].size_bytes, 1024);
+        assert_eq!(session.list_objects()[0].last_modified_epoch_ms, 40);
+
+        // download_object_to_path rejects '..' segments but allows '..' within a filename
+        let traversal_err = session
+            .download_object_to_path("dup.bin".into(), "/tmp/../etc/passwd".into(), true)
+            .unwrap_err();
+        assert!(traversal_err.contains("Path traversal error"));
+
+        let valid_dots_err = session
+            .download_object_to_path("dup.bin".into(), "/tmp/report..v2.bin".into(), true)
+            .unwrap_err();
+        assert!(!valid_dots_err.contains("Path traversal error"));
     }
 }

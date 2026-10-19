@@ -186,7 +186,11 @@ impl S3nomiPayload {
         let mut nonce = [0u8; 12];
         nonce.copy_from_slice(&self.data[..12]);
         self.data.drain(..12);
-        self.decrypt_with_passphrase(passphrase, nonce)
+        if let Err(e) = self.decrypt_with_passphrase(passphrase, nonce) {
+            self.data.splice(0..0, nonce);
+            return Err(e);
+        }
+        Ok(())
     }
 
     /// Create a new payload by reading a file directly from the filesystem on the Rust side,
@@ -197,7 +201,7 @@ impl S3nomiPayload {
         if trimmed.is_empty() {
             return Err("File path cannot be empty".to_string());
         }
-        if trimmed.contains("..") {
+        if trimmed.split(['/', '\\']).any(|seg| seg == "..") {
             return Err("Path traversal error: file path cannot contain '..' segments".to_string());
         }
         if trimmed.contains('\0') {
@@ -420,9 +424,13 @@ mod tests {
         dec_payload.decrypt_envelope(pass).expect("envelope decryption");
         assert_eq!(dec_payload.into_bytes(), plaintext);
 
-        // Wrong passphrase
+        // Wrong passphrase must not corrupt the envelope so a retry with the right passphrase succeeds
         let mut bad_pass_payload = S3nomiPayload::new(encrypted.clone());
         assert!(bad_pass_payload.decrypt_envelope("WrongPassphrase").is_err());
+        bad_pass_payload
+            .decrypt_envelope(pass)
+            .expect("retry envelope decryption after wrong passphrase");
+        assert_eq!(bad_pass_payload.into_bytes(), plaintext);
 
         // Payload too short
         let mut too_short = S3nomiPayload::new(vec![1, 2, 3]);
@@ -436,6 +444,7 @@ mod tests {
 
         // 2. Path traversal '..'
         assert!(S3nomiPayload::from_file("../secret.txt").is_err());
+        assert!(S3nomiPayload::from_file("/tmp/../etc/passwd").is_err());
 
         // 3. Null byte
         assert!(S3nomiPayload::from_file("file\0.txt").is_err());
@@ -443,9 +452,9 @@ mod tests {
         // 4. Nonexistent file
         assert!(S3nomiPayload::from_file("/tmp/nonexistent_file_s3nomi_test_xyz123.bin").is_err());
 
-        // 5. Valid file
+        // 5. Valid file (including filename with '..' that is not a parent dir segment)
         let temp_dir = std::env::temp_dir();
-        let test_file = temp_dir.join("s3nomi_zero_copy_test.txt");
+        let test_file = temp_dir.join("s3nomi_zero_copy..test.txt");
         let content = b"Zero copy FFI payload test data 2026!";
         std::fs::write(&test_file, content).expect("write test file");
 
@@ -457,4 +466,5 @@ mod tests {
         let _ = std::fs::remove_file(&test_file);
     }
 }
+
 
