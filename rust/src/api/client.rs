@@ -1744,6 +1744,9 @@ impl S3nomiSession {
     /// Merges one streamed page of remote objects into local state.
     #[flutter_rust_bridge::frb(sync)]
     pub fn apply_object_page(&mut self, page: Vec<ObjectMetadata>) -> usize {
+        if self.sync_seen_keys.is_some() && self.sync_bucket != self.current_bucket {
+            return self.objects.len();
+        }
         let mut index: std::collections::HashMap<String, usize> = self
             .objects
             .iter()
@@ -1778,9 +1781,10 @@ impl S3nomiSession {
     /// listing only when `complete` is true (i.e. the stream finished without error).
     #[flutter_rust_bridge::frb(sync)]
     pub fn finish_object_sync(&mut self, complete: bool) -> usize {
+        let sync_bucket = std::mem::take(&mut self.sync_bucket);
         if let Some(seen) = self.sync_seen_keys.take() {
             // Never prune if the active bucket changed mid-sync.
-            if complete && self.sync_bucket == self.current_bucket {
+            if complete && sync_bucket == self.current_bucket {
                 self.objects.retain(|o| seen.contains(&o.key));
             }
         }
@@ -3421,6 +3425,16 @@ mod tests {
 
         // Finishing with no sync in flight is a harmless no-op.
         assert_eq!(session.finish_object_sync(true), 2);
+
+        // Switching buckets mid-sync must ignore incoming pages from the old bucket and skip pruning.
+        session.add_bucket("first-bucket".into());
+        session.add_bucket("second-bucket".into());
+        session.select_bucket("first-bucket".into());
+        session.begin_object_sync();
+        session.select_bucket("second-bucket".into());
+        assert_eq!(session.apply_object_page(vec![obj("stale-from-old-bucket", 99)]), 2);
+        assert_eq!(session.finish_object_sync(true), 2);
+        assert!(session.list_objects().iter().all(|o| o.key != "stale-from-old-bucket"));
     }
 
     #[test]

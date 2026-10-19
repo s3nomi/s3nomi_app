@@ -336,20 +336,40 @@ impl S3HttpClient {
         let path = object_path(bucket, clean_key);
         let url = format!("{}{}", self.endpoint, path);
 
-        let headers = self.sign_request("HEAD", &path, "", &[], &[], None);
-
-        let resp = self
-            .client
-            .head(&url)
-            .headers(headers)
-            .send()
-            .map_err(|e| format!("S3 HEAD failed: {}", e))?;
-
-        let status = resp.status();
-        if !status.is_success() {
-            let err_text = resp.text().unwrap_or_default();
-            return Err(format!("S3 HEAD returned status {}: {}", status, err_text));
-        }
+        let max_retries = 4;
+        let mut attempt = 0;
+        let resp = loop {
+            attempt += 1;
+            let headers = self.sign_request("HEAD", &path, "", &[], &[], None);
+            match self.client.head(&url).headers(headers).send() {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_success() {
+                        break resp;
+                    }
+                    let err_text = resp.text().unwrap_or_default();
+                    let is_slow_down = status.as_u16() == 503
+                        || status.as_u16() == 429
+                        || err_text.contains("SlowDown")
+                        || err_text.contains("Rate limit")
+                        || err_text.contains("Server busy");
+                    if is_slow_down && attempt < max_retries {
+                        let base_ms = 100u64 * (1 << (attempt - 1));
+                        std::thread::sleep(Duration::from_millis(base_ms));
+                        continue;
+                    }
+                    return Err(format!("S3 HEAD returned status {}: {}", status, err_text));
+                }
+                Err(e) => {
+                    if attempt < max_retries && (e.is_connect() || e.is_timeout() || e.is_request()) {
+                        let base_ms = 100u64 * (1 << (attempt - 1));
+                        std::thread::sleep(Duration::from_millis(base_ms));
+                        continue;
+                    }
+                    return Err(format!("S3 HEAD failed: {}", e));
+                }
+            }
+        };
 
         let resp_headers = resp.headers();
 
@@ -392,20 +412,40 @@ impl S3HttpClient {
         let path = object_path(bucket, clean_key);
         let url = format!("{}{}", self.endpoint, path);
 
-        let headers = self.sign_request("GET", &path, "", &[], &[], None);
-
-        let resp = self
-            .client
-            .get(&url)
-            .headers(headers)
-            .send()
-            .map_err(|e| format!("S3 GET failed: {}", e))?;
-
-        let status = resp.status();
-        if !status.is_success() {
-            let err_text = resp.text().unwrap_or_default();
-            return Err(format!("S3 GET returned status {}: {}", status, err_text));
-        }
+        let max_retries = 4;
+        let mut attempt = 0;
+        let resp = loop {
+            attempt += 1;
+            let headers = self.sign_request("GET", &path, "", &[], &[], None);
+            match self.client.get(&url).headers(headers).send() {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_success() {
+                        break resp;
+                    }
+                    let err_text = resp.text().unwrap_or_default();
+                    let is_slow_down = status.as_u16() == 503
+                        || status.as_u16() == 429
+                        || err_text.contains("SlowDown")
+                        || err_text.contains("Rate limit")
+                        || err_text.contains("Server busy");
+                    if is_slow_down && attempt < max_retries {
+                        let base_ms = 100u64 * (1 << (attempt - 1));
+                        std::thread::sleep(Duration::from_millis(base_ms));
+                        continue;
+                    }
+                    return Err(format!("S3 GET returned status {}: {}", status, err_text));
+                }
+                Err(e) => {
+                    if attempt < max_retries && (e.is_connect() || e.is_timeout() || e.is_request()) {
+                        let base_ms = 100u64 * (1 << (attempt - 1));
+                        std::thread::sleep(Duration::from_millis(base_ms));
+                        continue;
+                    }
+                    return Err(format!("S3 GET failed: {}", e));
+                }
+            }
+        };
 
         use std::io::Read;
         let declared = resp.content_length();
@@ -530,22 +570,55 @@ impl S3HttpClient {
             let query = parts.join("&");
             let url = format!("{}{}?{}", self.endpoint, path, query);
 
-            let headers = self.sign_request("GET", &path, &query, &[], &[], None);
+            // Retry transient network failures (interface switch, reset, timeout, SlowDown)
+            // for the current page, resuming from the last successful token.
+            const MAX_RETRIES: u32 = 3;
+            let mut attempt = 0u32;
+            let xml = loop {
+                // Re-sign on each attempt so the timestamp stays fresh.
+                let headers = self.sign_request("GET", &path, &query, &[], &[], None);
+                let result = self.client.get(&url).headers(headers).send();
+                let resp = match result {
+                    Ok(r) => r,
+                    Err(e) => {
+                        let transient = e.is_connect() || e.is_timeout() || e.is_request();
+                        if transient && attempt < MAX_RETRIES {
+                            attempt += 1;
+                            std::thread::sleep(Duration::from_millis(100 * (1 << (attempt - 1))));
+                            continue;
+                        }
+                        return Err(format!("S3 ListObjectsV2 failed: {}", e));
+                    }
+                };
 
-            let resp = self
-                .client
-                .get(&url)
-                .headers(headers)
-                .send()
-                .map_err(|e| format!("S3 ListObjectsV2 failed: {}", e))?;
+                let status = resp.status();
+                if !status.is_success() {
+                    let err_text = resp.text().unwrap_or_default();
+                    let is_slow_down = status.as_u16() == 503
+                        || status.as_u16() == 429
+                        || err_text.contains("SlowDown")
+                        || err_text.contains("Rate limit")
+                        || err_text.contains("Server busy");
+                    if is_slow_down && attempt < MAX_RETRIES {
+                        attempt += 1;
+                        std::thread::sleep(Duration::from_millis(100 * (1 << (attempt - 1))));
+                        continue;
+                    }
+                    return Err(format!("S3 ListObjectsV2 returned status {}: {}", status, err_text));
+                }
 
-            let status = resp.status();
-            if !status.is_success() {
-                let err_text = resp.text().unwrap_or_default();
-                return Err(format!("S3 ListObjectsV2 returned status {}: {}", status, err_text));
-            }
-
-            let xml = resp.text().map_err(|e| format!("Failed to parse response: {}", e))?;
+                match resp.text() {
+                    Ok(t) => break t,
+                    Err(e) => {
+                        if attempt < MAX_RETRIES {
+                            attempt += 1;
+                            std::thread::sleep(Duration::from_millis(100 * (1 << (attempt - 1))));
+                            continue;
+                        }
+                        return Err(format!("Failed to parse response: {}", e));
+                    }
+                }
+            };
             on_page(parse_list_objects_xml(&xml, bucket)?)?;
 
             match parse_next_continuation_token(&xml) {
@@ -1001,6 +1074,8 @@ pub(crate) mod tests {
                         403 => "403 Forbidden",
                         404 => "404 Not Found",
                         409 => "409 Conflict",
+                        429 => "429 Too Many Requests",
+                        503 => "503 Service Unavailable",
                         _ => "500 Internal Server Error",
                     };
                     let mut header_str = String::new();
@@ -1307,6 +1382,36 @@ pub(crate) mod tests {
         // DELETE object with Server busy retry
         assert!(client.delete_object("b1", "busy.dat").is_ok());
     }
+
+    #[test]
+    fn test_s3_client_list_get_head_retry_on_slowdown() {
+        let page1_xml = r#"<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>tok-2</NextContinuationToken><Contents><Key>a.txt</Key><Size>1</Size></Contents></ListBucketResult>"#;
+        let page2_xml = r#"<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>b.txt</Key><Size>2</Size></Contents></ListBucketResult>"#;
+        let (ep, _tx) = spawn_mock_s3_server(vec![
+            // List page 1: 503 SlowDown then 200 OK
+            (503, vec![], b"SlowDown".to_vec()),
+            (200, vec![], page1_xml.as_bytes().to_vec()),
+            // List page 2: 429 Rate limit then 200 OK
+            (429, vec![], b"Rate limit".to_vec()),
+            (200, vec![], page2_xml.as_bytes().to_vec()),
+            // HEAD: 503 SlowDown then 200 OK (HEAD responses have no body)
+            (503, vec![], vec![]),
+            (200, vec![("etag", "\"h-etag\"")], vec![]),
+            // GET: 503 Server busy then 200 OK
+            (503, vec![], b"Server busy".to_vec()),
+            (200, vec![], b"hello".to_vec()),
+        ]);
+
+        let client = S3HttpClient::new(ep, "ak".to_string(), "sk".to_string());
+        let objs = client.list_objects("b1", "").unwrap();
+        assert_eq!(objs.len(), 2);
+        assert_eq!(objs[0].key, "a.txt");
+        assert_eq!(objs[1].key, "b.txt");
+
+        let head = client.head_object("b1", "a.txt").unwrap();
+        assert_eq!(head.etag, "h-etag");
+
+        let data = client.get_object("b1", "a.txt").unwrap();
+        assert_eq!(data, b"hello");
+    }
 }
-
-
