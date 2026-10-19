@@ -80,11 +80,11 @@ pub struct S3HttpClient {
 
 impl S3HttpClient {
     pub fn new(endpoint: String, access_key: String, secret_key: String) -> Self {
-        let clean_endpoint = endpoint.trim_end_matches('/').to_string();
+        let clean_endpoint = endpoint.trim().trim_end_matches('/').to_string();
         Self {
             endpoint: clean_endpoint,
-            access_key,
-            secret_key,
+            access_key: access_key.trim().to_string(),
+            secret_key: secret_key.trim().to_string(),
             region: "us-east-1".to_string(),
             client: get_shared_client(),
         }
@@ -786,7 +786,8 @@ pub fn parse_list_objects_xml(xml: &str, bucket: &str) -> Result<Vec<S3ObjectRec
         let chunk = &xml[abs_start..end_idx];
         pos = end_idx;
 
-        let key = extract_tag_value(chunk, "Key").unwrap_or_default();
+        let raw_key = extract_tag_value(chunk, "Key").unwrap_or_default();
+        let key = raw_key.trim().trim_start_matches('/');
         let size_str = extract_tag_value(chunk, "Size").unwrap_or_default();
         let size_bytes = size_str.parse::<u64>().unwrap_or(0);
         let etag = extract_tag_value(chunk, "ETag")
@@ -1503,4 +1504,42 @@ pub(crate) mod tests {
         assert!(client.create_bucket("b2").is_ok());
         assert!(client.delete_bucket("b2").is_ok());
     }
+
+    #[test]
+    fn test_s3_client_new_trims_whitespace_and_xml_strips_leading_slashes() {
+        let client = S3HttpClient::new(
+            "  http://127.0.0.1:8080/  ".to_string(),
+            "  ak-test  ".to_string(),
+            "  sk-test  ".to_string(),
+        );
+        assert_eq!(client.endpoint, "http://127.0.0.1:8080");
+        assert_eq!(client.access_key, "ak-test");
+        assert_eq!(client.secret_key, "sk-test");
+
+        let clean_client = S3HttpClient::new(
+            "http://127.0.0.1:8080".to_string(),
+            "ak-test".to_string(),
+            "sk-test".to_string(),
+        );
+        let fixed_dt = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let headers = client.sign_request("GET", "/bucket/key", "", &[], b"", Some(fixed_dt));
+        let clean_headers =
+            clean_client.sign_request("GET", "/bucket/key", "", &[], b"", Some(fixed_dt));
+        assert_eq!(
+            headers.get(reqwest::header::AUTHORIZATION).unwrap(),
+            clean_headers.get(reqwest::header::AUTHORIZATION).unwrap()
+        );
+
+        let xml = r#"<ListBucketResult>
+            <Contents><Key>/folder/item.txt</Key><Size>10</Size></Contents>
+            <Contents><Key>///</Key><Size>0</Size></Contents>
+        </ListBucketResult>"#;
+        let records = parse_list_objects_xml(xml, "b1").unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].key, "folder/item.txt");
+    }
 }
+
+

@@ -30,20 +30,34 @@ pub fn validate_endpoint(endpoint: &str) -> Result<(), String> {
     if trimmed.is_empty() {
         return Err("Endpoint cannot be empty".to_string());
     }
-    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+    let rest = if let Some(r) = trimmed.strip_prefix("http://") {
+        r
+    } else if let Some(r) = trimmed.strip_prefix("https://") {
+        r
+    } else {
         return Err("Endpoint must start with http:// or https://".to_string());
-    }
+    };
     if trimmed.contains("169.254.169.254") {
         return Err("Forbidden: Cloud metadata service IP (169.254.169.254) is rejected".to_string());
     }
     if trimmed.contains('\0') {
         return Err("Forbidden: Endpoint contains null bytes".to_string());
     }
+    if trimmed.chars().any(|c| c.is_whitespace() || (c as u32) < 0x20 || c == '\x7f') {
+        return Err("Endpoint cannot contain whitespace or control characters".to_string());
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() {
+        return Err("Endpoint must include a host name or IP address".to_string());
+    }
     Ok(())
 }
 
 #[flutter_rust_bridge::frb(sync)]
 pub fn is_endpoint_secure(endpoint: &str) -> bool {
+    if validate_endpoint(endpoint).is_err() {
+        return false;
+    }
     let lower = endpoint.trim().to_lowercase();
     if lower.starts_with("https://") {
         return true;
@@ -1492,9 +1506,12 @@ impl S3nomiSession {
         target_path: String,
         overwrite: bool,
     ) -> Result<String, String> {
-        let trimmed_key = key.trim();
+        let trimmed_key = key.trim().trim_start_matches('/');
         if trimmed_key.is_empty() {
             return Err("Object key cannot be empty".to_string());
+        }
+        if trimmed_key.ends_with('/') {
+            return Err("Cannot download a folder marker as a single file".to_string());
         }
 
         let trimmed_target = target_path.trim();
@@ -1551,9 +1568,12 @@ impl S3nomiSession {
     }
 
     pub fn download_object_to_payload(&self, key: String) -> Result<crate::api::payload::S3nomiPayload, String> {
-        let trimmed_key = key.trim();
+        let trimmed_key = key.trim().trim_start_matches('/');
         if trimmed_key.is_empty() {
             return Err("Object key cannot be empty".to_string());
+        }
+        if trimmed_key.ends_with('/') {
+            return Err("Cannot download a folder marker as a single file".to_string());
         }
 
         let _ = self
@@ -1587,15 +1607,19 @@ impl S3nomiSession {
     }
 
     pub fn download_object_to_downloads_folder(&self, key: String) -> Result<String, String> {
-        let trimmed_key = key.trim();
+        let trimmed_key = key.trim().trim_start_matches('/');
         if trimmed_key.is_empty() {
             return Err("Object key cannot be empty".to_string());
+        }
+        if trimmed_key.ends_with('/') {
+            return Err("Cannot download a folder marker as a single file".to_string());
         }
         let dl_dir = get_platform_downloads_dir();
         let safe_filename = std::path::Path::new(trimmed_key)
             .file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or(trimmed_key);
+            .filter(|n| !n.is_empty() && *n != "." && *n != "..")
+            .unwrap_or("downloaded_object");
         let sanitized = safe_filename.replace(['/', '\\'], "_");
         let dir = std::path::Path::new(&dl_dir);
         let mut target = dir.join(&sanitized);
@@ -1617,7 +1641,7 @@ impl S3nomiSession {
                 n += 1;
             }
         }
-        self.download_object_to_path(key, target.to_string_lossy().to_string(), false)
+        self.download_object_to_path(trimmed_key.to_string(), target.to_string_lossy().to_string(), false)
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -1626,7 +1650,11 @@ impl S3nomiSession {
     }
 
     #[flutter_rust_bridge::frb(sync)]
-    pub fn add_object(&mut self, item: ObjectMetadata) {
+    pub fn add_object(&mut self, mut item: ObjectMetadata) {
+        item.key = item.key.trim().trim_start_matches('/').to_string();
+        if item.key.is_empty() {
+            return;
+        }
         if let Some(existing) = self.objects.iter_mut().find(|o| o.key == item.key) {
             *existing = item;
         } else {
@@ -1963,7 +1991,10 @@ impl S3nomiSession {
                         let i = next.fetch_add(1, AtomicOrdering::Relaxed);
                         match keys_ref.get(i) {
                             Some(k) => {
-                                let _ = client_ref.delete_object(bucket_ref, k);
+                                let clean_k = k.trim().trim_start_matches('/');
+                                if !clean_k.is_empty() {
+                                    let _ = client_ref.delete_object(bucket_ref, clean_k);
+                                }
                             }
                             None => break,
                         }
@@ -1976,7 +2007,11 @@ impl S3nomiSession {
     /// Local-state phase of a batch delete; fast, so the write lock is held briefly.
     #[flutter_rust_bridge::frb(sync)]
     pub fn remove_local_objects(&mut self, keys: Vec<String>) -> usize {
-        let key_set: std::collections::HashSet<String> = keys.into_iter().collect();
+        let key_set: std::collections::HashSet<String> = keys
+            .into_iter()
+            .map(|k| k.trim().trim_start_matches('/').to_string())
+            .filter(|k| !k.is_empty())
+            .collect();
         let initial_len = self.objects.len();
         self.objects.retain(|o| !key_set.contains(&o.key));
         initial_len - self.objects.len()
@@ -3648,4 +3683,79 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         assert_eq!(parsed.spool_used_bytes, Some(4096));
         assert_eq!(parsed.spool_max_bytes, Some(104_857_600));
     }
+
+    #[test]
+    fn test_endpoint_authority_and_download_delete_normalization() {
+        // Empty authority or internal whitespace/control chars are rejected
+        assert!(validate_endpoint("http://").is_err());
+        assert!(validate_endpoint("https://").is_err());
+        assert!(validate_endpoint("http:///path").is_err());
+        assert!(validate_endpoint("https://?query=1").is_err());
+        assert!(validate_endpoint("http://127.0.0.1:8080 /foo").is_err());
+        assert!(validate_endpoint("http://127.0.0.1:8080\n/foo").is_err());
+        assert!(!is_endpoint_secure("https://"));
+        assert!(!is_endpoint_secure("https:///foo"));
+        assert!(!is_endpoint_secure("http://127.0.0.1:8080 /foo"));
+
+        // Leading/trailing whitespace is still trimmed and accepted for valid endpoints
+        assert!(validate_endpoint("  http://127.0.0.1:8080/  ").is_ok());
+        assert!(is_endpoint_secure("  http://127.0.0.1:8080/  "));
+        assert!(is_endpoint_secure("  https://s3.example.com  "));
+
+        // add_object, remove_local_objects, and download folder-marker guards normalize keys
+        let mut session = S3nomiSession::new(ConnectionConfig {
+            bucket: "norm-bucket".into(),
+            ..ConnectionConfig::default_config()
+        });
+        session.add_object(ObjectMetadata {
+            key: "  ///docs/readme.txt  ".into(),
+            size_bytes: 12,
+            last_modified_epoch_ms: 1000,
+            data_map: "autonomi://datamap/norm".into(),
+            batch_offset: 0,
+            file_length: 12,
+        });
+        session.add_object(ObjectMetadata {
+            key: " /// ".into(),
+            size_bytes: 0,
+            last_modified_epoch_ms: 1000,
+            data_map: String::new(),
+            batch_offset: 0,
+            file_length: 0,
+        });
+        assert_eq!(session.list_objects().len(), 1);
+        assert_eq!(session.list_objects()[0].key, "docs/readme.txt");
+
+        // Folder markers are rejected by download methods
+        assert!(session
+            .download_object_to_payload("docs/".into())
+            .unwrap_err()
+            .contains("folder marker"));
+        assert!(session
+            .download_object_to_path("/docs/".into(), "/tmp/out.bin".into(), true)
+            .unwrap_err()
+            .contains("folder marker"));
+        assert!(session
+            .download_object_to_downloads_folder("docs/".into())
+            .unwrap_err()
+            .contains("folder marker"));
+
+        // Leading slashes in download_object_to_payload match the normalized key in self.objects
+        // (and fail at the unconfigured gateway step rather than 'not found in bucket')
+        let dl_err = session
+            .download_object_to_payload("  /docs/readme.txt  ".into())
+            .unwrap_err();
+        assert!(
+            dl_err.contains("S3 gateway is not configured"),
+            "Expected gateway error after matching normalized key, got: {dl_err}"
+        );
+
+        // remove_local_objects normalizes leading slashes and whitespace
+        assert_eq!(
+            session.remove_local_objects(vec!["  //docs/readme.txt  ".into()]),
+            1
+        );
+        assert!(session.list_objects().is_empty());
+    }
 }
+
