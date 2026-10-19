@@ -55,11 +55,15 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   late String _selectedBucket;
   bool _isDragging = false;
   bool _fastMode = true;
+  // Parallel upload isolates; kept below the HTTP pool's idle size (32).
+  static const int _maxUploadWorkers = 4;
   Timer? _datamapPollingTimer;
   final List<UploadingFolderItem> _uploadingFolders = [];
   final List<DownloadingFolderItem> _downloadingFolders = [];
   final List<DeletingFolderItem> _deletingFolders = [];
   final Set<String> _scanningFolders = {};
+  final Set<String> _inFlightDownloadKeys = {};
+  final List<VoidCallback> _activeTransferCancels = [];
   int _syncGeneration = 0;
 
   AppDesignSystem get _activeDesignSystem =>
@@ -89,7 +93,12 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
   @override
   void dispose() {
+    _syncGeneration++;
     _datamapPollingTimer?.cancel();
+    for (final cancel in List<VoidCallback>.from(_activeTransferCancels)) {
+      cancel();
+    }
+    _activeTransferCancels.clear();
     for (final item in _uploadingFolders) {
       item.timer?.cancel();
     }
@@ -98,13 +107,20 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     }
     _uploadingFolders.clear();
     _downloadingFolders.clear();
+    _deletingFolders.clear();
     _scanningFolders.clear();
+    _inFlightDownloadKeys.clear();
     super.dispose();
   }
 
   Future<void> _pollDatamapsFromGateway() async {
     try {
+      final generation = _syncGeneration;
+      final initialBucket = widget.session.currentBucket();
       final pending = await widget.session.fetchPendingDatamaps();
+      if (!mounted || generation != _syncGeneration || widget.session.currentBucket() != initialBucket) {
+        return;
+      }
       final updated = (widget.session.applyDatamapUpdates(updates: pending)).toInt();
       if (updated > 0 && mounted) {
         setState(() {});
@@ -162,22 +178,23 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       _refreshFromSession();
       if (syncGateway) {
         try {
-          final meta = await widget.session.fetchGatewayMetadata();
-          widget.session.applyGatewaySnapshot(snapshot: meta);
-          // A newer sync (e.g. bucket switch) supersedes this one; a stale
+          // A newer sync (e.g. bucket switch or disposal) supersedes this one; a stale
           // stream must not touch the shared session sync state.
           final generation = ++_syncGeneration;
+          final meta = await widget.session.fetchGatewayMetadata();
+          if (!mounted || generation != _syncGeneration) return;
+          widget.session.applyGatewaySnapshot(snapshot: meta);
           widget.session.beginObjectSync();
           var complete = false;
           try {
             await for (final page in streamGatewayObjects(
               source: widget.session.objectStreamSource(),
             )) {
-              if (generation != _syncGeneration) break;
+              if (!mounted || generation != _syncGeneration) break;
               widget.session.applyObjectPage(page: page);
               if (mounted) _refreshFromSession();
             }
-            complete = generation == _syncGeneration;
+            complete = mounted && generation == _syncGeneration;
           } finally {
             if (generation == _syncGeneration) {
               widget.session.finishObjectSync(complete: complete);
@@ -386,6 +403,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       return;
     }
 
+    final initialBucket = widget.session.currentBucket();
     final allObjects = widget.session.listObjects();
     final keysToDelete = allObjects
         .where((o) => o.key.startsWith(normalizedPrefix) || o.key == normalizedPrefix)
@@ -411,6 +429,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
       if (keysToDelete.isEmpty) {
         await widget.session.deleteFolderRemote(folderPrefix: normalizedPrefix);
+        if (!mounted || widget.session.currentBucket() != initialBucket) return;
         final removed = widget.session.removeLocalFolder(folderPrefix: normalizedPrefix);
         totalRemoved = removed.toInt();
         deleteItem.deletedFiles = 1;
@@ -422,6 +441,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         int lastUiUpdateMs = 0;
 
         for (int i = 0; i < keysToDelete.length; i += chunkSize) {
+          if (!mounted || widget.session.currentBucket() != initialBucket) break;
           final end = (i + chunkSize < keysToDelete.length) ? i + chunkSize : keysToDelete.length;
           final chunk = keysToDelete.sublist(i, end);
 
@@ -430,6 +450,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           deleteItem.currentFileName = shortName.isNotEmpty ? shortName : currentKey;
 
           await widget.session.deleteRemoteObjects(keys: chunk);
+          if (!mounted || widget.session.currentBucket() != initialBucket) break;
           final removed = (widget.session.removeLocalObjects(keys: chunk)).toInt();
           totalRemoved += removed;
 
@@ -448,10 +469,14 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           await Future<void>.delayed(const Duration(milliseconds: 10));
         }
 
-        // Clean up any remaining folder marker
-        await widget.session.deleteFolderRemote(folderPrefix: normalizedPrefix);
-        final leftover = widget.session.removeLocalFolder(folderPrefix: normalizedPrefix).toInt();
-        totalRemoved += leftover;
+        if (mounted && widget.session.currentBucket() == initialBucket) {
+          // Clean up any remaining folder marker
+          await widget.session.deleteFolderRemote(folderPrefix: normalizedPrefix);
+          if (mounted && widget.session.currentBucket() == initialBucket) {
+            final leftover = widget.session.removeLocalFolder(folderPrefix: normalizedPrefix).toInt();
+            totalRemoved += leftover;
+          }
+        }
       }
 
       if (mounted) {
@@ -554,6 +579,15 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     final dir = Directory(dirPath);
     if (!dir.existsSync()) return 0;
 
+    final rootFolderKey = '$_currentPrefix$baseDirName/';
+    final initialBucket = widget.session.currentBucket();
+
+    // Prevent concurrent duplicate uploads of the same target folder.
+    if (_scanningFolders.contains(baseDirName) ||
+        _uploadingFolders.any((u) => u.key == rootFolderKey)) {
+      return 0;
+    }
+
     setState(() {
       _scanningFolders.add(baseDirName);
     });
@@ -563,7 +597,6 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     // Yield execution to allow the UI to immediately render the loading circle
     await Future<void>.delayed(const Duration(milliseconds: 60));
 
-    final rootFolderKey = '$_currentPrefix$baseDirName/';
     final bool isTestEnv = Platform.environment.containsKey('FLUTTER_TEST');
 
     final scanArgs = DirectoryScanArgs(
@@ -592,6 +625,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         });
       }
     }
+
+    if (!mounted || widget.session.currentBucket() != initialBucket) return 0;
 
     final fileKeys = scanResult.fileKeys;
     final filePaths = scanResult.filePaths;
@@ -696,42 +731,94 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       }
     }
 
+    void handleWorkerSuccessMap(Map msg) {
+      final fileKey = msg['key'] as String;
+      final datamap = msg['dataMap'] as String? ?? 'confirmed';
+      final meta = ObjectMetadata(
+        key: fileKey,
+        sizeBytes: BigInt.from(msg['sizeBytes'] as int),
+        lastModifiedEpochMs: (msg['lastModifiedEpochMs'] as num).toInt(),
+        dataMap: datamap,
+        batchOffset: BigInt.from(msg['batchOffset'] as int),
+        fileLength: BigInt.from(msg['fileLength'] as int),
+      );
+      uploadedCount++;
+      widget.session.addObject(item: meta);
+      updateFolderProgress(fileKey, datamap);
+    }
+
     try {
       bool isolateRan = false;
       if (!isTestEnv) {
-        // Offload all disk I/O, encryption, hashing, and HTTP PUTs to a background isolate!
+        // Offload all disk I/O, encryption, hashing, and HTTP PUTs to background isolates!
         // The main UI isolate never blocks and stays 100% responsive at 60 FPS.
         final receivePort = ReceivePort();
         final errorPort = ReceivePort();
         errorPort.listen((err) {
           debugPrint('Directory upload background isolate error: $err');
           stderr.writeln('Directory upload background isolate error: $err');
+          receivePort.sendPort.send({
+            'type': 'fatal_error',
+            'error': '$err',
+          });
         });
 
         final cfg = widget.session.getConfig();
-        final workerArgs = DirectoryUploadWorkerArgs(
-          sendPort: receivePort.sendPort,
-          endpoint: cfg.endpoint,
-          tenant: cfg.tenant,
-          bucket: widget.session.currentBucket(),
-          accessKey: cfg.accessKey,
-          secretKey: cfg.secretKey,
-          passphrase: cfg.passphrase,
-          filePaths: filePaths,
-          fileKeys: fileKeys,
-          emptyFolderKeys: emptyFolderKeys,
-          isFastMode: _fastMode,
-        );
+        final workerCount = filePaths.isEmpty
+            ? 1
+            : _maxUploadWorkers.clamp(1, filePaths.length);
+        final isolates = <Isolate>[];
+        int pendingWorkers = 0;
+        bool isShutDown = false;
+
+        void shutdownAll() {
+          if (isShutDown) return;
+          isShutDown = true;
+          _activeTransferCancels.remove(shutdownAll);
+          receivePort.close();
+          errorPort.close();
+          for (final iso in isolates) {
+            iso.kill(priority: Isolate.immediate);
+          }
+        }
+
+        _activeTransferCancels.add(shutdownAll);
 
         try {
-          final isolate = await Isolate.spawn(
-            directoryUploadWorkerEntryPoint,
-            workerArgs,
-            onError: errorPort.sendPort,
-          );
-          isolateRan = true;
+          for (int w = 0; w < workerCount; w++) {
+            final slicePaths = <String>[];
+            final sliceKeys = <String>[];
+            for (int i = w; i < filePaths.length; i += workerCount) {
+              slicePaths.add(filePaths[i]);
+              sliceKeys.add(fileKeys[i]);
+            }
+            final workerArgs = DirectoryUploadWorkerArgs(
+              sendPort: receivePort.sendPort,
+              endpoint: cfg.endpoint,
+              tenant: cfg.tenant,
+              bucket: initialBucket,
+              accessKey: cfg.accessKey,
+              secretKey: cfg.secretKey,
+              passphrase: cfg.passphrase,
+              filePaths: slicePaths,
+              fileKeys: sliceKeys,
+              emptyFolderKeys: w == 0 ? emptyFolderKeys : const [],
+              isFastMode: _fastMode,
+            );
+            isolates.add(await Isolate.spawn(
+              directoryUploadWorkerEntryPoint,
+              workerArgs,
+              onError: errorPort.sendPort,
+            ));
+            pendingWorkers++;
+            isolateRan = true;
+          }
 
           await for (final msg in receivePort) {
+            if (!mounted || widget.session.currentBucket() != initialBucket) {
+              shutdownAll();
+              break;
+            }
             if (msg is Map) {
               final type = msg['type'];
               if (type == 'starting') {
@@ -755,23 +842,27 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                   if (mounted) setState(() {});
                 }
               } else if (type == 'success') {
-                final fileKey = msg['key'] as String;
-                final datamap = msg['dataMap'] as String? ?? 'confirmed';
-                final meta = ObjectMetadata(
-                  key: fileKey,
-                  sizeBytes: BigInt.from(msg['sizeBytes'] as int),
-                  lastModifiedEpochMs: (msg['lastModifiedEpochMs'] as num).toInt(),
-                  dataMap: datamap,
-                  batchOffset: BigInt.from(msg['batchOffset'] as int),
-                  fileLength: BigInt.from(msg['fileLength'] as int),
-                );
-                uploadedCount++;
-
-                // Register object in main session cache
-                widget.session.addObject(item: meta);
-
-                updateFolderProgress(fileKey, datamap);
-
+                handleWorkerSuccessMap(msg);
+                final now = DateTime.now().millisecondsSinceEpoch;
+                if (now - lastUiUpdateMs >= 100) {
+                  lastUiUpdateMs = now;
+                  if (mounted) setState(() {});
+                }
+                if (now - lastRustSyncMs >= 1000) {
+                  lastRustSyncMs = now;
+                  if (mounted) {
+                    _loadStateFromRust(syncGateway: false);
+                  }
+                }
+              } else if (type == 'batch_success') {
+                final items = msg['items'];
+                if (items is List) {
+                  for (final item in items) {
+                    if (item is Map) {
+                      handleWorkerSuccessMap(item);
+                    }
+                  }
+                }
                 final now = DateTime.now().millisecondsSinceEpoch;
                 if (now - lastUiUpdateMs >= 100) {
                   lastUiUpdateMs = now;
@@ -796,28 +887,47 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                   if (mounted) setState(() {});
                 }
               } else if (type == 'done') {
-                uploadedCount = msg['uploadedCount'] as int? ?? uploadedCount;
                 if (msg['lastError'] != null) {
                   lastError = msg['lastError'];
                 }
-                receivePort.close();
-                errorPort.close();
-                isolate.kill(priority: Isolate.immediate);
-                break;
+                final createdEmpty = msg['createdEmptyFolders'];
+                if (createdEmpty is List) {
+                  final existingKeys = widget.session.listObjects().map((o) => o.key).toSet();
+                  for (final entry in createdEmpty) {
+                    if (entry is Map) {
+                      final folderKey = entry['key'] as String;
+                      if (!existingKeys.contains(folderKey)) {
+                        widget.session.addObject(
+                          item: ObjectMetadata(
+                            key: folderKey,
+                            sizeBytes: BigInt.from((entry['sizeBytes'] as int?) ?? 0),
+                            lastModifiedEpochMs: ((entry['lastModifiedEpochMs'] as num?) ?? 0).toInt(),
+                            dataMap: (entry['dataMap'] as String?) ?? 'folder-marker',
+                            batchOffset: BigInt.from((entry['batchOffset'] as int?) ?? 0),
+                            fileLength: BigInt.from((entry['fileLength'] as int?) ?? 0),
+                          ),
+                        );
+                      }
+                    }
+                  }
+                }
+                if (--pendingWorkers <= 0) {
+                  shutdownAll();
+                  break;
+                }
               } else if (type == 'fatal_error') {
                 lastError = msg['error'];
-                receivePort.close();
-                errorPort.close();
-                isolate.kill(priority: Isolate.immediate);
-                break;
+                if (--pendingWorkers <= 0) {
+                  shutdownAll();
+                  break;
+                }
               }
             }
           }
         } catch (spawnErr, st) {
           debugPrint('Upload isolate spawn failed: $spawnErr\n$st; falling back to direct upload');
           stderr.writeln('Upload isolate spawn failed: $spawnErr\n$st; falling back to direct upload');
-          receivePort.close();
-          errorPort.close();
+          shutdownAll();
           isolateRan = false;
         }
       }
@@ -825,6 +935,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       if (!isolateRan) {
         // Fallback for Flutter widget test environments (FakeAsync)
         for (int i = 0; i < fileKeys.length; i++) {
+          if (!mounted || widget.session.currentBucket() != initialBucket) break;
           final filePath = filePaths[i];
           final fileKey = fileKeys[i];
           final fileName = fileKey.substring(fileKey.lastIndexOf('/') + 1);
@@ -846,9 +957,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           }
 
           await Future<void>.delayed(Duration.zero);
+          if (!mounted || widget.session.currentBucket() != initialBucket) break;
 
           try {
             final meta = await _uploadFile(fileKey, filePath, isSync: !_fastMode);
+            if (!mounted || widget.session.currentBucket() != initialBucket) break;
             uploadedCount++;
             consecutiveErrors = 0;
 
@@ -877,11 +990,17 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           }
         }
 
-        for (final emptyKey in emptyFolderKeys) {
-          try {
-            widget.session.createFolder(folderPath: emptyKey);
-          } catch (_) {}
+        if (mounted && widget.session.currentBucket() == initialBucket) {
+          for (final emptyKey in emptyFolderKeys) {
+            try {
+              widget.session.createFolder(folderPath: emptyKey);
+            } catch (_) {}
+          }
         }
+      }
+
+      if (!mounted || widget.session.currentBucket() != initialBucket) {
+        return uploadedCount;
       }
 
       if (uploadedCount == 0 && lastError != null) {
@@ -1240,14 +1359,25 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   Future<void> _downloadFolder(String folderPrefix) async {
+    final normalizedPrefix = folderPrefix.endsWith('/') ? folderPrefix : '$folderPrefix/';
+    final initialBucket = widget.session.currentBucket();
+
+    // Prevent concurrent duplicate downloads of the same remote folder.
+    if (_inFlightDownloadKeys.contains(normalizedPrefix) ||
+        _downloadingFolders.any((d) => d.key == normalizedPrefix)) {
+      return;
+    }
+    _inFlightDownloadKeys.add(normalizedPrefix);
+
     DownloadingFolderItem? downloadItem;
     try {
       final selectedDirectory = widget.onPickDirectory != null
           ? await widget.onPickDirectory!()
           : await FilePicker.getDirectoryPath();
-      if (selectedDirectory == null) return;
+      if (selectedDirectory == null || !mounted || widget.session.currentBucket() != initialBucket) {
+        return;
+      }
 
-      final normalizedPrefix = folderPrefix.endsWith('/') ? folderPrefix : '$folderPrefix/';
       final segments = normalizedPrefix.split('/').where((s) => s.isNotEmpty).toList();
       final folderDirName = segments.isNotEmpty ? segments.last : 'downloaded_folder';
 
@@ -1304,7 +1434,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             ],
           ),
         );
-        if (confirmed != true) return;
+        if (confirmed != true || !mounted || widget.session.currentBucket() != initialBucket) return;
         overwriteExisting = true;
       }
 
@@ -1340,6 +1470,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       int lastUiUpdateMs = 0;
 
       for (int i = 0; i < filesToDownload.length; i++) {
+        if (!mounted || widget.session.currentBucket() != initialBucket) break;
         final obj = filesToDownload[i];
         final relPath = obj.key.substring(normalizedPrefix.length).replaceAll('\\', '/');
         final fileName = relPath.substring(relPath.lastIndexOf('/') + 1);
@@ -1391,7 +1522,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         }
       }
 
-      if (mounted) {
+      if (mounted && widget.session.currentBucket() == initialBucket) {
         downloadItem.progress = 1.0;
         downloadItem.currentFileName = null;
         if (failedFiles == 0) {
@@ -1481,6 +1612,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         );
         AppAccessibility.announce(context, 'Download folder failed: $e');
       }
+    } finally {
+      _inFlightDownloadKeys.remove(normalizedPrefix);
     }
   }
 

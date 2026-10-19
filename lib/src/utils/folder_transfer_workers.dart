@@ -87,6 +87,23 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
     int consecutiveErrors = 0;
     int adaptiveDelayMs = 0;
     Object? lastError;
+    int lastStartingSentMs = 0;
+    int lastFlushMs = DateTime.now().millisecondsSinceEpoch;
+    final pendingSuccesses = <Map<String, dynamic>>[];
+
+    void flushSuccesses() {
+      if (pendingSuccesses.isEmpty) return;
+      if (pendingSuccesses.length == 1) {
+        args.sendPort.send(pendingSuccesses.first);
+      } else {
+        args.sendPort.send({
+          'type': 'batch_success',
+          'items': List<Map<String, dynamic>>.from(pendingSuccesses),
+        });
+      }
+      pendingSuccesses.clear();
+      lastFlushMs = DateTime.now().millisecondsSinceEpoch;
+    }
 
     for (int i = 0; i < args.filePaths.length; i++) {
       if (adaptiveDelayMs > 0) {
@@ -101,13 +118,17 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
         fileSize = File(path).lengthSync();
       } catch (_) {}
 
-      args.sendPort.send({
-        'type': 'starting',
-        'key': key,
-        'fileName': fileName,
-        'fileSize': fileSize,
-        'index': i,
-      });
+      final startNowMs = DateTime.now().millisecondsSinceEpoch;
+      if (i == 0 || startNowMs - lastStartingSentMs >= 80) {
+        lastStartingSentMs = startNowMs;
+        args.sendPort.send({
+          'type': 'starting',
+          'key': key,
+          'fileName': fileName,
+          'fileSize': fileSize,
+          'index': i,
+        });
+      }
 
       try {
         final meta = await session.uploadFileFromPathMode(
@@ -121,7 +142,7 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
           adaptiveDelayMs = (adaptiveDelayMs * 0.9).toInt();
         }
 
-        args.sendPort.send({
+        pendingSuccesses.add({
           'type': 'success',
           'key': key,
           'fileName': fileName,
@@ -132,7 +153,13 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
           'lastModifiedEpochMs': meta.lastModifiedEpochMs.toInt(),
           'index': i,
         });
+
+        final doneNowMs = DateTime.now().millisecondsSinceEpoch;
+        if (pendingSuccesses.length >= 32 || doneNowMs - lastFlushMs >= 60) {
+          flushSuccesses();
+        }
       } catch (e) {
+        flushSuccesses();
         lastError = e;
         consecutiveErrors++;
         final errStr = e.toString();
@@ -153,10 +180,27 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
       }
     }
 
+    flushSuccesses();
+
     // Register any empty folder markers after all files have uploaded
+    final createdEmptyFolders = <Map<String, dynamic>>[];
     for (final emptyKey in args.emptyFolderKeys) {
       try {
-        session.createFolder(folderPath: emptyKey);
+        final cleanEmptyKey = emptyKey.endsWith('/') ? emptyKey : '$emptyKey/';
+        if (session.createFolder(folderPath: cleanEmptyKey)) {
+          final matches = session.listObjects().where((o) => o.key == cleanEmptyKey);
+          if (matches.isNotEmpty) {
+            final meta = matches.first;
+            createdEmptyFolders.add({
+              'key': meta.key,
+              'dataMap': meta.dataMap,
+              'sizeBytes': meta.sizeBytes.toInt(),
+              'batchOffset': meta.batchOffset.toInt(),
+              'fileLength': meta.fileLength.toInt(),
+              'lastModifiedEpochMs': meta.lastModifiedEpochMs.toInt(),
+            });
+          }
+        }
       } catch (_) {}
     }
 
@@ -165,6 +209,7 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
       'uploadedCount': uploadedCount,
       'totalCount': args.filePaths.length,
       'lastError': lastError?.toString(),
+      'createdEmptyFolders': createdEmptyFolders,
     });
   } catch (e, st) {
     args.sendPort.send({
