@@ -159,15 +159,30 @@ void showExplorerNewFolderDialog({
   final nameCtrl = TextEditingController();
 
   void submit(BuildContext dialogCtx) {
-    final raw = nameCtrl.text.trim().replaceAll(RegExp(r'^/+|/+$'), '').trim();
+    final raw = nameCtrl.text
+        .trim()
+        .replaceAll(RegExp(r'^/+|/+$'), '')
+        .replaceAll(RegExp(r'/+'), '/')
+        .trim();
     if (raw.isNotEmpty) {
+      if (raw.split('/').any((seg) => seg == '.' || seg == '..')) {
+        if (dialogCtx.mounted) {
+          ScaffoldMessenger.maybeOf(dialogCtx)?.showSnackBar(
+            const SnackBar(
+              content: Text("Invalid folder name: cannot contain '.' or '..' segments"),
+              backgroundColor: Colors.red,
+            ),
+          );
+        }
+        return;
+      }
       final folderSegment = '$raw/';
       final fullPath = '$currentPrefix$folderSegment';
       try {
         validateObjectKey(key: fullPath);
       } catch (e) {
         if (dialogCtx.mounted) {
-          ScaffoldMessenger.of(dialogCtx).showSnackBar(
+          ScaffoldMessenger.maybeOf(dialogCtx)?.showSnackBar(
             SnackBar(content: Text('Invalid folder name: $e'), backgroundColor: Colors.red),
           );
         }

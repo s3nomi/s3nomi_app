@@ -72,6 +72,28 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     _loadVaultListAndRender();
   }
 
+  String _resolveVaultFilePath(String candidate, List<VaultFileInfo> files) {
+    if (files.isEmpty) return candidate;
+    final clean = candidate.trim().replaceAll(RegExp(r'^/+'), '');
+    if (files.any((f) => f.path == clean)) {
+      return clean;
+    }
+    for (final f in files) {
+      if (f.path.endsWith('/$clean') || clean.endsWith('/${f.path}')) {
+        return f.path;
+      }
+    }
+    final baseName = clean.split('/').last;
+    if (baseName.isNotEmpty) {
+      for (final f in files) {
+        if (f.path == baseName || f.path.endsWith('/$baseName')) {
+          return f.path;
+        }
+      }
+    }
+    return files.first.path;
+  }
+
   @override
   void didUpdateWidget(SecureCodeView oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -82,14 +104,16 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     final tenantChanged = newTenant != _tenantId;
     if (pathChanged || codeChanged || tenantChanged) {
       _tenantId = newTenant;
-      if (widget.initialFilePath != null) {
-        _rememberedScrollOffsets[_selectedFilePath] = _lineOffset;
-        _selectedFilePath = widget.initialFilePath!;
-        _rememberedFilePath = _selectedFilePath;
-        _lineOffset = _rememberedScrollOffsets[_selectedFilePath] ?? 0;
-      }
       if (codeChanged) {
         _directCode = widget.initialCode;
+      }
+      if (widget.initialFilePath != null) {
+        _rememberedScrollOffsets[_selectedFilePath] = _lineOffset;
+        _selectedFilePath = _directCode == null
+            ? _resolveVaultFilePath(widget.initialFilePath!, _vaultFiles)
+            : widget.initialFilePath!;
+        _rememberedFilePath = _selectedFilePath;
+        _lineOffset = _rememberedScrollOffsets[_selectedFilePath] ?? 0;
       }
       _renderCurrentViewport(newOffset: _lineOffset, size: _lastSize);
     }
@@ -126,9 +150,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       setState(() {
         _vaultFiles = files;
         if (_directCode == null && files.isNotEmpty) {
-          if (!files.any((f) => f.path == _selectedFilePath)) {
-            _selectedFilePath = files.first.path;
-          }
+          _selectedFilePath = _resolveVaultFilePath(_selectedFilePath, files);
         }
         _rememberedFilePath = _selectedFilePath;
         _lineOffset = _rememberedScrollOffsets[_selectedFilePath] ?? 0;

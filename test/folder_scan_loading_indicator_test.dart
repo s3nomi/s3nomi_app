@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
+import 'package:s3nomi_app/src/views/connection_view.dart';
 
 void main() {
   setUpAll(() async {
@@ -178,5 +179,87 @@ void main() {
       expect(find.byKey(const Key('crumb_src/lib/src/')), findsOneWidget);
       expect(find.byKey(const Key('crumb_src/lib/src/components/src/')), findsOneWidget);
     });
+
+    testWidgets('ConnectionView syncs active bucket on rebuild and validates bucket name on connect', (tester) async {
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      session.addBucket(name: 'synced-vault');
+
+      late StateSetter setHostState;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StatefulBuilder(
+            builder: (ctx, setState) {
+              setHostState = setState;
+              return Scaffold(
+                body: ConnectionView(
+                  session: session,
+                  onConnected: () {},
+                ),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Switch bucket externally and trigger parent rebuild
+      session.addBucket(name: 'switched-vault');
+      setHostState(() {});
+      await tester.pumpAndSettle();
+
+      final bucketField = tester.widget<TextField>(find.byKey(const Key('input_bucket')));
+      expect(bucketField.controller?.text, equals('switched-vault'));
+
+      // Enter an invalid bucket name and attempt to connect
+      await tester.enterText(find.byKey(const Key('input_bucket')), 'INVALID_BUCKET!');
+      await tester.ensureVisible(find.byKey(const Key('btn_connect')));
+      await tester.tap(find.byKey(const Key('btn_connect')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('status_banner')), findsOneWidget);
+      expect(find.textContaining('Invalid bucket configuration'), findsOneWidget);
+    });
+
+    testWidgets('showExplorerNewFolderDialog collapses duplicate slashes and rejects dot segments', (tester) async {
+      String? confirmedPath;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => ElevatedButton(
+                key: const Key('open_folder_dlg'),
+                onPressed: () {
+                  showExplorerNewFolderDialog(
+                    context: ctx,
+                    isCupertino: false,
+                    isFluent: false,
+                    currentPrefix: 'base/',
+                    onFolderConfirmed: (path) => confirmedPath = path,
+                  );
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.byKey(const Key('open_folder_dlg')));
+      await tester.pumpAndSettle();
+
+      // Enter a path with '..' segment -> rejected, dialog stays open
+      await tester.enterText(find.byKey(const Key('input_new_folder_name')), 'sub/../escape');
+      await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+      await tester.pumpAndSettle();
+      expect(confirmedPath, isNull);
+      expect(find.byKey(const Key('input_new_folder_name')), findsOneWidget);
+
+      // Enter a path with duplicate slashes -> normalized to 'base/alpha/beta/'
+      await tester.enterText(find.byKey(const Key('input_new_folder_name')), '///alpha///beta///');
+      await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+      await tester.pumpAndSettle();
+      expect(confirmedPath, equals('base/alpha/beta/'));
+    });
   });
 }
+

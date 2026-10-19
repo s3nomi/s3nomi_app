@@ -286,6 +286,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
   void _previewObjectSecureDrm(ObjectMetadata item) {
     _openSecureCodeVault(
+      filePath: item.key,
       title: 'DRM Secure Preview: ${item.key}',
     );
   }

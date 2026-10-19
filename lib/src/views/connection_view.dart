@@ -45,6 +45,15 @@ class _ConnectionViewState extends State<ConnectionView> {
     _passphraseCtrl.addListener(_onFieldChanged);
   }
 
+  @override
+  void didUpdateWidget(ConnectionView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final activeBucket = widget.session.currentBucket();
+    if (activeBucket.isNotEmpty && _bucketCtrl.text.trim() != activeBucket) {
+      _bucketCtrl.text = activeBucket;
+    }
+  }
+
   void _onFieldChanged() {
     if (mounted) {
       setState(() {});
@@ -65,6 +74,7 @@ class _ConnectionViewState extends State<ConnectionView> {
   }
 
   Future<void> _startLocalServer() async {
+    if (_isStartingServer || _isConnecting) return;
     setState(() {
       _isStartingServer = true;
       _statusMessage = null;
@@ -134,6 +144,7 @@ class _ConnectionViewState extends State<ConnectionView> {
   }
 
   Future<void> _verifyConnection() async {
+    if (_isConnecting || _isStartingServer) return;
     final cfg = _buildConfig();
     setState(() {
       _isConnecting = true;
@@ -153,6 +164,23 @@ class _ConnectionViewState extends State<ConnectionView> {
         AppAccessibility.announce(context, err);
       }
       return;
+    }
+
+    if (cfg.bucket.isNotEmpty) {
+      try {
+        validateBucketName(name: cfg.bucket);
+      } catch (e) {
+        final err = 'Invalid bucket configuration: $e';
+        setState(() {
+          _isConnecting = false;
+          _isSuccess = false;
+          _statusMessage = err;
+        });
+        if (mounted) {
+          AppAccessibility.announce(context, err);
+        }
+        return;
+      }
     }
 
     if (mounted) {
@@ -491,7 +519,7 @@ class _ConnectionViewState extends State<ConnectionView> {
                     minimumSize: const Size(double.infinity, 48),
                     fixedSize: const Size.fromHeight(48),
                   ),
-                  onPressed: _isConnecting ? null : _verifyConnection,
+                  onPressed: (_isConnecting || _isStartingServer) ? null : _verifyConnection,
                   icon: _isConnecting
                       ? const SizedBox(
                           width: 18,

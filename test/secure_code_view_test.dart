@@ -394,7 +394,26 @@ void main() {
 
       expect(find.text('Line 0 of 0'), findsOneWidget);
 
-      // Update widget to vault mode with a non-existent file path; dropdown should not crash
+      // Update widget to vault mode with a basename matching a vault file; should resolve to src/gateway.rs
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SecureCodeView(
+              session: session,
+              initialFilePath: 'gateway.rs',
+            ),
+          ),
+        ),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettleAsync();
+
+      final resolvedDropdown = tester.widget<DropdownButton<String>>(find.byKey(const Key('vault_file_dropdown')));
+      expect(resolvedDropdown.value, equals('src/gateway.rs'));
+
+      // Update widget to vault mode with a non-existent file path; dropdown should fall back cleanly
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
