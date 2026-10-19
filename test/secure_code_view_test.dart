@@ -431,6 +431,40 @@ void main() {
 
       expect(find.byKey(const Key('vault_file_dropdown')), findsOneWidget);
       expect(tester.takeException(), isNull);
+
+      // Update widget to direct-code preview for a non-vault S3 object key, then back to vault mode (null initialCode & initialFilePath)
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SecureCodeView(
+              session: session,
+              initialFilePath: 'custom_s3_object.txt',
+              initialCode: 'fn preview() {}',
+            ),
+          ),
+        ),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettleAsync();
+      expect(find.byKey(const Key('vault_file_dropdown')), findsNothing);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SecureCodeView(
+              session: session,
+            ),
+          ),
+        ),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettleAsync();
+      expect(find.byKey(const Key('vault_file_dropdown')), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   });
 

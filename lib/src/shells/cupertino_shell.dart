@@ -60,6 +60,9 @@ class _CupertinoShellState extends State<CupertinoShell> {
   void _onNavigationSelect(BuildContext context, int index) {
     setState(() {
       _inspectingItem = null;
+      _drmFilePath = null;
+      _drmCode = null;
+      _drmTitle = null;
       _selectedBucket = widget.session.currentBucket();
       _currentIndex = index;
     });
@@ -150,6 +153,9 @@ class _CupertinoShellState extends State<CupertinoShell> {
                         customTitle: _drmTitle,
                         onBack: () {
                           setState(() {
+                            _drmFilePath = null;
+                            _drmCode = null;
+                            _drmTitle = null;
                             _currentIndex = 1;
                           });
                         },

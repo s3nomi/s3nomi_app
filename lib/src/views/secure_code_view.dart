@@ -99,7 +99,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     super.didUpdateWidget(oldWidget);
     final cfg = widget.session.getConfig();
     final newTenant = cfg.tenant.trim().isNotEmpty ? cfg.tenant.trim() : 's3nomi-licensed-tenant';
-    final pathChanged = widget.initialFilePath != null && widget.initialFilePath != oldWidget.initialFilePath;
+    final pathChanged = widget.initialFilePath != oldWidget.initialFilePath;
     final codeChanged = widget.initialCode != oldWidget.initialCode;
     final tenantChanged = newTenant != _tenantId;
     if (pathChanged || codeChanged || tenantChanged) {
@@ -112,6 +112,10 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         _selectedFilePath = _directCode == null
             ? _resolveVaultFilePath(widget.initialFilePath!, _vaultFiles)
             : widget.initialFilePath!;
+        _rememberedFilePath = _selectedFilePath;
+        _lineOffset = _rememberedScrollOffsets[_selectedFilePath] ?? 0;
+      } else if (_directCode == null && _vaultFiles.isNotEmpty) {
+        _selectedFilePath = _resolveVaultFilePath(_selectedFilePath, _vaultFiles);
         _rememberedFilePath = _selectedFilePath;
         _lineOffset = _rememberedScrollOffsets[_selectedFilePath] ?? 0;
       }
@@ -540,12 +544,17 @@ class _SecureCodeViewState extends State<SecureCodeView> {
           child: LayoutBuilder(
             builder: (context, constraints) {
               final viewportSize = Size(constraints.maxWidth, constraints.maxHeight);
-              _lastSize ??= viewportSize;
+              final sizeChanged = _lastSize != null &&
+                  ((viewportSize.width - _lastSize!.width).abs() >= 4 ||
+                      (viewportSize.height - _lastSize!.height).abs() >= 4);
+              _lastSize = viewportSize;
 
               // Auto-trigger initial or resized render if size changed significantly
-              if (_currentFrame == null && !_isLoading && _errorMessage == null) {
+              if ((_currentFrame == null || sizeChanged) && !_isLoading && _errorMessage == null) {
                 WidgetsBinding.instance.addPostFrameCallback((_) {
-                  _renderCurrentViewport(size: viewportSize);
+                  if (mounted) {
+                    _renderCurrentViewport(size: viewportSize);
+                  }
                 });
               }
 

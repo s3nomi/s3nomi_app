@@ -130,7 +130,7 @@ class _ConnectionViewState extends State<ConnectionView> {
     }
   }
 
-  ConnectionConfig _buildConfig() {
+  ConnectionConfig _buildConfig({bool persistToSession = true}) {
     final cfg = ConnectionConfig(
       endpoint: _endpointCtrl.text.trim(),
       tenant: _tenantCtrl.text.trim(),
@@ -139,13 +139,15 @@ class _ConnectionViewState extends State<ConnectionView> {
       secretKey: _secretKeyCtrl.text.trim(),
       passphrase: _passphraseCtrl.text.trim(),
     );
-    widget.session.updateConfig(config: cfg);
+    if (persistToSession) {
+      widget.session.updateConfig(config: cfg);
+    }
     return cfg;
   }
 
   Future<void> _verifyConnection() async {
     if (_isConnecting || _isStartingServer) return;
-    final cfg = _buildConfig();
+    final cfg = _buildConfig(persistToSession: false);
     setState(() {
       _isConnecting = true;
       _statusMessage = null;
@@ -182,6 +184,8 @@ class _ConnectionViewState extends State<ConnectionView> {
         return;
       }
     }
+
+    widget.session.updateConfig(config: cfg);
 
     if (mounted) {
       AppAccessibility.announce(context, 'Connecting to S3nomi gateway at ${cfg.endpoint}...');
@@ -239,6 +243,9 @@ class _ConnectionViewState extends State<ConnectionView> {
   }
 
   void _enterOfflineSandbox() {
+    if (_bucketCtrl.text.trim().isEmpty && widget.session.currentBucket().isEmpty) {
+      _bucketCtrl.text = 'sandbox-vault';
+    }
     final cfg = _buildConfig();
     final fallback = parseMetricsResponse(
       statusCode: 200,
