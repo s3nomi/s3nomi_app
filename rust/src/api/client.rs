@@ -121,8 +121,11 @@ pub fn validate_object_key(key: &str) -> Result<(), String> {
     if trimmed.contains('\0') {
         return Err("Object key cannot contain null bytes".to_string());
     }
-    if trimmed.chars().any(|c| (c as u32) < 0x20) {
+    if trimmed.chars().any(|c| (c as u32) < 0x20 || c == '\x7f') {
         return Err("Object key cannot contain control characters".to_string());
+    }
+    if trimmed.split(['/', '\\']).any(|seg| seg == "..") {
+        return Err("Object key cannot contain '..' path traversal segments".to_string());
     }
     Ok(())
 }
@@ -235,7 +238,7 @@ impl ConnectionConfig {
     pub fn is_valid(&self) -> bool {
         validate_endpoint(&self.endpoint).is_ok()
             && !self.tenant.trim().is_empty()
-            && !self.bucket.trim().is_empty()
+            && validate_bucket_name(&self.bucket).is_ok()
             && !self.access_key.trim().is_empty()
             && !self.secret_key.trim().is_empty()
     }
@@ -1239,7 +1242,8 @@ impl S3nomiSession {
     pub fn apply_datamap_updates(&mut self, updates: Vec<ObjectMetadata>) -> usize {
         let mut updated_count = 0;
         for upd in updates {
-            if let Some(obj) = self.objects.iter_mut().find(|o| o.key == upd.key) {
+            let clean_key = upd.key.trim().trim_start_matches('/');
+            if let Some(obj) = self.objects.iter_mut().find(|o| o.key == clean_key) {
                 obj.data_map = upd.data_map;
                 if upd.batch_offset > 0 {
                     obj.batch_offset = upd.batch_offset;
@@ -1269,7 +1273,7 @@ impl S3nomiSession {
             } else {
                 "MasterVaultPassphrase!2026".to_string()
             };
-            if !payload.is_entropy_valid() {
+            if !payload.is_envelope_encrypted() {
                 payload.encrypt_envelope(&pass)?;
             }
             let hash = payload.blake3_digest();
@@ -1735,20 +1739,40 @@ impl S3nomiSession {
     #[flutter_rust_bridge::frb(sync)]
     pub fn apply_gateway_snapshot(&mut self, snapshot: GatewaySnapshot) -> usize {
         for b in snapshot.buckets {
-            if !self.buckets.contains(&b) {
+            let b = b.trim().to_string();
+            if !b.is_empty() && !self.buckets.contains(&b) {
                 self.buckets.push(b);
             }
         }
+        if self.current_bucket.is_empty() {
+            if let Some(first) = self.buckets.first() {
+                self.current_bucket = first.clone();
+                self.config.bucket = first.clone();
+            }
+        }
+
+        let normalized_objects: Vec<ObjectMetadata> = snapshot
+            .objects
+            .into_iter()
+            .filter_map(|mut rec| {
+                rec.key = rec.key.trim().trim_start_matches('/').to_string();
+                if rec.key.is_empty() {
+                    None
+                } else {
+                    Some(rec)
+                }
+            })
+            .collect();
 
         // Only prune when the remote listing was fully and successfully retrieved;
         // a failed/skipped listing must never wipe local state.
         if snapshot.objects_listed {
             let remote_keys: std::collections::HashSet<&str> =
-                snapshot.objects.iter().map(|o| o.key.as_str()).collect();
+                normalized_objects.iter().map(|o| o.key.as_str()).collect();
             self.objects.retain(|o| remote_keys.contains(o.key.as_str()));
         }
 
-        for rec in snapshot.objects {
+        for rec in normalized_objects {
             if let Some(existing) = self.objects.iter_mut().find(|o| o.key == rec.key) {
                 if !rec.data_map.is_empty() && (existing.data_map == "spooled" || !existing.data_map.starts_with("autonomi://")) {
                     existing.data_map = rec.data_map;
@@ -1821,7 +1845,11 @@ impl S3nomiSession {
             .enumerate()
             .map(|(i, o)| (o.key.clone(), i))
             .collect();
-        for rec in page {
+        for mut rec in page {
+            rec.key = rec.key.trim().trim_start_matches('/').to_string();
+            if rec.key.is_empty() {
+                continue;
+            }
             if let Some(seen) = self.sync_seen_keys.as_mut() {
                 seen.insert(rec.key.clone());
             }
@@ -3756,6 +3784,173 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             1
         );
         assert!(session.list_objects().is_empty());
+    }
+
+    #[test]
+    fn test_high_entropy_payload_upload_roundtrip_and_snapshot_normalization() {
+        // 1. High-entropy unencrypted payload (e.g. compressed/random data) must still receive
+        //    envelope encryption on upload so download decryption succeeds.
+        let high_entropy_raw = crate::api::payload::S3nomiPayload::new(
+            (0..4096usize).map(|i| (i & 0xFF) as u8).collect(),
+        );
+        assert!(high_entropy_raw.is_entropy_valid());
+        assert!(!high_entropy_raw.is_envelope_encrypted());
+        let expected_bytes = high_entropy_raw.get_data().to_vec();
+
+        // Idempotent encrypt_envelope check
+        let mut idempotent_payload = high_entropy_raw.clone();
+        idempotent_payload
+            .encrypt_envelope("MasterVaultPassphrase!2026")
+            .unwrap();
+        assert!(idempotent_payload.is_envelope_encrypted());
+        let len_after_first = idempotent_payload.len();
+        idempotent_payload
+            .encrypt_envelope("MasterVaultPassphrase!2026")
+            .unwrap();
+        assert_eq!(idempotent_payload.len(), len_after_first);
+        idempotent_payload
+            .decrypt_envelope("MasterVaultPassphrase!2026")
+            .unwrap();
+        assert!(!idempotent_payload.is_envelope_encrypted());
+        assert_eq!(idempotent_payload.into_bytes(), expected_bytes);
+
+        // Mock S3 gateway that captures the PUT body and echoes it back on GET
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader, Read, Write};
+            let mut stored_body = Vec::new();
+            for step in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut content_len = 0usize;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                            break;
+                        }
+                        if let Some(rest) = line.to_ascii_lowercase().strip_prefix("content-length:")
+                        {
+                            content_len = rest.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    let mut body = vec![0u8; content_len];
+                    let _ = reader.read_exact(&mut body);
+                    if step == 0 {
+                        stored_body = body;
+                        let resp = "HTTP/1.1 200 OK\r\nETag: \"etag-he\"\r\nx-amz-meta-datamap: autonomi://datamap/he\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(resp.as_bytes());
+                    } else {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n",
+                            stored_body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.write_all(&stored_body);
+                    }
+                    let _ = stream.flush();
+                }
+            }
+        });
+
+        let mut cfg = ConnectionConfig::autofill_test_credentials();
+        cfg.endpoint = format!("http://127.0.0.1:{port}");
+        cfg.bucket = "vault-test".to_string();
+        let mut session = S3nomiSession::new(cfg);
+
+        let uploaded = session
+            .upload_payload("archive.zip".into(), &high_entropy_raw)
+            .expect("upload high-entropy payload");
+        assert_eq!(uploaded.key, "archive.zip");
+        assert_eq!(uploaded.size_bytes, (expected_bytes.len() + 28) as u64);
+
+        let downloaded = session
+            .download_object_to_payload("archive.zip".into())
+            .expect("download and decrypt high-entropy payload");
+        assert_eq!(downloaded.into_bytes(), expected_bytes);
+
+        // 2. validate_object_key rejects '..' traversal segments and DEL (\x7f)
+        assert!(validate_object_key("../secret.bin").is_err());
+        assert!(validate_object_key("docs/../../etc/passwd").is_err());
+        assert!(validate_object_key("docs\\..\\secret.bin").is_err());
+        assert!(validate_object_key("bad\x7fkey.bin").is_err());
+        assert!(validate_object_key("docs/report..v2.pdf").is_ok());
+
+        // 3. ConnectionConfig::is_valid validates S3 bucket naming rules
+        let mut bad_bucket_cfg = ConnectionConfig::autofill_test_credentials();
+        bad_bucket_cfg.bucket = "INVALID_UPPERCASE_BUCKET".to_string();
+        assert!(!bad_bucket_cfg.is_valid());
+        bad_bucket_cfg.bucket = "ab".to_string();
+        assert!(!bad_bucket_cfg.is_valid());
+
+        // 4. apply_gateway_snapshot and apply_object_page normalize keys and auto-select first bucket
+        let mut empty_bucket_session = S3nomiSession::new(ConnectionConfig {
+            bucket: String::new(),
+            ..ConnectionConfig::default_config()
+        });
+        assert_eq!(empty_bucket_session.current_bucket(), "");
+
+        empty_bucket_session.apply_gateway_snapshot(GatewaySnapshot {
+            buckets: vec!["  discovered-bucket  ".into(), "   ".into()],
+            objects: vec![
+                ObjectMetadata {
+                    key: "  ///folder/file.txt  ".into(),
+                    size_bytes: 42,
+                    last_modified_epoch_ms: 100,
+                    data_map: "spooled".into(),
+                    batch_offset: 0,
+                    file_length: 42,
+                },
+                ObjectMetadata {
+                    key: " /// ".into(),
+                    size_bytes: 0,
+                    last_modified_epoch_ms: 100,
+                    data_map: String::new(),
+                    batch_offset: 0,
+                    file_length: 0,
+                },
+            ],
+            objects_listed: true,
+            datamap_updates: vec![ObjectMetadata {
+                key: "  /folder/file.txt  ".into(),
+                size_bytes: 42,
+                last_modified_epoch_ms: 100,
+                data_map: "autonomi://datamap/confirmed".into(),
+                batch_offset: 12,
+                file_length: 42,
+            }],
+        });
+        assert_eq!(empty_bucket_session.current_bucket(), "discovered-bucket");
+        assert_eq!(empty_bucket_session.get_config().bucket, "discovered-bucket");
+        assert_eq!(empty_bucket_session.list_objects().len(), 1);
+        assert_eq!(empty_bucket_session.list_objects()[0].key, "folder/file.txt");
+        assert_eq!(
+            empty_bucket_session.list_objects()[0].data_map,
+            "autonomi://datamap/confirmed"
+        );
+
+        empty_bucket_session.begin_object_sync();
+        empty_bucket_session.apply_object_page(vec![
+            ObjectMetadata {
+                key: "  /folder/file.txt  ".into(),
+                size_bytes: 84,
+                last_modified_epoch_ms: 200,
+                data_map: "autonomi://datamap/confirmed2".into(),
+                batch_offset: 0,
+                file_length: 84,
+            },
+            ObjectMetadata {
+                key: "///".into(),
+                size_bytes: 0,
+                last_modified_epoch_ms: 200,
+                data_map: String::new(),
+                batch_offset: 0,
+                file_length: 0,
+            },
+        ]);
+        empty_bucket_session.finish_object_sync(true);
+        assert_eq!(empty_bucket_session.list_objects().len(), 1);
+        assert_eq!(empty_bucket_session.list_objects()[0].size_bytes, 84);
     }
 }
 

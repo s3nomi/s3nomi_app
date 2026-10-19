@@ -10,13 +10,17 @@ use zeroize::Zeroize;
 #[frb(opaque)]
 pub struct S3nomiPayload {
     data: Vec<u8>,
+    envelope_encrypted: bool,
 }
 
 impl S3nomiPayload {
     /// Create a new payload from raw bytes.
     #[frb(sync)]
     pub fn new(data: Vec<u8>) -> Self {
-        Self { data }
+        Self {
+            data,
+            envelope_encrypted: false,
+        }
     }
 
     /// Create a new payload initialized with pseudo-random high-entropy bytes of specified length.
@@ -27,7 +31,10 @@ impl S3nomiPayload {
         }
         let mut buf = vec![0u8; len];
         getrandom::getrandom(&mut buf).map_err(|e| format!("Failed to generate random bytes: {e}"))?;
-        Ok(Self { data: buf })
+        Ok(Self {
+            data: buf,
+            envelope_encrypted: false,
+        })
     }
 
     /// Return the length in bytes of the payload without moving data across the bridge.
@@ -163,17 +170,22 @@ impl S3nomiPayload {
         let end = offset.saturating_add(length).min(self.data.len());
         Ok(S3nomiPayload {
             data: self.data[offset..end].to_vec(),
+            envelope_encrypted: false,
         })
     }
 
     /// Performs zero-knowledge ChaCha20-Poly1305 encryption prepending the 12-byte nonce
     #[frb(sync)]
     pub fn encrypt_envelope(&mut self, passphrase: &str) -> Result<(), String> {
+        if self.envelope_encrypted {
+            return Ok(());
+        }
         let nonce = self.encrypt_with_passphrase(passphrase)?;
         let mut full = Vec::with_capacity(12 + self.data.len());
         full.extend_from_slice(&nonce);
         full.append(&mut self.data);
         self.data = full;
+        self.envelope_encrypted = true;
         Ok(())
     }
 
@@ -190,7 +202,13 @@ impl S3nomiPayload {
             self.data.splice(0..0, nonce);
             return Err(e);
         }
+        self.envelope_encrypted = false;
         Ok(())
+    }
+
+    #[frb(ignore)]
+    pub fn is_envelope_encrypted(&self) -> bool {
+        self.envelope_encrypted
     }
 
     /// Create a new payload by reading a file directly from the filesystem on the Rust side,
@@ -221,7 +239,10 @@ impl S3nomiPayload {
         }
         let data = std::fs::read(path)
             .map_err(|e| format!("Failed to read file {trimmed}: {e}"))?;
-        Ok(Self { data })
+        Ok(Self {
+            data,
+            envelope_encrypted: false,
+        })
     }
 
     /// Read-only access to inner data for internal Rust engine usage.
