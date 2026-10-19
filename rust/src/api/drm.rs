@@ -81,11 +81,11 @@ pub fn render_drm_viewport_from_vault(
     is_dark: Option<bool>,
 ) -> Result<DrmViewportFrame, String> {
     let now = chrono::Utc::now().timestamp() as u64;
-    let code_zeroizing = crate::drm::vault::decrypt_vault_file(&file_path)?;
+    let mut code_zeroizing = crate::drm::vault::decrypt_vault_file(&file_path)?;
     let rasterizer = crate::drm::rasterizer::DrmRasterizer::new();
     let palette = crate::drm::syntax::DrmCodePalette::for_preset(preset, is_dark.unwrap_or(true));
     let output = rasterizer.render_viewport(
-        code_zeroizing.to_string(),
+        std::mem::take(&mut *code_zeroizing),
         &tenant_id,
         now,
         line_offset,
@@ -172,20 +172,22 @@ pub fn verify_forensic_watermark(
         frame.height,
     )?;
 
-    if extracted.tenant_id == expected_tenant_id {
+    let normalized_expected =
+        crate::drm::watermark::WatermarkPayload::normalize_tenant_id(&expected_tenant_id);
+    if extracted.tenant_id == normalized_expected {
         Ok(ForensicVerificationResult {
             verified: true,
-            tenant_id: extracted.tenant_id,
+            tenant_id: extracted.tenant_id.clone(),
             timestamp: extracted.timestamp,
             message: format!(
                 "Forensic watermark valid: tenant matches '{}', authenticated at timestamp {}",
-                expected_tenant_id, extracted.timestamp
+                extracted.tenant_id, extracted.timestamp
             ),
         })
     } else {
         Err(format!(
             "Tenant mismatch: extracted '{}', expected '{}'",
-            extracted.tenant_id, expected_tenant_id
+            extracted.tenant_id, normalized_expected
         ))
     }
 }
@@ -241,7 +243,7 @@ pub struct SecretKey {
 
         let tenant = "tenant-custom-99";
         let frame = render_drm_viewport_from_code(
-            code,
+            code.clone(),
             tenant.to_string(),
             0,
             800,
@@ -255,6 +257,24 @@ pub struct SecretKey {
         assert_eq!(frame.width, 800);
         assert_eq!(frame.height, 400);
         assert!(frame.watermark_detected);
+
+        // Oversized tenant ID (> 256 bytes) verifies cleanly via normalized comparison
+        let long_tenant = "🔐".repeat(80); // 320 bytes
+        let long_frame = render_drm_viewport_from_code(
+            code,
+            long_tenant.clone(),
+            0,
+            800,
+            400,
+            14.0,
+            Some(AppColorPreset::RoyalPurple),
+            Some(true),
+        )
+        .expect("Failed to render oversized tenant viewport");
+        let verified = verify_forensic_watermark(long_frame, long_tenant)
+            .expect("Oversized tenant watermark verification must succeed");
+        assert!(verified.verified);
+        assert_eq!(verified.tenant_id, "🔐".repeat(64));
     }
 
     #[test]

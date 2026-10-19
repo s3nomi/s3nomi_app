@@ -27,9 +27,23 @@ pub fn list_vault_files() -> Vec<VaultFileMetadata> {
 }
 
 pub fn decrypt_vault_file(path: &str) -> Result<Zeroizing<String>, String> {
+    let normalized = path.trim().trim_start_matches('/');
     let entry = VAULT_FILES
         .iter()
-        .find(|f| f.path == path)
+        .find(|f| f.path == normalized)
+        .or_else(|| {
+            if normalized.is_empty() {
+                return None;
+            }
+            let suffix = format!("/{}", normalized);
+            let mut matches = VAULT_FILES.iter().filter(|f| f.path.ends_with(&suffix));
+            let first = matches.next()?;
+            if matches.next().is_none() {
+                Some(first)
+            } else {
+                None
+            }
+        })
         .ok_or_else(|| format!("File not found in S3nomi DRM vault: {}", path))?;
 
     let mut hasher = blake3::Hasher::new_keyed(MASTER_KEY);
@@ -49,7 +63,11 @@ pub fn decrypt_vault_file(path: &str) -> Result<Zeroizing<String>, String> {
     }
     stream_buf.zeroize();
 
-    let text = String::from_utf8(decrypted_bytes.to_vec())
+    std::str::from_utf8(&decrypted_bytes)
+        .map_err(|e| format!("Corrupt UTF-8 in decrypted vault file: {}", e))?;
+    let raw_vec = std::mem::take(&mut *decrypted_bytes);
+    // Safety: UTF-8 validity was verified on `decrypted_bytes` immediately above.
+    let text = String::from_utf8(raw_vec)
         .map_err(|e| format!("Corrupt UTF-8 in decrypted vault file: {}", e))?;
 
     Ok(Zeroizing::new(text))
@@ -84,5 +102,14 @@ mod tests {
             content.contains("pub mod gateway;"),
             "Decrypted content must contain expected module declaration"
         );
+
+        // Leading slash / whitespace and unique basename resolution also succeed
+        let normalized_content =
+            decrypt_vault_file("  /src/lib.rs  ").expect("Failed to decrypt /src/lib.rs");
+        assert_eq!(&*content, &*normalized_content);
+
+        let basename_content =
+            decrypt_vault_file("gateway.rs").expect("Failed to decrypt unique basename gateway.rs");
+        assert!(basename_content.contains("use crate::"));
     }
 }

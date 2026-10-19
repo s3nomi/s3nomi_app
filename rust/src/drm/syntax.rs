@@ -388,25 +388,35 @@ pub fn tokenize_line(line: &str) -> Vec<SyntaxSpan<'_>> {
             continue;
         }
 
-        // Char literal
-        if chars[i] == '\'' && i + 2 < len && (chars[i + 2] == '\'' || (chars[i + 1] == '\\' && i + 3 < len && chars[i + 3] == '\'')) {
-            let start = i;
-            i += 1;
-            while i < len && chars[i] != '\'' {
-                if chars[i] == '\\' {
-                    i += 2;
-                } else {
-                    i += 1;
-                }
+        // Char literal (single char `'x'` or escape `'\\''`, `'\n'`, `'\x7f'`, `'\u{1F600}'`)
+        if chars[i] == '\'' {
+            let char_end = if i + 2 < len
+                && chars[i + 1] != '\\'
+                && chars[i + 1] != '\''
+                && chars[i + 2] == '\''
+            {
+                Some(i + 3)
+            } else if i + 3 < len && chars[i + 1] == '\\' {
+                let max_end = len.min(i + 12);
+                ((i + 3)..max_end)
+                    .find(|&idx| chars[idx] == '\'')
+                    .filter(|&close_idx| {
+                        chars[(i + 3)..close_idx]
+                            .iter()
+                            .all(|c| c.is_ascii_hexdigit() || *c == '{' || *c == '}' || *c == '_')
+                    })
+                    .map(|close_idx| close_idx + 1)
+            } else {
+                None
+            };
+            if let Some(end) = char_end {
+                spans.push(SyntaxSpan {
+                    text: get_slice(i, end),
+                    kind: SyntaxKind::StringLiteral,
+                });
+                i = end;
+                continue;
             }
-            if i < len {
-                i += 1;
-            }
-            spans.push(SyntaxSpan {
-                text: get_slice(start, i),
-                kind: SyntaxKind::StringLiteral,
-            });
-            continue;
         }
 
         // Number literal
@@ -617,11 +627,19 @@ mod tests {
         let str_span = spans_str.iter().find(|s| s.kind == SyntaxKind::StringLiteral).expect("string literal found");
         assert_eq!(str_span.text, "\"hello \\\"world\\\" end\"");
 
-        // Char literals
-        let spans_char = tokenize_line("let c = 'x'; let esc = '\\'';");
+        // Char literals (single, escaped quote, hex escape, unicode escape)
+        let spans_char = tokenize_line("let c = 'x'; let esc = '\\''; let hx = '\\x7f'; let uni = '\\u{1F600}';");
         let char_spans: Vec<_> = spans_char.iter().filter(|s| s.kind == SyntaxKind::StringLiteral).collect();
-        assert_eq!(char_spans.len(), 2);
+        assert_eq!(char_spans.len(), 4);
         assert_eq!(char_spans[0].text, "'x'");
         assert_eq!(char_spans[1].text, "'\\''");
+        assert_eq!(char_spans[2].text, "'\\x7f'");
+        assert_eq!(char_spans[3].text, "'\\u{1F600}'");
+
+        // Unclosed char escape must not swallow the rest of the line
+        let spans_unclosed = tokenize_line("let bad = '\\'; let good = 'y';");
+        let unclosed_lits: Vec<_> = spans_unclosed.iter().filter(|s| s.kind == SyntaxKind::StringLiteral).collect();
+        assert_eq!(unclosed_lits.len(), 1);
+        assert_eq!(unclosed_lits[0].text, "'y'");
     }
 }

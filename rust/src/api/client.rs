@@ -1055,12 +1055,13 @@ fn stream_gateway_objects_inner(
 impl S3nomiSession {
     #[flutter_rust_bridge::frb(sync)]
     pub fn new(mut config: ConnectionConfig) -> Self {
-        let initial_bucket = if !config.bucket.trim().is_empty() {
-            config.bucket.trim().to_string()
+        let trimmed = config.bucket.trim().to_string();
+        let initial_bucket = if !trimmed.is_empty() && validate_bucket_name(&trimmed).is_ok() {
+            trimmed.clone()
         } else {
             String::new()
         };
-        config.bucket = initial_bucket.clone();
+        config.bucket = trimmed;
 
         let initial_buckets = if !initial_bucket.is_empty() {
             vec![initial_bucket.clone()]
@@ -1417,14 +1418,16 @@ impl S3nomiSession {
     #[flutter_rust_bridge::frb(sync)]
     pub fn update_config(&mut self, mut config: ConnectionConfig) {
         let trimmed_bucket = config.bucket.trim().to_string();
-        if !trimmed_bucket.is_empty() {
+        if !trimmed_bucket.is_empty() && validate_bucket_name(&trimmed_bucket).is_ok() {
             if !self.buckets.contains(&trimmed_bucket) {
                 self.buckets.push(trimmed_bucket.clone());
             }
             self.current_bucket = trimmed_bucket.clone();
             config.bucket = trimmed_bucket;
-        } else {
+        } else if trimmed_bucket.is_empty() {
             config.bucket = self.current_bucket.clone();
+        } else {
+            config.bucket = trimmed_bucket;
         }
         self.config = config;
     }
@@ -1740,7 +1743,7 @@ impl S3nomiSession {
     pub fn apply_gateway_snapshot(&mut self, snapshot: GatewaySnapshot) -> usize {
         for b in snapshot.buckets {
             let b = b.trim().to_string();
-            if !b.is_empty() && !self.buckets.contains(&b) {
+            if !b.is_empty() && validate_bucket_name(&b).is_ok() && !self.buckets.contains(&b) {
                 self.buckets.push(b);
             }
         }
@@ -3951,6 +3954,15 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         empty_bucket_session.finish_object_sync(true);
         assert_eq!(empty_bucket_session.list_objects().len(), 1);
         assert_eq!(empty_bucket_session.list_objects()[0].size_bytes, 84);
+
+        // 5. update_config and apply_gateway_snapshot do not pollute buckets with invalid names
+        let mut invalid_cfg = empty_bucket_session.get_config();
+        invalid_cfg.bucket = "INVALID_BUCKET!".into();
+        empty_bucket_session.update_config(invalid_cfg);
+        assert_eq!(empty_bucket_session.current_bucket(), "discovered-bucket");
+        assert!(!empty_bucket_session
+            .list_buckets()
+            .contains(&"INVALID_BUCKET!".to_string()));
     }
 }
 

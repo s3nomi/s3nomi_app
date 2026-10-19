@@ -24,9 +24,13 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
 }
 
 impl WatermarkPayload {
+    pub fn normalize_tenant_id(tenant_id: &str) -> &str {
+        truncate_utf8_bytes(tenant_id, MAX_WATERMARK_TENANT_BYTES)
+    }
+
     pub fn new(tenant_id: &str, timestamp: u64) -> Self {
         Self {
-            tenant_id: truncate_utf8_bytes(tenant_id, MAX_WATERMARK_TENANT_BYTES).to_string(),
+            tenant_id: Self::normalize_tenant_id(tenant_id).to_string(),
             timestamp,
             verified: true,
         }
@@ -35,7 +39,7 @@ impl WatermarkPayload {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut buf = Vec::new();
         buf.extend_from_slice(WATERMARK_MAGIC);
-        let tenant_bytes = truncate_utf8_bytes(&self.tenant_id, MAX_WATERMARK_TENANT_BYTES).as_bytes();
+        let tenant_bytes = Self::normalize_tenant_id(&self.tenant_id).as_bytes();
         let len = tenant_bytes.len() as u16;
         buf.extend_from_slice(&len.to_be_bytes());
         buf.extend_from_slice(tenant_bytes);
@@ -106,9 +110,14 @@ pub fn apply_forensic_watermark(
     let bytes = payload.to_bytes();
     let total_bits = bytes.len() * 8;
 
-    let total_pixels = (width as usize) * (height as usize);
-    if total_pixels < total_bits + 128 {
-        return; // Viewport too small to safely embed watermark
+    let Some(total_pixels) = (width as usize).checked_mul(height as usize) else {
+        return;
+    };
+    let Some(required_bytes) = total_pixels.checked_mul(4) else {
+        return;
+    };
+    if total_pixels < total_bits + 128 || pixels.len() < required_bytes {
+        return; // Viewport too small or truncated buffer
     }
 
     // Embed payload length as 16-bit prefix at the start
@@ -144,8 +153,13 @@ pub fn extract_forensic_watermark(
     width: u32,
     height: u32,
 ) -> Result<WatermarkPayload, String> {
-    let total_pixels = (width as usize) * (height as usize);
-    if total_pixels < 256 {
+    let total_pixels = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or_else(|| "Pixel dimensions overflow".to_string())?;
+    let required_bytes = total_pixels
+        .checked_mul(4)
+        .ok_or_else(|| "Pixel byte size overflow".to_string())?;
+    if total_pixels < 256 || pixels.len() < required_bytes {
         return Err("Pixel buffer too small for watermark extraction".to_string());
     }
 
