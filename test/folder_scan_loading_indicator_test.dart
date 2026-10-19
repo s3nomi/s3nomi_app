@@ -79,5 +79,69 @@ void main() {
       final libListing = session.listFoldersAndFiles(prefix: 'test_scan_pkg/lib/');
       expect(libListing.files.length, equals(1)); // helper.dart
     });
+
+    testWidgets('Folder scan indicator is scoped to its target prefix and cleared on bucket switch', (tester) async {
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      session.addBucket(name: 'bucket-one');
+      session.addBucket(name: 'bucket-two');
+      session.selectBucket(name: 'bucket-one');
+      session.createFolder(folderPath: 'other_dir/');
+
+      final tempDir = Directory.systemTemp.createTempSync('s3nomi_scan_scope_');
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final baseDir = Directory('${tempDir.path}/scoped_pkg')..createSync();
+      File('${baseDir.path}/app.dart').writeAsStringSync('void app() {}\n');
+
+      String activeBucket = 'bucket-one';
+      late StateSetter setHostState;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StatefulBuilder(
+            builder: (ctx, setState) {
+              setHostState = setState;
+              return Scaffold(
+                body: StorageExplorerView(
+                  session: session,
+                  selectedBucket: activeBucket,
+                  onInspectDurability: (_) {},
+                ),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettleAsync();
+
+      final dropTarget = tester.widget<DropTarget>(find.byType(DropTarget));
+      dropTarget.onDragDone!(
+        DropDoneDetails(
+          files: [DropItemDirectory(baseDir.path, const [])],
+          localPosition: Offset.zero,
+          globalPosition: Offset.zero,
+        ),
+      );
+
+      await tester.pump();
+      expect(find.byKey(const Key('card_scanning_scoped_pkg')), findsOneWidget);
+
+      // Navigate into other_dir/ while scan is in progress; scanning card should not appear in other_dir/
+      await tester.tap(find.byKey(const Key('tile_folder_0')));
+      await tester.pump();
+      expect(find.byKey(const Key('card_scanning_scoped_pkg')), findsNothing);
+
+      // Switch buckets; scanning state and prefix reset cleanly
+      session.selectBucket(name: 'bucket-two');
+      setHostState(() {
+        activeBucket = 'bucket-two';
+      });
+      await tester.pumpAndSettleAsync();
+      expect(find.byKey(const Key('card_scanning_scoped_pkg')), findsNothing);
+      expect(session.getConfig().bucket, equals('bucket-two'));
+    });
   });
 }

@@ -75,6 +75,21 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   void didUpdateWidget(StorageExplorerView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.selectedBucket != null && widget.selectedBucket != _selectedBucket) {
+      for (final cancel in List<VoidCallback>.from(_activeTransferCancels)) {
+        cancel();
+      }
+      _activeTransferCancels.clear();
+      for (final item in _uploadingFolders) {
+        item.timer?.cancel();
+      }
+      for (final item in _downloadingFolders) {
+        item.timer?.cancel();
+      }
+      _uploadingFolders.clear();
+      _downloadingFolders.clear();
+      _deletingFolders.clear();
+      _scanningFolders.clear();
+      _inFlightDownloadKeys.clear();
       _selectedBucket = widget.selectedBucket!;
       _currentPrefix = '';
       _loadStateFromRust();
@@ -583,13 +598,13 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     final initialBucket = widget.session.currentBucket();
 
     // Prevent concurrent duplicate uploads of the same target folder.
-    if (_scanningFolders.contains(baseDirName) ||
+    if (_scanningFolders.contains(rootFolderKey) ||
         _uploadingFolders.any((u) => u.key == rootFolderKey)) {
       return 0;
     }
 
     setState(() {
-      _scanningFolders.add(baseDirName);
+      _scanningFolders.add(rootFolderKey);
     });
     if (mounted) {
       AppAccessibility.announce(context, 'Scanning and indexing folder $baseDirName');
@@ -621,7 +636,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     } finally {
       if (mounted) {
         setState(() {
-          _scanningFolders.remove(baseDirName);
+          _scanningFolders.remove(rootFolderKey);
         });
       }
     }
@@ -1389,9 +1404,6 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           counter++;
         }
       }
-      if (!targetBaseDir.existsSync()) {
-        targetBaseDir.createSync(recursive: true);
-      }
 
       final allObjects = widget.session.listObjects();
       final folderObjects = allObjects.where((o) => o.key.startsWith(normalizedPrefix)).toList();
@@ -1434,6 +1446,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         );
         if (confirmed != true || !mounted || widget.session.currentBucket() != initialBucket) return;
         overwriteExisting = true;
+      }
+
+      if (!targetBaseDir.existsSync()) {
+        targetBaseDir.createSync(recursive: true);
       }
 
       // Pre-create any subdirectories
@@ -1510,8 +1526,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         final percent = (downloadItem.progress * 100).toInt();
         downloadItem.status = '${downloadItem.completedFiles} of ${filesToDownload.length} files downloaded ($percent%)';
 
-        if (now - lastUiUpdateMs >= 80 || i == filesToDownload.length - 1) {
-          lastUiUpdateMs = now;
+        final afterMs = DateTime.now().millisecondsSinceEpoch;
+        if (afterMs - lastUiUpdateMs >= 80 || i == filesToDownload.length - 1) {
+          lastUiUpdateMs = afterMs;
           if (mounted) setState(() {});
         }
 
@@ -2569,6 +2586,13 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                           builder: (context) {
                               final uploadingKeySet = _uploadingFolders.map((u) => u.key).toSet();
                               final deletingKeySet = _deletingFolders.map((d) => d.key).toSet();
+                              final visibleScanningFolders = _scanningFolders
+                                  .where((k) => _isDirectChildFolder(k, _currentPrefix))
+                                  .map((k) {
+                                    final rel = k.substring(_currentPrefix.length);
+                                    return rel.endsWith('/') ? rel.substring(0, rel.length - 1) : rel;
+                                  })
+                                  .toList();
                               final visibleUploadingFolders = _uploadingFolders
                                   .where((u) => _isDirectChildFolder(u.key, _currentPrefix))
                                   .toList();
@@ -2617,7 +2641,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                       visibleUploadingFolders.isEmpty &&
                                       visibleDownloadingFolders.isEmpty &&
                                       visibleDeletingFolders.isEmpty &&
-                                      _scanningFolders.isEmpty)
+                                      visibleScanningFolders.isEmpty)
                                     const Padding(
                                       padding: EdgeInsets.all(32.0),
                                       child: Center(
@@ -2627,7 +2651,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                   else
                                     Column(
                                       children: [
-                                        for (final scanningName in _scanningFolders) ...[
+                                        for (final scanningName in visibleScanningFolders) ...[
                                           _buildScanningFolderTile(scanningName),
                                           const SizedBox(height: 6),
                                         ],
@@ -2644,13 +2668,13 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                           const SizedBox(height: 6),
                                         ],
                                         for (int idx = 0; idx < visibleSubfolders.length; idx++) ...[
-                                          if (idx > 0 || visibleUploadingFolders.isNotEmpty || visibleDownloadingFolders.isNotEmpty || visibleDeletingFolders.isNotEmpty || _scanningFolders.isNotEmpty) const Divider(height: 1),
+                                          if (idx > 0 || visibleUploadingFolders.isNotEmpty || visibleDownloadingFolders.isNotEmpty || visibleDeletingFolders.isNotEmpty || visibleScanningFolders.isNotEmpty) const Divider(height: 1),
                                           _buildFolderTile(idx, visibleSubfolders[idx]),
                                         ],
-                                        if ((visibleSubfolders.isNotEmpty || visibleUploadingFolders.isNotEmpty || visibleDownloadingFolders.isNotEmpty || visibleDeletingFolders.isNotEmpty || _scanningFolders.isNotEmpty) && _files.isNotEmpty)
+                                        if ((visibleSubfolders.isNotEmpty || visibleUploadingFolders.isNotEmpty || visibleDownloadingFolders.isNotEmpty || visibleDeletingFolders.isNotEmpty || visibleScanningFolders.isNotEmpty) && _files.isNotEmpty)
                                           const Divider(height: 8, thickness: 1),
                                         for (int idx = 0; idx < _files.length; idx++) ...[
-                                          if (idx > 0 || visibleSubfolders.isNotEmpty || visibleUploadingFolders.isNotEmpty || visibleDownloadingFolders.isNotEmpty || visibleDeletingFolders.isNotEmpty || _scanningFolders.isNotEmpty) const Divider(height: 1),
+                                          if (idx > 0 || visibleSubfolders.isNotEmpty || visibleUploadingFolders.isNotEmpty || visibleDownloadingFolders.isNotEmpty || visibleDeletingFolders.isNotEmpty || visibleScanningFolders.isNotEmpty) const Divider(height: 1),
                                           _buildObjectTile(idx),
                                         ],
                                       ],
