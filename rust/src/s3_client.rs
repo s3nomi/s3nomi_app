@@ -557,7 +557,7 @@ impl S3HttpClient {
     where
         F: FnMut(Vec<S3ObjectRecord>) -> Result<(), String>,
     {
-        let path = format!("/{}", bucket);
+        let path = format!("/{}", uri_encode(bucket, false));
         let mut continuation: Option<String> = None;
         let mut seen_tokens: std::collections::HashSet<String> = std::collections::HashSet::new();
         // Hard cap on pages to guard against a misbehaving server looping forever.
@@ -691,7 +691,7 @@ impl S3HttpClient {
     }
 
     pub fn create_bucket(&self, bucket: &str) -> Result<(), String> {
-        let path = format!("/{}", bucket);
+        let path = format!("/{}", uri_encode(bucket, false));
         let url = format!("{}{}", self.endpoint, path);
 
         let max_retries = 4;
@@ -732,7 +732,7 @@ impl S3HttpClient {
     }
 
     pub fn delete_bucket(&self, bucket: &str) -> Result<(), String> {
-        let path = format!("/{}", bucket);
+        let path = format!("/{}", uri_encode(bucket, false));
         let url = format!("{}{}", self.endpoint, path);
 
         let max_retries = 4;

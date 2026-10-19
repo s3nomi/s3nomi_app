@@ -526,7 +526,7 @@ pub fn put_object_sync(
     blake3_hash: String,
 ) -> Result<ObjectMetadata, String> {
     validate_object_key(&key)?;
-    let clean_key = key.trim().to_string();
+    let clean_key = key.trim().trim_start_matches('/').to_string();
 
     let mut datamap = format!("autonomi://datamap/{}", blake3_hash);
     let mut batch_offset = 0u64;
@@ -1288,6 +1288,7 @@ impl S3nomiSession {
         payload_len: u64,
         blake3_hash: String,
     ) -> Result<ObjectMetadata, String> {
+        validate_object_key(&key)?;
         let clean_key = key.trim().trim_start_matches('/').to_string();
         let is_folder = clean_key.ends_with('/') || payload_len == 0;
         let dummy_bytes = if is_folder {
@@ -1406,15 +1407,18 @@ impl S3nomiSession {
                 let _ = http_client.create_bucket(&trimmed);
             }
             self.buckets.push(trimmed.clone());
-            self.current_bucket = trimmed;
+            self.current_bucket = trimmed.clone();
+            self.config.bucket = trimmed;
             true
         }
     }
 
     #[flutter_rust_bridge::frb(sync)]
     pub fn select_bucket(&mut self, name: String) -> bool {
-        if self.buckets.contains(&name) {
-            self.current_bucket = name;
+        let trimmed = name.trim().to_string();
+        if self.buckets.contains(&trimmed) {
+            self.current_bucket = trimmed.clone();
+            self.config.bucket = trimmed;
             true
         } else {
             false
@@ -1443,6 +1447,7 @@ impl S3nomiSession {
                     .first()
                     .cloned()
                     .unwrap_or_default();
+                self.config.bucket = self.current_bucket.clone();
             }
             true
         } else {
@@ -3535,5 +3540,39 @@ mod tests {
             .download_object_to_path("dup.bin".into(), "/tmp/report..v2.bin".into(), true)
             .unwrap_err();
         assert!(!valid_dots_err.contains("Path traversal error"));
+    }
+
+    #[test]
+    fn test_put_object_sync_key_normalization_and_bucket_config_sync() {
+        let meta = put_object_sync(
+            "".into(),
+            "test-bucket".into(),
+            "///nested/file.txt".into(),
+            128,
+            "abcdef0123456789".into(),
+        )
+        .expect("put_object_sync should strip leading slashes");
+        assert_eq!(meta.key, "nested/file.txt");
+
+        let mut session = S3nomiSession::new(ConnectionConfig::default_config());
+        assert!(session.put_object_sync("///".into(), 10, "hash".into()).is_err());
+        assert!(session.put_object_sync("bad\0key".into(), 10, "hash".into()).is_err());
+
+        // Bucket mutations keep config.bucket synchronized with current_bucket
+        assert!(session.add_bucket("  alpha-vault  ".into()));
+        assert_eq!(session.current_bucket(), "alpha-vault");
+        assert_eq!(session.get_config().bucket, "alpha-vault");
+
+        assert!(session.add_bucket("beta-vault".into()));
+        assert_eq!(session.current_bucket(), "beta-vault");
+        assert_eq!(session.get_config().bucket, "beta-vault");
+
+        assert!(session.select_bucket("  alpha-vault  ".into()));
+        assert_eq!(session.current_bucket(), "alpha-vault");
+        assert_eq!(session.get_config().bucket, "alpha-vault");
+
+        assert!(session.delete_bucket("alpha-vault".into()));
+        assert_eq!(session.current_bucket(), "beta-vault");
+        assert_eq!(session.current_bucket(), session.get_config().bucket);
     }
 }

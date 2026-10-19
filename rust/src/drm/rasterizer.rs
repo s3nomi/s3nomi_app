@@ -44,6 +44,14 @@ impl DrmRasterizer {
         font_size: f32,
         palette: &DrmCodePalette,
     ) -> DrmRasterOutput {
+        let width = width.clamp(1, 8192);
+        let height = height.clamp(1, 8192);
+        let font_size = if font_size.is_finite() {
+            font_size.clamp(6.0, 72.0)
+        } else {
+            14.0
+        };
+
         let lines: Vec<&str> = code.lines().collect();
         let total_lines = lines.len();
 
@@ -366,5 +374,21 @@ pub fn test_fn() -> bool {
         let small_out = rasterizer.render_viewport("fn small() {}".to_string(), "t", 1, 0, 80, 16, 12.0, &palette);
         assert_eq!(small_out.width, 80);
         assert_eq!(small_out.height, 16);
+
+        // Degenerate zero dimensions and invalid font sizes are safely clamped
+        let clamped_out = rasterizer.render_viewport(
+            "fn safe() {}".to_string(),
+            "t",
+            1,
+            0,
+            0,
+            0,
+            f32::NAN,
+            &palette,
+        );
+        assert_eq!(clamped_out.width, 1);
+        assert_eq!(clamped_out.height, 1);
+        assert_eq!(clamped_out.pixels.len(), 4);
+        assert!(clamped_out.line_height > 0);
     }
 }
