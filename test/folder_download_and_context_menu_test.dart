@@ -403,6 +403,28 @@ void main() {
         ),
       );
 
+      // Malicious traversal keys under the same prefix must be ignored during folder download
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'media/../escaped_dir/',
+          sizeBytes: BigInt.zero,
+          lastModifiedEpochMs: 1700000000000,
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.zero,
+        ),
+      );
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'media/../escaped_file.bin',
+          sizeBytes: BigInt.from(64),
+          lastModifiedEpochMs: 1700000000000,
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(64),
+        ),
+      );
+
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -431,6 +453,7 @@ void main() {
       await tester.pumpAndSettleAsync();
       expect(find.text('100%'), findsOneWidget);
       expect(find.textContaining('2 of 2 files downloaded'), findsOneWidget);
+      expect(Directory('${tempDestDir.path}/escaped_dir').existsSync(), isFalse);
     });
 
     testWidgets('Folder 3-dots options button opens folder context menu', (tester) async {

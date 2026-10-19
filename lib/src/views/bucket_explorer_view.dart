@@ -316,6 +316,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       return;
     }
 
+    final initialBucket = widget.session.currentBucket();
     final item = UploadingFolderItem(key: cleanPath);
     setState(() {
       _uploadingFolders.add(item);
@@ -341,6 +342,16 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
     try {
       await Future.delayed(const Duration(milliseconds: 350));
+      if (!mounted || widget.session.currentBucket() != initialBucket) {
+        item.timer?.cancel();
+        item.timer = null;
+        if (mounted) {
+          setState(() {
+            _uploadingFolders.remove(item);
+          });
+        }
+        return;
+      }
 
       final meta = await widget.session.uploadObject(
         key: cleanPath,
@@ -354,7 +365,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       item.timer?.cancel();
       item.timer = null;
 
-      if (mounted) {
+      if (mounted && widget.session.currentBucket() == initialBucket) {
         setState(() {
           item.progress = 1.0;
           item.status = 'Datamap confirmed: ${meta.dataMap}';
@@ -369,10 +380,12 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           _uploadingFolders.remove(item);
         });
         _loadStateFromRust();
-        AppAccessibility.announce(
-          context,
-          'Folder $cleanPath created with confirmed datamap ${meta.dataMap}',
-        );
+        if (widget.session.currentBucket() == initialBucket) {
+          AppAccessibility.announce(
+            context,
+            'Folder $cleanPath created with confirmed datamap ${meta.dataMap}',
+          );
+        }
       }
     } catch (e) {
       item.timer?.cancel();
@@ -1069,17 +1082,21 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   Future<void> _pickFiles() async {
+    final initialBucket = widget.session.currentBucket();
+    final initialPrefix = _currentPrefix;
     try {
       final files = await FilePicker.pickFiles();
-      if (files.isEmpty) return;
+      if (files.isEmpty || !mounted || widget.session.currentBucket() != initialBucket) return;
 
       int count = 0;
       for (final file in files) {
-        final targetKey = '$_currentPrefix${file.name}';
+        if (!mounted || widget.session.currentBucket() != initialBucket) break;
+        final targetKey = '$initialPrefix${file.name}';
         if (file.path != null && file.path!.isNotEmpty) {
           await _uploadFile(targetKey, file.path!, isSync: !_fastMode);
         } else {
           final bytes = await file.xFile.readAsBytes();
+          if (!mounted || widget.session.currentBucket() != initialBucket) break;
           await _uploadBytes(targetKey, bytes, isSync: !_fastMode);
         }
         count++;
@@ -1092,7 +1109,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
-            content: Text('Uploaded $count file(s) into "$_currentPrefix"'),
+            content: Text('Uploaded $count file(s) into "$initialPrefix"'),
             backgroundColor: Colors.green,
           ),
         );
@@ -1121,16 +1138,19 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   Future<void> _pickFolder() async {
+    final initialBucket = widget.session.currentBucket();
+    final initialPrefix = _currentPrefix;
     try {
       final selectedDirectory = widget.onPickDirectory != null
           ? await widget.onPickDirectory!()
           : await FilePicker.getDirectoryPath();
-      if (selectedDirectory == null) return;
+      if (selectedDirectory == null || !mounted || widget.session.currentBucket() != initialBucket) return;
 
       final dir = Directory(selectedDirectory);
-      if (!await dir.exists()) return;
+      if (!await dir.exists() || !mounted || widget.session.currentBucket() != initialBucket) return;
 
-      final baseDirName = dir.uri.pathSegments.where((s) => s.isNotEmpty).last;
+      final segs = dir.uri.pathSegments.where((s) => s.isNotEmpty).toList();
+      final baseDirName = segs.isNotEmpty ? segs.last : 'folder';
       final count = await _uploadDirectoryRecursive(dir.path, baseDirName);
 
       _loadStateFromRust();
@@ -1139,7 +1159,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
-            content: Text('Uploaded folder "$baseDirName" ($count files) into "$_currentPrefix"'),
+            content: Text('Uploaded folder "$baseDirName" ($count files) into "$initialPrefix"'),
             backgroundColor: Colors.green,
           ),
         );
@@ -1409,9 +1429,14 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       final allObjects = widget.session.listObjects();
       final folderObjects = allObjects.where((o) => o.key.startsWith(normalizedPrefix)).toList();
 
+      bool isSafeRelPath(String rel) {
+        final norm = rel.replaceAll('\\', '/');
+        return !norm.split('/').any((s) => s == '.' || s == '..');
+      }
+
       final filesToDownload = folderObjects.where((o) {
         final relPath = o.key.substring(normalizedPrefix.length);
-        return relPath.isNotEmpty && !relPath.endsWith('/');
+        return relPath.isNotEmpty && !relPath.endsWith('/') && isSafeRelPath(relPath);
       }).toList();
 
       // Ask before replacing any files that already exist at the destination.
@@ -1456,8 +1481,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       // Pre-create any subdirectories
       for (final obj in folderObjects) {
         final relPath = obj.key.substring(normalizedPrefix.length);
-        if (relPath.isNotEmpty && relPath.endsWith('/')) {
-          final subDir = Directory('${targetBaseDir.path}/$relPath');
+        if (relPath.isNotEmpty && relPath.endsWith('/') && isSafeRelPath(relPath)) {
+          final subDir = Directory('${targetBaseDir.path}/${relPath.replaceAll('\\', '/')}');
           if (!subDir.existsSync()) {
             subDir.createSync(recursive: true);
           }
@@ -2449,22 +2474,27 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                   onDragExited: (detail) => setState(() => _isDragging = false),
                   onDragDone: (detail) async {
                     setState(() => _isDragging = false);
+                    final initialBucket = widget.session.currentBucket();
+                    final initialPrefix = _currentPrefix;
                     final messenger = ScaffoldMessenger.of(context);
                     int uploadedCount = 0;
                     String? dropError;
                     for (final xfile in detail.files) {
+                      if (!mounted || widget.session.currentBucket() != initialBucket) break;
                       try {
                         if (xfile.path.isNotEmpty && Directory(xfile.path).existsSync()) {
                           final dir = Directory(xfile.path);
-                          final baseDirName = dir.uri.pathSegments.where((s) => s.isNotEmpty).last;
+                          final segs = dir.uri.pathSegments.where((s) => s.isNotEmpty).toList();
+                          final baseDirName = segs.isNotEmpty ? segs.last : 'folder';
                           final count = await _uploadDirectoryRecursive(dir.path, baseDirName);
                           uploadedCount += count;
                         } else {
-                          final targetKey = '$_currentPrefix${xfile.name}';
+                          final targetKey = '$initialPrefix${xfile.name}';
                           if (xfile.path.isNotEmpty && File(xfile.path).existsSync()) {
                             await _uploadFile(targetKey, xfile.path, isSync: !_fastMode);
                           } else {
                             final bytes = await xfile.readAsBytes();
+                            if (!mounted || widget.session.currentBucket() != initialBucket) break;
                             await _uploadBytes(targetKey, bytes, isSync: !_fastMode);
                           }
                           uploadedCount++;

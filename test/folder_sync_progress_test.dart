@@ -98,5 +98,50 @@ void main() {
       final createdObj = session.listObjects().firstWhere((o) => o.key == 'confidential/');
       expect(createdObj.dataMap, startsWith('autonomi://folder-marker/'));
     });
+
+    testWidgets('Switching buckets during folder creation aborts upload into the new bucket', (tester) async {
+      final session = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: '',
+          tenant: 'test-tenant',
+          bucket: 'alpha-vault',
+          accessKey: '',
+          secretKey: '',
+          passphrase: '',
+        ),
+      );
+      session.addBucket(name: 'beta-vault');
+      session.selectBucket(name: 'alpha-vault');
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StorageExplorerView(
+              session: session,
+              onInspectDurability: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('btn_new_folder')));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byKey(const Key('input_new_folder_name')), 'alpha-only');
+      await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(find.byKey(const Key('tile_uploading_folder_alpha-only/')), findsOneWidget);
+
+      // Switch active bucket mid-flight before the 350ms delay completes
+      session.selectBucket(name: 'beta-vault');
+
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettleAsync();
+
+      expect(find.byKey(const Key('tile_uploading_folder_alpha-only/')), findsNothing);
+      expect(session.listObjects().any((o) => o.key == 'alpha-only/'), isFalse);
+    });
   });
 }
