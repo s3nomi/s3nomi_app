@@ -25,6 +25,7 @@ class S3nomiTestFixture {
   late final Directory runDir;
   Process? _serverProcess;
   S3nomiCredentials? _credentials;
+  RandomAccessFile? _devnetLock;
 
   S3nomiCredentials get credentials => _credentials!;
 
@@ -102,6 +103,36 @@ class S3nomiTestFixture {
     );
   }
 
+  Future<void> _acquireDevnetLock() async {
+    final lockFile = File('/tmp/s3nomi_fixture_devnet.lock');
+    if (!lockFile.existsSync()) {
+      lockFile.createSync(recursive: true);
+    }
+    final raf = await lockFile.open(mode: FileMode.write);
+    while (true) {
+      try {
+        await raf.lock(FileLock.exclusive);
+        _devnetLock = raf;
+        return;
+      } catch (_) {
+        await Future.delayed(const Duration(milliseconds: 250));
+      }
+    }
+  }
+
+  Future<void> _releaseDevnetLock() async {
+    final lock = _devnetLock;
+    _devnetLock = null;
+    if (lock != null) {
+      try {
+        await lock.unlock();
+      } catch (_) {}
+      try {
+        await lock.close();
+      } catch (_) {}
+    }
+  }
+
   Future<void> start() async {
     final onboardBin = findBinary('onboard');
     final s3nomiBin = findBinary('s3nomi');
@@ -111,6 +142,8 @@ class S3nomiTestFixture {
         's3nomi or onboard binary not found. Build them in ../s3nomi first.',
       );
     }
+
+    await _acquireDevnetLock();
 
     if (runDir.existsSync()) {
       runDir.deleteSync(recursive: true);
@@ -134,6 +167,7 @@ class S3nomiTestFixture {
     ]);
 
     if (onboardRes.exitCode != 0) {
+      await _releaseDevnetLock();
       throw StateError('Onboard failed: ${onboardRes.stderr}');
     }
 
@@ -142,6 +176,7 @@ class S3nomiTestFixture {
     final secretKeyMatch = RegExp(r'Secret Key\s*:\s*([A-Za-z0-9+/=]+)').firstMatch(stdoutStr);
 
     if (accessKeyMatch == null || secretKeyMatch == null) {
+      await _releaseDevnetLock();
       throw StateError('Failed to parse onboard credentials:\n$stdoutStr');
     }
 
@@ -208,55 +243,61 @@ class S3nomiTestFixture {
     client.close();
 
     if (!isHealthy) {
+      final errLog = logFile.existsSync() ? logFile.readAsStringSync() : 'no log';
       await stop();
       throw StateError(
-        's3nomi failed health check on port $port within 45s. Log:\n${logFile.existsSync() ? logFile.readAsStringSync() : "no log"}',
+        's3nomi failed health check on port $port within 45s. Log:\n$errLog',
       );
     }
 
     // Allow Autonomi devnet P2P nodes to stabilize peer tables
     await Future.delayed(const Duration(seconds: 8));
   }
+
   Future<void> stop() async {
-    if (runDir.existsSync()) {
-      final log = File('${runDir.path}/server.log');
-      if (log.existsSync()) {
-        try {
-          log.copySync('/tmp/s3nomi_last_test.log');
-        } catch (_) {}
-        final lines = log.readAsLinesSync();
-        final relevant = lines.where((l) =>
-            !l.contains('saorsa_transport') && !l.contains('saorsa_core') ||
-            l.contains('ERROR') || l.contains('WARN') || l.contains('s3nomi') || l.contains('PutObject') || l.contains('Upload') || l.contains('batch')).toList();
-        final tail = relevant.length > 100 ? relevant.sublist(relevant.length - 100) : relevant;
-        // ignore: avoid_print
-        print('=== S3NOMI FILTERED LOG (COUNT: ${tail.length}) ===\n${tail.join('\n')}\n=== END SERVER LOG ===');
+    try {
+      if (runDir.existsSync()) {
+        final log = File('${runDir.path}/server.log');
+        if (log.existsSync()) {
+          try {
+            log.copySync('/tmp/s3nomi_last_test.log');
+          } catch (_) {}
+          final lines = log.readAsLinesSync();
+          final relevant = lines.where((l) =>
+              !l.contains('saorsa_transport') && !l.contains('saorsa_core') ||
+              l.contains('ERROR') || l.contains('WARN') || l.contains('s3nomi') || l.contains('PutObject') || l.contains('Upload') || l.contains('batch')).toList();
+          final tail = relevant.length > 100 ? relevant.sublist(relevant.length - 100) : relevant;
+          // ignore: avoid_print
+          print('=== S3NOMI FILTERED LOG (COUNT: ${tail.length}) ===\n${tail.join('\n')}\n=== END SERVER LOG ===');
+        }
       }
-    }
-    if (_serverProcess != null) {
-      final pid = _serverProcess!.pid;
-      try {
-        await Process.run('pkill', ['-TERM', '-P', '$pid']);
-      } catch (_) {}
-      _serverProcess!.kill(ProcessSignal.sigterm);
-      try {
-        await _serverProcess!.exitCode.timeout(const Duration(seconds: 3));
-      } catch (_) {
+      if (_serverProcess != null) {
+        final pid = _serverProcess!.pid;
         try {
-          await Process.run('pkill', ['-KILL', '-P', '$pid']);
+          await Process.run('pkill', ['-TERM', '-P', '$pid']);
         } catch (_) {}
-        _serverProcess!.kill(ProcessSignal.sigkill);
+        _serverProcess!.kill(ProcessSignal.sigterm);
+        try {
+          await _serverProcess!.exitCode.timeout(const Duration(seconds: 3));
+        } catch (_) {
+          try {
+            await Process.run('pkill', ['-KILL', '-P', '$pid']);
+          } catch (_) {}
+          _serverProcess!.kill(ProcessSignal.sigkill);
+        }
+        _serverProcess = null;
+        try {
+          await Process.run('killall', ['-9', 'anvil']);
+        } catch (_) {}
+        await Future.delayed(const Duration(milliseconds: 600));
       }
-      _serverProcess = null;
-      try {
-        await Process.run('killall', ['-9', 'anvil']);
-      } catch (_) {}
-      await Future.delayed(const Duration(milliseconds: 600));
-    }
-    if (runDir.existsSync()) {
-      try {
-        runDir.deleteSync(recursive: true);
-      } catch (_) {}
+      if (runDir.existsSync()) {
+        try {
+          runDir.deleteSync(recursive: true);
+        } catch (_) {}
+      }
+    } finally {
+      await _releaseDevnetLock();
     }
   }
 }

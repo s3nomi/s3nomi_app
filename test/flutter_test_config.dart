@@ -1,8 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter_test/flutter_test.dart';
-
 /// Picked up automatically by `flutter test` for every test file in this
 /// directory.
 ///

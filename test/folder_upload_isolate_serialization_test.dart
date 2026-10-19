@@ -1,10 +1,12 @@
 import 'dart:io';
 import 'dart:isolate';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
+import 'package:s3nomi_app/src/views/upload_dialog.dart';
 
 void main() {
   setUpAll(() async {
@@ -176,5 +178,116 @@ void main() {
       expect(doneMsg['totalCount'], equals(4));
       expect(doneMsg['lastError'], isNotNull);
     });
+
+    test('Worker isolate batches rapid uploads, throttles starting events, and returns empty folder markers', () async {
+      final tempDir = Directory.systemTemp.createTempSync('upload_worker_batch_');
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final paths = <String>[];
+      final keys = <String>[];
+      for (int i = 0; i < 10; i++) {
+        final f = File('${tempDir.path}/f_$i.txt')..writeAsStringSync('Content $i');
+        paths.add(f.path);
+        keys.add('batch_folder/f_$i.txt');
+      }
+
+      final receivePort = ReceivePort();
+      final errorPort = ReceivePort();
+      addTearDown(() {
+        receivePort.close();
+        errorPort.close();
+      });
+
+      final cfg = ConnectionConfig.defaultConfig();
+      final workerArgs = DirectoryUploadWorkerArgs(
+        sendPort: receivePort.sendPort,
+        endpoint: cfg.endpoint,
+        tenant: cfg.tenant,
+        bucket: cfg.bucket,
+        accessKey: cfg.accessKey,
+        secretKey: cfg.secretKey,
+        passphrase: cfg.passphrase,
+        filePaths: paths,
+        fileKeys: keys,
+        emptyFolderKeys: ['batch_folder/empty_sub/'],
+        isFastMode: true,
+      );
+
+      final isolate = await Isolate.spawn(
+        directoryUploadWorkerEntryPoint,
+        workerArgs,
+        onError: errorPort.sendPort,
+      );
+
+      final messages = <Map>[];
+      await for (final msg in receivePort) {
+        if (msg is Map) {
+          messages.add(msg);
+          if (msg['type'] == 'done' || msg['type'] == 'fatal_error') {
+            break;
+          }
+        }
+      }
+
+      isolate.kill(priority: Isolate.immediate);
+
+      final startingMsgs = messages.where((m) => m['type'] == 'starting').toList();
+      expect(startingMsgs.length, lessThan(10));
+
+      int totalReportedSuccesses = 0;
+      for (final m in messages) {
+        if (m['type'] == 'success') {
+          totalReportedSuccesses++;
+        } else if (m['type'] == 'batch_success') {
+          totalReportedSuccesses += (m['items'] as List).length;
+        }
+      }
+      expect(totalReportedSuccesses, equals(10));
+
+      final doneMsg = messages.firstWhere((m) => m['type'] == 'done');
+      expect(doneMsg['uploadedCount'], equals(10));
+      final createdEmpty = doneMsg['createdEmptyFolders'] as List;
+      expect(createdEmpty.length, equals(1));
+      expect((createdEmpty.first as Map)['key'], equals('batch_folder/empty_sub/'));
+    });
+
+    testWidgets('UploadDialog encrypts in place using envelope encryption and prevents double encryption', (tester) async {
+      ObjectMetadata? uploadedItem;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: UploadDialog(
+              bucket: 'test-bucket',
+              onUploaded: (item) => uploadedItem = item,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Tap Encrypt in Rust twice; second tap must be a no-op (no double encryption)
+      final encryptBtn = find.byKey(const Key('btn_encrypt'));
+      await tester.ensureVisible(encryptBtn);
+      await tester.tap(encryptBtn);
+      await tester.pumpAndSettle();
+
+      await tester.tap(encryptBtn);
+      await tester.pumpAndSettle();
+
+      final submitBtn = find.byKey(const Key('btn_submit_upload'));
+      await tester.ensureVisible(submitBtn);
+      await tester.tap(submitBtn);
+      await tester.pumpAndSettle();
+
+      expect(uploadedItem, isNotNull);
+      // 4096-byte padded payload + 12-byte nonce + 16-byte Poly1305 tag = 4124 bytes
+      expect(uploadedItem!.sizeBytes.toInt(), equals(4096 + 28));
+    });
   });
 }
+
