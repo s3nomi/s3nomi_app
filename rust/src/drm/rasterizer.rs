@@ -80,7 +80,7 @@ impl DrmRasterizer {
             1
         };
 
-        let start_line = std::cmp::min(line_offset, total_lines);
+        let start_line = std::cmp::min(line_offset, total_lines.saturating_sub(1));
         let end_line = std::cmp::min(start_line + visible_lines, total_lines);
 
         // Allocate RGBA pixel buffer
@@ -101,8 +101,9 @@ impl DrmRasterizer {
         // 2. Fill gutter background and vertical border
         let gutter_bg = palette.gutter_bg;
         let gutter_border = palette.gutter_border;
+        let clamped_gutter_width = gutter_width.min(width);
         for y in 0..height {
-            for x in 0..gutter_width {
+            for x in 0..clamped_gutter_width {
                 let idx = ((y * width + x) * 4) as usize;
                 if idx + 3 < pixels.len() {
                     pixels[idx] = gutter_bg.0;
@@ -390,5 +391,19 @@ pub fn test_fn() -> bool {
         assert_eq!(clamped_out.height, 1);
         assert_eq!(clamped_out.pixels.len(), 4);
         assert!(clamped_out.line_height > 0);
+
+        // Oversized line_offset clamps to last line (total_lines - 1) so at least 1 line renders
+        let offset_clamped = rasterizer.render_viewport(
+            "line 1\nline 2\nline 3".to_string(),
+            "t",
+            1,
+            999,
+            400,
+            200,
+            14.0,
+            &palette,
+        );
+        assert_eq!(offset_clamped.total_lines, 3);
+        assert_eq!(offset_clamped.line_offset, 2);
     }
 }

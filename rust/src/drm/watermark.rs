@@ -10,10 +10,23 @@ pub struct WatermarkPayload {
     pub verified: bool,
 }
 
+const MAX_WATERMARK_TENANT_BYTES: usize = 256;
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 impl WatermarkPayload {
     pub fn new(tenant_id: &str, timestamp: u64) -> Self {
         Self {
-            tenant_id: tenant_id.to_string(),
+            tenant_id: truncate_utf8_bytes(tenant_id, MAX_WATERMARK_TENANT_BYTES).to_string(),
             timestamp,
             verified: true,
         }
@@ -22,7 +35,7 @@ impl WatermarkPayload {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut buf = Vec::new();
         buf.extend_from_slice(WATERMARK_MAGIC);
-        let tenant_bytes = self.tenant_id.as_bytes();
+        let tenant_bytes = truncate_utf8_bytes(&self.tenant_id, MAX_WATERMARK_TENANT_BYTES).as_bytes();
         let len = tenant_bytes.len() as u16;
         buf.extend_from_slice(&len.to_be_bytes());
         buf.extend_from_slice(tenant_bytes);
@@ -236,6 +249,17 @@ mod tests {
             .expect("Should extract long tenant watermark");
         assert_eq!(extracted_long.tenant_id, long_tenant);
         assert_eq!(extracted_long.timestamp, ts);
+
+        // Oversized multi-byte UTF-8 tenant ID (> 256 bytes) is truncated at a valid UTF-8 boundary and extracts cleanly
+        let oversized_tenant = "🏢".repeat(100); // 400 bytes of 4-byte UTF-8 emojis
+        assert_eq!(oversized_tenant.len(), 400);
+        let mut pixels_oversized = vec![0x18; (width * height * 4) as usize];
+        apply_forensic_watermark(&mut pixels_oversized, width, height, &oversized_tenant, ts);
+        let extracted_oversized = extract_forensic_watermark(&pixels_oversized, width, height)
+            .expect("Should extract truncated oversized tenant watermark");
+        assert_eq!(extracted_oversized.tenant_id.len(), 256);
+        assert_eq!(extracted_oversized.tenant_id, "🏢".repeat(64));
+        assert_eq!(extracted_oversized.timestamp, ts);
     }
 
     #[test]

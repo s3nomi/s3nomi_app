@@ -236,8 +236,27 @@ pub struct ConnectionStatus {
 }
 
 fn extract_metric_val(line: &str, prefix: &str) -> Option<u64> {
-    line.strip_prefix(prefix)
-        .and_then(|rest| rest.trim().parse::<u64>().ok())
+    let trimmed = line.trim();
+    if trimmed.starts_with('#') {
+        return None;
+    }
+    let rest = trimmed.strip_prefix(prefix)?;
+    let val_section = if let Some(after_open) = rest.strip_prefix('{') {
+        let close_idx = after_open.find('}')?;
+        &after_open[close_idx + 1..]
+    } else if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+        rest
+    } else {
+        return None;
+    };
+    let token = val_section.split_whitespace().next()?;
+    token.parse::<u64>().ok().or_else(|| {
+        token
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v >= 0.0 && *v <= u64::MAX as f64)
+            .map(|v| v.round() as u64)
+    })
 }
 
 #[flutter_rust_bridge::frb(sync)]
@@ -366,9 +385,15 @@ pub fn create_object_from_payload(
     blake3_hash: String,
     epoch_ms: i64,
 ) -> ObjectMetadata {
+    let stripped = key.trim().trim_start_matches('/');
+    let clean_key = if stripped.is_empty() {
+        key.trim().to_string()
+    } else {
+        stripped.to_string()
+    };
     let hash_prefix: String = blake3_hash.chars().take(24).collect();
     ObjectMetadata {
-        key,
+        key: clean_key,
         size_bytes: payload_len,
         last_modified_epoch_ms: epoch_ms,
         data_map: format!("autonomi://datamap/{hash_prefix}"),
@@ -1012,12 +1037,13 @@ fn stream_gateway_objects_inner(
 
 impl S3nomiSession {
     #[flutter_rust_bridge::frb(sync)]
-    pub fn new(config: ConnectionConfig) -> Self {
+    pub fn new(mut config: ConnectionConfig) -> Self {
         let initial_bucket = if !config.bucket.trim().is_empty() {
             config.bucket.trim().to_string()
         } else {
             String::new()
         };
+        config.bucket = initial_bucket.clone();
 
         let initial_buckets = if !initial_bucket.is_empty() {
             vec![initial_bucket.clone()]
@@ -1371,13 +1397,16 @@ impl S3nomiSession {
     }
 
     #[flutter_rust_bridge::frb(sync)]
-    pub fn update_config(&mut self, config: ConnectionConfig) {
+    pub fn update_config(&mut self, mut config: ConnectionConfig) {
         let trimmed_bucket = config.bucket.trim().to_string();
         if !trimmed_bucket.is_empty() {
             if !self.buckets.contains(&trimmed_bucket) {
                 self.buckets.push(trimmed_bucket.clone());
             }
-            self.current_bucket = trimmed_bucket;
+            self.current_bucket = trimmed_bucket.clone();
+            config.bucket = trimmed_bucket;
+        } else {
+            config.bucket = self.current_bucket.clone();
         }
         self.config = config;
     }
@@ -3574,5 +3603,49 @@ mod tests {
         assert!(session.delete_bucket("alpha-vault".into()));
         assert_eq!(session.current_bucket(), "beta-vault");
         assert_eq!(session.current_bucket(), session.get_config().bucket);
+
+        // S3nomiSession::new and update_config keep config.bucket normalized and synced
+        let mut s2 = S3nomiSession::new(ConnectionConfig {
+            bucket: "  padded-bucket  ".into(),
+            ..ConnectionConfig::default_config()
+        });
+        assert_eq!(s2.current_bucket(), "padded-bucket");
+        assert_eq!(s2.get_config().bucket, "padded-bucket");
+
+        s2.update_config(ConnectionConfig {
+            bucket: "  updated-bucket  ".into(),
+            ..ConnectionConfig::default_config()
+        });
+        assert_eq!(s2.current_bucket(), "updated-bucket");
+        assert_eq!(s2.get_config().bucket, "updated-bucket");
+
+        // Empty bucket in update_config preserves active current_bucket in config.bucket
+        s2.update_config(ConnectionConfig {
+            bucket: "   ".into(),
+            ..ConnectionConfig::default_config()
+        });
+        assert_eq!(s2.current_bucket(), "updated-bucket");
+        assert_eq!(s2.get_config().bucket, "updated-bucket");
+
+        // create_object_from_payload strips leading slashes and trims whitespace
+        let created = create_object_from_payload(
+            "  ///dir/item.bin  ".into(),
+            64,
+            "0123456789abcdef0123456789abcdef".into(),
+            1000,
+        );
+        assert_eq!(created.key, "dir/item.bin");
+
+        // parse_metrics_response supports Prometheus labels, float format, and trailing timestamps
+        let prom_body = r#"
+# HELP s3nomi_spool_used_bytes Used spool cache bytes
+# TYPE s3nomi_spool_used_bytes gauge
+s3nomi_spool_used_bytes{instance="localhost:9000",tenant="prod"} 4096.0 1710000000000
+s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
+"#;
+        let parsed = parse_metrics_response(200, prom_body);
+        assert!(parsed.is_connected);
+        assert_eq!(parsed.spool_used_bytes, Some(4096));
+        assert_eq!(parsed.spool_max_bytes, Some(104_857_600));
     }
 }
