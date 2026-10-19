@@ -36,6 +36,7 @@ class _UploadDialogState extends State<UploadDialog> {
   S3NomiPayload? _payload;
   double _entropy = 0.0;
   bool _isEntropyValid = false;
+  bool _isEncrypted = false;
   String? _blake3Hash;
   String? _sliceInfo;
 
@@ -71,6 +72,7 @@ class _UploadDialogState extends State<UploadDialog> {
       _payload = payload;
       _entropy = entropy;
       _isEntropyValid = valid;
+      _isEncrypted = false;
       _blake3Hash = hash;
     });
   }
@@ -87,6 +89,7 @@ class _UploadDialogState extends State<UploadDialog> {
         _contentCtrl.text = '[4096 bytes pseudo-random CSPRNG binary stream]';
         _entropy = entropy;
         _isEntropyValid = valid;
+        _isEncrypted = false;
         _blake3Hash = hash;
       });
       if (mounted) {
@@ -137,6 +140,7 @@ class _UploadDialogState extends State<UploadDialog> {
         _contentCtrl.text = '[Zero-Copy File loaded: $len bytes from $fileName]';
         _entropy = entropy;
         _isEntropyValid = valid;
+        _isEncrypted = false;
         _blake3Hash = hash;
       });
       if (mounted) {
@@ -158,19 +162,22 @@ class _UploadDialogState extends State<UploadDialog> {
   }
 
   void _encryptInPlace() {
-    if (_payload == null) return;
+    if (_payload == null || _isEncrypted) return;
 
     try {
       final pass = (widget.passphrase != null && widget.passphrase!.isNotEmpty)
           ? widget.passphrase!
-          : 'MasterVaultPassphrase!2026';
+          : (widget.session != null && widget.session!.getConfig().passphrase.isNotEmpty
+              ? widget.session!.getConfig().passphrase
+              : 'MasterVaultPassphrase!2026');
 
-      _payload!.encryptWithPassphrase(passphrase: pass);
+      _payload!.encryptEnvelope(passphrase: pass);
       final entropy = _payload!.computeEntropy();
       final valid = _payload!.isEntropyValid();
       final hash = _payload!.blake3Digest();
 
       setState(() {
+        _isEncrypted = true;
         _entropy = entropy;
         _isEntropyValid = valid;
         _blake3Hash = hash;
