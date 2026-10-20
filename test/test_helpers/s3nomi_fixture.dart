@@ -34,7 +34,7 @@ class S3nomiTestFixture {
     this.tenant = 'test-tenant',
     this.bucket = 'test-bucket',
   }) {
-    runDir = Directory('/tmp/s3nomi_fixture_$port');
+    runDir = Directory('${Directory.systemTemp.path}/s3nomi_fixture_$port');
   }
 
   static Future<int> findAvailablePort() async {
@@ -45,7 +45,16 @@ class S3nomiTestFixture {
   }
 
   static String? findBinary(String name) {
+    final envOverride = Platform.environment['${name.toUpperCase()}_BIN'];
+    if (envOverride != null && envOverride.isNotEmpty && File(envOverride).existsSync()) {
+      return File(envOverride).absolute.path;
+    }
+    final s3nomiDir = Platform.environment['S3NOMI_DIR'];
     final paths = [
+      if (s3nomiDir != null && s3nomiDir.isNotEmpty) ...[
+        '$s3nomiDir/target/release/$name',
+        '$s3nomiDir/target/debug/$name',
+      ],
       '../s3nomi/target/release/$name',
       '../s3nomi/target/debug/$name',
       '../../s3nomi/target/release/$name',
@@ -104,7 +113,7 @@ class S3nomiTestFixture {
   }
 
   Future<void> _acquireDevnetLock() async {
-    final lockFile = File('/tmp/s3nomi_fixture_devnet.lock');
+    final lockFile = File('${Directory.systemTemp.path}/s3nomi_fixture_devnet.lock');
     if (!lockFile.existsSync()) {
       lockFile.createSync(recursive: true);
     }
@@ -260,7 +269,7 @@ class S3nomiTestFixture {
         final log = File('${runDir.path}/server.log');
         if (log.existsSync()) {
           try {
-            log.copySync('/tmp/s3nomi_last_test.log');
+            log.copySync('${Directory.systemTemp.path}/s3nomi_last_test.log');
           } catch (_) {}
           final lines = log.readAsLinesSync();
           final relevant = lines.where((l) =>

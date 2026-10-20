@@ -114,28 +114,44 @@ Engineered with a **Pure-Rust domain core** and a **Pure-UI Flutter presentation
 
 ---
 
-## Quick Start & Setup
+## Quick Start & Sibling Repository Setup (`../s3nomi`)
 
-For comprehensive prerequisites, build instructions, and troubleshooting across Linux, macOS, Windows, and Web, see **[`SETUP.md`](SETUP.md)**.
+For comprehensive prerequisites, system packages, build instructions, and troubleshooting across Linux, macOS, Windows, and Web, see **[`SETUP.md`](SETUP.md)**.
 
-### 1. Clone & Install Dependencies
+### 1. Why the Sibling `../s3nomi` Repository Is Required
+`s3nomi_app` integrates with the companion **`s3nomi`** gateway repository (`../s3nomi`, or `$S3NOMI_DIR`) at both compile time and test/runtime:
+1. **Compile Time (`rust/build.rs`):** Reads `../../s3nomi` (or `$S3NOMI_DIR`) to encrypt and embed the 29 `s3nomi` source/test/benchmark files into the BLAKE3-XOF DRM code-viewer vault (`VAULT_FILES`), which is verified by unit tests in `rust/src/drm/vault.rs` and widget tests in `test/secure_code_view_test.dart`.
+2. **Runtime & Integration Tests:** `scripts/test_server.sh`, `test/test_helpers/s3nomi_fixture.dart`, and the in-app **Launch Local Gateway** button execute `../s3nomi/target/release/onboard` and `../s3nomi/target/release/s3nomi` (or `$ONBOARD_BIN` / `$S3NOMI_BIN`).
+
+### 2. Set Up & Build `../s3nomi` First
+Place `s3nomi` and `s3nomi_app` side by side in a shared parent directory (`parent_dir/{s3nomi,s3nomi_app}`), install Foundry's `anvil` (required by `s3nomi --devnet`), initialize the SQLite schema, and build `s3nomi` in release mode:
+
 ```bash
-git clone https://github.com/autonomi/s3nomi_app.git
-cd s3nomi_app
+# Install Foundry ('anvil' is required at runtime for s3nomi --devnet)
+curl -L https://foundry.paradigm.xyz | bash && foundryup
 
+# Clone, initialize DB, and build ../s3nomi
+git clone https://github.com/autonomi/s3nomi.git ../s3nomi
+cd ../s3nomi
+./scripts/init_db.sh
+cargo build --release
+cd ../s3nomi_app
+```
+
+### 3. Clone & Install `s3nomi_app` Dependencies
+Requires Flutter (`3.38+` / Dart `^3.14.0-211.1.beta`) and Rust `1.85+`:
+```bash
 # Fetch Flutter dependencies
 flutter pub get
 
-# Generate bridge glue (if editing Rust API)
+# Optional: Install codegen (v2.13.0) and regenerate bridge glue if editing Rust API
+cargo install flutter_rust_bridge_codegen --version 2.13.0
 flutter_rust_bridge_codegen generate
 ```
 
-### 2. Starting S3nomi with Local Devnet
+### 4. Starting S3nomi with Local Devnet
 To test against a real S3nomi backend backed by 25 embedded Autonomi nodes:
 ```bash
-# Compile backend release binaries
-cd ../s3nomi && cargo build --release && cd ../s3nomi_app
-
 # Launch automated test sandbox on port 9120
 ./scripts/test_server.sh 9120 my-tenant my-bucket 50
 
@@ -143,7 +159,7 @@ cd ../s3nomi && cargo build --release && cd ../s3nomi_app
 source /tmp/s3nomi_test_9120/credentials.env
 ```
 
-### 3. Run the App
+### 5. Run the App
 ```bash
 # Run on Linux desktop
 flutter run -d linux

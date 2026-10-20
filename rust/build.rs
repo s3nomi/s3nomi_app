@@ -97,12 +97,17 @@ fn main() {
     let dest_path = Path::new(&out_dir).join("vault_data.rs");
 
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set");
-    let s3nomi_dir = Path::new(&manifest_dir).join("../../s3nomi");
+    let s3nomi_dir = std::env::var("S3NOMI_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(&manifest_dir).join("../../s3nomi"));
 
-    println!("cargo:rerun-if-changed=../../s3nomi/src");
-    println!("cargo:rerun-if-changed=../../s3nomi/tests");
-    println!("cargo:rerun-if-changed=../../s3nomi/benches");
-    println!("cargo:rerun-if-changed=../../s3nomi/Cargo.toml");
+    println!("cargo:rerun-if-env-changed=S3NOMI_DIR");
+    println!("cargo:rerun-if-changed={}/src", s3nomi_dir.display());
+    println!("cargo:rerun-if-changed={}/tests", s3nomi_dir.display());
+    println!("cargo:rerun-if-changed={}/benches", s3nomi_dir.display());
+    println!("cargo:rerun-if-changed={}/Cargo.toml", s3nomi_dir.display());
 
     let mut files = Vec::new();
     if s3nomi_dir.exists() {

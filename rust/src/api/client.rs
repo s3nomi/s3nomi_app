@@ -461,6 +461,16 @@ pub fn find_s3nomi_binary(name: &str) -> Option<std::path::PathBuf> {
         }
     }
 
+    if let Ok(s3nomi_dir) = std::env::var("S3NOMI_DIR") {
+        let base = std::path::PathBuf::from(s3nomi_dir);
+        for profile in ["release", "debug"] {
+            let p = base.join("target").join(profile).join(name);
+            if p.exists() {
+                return Some(p);
+            }
+        }
+    }
+
     let candidates = [
         format!("../s3nomi/target/release/{name}"),
         format!("../s3nomi/target/debug/{name}"),
@@ -551,10 +561,9 @@ pub fn shutdown_and_cleanup_local_server(port: u16, pid: u32) -> Result<bool, St
         }
     }
     if port > 0 {
-        let run_dir = format!("/tmp/s3nomi_srv_{}", port);
-        let run_path = std::path::Path::new(&run_dir);
+        let run_path = std::env::temp_dir().join(format!("s3nomi_srv_{}", port));
         if run_path.exists() {
-            let _ = std::fs::remove_dir_all(run_path);
+            let _ = std::fs::remove_dir_all(&run_path);
         }
     }
     Ok(did_stop || port > 0)
@@ -633,7 +642,8 @@ pub fn start_local_s3nomi_gateway(
 
     // If already running on this port, read credentials if available and return
     if is_local_s3nomi_running(port) {
-        let env_path = format!("/tmp/s3nomi_srv_{}/credentials.env", port);
+        let srv_dir = std::env::temp_dir().join(format!("s3nomi_srv_{}", port));
+        let env_path = srv_dir.join("credentials.env");
         let mut access_key = String::new();
         let mut secret_key = String::new();
 
@@ -649,7 +659,7 @@ pub fn start_local_s3nomi_gateway(
             }
         }
 
-        let pid_path = format!("/tmp/s3nomi_srv_{}/server.pid", port);
+        let pid_path = srv_dir.join("server.pid");
         let pid: u32 = std::fs::read_to_string(&pid_path)
             .ok()
             .and_then(|s| s.trim().parse().ok())
@@ -681,7 +691,10 @@ pub fn start_local_s3nomi_gateway(
         "Cannot find 's3nomi' binary. Please build s3nomi via: (cd ../s3nomi && cargo build --release)".to_string()
     })?;
 
-    let run_dir = format!("/tmp/s3nomi_srv_{}", port);
+    let run_dir = std::env::temp_dir()
+        .join(format!("s3nomi_srv_{}", port))
+        .to_string_lossy()
+        .to_string();
     let spool_dir = format!("{}/spool", run_dir);
     let db_path = format!("{}/s3nomi.db", run_dir);
     let db_url = format!("sqlite://{}?mode=rwc", db_path);
@@ -2763,7 +2776,10 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
 
         // Write mock env files
-        let run_dir = format!("/tmp/s3nomi_srv_{}", port);
+        let run_dir = std::env::temp_dir()
+            .join(format!("s3nomi_srv_{}", port))
+            .to_string_lossy()
+            .to_string();
         std::fs::create_dir_all(&run_dir).unwrap();
         let env_file = format!("{}/credentials.env", run_dir);
         let pid_file = format!("{}/server.pid", run_dir);
@@ -2943,7 +2959,7 @@ mod tests {
         let stop_res = stop_local_s3nomi_gateway(live_info.pid);
         assert!(stop_res.is_ok());
         assert!(stop_res.unwrap());
-        let _ = std::fs::remove_dir_all(format!("/tmp/s3nomi_srv_{}", port_live));
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("s3nomi_srv_{}", port_live)));
     }
 
     #[test]
@@ -3154,7 +3170,10 @@ mod tests {
 
         // 3. Port > 0, existing run dir and db file
         let port = 55433;
-        let run_dir = format!("/tmp/s3nomi_srv_{}", port);
+        let run_dir = std::env::temp_dir()
+            .join(format!("s3nomi_srv_{}", port))
+            .to_string_lossy()
+            .to_string();
         std::fs::create_dir_all(&run_dir).unwrap();
         let db_file = format!("{}/s3nomi.db", run_dir);
         std::fs::write(&db_file, b"sqlite dummy database content").unwrap();
@@ -3173,7 +3192,10 @@ mod tests {
         assert!(!session.shutdown_and_cleanup_server());
 
         let port_session = 55435;
-        let session_dir = format!("/tmp/s3nomi_srv_{}", port_session);
+        let session_dir = std::env::temp_dir()
+            .join(format!("s3nomi_srv_{}", port_session))
+            .to_string_lossy()
+            .to_string();
         std::fs::create_dir_all(&session_dir).unwrap();
         std::fs::write(format!("{}/s3nomi.db", session_dir), b"database").unwrap();
 

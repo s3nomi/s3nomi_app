@@ -13,9 +13,10 @@ This guide documents the setup process, system dependencies, local development e
 - **Web:** Modern Chromium-based browsers (Chrome, Edge, Brave), Firefox 120+, Safari 17+ (requires WebAssembly and `SharedArrayBuffer` support)
 
 ### Software & SDK Versions
-- **Flutter SDK:** Version `3.24.x` or higher (Channel: `stable`)
-- **Dart SDK:** Version `3.5.x` or higher (bundled with Flutter)
-- **Rust Toolchain:** Version `1.80.x` or higher (both `stable` and `nightly` channels required for development and coverage testing)
+- **Flutter SDK:** Version `3.38+` (`beta` / `master` channel providing Dart `^3.14.0-211.1.beta` as specified in `pubspec.yaml`)
+- **Dart SDK:** Version `^3.14.0-211.1.beta` (bundled with Flutter)
+- **Rust Toolchain:** Version `1.85+` (both `stable` and `nightly` channels required for development and coverage testing)
+- **Foundry (`anvil`):** Required at runtime for local `s3nomi --devnet` P2P/EVM sandboxes (`curl -L https://foundry.paradigm.xyz | bash && foundryup`)
 - **Clang & LLVM:** Clang `14+` / LLVM `14+` (required by `flutter_rust_bridge_codegen` and native C-ABI bindings)
 - **CMake & Ninja:** CMake `3.22+`, Ninja `1.10+` (required for native desktop runners)
 
@@ -77,49 +78,80 @@ cargo install cargo-llvm-cov
 # Cargo Audit for vulnerability scanning against the RustSec Advisory Database
 cargo install cargo-audit
 
-# Flutter Rust Bridge code generator (matching FRB v2.x)
-cargo install flutter_rust_bridge_codegen --version 2.7.0
+# Flutter Rust Bridge code generator (must match flutter_rust_bridge = 2.13.0 in pubspec.yaml & rust/Cargo.toml)
+cargo install flutter_rust_bridge_codegen --version 2.13.0
 ```
 
 ---
 
-## 4. Repository Structure & Workspace Layout
+## 4. Sibling Repository Setup (`../s3nomi`)
 
-`s3nomi_app` is typically developed alongside the companion **`s3nomi`** gateway repository in a sibling directory:
+`s3nomi_app` is engineered to work directly alongside the companion **`s3nomi`** gateway repository in a shared parent directory (`../s3nomi`, or overridden via the `S3NOMI_DIR` environment variable):
 
-```
-workspace/
-├── s3nomi/              # Proprietary S3-to-Autonomi Gateway & Devnet Daemon
+```text
+parent_dir/
+├── s3nomi/               # S3-to-Autonomi Gateway, Devnet & Admin CLI (Required Sibling)
 │   ├── Cargo.toml
-│   ├── src/             # Gateway, coordinator, spooler, and devnet node harness
-│   └── target/release/  # Compiled 's3nomi' and 'onboard' binaries
-└── s3nomi_app/          # Flutter + Rust Zero-Knowledge Client Application (this repo)
-    ├── lib/             # Flutter UI presentation layer & platform shells
-    ├── rust/            # Pure-Rust domain core & FFI bridge implementation
-    ├── test/            # Headless unit, widget, and live backend tests
-    ├── integration_test/# Native desktop driver end-to-end integration tests
-    └── scripts/         # Automated test servers and development utilities
+│   ├── .sqlx/            # Offline SQLx compile-time query metadata
+│   ├── migrations/       # SQLite schema migrations
+│   ├── scripts/init_db.sh# Helper script to initialize s3nomi.db and .env
+│   ├── src/              # Gateway, coordinator, spooler, and CLI binaries
+│   └── target/release/   # Compiled 's3nomi' and 'onboard' binaries
+└── s3nomi_app/           # Flutter + Rust Zero-Knowledge Client Application (this repo)
+    ├── lib/              # Flutter UI presentation layer & platform shells
+    ├── rust/             # Pure-Rust domain core, DRM vault & FFI bridge
+    ├── test/             # Headless unit, widget, and live backend tests
+    ├── integration_test/ # Native desktop driver end-to-end integration tests
+    └── scripts/          # Automated test servers and development utilities
 ```
+
+### Why `../s3nomi` Is Required at Compile Time and Test Time
+
+1. **Compile-Time DRM Code Vault (`rust/build.rs`):**
+   - During `cargo build` / `cargo test` / `flutter build`, `rust/build.rs` scans `../../s3nomi` (or `$S3NOMI_DIR`) for all 29 source, test, benchmark, and manifest files, encrypts them using a BLAKE3-XOF keyed stream, and embeds them into `VAULT_FILES` (`OUT_DIR/vault_data.rs`).
+   - Unit tests in `rust/src/drm/vault.rs` (`test_vault_is_populated_with_s3nomi_files`) and widget tests in `test/secure_code_view_test.dart` verify that `VAULT_FILES` is non-empty and contains the encrypted `s3nomi` codebase.
+2. **Runtime & End-to-End Integration Tests (`onboard` & `s3nomi` Binaries):**
+   - `scripts/test_server.sh`, `test/test_helpers/s3nomi_fixture.dart`, and the in-app **Launch Local Gateway** orchestrator (`rust/src/api/client.rs`) execute `../s3nomi/target/release/onboard` and `../s3nomi/target/release/s3nomi` (or paths specified via `$ONBOARD_BIN`, `$S3NOMI_BIN`, or `$S3NOMI_DIR`).
 
 ---
 
-## 5. Building & Setting Up the S3nomi Backend (Sibling Repo)
+## 5. Step-by-Step Instructions to Set Up `../s3nomi`
 
-To run the full end-to-end integration tests or test against a live decentralized backend, build the release binaries in `../s3nomi`:
+Before building or testing `s3nomi_app` on a fresh machine, set up `../s3nomi` first:
 
+### Step 5.1: Install Backend System Prerequisites & Foundry (`anvil`)
+`s3nomi --devnet` uses an embedded Autonomi `LocalDevnet` that requires Foundry's `anvil` local EVM node binary in `PATH`, plus SQLite and OpenSSL headers:
 ```bash
-cd ../s3nomi
+sudo apt-get update
+sudo apt-get install -y sqlite3 libsqlite3-dev libssl-dev pkg-config openssl curl python3
+
+# Install Foundry (provides 'anvil' required for s3nomi --devnet)
+curl -L https://foundry.paradigm.xyz | bash
+foundryup
+anvil --version
+```
+
+### Step 5.2: Clone, Initialize Database & Build `../s3nomi`
+Ensure `s3nomi` and `s3nomi_app` sit side by side in the same parent directory:
+```bash
+cd ..
+git clone https://github.com/autonomi/s3nomi.git
+cd s3nomi
+
+# 1. Initialize local SQLite database (s3nomi.db) from migrations/*.sql and create .env
+./scripts/init_db.sh
+
+# 2. Compile release binaries ('s3nomi' and 'onboard')
 cargo build --release
 ```
 
-This compiles two critical executables into `../s3nomi/target/release/`:
-1. **`onboard`**: Command-line utility to provision SQLite tenant databases and issue AWS SigV4 HMAC credentials.
-2. **`s3nomi`**: The S3 gateway daemon featuring embedded Autonomi P2P devnet nodes and a local Anvil blockchain cluster.
-
-Verify the binaries exist:
+Verify that both required executables exist:
 ```bash
 ls -la ../s3nomi/target/release/onboard ../s3nomi/target/release/s3nomi
 ```
+
+> [!TIP]
+> If your `s3nomi` checkout is located somewhere other than `../s3nomi`, export `S3NOMI_DIR=/absolute/path/to/s3nomi` (and optionally `ONBOARD_BIN` / `S3NOMI_BIN`) before building or testing `s3nomi_app`.
 
 ---
 
@@ -281,10 +313,10 @@ flutter test -d linux integration_test/folder_upload_timeout_driver_test.dart
   ```
 
 ### 3. `flutter_rust_bridge_codegen` Version Mismatch
-- **Cause:** The installed CLI version does not match the crate dependency version in `Cargo.toml`.
+- **Cause:** The installed CLI version does not match the crate dependency version in `Cargo.toml` and `pubspec.yaml`.
 - **Remedy:** Reinstall the exact version:
   ```bash
-  cargo install flutter_rust_bridge_codegen --version 2.7.0 --force
+  cargo install flutter_rust_bridge_codegen --version 2.13.0 --force
   ```
 
 ### 4. "No ScaffoldMessenger widget found"

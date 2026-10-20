@@ -163,9 +163,12 @@ void main() {
     await RustLib.init();
     mockServer = await MockS3TimeoutServer.start();
 
-    // Check host path or prepare synthetic no-std-http directory
-    final candidate = Directory('${Directory.systemTemp.path}/no-std-http');
-    if (candidate.existsSync()) {
+    // Check NO_STD_HTTP_DIR environment override or prepare synthetic no-std-http directory
+    final envDir = Platform.environment['NO_STD_HTTP_DIR'];
+    final candidate = (envDir != null && envDir.isNotEmpty)
+        ? Directory(envDir)
+        : Directory('${Directory.systemTemp.path}/no-std-http');
+    if (envDir != null && envDir.isNotEmpty && candidate.existsSync()) {
       noStdHttpDir = candidate;
     } else {
       noStdHttpDir = Directory('${Directory.systemTemp.path}/no-std-http')..createSync(recursive: true);
