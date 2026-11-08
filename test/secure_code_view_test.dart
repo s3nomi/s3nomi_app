@@ -1,10 +1,19 @@
+import 'dart:convert' show utf8;
+import 'dart:io';
+import 'dart:typed_data' show BytesBuilder, Uint8List;
+import 'package:fluent_ui/fluent_ui.dart' as fluent;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'test_helpers/async_pump.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/api/drm.dart';
+import 'package:s3nomi_app/src/rust/api/payload.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
+import 'package:s3nomi_app/src/shells/cupertino_shell.dart';
+import 'package:s3nomi_app/src/shells/fluent_shell.dart';
+import 'package:s3nomi_app/src/views/connection_view.dart';
 import 'package:s3nomi_app/src/views/secure_code_view.dart';
 
 void main() {
@@ -465,6 +474,336 @@ void main() {
       await tester.pumpAndSettleAsync();
       expect(find.byKey(const Key('vault_file_dropdown')), findsOneWidget);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('isolates remembered file and scroll state per S3NomiSession and supports ArrowUp, PageUp, and mouse wheel', (tester) async {
+      final session1 = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final session2 = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      // 1. Mount session1 with src/gateway.rs (> 2000 lines) and test scrolling
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SecureCodeView(
+            session: session1,
+            initialFilePath: 'src/gateway.rs',
+          ),
+        ),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettleAsync();
+
+      final drop1 = tester.widget<DropdownButton<String>>(find.byKey(const Key('vault_file_dropdown')));
+      expect(drop1.value, equals('src/gateway.rs'));
+
+      // Scroll down via PageDown, then up via ArrowUp, PageUp, and down via mouse wheel PointerScrollEvent
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 150));
+      });
+      await tester.pumpAndSettleAsync();
+      expect(find.textContaining('Line 1 of'), findsNothing);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 150));
+      });
+      await tester.pumpAndSettleAsync();
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageUp);
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 150));
+      });
+      await tester.pumpAndSettleAsync();
+      expect(find.textContaining('Line 1 of'), findsOneWidget);
+
+      // Mouse wheel scroll down via PointerScrollEvent
+      final center = tester.getCenter(find.byKey(const Key('drm_dumb_canvas')));
+      final testPointer = TestPointer(1, PointerDeviceKind.mouse);
+      testPointer.hover(center);
+      await tester.sendEventToBinding(testPointer.scroll(const Offset(0, 120)));
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 150));
+      });
+      await tester.pumpAndSettleAsync();
+      expect(find.textContaining('Line 1 of'), findsNothing);
+
+      // Select src/main.rs on session1 before switching to session2
+      await tester.tap(find.byKey(const Key('vault_file_dropdown')));
+      await tester.pumpAndSettleAsync();
+      await tester.tap(find.text('src/main.rs').last);
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettleAsync();
+      expect(
+        tester.widget<DropdownButton<String>>(find.byKey(const Key('vault_file_dropdown'))).value,
+        equals('src/main.rs'),
+      );
+
+      // 2. Mount session2 without initialFilePath: must NOT inherit session1's src/main.rs selection
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SecureCodeView(
+            session: session2,
+          ),
+        ),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettleAsync();
+
+      final drop2 = tester.widget<DropdownButton<String>>(find.byKey(const Key('vault_file_dropdown')));
+      expect(drop2.value, equals('src/gateway.rs'));
+      expect(find.textContaining('Line 1 of'), findsOneWidget);
+    });
+
+    testWidgets('decrypts and renders S3 objects (UTF-8 and binary) in DRM preview and handles error recovery across shells', (tester) async {
+      final storedObjects = <String, Uint8List>{};
+      late HttpServer server;
+      await tester.runAsync(() async {
+        server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        server.listen((HttpRequest request) async {
+          final path = request.uri.path;
+          if (request.method == 'PUT') {
+            final builder = BytesBuilder(copy: false);
+            await for (final chunk in request) {
+              builder.add(chunk);
+            }
+            storedObjects[path] = builder.takeBytes();
+            request.response.statusCode = 200;
+            await request.response.close();
+          } else if (request.method == 'GET') {
+            final data = storedObjects[path];
+            if (data != null) {
+              request.response.statusCode = 200;
+              request.response.add(data);
+            } else {
+              request.response.statusCode = 404;
+            }
+            await request.response.close();
+          } else {
+            request.response.statusCode = 200;
+            await request.response.close();
+          }
+        });
+      });
+      addTearDown(() async {
+        await tester.runAsync(() async {
+          await server.close(force: true);
+        });
+      });
+
+      final session = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: 'http://127.0.0.1:${server.port}',
+          tenant: 'drm-s3-tenant',
+          bucket: 'drm-s3-bucket',
+          accessKey: 'ak-test',
+          secretKey: 'sk-test',
+          passphrase: 'StrongPassphrase!2026',
+        ),
+      );
+
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      // Upload a 3-line UTF-8 S3 object and a 6-byte binary S3 object
+      await tester.runAsync(() async {
+        final utf8Payload = S3NomiPayload(
+          data: utf8.encode('pub fn s3_line_1() {}\npub fn s3_line_2() {}\npub fn s3_line_3() {}'),
+        );
+        utf8Payload.encryptEnvelope(passphrase: 'StrongPassphrase!2026');
+        final meta1 = await session.uploadPayload(
+          key: 's3_preview_doc.rs',
+          payload: utf8Payload,
+        );
+        expect(meta1.key, equals('s3_preview_doc.rs'));
+
+        final binPayload = S3NomiPayload(
+          data: Uint8List.fromList([0xFF, 0xFE, 0xFD, 0x00, 0x80, 0x90]),
+        );
+        binPayload.encryptEnvelope(passphrase: 'StrongPassphrase!2026');
+        final meta2 = await session.uploadPayload(
+          key: 's3_binary_blob.bin',
+          payload: binPayload,
+        );
+        expect(meta2.key, equals('s3_binary_blob.bin'));
+      });
+
+      // 1. Preview the 3-line UTF-8 S3 object: must render 3 lines (not Cargo.toml) and hide vault dropdown
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SecureCodeView(
+            session: session,
+            initialFilePath: 's3_preview_doc.rs',
+            customTitle: 'DRM Protected: s3_preview_doc.rs',
+          ),
+        ),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 250));
+      });
+      await tester.pumpAndSettleAsync();
+
+      expect(find.byKey(const Key('vault_file_dropdown')), findsNothing);
+      expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
+      expect(find.text('Line 1 of 3'), findsOneWidget);
+      expect(find.textContaining('s3_line_1'), findsNothing);
+
+      // 2. Preview the binary S3 object: must render hex/ASCII inspection dump (2 lines)
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SecureCodeView(
+            session: session,
+            initialFilePath: 's3_binary_blob.bin',
+            customTitle: 'DRM Protected: s3_binary_blob.bin',
+          ),
+        ),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 250));
+      });
+      await tester.pumpAndSettleAsync();
+
+      expect(find.byKey(const Key('vault_file_dropdown')), findsNothing);
+      expect(find.text('Line 1 of 2'), findsOneWidget);
+
+      // 3. Preview a missing S3 object to trigger error state and test Retry Render across Material, Cupertino, and Fluent
+      for (final system in [AppDesignSystem.material, AppDesignSystem.cupertino, AppDesignSystem.fluent]) {
+        session.setDesignSystem(system: system);
+        await tester.pumpWidget(
+          fluent.FluentTheme(
+            data: fluent.FluentThemeData.dark(),
+            child: MaterialApp(
+              home: SecureCodeView(
+                key: ValueKey('err_${system.name}'),
+                session: session,
+                initialFilePath: 'missing_${system.name}.txt',
+                customTitle: 'DRM Protected: missing_${system.name}.txt',
+              ),
+            ),
+          ),
+        );
+        await tester.runAsync(() async {
+          await Future.delayed(const Duration(milliseconds: 250));
+        });
+        await tester.pumpAndSettleAsync();
+
+        expect(find.textContaining('DRM Rendering Error:'), findsOneWidget);
+        expect(find.text('Retry Render'), findsOneWidget);
+
+        // Now populate the object on the server and tap Retry Render to verify recovery!
+        await tester.runAsync(() async {
+          final recoveredPayload = S3NomiPayload(
+            data: utf8.encode('recovered_line_1\nrecovered_line_2'),
+          );
+          recoveredPayload.encryptEnvelope(passphrase: 'StrongPassphrase!2026');
+          await session.uploadPayload(
+            key: 'missing_${system.name}.txt',
+            payload: recoveredPayload,
+          );
+        });
+
+        await tester.tap(find.text('Retry Render'));
+        await tester.runAsync(() async {
+          await Future.delayed(const Duration(milliseconds: 250));
+        });
+        await tester.pumpAndSettleAsync();
+
+        expect(find.textContaining('DRM Rendering Error:'), findsNothing);
+        expect(find.text('Line 1 of 2'), findsOneWidget);
+      }
+    });
+
+    testWidgets('CupertinoShell and FluentShell propagate Material Theme brightness to child views in Dark and Light modes', (tester) async {
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      // 1. CupertinoShell in Dark Mode vs Light Mode
+      session.setDesignSystem(system: AppDesignSystem.cupertino);
+      session.setThemeMode(mode: AppThemeMode.dark);
+      await tester.pumpWidget(
+        CupertinoShell(
+          key: const ValueKey('cupertino_dark'),
+          session: session,
+          onThemeChanged: () {},
+        ),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettleAsync();
+
+      final cupertinoDarkCtx = tester.element(find.byType(ConnectionView));
+      expect(Theme.of(cupertinoDarkCtx).brightness, equals(Brightness.dark));
+
+      session.setThemeMode(mode: AppThemeMode.light);
+      await tester.pumpWidget(
+        CupertinoShell(
+          key: const ValueKey('cupertino_light'),
+          session: session,
+          onThemeChanged: () {},
+        ),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettleAsync();
+
+      final cupertinoLightCtx = tester.element(find.byType(ConnectionView));
+      expect(Theme.of(cupertinoLightCtx).brightness, equals(Brightness.light));
+
+      // 2. FluentShell in Dark Mode vs Light Mode
+      session.setDesignSystem(system: AppDesignSystem.fluent);
+      session.setThemeMode(mode: AppThemeMode.dark);
+      await tester.pumpWidget(
+        FluentShell(
+          key: const ValueKey('fluent_dark'),
+          session: session,
+          onThemeChanged: () {},
+        ),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettleAsync();
+
+      final fluentDarkCtx = tester.element(find.byType(ConnectionView));
+      expect(Theme.of(fluentDarkCtx).brightness, equals(Brightness.dark));
+
+      session.setThemeMode(mode: AppThemeMode.light);
+      await tester.pumpWidget(
+        FluentShell(
+          key: const ValueKey('fluent_light'),
+          session: session,
+          onThemeChanged: () {},
+        ),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettleAsync();
+
+      final fluentLightCtx = tester.element(find.byType(ConnectionView));
+      expect(Theme.of(fluentLightCtx).brightness, equals(Brightness.light));
     });
   });
 

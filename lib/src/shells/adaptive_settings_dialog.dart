@@ -2,6 +2,7 @@ import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import '../rust/api/client.dart';
+import '../utils/theme_colors.dart';
 import '../views/settings_view.dart';
 
 /// Shows an adaptive modal/drawer for Settings across Material, Cupertino, and Fluent shells.
@@ -16,6 +17,12 @@ void showAdaptiveSettingsSheet({
   final width = MediaQuery.of(context).size.width;
   final isLarge = width >= 720;
 
+  ThemeData resolveDialogTheme(BuildContext ctx) {
+    final presetDetails = getPresetDetails(preset: session.getColorPreset());
+    final brightness = ThemeColors.resolveBrightness(ctx, session.getThemeMode());
+    return ThemeColors.buildMaterialTheme(presetDetails, brightness);
+  }
+
   if (isLarge) {
     showGeneralDialog(
       context: context,
@@ -24,19 +31,23 @@ void showAdaptiveSettingsSheet({
       barrierColor: isCupertino ? CupertinoColors.black.withAlpha(120) : Colors.black54,
       transitionDuration: const Duration(milliseconds: 250),
       pageBuilder: (dialogCtx, anim1, anim2) {
-        return Align(
-          alignment: Alignment.centerRight,
-          child: Material(
-            color: backgroundColor,
-            elevation: 16,
-            child: SizedBox(
-              width: 440,
-              height: double.infinity,
-              child: SettingsView(
-                session: session,
-                showHeader: true,
-                onThemeChanged: onThemeChanged,
-                onClose: () => Navigator.of(dialogCtx).pop(),
+        final dialogTheme = resolveDialogTheme(dialogCtx);
+        return Theme(
+          data: dialogTheme,
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: Material(
+              color: dialogTheme.scaffoldBackgroundColor,
+              elevation: 16,
+              child: SizedBox(
+                width: 440,
+                height: double.infinity,
+                child: SettingsView(
+                  session: session,
+                  showHeader: true,
+                  onThemeChanged: onThemeChanged,
+                  onClose: () => Navigator.of(dialogCtx).pop(),
+                ),
               ),
             ),
           ),
@@ -55,67 +66,85 @@ void showAdaptiveSettingsSheet({
   } else if (isCupertino) {
     showCupertinoModalPopup(
       context: context,
-      builder: (modalCtx) => Container(
-        height: MediaQuery.of(modalCtx).size.height * 0.85,
-        decoration: BoxDecoration(
-          color: backgroundColor,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-        ),
-        child: Material(
-          type: MaterialType.transparency,
-          child: SettingsView(
-            session: session,
-            showHeader: true,
-            onThemeChanged: onThemeChanged,
-            onClose: () => Navigator.of(modalCtx).pop(),
+      builder: (modalCtx) {
+        final dialogTheme = resolveDialogTheme(modalCtx);
+        return Theme(
+          data: dialogTheme,
+          child: Container(
+            height: MediaQuery.of(modalCtx).size.height * 0.85,
+            decoration: BoxDecoration(
+              color: dialogTheme.scaffoldBackgroundColor,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+            ),
+            child: Material(
+              type: MaterialType.transparency,
+              child: SettingsView(
+                session: session,
+                showHeader: true,
+                onThemeChanged: onThemeChanged,
+                onClose: () => Navigator.of(modalCtx).pop(),
+              ),
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   } else if (isFluent) {
     fluent.showDialog(
       context: context,
-      builder: (dialogCtx) => fluent.ContentDialog(
-        title: const Text('Settings & Appearance'),
-        content: SizedBox(
-          width: 540,
-          height: 520,
-          child: Material(
-            type: MaterialType.transparency,
-            child: SettingsView(
-              session: session,
-              showHeader: false,
-              onThemeChanged: onThemeChanged,
-              onClose: () => Navigator.of(dialogCtx).pop(),
+      builder: (dialogCtx) {
+        final dialogTheme = resolveDialogTheme(dialogCtx);
+        return Theme(
+          data: dialogTheme,
+          child: fluent.ContentDialog(
+            title: const Text('Settings & Appearance'),
+            content: SizedBox(
+              width: 540,
+              height: 520,
+              child: Material(
+                type: MaterialType.transparency,
+                child: SettingsView(
+                  session: session,
+                  showHeader: false,
+                  onThemeChanged: onThemeChanged,
+                  onClose: () => Navigator.of(dialogCtx).pop(),
+                ),
+              ),
             ),
+            actions: [
+              fluent.Button(
+                child: const Text('Done'),
+                onPressed: () => Navigator.of(dialogCtx).pop(),
+              ),
+            ],
           ),
-        ),
-        actions: [
-          fluent.Button(
-            child: const Text('Done'),
-            onPressed: () => Navigator.of(dialogCtx).pop(),
-          ),
-        ],
-      ),
+        );
+      },
     );
   } else {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (sheetContext) => Container(
-        height: MediaQuery.of(sheetContext).size.height * 0.85,
-        decoration: BoxDecoration(
-          color: backgroundColor,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-        ),
-        child: SettingsView(
-          session: session,
-          showHeader: true,
-          onThemeChanged: onThemeChanged,
-          onClose: () => Navigator.of(sheetContext).pop(),
-        ),
-      ),
+      builder: (sheetContext) {
+        final dialogTheme = resolveDialogTheme(sheetContext);
+        return Theme(
+          data: dialogTheme,
+          child: Container(
+            height: MediaQuery.of(sheetContext).size.height * 0.85,
+            decoration: BoxDecoration(
+              color: dialogTheme.scaffoldBackgroundColor,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+            ),
+            child: SettingsView(
+              session: session,
+              showHeader: true,
+              onThemeChanged: onThemeChanged,
+              onClose: () => Navigator.of(sheetContext).pop(),
+            ),
+          ),
+        );
+      },
     );
   }
 }

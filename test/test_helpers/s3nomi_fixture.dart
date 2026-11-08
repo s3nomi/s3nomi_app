@@ -77,12 +77,13 @@ class S3nomiTestFixture {
     if (onboardBin == null) {
       throw StateError('onboard binary not found');
     }
-    final dbPath = '${runDir.path}/s3nomi.db';
-    final dbUrl = 'sqlite://$dbPath?mode=rwc';
+    final dbPath = _serverProcess != null
+        ? '${runDir.path}/s3nomi_${tenantName}_$bucketName.db'
+        : '${runDir.path}/s3nomi.db';
 
     final res = await Process.run(onboardBin, [
       '--db',
-      dbUrl,
+      dbPath,
       '--tenant',
       tenantName,
       '--bucket',
@@ -161,12 +162,11 @@ class S3nomiTestFixture {
 
     final spoolDir = Directory('${runDir.path}/spool')..createSync();
     final dbPath = '${runDir.path}/s3nomi.db';
-    final dbUrl = 'sqlite://$dbPath?mode=rwc';
 
     // 1. Onboard tenant
     final onboardRes = await Process.run(onboardBin, [
       '--db',
-      dbUrl,
+      dbPath,
       '--tenant',
       tenant,
       '--bucket',
@@ -209,7 +209,7 @@ class S3nomiTestFixture {
         '--bind',
         '127.0.0.1:$port',
         '--db',
-        dbUrl,
+        dbPath,
         '--spool-dir',
         spoolDir.path,
         '--max-spool-gb',

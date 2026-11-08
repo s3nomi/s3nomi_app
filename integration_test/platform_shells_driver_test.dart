@@ -145,13 +145,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
 
-      // 6. Material Secure Code View (DRM)
+      // 6. Material Secure Code View (DRM) — S3 Object Preview
       await tester.tap(fileOptionsBtn);
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('menu_item_preview_file')));
+      await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('btn_drm_back')), findsOneWidget);
+      expect(find.byKey(const Key('vault_file_dropdown')), findsNothing);
+      expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
+      expect(find.textContaining('DRM Secure Preview:'), findsOneWidget);
       await tester.tap(find.byKey(const Key('btn_drm_back')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
@@ -220,10 +224,27 @@ void main() {
       dismissSnackBars(tester);
       await tester.pumpAndSettle();
 
-      // 10. Material Navigation Rail
+      // 10. Material Navigation Rail (Code Vault file switching & viewport scrolling)
       await tester.tap(find.byKey(const Key('nav_code_vault')));
+      await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
       expect(find.byType(SecureCodeView), findsOneWidget);
+      expect(find.byKey(const Key('vault_file_dropdown')), findsOneWidget);
+      expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
+
+      await tester.drag(find.byKey(const Key('drm_dumb_canvas')), const Offset(0, -120));
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('vault_file_dropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('src/main.rs').last);
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<DropdownButton<String>>(find.byKey(const Key('vault_file_dropdown'))).value,
+        equals('src/main.rs'),
+      );
 
       await tester.tap(find.byKey(const Key('nav_connection')));
       await tester.pumpAndSettle();
@@ -359,21 +380,26 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
 
-      // 7. Cupertino Secure Code View (DRM)
+      // 7. Cupertino Secure Code View (DRM) — S3 Object Preview
       await tester.tap(cupertinoFileOptions);
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('menu_item_preview_file')));
+      await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('btn_drm_back')), findsOneWidget);
+      expect(find.byKey(const Key('vault_file_dropdown')), findsNothing);
+      expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
       await tester.tap(find.byKey(const Key('btn_drm_back')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
 
       // 8. Cupertino Navigation Sidebar
       await tester.tap(find.byKey(const Key('nav_code_vault')));
+      await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
       expect(find.byType(SecureCodeView), findsOneWidget);
+      expect(find.byKey(const Key('vault_file_dropdown')), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('nav_connection')));
       await tester.pumpAndSettle();
@@ -516,8 +542,11 @@ void main() {
 
       // 6. Fluent Navigation Pane: Code Vault & Connection
       await tester.tap(find.byKey(const Key('nav_code_vault')));
+      await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
       expect(find.byType(SecureCodeView), findsOneWidget);
+      expect(find.byKey(const Key('vault_file_dropdown')), findsOneWidget);
+      expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
 
       // Back button in Fluent Secure Code View
       expect(find.byKey(const Key('btn_drm_back')), findsOneWidget);

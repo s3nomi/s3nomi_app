@@ -9,7 +9,8 @@ import 'package:flutter/material.dart'
         Material,
         MaterialType,
         ScaffoldMessenger,
-        SnackBar;
+        SnackBar,
+        Theme;
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
 import '../utils/theme_colors.dart';
@@ -68,11 +69,16 @@ class _FluentShellState extends State<FluentShell> {
       builder: (rootCtx) {
         final brightness = ThemeColors.resolveBrightness(rootCtx, themeMode);
         final fluentTheme = ThemeColors.buildFluentTheme(presetDetails, brightness);
+        final materialTheme = ThemeColors.buildMaterialTheme(presetDetails, brightness);
 
         return FluentApp(
           title: 'S3nomi Zero-Knowledge Client',
           debugShowCheckedModeBanner: false,
           theme: fluentTheme,
+          builder: (appCtx, child) => Theme(
+            data: materialTheme,
+            child: child ?? const SizedBox.shrink(),
+          ),
           localizationsDelegates: const [
             FluentLocalizations.delegate,
             DefaultMaterialLocalizations.delegate,

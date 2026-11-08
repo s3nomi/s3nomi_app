@@ -103,36 +103,47 @@ void main() {
       expect(meta.key, equals('reports/audit_2026.pdf'));
       expect(meta.dataMap, anyOf(startsWith('enc:'), startsWith('autonomi://'), equals('spooled')));
 
-      // Check SQLite database directly for disk_info / object_index rows
-      final dbPath = '${fixture.runDir.path}/s3nomi.db';
-      final pyCheck = await Process.run('python3', [
-        '-c',
-        '''
-import sqlite3, sys
-conn = sqlite3.connect(sys.argv[1])
-c = conn.cursor()
-disk = c.execute("SELECT count(*) FROM disk_info WHERE s3_key = ?", (sys.argv[2],)).fetchone()[0]
-objs = c.execute("SELECT count(*) FROM object_index WHERE s3_key = ?", (sys.argv[2],)).fetchone()[0]
-print(f"{disk},{objs}")
-conn.close()
-''',
-        dbPath,
-        'reports/audit_2026.pdf',
-      ]);
+      // Verify Fjall LSM-tree database directory (s3nomi.db) and gateway index persistence
+      final dbDir = Directory('${fixture.runDir.path}/s3nomi.db');
+      expect(dbDir.existsSync(), isTrue, reason: 'Fjall s3nomi.db directory must exist on disk');
+      final dbEntries = dbDir.listSync(recursive: true).whereType<File>().toList();
+      expect(dbEntries, isNotEmpty, reason: 'Fjall journal/keyspace files must be present on disk');
 
-      expect(pyCheck.exitCode, equals(0));
-      final counts = pyCheck.stdout.toString().trim().split(',');
-      final diskCount = int.parse(counts[0]);
-      final objCount = int.parse(counts[1]);
+      final keyBytes = utf8.encode('reports/audit_2026.pdf');
+      var foundInFjallStorage = false;
+      for (final file in dbEntries) {
+        final bytes = file.readAsBytesSync();
+        for (var i = 0; i <= bytes.length - keyBytes.length; i++) {
+          var match = true;
+          for (var j = 0; j < keyBytes.length; j++) {
+            if (bytes[i + j] != keyBytes[j]) {
+              match = false;
+              break;
+            }
+          }
+          if (match) {
+            foundInFjallStorage = true;
+            break;
+          }
+        }
+        if (foundInFjallStorage) break;
+      }
+      expect(
+        foundInFjallStorage,
+        isTrue,
+        reason: 'Uploaded object key must be persisted in Fjall s3nomi.db storage!',
+      );
 
-      // Either spooled in disk_info or committed into object_index (or both during sync flush)
-      expect(diskCount + objCount, greaterThan(0),
-          reason: 'Uploaded object MUST be recorded in disk_info or object_index!');
+      final syncedObjects = session.listObjects();
+      expect(
+        syncedObjects.any((o) => o.key == 'reports/audit_2026.pdf'),
+        isTrue,
+        reason: 'Uploaded object MUST be returned by live gateway Fjall index!',
+      );
 
-      // Check spool folder on disk
+      // Check spool folder on disk or committed object index
       final spoolFiles = Directory('${fixture.runDir.path}/spool').listSync();
-      // Spool file exists or was committed
-      expect(spoolFiles.length + objCount, greaterThan(0));
+      expect(spoolFiles.length + syncedObjects.length, greaterThan(0));
 
       // Genuine download and decryption of live object matching original raw bytes
       final targetPath = '${fixture.runDir.path}/downloaded_audit.pdf';

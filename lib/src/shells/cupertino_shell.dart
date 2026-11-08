@@ -8,7 +8,8 @@ import 'package:flutter/material.dart'
         Material,
         MaterialType,
         ScaffoldMessenger,
-        SnackBar;
+        SnackBar,
+        Theme;
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
 import '../utils/theme_colors.dart';
@@ -83,11 +84,16 @@ class _CupertinoShellState extends State<CupertinoShell> {
       builder: (rootCtx) {
         final brightness = ThemeColors.resolveBrightness(rootCtx, themeMode);
         final cupertinoTheme = ThemeColors.buildCupertinoTheme(presetDetails, brightness);
+        final materialTheme = ThemeColors.buildMaterialTheme(presetDetails, brightness);
 
         return CupertinoApp(
           title: 'S3nomi Zero-Knowledge Client',
           debugShowCheckedModeBanner: false,
           theme: cupertinoTheme,
+          builder: (appCtx, child) => Theme(
+            data: materialTheme,
+            child: child ?? const SizedBox.shrink(),
+          ),
           localizationsDelegates: const [
             DefaultMaterialLocalizations.delegate,
             DefaultCupertinoLocalizations.delegate,

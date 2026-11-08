@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert' show utf8;
 import 'dart:ui' as ui;
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/cupertino.dart' as cupertino;
@@ -31,13 +32,23 @@ class SecureCodeView extends StatefulWidget {
   State<SecureCodeView> createState() => _SecureCodeViewState();
 }
 
+class _DrmSessionViewState {
+  String? rememberedFilePath;
+  final Map<String, int> rememberedScrollOffsets = {};
+}
+
 class _SecureCodeViewState extends State<SecureCodeView> {
-  static String? _rememberedFilePath;
-  static final Map<String, int> _rememberedScrollOffsets = {};
+  static final Expando<_DrmSessionViewState> _sessionViewState =
+      Expando<_DrmSessionViewState>();
+
+  _DrmSessionViewState get _sessionState =>
+      _sessionViewState[widget.session] ??= _DrmSessionViewState();
 
   List<VaultFileInfo> _vaultFiles = [];
   String _selectedFilePath = 'src/gateway.rs';
   String? _directCode;
+  bool _isS3ObjectPreview = false;
+  final Map<String, String> _s3ObjectCodeCache = {};
   int _lineOffset = 0;
   DrmViewportFrame? _currentFrame;
   ui.Image? _decodedImage;
@@ -62,14 +73,60 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     }
 
     _directCode = widget.initialCode;
-    if (widget.initialFilePath != null) {
-      _selectedFilePath = widget.initialFilePath!;
-    } else if (_rememberedFilePath != null) {
-      _selectedFilePath = _rememberedFilePath!;
-    }
-    _lineOffset = _rememberedScrollOffsets[_selectedFilePath] ?? 0;
+    _initVaultListAndSelection();
+  }
 
-    _loadVaultListAndRender();
+  bool _detectS3ObjectPreview(String? candidatePath) {
+    if (_directCode != null || candidatePath == null || candidatePath.trim().isEmpty) {
+      return false;
+    }
+    final clean = candidatePath.trim().replaceAll(RegExp(r'^/+'), '');
+    if (clean.isEmpty) return false;
+    if (widget.customTitle != null) {
+      return true;
+    }
+    try {
+      final objects = widget.session.listObjects();
+      if (objects.any((o) => o.key == candidatePath || o.key == clean)) {
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  String _decodePayloadBytes(Uint8List bytes) {
+    try {
+      if (bytes.isEmpty) return '';
+      try {
+        final decoded = utf8.decode(bytes);
+        final hasBinaryControl = decoded.codeUnits.any(
+          (c) => c < 0x20 && c != 0x09 && c != 0x0A && c != 0x0D,
+        );
+        if (!hasBinaryControl) {
+          return decoded;
+        }
+      } on FormatException {
+        // Fall through to hex/ASCII inspection dump for binary payloads
+      }
+      final sb = StringBuffer();
+      sb.writeln('// Binary S3 Object Payload (${bytes.length} bytes)');
+      final previewLen = bytes.length > 4096 ? 4096 : bytes.length;
+      for (var offset = 0; offset < previewLen; offset += 16) {
+        final end = (offset + 16 < previewLen) ? offset + 16 : previewLen;
+        final chunk = bytes.sublist(offset, end);
+        final hexPart =
+            chunk.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ').padRight(47);
+        final asciiPart =
+            chunk.map((b) => (b >= 32 && b <= 126) ? String.fromCharCode(b) : '.').join();
+        sb.writeln('${offset.toRadixString(16).padLeft(8, '0')}  $hexPart  |$asciiPart|');
+      }
+      if (bytes.length > previewLen) {
+        sb.writeln('// ... (${bytes.length - previewLen} more bytes truncated)');
+      }
+      return sb.toString();
+    } finally {
+      bytes.fillRange(0, bytes.length, 0);
+    }
   }
 
   String _resolveVaultFilePath(String candidate, List<VaultFileInfo> files) {
@@ -101,24 +158,42 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     final newTenant = cfg.tenant.trim().isNotEmpty ? cfg.tenant.trim() : 's3nomi-licensed-tenant';
     final pathChanged = widget.initialFilePath != oldWidget.initialFilePath;
     final codeChanged = widget.initialCode != oldWidget.initialCode;
+    final titleChanged = widget.customTitle != oldWidget.customTitle;
+    final sessionChanged = widget.session != oldWidget.session;
     final tenantChanged = newTenant != _tenantId;
-    if (pathChanged || codeChanged || tenantChanged) {
+    if (pathChanged || codeChanged || titleChanged || sessionChanged || tenantChanged) {
       _tenantId = newTenant;
       if (codeChanged) {
         _directCode = widget.initialCode;
       }
-      if (widget.initialFilePath != null) {
-        _rememberedScrollOffsets[_selectedFilePath] = _lineOffset;
+      final wasS3Preview = _isS3ObjectPreview;
+      final oldSessionState =
+          _sessionViewState[oldWidget.session] ??= _DrmSessionViewState();
+      if (!wasS3Preview) {
+        oldSessionState.rememberedScrollOffsets[_selectedFilePath] = _lineOffset;
+      } else {
+        oldSessionState.rememberedScrollOffsets['s3::$_selectedFilePath'] = _lineOffset;
+      }
+      _isS3ObjectPreview = _detectS3ObjectPreview(widget.initialFilePath);
+      if (_isS3ObjectPreview) {
+        _selectedFilePath = widget.initialFilePath!.trim().replaceAll(RegExp(r'^/+'), '');
+        _lineOffset = _sessionState.rememberedScrollOffsets['s3::$_selectedFilePath'] ?? 0;
+      } else if (widget.initialFilePath != null) {
         _selectedFilePath = _directCode == null
             ? _resolveVaultFilePath(widget.initialFilePath!, _vaultFiles)
             : widget.initialFilePath!;
-        _rememberedFilePath = _selectedFilePath;
-        _lineOffset = _rememberedScrollOffsets[_selectedFilePath] ?? 0;
+        _sessionState.rememberedFilePath = _selectedFilePath;
+        _lineOffset = _sessionState.rememberedScrollOffsets[_selectedFilePath] ?? 0;
       } else if (_directCode == null && _vaultFiles.isNotEmpty) {
-        _selectedFilePath = _resolveVaultFilePath(_selectedFilePath, _vaultFiles);
-        _rememberedFilePath = _selectedFilePath;
-        _lineOffset = _rememberedScrollOffsets[_selectedFilePath] ?? 0;
+        final fallback = (wasS3Preview || sessionChanged)
+            ? (_sessionState.rememberedFilePath ?? 'src/gateway.rs')
+            : _selectedFilePath;
+        _selectedFilePath = _resolveVaultFilePath(fallback, _vaultFiles);
+        _sessionState.rememberedFilePath = _selectedFilePath;
+        _lineOffset = _sessionState.rememberedScrollOffsets[_selectedFilePath] ?? 0;
       }
+      _isLoading = true;
+      _errorMessage = null;
       _renderCurrentViewport(newOffset: _lineOffset, size: _lastSize);
     }
   }
@@ -128,11 +203,16 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     super.didChangeDependencies();
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final preset = widget.session.getColorPreset();
-    final changed = (_lastIsDark != null && _lastIsDark != isDark) ||
+    final isFirstInit = _lastIsDark == null;
+    final changed = (!isFirstInit && _lastIsDark != isDark) ||
                     (_lastPreset != null && _lastPreset != preset);
     _lastIsDark = isDark;
     _lastPreset = preset;
-    if (changed) {
+    if (isFirstInit) {
+      if (_errorMessage == null) {
+        _renderCurrentViewport(newOffset: _lineOffset);
+      }
+    } else if (changed) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           _renderCurrentViewport(size: _lastSize);
@@ -143,28 +223,35 @@ class _SecureCodeViewState extends State<SecureCodeView> {
 
   @override
   void dispose() {
+    _s3ObjectCodeCache.clear();
     _focusNode.dispose();
     _decodedImage?.dispose();
     super.dispose();
   }
 
-  void _loadVaultListAndRender() {
+  void _initVaultListAndSelection() {
     try {
       final files = listVaultFiles();
-      setState(() {
-        _vaultFiles = files;
+      _vaultFiles = files;
+      _isS3ObjectPreview = _detectS3ObjectPreview(widget.initialFilePath);
+      if (_isS3ObjectPreview) {
+        _selectedFilePath = widget.initialFilePath!.trim().replaceAll(RegExp(r'^/+'), '');
+        _lineOffset = _sessionState.rememberedScrollOffsets['s3::$_selectedFilePath'] ?? 0;
+      } else {
+        if (widget.initialFilePath != null) {
+          _selectedFilePath = widget.initialFilePath!;
+        } else if (_sessionState.rememberedFilePath != null) {
+          _selectedFilePath = _sessionState.rememberedFilePath!;
+        }
         if (_directCode == null && files.isNotEmpty) {
           _selectedFilePath = _resolveVaultFilePath(_selectedFilePath, files);
         }
-        _rememberedFilePath = _selectedFilePath;
-        _lineOffset = _rememberedScrollOffsets[_selectedFilePath] ?? 0;
-      });
-      _renderCurrentViewport(newOffset: _lineOffset);
+        _sessionState.rememberedFilePath = _selectedFilePath;
+        _lineOffset = _sessionState.rememberedScrollOffsets[_selectedFilePath] ?? 0;
+      }
     } catch (e) {
-      setState(() {
-        _isLoading = false;
-        _errorMessage = 'Failed to load vault files: $e';
-      });
+      _isLoading = false;
+      _errorMessage = 'Failed to load vault files: $e';
     }
   }
 
@@ -188,6 +275,26 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       if (_directCode != null) {
         frame = await renderDrmViewportFromCode(
           code: _directCode!,
+          tenantId: _tenantId,
+          lineOffset: BigInt.from(currentOffset),
+          viewportWidth: width,
+          viewportHeight: height,
+          fontSize: _fontSize,
+          preset: activePreset,
+          isDark: activeIsDark,
+        );
+      } else if (_isS3ObjectPreview) {
+        final cacheKey = '${widget.session.currentBucket()}::$_selectedFilePath';
+        String? s3Code = _s3ObjectCodeCache[cacheKey];
+        if (s3Code == null) {
+          final payload = await widget.session.downloadObjectToPayload(
+            key: _selectedFilePath,
+          );
+          s3Code = _decodePayloadBytes(payload.intoBytes());
+          _s3ObjectCodeCache[cacheKey] = s3Code;
+        }
+        frame = await renderDrmViewportFromCode(
+          code: s3Code,
           tenantId: _tenantId,
           lineOffset: BigInt.from(currentOffset),
           viewportWidth: width,
@@ -229,7 +336,11 @@ class _SecureCodeViewState extends State<SecureCodeView> {
 
       final oldImage = _decodedImage;
       final clampedOffset = frame.lineOffset.toInt();
-      _rememberedScrollOffsets[_selectedFilePath] = clampedOffset;
+      if (_isS3ObjectPreview) {
+        _sessionState.rememberedScrollOffsets['s3::$_selectedFilePath'] = clampedOffset;
+      } else {
+        _sessionState.rememberedScrollOffsets[_selectedFilePath] = clampedOffset;
+      }
       setState(() {
         _currentFrame = frame;
         _decodedImage = image;
@@ -259,18 +370,23 @@ class _SecureCodeViewState extends State<SecureCodeView> {
 
     final targetOffset = (_lineOffset + lineDelta).clamp(0, maxOffset);
     if (targetOffset != _lineOffset) {
-      _rememberedScrollOffsets[_selectedFilePath] = targetOffset;
+      if (_isS3ObjectPreview) {
+        _sessionState.rememberedScrollOffsets['s3::$_selectedFilePath'] = targetOffset;
+      } else {
+        _sessionState.rememberedScrollOffsets[_selectedFilePath] = targetOffset;
+      }
       _renderCurrentViewport(newOffset: targetOffset, size: size);
     }
   }
 
   void _onSelectFile(String path) {
-    _rememberedScrollOffsets[_selectedFilePath] = _lineOffset;
-    _rememberedFilePath = path;
-    final restoredOffset = _rememberedScrollOffsets[path] ?? 0;
+    _sessionState.rememberedScrollOffsets[_selectedFilePath] = _lineOffset;
+    _sessionState.rememberedFilePath = path;
+    final restoredOffset = _sessionState.rememberedScrollOffsets[path] ?? 0;
     setState(() {
       _selectedFilePath = path;
       _directCode = null;
+      _isS3ObjectPreview = false;
       _lineOffset = restoredOffset;
       _isLoading = true;
     });
@@ -527,7 +643,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     return Column(
       children: [
         // Vault file selector strip
-        if (_directCode == null)
+        if (_directCode == null && !_isS3ObjectPreview)
           _buildVaultFileBar(
             barBg: barBg,
             borderColor: borderColor,
@@ -570,7 +686,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
 
               if (_errorMessage != null) {
                 return Center(
-                  child: Padding(
+                  child: SingleChildScrollView(
                     padding: const EdgeInsets.all(24.0),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
@@ -586,6 +702,8 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                         Text(
                           _errorMessage!,
                           textAlign: TextAlign.center,
+                          maxLines: 8,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: isDark ? Colors.white70 : Colors.black87,
                             fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
