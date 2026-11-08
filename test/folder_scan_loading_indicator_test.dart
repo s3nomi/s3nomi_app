@@ -302,7 +302,6 @@ void main() {
         ),
       );
       expect(session.addBucket(name: 'gamma-bucket'), isTrue);
-      expect(session.addBucket(name: 'delta-bucket'), isTrue);
       expect(session.selectBucket(name: 'alpha-bucket'), isTrue);
 
       await tester.pumpWidget(S3nomiApp(session: session));
@@ -323,13 +322,29 @@ void main() {
       expect(find.text('beta_report.pdf'), findsOneWidget);
       expect(find.text('alpha_secret.txt'), findsNothing);
 
-      // Delete delta-bucket in MaterialShell (test CANCEL then DELETE)
-      await tester.tap(find.byKey(const Key('dropdown_bucket')));
+      // Add delta-bucket via btn_add_bucket dialog in MaterialShell (test validation + duplicate + confirm)
+      await tester.tap(find.byKey(const Key('btn_add_bucket')));
       await tester.pumpAndSettleAsync();
-      await tester.tap(find.text('delta-bucket').last);
+      expect(find.byKey(const Key('dialog_add_bucket')), findsOneWidget);
+      await tester.enterText(find.byKey(const Key('input_new_bucket_name')), 'INVALID_BUCKET!');
+      await tester.tap(find.byKey(const Key('btn_confirm_add_bucket')));
       await tester.pumpAndSettleAsync();
+      expect(find.byKey(const Key('dialog_add_bucket')), findsOneWidget);
+
+      await tester.enterText(find.byKey(const Key('input_new_bucket_name')), 'alpha-bucket');
+      await tester.tap(find.byKey(const Key('btn_confirm_add_bucket')));
+      await tester.pumpAndSettleAsync();
+      expect(find.textContaining('already exists'), findsOneWidget);
+
+      await tester.enterText(find.byKey(const Key('input_new_bucket_name')), 'delta-bucket');
+      await tester.tap(find.byKey(const Key('btn_confirm_add_bucket')));
+      await tester.pump();
+      expect(find.byKey(const Key('snackbar_bucket_added')), findsOneWidget);
+      await tester.pumpAndSettleAsync();
+      expect(session.currentBucket(), equals('delta-bucket'));
       expect(find.text('beta_report.pdf'), findsNothing);
 
+      // Delete delta-bucket in MaterialShell (test CANCEL then DELETE)
       await tester.tap(find.byKey(const Key('btn_delete_bucket')));
       await tester.pumpAndSettleAsync();
       expect(find.byKey(const Key('dialog_delete_bucket')), findsOneWidget);

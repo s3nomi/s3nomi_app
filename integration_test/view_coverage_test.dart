@@ -154,14 +154,31 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
 
-      // 6. Multi-Bucket Isolation, Switching & Bucket Deletion
-      expect(session.addBucket(name: 'secondary-bucket'), isTrue);
-      expect(session.selectBucket(name: 'driver-bucket'), isTrue);
-      await tester.tap(find.byKey(const Key('nav_explorer')));
+      // 6. Multi-Bucket Isolation, Switching & Bucket Deletion via Shell UI
+      final addBucketBtn = find.byKey(const Key('btn_add_bucket'));
+      expect(addBucketBtn, findsOneWidget);
+      await tester.ensureVisible(addBucketBtn);
+      await tester.tap(addBucketBtn);
       await tester.pumpAndSettle();
+      expect(find.byKey(const Key('dialog_add_bucket')), findsOneWidget);
+      await tester.enterText(find.byKey(const Key('input_new_bucket_name')), 'secondary-bucket');
+      await tester.tap(find.byKey(const Key('btn_confirm_add_bucket')));
+      await tester.pump();
+      expect(find.byKey(const Key('snackbar_bucket_added')), findsOneWidget);
+      await tester.pumpAndSettle();
+      expect(session.currentBucket(), equals('secondary-bucket'));
+      expect(find.text('confidential_document.txt'), findsNothing);
 
+      // Switch back to driver-bucket and then to secondary-bucket via dropdown_bucket
       final bucketDropdown = find.byKey(const Key('dropdown_bucket'));
       expect(bucketDropdown, findsOneWidget);
+      await tester.tap(bucketDropdown);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('driver-bucket').last);
+      await tester.pumpAndSettle();
+      expect(session.currentBucket(), equals('driver-bucket'));
+      expect(find.text('confidential_document.txt'), findsOneWidget);
+
       await tester.tap(bucketDropdown);
       await tester.pumpAndSettle();
       await tester.tap(find.text('secondary-bucket').last);

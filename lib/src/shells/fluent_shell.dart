@@ -292,6 +292,12 @@ class _FluentShellState extends State<FluentShell> {
               },
             ),
           ),
+          const SizedBox(width: 4),
+          IconButton(
+            key: const Key('btn_add_bucket'),
+            icon: const Icon(FluentIcons.add, size: 16),
+            onPressed: () => _showAddBucketDialog(homeContext),
+          ),
           if (buckets.length > 1) ...[
             const SizedBox(width: 4),
             IconButton(
@@ -301,6 +307,95 @@ class _FluentShellState extends State<FluentShell> {
             ),
           ],
         ],
+      ),
+    );
+  }
+
+  void _showAddBucketDialog(BuildContext homeContext) {
+    String currentInput = '';
+    String? errorMessage;
+    showDialog(
+      context: homeContext,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => ContentDialog(
+          key: const Key('dialog_add_bucket'),
+          title: const Text('Add Storage Bucket'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Buckets are provisioned lazily on s3nomi upon the first object upload.',
+              ),
+              const SizedBox(height: 12),
+              TextBox(
+                key: const Key('input_new_bucket_name'),
+                autofocus: true,
+                placeholder: 'e.g. archive-vault',
+                onChanged: (val) {
+                  currentInput = val;
+                  if (errorMessage != null) {
+                    setDialogState(() => errorMessage = null);
+                  }
+                },
+              ),
+              if (errorMessage != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  errorMessage!,
+                  key: const Key('text_add_bucket_error'),
+                  style: TextStyle(color: Colors.red, fontSize: 12),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            Button(
+              key: const Key('btn_cancel_add_bucket'),
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('CANCEL'),
+            ),
+            FilledButton(
+              key: const Key('btn_confirm_add_bucket'),
+              onPressed: () {
+                final candidate = currentInput.trim();
+                try {
+                  validateBucketName(name: candidate);
+                } catch (e) {
+                  setDialogState(() {
+                    errorMessage = e.toString().replaceAll('AnyhowException(', '').replaceAll(')', '');
+                  });
+                  return;
+                }
+                if (widget.session.listBuckets().contains(candidate)) {
+                  setDialogState(() {
+                    errorMessage = 'Bucket "$candidate" already exists';
+                  });
+                  return;
+                }
+                Navigator.of(ctx).pop();
+                if (widget.session.addBucket(name: candidate)) {
+                  setState(() {
+                    _inspectingItem = null;
+                    _selectedBucket = widget.session.currentBucket();
+                  });
+                  if (mounted) {
+                    ScaffoldMessenger.of(homeContext)
+                      ..removeCurrentSnackBar()
+                      ..showSnackBar(
+                        SnackBar(
+                          key: const Key('snackbar_bucket_added'),
+                          content: Text('Bucket "$candidate" added'),
+                        ),
+                      );
+                    AppAccessibility.announce(homeContext, 'Bucket $candidate added');
+                  }
+                }
+              },
+              child: const Text('ADD'),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -340,6 +435,19 @@ class _FluentShellState extends State<FluentShell> {
                     );
                   AppAccessibility.announce(homeContext, 'Bucket $bucketName deleted');
                 }
+              } else if (mounted) {
+                ScaffoldMessenger.of(homeContext)
+                  ..removeCurrentSnackBar()
+                  ..showSnackBar(
+                    SnackBar(
+                      key: const Key('snackbar_bucket_delete_error'),
+                      content: Text('Failed to delete bucket "$bucketName" on gateway'),
+                    ),
+                  );
+                AppAccessibility.announce(
+                  homeContext,
+                  'Failed to delete bucket $bucketName on gateway',
+                );
               }
             },
             child: const Text('DELETE'),

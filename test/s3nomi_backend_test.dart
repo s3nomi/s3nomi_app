@@ -156,5 +156,80 @@ void main() {
       final downloadedBytes = File(savedPath).readAsBytesSync();
       expect(downloadedBytes, equals(originalData));
     });
+
+    test('lazy bucket provisioning, 404 NoSuchBucket empty listing, PutObject materialization, and deleteBucket object cleanup on live s3nomi', () async {
+      final session = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: fixture.credentials.endpoint,
+          tenant: fixture.credentials.tenant,
+          bucket: fixture.credentials.bucket,
+          accessKey: fixture.credentials.accessKey,
+          secretKey: fixture.credentials.secretKey,
+          passphrase: 'MasterVaultPassphrase!2026',
+        ),
+      );
+
+      // 1. Add a lazy bucket; s3nomi does not support PUT /{bucket} (501 NotImplemented),
+      //    so addBucket registers it locally and switches to it without error.
+      expect(session.addBucket(name: 'lazy-secondary-vault'), isTrue);
+      expect(session.currentBucket(), equals('lazy-secondary-vault'));
+
+      // 2. Streaming ListObjectsV2 against the unmaterialized bucket (which returns HTTP 404 NoSuchBucket
+      //    on s3nomi before the first PutObject) must complete cleanly with 0 pages and 0 errors.
+      session.beginObjectSync();
+      var streamedPages = 0;
+      await for (final page in streamGatewayObjects(source: session.objectStreamSource())) {
+        streamedPages++;
+        session.applyObjectPage(page: page);
+      }
+      session.finishObjectSync(complete: true);
+      expect(streamedPages, equals(0));
+      expect(session.listObjects(), isEmpty);
+
+      // 3. Uploading the first object lazily provisions and materializes 'lazy-secondary-vault' on s3nomi.
+      final secretBytes = utf8.encode('Lazy bucket provisioned on first PutObject!');
+      final uploaded = await session.uploadObject(
+        key: 'nested/lazy_secret.txt',
+        rawBytes: secretBytes,
+      );
+      expect(uploaded.key, equals('nested/lazy_secret.txt'));
+
+      // Verify ListBuckets on s3nomi now includes 'lazy-secondary-vault'
+      final metaAfterUpload = await session.fetchGatewayMetadata();
+      expect(metaAfterUpload.buckets, contains('lazy-secondary-vault'));
+
+      // Verify download & decryption from the newly materialized bucket
+      final decPayload = await session.downloadObjectToPayload(key: 'nested/lazy_secret.txt');
+      expect(decPayload.intoBytes(), equals(secretBytes));
+
+      // 4. Delete 'lazy-secondary-vault': since s3nomi returns 501 NotImplemented for DELETE /{bucket},
+      //    deleteBucket must list and delete all objects inside 'lazy-secondary-vault' on the gateway,
+      //    switch back to the primary bucket, and prevent applyGatewaySnapshot from resurrecting it.
+      expect(session.deleteBucket(name: 'lazy-secondary-vault'), isTrue);
+      expect(session.currentBucket(), equals(fixture.credentials.bucket));
+      expect(session.listBuckets(), isNot(contains('lazy-secondary-vault')));
+
+      final metaAfterDelete = await session.fetchGatewayMetadata();
+      session.applyGatewaySnapshot(snapshot: metaAfterDelete);
+      expect(
+        session.listBuckets(),
+        isNot(contains('lazy-secondary-vault')),
+        reason: 'Deleted bucket must not be resurrected by ListBuckets snapshot sync',
+      );
+
+      // 5. Re-adding 'lazy-secondary-vault' and streaming its remote listing from s3nomi confirms
+      //    that 'nested/lazy_secret.txt' was genuinely deleted from the gateway.
+      expect(session.addBucket(name: 'lazy-secondary-vault'), isTrue);
+      session.beginObjectSync();
+      await for (final page in streamGatewayObjects(source: session.objectStreamSource())) {
+        session.applyObjectPage(page: page);
+      }
+      session.finishObjectSync(complete: true);
+      expect(
+        session.listObjects(),
+        isEmpty,
+        reason: 'All remote objects in deleted bucket must have been purged from s3nomi',
+      );
+    });
   });
 }

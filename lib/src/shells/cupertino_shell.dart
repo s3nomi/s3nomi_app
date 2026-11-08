@@ -376,6 +376,17 @@ class _CupertinoShellState extends State<CupertinoShell> {
               },
             ),
           ),
+          const SizedBox(width: 4),
+          CupertinoButton(
+            key: const Key('btn_add_bucket'),
+            padding: const EdgeInsets.all(4),
+            minimumSize: const Size(28, 28),
+            onPressed: () => _showAddBucketDialog(homeContext),
+            child: const Icon(
+              CupertinoIcons.add_circled,
+              size: 18,
+            ),
+          ),
           if (buckets.length > 1) ...[
             const SizedBox(width: 4),
             CupertinoButton(
@@ -391,6 +402,96 @@ class _CupertinoShellState extends State<CupertinoShell> {
             ),
           ],
         ],
+      ),
+    );
+  }
+
+  void _showAddBucketDialog(BuildContext homeContext) {
+    String currentInput = '';
+    String? errorMessage;
+    showCupertinoDialog(
+      context: homeContext,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => CupertinoAlertDialog(
+          key: const Key('dialog_add_bucket'),
+          title: const Text('Add Storage Bucket'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(height: 8),
+              const Text(
+                'Buckets are provisioned lazily on s3nomi upon the first object upload.',
+              ),
+              const SizedBox(height: 12),
+              CupertinoTextField(
+                key: const Key('input_new_bucket_name'),
+                autofocus: true,
+                placeholder: 'e.g. archive-vault',
+                onChanged: (val) {
+                  currentInput = val;
+                  if (errorMessage != null) {
+                    setDialogState(() => errorMessage = null);
+                  }
+                },
+              ),
+              if (errorMessage != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  errorMessage!,
+                  key: const Key('text_add_bucket_error'),
+                  style: const TextStyle(color: CupertinoColors.systemRed, fontSize: 12),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            CupertinoDialogAction(
+              key: const Key('btn_cancel_add_bucket'),
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('CANCEL'),
+            ),
+            CupertinoDialogAction(
+              key: const Key('btn_confirm_add_bucket'),
+              isDefaultAction: true,
+              onPressed: () {
+                final candidate = currentInput.trim();
+                try {
+                  validateBucketName(name: candidate);
+                } catch (e) {
+                  setDialogState(() {
+                    errorMessage = e.toString().replaceAll('AnyhowException(', '').replaceAll(')', '');
+                  });
+                  return;
+                }
+                if (widget.session.listBuckets().contains(candidate)) {
+                  setDialogState(() {
+                    errorMessage = 'Bucket "$candidate" already exists';
+                  });
+                  return;
+                }
+                Navigator.of(ctx).pop();
+                if (widget.session.addBucket(name: candidate)) {
+                  setState(() {
+                    _inspectingItem = null;
+                    _selectedBucket = widget.session.currentBucket();
+                  });
+                  if (mounted) {
+                    ScaffoldMessenger.of(homeContext)
+                      ..removeCurrentSnackBar()
+                      ..showSnackBar(
+                        SnackBar(
+                          key: const Key('snackbar_bucket_added'),
+                          content: Text('Bucket "$candidate" added'),
+                        ),
+                      );
+                    AppAccessibility.announce(homeContext, 'Bucket $candidate added');
+                  }
+                }
+              },
+              child: const Text('ADD'),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -431,6 +532,19 @@ class _CupertinoShellState extends State<CupertinoShell> {
                     );
                   AppAccessibility.announce(homeContext, 'Bucket $bucketName deleted');
                 }
+              } else if (mounted) {
+                ScaffoldMessenger.of(homeContext)
+                  ..removeCurrentSnackBar()
+                  ..showSnackBar(
+                    SnackBar(
+                      key: const Key('snackbar_bucket_delete_error'),
+                      content: Text('Failed to delete bucket "$bucketName" on gateway'),
+                    ),
+                  );
+                AppAccessibility.announce(
+                  homeContext,
+                  'Failed to delete bucket $bucketName on gateway',
+                );
               }
             },
             child: const Text('DELETE'),
