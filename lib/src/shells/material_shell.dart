@@ -347,7 +347,8 @@ class _MaterialShellState extends State<MaterialShell> {
   }
 
   void _showAddBucketDialog(BuildContext homeContext) {
-    String currentInput = '';
+    final controller = TextEditingController();
+    final inputFocusNode = FocusNode();
     String? errorMessage;
     showDialog(
       context: homeContext,
@@ -365,20 +366,28 @@ class _MaterialShellState extends State<MaterialShell> {
               const SizedBox(height: 12),
               TextField(
                 key: const Key('input_new_bucket_name'),
+                controller: controller,
+                focusNode: inputFocusNode,
                 autofocus: true,
-                decoration: InputDecoration(
+                decoration: const InputDecoration(
                   labelText: 'Bucket Name',
                   hintText: 'e.g. archive-vault',
-                  border: const OutlineInputBorder(),
-                  errorText: errorMessage,
+                  border: OutlineInputBorder(),
                 ),
-                onChanged: (val) {
-                  currentInput = val;
+                onChanged: (_) {
                   if (errorMessage != null) {
                     setDialogState(() => errorMessage = null);
                   }
                 },
               ),
+              if (errorMessage != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  errorMessage!,
+                  key: const Key('text_add_bucket_error'),
+                  style: TextStyle(color: Theme.of(ctx).colorScheme.error, fontSize: 12),
+                ),
+              ],
             ],
           ),
           actions: [
@@ -390,19 +399,21 @@ class _MaterialShellState extends State<MaterialShell> {
             ElevatedButton(
               key: const Key('btn_confirm_add_bucket'),
               onPressed: () {
-                final candidate = currentInput.trim();
+                final candidate = controller.text.trim();
                 try {
                   validateBucketName(name: candidate);
                 } catch (e) {
                   setDialogState(() {
                     errorMessage = e.toString().replaceAll('AnyhowException(', '').replaceAll(')', '');
                   });
+                  inputFocusNode.requestFocus();
                   return;
                 }
                 if (widget.session.listBuckets().contains(candidate)) {
                   setDialogState(() {
                     errorMessage = 'Bucket "$candidate" already exists';
                   });
+                  inputFocusNode.requestFocus();
                   return;
                 }
                 Navigator.of(ctx).pop();

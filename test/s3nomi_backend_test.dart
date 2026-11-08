@@ -286,6 +286,46 @@ void main() {
       expect(status.spoolMaxBytes, greaterThan(BigInt.zero));
       expect(validLazySession.getQuotaInfo().totalBytes, greaterThan(BigInt.zero));
       expect(validLazySession.currentBucket(), equals('brand-new-unmaterialized-bucket'));
+
+      // 4. Underscored s3nomi bucket names ('b_test', 'vault_1') are accepted by validateBucketName,
+      //    addBucket, s3nomi-onboard, and preserved from live s3nomi ListBuckets in verifyAndConnect
+      //    and applyGatewaySnapshot, while reserved names ('__batch__', '__system__') are rejected.
+      expect(() => validateBucketName(name: 'b_test'), returnsNormally);
+      expect(() => validateBucketName(name: 'vault_1'), returnsNormally);
+      expect(() => validateBucketName(name: '__batch__'), throwsA(anything));
+      expect(() => validateBucketName(name: '__system__'), throwsA(anything));
+      expect(validLazySession.addBucket(name: '__batch__'), isFalse);
+      expect(validLazySession.addBucket(name: '__system__'), isFalse);
+      expect(validLazySession.addBucket(name: 'vault_1'), isTrue);
+      expect(validLazySession.currentBucket(), equals('vault_1'));
+
+      final onboardedUnderscore = await fixture.onboardTenant(
+        'tenant_underscore',
+        'vault_1',
+        quotaGb: 10,
+      );
+      expect(onboardedUnderscore.bucket, equals('vault_1'));
+
+      // Connecting with an empty bucket discovers 'b_test' (provisioned via s3nomi-onboard) from
+      // live s3nomi ListBuckets without dropping it in verifyAndConnect or applyGatewaySnapshot.
+      final discoverySession = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: fixture.credentials.endpoint,
+          tenant: fixture.credentials.tenant,
+          bucket: '',
+          accessKey: fixture.credentials.accessKey,
+          secretKey: fixture.credentials.secretKey,
+          passphrase: 'MasterVaultPassphrase!2026',
+        ),
+      );
+      final discoveryStatus = await discoverySession.verifyAndConnect();
+      expect(discoveryStatus.isConnected, isTrue);
+      expect(discoverySession.listBuckets(), contains('b_test'));
+
+      final snapshot = await discoverySession.fetchGatewayMetadata();
+      expect(snapshot.buckets, contains('b_test'));
+      discoverySession.applyGatewaySnapshot(snapshot: snapshot);
+      expect(discoverySession.listBuckets(), contains('b_test'));
     });
   });
 }

@@ -163,7 +163,22 @@ class S3nomiTestFixture {
     final spoolDir = Directory('${runDir.path}/spool')..createSync();
     final dbPath = '${runDir.path}/s3nomi.db';
 
-    // 1. Onboard tenant
+    // 1. Onboard tenant (including an underscored s3nomi bucket 'b_test' and the primary bucket)
+    final onboardUnderscoreRes = await Process.run(onboardBin, [
+      '--db',
+      dbPath,
+      '--tenant',
+      tenant,
+      '--bucket',
+      'b_test',
+      '--quota-gb',
+      '10',
+    ]);
+    if (onboardUnderscoreRes.exitCode != 0) {
+      await _releaseDevnetLock();
+      throw StateError('Onboard b_test failed: ${onboardUnderscoreRes.stderr}');
+    }
+
     final onboardRes = await Process.run(onboardBin, [
       '--db',
       dbPath,
@@ -198,56 +213,69 @@ class S3nomiTestFixture {
     );
 
     // 2. Launch s3nomi daemon with OS-level file redirection to eliminate pipe deadlocks
+    //    (retry up to 3 times if LocalDevnet::start encounters a transient UDP port bind collision)
     final logFile = File('${runDir.path}/server.log');
-
-    _serverProcess = await Process.start(
-      'bash',
-      [
-        '-c',
-        'exec "\$0" "\$@" > "${logFile.path}" 2>&1',
-        s3nomiBin,
-        '--bind',
-        '127.0.0.1:$port',
-        '--db',
-        dbPath,
-        '--spool-dir',
-        spoolDir.path,
-        '--max-spool-gb',
-        '20',
-        '--upload-workers',
-        '2',
-        '--download-workers',
-        '4',
-        '--commit-batch-size',
-        '5',
-        '--commit-window-ms',
-        '100',
-        '--devnet',
-        '--log-level',
-        's3nomi=debug,ant_core=info,s3s=info,warn',
-      ],
-    );
-
-    // 3. Poll health
     final client = HttpClient();
-    final start = DateTime.now();
     var isHealthy = false;
 
-    while (DateTime.now().difference(start).inSeconds < 45) {
-      try {
-        final req = await client.getUrl(Uri.parse('http://127.0.0.1:$port/metrics'));
-        final resp = await req.close();
-        if (resp.statusCode == 200) {
-          final body = await resp.transform(utf8.decoder).join();
-          if (body.contains('s3nomi_spool_max_bytes')) {
-            isHealthy = true;
-            break;
+    for (var attempt = 1; attempt <= 3 && !isHealthy; attempt++) {
+      var exitedEarly = false;
+      _serverProcess = await Process.start(
+        'bash',
+        [
+          '-c',
+          'exec "\$0" "\$@" > "${logFile.path}" 2>&1',
+          s3nomiBin,
+          '--bind',
+          '127.0.0.1:$port',
+          '--db',
+          dbPath,
+          '--spool-dir',
+          spoolDir.path,
+          '--max-spool-gb',
+          '20',
+          '--upload-workers',
+          '2',
+          '--download-workers',
+          '4',
+          '--commit-batch-size',
+          '5',
+          '--commit-window-ms',
+          '100',
+          '--devnet',
+          '--log-level',
+          's3nomi=debug,ant_core=info,s3s=info,warn',
+        ],
+      );
+      _serverProcess!.exitCode.then((_) {
+        exitedEarly = true;
+      });
+
+      // 3. Poll health
+      final start = DateTime.now();
+      while (DateTime.now().difference(start).inSeconds < 45 && !exitedEarly) {
+        try {
+          final req = await client.getUrl(Uri.parse('http://127.0.0.1:$port/metrics'));
+          final resp = await req.close();
+          if (resp.statusCode == 200) {
+            final body = await resp.transform(utf8.decoder).join();
+            if (body.contains('s3nomi_spool_max_bytes')) {
+              isHealthy = true;
+              break;
+            }
           }
+        } catch (_) {
+          // Retry
         }
-      } catch (_) {
-        // Retry
+        await Future.delayed(const Duration(milliseconds: 300));
       }
-      await Future.delayed(const Duration(milliseconds: 300));
+
+      if (!isHealthy && attempt < 3) {
+        try {
+          await Process.run('killall', ['-9', 'anvil']);
+        } catch (_) {}
+        await Future.delayed(const Duration(milliseconds: 500));
+      }
     }
     client.close();
 

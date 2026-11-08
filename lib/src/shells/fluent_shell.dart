@@ -312,7 +312,8 @@ class _FluentShellState extends State<FluentShell> {
   }
 
   void _showAddBucketDialog(BuildContext homeContext) {
-    String currentInput = '';
+    final controller = TextEditingController();
+    final inputFocusNode = FocusNode();
     String? errorMessage;
     showDialog(
       context: homeContext,
@@ -330,10 +331,11 @@ class _FluentShellState extends State<FluentShell> {
               const SizedBox(height: 12),
               TextBox(
                 key: const Key('input_new_bucket_name'),
+                controller: controller,
+                focusNode: inputFocusNode,
                 autofocus: true,
                 placeholder: 'e.g. archive-vault',
-                onChanged: (val) {
-                  currentInput = val;
+                onChanged: (_) {
                   if (errorMessage != null) {
                     setDialogState(() => errorMessage = null);
                   }
@@ -358,19 +360,21 @@ class _FluentShellState extends State<FluentShell> {
             FilledButton(
               key: const Key('btn_confirm_add_bucket'),
               onPressed: () {
-                final candidate = currentInput.trim();
+                final candidate = controller.text.trim();
                 try {
                   validateBucketName(name: candidate);
                 } catch (e) {
                   setDialogState(() {
                     errorMessage = e.toString().replaceAll('AnyhowException(', '').replaceAll(')', '');
                   });
+                  inputFocusNode.requestFocus();
                   return;
                 }
                 if (widget.session.listBuckets().contains(candidate)) {
                   setDialogState(() {
                     errorMessage = 'Bucket "$candidate" already exists';
                   });
+                  inputFocusNode.requestFocus();
                   return;
                 }
                 Navigator.of(ctx).pop();

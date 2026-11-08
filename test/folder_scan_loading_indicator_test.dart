@@ -206,16 +206,16 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Switch bucket externally and trigger parent rebuild
-      session.addBucket(name: 'switched-vault');
+      // Switch bucket externally to an underscored s3nomi bucket and trigger parent rebuild
+      session.addBucket(name: 'vault_primary');
       setHostState(() {});
       await tester.pumpAndSettle();
 
       final bucketField = tester.widget<TextField>(find.byKey(const Key('input_bucket')));
-      expect(bucketField.controller?.text, equals('switched-vault'));
+      expect(bucketField.controller?.text, equals('vault_primary'));
 
-      // Enter an invalid bucket name and attempt to connect
-      await tester.enterText(find.byKey(const Key('input_bucket')), 'INVALID_BUCKET!');
+      // Enter a reserved s3nomi bucket name ('__batch__') and attempt to connect
+      await tester.enterText(find.byKey(const Key('input_bucket')), '__batch__');
       await tester.ensureVisible(find.byKey(const Key('btn_connect')));
       await tester.tap(find.byKey(const Key('btn_connect')));
       await tester.pumpAndSettle();
@@ -224,9 +224,9 @@ void main() {
       expect(find.textContaining('Invalid bucket configuration'), findsOneWidget);
       expect(connectedCount, equals(0));
 
-      // Fix bucket name, keep credentials empty -> must reject missing S3 credentials
+      // Fix bucket name to underscored 'vault_primary', keep credentials empty -> must reject missing S3 credentials
       await tester.ensureVisible(find.byKey(const Key('input_bucket')));
-      await tester.enterText(find.byKey(const Key('input_bucket')), 'switched-vault');
+      await tester.enterText(find.byKey(const Key('input_bucket')), 'vault_primary');
       await tester.ensureVisible(find.byKey(const Key('btn_connect')));
       await tester.tap(find.byKey(const Key('btn_connect')));
       await tester.pumpAndSettle();
@@ -337,11 +337,11 @@ void main() {
       expect(find.text('beta_report.pdf'), findsOneWidget);
       expect(find.text('alpha_secret.txt'), findsNothing);
 
-      // Add delta-bucket via btn_add_bucket dialog in MaterialShell (test validation + duplicate + confirm)
+      // Add delta_bucket via btn_add_bucket dialog in MaterialShell (test validation + duplicate + confirm)
       await tester.tap(find.byKey(const Key('btn_add_bucket')));
       await tester.pumpAndSettleAsync();
       expect(find.byKey(const Key('dialog_add_bucket')), findsOneWidget);
-      await tester.enterText(find.byKey(const Key('input_new_bucket_name')), 'INVALID_BUCKET!');
+      await tester.enterText(find.byKey(const Key('input_new_bucket_name')), '__batch__');
       await tester.tap(find.byKey(const Key('btn_confirm_add_bucket')));
       await tester.pumpAndSettleAsync();
       expect(find.byKey(const Key('dialog_add_bucket')), findsOneWidget);
@@ -351,21 +351,21 @@ void main() {
       await tester.pumpAndSettleAsync();
       expect(find.textContaining('already exists'), findsOneWidget);
 
-      await tester.enterText(find.byKey(const Key('input_new_bucket_name')), 'delta-bucket');
+      await tester.enterText(find.byKey(const Key('input_new_bucket_name')), 'delta_bucket');
       await tester.tap(find.byKey(const Key('btn_confirm_add_bucket')));
       await tester.pump();
       expect(find.byKey(const Key('snackbar_bucket_added')), findsOneWidget);
       await tester.pumpAndSettleAsync();
-      expect(session.currentBucket(), equals('delta-bucket'));
+      expect(session.currentBucket(), equals('delta_bucket'));
       expect(find.text('beta_report.pdf'), findsNothing);
 
-      // Delete delta-bucket in MaterialShell (test CANCEL then DELETE)
+      // Delete delta_bucket in MaterialShell (test CANCEL then DELETE)
       await tester.tap(find.byKey(const Key('btn_delete_bucket')));
       await tester.pumpAndSettleAsync();
       expect(find.byKey(const Key('dialog_delete_bucket')), findsOneWidget);
       await tester.tap(find.byKey(const Key('btn_cancel_delete_bucket')));
       await tester.pumpAndSettleAsync();
-      expect(session.listBuckets().contains('delta-bucket'), isTrue);
+      expect(session.listBuckets().contains('delta_bucket'), isTrue);
 
       await tester.tap(find.byKey(const Key('btn_delete_bucket')));
       await tester.pumpAndSettleAsync();
@@ -373,7 +373,7 @@ void main() {
       await tester.pump();
       expect(find.byKey(const Key('snackbar_bucket_deleted')), findsOneWidget);
       await tester.pumpAndSettleAsync();
-      expect(session.listBuckets().contains('delta-bucket'), isFalse);
+      expect(session.listBuckets().contains('delta_bucket'), isFalse);
       expect(session.currentBucket(), equals('alpha-bucket'));
       expect(find.text('alpha_secret.txt'), findsOneWidget);
 

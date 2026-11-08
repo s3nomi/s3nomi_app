@@ -407,7 +407,8 @@ class _CupertinoShellState extends State<CupertinoShell> {
   }
 
   void _showAddBucketDialog(BuildContext homeContext) {
-    String currentInput = '';
+    final controller = TextEditingController();
+    final inputFocusNode = FocusNode();
     String? errorMessage;
     showCupertinoDialog(
       context: homeContext,
@@ -425,10 +426,11 @@ class _CupertinoShellState extends State<CupertinoShell> {
               const SizedBox(height: 12),
               CupertinoTextField(
                 key: const Key('input_new_bucket_name'),
+                controller: controller,
+                focusNode: inputFocusNode,
                 autofocus: true,
                 placeholder: 'e.g. archive-vault',
-                onChanged: (val) {
-                  currentInput = val;
+                onChanged: (_) {
                   if (errorMessage != null) {
                     setDialogState(() => errorMessage = null);
                   }
@@ -454,19 +456,21 @@ class _CupertinoShellState extends State<CupertinoShell> {
               key: const Key('btn_confirm_add_bucket'),
               isDefaultAction: true,
               onPressed: () {
-                final candidate = currentInput.trim();
+                final candidate = controller.text.trim();
                 try {
                   validateBucketName(name: candidate);
                 } catch (e) {
                   setDialogState(() {
                     errorMessage = e.toString().replaceAll('AnyhowException(', '').replaceAll(')', '');
                   });
+                  inputFocusNode.requestFocus();
                   return;
                 }
                 if (widget.session.listBuckets().contains(candidate)) {
                   setDialogState(() {
                     errorMessage = 'Bucket "$candidate" already exists';
                   });
+                  inputFocusNode.requestFocus();
                   return;
                 }
                 Navigator.of(ctx).pop();

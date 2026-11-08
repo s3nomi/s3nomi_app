@@ -168,22 +168,28 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
 
-      // 6. Multi-Bucket Isolation, Switching & Bucket Deletion via Shell UI
+      // 6. Multi-Bucket Isolation, Switching & Bucket Deletion via Shell UI (including underscored s3nomi bucket names)
       final addBucketBtn = find.byKey(const Key('btn_add_bucket'));
       expect(addBucketBtn, findsOneWidget);
       await tester.ensureVisible(addBucketBtn);
       await tester.tap(addBucketBtn);
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('dialog_add_bucket')), findsOneWidget);
-      await tester.enterText(find.byKey(const Key('input_new_bucket_name')), 'secondary-bucket');
+      await tester.enterText(find.byKey(const Key('input_new_bucket_name')), '__batch__');
+      await tester.tap(find.byKey(const Key('btn_confirm_add_bucket')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('dialog_add_bucket')), findsOneWidget);
+
+      await tester.enterText(find.byKey(const Key('input_new_bucket_name')), 'secondary_bucket_1');
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('btn_confirm_add_bucket')));
       await tester.pump();
       expect(find.byKey(const Key('snackbar_bucket_added')), findsOneWidget);
       await tester.pumpAndSettle();
-      expect(session.currentBucket(), equals('secondary-bucket'));
+      expect(session.currentBucket(), equals('secondary_bucket_1'));
       expect(find.text('confidential_document.txt'), findsNothing);
 
-      // Switch back to driver-bucket and then to secondary-bucket via dropdown_bucket
+      // Switch back to driver-bucket and then to secondary_bucket_1 via dropdown_bucket
       final bucketDropdown = find.byKey(const Key('dropdown_bucket'));
       expect(bucketDropdown, findsOneWidget);
       await tester.tap(bucketDropdown);
@@ -195,9 +201,9 @@ void main() {
 
       await tester.tap(bucketDropdown);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('secondary-bucket').last);
+      await tester.tap(find.text('secondary_bucket_1').last);
       await tester.pumpAndSettle();
-      expect(session.currentBucket(), equals('secondary-bucket'));
+      expect(session.currentBucket(), equals('secondary_bucket_1'));
       expect(find.text('confidential_document.txt'), findsNothing);
 
       final deleteBucketBtn = find.byKey(const Key('btn_delete_bucket'));
@@ -208,7 +214,7 @@ void main() {
       expect(find.byKey(const Key('dialog_delete_bucket')), findsOneWidget);
       await tester.tap(find.byKey(const Key('btn_cancel_delete_bucket')));
       await tester.pumpAndSettle();
-      expect(session.listBuckets().contains('secondary-bucket'), isTrue);
+      expect(session.listBuckets().contains('secondary_bucket_1'), isTrue);
 
       await tester.tap(deleteBucketBtn);
       await tester.pumpAndSettle();
