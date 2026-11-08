@@ -36,6 +36,12 @@ pub struct S3ObjectRecord {
 }
 
 #[derive(Debug, Clone, Default)]
+pub struct S3ObjectPage {
+    pub objects: Vec<S3ObjectRecord>,
+    pub next_continuation_token: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct PutObjectResult {
     pub key: String,
     pub etag: String,
@@ -550,6 +556,104 @@ impl S3HttpClient {
         Ok(all_records)
     }
 
+    pub fn list_objects_page(
+        &self,
+        bucket: &str,
+        continuation_token: Option<&str>,
+        max_keys: u32,
+    ) -> Result<S3ObjectPage, String> {
+        Ok(self
+            .fetch_list_objects_page(bucket, "", continuation_token, max_keys)?
+            .unwrap_or_default())
+    }
+
+    fn fetch_list_objects_page(
+        &self,
+        bucket: &str,
+        prefix: &str,
+        continuation_token: Option<&str>,
+        max_keys: u32,
+    ) -> Result<Option<S3ObjectPage>, String> {
+        let path = format!("/{}", uri_encode(bucket, false));
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(token) = continuation_token.filter(|t| !t.is_empty()) {
+            parts.push(format!("continuation-token={}", uri_encode(token, false)));
+        }
+        parts.push("list-type=2".to_string());
+        if max_keys > 0 {
+            parts.push(format!("max-keys={}", max_keys));
+        }
+        if !prefix.is_empty() {
+            parts.push(format!("prefix={}", uri_encode(prefix, false)));
+        }
+        // SigV4 requires canonical query params sorted by name.
+        parts.sort();
+        let query = parts.join("&");
+        let url = format!("{}{}?{}", self.endpoint, path, query);
+
+        // Retry transient network failures (interface switch, reset, timeout, SlowDown)
+        // for the current page, resuming from the last successful token.
+        const MAX_RETRIES: u32 = 3;
+        let mut attempt = 0u32;
+        let xml = loop {
+            // Re-sign on each attempt so the timestamp stays fresh.
+            let headers = self.sign_request("GET", &path, &query, &[], &[], None);
+            let result = self.client.get(&url).headers(headers).send();
+            let resp = match result {
+                Ok(r) => r,
+                Err(e) => {
+                    let transient = e.is_connect() || e.is_timeout() || e.is_request();
+                    if transient && attempt < MAX_RETRIES {
+                        attempt += 1;
+                        std::thread::sleep(Duration::from_millis(100 * (1 << (attempt - 1))));
+                        continue;
+                    }
+                    return Err(format!("S3 ListObjectsV2 failed: {}", e));
+                }
+            };
+
+            let status = resp.status();
+            if !status.is_success() {
+                let err_text = resp.text().unwrap_or_default();
+                if status.as_u16() == 404 || err_text.contains("NoSuchBucket") {
+                    // s3nomi provisions buckets lazily on first PutObject; an unmaterialized
+                    // bucket returns 404 NoSuchBucket on ListObjectsV2 and has no objects.
+                    return Ok(None);
+                }
+                let is_slow_down = status.as_u16() == 503
+                    || status.as_u16() == 429
+                    || err_text.contains("SlowDown")
+                    || err_text.contains("Rate limit")
+                    || err_text.contains("Server busy");
+                if is_slow_down && attempt < MAX_RETRIES {
+                    attempt += 1;
+                    std::thread::sleep(Duration::from_millis(100 * (1 << (attempt - 1))));
+                    continue;
+                }
+                return Err(format!("S3 ListObjectsV2 returned status {}: {}", status, err_text));
+            }
+
+            match resp.text() {
+                Ok(t) => break t,
+                Err(e) => {
+                    if attempt < MAX_RETRIES {
+                        attempt += 1;
+                        std::thread::sleep(Duration::from_millis(100 * (1 << (attempt - 1))));
+                        continue;
+                    }
+                    return Err(format!("Failed to parse response: {}", e));
+                }
+            }
+        };
+
+        let objects = parse_list_objects_xml(&xml, bucket)?;
+        let next_continuation_token = parse_next_continuation_token(&xml);
+        Ok(Some(S3ObjectPage {
+            objects,
+            next_continuation_token,
+        }))
+    }
+
     /// Lists objects one ListObjectsV2 page at a time, handing each parsed page to
     /// `on_page` so callers never need to buffer the whole catalog. Returning `Err`
     /// from `on_page` aborts the listing.
@@ -557,90 +661,39 @@ impl S3HttpClient {
     where
         F: FnMut(Vec<S3ObjectRecord>) -> Result<(), String>,
     {
-        let path = format!("/{}", uri_encode(bucket, false));
         let mut continuation: Option<String> = None;
         let mut seen_tokens: std::collections::HashSet<String> = std::collections::HashSet::new();
         // Hard cap on pages to guard against a misbehaving server looping forever.
         const MAX_PAGES: usize = 100_000;
 
         for _ in 0..MAX_PAGES {
-            // Query parameters must be sorted by name for SigV4:
-            // continuation-token < list-type < prefix.
-            let mut parts: Vec<String> = Vec::new();
-            if let Some(token) = &continuation {
-                parts.push(format!("continuation-token={}", uri_encode(token, false)));
-            }
-            parts.push("list-type=2".to_string());
-            if !prefix.is_empty() {
-                parts.push(format!("prefix={}", uri_encode(prefix, false)));
-            }
-            // SigV4 requires canonical query params sorted by name.
-            parts.sort();
-            let query = parts.join("&");
-            let url = format!("{}{}?{}", self.endpoint, path, query);
-
-            // Retry transient network failures (interface switch, reset, timeout, SlowDown)
-            // for the current page, resuming from the last successful token.
-            const MAX_RETRIES: u32 = 3;
-            let mut attempt = 0u32;
-            let xml = loop {
-                // Re-sign on each attempt so the timestamp stays fresh.
-                let headers = self.sign_request("GET", &path, &query, &[], &[], None);
-                let result = self.client.get(&url).headers(headers).send();
-                let resp = match result {
-                    Ok(r) => r,
-                    Err(e) => {
-                        let transient = e.is_connect() || e.is_timeout() || e.is_request();
-                        if transient && attempt < MAX_RETRIES {
-                            attempt += 1;
-                            std::thread::sleep(Duration::from_millis(100 * (1 << (attempt - 1))));
-                            continue;
-                        }
-                        return Err(format!("S3 ListObjectsV2 failed: {}", e));
-                    }
-                };
-
-                let status = resp.status();
-                if !status.is_success() {
-                    let err_text = resp.text().unwrap_or_default();
-                    if status.as_u16() == 404 || err_text.contains("NoSuchBucket") {
-                        // s3nomi provisions buckets lazily on first PutObject; an unmaterialized
-                        // bucket returns 404 NoSuchBucket on ListObjectsV2 and has no objects.
-                        return Ok(());
-                    }
-                    let is_slow_down = status.as_u16() == 503
-                        || status.as_u16() == 429
-                        || err_text.contains("SlowDown")
-                        || err_text.contains("Rate limit")
-                        || err_text.contains("Server busy");
-                    if is_slow_down && attempt < MAX_RETRIES {
-                        attempt += 1;
-                        std::thread::sleep(Duration::from_millis(100 * (1 << (attempt - 1))));
-                        continue;
-                    }
-                    return Err(format!("S3 ListObjectsV2 returned status {}: {}", status, err_text));
-                }
-
-                match resp.text() {
-                    Ok(t) => break t,
-                    Err(e) => {
-                        if attempt < MAX_RETRIES {
-                            attempt += 1;
-                            std::thread::sleep(Duration::from_millis(100 * (1 << (attempt - 1))));
-                            continue;
-                        }
-                        return Err(format!("Failed to parse response: {}", e));
-                    }
-                }
+            let Some(page) = self.fetch_list_objects_page(bucket, prefix, continuation.as_deref(), 0)? else {
+                return Ok(());
             };
-            on_page(parse_list_objects_xml(&xml, bucket)?)?;
+            on_page(page.objects)?;
 
-            match parse_next_continuation_token(&xml) {
+            match page.next_continuation_token {
                 Some(next) if seen_tokens.insert(next.clone()) => continuation = Some(next),
                 _ => return Ok(()),
             }
         }
         Err("S3 ListObjectsV2 exceeded maximum page count".to_string())
+    }
+
+    pub fn fetch_metrics(&self, metrics_token: Option<&str>) -> Result<(u16, String), String> {
+        let url = format!("{}/metrics", self.endpoint);
+        let mut req = self.client.get(&url).timeout(Duration::from_secs(5));
+        if let Some(token) = metrics_token.map(str::trim).filter(|t| !t.is_empty()) {
+            if let Ok(val) = HeaderValue::from_str(&format!("Bearer {}", token)) {
+                req = req.header(reqwest::header::AUTHORIZATION, val);
+            }
+        }
+        let resp = req
+            .send()
+            .map_err(|e| format!("Metrics request failed: {}", e))?;
+        let status = resp.status().as_u16();
+        let body = resp.text().unwrap_or_default();
+        Ok((status, body))
     }
 
     pub fn list_buckets(&self) -> Result<Vec<String>, String> {
@@ -1128,6 +1181,7 @@ pub(crate) mod tests {
                     let status_text = match status {
                         200 => "200 OK",
                         204 => "204 No Content",
+                        401 => "401 Unauthorized",
                         403 => "403 Forbidden",
                         404 => "404 Not Found",
                         409 => "409 Conflict",
@@ -1576,6 +1630,79 @@ pub(crate) mod tests {
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].key, "folder/item.txt");
         assert_eq!(records[1].key, "folder/report..v2.txt");
+    }
+
+    #[test]
+    fn test_s3_client_list_objects_page_and_fetch_metrics() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let mut captured = Vec::new();
+            for step in 0..5 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                captured.push(req.clone());
+                let (status, body) = match step {
+                    0 => (
+                        "200 OK",
+                        "<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>t2</NextContinuationToken><Contents><Key>k1.bin</Key><Size>8</Size></Contents></ListBucketResult>",
+                    ),
+                    1 => ("404 Not Found", "<Error><Code>NoSuchBucket</Code></Error>"),
+                    2 => ("403 Forbidden", "<Error><Code>AccessDenied</Code></Error>"),
+                    3 => ("200 OK", "s3nomi_spool_used_bytes 1024\ns3nomi_spool_max_bytes 4096\n"),
+                    _ => ("401 Unauthorized", "# Unauthorized\n"),
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+            captured
+        });
+
+        let client = S3HttpClient::new(format!("http://{addr}"), "ak".into(), "sk".into());
+
+        // 1. list_objects_page with max_keys=1 and continuation token returns parsed page
+        let page = client.list_objects_page("b1", Some("t1"), 1).unwrap();
+        assert_eq!(page.objects.len(), 1);
+        assert_eq!(page.objects[0].key, "k1.bin");
+        assert_eq!(page.next_continuation_token, Some("t2".to_string()));
+
+        // 2. list_objects_page on 404 NoSuchBucket returns empty page
+        let empty_page = client.list_objects_page("lazy-b", None, 1).unwrap();
+        assert!(empty_page.objects.is_empty());
+        assert!(empty_page.next_continuation_token.is_none());
+
+        // 3. list_objects_page on 403 AccessDenied returns Err
+        let denied = client.list_objects_page("other-tenant-b", None, 1);
+        assert!(denied.is_err());
+        assert!(denied.unwrap_err().contains("403 Forbidden"));
+
+        // 4. fetch_metrics with Bearer token sends Authorization header
+        let (status_ok, body_ok) = client.fetch_metrics(Some("  secret-metrics-tok  ")).unwrap();
+        assert_eq!(status_ok, 200);
+        assert!(body_ok.contains("s3nomi_spool_used_bytes 1024"));
+
+        // 5. fetch_metrics without token returns 401 status without failing transport
+        let (status_unauth, _) = client.fetch_metrics(None).unwrap();
+        assert_eq!(status_unauth, 401);
+
+        let reqs = handle.join().unwrap();
+        assert!(reqs[0].starts_with("GET /b1?continuation-token=t1&list-type=2&max-keys=1 HTTP"));
+        assert!(reqs[1].starts_with("GET /lazy-b?list-type=2&max-keys=1 HTTP"));
+        assert!(reqs[3].to_ascii_lowercase().contains("authorization: bearer secret-metrics-tok"));
+        assert!(!reqs[4].to_ascii_lowercase().contains("authorization:"));
+
+        // 6. fetch_metrics against closed port returns Err
+        let bad_client = S3HttpClient::new("http://127.0.0.1:1".into(), "ak".into(), "sk".into());
+        assert!(bad_client.fetch_metrics(None).is_err());
     }
 }
 

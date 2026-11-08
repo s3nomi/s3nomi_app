@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'payload.dart';
 
-// These functions are ignored because they are not marked as `pub`: `collect_datamap_updates`, `extract_metric_val`, `normalize_folder_prefix`, `stream_gateway_objects_inner`, `upload_payload_internal`
+// These functions are ignored because they are not marked as `pub`: `collect_datamap_updates`, `effective_metrics_token`, `extract_metric_val`, `extract_tenant_quota_bytes`, `is_committed_datamap`, `normalize_folder_prefix`, `stream_gateway_objects_inner`, `switch_active_bucket`, `upload_payload_internal`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `delete_folder`, `delete_objects_batch`, `fetch_gateway_snapshot`, `find_s3nomi_binary`, `sync_from_gateway`, `update_pending_datamaps`
 
@@ -191,6 +191,8 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   AppDesignSystem getDesignSystem();
 
+  String? getMetricsToken();
+
   StorageQuotaInfo getQuotaInfo();
 
   AppScreenLayoutPreference getScreenLayoutPreference();
@@ -239,6 +241,8 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   void setFastMode({required bool enabled});
 
+  void setMetricsToken({String? token});
+
   void setScreenLayoutPreference({required AppScreenLayoutPreference pref});
 
   void setSpawnedServer({LocalServerInfo? server});
@@ -286,6 +290,14 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     required S3NomiPayload payload,
     required bool isSync,
   });
+
+  /// Verifies S3 credentials (`access_key` + `secret_key`) via a SigV4-authenticated
+  /// `ListBuckets` (`GET /`) request, verifies access to `config.bucket` if non-empty
+  /// via `list_objects_page(bucket, None, 1)` (accepting `200 OK` or `404 NoSuchBucket`
+  /// for a new lazy bucket while rejecting `403 AccessDenied`), and fetches `/metrics`
+  /// (with an optional Bearer token) to populate spool and tenant quota telemetry
+  /// without failing the S3 connection if `/metrics` returns `401` or `403`.
+  Future<ConnectionStatus> verifyAndConnect();
 }
 
 enum AppColorPreset {

@@ -315,6 +315,35 @@ pub fn parse_metrics_response(status_code: u16, body: &str) -> ConnectionStatus 
     }
 }
 
+fn extract_tenant_quota_bytes(body: &str, tenant_id: &str) -> Option<u64> {
+    let clean_tenant = tenant_id.trim();
+    let escaped_tenant = clean_tenant
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n");
+    let target_label = format!("tenant_id=\"{}\"", escaped_tenant);
+    let mut fallback_quota = None;
+    let mut matched_count = 0usize;
+
+    for line in body.lines() {
+        if let Some(val) = extract_metric_val(line, "s3nomi_tenant_quota_bytes") {
+            matched_count += 1;
+            if !clean_tenant.is_empty() && line.contains(&target_label) {
+                return Some(val);
+            }
+            if fallback_quota.is_none() {
+                fallback_quota = Some(val);
+            }
+        }
+    }
+
+    if clean_tenant.is_empty() || matched_count == 1 {
+        fallback_quota
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ObjectMetadata {
     pub key: String,
@@ -1001,6 +1030,7 @@ pub struct GatewaySnapshot {
 #[flutter_rust_bridge::frb(opaque)]
 pub struct S3nomiSession {
     config: ConnectionConfig,
+    metrics_token: Option<String>,
     buckets: Vec<String>,
     deleted_buckets: std::collections::HashSet<String>,
     current_bucket: String,
@@ -1085,6 +1115,7 @@ impl S3nomiSession {
 
         Self {
             config,
+            metrics_token: None,
             buckets: initial_buckets,
             deleted_buckets: std::collections::HashSet::new(),
             current_bucket: initial_bucket,
@@ -1099,6 +1130,114 @@ impl S3nomiSession {
             fast_mode: true,
             sync_seen_keys: None,
             sync_bucket: String::new(),
+        }
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn set_metrics_token(&mut self, token: Option<String>) {
+        self.metrics_token = token
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn get_metrics_token(&self) -> Option<String> {
+        self.metrics_token.clone()
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    fn effective_metrics_token(&self) -> Option<String> {
+        if let Some(tok) = self.metrics_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(tok.to_string());
+        }
+        std::env::var("S3NOMI_METRICS_TOKEN")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Verifies S3 credentials (`access_key` + `secret_key`) via a SigV4-authenticated
+    /// `ListBuckets` (`GET /`) request, verifies access to `config.bucket` if non-empty
+    /// via `list_objects_page(bucket, None, 1)` (accepting `200 OK` or `404 NoSuchBucket`
+    /// for a new lazy bucket while rejecting `403 AccessDenied`), and fetches `/metrics`
+    /// (with an optional Bearer token) to populate spool and tenant quota telemetry
+    /// without failing the S3 connection if `/metrics` returns `401` or `403`.
+    pub fn verify_and_connect(&mut self) -> Result<ConnectionStatus, String> {
+        validate_endpoint(&self.config.endpoint)?;
+        let bucket = self.config.bucket.trim().to_string();
+        if !bucket.is_empty() {
+            validate_bucket_name(&bucket)?;
+        }
+
+        let http_client = S3HttpClient::new(
+            self.config.endpoint.clone(),
+            self.config.access_key.clone(),
+            self.config.secret_key.clone(),
+        );
+        if !http_client.is_configured() {
+            return Err(
+                "AWS Access Key ID and Secret Access Key are required to authenticate with S3nomi"
+                    .to_string(),
+            );
+        }
+
+        let remote_buckets = http_client.list_buckets()?;
+
+        if !bucket.is_empty() {
+            http_client.list_objects_page(&bucket, None, 1)?;
+        }
+
+        for b in remote_buckets {
+            let b = b.trim().to_string();
+            if !b.is_empty()
+                && validate_bucket_name(&b).is_ok()
+                && !self.deleted_buckets.contains(&b)
+                && !self.buckets.contains(&b)
+            {
+                self.buckets.push(b);
+            }
+        }
+        if !bucket.is_empty() {
+            self.deleted_buckets.remove(&bucket);
+            if !self.buckets.contains(&bucket) {
+                self.buckets.push(bucket.clone());
+            }
+            self.switch_active_bucket(bucket);
+        } else if self.current_bucket.is_empty() {
+            if let Some(first) = self.buckets.first().cloned() {
+                self.switch_active_bucket(first);
+            }
+        }
+
+        let token = self.effective_metrics_token();
+        match http_client.fetch_metrics(token.as_deref()) {
+            Ok((200, body)) => {
+                if let Some(quota) = extract_tenant_quota_bytes(&body, &self.config.tenant) {
+                    if quota > 0 {
+                        self.total_quota_bytes = quota;
+                    }
+                }
+                let parsed = parse_metrics_response(200, &body);
+                if parsed.is_connected {
+                    Ok(parsed)
+                } else {
+                    Ok(ConnectionStatus {
+                        is_connected: true,
+                        message: "Connected to S3nomi Gateway! S3 credentials verified."
+                            .to_string(),
+                        spool_used_bytes: None,
+                        spool_max_bytes: None,
+                    })
+                }
+            }
+            _ => Ok(ConnectionStatus {
+                is_connected: true,
+                message:
+                    "Connected to S3nomi Gateway! S3 credentials verified (metrics telemetry restricted)."
+                        .to_string(),
+                spool_used_bytes: None,
+                spool_max_bytes: None,
+            }),
         }
     }
 
@@ -4478,6 +4617,184 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         assert!(logged.iter().any(|r| r.starts_with("DELETE /lazy-bucket/local_cached.bin")));
         assert!(!logged.iter().any(|r| r.starts_with("PUT /lazy-bucket ")));
         assert!(!logged.iter().any(|r| r.starts_with("DELETE /lazy-bucket ")));
+    }
+
+    #[test]
+    fn test_verify_and_connect_auth_lazy_bucket_and_restricted_metrics() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        // 1. Validation & empty credential errors before network
+        let mut bad_ep = S3nomiSession::new(ConnectionConfig {
+            endpoint: "ftp://bad".into(),
+            ..ConnectionConfig::default_config()
+        });
+        assert!(bad_ep.verify_and_connect().is_err());
+
+        let mut bad_bucket = S3nomiSession::new(ConnectionConfig {
+            endpoint: "http://127.0.0.1:8080".into(),
+            bucket: "INVALID_BUCKET!".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            ..ConnectionConfig::default_config()
+        });
+        assert!(bad_bucket.verify_and_connect().is_err());
+
+        let mut empty_creds = S3nomiSession::new(ConnectionConfig::default_config());
+        let cred_err = empty_creds.verify_and_connect().unwrap_err();
+        assert!(cred_err.contains("Access Key"));
+
+        // 2. Mock s3nomi server testing SigV4 auth, bucket ownership, lazy 404, and /metrics restrictions
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let req_lower = req.to_ascii_lowercase();
+
+                let (status, body): (&str, String) = if first_line.starts_with("GET /metrics ") {
+                    if req_lower.contains("authorization: bearer valid-metrics-token") {
+                        (
+                            "200 OK",
+                            "s3nomi_spool_used_bytes 2048\ns3nomi_spool_max_bytes 10485760\ns3nomi_tenant_quota_bytes{tenant_id=\"other-tenant\"} 5000000\ns3nomi_tenant_quota_bytes{tenant_id=\"tenant-alpha\"} 53687091200\n".to_string(),
+                        )
+                    } else if req_lower.contains("authorization: bearer non-spool-token") {
+                        ("200 OK", "up 1\n".to_string())
+                    } else if req_lower.contains("authorization: bearer forbidden-token") {
+                        ("403 Forbidden", "# Access Denied: local only\n".to_string())
+                    } else {
+                        ("401 Unauthorized", "# Unauthorized: metrics token required\n".to_string())
+                    }
+                } else if !req_lower.contains("credential=valid_ak/") {
+                    (
+                        "403 Forbidden",
+                        "<Error><Code>InvalidAccessKeyId</Code><Message>The AWS Access Key Id you provided does not exist in our records.</Message></Error>".to_string(),
+                    )
+                } else if first_line.starts_with("GET / HTTP") {
+                    (
+                        "200 OK",
+                        "<ListAllMyBucketsResult><Buckets><Bucket><Name>alpha-vault</Name></Bucket></Buckets></ListAllMyBucketsResult>".to_string(),
+                    )
+                } else if first_line.starts_with("GET /forbidden-vault?") {
+                    (
+                        "403 Forbidden",
+                        "<Error><Code>AccessDenied</Code><Message>Access Denied: Bucket belongs to another tenant</Message></Error>".to_string(),
+                    )
+                } else if first_line.starts_with("GET /lazy-unmaterialized?") {
+                    (
+                        "404 Not Found",
+                        "<Error><Code>NoSuchBucket</Code><Message>The specified bucket does not exist</Message></Error>".to_string(),
+                    )
+                } else {
+                    (
+                        "200 OK",
+                        "<ListBucketResult><Name>alpha-vault</Name><KeyCount>0</KeyCount><MaxKeys>1</MaxKeys><IsTruncated>false</IsTruncated></ListBucketResult>".to_string(),
+                    )
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let endpoint = format!("http://{addr}");
+
+        // 2a. Wrong access_key -> rejected with 403 InvalidAccessKeyId even if /metrics were open
+        let mut wrong_ak = S3nomiSession::new(ConnectionConfig {
+            endpoint: endpoint.clone(),
+            tenant: "tenant-alpha".into(),
+            bucket: "alpha-vault".into(),
+            access_key: "WRONG_AK".into(),
+            secret_key: "sk".into(),
+            passphrase: "Pass!2026".into(),
+        });
+        let ak_err = wrong_ak.verify_and_connect().unwrap_err();
+        assert!(ak_err.contains("403 Forbidden") && ak_err.contains("InvalidAccessKeyId"));
+
+        // 2b. Cross-tenant bucket -> rejected with 403 AccessDenied on ListObjectsV2
+        let mut cross_tenant = S3nomiSession::new(ConnectionConfig {
+            endpoint: endpoint.clone(),
+            tenant: "tenant-alpha".into(),
+            bucket: "forbidden-vault".into(),
+            access_key: "VALID_AK".into(),
+            secret_key: "sk".into(),
+            passphrase: "Pass!2026".into(),
+        });
+        let ct_err = cross_tenant.verify_and_connect().unwrap_err();
+        assert!(ct_err.contains("403 Forbidden") && ct_err.contains("AccessDenied"));
+
+        // 2c. Valid S3 credentials + unmaterialized lazy bucket (404 NoSuchBucket) + 401 /metrics -> succeeds!
+        let mut lazy_session = S3nomiSession::new(ConnectionConfig {
+            endpoint: endpoint.clone(),
+            tenant: "tenant-alpha".into(),
+            bucket: "lazy-unmaterialized".into(),
+            access_key: "VALID_AK".into(),
+            secret_key: "sk".into(),
+            passphrase: "Pass!2026".into(),
+        });
+        let status_restricted = lazy_session.verify_and_connect().unwrap();
+        assert!(status_restricted.is_connected);
+        assert!(status_restricted.message.contains("metrics telemetry restricted"));
+        assert_eq!(lazy_session.current_bucket(), "lazy-unmaterialized");
+        assert!(lazy_session.list_buckets().contains(&"alpha-vault".to_string()));
+        assert!(lazy_session.list_buckets().contains(&"lazy-unmaterialized".to_string()));
+
+        // 2d. Valid S3 credentials + valid metrics_token -> populates spool & tenant quota telemetry!
+        lazy_session.set_metrics_token(Some("  valid-metrics-token  ".into()));
+        assert_eq!(lazy_session.get_metrics_token(), Some("valid-metrics-token".to_string()));
+        let status_full = lazy_session.verify_and_connect().unwrap();
+        assert!(status_full.is_connected);
+        assert_eq!(status_full.spool_used_bytes, Some(2048));
+        assert_eq!(status_full.spool_max_bytes, Some(10_485_760));
+        assert_eq!(lazy_session.get_quota_info().total_bytes, 53_687_091_200);
+
+        // 2e. Empty config.bucket auto-selects first bucket from ListBuckets; S3NOMI_METRICS_TOKEN env fallback
+        lazy_session.set_metrics_token(Some("   ".into()));
+        assert_eq!(lazy_session.get_metrics_token(), None);
+        std::env::set_var("S3NOMI_METRICS_TOKEN", "forbidden-token");
+        let mut auto_bucket_session = S3nomiSession::new(ConnectionConfig {
+            endpoint: endpoint.clone(),
+            tenant: "tenant-alpha".into(),
+            bucket: String::new(),
+            access_key: "VALID_AK".into(),
+            secret_key: "sk".into(),
+            passphrase: "Pass!2026".into(),
+        });
+        let status_403_metrics = auto_bucket_session.verify_and_connect().unwrap();
+        std::env::remove_var("S3NOMI_METRICS_TOKEN");
+        assert!(status_403_metrics.is_connected);
+        assert_eq!(auto_bucket_session.current_bucket(), "alpha-vault");
+
+        // 2f. 200 OK /metrics without s3nomi_spool still succeeds after S3 auth
+        auto_bucket_session.set_metrics_token(Some("non-spool-token".into()));
+        let status_non_spool = auto_bucket_session.verify_and_connect().unwrap();
+        assert!(status_non_spool.is_connected);
+        assert!(status_non_spool.message.contains("S3 credentials verified"));
+
+        // 3. extract_tenant_quota_bytes fallback branches
+        assert_eq!(
+            extract_tenant_quota_bytes("s3nomi_tenant_quota_bytes{tenant_id=\"only\"} 999\n", ""),
+            Some(999)
+        );
+        assert_eq!(
+            extract_tenant_quota_bytes("s3nomi_tenant_quota_bytes{tenant_id=\"only\"} 999\n", "unmatched"),
+            Some(999)
+        );
+        assert_eq!(
+            extract_tenant_quota_bytes(
+                "s3nomi_tenant_quota_bytes{tenant_id=\"a\"} 1\ns3nomi_tenant_quota_bytes{tenant_id=\"b\"} 2\n",
+                "unmatched"
+            ),
+            None
+        );
     }
 }
 
