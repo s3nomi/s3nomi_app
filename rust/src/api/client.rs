@@ -1002,6 +1002,7 @@ pub struct GatewaySnapshot {
 pub struct S3nomiSession {
     config: ConnectionConfig,
     buckets: Vec<String>,
+    deleted_buckets: std::collections::HashSet<String>,
     current_bucket: String,
     objects: Vec<ObjectMetadata>,
     bucket_objects: std::collections::HashMap<String, Vec<ObjectMetadata>>,
@@ -1085,6 +1086,7 @@ impl S3nomiSession {
         Self {
             config,
             buckets: initial_buckets,
+            deleted_buckets: std::collections::HashSet::new(),
             current_bucket: initial_bucket,
             objects: Vec::new(),
             bucket_objects: std::collections::HashMap::new(),
@@ -1475,6 +1477,7 @@ impl S3nomiSession {
     pub fn update_config(&mut self, mut config: ConnectionConfig) {
         let trimmed_bucket = config.bucket.trim().to_string();
         if !trimmed_bucket.is_empty() && validate_bucket_name(&trimmed_bucket).is_ok() {
+            self.deleted_buckets.remove(&trimmed_bucket);
             if !self.buckets.contains(&trimmed_bucket) {
                 self.buckets.push(trimmed_bucket.clone());
             }
@@ -1504,14 +1507,9 @@ impl S3nomiSession {
         if trimmed.is_empty() || self.buckets.contains(&trimmed) || validate_bucket_name(&trimmed).is_err() {
             false
         } else {
-            let http_client = S3HttpClient::new(
-                self.config.endpoint.clone(),
-                self.config.access_key.clone(),
-                self.config.secret_key.clone(),
-            );
-            if http_client.is_configured() && is_endpoint_secure(&self.config.endpoint) {
-                let _ = http_client.create_bucket(&trimmed);
-            }
+            // s3nomi provisions buckets lazily on the first object write (PutObject);
+            // PUT /{bucket} (CreateBucket) is not supported and returns 501 NotImplemented.
+            self.deleted_buckets.remove(&trimmed);
             self.buckets.push(trimmed.clone());
             self.switch_active_bucket(trimmed);
             true
@@ -1536,14 +1534,28 @@ impl S3nomiSession {
             return false;
         }
         if let Some(pos) = self.buckets.iter().position(|b| b == trimmed) {
+            let local_keys: Vec<String> = if self.current_bucket == trimmed {
+                self.objects.iter().map(|o| o.key.clone()).collect()
+            } else {
+                self.bucket_objects
+                    .get(trimmed)
+                    .map(|objs| objs.iter().map(|o| o.key.clone()).collect())
+                    .unwrap_or_default()
+            };
             let http_client = S3HttpClient::new(
                 self.config.endpoint.clone(),
                 self.config.access_key.clone(),
                 self.config.secret_key.clone(),
             );
             if http_client.is_configured() && is_endpoint_secure(&self.config.endpoint) {
-                let _ = http_client.delete_bucket(trimmed);
+                if http_client
+                    .delete_all_objects_in_bucket(trimmed, &local_keys)
+                    .is_err()
+                {
+                    return false;
+                }
             }
+            self.deleted_buckets.insert(trimmed.to_string());
             self.buckets.remove(pos);
             self.bucket_objects.remove(trimmed);
             if self.current_bucket == trimmed {
@@ -1804,7 +1816,11 @@ impl S3nomiSession {
     pub fn apply_gateway_snapshot(&mut self, snapshot: GatewaySnapshot) -> usize {
         for b in snapshot.buckets {
             let b = b.trim().to_string();
-            if !b.is_empty() && validate_bucket_name(&b).is_ok() && !self.buckets.contains(&b) {
+            if !b.is_empty()
+                && validate_bucket_name(&b).is_ok()
+                && !self.deleted_buckets.contains(&b)
+                && !self.buckets.contains(&b)
+            {
                 self.buckets.push(b);
             }
         }
@@ -4322,6 +4338,146 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         assert_eq!(enc_after.data_map, "enc:already_committed_hex");
         assert_eq!(rem_after.data_map, "raw:1a2b3c4d5e6f");
         assert_eq!(rem_after.batch_offset, 128);
+    }
+
+    #[test]
+    fn test_lazy_bucket_provisioning_no_such_bucket_listing_and_delete_bucket_purges_objects() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let request_log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let log_clone = Arc::clone(&request_log);
+        let fail_delete: Arc<Mutex<bool>> = Arc::new(Mutex::new(false));
+        let fail_clone = Arc::clone(&fail_delete);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("").to_string();
+                if first_line.is_empty() {
+                    continue;
+                }
+                log_clone.lock().unwrap().push(first_line.clone());
+
+                let (status, body) = if first_line.starts_with("PUT / ")
+                    || (first_line.starts_with("PUT /") && !first_line[5..].contains('/'))
+                    || (first_line.starts_with("DELETE /") && !first_line[8..].contains('/'))
+                {
+                    // s3nomi returns 501 NotImplemented for bucket-level PUT/DELETE /{bucket}
+                    (
+                        "501 Not Implemented",
+                        b"<Error><Code>NotImplemented</Code></Error>".to_vec(),
+                    )
+                } else if first_line.starts_with("GET / HTTP") {
+                    (
+                        "200 OK",
+                        b"<ListAllMyBucketsResult><Buckets><Bucket><Name>primary-bucket</Name></Bucket><Bucket><Name>lazy-bucket</Name></Bucket></Buckets></ListAllMyBucketsResult>".to_vec(),
+                    )
+                } else if first_line.starts_with("GET /unmaterialized-bucket?") {
+                    (
+                        "404 Not Found",
+                        b"<Error><Code>NoSuchBucket</Code></Error>".to_vec(),
+                    )
+                } else if first_line.starts_with("GET /lazy-bucket?") {
+                    (
+                        "200 OK",
+                        b"<ListBucketResult><Contents><Key>remote_only.bin</Key><Size>32</Size></Contents></ListBucketResult>".to_vec(),
+                    )
+                } else if first_line.starts_with("DELETE /lazy-bucket/") {
+                    if *fail_clone.lock().unwrap() {
+                        ("500 Internal Server Error", b"Delete failed".to_vec())
+                    } else {
+                        ("204 No Content", Vec::new())
+                    }
+                } else {
+                    ("200 OK", Vec::new())
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
+            }
+        });
+
+        let mut session = S3nomiSession::new(ConnectionConfig {
+            endpoint: format!("http://{addr}"),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            bucket: "primary-bucket".into(),
+            ..ConnectionConfig::default_config()
+        });
+
+        // 1. add_bucket must be purely lazy and make 0 HTTP calls (never PUT /{bucket}).
+        assert!(session.add_bucket("unmaterialized-bucket".into()));
+        assert_eq!(session.current_bucket(), "unmaterialized-bucket");
+        assert!(request_log.lock().unwrap().is_empty());
+
+        // 2. Syncing an unmaterialized lazy bucket (404 NoSuchBucket) succeeds with 0 objects
+        //    and marks objects_listed = true so stale local state is pruned cleanly.
+        session.add_object(ObjectMetadata {
+            key: "stale_ghost.bin".into(),
+            size_bytes: 10,
+            last_modified_epoch_ms: 1,
+            data_map: "autonomi://datamap/ghost".into(),
+            batch_offset: 0,
+            file_length: 10,
+        });
+        let snap = session.fetch_gateway_snapshot().unwrap();
+        assert!(snap.objects_listed);
+        assert!(snap.objects.is_empty());
+        assert_eq!(session.apply_gateway_snapshot(snap), 0);
+        assert!(session.list_objects().is_empty());
+
+        // 3. Deleting an unmaterialized bucket succeeds after checking ListObjectsV2 (404 -> 0 objects).
+        assert!(session.delete_bucket("unmaterialized-bucket".into()));
+        assert!(!session.list_buckets().contains(&"unmaterialized-bucket".to_string()));
+
+        // 4. Switch to lazy-bucket and add a local object; simulate gateway failure during delete_bucket.
+        assert!(session.select_bucket("lazy-bucket".into()));
+        session.add_object(ObjectMetadata {
+            key: "local_cached.bin".into(),
+            size_bytes: 64,
+            last_modified_epoch_ms: 100,
+            data_map: "autonomi://datamap/local".into(),
+            batch_offset: 0,
+            file_length: 64,
+        });
+        *fail_delete.lock().unwrap() = true;
+        assert!(!session.delete_bucket("lazy-bucket".into()));
+        assert_eq!(session.current_bucket(), "lazy-bucket");
+        assert_eq!(session.list_objects().len(), 1);
+
+        // 5. Now allow delete_object to succeed: delete_bucket purges both remote_only.bin and local_cached.bin.
+        *fail_delete.lock().unwrap() = false;
+        assert!(session.delete_bucket("lazy-bucket".into()));
+        assert_eq!(session.current_bucket(), "primary-bucket");
+        assert!(!session.list_buckets().contains(&"lazy-bucket".to_string()));
+
+        // 6. apply_gateway_snapshot must NOT resurrect lazy-bucket from ListBuckets after deletion,
+        //    until explicitly re-added via add_bucket.
+        session.apply_gateway_snapshot(GatewaySnapshot {
+            buckets: vec!["primary-bucket".into(), "lazy-bucket".into()],
+            ..GatewaySnapshot::default()
+        });
+        assert!(!session.list_buckets().contains(&"lazy-bucket".to_string()));
+
+        assert!(session.add_bucket("lazy-bucket".into()));
+        assert!(session.list_buckets().contains(&"lazy-bucket".to_string()));
+
+        let logged = request_log.lock().unwrap().clone();
+        assert!(logged.iter().any(|r| r.starts_with("DELETE /lazy-bucket/remote_only.bin")));
+        assert!(logged.iter().any(|r| r.starts_with("DELETE /lazy-bucket/local_cached.bin")));
+        assert!(!logged.iter().any(|r| r.starts_with("PUT /lazy-bucket ")));
+        assert!(!logged.iter().any(|r| r.starts_with("DELETE /lazy-bucket ")));
     }
 }
 

@@ -603,6 +603,11 @@ impl S3HttpClient {
                 let status = resp.status();
                 if !status.is_success() {
                     let err_text = resp.text().unwrap_or_default();
+                    if status.as_u16() == 404 || err_text.contains("NoSuchBucket") {
+                        // s3nomi provisions buckets lazily on first PutObject; an unmaterialized
+                        // bucket returns 404 NoSuchBucket on ListObjectsV2 and has no objects.
+                        return Ok(());
+                    }
                     let is_slow_down = status.as_u16() == 503
                         || status.as_u16() == 429
                         || err_text.contains("SlowDown")
@@ -690,86 +695,63 @@ impl S3HttpClient {
         parse_list_buckets_xml(&xml)
     }
 
-    pub fn create_bucket(&self, bucket: &str) -> Result<(), String> {
-        let path = format!("/{}", uri_encode(bucket, false));
-        let url = format!("{}{}", self.endpoint, path);
-
-        let max_retries = 4;
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            let headers = self.sign_request("PUT", &path, "", &[], &[], None);
-            match self.client.put(&url).headers(headers).send() {
-                Ok(resp) => {
-                    let status = resp.status();
-                    if status.is_success() {
-                        let _ = resp.bytes();
-                        return Ok(());
-                    }
-                    let err_text = resp.text().unwrap_or_default();
-                    let is_slow_down = status.as_u16() == 503
-                        || status.as_u16() == 429
-                        || err_text.contains("SlowDown")
-                        || err_text.contains("Rate limit")
-                        || err_text.contains("Server busy");
-                    if is_slow_down && attempt < max_retries {
-                        let base_ms = 100u64 * (1 << (attempt - 1));
-                        std::thread::sleep(Duration::from_millis(base_ms));
-                        continue;
-                    }
-                    return Err(format!("S3 CreateBucket returned status {}: {}", status, err_text));
-                }
-                Err(e) => {
-                    if attempt < max_retries && (e.is_connect() || e.is_timeout() || e.is_request()) {
-                        let base_ms = 100u64 * (1 << (attempt - 1));
-                        std::thread::sleep(Duration::from_millis(base_ms));
-                        continue;
-                    }
-                    return Err(format!("S3 CreateBucket failed: {}", e));
-                }
+    /// Lists and deletes all objects in `bucket` (plus any `extra_keys` known locally).
+    /// Because `s3nomi` provisions buckets lazily and does not implement `DELETE /{bucket}`,
+    /// deleting a bucket requires deleting every object inside it via `DELETE /{bucket}/{key}`.
+    pub fn delete_all_objects_in_bucket(
+        &self,
+        bucket: &str,
+        extra_keys: &[String],
+    ) -> Result<usize, String> {
+        let remote_records = self.list_objects(bucket, "")?;
+        let mut key_set = std::collections::BTreeSet::new();
+        for rec in remote_records {
+            let k = rec.key.trim().trim_start_matches('/').to_string();
+            if !k.is_empty() {
+                key_set.insert(k);
             }
         }
-    }
-
-    pub fn delete_bucket(&self, bucket: &str) -> Result<(), String> {
-        let path = format!("/{}", uri_encode(bucket, false));
-        let url = format!("{}{}", self.endpoint, path);
-
-        let max_retries = 4;
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            let headers = self.sign_request("DELETE", &path, "", &[], &[], None);
-            match self.client.delete(&url).headers(headers).send() {
-                Ok(resp) => {
-                    let status = resp.status();
-                    if status.is_success() {
-                        let _ = resp.bytes();
-                        return Ok(());
-                    }
-                    let err_text = resp.text().unwrap_or_default();
-                    let is_slow_down = status.as_u16() == 503
-                        || status.as_u16() == 429
-                        || err_text.contains("SlowDown")
-                        || err_text.contains("Rate limit")
-                        || err_text.contains("Server busy");
-                    if is_slow_down && attempt < max_retries {
-                        let base_ms = 100u64 * (1 << (attempt - 1));
-                        std::thread::sleep(Duration::from_millis(base_ms));
-                        continue;
-                    }
-                    return Err(format!("S3 DeleteBucket returned status {}: {}", status, err_text));
-                }
-                Err(e) => {
-                    if attempt < max_retries && (e.is_connect() || e.is_timeout() || e.is_request()) {
-                        let base_ms = 100u64 * (1 << (attempt - 1));
-                        std::thread::sleep(Duration::from_millis(base_ms));
-                        continue;
-                    }
-                    return Err(format!("S3 DeleteBucket failed: {}", e));
-                }
+        for k in extra_keys {
+            let clean = k.trim().trim_start_matches('/').to_string();
+            if !clean.is_empty() {
+                key_set.insert(clean);
             }
         }
+        let keys: Vec<String> = key_set.into_iter().collect();
+        if keys.is_empty() {
+            return Ok(0);
+        }
+
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const MAX_WORKERS: usize = 8;
+        let workers = keys.len().min(MAX_WORKERS);
+        let next = AtomicUsize::new(0);
+        let first_err: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        let keys_ref = &keys;
+        let err_ref = &first_err;
+
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(key) = keys_ref.get(i) else {
+                        break;
+                    };
+                    if let Err(e) = self.delete_object(bucket, key) {
+                        let mut guard = err_ref.lock().unwrap_or_else(|p| p.into_inner());
+                        if guard.is_none() {
+                            *guard = Some(e);
+                        }
+                    }
+                });
+            }
+        });
+
+        if let Some(err) = first_err.into_inner().unwrap_or_else(|p| p.into_inner()) {
+            return Err(err);
+        }
+
+        Ok(keys.len())
     }
 }
 
@@ -1119,16 +1101,14 @@ pub(crate) mod tests {
 
     #[test]
     fn test_s3_client_success_responses_with_bodies_are_consumed() {
-        // delete_object / create_bucket / delete_bucket must tolerate non-empty success bodies.
+        // delete_object must tolerate non-empty 200/204 success bodies.
         let (ep, _tx) = spawn_mock_s3_server(vec![
             (200, vec![], b"<DeleteResult/>".to_vec()),
-            (200, vec![], b"<CreateBucketResult/>".to_vec()),
             (204, vec![], b"ignored".to_vec()),
         ]);
         let client = S3HttpClient::new(ep, "ak".to_string(), "sk".to_string());
-        assert!(client.delete_object("b1", "k").is_ok());
-        assert!(client.create_bucket("b1").is_ok());
-        assert!(client.delete_bucket("b1").is_ok());
+        assert!(client.delete_object("b1", "k1").is_ok());
+        assert!(client.delete_object("b1", "k2").is_ok());
     }
 
     pub(crate) fn spawn_mock_s3_server(responses: Vec<(u16, Vec<(&'static str, &'static str)>, Vec<u8>)>) -> (String, std::sync::mpsc::Sender<()>) {
@@ -1373,13 +1353,21 @@ pub(crate) mod tests {
     #[test]
     fn test_s3_client_bucket_management_variations() {
         let list_xml = r#"<ListAllMyBucketsResult><Buckets><Bucket><Name>b_test</Name></Bucket></Buckets></ListAllMyBucketsResult>"#;
+        let objs_xml = r#"<ListBucketResult><Contents><Key>obj1.bin</Key><Size>10</Size></Contents></ListBucketResult>"#;
         let (ep, _tx) = spawn_mock_s3_server(vec![
             (200, vec![], list_xml.as_bytes().to_vec()),
             (500, vec![], b"Bucket Error".to_vec()),
-            (200, vec![], vec![]),
-            (409, vec![], b"BucketAlreadyExists".to_vec()),
+            // 1. list_objects on unmaterialized lazy bucket (404 NoSuchBucket) -> empty Ok
+            (404, vec![], b"<Error><Code>NoSuchBucket</Code></Error>".to_vec()),
+            // 2. delete_all_objects_in_bucket on unmaterialized lazy bucket with no extra keys -> 0 deleted
+            (404, vec![], b"<Error><Code>NoSuchBucket</Code></Error>".to_vec()),
+            // 3. delete_all_objects_in_bucket with remote object + extra local object -> 2 deleted
+            (200, vec![], objs_xml.as_bytes().to_vec()),
             (204, vec![], vec![]),
-            (404, vec![], b"NoSuchBucket".to_vec()),
+            (204, vec![], vec![]),
+            // 4. delete_all_objects_in_bucket when delete_object fails -> returns Err
+            (200, vec![], objs_xml.as_bytes().to_vec()),
+            (500, vec![], b"DeleteObject Error".to_vec()),
         ]);
 
         let client = S3HttpClient::new(ep, "ak".to_string(), "sk".to_string());
@@ -1389,23 +1377,28 @@ pub(crate) mod tests {
         assert_eq!(b, vec!["b_test"]);
         assert!(client.list_buckets().is_err());
 
-        // create_bucket
-        assert!(client.create_bucket("new-b").is_ok());
-        let create_err = client.create_bucket("new-b");
-        assert!(create_err.is_err());
-        assert!(create_err.unwrap_err().contains("status 409"));
+        // list_objects on 404 NoSuchBucket returns empty Vec
+        let lazy_list = client.list_objects("lazy-b", "").unwrap();
+        assert!(lazy_list.is_empty());
 
-        // delete_bucket
-        assert!(client.delete_bucket("del-b").is_ok());
-        let del_err = client.delete_bucket("del-b");
+        // delete_all_objects_in_bucket on unmaterialized bucket
+        assert_eq!(client.delete_all_objects_in_bucket("lazy-b", &[]).unwrap(), 0);
+
+        // delete_all_objects_in_bucket merges remote + extra keys and deletes all
+        let deleted = client
+            .delete_all_objects_in_bucket("del-b", &["/extra.bin".to_string(), "obj1.bin".to_string()])
+            .unwrap();
+        assert_eq!(deleted, 2);
+
+        // delete_all_objects_in_bucket propagates delete_object failure
+        let del_err = client.delete_all_objects_in_bucket("del-b", &[]);
         assert!(del_err.is_err());
-        assert!(del_err.unwrap_err().contains("status 404"));
+        assert!(del_err.unwrap_err().contains("status 500"));
 
         // network failures
         let bad = S3HttpClient::new("http://127.0.0.1:1".to_string(), "ak".to_string(), "sk".to_string());
         assert!(bad.list_buckets().is_err());
-        assert!(bad.create_bucket("b").is_err());
-        assert!(bad.delete_bucket("b").is_err());
+        assert!(bad.delete_all_objects_in_bucket("b", &[]).is_err());
     }
 
     #[test]
@@ -1514,10 +1507,10 @@ pub(crate) mod tests {
             // ListBuckets: 503 SlowDown then 200 OK
             (503, vec![], b"SlowDown".to_vec()),
             (200, vec![], buckets_xml.as_bytes().to_vec()),
-            // CreateBucket: 429 Rate limit then 200 OK
+            // delete_all_objects_in_bucket: ListObjectsV2 429 Rate limit then 404 NoSuchBucket
             (429, vec![], b"Rate limit".to_vec()),
-            (200, vec![], vec![]),
-            // DeleteBucket: 503 Server busy then 204 No Content
+            (404, vec![], b"<Error><Code>NoSuchBucket</Code></Error>".to_vec()),
+            // delete_object: 503 Server busy then 204 No Content
             (503, vec![], b"Server busy".to_vec()),
             (204, vec![], vec![]),
         ]);
@@ -1536,8 +1529,12 @@ pub(crate) mod tests {
 
         let buckets = client.list_buckets().unwrap();
         assert_eq!(buckets, vec!["b1".to_string()]);
-        assert!(client.create_bucket("b2").is_ok());
-        assert!(client.delete_bucket("b2").is_ok());
+        assert_eq!(
+            client
+                .delete_all_objects_in_bucket("b2", &["k.txt".to_string()])
+                .unwrap(),
+            1
+        );
     }
 
     #[test]
