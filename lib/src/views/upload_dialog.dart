@@ -37,6 +37,7 @@ class _UploadDialogState extends State<UploadDialog> {
   double _entropy = 0.0;
   bool _isEntropyValid = false;
   bool _isEncrypted = false;
+  bool _isExternalPayloadLoaded = false;
   bool _isUploading = false;
   String? _blake3Hash;
   String? _sliceInfo;
@@ -59,10 +60,19 @@ class _UploadDialogState extends State<UploadDialog> {
     super.dispose();
   }
 
+  String _effectivePassphrase() {
+    if (widget.passphrase != null && widget.passphrase!.trim().isNotEmpty) {
+      return widget.passphrase!;
+    }
+    if (widget.session != null && widget.session!.getConfig().passphrase.trim().isNotEmpty) {
+      return widget.session!.getConfig().passphrase;
+    }
+    return 'MasterVaultPassphrase!2026';
+  }
+
   void _recomputePayload() {
-    final raw = Uint8List.fromList(utf8.encode(_contentCtrl.text));
-    // Pad to 4096 bytes with pattern if small to allow realistic entropy testing (H >= 7.9)
-    final bytes = Uint8List(4096)..setRange(0, raw.length.clamp(0, 4096), raw);
+    if (_isExternalPayloadLoaded) return;
+    final bytes = Uint8List.fromList(utf8.encode(_contentCtrl.text));
 
     final payload = S3NomiPayload(data: bytes);
     final entropy = payload.computeEntropy();
@@ -78,19 +88,29 @@ class _UploadDialogState extends State<UploadDialog> {
     });
   }
 
+  void _clearExternalPayload() {
+    setState(() {
+      _isExternalPayloadLoaded = false;
+      _contentCtrl.clear();
+    });
+    _recomputePayload();
+  }
+
   void _generateRandomPayload() {
     try {
       final payload = S3NomiPayload.randomBytes(len: BigInt.from(4096));
+      payload.encryptEnvelope(passphrase: _effectivePassphrase());
       final entropy = payload.computeEntropy();
       final valid = payload.isEntropyValid();
       final hash = payload.blake3Digest();
 
       setState(() {
         _payload = payload;
+        _isExternalPayloadLoaded = true;
         _contentCtrl.text = '[4096 bytes pseudo-random CSPRNG binary stream]';
         _entropy = entropy;
         _isEntropyValid = valid;
-        _isEncrypted = false;
+        _isEncrypted = true;
         _blake3Hash = hash;
       });
       if (mounted) {
@@ -108,16 +128,22 @@ class _UploadDialogState extends State<UploadDialog> {
     }
   }
 
-  void _loadLocalFile() async {
+  void _loadLocalFile() {
     final filePath = _localFileCtrl.text.trim();
     if (filePath.isEmpty) return;
     try {
       final file = File(filePath);
-      if (!await file.exists()) {
+      if (!file.existsSync()) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('File not found: $filePath'), backgroundColor: Colors.red),
-          );
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(
+                key: const Key('snackbar_local_file_error'),
+                content: Text('File not found: $filePath'),
+                backgroundColor: Colors.red,
+              ),
+            );
         }
         return;
       }
@@ -136,6 +162,7 @@ class _UploadDialogState extends State<UploadDialog> {
 
       setState(() {
         _payload = payload;
+        _isExternalPayloadLoaded = true;
         _keyCtrl.text = fullKey;
         _contentCtrl.text = '[Zero-Copy File loaded: $len bytes from $fileName]';
         _entropy = entropy;
@@ -148,15 +175,27 @@ class _UploadDialogState extends State<UploadDialog> {
           context,
           'Loaded file $fileName with $len bytes. BLAKE3: ${hash.length > 12 ? hash.substring(0, 12) : hash}',
         );
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Loaded $fileName ($len bytes) via Zero-Copy Handle'), backgroundColor: Colors.teal),
-        );
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              key: const Key('snackbar_local_file_loaded'),
+              content: Text('Loaded $fileName ($len bytes) via Zero-Copy Handle'),
+              backgroundColor: Colors.teal,
+            ),
+          );
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error reading file: $e'), backgroundColor: Colors.red),
-        );
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              key: const Key('snackbar_local_file_error'),
+              content: Text('Error reading file: $e'),
+              backgroundColor: Colors.red,
+            ),
+          );
       }
     }
   }
@@ -165,11 +204,7 @@ class _UploadDialogState extends State<UploadDialog> {
     if (_payload == null || _isEncrypted) return;
 
     try {
-      final pass = (widget.passphrase != null && widget.passphrase!.isNotEmpty)
-          ? widget.passphrase!
-          : (widget.session != null && widget.session!.getConfig().passphrase.isNotEmpty
-              ? widget.session!.getConfig().passphrase
-              : 'MasterVaultPassphrase!2026');
+      final pass = _effectivePassphrase();
 
       _payload!.encryptEnvelope(passphrase: pass);
       final entropy = _payload!.computeEntropy();
@@ -248,11 +283,16 @@ class _UploadDialogState extends State<UploadDialog> {
       messenger.hideCurrentSnackBar();
       messenger.showSnackBar(
         SnackBar(
+          key: const Key('snackbar_invalid_object_key'),
           content: Text('Invalid object key: $e'),
           backgroundColor: Colors.red,
         ),
       );
       return;
+    }
+
+    if (!_isEncrypted) {
+      _encryptInPlace();
     }
 
     setState(() {
@@ -285,7 +325,11 @@ class _UploadDialogState extends State<UploadDialog> {
           _isUploading = false;
         });
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Upload preparation failed: $e'), backgroundColor: Colors.red),
+          SnackBar(
+            key: const Key('snackbar_upload_error'),
+            content: Text('Upload preparation failed: $e'),
+            backgroundColor: Colors.red,
+          ),
         );
       }
     }
@@ -334,6 +378,7 @@ class _UploadDialogState extends State<UploadDialog> {
                       button: true,
                       label: 'Close upload dialog',
                       child: IconButton(
+                        key: const Key('btn_close_upload_dialog'),
                         icon: const Icon(Icons.close),
                         tooltip: 'Close dialog',
                         constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
@@ -365,12 +410,22 @@ class _UploadDialogState extends State<UploadDialog> {
                   child: TextField(
                     key: const Key('input_payload_content'),
                     controller: _contentCtrl,
+                    readOnly: _isExternalPayloadLoaded,
                     maxLines: 3,
                     textInputAction: TextInputAction.done,
                     onChanged: (_) => _recomputePayload(),
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       labelText: 'Payload Data / Text',
-                      border: OutlineInputBorder(),
+                      border: const OutlineInputBorder(),
+                      suffixIcon: _isExternalPayloadLoaded
+                          ? IconButton(
+                              key: const Key('btn_clear_external_payload'),
+                              tooltip: 'Clear loaded payload and edit text',
+                              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                              icon: const Icon(Icons.clear),
+                              onPressed: _clearExternalPayload,
+                            )
+                          : null,
                     ),
                   ),
                 ),

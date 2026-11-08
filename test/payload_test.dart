@@ -161,6 +161,29 @@ void main() {
       final meta4 = await session.uploadPayloadMode(key: 'payload_sync.bin', payload: payload, isSync: true);
       expect(meta4.key, equals('payload_sync.bin'));
 
+      // 3. 0-byte file upload must produce a 28-byte encrypted envelope and not a folder-marker
+      final emptyFile = File('${tempDir.path}/empty_zero.txt');
+      emptyFile.writeAsBytesSync(const []);
+      final emptyPayload = S3NomiPayload.fromFile(filePath: emptyFile.path);
+      expect(emptyPayload.isEmpty(), isTrue);
+      expect(emptyPayload.isEntropyValid(), isFalse);
+      emptyPayload.encryptEnvelope(passphrase: 'TestVaultPass!2026');
+      expect(emptyPayload.len(), BigInt.from(28));
+      expect(emptyPayload.isEntropyValid(), isTrue);
+
+      final metaEmpty = await session.uploadFileFromPath(key: 'empty_zero.txt', filePath: emptyFile.path);
+      expect(metaEmpty.key, equals('empty_zero.txt'));
+      expect(metaEmpty.sizeBytes, BigInt.from(28));
+      expect(metaEmpty.dataMap.startsWith('autonomi://folder-marker/'), isFalse);
+
+      final metaEmptySync = await session.putObjectSync(
+        key: 'empty_sync.txt',
+        payloadLen: BigInt.zero,
+        blake3Hash: '0123456789abcdef0123456789abcdef',
+      );
+      expect(metaEmptySync.sizeBytes, BigInt.from(28));
+      expect(metaEmptySync.dataMap.startsWith('autonomi://folder-marker/'), isFalse);
+
       tempDir.deleteSync(recursive: true);
     });
   });

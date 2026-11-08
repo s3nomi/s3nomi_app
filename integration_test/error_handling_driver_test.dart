@@ -41,36 +41,58 @@ void main() {
       expect(find.byKey(const Key('status_banner')), findsOneWidget);
 
       final offlineBtn = find.byKey(const Key('btn_offline_demo'));
-      if (offlineBtn.evaluate().isNotEmpty) {
-        await tester.ensureVisible(offlineBtn);
-        await tester.tap(offlineBtn);
-        await tester.pumpAndSettle();
-      }
+      expect(offlineBtn, findsOneWidget);
+      await tester.ensureVisible(offlineBtn);
+      await tester.tap(offlineBtn);
+      await tester.pumpAndSettle();
 
-      // 2. Upload Dialog: Attempting to submit low entropy payload
+      // 2. Upload Dialog: low-entropy warning, missing local file, invalid object key, random 4KB binary, and close button
       final uploadFab = find.byKey(const Key('fab_upload'));
-      if (uploadFab.evaluate().isNotEmpty) {
-        await tester.ensureVisible(uploadFab);
-        await tester.tap(uploadFab);
-        await tester.pumpAndSettle();
+      expect(uploadFab, findsOneWidget);
+      await tester.ensureVisible(uploadFab);
+      await tester.tap(uploadFab);
+      await tester.pumpAndSettle();
 
-        final studioBtn = find.byKey(const Key('btn_open_custom_payload'));
-        if (studioBtn.evaluate().isNotEmpty) {
-          await tester.tap(studioBtn);
-          await tester.pumpAndSettle();
-        }
+      final studioBtn = find.byKey(const Key('btn_open_custom_payload'));
+      expect(studioBtn, findsOneWidget);
+      await tester.tap(studioBtn);
+      await tester.pumpAndSettle();
 
-        // Verify initial plaintext fails entropy requirement
-        expect(find.byKey(const Key('entropy_warning_badge')), findsOneWidget);
+      // Verify initial plaintext fails entropy requirement
+      expect(find.byKey(const Key('entropy_warning_badge')), findsOneWidget);
 
-        // Submit button is disabled because zero-knowledge entropy requirement (>= 7.9) is not met
-        final submitBtn = tester.widget<ElevatedButton>(find.byKey(const Key('btn_submit_upload')));
-        expect(submitBtn.onPressed, isNull);
+      // Submit button is disabled because zero-knowledge entropy requirement (>= 7.9) is not met
+      final submitBtn = tester.widget<ElevatedButton>(find.byKey(const Key('btn_submit_upload')));
+      expect(submitBtn.onPressed, isNull);
 
-        // Close upload dialog
-        await tester.tap(find.byKey(const Key('btn_cancel_upload')));
-        await tester.pumpAndSettle();
-      }
+      // Missing local file error handling
+      await tester.enterText(
+        find.byKey(const Key('input_local_file_path')),
+        '/tmp/nonexistent_driver_test_file_987654.bin',
+      );
+      await tester.tap(find.byKey(const Key('btn_load_local_file')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('snackbar_local_file_error')), findsOneWidget);
+
+      // Generate 4KB random binary and test invalid object key rejection
+      final genBtn = find.byKey(const Key('btn_generate_random'));
+      await tester.ensureVisible(genBtn);
+      await tester.tap(genBtn);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('entropy_success_badge')), findsOneWidget);
+
+      await tester.enterText(find.byKey(const Key('input_object_name')), '../invalid_traversal.bin');
+      final submitFinder = find.byKey(const Key('btn_submit_upload'));
+      await tester.ensureVisible(submitFinder);
+      await tester.tap(submitFinder);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('snackbar_invalid_object_key')), findsOneWidget);
+
+      // Close upload dialog via header close icon button
+      final closeBtn = find.byKey(const Key('btn_close_upload_dialog'));
+      await tester.ensureVisible(closeBtn);
+      await tester.tap(closeBtn);
+      await tester.pumpAndSettle();
 
       // 3. Download Error Handling: downloading non-existent key in Rust
       await expectLater(

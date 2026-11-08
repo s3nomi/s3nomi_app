@@ -7,6 +7,7 @@ import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/upload_dialog.dart';
+import 'test_helpers/async_pump.dart';
 
 void main() {
   setUpAll(() async {
@@ -255,8 +256,9 @@ void main() {
       expect((createdEmpty.first as Map)['key'], equals('batch_folder/empty_sub/'));
     });
 
-    testWidgets('UploadDialog encrypts in place using envelope encryption and prevents double encryption', (tester) async {
+    testWidgets('UploadDialog encrypts exact UTF-8 bytes without 4KB NUL-padding or truncation and prevents double encryption', (tester) async {
       ObjectMetadata? uploadedItem;
+      const defaultText = 'This is plaintext company data that must never be sent in the clear.';
 
       await tester.pumpWidget(
         MaterialApp(
@@ -285,8 +287,185 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(uploadedItem, isNotNull);
-      // 4096-byte padded payload + 12-byte nonce + 16-byte Poly1305 tag = 4124 bytes
-      expect(uploadedItem!.sizeBytes.toInt(), equals(4096 + 28));
+      // Exact 68-byte UTF-8 payload + 12-byte nonce + 16-byte Poly1305 tag = 96 bytes (no 4096-byte NUL padding)
+      expect(uploadedItem!.sizeBytes.toInt(), equals(defaultText.length + 28));
+
+      // Verify > 4096 byte text input is not truncated at 4096 bytes
+      ObjectMetadata? largeUploadedItem;
+      final largeText = 'A' * 6000;
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('large_app'),
+          home: Scaffold(
+            body: UploadDialog(
+              key: const ValueKey('large_dialog'),
+              bucket: 'test-bucket',
+              onUploaded: (item) => largeUploadedItem = item,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byKey(const Key('input_payload_content')), largeText);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(encryptBtn);
+      await tester.tap(encryptBtn);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(submitBtn);
+      await tester.tap(submitBtn);
+      await tester.pumpAndSettle();
+
+      expect(largeUploadedItem, isNotNull);
+      expect(largeUploadedItem!.sizeBytes.toInt(), equals(6000 + 28));
+    });
+
+    testWidgets('UploadDialog local file loader, random 4KB generator, read-only protection, and validation paths', (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('s3nomi_upload_dialog_test_');
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final localFile = File('${tempDir.path}/local_secret.txt');
+      const fileContent = 'Exact local file content without padding or placeholder overwrite!';
+      localFile.writeAsStringSync(fileContent);
+
+      ObjectMetadata? uploadedItem;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: UploadDialog(
+              bucket: 'test-bucket',
+              prefix: 'team/reports',
+              onUploaded: (item) => uploadedItem = item,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Default key honors non-empty subfolder prefix
+      expect(find.text('team/reports/confidential_document.txt'), findsOneWidget);
+
+      // 1. Missing local file shows error snackbar
+      await tester.enterText(
+        find.byKey(const Key('input_local_file_path')),
+        '${tempDir.path}/missing_file.bin',
+      );
+      await tester.tap(find.byKey(const Key('btn_load_local_file')));
+      await tester.pump();
+      expect(find.byKey(const Key('snackbar_local_file_error')), findsOneWidget);
+      ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).hideCurrentSnackBar();
+      await tester.pumpAndSettle();
+
+      // 2. Load valid local file via zero-copy handle
+      await tester.enterText(
+        find.byKey(const Key('input_local_file_path')),
+        localFile.path,
+      );
+      await tester.tap(find.byKey(const Key('btn_load_local_file')));
+      await tester.pump();
+      expect(find.byKey(const Key('snackbar_local_file_loaded')), findsOneWidget);
+      ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
+      await tester.pumpAndSettle();
+
+      // Object key updated with prefix + filename, and content field is read-only to prevent overwrite
+      expect(find.text('team/reports/local_secret.txt'), findsOneWidget);
+      final contentField = tester.widget<TextField>(find.byKey(const Key('input_payload_content')));
+      expect(contentField.readOnly, isTrue);
+      expect(find.byKey(const Key('btn_clear_external_payload')), findsOneWidget);
+
+      // Attempting to enter text while readOnly must not overwrite the loaded file
+      await tester.enterText(find.byKey(const Key('input_payload_content')), 'accidental edit');
+      await tester.pumpAndSettle();
+
+      // Encrypt and test invalid object key validation before committing
+      final encryptBtn = find.byKey(const Key('btn_encrypt'));
+      await tester.ensureVisible(encryptBtn);
+      await tester.tap(encryptBtn);
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byKey(const Key('input_object_name')), '../bad_key.txt');
+      final submitBtn = find.byKey(const Key('btn_submit_upload'));
+      await tester.ensureVisible(submitBtn);
+      await tester.tap(submitBtn);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('snackbar_invalid_object_key')), findsOneWidget);
+      ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
+      await tester.pumpAndSettle();
+
+      // Restore valid key and commit upload
+      await tester.enterText(find.byKey(const Key('input_object_name')), 'team/reports/local_secret.txt');
+      await tester.ensureVisible(submitBtn);
+      await tester.tap(submitBtn);
+      await tester.pumpAndSettle();
+
+      expect(uploadedItem, isNotNull);
+      expect(uploadedItem!.key, equals('team/reports/local_secret.txt'));
+      expect(uploadedItem!.sizeBytes.toInt(), equals(fileContent.length + 28));
+
+      // 3. Generate 4KB Binary aligns displayed BLAKE3 hash & size with committed envelope state
+      ObjectMetadata? randomUploadedItem;
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      session.setFastMode(enabled: false);
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('random_app'),
+          home: Scaffold(
+            body: UploadDialog(
+              key: const ValueKey('random_dialog'),
+              bucket: 'test-bucket',
+              session: session,
+              onUploaded: (item) => randomUploadedItem = item,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final genBtn = find.byKey(const Key('btn_generate_random'));
+      await tester.ensureVisible(genBtn);
+      await tester.tap(genBtn);
+      await tester.pumpAndSettle();
+
+      final hashTextWidget = tester.widget<Text>(find.byKey(const Key('text_blake3_hash')));
+      final displayedHash = hashTextWidget.data!.replaceFirst('BLAKE3 Hash: ', '').trim();
+      expect(displayedHash.length, greaterThanOrEqualTo(24));
+
+      // Clear external payload button switches back to editable text mode
+      final clearBtn = find.byKey(const Key('btn_clear_external_payload'));
+      await tester.ensureVisible(clearBtn);
+      await tester.tap(clearBtn);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(find.byKey(const Key('input_payload_content'))).readOnly,
+        isFalse,
+      );
+
+      // Re-generate 4KB binary and commit directly without clicking Encrypt in Rust
+      await tester.ensureVisible(genBtn);
+      await tester.tap(genBtn);
+      await tester.pumpAndSettle();
+      final secondDisplayedHash = tester
+          .widget<Text>(find.byKey(const Key('text_blake3_hash')))
+          .data!
+          .replaceFirst('BLAKE3 Hash: ', '')
+          .trim();
+
+      await tester.ensureVisible(submitBtn);
+      await tester.tap(submitBtn);
+      await tester.pumpAndSettleAsync();
+
+      expect(randomUploadedItem, isNotNull);
+      expect(randomUploadedItem!.sizeBytes.toInt(), equals(4096 + 28));
+      expect(
+        randomUploadedItem!.dataMap,
+        contains(secondDisplayedHash.substring(0, 12)),
+      );
     });
 
     test('S3NomiSession.addObject deduplicates re-uploaded keys and updates quota accurately', () {

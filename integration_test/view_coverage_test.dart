@@ -65,11 +65,10 @@ void main() {
 
       // Open Cryptographic Payload Studio from Upload Picker sheet
       final customPayloadOption = find.byKey(const Key('btn_open_custom_payload'));
-      if (customPayloadOption.evaluate().isNotEmpty) {
-        await tester.tap(customPayloadOption);
-        await tester.pump(const Duration(milliseconds: 300));
-        await tester.pumpAndSettle();
-      }
+      expect(customPayloadOption, findsOneWidget);
+      await tester.tap(customPayloadOption);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('dialog_upload')), findsOneWidget);
       expect(find.byKey(const Key('entropy_warning_badge')), findsOneWidget);
@@ -100,6 +99,12 @@ void main() {
       expect(find.text('confidential_document.txt'), findsOneWidget);
 
       // 4. Download to Platform Downloads Folder via options menu
+      final downloadsDir = getPlatformDownloadsDir();
+      final expectedDownloadedFile = File('$downloadsDir/confidential_document.txt');
+      if (expectedDownloadedFile.existsSync()) {
+        expectedDownloadedFile.deleteSync();
+      }
+
       final optionsBtn = find.byKey(const Key('btn_object_options_0'));
       await tester.ensureVisible(optionsBtn);
       await tester.tap(optionsBtn);
@@ -113,10 +118,12 @@ void main() {
       }
       expect(find.byKey(const Key('snackbar_download_success')), findsOneWidget);
 
-      // Verify the downloaded file physically exists on the host file system
-      final downloadsDir = getPlatformDownloadsDir();
-      final expectedDownloadedFile = File('$downloadsDir/confidential_document.txt');
+      // Verify the downloaded file physically exists and matches exact unpadded UTF-8 bytes
       expect(expectedDownloadedFile.existsSync(), isTrue);
+      expect(
+        expectedDownloadedFile.readAsStringSync(),
+        equals('This is plaintext company data that must never be sent in the clear.'),
+      );
       // Clean up after test verification
       expectedDownloadedFile.deleteSync();
 
