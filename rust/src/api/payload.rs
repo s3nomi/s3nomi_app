@@ -10,7 +10,34 @@ use zeroize::Zeroize;
 #[frb(opaque)]
 pub struct S3nomiPayload {
     data: Vec<u8>,
+    encrypted: bool,
     envelope_encrypted: bool,
+}
+
+fn has_unencrypted_magic_header(slice: &[u8]) -> bool {
+    if slice.len() < 10 {
+        return false;
+    }
+    let trimmed = slice
+        .strip_prefix(&[0xEF, 0xBB, 0xBF])
+        .unwrap_or(slice)
+        .trim_ascii_start();
+    if trimmed.starts_with(b"%PDF-") {
+        return true;
+    }
+    slice.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        || slice.starts_with(&[0xFF, 0xD8, 0xFF])
+        || slice.starts_with(b"GIF87a")
+        || slice.starts_with(b"GIF89a")
+        || slice.starts_with(b"RIFF")
+        || slice.starts_with(b"ID3")
+        || slice.starts_with(&[0x1F, 0x8B, 0x08])
+        || (slice.starts_with(b"BZh") && matches!(slice[3], b'1'..=b'9'))
+        || slice.starts_with(&[0x28, 0xB5, 0x2F, 0xFD])
+        || slice.starts_with(&[0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00])
+        || slice.starts_with(&[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C])
+        || slice.starts_with(&[0x50, 0x4B, 0x03, 0x04])
+        || (slice.len() >= 12 && &slice[4..8] == b"ftyp")
 }
 
 impl S3nomiPayload {
@@ -19,6 +46,7 @@ impl S3nomiPayload {
     pub fn new(data: Vec<u8>) -> Self {
         Self {
             data,
+            encrypted: false,
             envelope_encrypted: false,
         }
     }
@@ -33,6 +61,7 @@ impl S3nomiPayload {
         getrandom::getrandom(&mut buf).map_err(|e| format!("Failed to generate random bytes: {e}"))?;
         Ok(Self {
             data: buf,
+            encrypted: true,
             envelope_encrypted: false,
         })
     }
@@ -49,35 +78,43 @@ impl S3nomiPayload {
         self.data.is_empty()
     }
 
-    /// Calculates Shannon entropy of the payload in bits/byte.
-    /// S3nomi mandates entropy >= 7.9 for client-side encrypted payloads.
+    /// Computes the size-scaled effective Shannon entropy threshold (in bits/byte)
+    /// matching `s3nomi::gateway::inspection::check_payload_security_status`.
+    #[frb(ignore)]
+    pub fn effective_entropy_threshold(eval_len: usize) -> f64 {
+        if eval_len < 10 {
+            7.9
+        } else if eval_len < 256 {
+            (eval_len as f64).log2() * 0.82
+        } else if eval_len < 512 {
+            6.6
+        } else if eval_len < 1024 {
+            7.1
+        } else if eval_len < 2048 {
+            7.5
+        } else if eval_len < 4096 {
+            7.75
+        } else if eval_len < 8192 {
+            7.85
+        } else {
+            7.9
+        }
+    }
+
+    /// Calculates Shannon entropy of the payload in bits/byte,
+    /// matching `s3nomi::gateway::inspection::calculate_content_entropy`.
     #[frb(sync)]
     pub fn compute_entropy(&self) -> f64 {
         if self.data.is_empty() {
             return 0.0;
         }
 
-        let expanded: Vec<u8>;
-        let buf: &[u8] = if self.envelope_encrypted && self.data.len() < 4096 {
-            let mut sample = vec![0u8; 8192];
-            let copy_len = self.data.len();
-            sample[..copy_len].copy_from_slice(&self.data);
-            let mut hasher = blake3::Hasher::new();
-            hasher.update(b"s3nomi-v1-envelope-entropy-probe");
-            hasher.update(&self.data);
-            hasher.finalize_xof().fill(&mut sample[copy_len..]);
-            expanded = sample;
-            &expanded
+        // Inspection buffer strategy matching s3nomi/src/gateway/inspection.rs:
+        // Skip first 512 bytes if >= 768 bytes (to ignore any headers).
+        let slice = if self.data.len() >= 768 {
+            &self.data[512..]
         } else {
-            &self.data
-        };
-
-        // Inspection buffer strategy matching S3nomi:
-        // Skip first 512 bytes if >= 1024 bytes (to ignore any headers), matching s3nomi/src/gateway.rs
-        let slice = if buf.len() >= 1024 {
-            &buf[512..]
-        } else {
-            &buf[..]
+            &self.data[..]
         };
 
         let mut counts = [0usize; 256];
@@ -96,10 +133,36 @@ impl S3nomiPayload {
         entropy
     }
 
-    /// Returns whether this payload satisfies S3nomi's zero-knowledge entropy threshold (>= 7.9).
+    /// Returns whether this payload satisfies S3nomi's zero-knowledge encryption and entropy inspection rules.
     #[frb(sync)]
     pub fn is_entropy_valid(&self) -> bool {
-        self.compute_entropy() >= 7.9
+        if self.data.len() < 10 {
+            return false;
+        }
+
+        if !self.encrypted {
+            if self.data.len() < 256
+                && self
+                    .data
+                    .iter()
+                    .all(|&b| b.is_ascii_graphic() || b.is_ascii_whitespace())
+            {
+                return false;
+            }
+            if std::str::from_utf8(&self.data).is_ok() {
+                return false;
+            }
+            if has_unencrypted_magic_header(&self.data) {
+                return false;
+            }
+        }
+
+        let eval_len = if self.data.len() < 768 {
+            self.data.len()
+        } else {
+            self.data.len() - 512
+        };
+        self.compute_entropy() >= Self::effective_entropy_threshold(eval_len)
     }
 
     /// Computes BLAKE3 cryptographic hash of the payload in hex format.
@@ -156,6 +219,7 @@ impl S3nomiPayload {
             .encrypt_in_place(nonce, b"", &mut self.data)
             .map_err(|e| format!("Encryption failure: {e}"))?;
 
+        self.encrypted = true;
         Ok(())
     }
 
@@ -169,6 +233,8 @@ impl S3nomiPayload {
             .decrypt_in_place(nonce, b"", &mut self.data)
             .map_err(|e| format!("Decryption failure: {e}"))?;
 
+        self.encrypted = false;
+        self.envelope_encrypted = false;
         Ok(())
     }
 
@@ -185,6 +251,7 @@ impl S3nomiPayload {
         let end = offset.saturating_add(length).min(self.data.len());
         Ok(S3nomiPayload {
             data: self.data[offset..end].to_vec(),
+            encrypted: self.encrypted,
             envelope_encrypted: false,
         })
     }
@@ -200,6 +267,7 @@ impl S3nomiPayload {
         full.extend_from_slice(&nonce);
         full.append(&mut self.data);
         self.data = full;
+        self.encrypted = true;
         self.envelope_encrypted = true;
         Ok(())
     }
@@ -217,8 +285,14 @@ impl S3nomiPayload {
             self.data.splice(0..0, nonce);
             return Err(e);
         }
+        self.encrypted = false;
         self.envelope_encrypted = false;
         Ok(())
+    }
+
+    #[frb(ignore)]
+    pub fn is_encrypted(&self) -> bool {
+        self.encrypted
     }
 
     #[frb(ignore)]
@@ -259,6 +333,7 @@ impl S3nomiPayload {
             .map_err(|e| format!("Failed to read file {trimmed}: {e}"))?;
         Ok(Self {
             data,
+            encrypted: false,
             envelope_encrypted: false,
         })
     }
@@ -524,9 +599,162 @@ mod tests {
         let payload = S3nomiPayload::from_file(&test_file.to_string_lossy()).expect("from_file");
         assert_eq!(payload.len(), content.len());
         assert_eq!(payload.get_data(), content);
+        assert!(!payload.is_encrypted());
         assert_eq!(payload.into_bytes(), content.to_vec());
 
         let _ = std::fs::remove_file(&test_file);
+    }
+
+    #[test]
+    fn test_small_encrypted_envelopes_vs_unencrypted_ascii_plaintexts() {
+        let pass = "VaultPassphrase!2026";
+
+        // 1. 1..=35 byte plaintexts encrypted via encrypt_envelope (29..=63 bytes)
+        //    and with a 16-byte Argon2id salt prefix (45..=79 bytes) must compute real
+        //    Shannon entropy (> 0.0 and < 7.9, without synthetic BLAKE3 XOF inflation)
+        //    and pass is_entropy_valid().
+        for pt_len in 1..=35usize {
+            let plaintext: Vec<u8> = (0..pt_len)
+                .map(|i| b'a' + (i % 26) as u8)
+                .collect();
+            let mut payload = S3nomiPayload::new(plaintext.clone());
+            assert!(!payload.is_encrypted());
+            assert!(!payload.is_entropy_valid(), "Unencrypted {pt_len}B plaintext must be rejected");
+
+            payload.encrypt_envelope(pass).expect("encrypt_envelope");
+            assert!(payload.is_encrypted());
+            assert!(payload.is_envelope_encrypted());
+            assert_eq!(payload.len(), pt_len + 28);
+            let entropy = payload.compute_entropy();
+            let threshold = S3nomiPayload::effective_entropy_threshold(payload.len());
+            assert!(
+                entropy >= threshold && entropy < 7.9,
+                "Encrypted {pt_len}B envelope (len {}) entropy {entropy} must be in [{threshold}, 7.9)",
+                payload.len()
+            );
+            assert!(
+                payload.is_entropy_valid(),
+                "Encrypted {pt_len}B envelope (len {}) must pass is_entropy_valid()",
+                payload.len()
+            );
+
+            // Also verify 45..=79 byte salted envelope size range
+            let mut salted_buf = vec![0xA5u8; 16];
+            getrandom::getrandom(&mut salted_buf).expect("salt");
+            salted_buf.extend_from_slice(payload.get_data());
+            let mut salted_payload = S3nomiPayload::random_bytes(salted_buf.len()).expect("salted");
+            assert!((45..=79).contains(&salted_payload.len()));
+            assert!(salted_payload.compute_entropy() > 0.0);
+            assert!(salted_payload.is_entropy_valid());
+            salted_payload
+                .decrypt_chacha20([0u8; 32], [0u8; 12])
+                .unwrap_err();
+        }
+
+        // 2. 70..=500 byte (and up to 4095 byte) unencrypted ASCII plaintexts with 19+ distinct
+        //    characters (slice entropy >= 4.2) must NOT be inflated by BLAKE3 XOF and must be rejected.
+        let sample_sentence =
+            b"The quick brown fox jumps over 13 lazy dogs! Confidential S3nomi record #2026-ALPHA.\n";
+        for target_len in [70usize, 85, 128, 255, 256, 384, 500, 1024, 2048, 4000] {
+            let ascii_plaintext: Vec<u8> = sample_sentence
+                .iter()
+                .copied()
+                .cycle()
+                .take(target_len)
+                .collect();
+            let payload = S3nomiPayload::new(ascii_plaintext);
+            let entropy = payload.compute_entropy();
+            assert!(
+                entropy >= 4.2 && entropy < 6.0,
+                "Unencrypted {target_len}B ASCII text must report real entropy (got {entropy})"
+            );
+            assert!(
+                !payload.is_entropy_valid(),
+                "Unencrypted {target_len}B ASCII text must fail is_entropy_valid()"
+            );
+        }
+
+        // 3. Printable-ASCII-only buffer < 256 bytes using all 95 printable ASCII characters
+        //    (raw entropy log2(95) ~= 6.57 > log2(95)*0.82 ~= 5.39) must still be rejected as plaintext.
+        let all_printable_ascii: Vec<u8> = (0x20u8..=0x7Eu8).collect();
+        let ascii_95 = S3nomiPayload::new(all_printable_ascii);
+        assert!(ascii_95.compute_entropy() > 6.5);
+        assert!(!ascii_95.is_entropy_valid());
+    }
+
+    #[test]
+    fn test_magic_headers_size_scaled_thresholds_and_skip_header_boundary() {
+        // 1. Verify effective_entropy_threshold across all s3nomi size tiers
+        assert_eq!(S3nomiPayload::effective_entropy_threshold(0), 7.9);
+        assert_eq!(S3nomiPayload::effective_entropy_threshold(9), 7.9);
+        assert!((S3nomiPayload::effective_entropy_threshold(64) - 6.0 * 0.82).abs() < 1e-9);
+        assert_eq!(S3nomiPayload::effective_entropy_threshold(256), 6.6);
+        assert_eq!(S3nomiPayload::effective_entropy_threshold(511), 6.6);
+        assert_eq!(S3nomiPayload::effective_entropy_threshold(512), 7.1);
+        assert_eq!(S3nomiPayload::effective_entropy_threshold(1023), 7.1);
+        assert_eq!(S3nomiPayload::effective_entropy_threshold(1024), 7.5);
+        assert_eq!(S3nomiPayload::effective_entropy_threshold(2047), 7.5);
+        assert_eq!(S3nomiPayload::effective_entropy_threshold(2048), 7.75);
+        assert_eq!(S3nomiPayload::effective_entropy_threshold(4095), 7.75);
+        assert_eq!(S3nomiPayload::effective_entropy_threshold(4096), 7.85);
+        assert_eq!(S3nomiPayload::effective_entropy_threshold(8191), 7.85);
+        assert_eq!(S3nomiPayload::effective_entropy_threshold(8192), 7.9);
+
+        // 2. Verify 512-byte skip boundary at 768 bytes
+        //    A 768-byte buffer with 512 zero bytes followed by 256 distinct bytes (0..=255)
+        //    must skip the first 512 bytes and compute entropy 8.0 on the trailing 256 bytes.
+        let mut header_plus_cipher = vec![0u8; 512];
+        header_plus_cipher.extend(0u8..=255u8);
+        assert_eq!(header_plus_cipher.len(), 768);
+        let boundary_payload = S3nomiPayload::new(header_plus_cipher);
+        assert!((boundary_payload.compute_entropy() - 8.0).abs() < 1e-9);
+        assert!(boundary_payload.is_entropy_valid());
+
+        // At 767 bytes (< 768), the 512 zero bytes are NOT skipped, so entropy is low.
+        let mut below_boundary = vec![0u8; 512];
+        below_boundary.extend(0u8..255u8);
+        assert_eq!(below_boundary.len(), 767);
+        let below_payload = S3nomiPayload::new(below_boundary);
+        assert!(below_payload.compute_entropy() < 4.0);
+        assert!(!below_payload.is_entropy_valid());
+
+        // 3. Unencrypted magic headers followed by high-entropy bytes must be rejected until encrypted
+        let high_entropy_tail: Vec<u8> = (0..1024usize).map(|i| (i & 0xFF) as u8).collect();
+        let magic_prefixes: &[&[u8]] = &[
+            b"%PDF-1.7\n",
+            b"\xEF\xBB\xBF\n%PDF-1.7\n",
+            &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00],
+            &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F'],
+            b"GIF87a\x01\x00\x01\x00",
+            b"GIF89a\x01\x00\x01\x00",
+            b"RIFF\x24\x00\x00\x00WAVE",
+            b"ID3\x04\x00\x00\x00\x00\x00\x00",
+            &[0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03],
+            b"BZh91AY&SY",
+            &[0x28, 0xB5, 0x2F, 0xFD, 0x20, 0x00, 0x01, 0x00, 0x00, 0x00],
+            &[0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00, 0x00, 0x00, 0x00, 0x00],
+            &[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, 0x00, 0x04, 0x00, 0x00],
+            &[0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x08, 0x00],
+            b"\x00\x00\x00\x18ftypmp42",
+        ];
+
+        for prefix in magic_prefixes {
+            let mut buf = prefix.to_vec();
+            buf.extend_from_slice(&high_entropy_tail);
+            let mut magic_payload = S3nomiPayload::new(buf);
+            assert!(
+                !magic_payload.is_entropy_valid(),
+                "Unencrypted magic header {:?} must be rejected by is_entropy_valid()",
+                &prefix[..prefix.len().min(8)]
+            );
+            magic_payload
+                .encrypt_envelope("MagicEncryptPass!2026")
+                .expect("encrypt magic payload");
+            assert!(
+                magic_payload.is_entropy_valid(),
+                "Encrypted magic payload must be accepted by is_entropy_valid()"
+            );
+        }
     }
 }
 
