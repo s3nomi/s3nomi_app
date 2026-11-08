@@ -633,12 +633,24 @@ class _SettingsViewState extends State<SettingsView> {
         : 'Default Tenant';
     final isCupertino = active == AppDesignSystem.cupertino;
     final isFluent = active == AppDesignSystem.fluent;
+    final hasMonthlyQuota = quota.monthlyTotalBytes > BigInt.zero;
+    final hasPendingUploads = quota.pendingUploads > BigInt.zero;
+    final monthlySemantics = hasMonthlyQuota
+        ? ', monthly quota ${quota.monthlyUsedDisplay} used out of ${quota.monthlyTotalDisplay}'
+        : '';
+    final pendingSemantics = hasPendingUploads
+        ? ', ${quota.pendingUploads} pending spool uploads'
+        : '';
+    final fullSemanticsLabel =
+        'Tenant storage quota for $tenantName: ${quota.usedDisplay} used out of ${quota.totalDisplay} (${(quota.ratio * 100).toStringAsFixed(1)} percent)$monthlySemantics$pendingSemantics';
 
     if (isCupertino) {
       final isDark = theme.brightness == Brightness.dark;
+      final secondaryColor =
+          cupertino.CupertinoColors.secondaryLabel.resolveFrom(context);
       return Semantics(
         container: true,
-        label: 'Tenant storage quota for $tenantName: ${quota.usedDisplay} used out of ${quota.totalDisplay} (${(quota.ratio * 100).toStringAsFixed(1)} percent)',
+        label: fullSemanticsLabel,
         child: Container(
           key: const Key('card_storage_quota'),
           padding: const EdgeInsets.all(14.0),
@@ -669,7 +681,7 @@ class _SettingsViewState extends State<SettingsView> {
                     '${quota.usedDisplay} / ${quota.totalDisplay}',
                     key: const Key('text_quota_stats'),
                     style: TextStyle(
-                      color: cupertino.CupertinoColors.secondaryLabel.resolveFrom(context),
+                      color: secondaryColor,
                       fontSize: 12,
                       fontFamily: '.SF Pro Text',
                     ),
@@ -692,6 +704,35 @@ class _SettingsViewState extends State<SettingsView> {
                   ),
                 ),
               ),
+              if (hasMonthlyQuota || hasPendingUploads) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 4,
+                  children: [
+                    if (hasMonthlyQuota)
+                      Text(
+                        'Monthly: ${quota.monthlyUsedDisplay} / ${quota.monthlyTotalDisplay}',
+                        key: const Key('text_monthly_quota_stats'),
+                        style: TextStyle(
+                          color: secondaryColor,
+                          fontSize: 11,
+                          fontFamily: '.SF Pro Text',
+                        ),
+                      ),
+                    if (hasPendingUploads)
+                      Text(
+                        'Pending Spool Uploads: ${quota.pendingUploads}',
+                        key: const Key('text_pending_uploads'),
+                        style: TextStyle(
+                          color: secondaryColor,
+                          fontSize: 11,
+                          fontFamily: '.SF Pro Text',
+                        ),
+                      ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),
@@ -699,7 +740,7 @@ class _SettingsViewState extends State<SettingsView> {
     } else if (isFluent) {
       return Semantics(
         container: true,
-        label: 'Tenant storage quota for $tenantName: ${quota.usedDisplay} used out of ${quota.totalDisplay} (${(quota.ratio * 100).toStringAsFixed(1)} percent)',
+        label: fullSemanticsLabel,
         child: fluent.Card(
           key: const Key('card_storage_quota'),
           padding: const EdgeInsets.all(14.0),
@@ -731,6 +772,35 @@ class _SettingsViewState extends State<SettingsView> {
                   value: (quota.ratio * 100).clamp(0, 100),
                 ),
               ),
+              if (hasMonthlyQuota || hasPendingUploads) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 4,
+                  children: [
+                    if (hasMonthlyQuota)
+                      Text(
+                        'Monthly: ${quota.monthlyUsedDisplay} / ${quota.monthlyTotalDisplay}',
+                        key: const Key('text_monthly_quota_stats'),
+                        style: const TextStyle(
+                          color: Colors.grey,
+                          fontSize: 11,
+                          fontFamily: 'Segoe UI',
+                        ),
+                      ),
+                    if (hasPendingUploads)
+                      Text(
+                        'Pending Spool Uploads: ${quota.pendingUploads}',
+                        key: const Key('text_pending_uploads'),
+                        style: const TextStyle(
+                          color: Colors.grey,
+                          fontSize: 11,
+                          fontFamily: 'Segoe UI',
+                        ),
+                      ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),
@@ -738,7 +808,7 @@ class _SettingsViewState extends State<SettingsView> {
     } else {
       return Semantics(
         container: true,
-        label: 'Tenant storage quota for $tenantName: ${quota.usedDisplay} used out of ${quota.totalDisplay} (${(quota.ratio * 100).toStringAsFixed(1)} percent)',
+        label: fullSemanticsLabel,
         child: Card(
           key: const Key('card_storage_quota'),
           elevation: 1,
@@ -776,6 +846,27 @@ class _SettingsViewState extends State<SettingsView> {
                     color: Colors.blueAccent,
                   ),
                 ),
+                if (hasMonthlyQuota || hasPendingUploads) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 4,
+                    children: [
+                      if (hasMonthlyQuota)
+                        Text(
+                          'Monthly: ${quota.monthlyUsedDisplay} / ${quota.monthlyTotalDisplay}',
+                          key: const Key('text_monthly_quota_stats'),
+                          style: const TextStyle(color: Colors.grey, fontSize: 11),
+                        ),
+                      if (hasPendingUploads)
+                        Text(
+                          'Pending Spool Uploads: ${quota.pendingUploads}',
+                          key: const Key('text_pending_uploads'),
+                          style: const TextStyle(color: Colors.grey, fontSize: 11),
+                        ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),

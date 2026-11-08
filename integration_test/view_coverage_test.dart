@@ -240,6 +240,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Settings & Appearance'), findsOneWidget);
       expect(find.byKey(const Key('card_storage_quota')), findsOneWidget);
+      expect(find.byKey(const Key('text_quota_stats')), findsOneWidget);
+      expect(find.byKey(const Key('text_monthly_quota_stats')), findsOneWidget);
 
       // Switch to Fluent UI (Windows)
       final fluentOption = find.byKey(const Key('design_system_fluent'));
@@ -262,6 +264,8 @@ void main() {
       await tester.tap(find.byKey(const Key('open_settings_button')));
       await tester.pumpAndSettle();
       expect(find.text('Settings & Appearance'), findsOneWidget);
+      expect(find.byKey(const Key('text_quota_stats')), findsOneWidget);
+      expect(find.byKey(const Key('text_monthly_quota_stats')), findsOneWidget);
 
       // Switch to Cupertino (macOS / iOS) from Fluent UI
       final cupertinoOption = find.byKey(const Key('design_system_cupertino'));
@@ -284,6 +288,8 @@ void main() {
       await tester.tap(find.byKey(const Key('open_settings_button')));
       await tester.pumpAndSettle();
       expect(find.text('Settings & Appearance'), findsOneWidget);
+      expect(find.byKey(const Key('text_quota_stats')), findsOneWidget);
+      expect(find.byKey(const Key('text_monthly_quota_stats')), findsOneWidget);
 
       // Switch back to Material from Cupertino
       final materialOption = find.byKey(const Key('design_system_material'));

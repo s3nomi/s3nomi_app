@@ -378,6 +378,51 @@ void main() {
         key: 'tiny/short_secret.bin',
       );
       expect(downloadedShort.intoBytes(), equals(shortPlaintext));
+
+      // 7. Tenant quota metrics (s3nomi_tenant_used_bytes, s3nomi_tenant_quota_bytes,
+      //    s3nomi_tenant_monthly_used_bytes, s3nomi_tenant_monthly_quota_bytes, s3nomi_pending_uploads)
+      //    and multi-bucket usage aggregation on live s3nomi:
+      // Before connecting, a fresh S3NomiSession defaults to 100 GiB (s3nomi-onboard default),
+      // and verifyAndConnect updates it from live /metrics (where fixture onboarded with --quota-gb 10).
+      final preConnectSession = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      expect(
+        preConnectSession.getQuotaInfo().totalBytes,
+        equals(BigInt.from(100 * 1024 * 1024 * 1024)),
+      );
+
+      final quotaAfterShort = validLazySession.getQuotaInfo();
+      expect(
+        quotaAfterShort.totalBytes,
+        equals(BigInt.from(10 * 1024 * 1024 * 1024)),
+        reason: 'Fixture tenant is onboarded with --quota-gb 10 and synced from live /metrics',
+      );
+      expect(
+        quotaAfterShort.monthlyTotalBytes,
+        greaterThan(BigInt.zero),
+        reason: 'Live s3nomi /metrics exports s3nomi_tenant_monthly_quota_bytes',
+      );
+      expect(quotaAfterShort.usedBytes, greaterThanOrEqualTo(BigInt.from(42)));
+
+      // Switching to an empty second bucket must preserve tenant-wide usedBytes across buckets
+      expect(validLazySession.selectBucket(name: 'vault_1'), isTrue);
+      expect(validLazySession.listObjects(), isEmpty);
+      expect(
+        validLazySession.getQuotaInfo().usedBytes,
+        equals(quotaAfterShort.usedBytes),
+        reason: 'Switching to an empty bucket must not reset tenant-wide used_bytes to 0',
+      );
+
+      // Polling fetchGatewayMetadata + applyGatewaySnapshot refreshes tenant & monthly quota from /metrics
+      final metricsSnapshot = await validLazySession.fetchGatewayMetadata();
+      expect(metricsSnapshot.tenantQuotaBytes, equals(BigInt.from(10 * 1024 * 1024 * 1024)));
+      expect(metricsSnapshot.tenantUsedBytes, greaterThanOrEqualTo(BigInt.from(42)));
+      expect(metricsSnapshot.tenantMonthlyQuotaBytes, greaterThan(BigInt.zero));
+      expect(metricsSnapshot.tenantMonthlyUsedBytes, greaterThanOrEqualTo(BigInt.from(42)));
+      validLazySession.applyGatewaySnapshot(snapshot: metricsSnapshot);
+      final syncedQuota = validLazySession.getQuotaInfo();
+      expect(syncedQuota.totalBytes, equals(BigInt.from(10 * 1024 * 1024 * 1024)));
+      expect(syncedQuota.usedBytes, greaterThanOrEqualTo(BigInt.from(42)));
+      expect(syncedQuota.monthlyUsedBytes, greaterThanOrEqualTo(BigInt.from(42)));
     });
   });
 }
