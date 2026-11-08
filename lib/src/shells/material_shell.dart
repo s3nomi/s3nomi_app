@@ -120,6 +120,13 @@ class _MaterialShellState extends State<MaterialShell> {
                   key: ValueKey('explorer_${_selectedBucket}_$_connectionRevision'),
                   session: widget.session,
                   selectedBucket: _selectedBucket.isNotEmpty ? _selectedBucket : null,
+                  onBucketsUpdated: () {
+                    if (mounted) {
+                      setState(() {
+                        _selectedBucket = widget.session.currentBucket();
+                      });
+                    }
+                  },
                   onInspectDurability: (item) {
                     setState(() {
                       _inspectingItem = item;
@@ -164,7 +171,7 @@ class _MaterialShellState extends State<MaterialShell> {
                     const SizedBox(width: 10),
                     const Text('S3nomi Client', style: TextStyle(fontWeight: FontWeight.bold)),
                     const SizedBox(width: 14),
-                    _buildBucketDropdown(),
+                    _buildBucketDropdown(homeContext),
                   ],
                 ),
               ),
@@ -213,17 +220,17 @@ class _MaterialShellState extends State<MaterialShell> {
                           destinations: const [
                             NavigationRailDestination(
                               icon: Icon(Icons.vpn_key_outlined, key: Key('nav_connection')),
-                              selectedIcon: Icon(Icons.vpn_key),
+                              selectedIcon: Icon(Icons.vpn_key, key: Key('nav_connection')),
                               label: Text('Connection'),
                             ),
                             NavigationRailDestination(
                               icon: Icon(Icons.folder_outlined, key: Key('nav_explorer')),
-                              selectedIcon: Icon(Icons.folder),
+                              selectedIcon: Icon(Icons.folder, key: Key('nav_explorer')),
                               label: Text('Buckets'),
                             ),
                             NavigationRailDestination(
                               icon: Icon(Icons.shield_outlined, key: Key('nav_code_vault')),
-                              selectedIcon: Icon(Icons.shield),
+                              selectedIcon: Icon(Icons.shield, key: Key('nav_code_vault')),
                               label: Text('Code Vault'),
                             ),
                           ],
@@ -267,7 +274,7 @@ class _MaterialShellState extends State<MaterialShell> {
     );
   }
 
-  Widget _buildBucketDropdown() {
+  Widget _buildBucketDropdown(BuildContext homeContext) {
     final buckets = widget.session.listBuckets();
     if (buckets.isEmpty) return const SizedBox.shrink();
 
@@ -282,16 +289,16 @@ class _MaterialShellState extends State<MaterialShell> {
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
           decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.surfaceContainerHighest.withAlpha(90),
+            color: Theme.of(homeContext).colorScheme.surfaceContainerHighest.withAlpha(90),
             borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: Theme.of(context).colorScheme.outline.withAlpha(80)),
+            border: Border.all(color: Theme.of(homeContext).colorScheme.outline.withAlpha(80)),
           ),
           child: DropdownButtonHideUnderline(
             child: DropdownButton<String>(
               key: const Key('dropdown_bucket'),
               value: selected,
               isDense: true,
-              dropdownColor: Theme.of(context).colorScheme.surface,
+              dropdownColor: Theme.of(homeContext).colorScheme.surface,
               items: buckets.map((b) {
                 return DropdownMenuItem<String>(
                   value: b,
@@ -312,9 +319,10 @@ class _MaterialShellState extends State<MaterialShell> {
                 if (val != null) {
                   widget.session.selectBucket(name: val);
                   setState(() {
-                    _selectedBucket = val;
+                    _inspectingItem = null;
+                    _selectedBucket = widget.session.currentBucket();
                   });
-                  AppAccessibility.announce(context, 'Switched to bucket $val');
+                  AppAccessibility.announce(homeContext, 'Switched to bucket $val');
                 }
               },
             ),
@@ -326,40 +334,48 @@ class _MaterialShellState extends State<MaterialShell> {
             key: const Key('btn_delete_bucket'),
             icon: const Icon(Icons.delete_sweep_outlined, color: Colors.redAccent, size: 20),
             tooltip: 'Delete bucket $selected',
-            onPressed: () => _deleteSelectedBucket(selected),
+            onPressed: () => _deleteSelectedBucket(homeContext, selected),
           ),
         ],
       ],
     );
   }
 
-  void _deleteSelectedBucket(String bucketName) {
+  void _deleteSelectedBucket(BuildContext homeContext, String bucketName) {
     showDialog(
-      context: context,
+      context: homeContext,
       builder: (ctx) => AlertDialog(
+        key: const Key('dialog_delete_bucket'),
         title: Text('Delete Bucket $bucketName?'),
         content: Text('Are you sure you want to delete bucket "$bucketName" and all its objects?'),
         actions: [
           TextButton(
+            key: const Key('btn_cancel_delete_bucket'),
             onPressed: () => Navigator.of(ctx).pop(),
             child: const Text('CANCEL'),
           ),
           ElevatedButton(
+            key: const Key('btn_confirm_delete_bucket'),
             style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
             onPressed: () {
               Navigator.of(ctx).pop();
               final deleted = widget.session.deleteBucket(name: bucketName);
               if (deleted) {
-                final remaining = widget.session.listBuckets();
-                final nextBucket = remaining.isNotEmpty ? remaining.first : '';
-                if (nextBucket.isNotEmpty) {
-                  widget.session.selectBucket(name: nextBucket);
-                }
+                final nextBucket = widget.session.currentBucket();
                 setState(() {
+                  _inspectingItem = null;
                   _selectedBucket = nextBucket;
                 });
                 if (mounted) {
-                  AppAccessibility.announce(context, 'Bucket $bucketName deleted');
+                  ScaffoldMessenger.of(homeContext)
+                    ..removeCurrentSnackBar()
+                    ..showSnackBar(
+                      SnackBar(
+                        key: const Key('snackbar_bucket_deleted'),
+                        content: Text('Bucket "$bucketName" deleted'),
+                      ),
+                    );
+                  AppAccessibility.announce(homeContext, 'Bucket $bucketName deleted');
                 }
               }
             },

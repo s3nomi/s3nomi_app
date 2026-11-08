@@ -7,7 +7,8 @@ import 'package:flutter/material.dart'
         DropdownMenuItem,
         Material,
         MaterialType,
-        ScaffoldMessenger;
+        ScaffoldMessenger,
+        SnackBar;
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
 import '../utils/theme_colors.dart';
@@ -91,8 +92,9 @@ class _CupertinoShellState extends State<CupertinoShell> {
             DefaultCupertinoLocalizations.delegate,
             DefaultWidgetsLocalizations.delegate,
           ],
-          home: Builder(
-            builder: (homeContext) {
+          home: ScaffoldMessenger(
+            child: Builder(
+              builder: (homeContext) {
               final screenWidth = MediaQuery.of(homeContext).size.width;
               final screenMode = widget.session.resolveScreenLayout(widthDp: screenWidth);
               final isDesktop = screenMode == AppScreenMode.desktopTablet;
@@ -131,6 +133,13 @@ class _CupertinoShellState extends State<CupertinoShell> {
                         key: ValueKey('explorer_${_selectedBucket}_$_connectionRevision'),
                         session: widget.session,
                         selectedBucket: _selectedBucket.isNotEmpty ? _selectedBucket : null,
+                        onBucketsUpdated: () {
+                          if (mounted) {
+                            setState(() {
+                              _selectedBucket = widget.session.currentBucket();
+                            });
+                          }
+                        },
                         onInspectDurability: (item) {
                           setState(() {
                             _inspectingItem = item;
@@ -165,8 +174,7 @@ class _CupertinoShellState extends State<CupertinoShell> {
                 );
               }
 
-              return ScaffoldMessenger(
-                child: CupertinoPageScaffold(
+              return CupertinoPageScaffold(
                   navigationBar: CupertinoNavigationBar(
                   middle: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -175,7 +183,7 @@ class _CupertinoShellState extends State<CupertinoShell> {
                       const SizedBox(width: 8),
                       const Text('S3nomi Client'),
                       const SizedBox(width: 12),
-                      _buildBucketDropdown(),
+                      _buildBucketDropdown(homeContext),
                     ],
                   ),
                   trailing: Row(
@@ -281,9 +289,9 @@ class _CupertinoShellState extends State<CupertinoShell> {
                           ],
                         ),
                 ),
-              ),
-            );
-          },
+              );
+            },
+            ),
           ),
         );
       },
@@ -323,7 +331,7 @@ class _CupertinoShellState extends State<CupertinoShell> {
     );
   }
 
-  Widget _buildBucketDropdown() {
+  Widget _buildBucketDropdown(BuildContext homeContext) {
     final buckets = widget.session.listBuckets();
     if (buckets.isEmpty) return const SizedBox.shrink();
 
@@ -334,34 +342,99 @@ class _CupertinoShellState extends State<CupertinoShell> {
 
     return Material(
       type: MaterialType.transparency,
-      child: DropdownButtonHideUnderline(
-        child: DropdownButton<String>(
-          key: const Key('dropdown_bucket'),
-          value: selected,
-          isDense: true,
-          items: buckets.map((b) {
-            return DropdownMenuItem<String>(
-              value: b,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(CupertinoIcons.folder, size: 16, color: CupertinoColors.activeBlue),
-                  const SizedBox(width: 6),
-                  Text(b, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                ],
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          DropdownButtonHideUnderline(
+            child: DropdownButton<String>(
+              key: const Key('dropdown_bucket'),
+              value: selected,
+              isDense: true,
+              items: buckets.map((b) {
+                return DropdownMenuItem<String>(
+                  value: b,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(CupertinoIcons.folder, size: 16, color: CupertinoColors.activeBlue),
+                      const SizedBox(width: 6),
+                      Text(b, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                    ],
+                  ),
+                );
+              }).toList(),
+              onChanged: (val) {
+                if (val != null) {
+                  widget.session.selectBucket(name: val);
+                  setState(() {
+                    _inspectingItem = null;
+                    _selectedBucket = widget.session.currentBucket();
+                  });
+                  AppAccessibility.announce(homeContext, 'Switched to bucket $val');
+                }
+              },
+            ),
+          ),
+          if (buckets.length > 1) ...[
+            const SizedBox(width: 4),
+            CupertinoButton(
+              key: const Key('btn_delete_bucket'),
+              padding: const EdgeInsets.all(4),
+              minimumSize: const Size(28, 28),
+              onPressed: () => _deleteSelectedBucket(homeContext, selected),
+              child: const Icon(
+                CupertinoIcons.trash,
+                color: CupertinoColors.systemRed,
+                size: 18,
               ),
-            );
-          }).toList(),
-          onChanged: (val) {
-            if (val != null) {
-              widget.session.selectBucket(name: val);
-              setState(() {
-                _selectedBucket = val;
-              });
-              AppAccessibility.announce(context, 'Switched to bucket $val');
-            }
-          },
-        ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  void _deleteSelectedBucket(BuildContext homeContext, String bucketName) {
+    showCupertinoDialog(
+      context: homeContext,
+      builder: (ctx) => CupertinoAlertDialog(
+        key: const Key('dialog_delete_bucket'),
+        title: Text('Delete Bucket $bucketName?'),
+        content: Text('Are you sure you want to delete bucket "$bucketName" and all its objects?'),
+        actions: [
+          CupertinoDialogAction(
+            key: const Key('btn_cancel_delete_bucket'),
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('CANCEL'),
+          ),
+          CupertinoDialogAction(
+            key: const Key('btn_confirm_delete_bucket'),
+            isDestructiveAction: true,
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              final deleted = widget.session.deleteBucket(name: bucketName);
+              if (deleted) {
+                final nextBucket = widget.session.currentBucket();
+                setState(() {
+                  _inspectingItem = null;
+                  _selectedBucket = nextBucket;
+                });
+                if (mounted) {
+                  ScaffoldMessenger.of(homeContext)
+                    ..removeCurrentSnackBar()
+                    ..showSnackBar(
+                      SnackBar(
+                        key: const Key('snackbar_bucket_deleted'),
+                        content: Text('Bucket "$bucketName" deleted'),
+                      ),
+                    );
+                  AppAccessibility.announce(homeContext, 'Bucket $bucketName deleted');
+                }
+              }
+            },
+            child: const Text('DELETE'),
+          ),
+        ],
       ),
     );
   }

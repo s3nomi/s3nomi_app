@@ -33,6 +33,7 @@ class StorageExplorerView extends StatefulWidget {
   final Function({String? filePath, String? code, String? title})? onOpenCodeVault;
   final Future<String?> Function()? onPickDirectory;
   final String? selectedBucket;
+  final VoidCallback? onBucketsUpdated;
 
   const StorageExplorerView({
     super.key,
@@ -41,6 +42,7 @@ class StorageExplorerView extends StatefulWidget {
     this.onOpenCodeVault,
     this.onPickDirectory,
     this.selectedBucket,
+    this.onBucketsUpdated,
   });
 
   @override
@@ -48,7 +50,7 @@ class StorageExplorerView extends StatefulWidget {
 }
 
 class _StorageExplorerViewState extends State<StorageExplorerView> {
-  late List<String> _buckets;
+  List<String> _buckets = [];
   List<String> _subfolders = [];
   List<ObjectMetadata> _files = [];
   String _currentPrefix = '';
@@ -90,6 +92,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       _deletingFolders.clear();
       _scanningFolders.clear();
       _inFlightDownloadKeys.clear();
+      if (widget.selectedBucket!.isNotEmpty &&
+          widget.session.currentBucket() != widget.selectedBucket!) {
+        widget.session.selectBucket(name: widget.selectedBucket!);
+      }
       _selectedBucket = widget.selectedBucket!;
       _currentPrefix = '';
       _loadStateFromRust();
@@ -99,6 +105,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   @override
   void initState() {
     super.initState();
+    if (widget.selectedBucket != null &&
+        widget.selectedBucket!.isNotEmpty &&
+        widget.session.currentBucket() != widget.selectedBucket!) {
+      widget.session.selectBucket(name: widget.selectedBucket!);
+    }
     _fastMode = widget.session.isFastMode();
     _loadStateFromRust();
     _datamapPollingTimer = Timer.periodic(const Duration(minutes: 1), (_) {
@@ -174,6 +185,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   void _refreshFromSession() {
+    final prevBuckets = _buckets;
     final buckets = widget.session.listBuckets();
     final selected = widget.selectedBucket ?? widget.session.currentBucket();
     final listing = widget.session.listFoldersAndFiles(prefix: _currentPrefix);
@@ -186,6 +198,13 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       _subfolders = listing.subfolders;
       _files = listing.files;
     });
+    if (!listEquals(prevBuckets, buckets) && widget.onBucketsUpdated != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          widget.onBucketsUpdated?.call();
+        }
+      });
+    }
   }
 
   Future<void> _loadStateFromRust({bool syncGateway = true}) async {

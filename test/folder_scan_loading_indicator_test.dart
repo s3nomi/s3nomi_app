@@ -3,6 +3,7 @@ import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'test_helpers/async_pump.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:s3nomi_app/main.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
@@ -259,6 +260,137 @@ void main() {
       await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
       await tester.pumpAndSettle();
       expect(confirmedPath, equals('base/alpha/beta/'));
+    });
+
+    testWidgets('Cross-bucket object isolation, dropdown switching, and bucket deletion across Material, Cupertino, and Fluent shells', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final session = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: '',
+          tenant: 'test-tenant',
+          bucket: 'alpha-bucket',
+          accessKey: '',
+          secretKey: '',
+          passphrase: '',
+        ),
+      );
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'alpha_secret.txt',
+          sizeBytes: BigInt.from(128),
+          lastModifiedEpochMs: 1000,
+          dataMap: 'autonomi://datamap/alpha',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(128),
+        ),
+      );
+      expect(session.addBucket(name: 'beta-bucket'), isTrue);
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'beta_report.pdf',
+          sizeBytes: BigInt.from(256),
+          lastModifiedEpochMs: 2000,
+          dataMap: 'autonomi://datamap/beta',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(256),
+        ),
+      );
+      expect(session.addBucket(name: 'gamma-bucket'), isTrue);
+      expect(session.addBucket(name: 'delta-bucket'), isTrue);
+      expect(session.selectBucket(name: 'alpha-bucket'), isTrue);
+
+      await tester.pumpWidget(S3nomiApp(session: session));
+      await tester.pumpAndSettleAsync();
+
+      // Navigate to Storage Explorer in MaterialShell
+      await tester.tap(find.byKey(const Key('nav_explorer')));
+      await tester.pumpAndSettleAsync();
+      expect(find.text('alpha_secret.txt'), findsOneWidget);
+      expect(find.text('beta_report.pdf'), findsNothing);
+
+      // Switch to beta-bucket via dropdown_bucket in MaterialShell
+      await tester.tap(find.byKey(const Key('dropdown_bucket')));
+      await tester.pumpAndSettleAsync();
+      await tester.tap(find.text('beta-bucket').last);
+      await tester.pumpAndSettleAsync();
+      expect(session.currentBucket(), equals('beta-bucket'));
+      expect(find.text('beta_report.pdf'), findsOneWidget);
+      expect(find.text('alpha_secret.txt'), findsNothing);
+
+      // Delete delta-bucket in MaterialShell (test CANCEL then DELETE)
+      await tester.tap(find.byKey(const Key('dropdown_bucket')));
+      await tester.pumpAndSettleAsync();
+      await tester.tap(find.text('delta-bucket').last);
+      await tester.pumpAndSettleAsync();
+      expect(find.text('beta_report.pdf'), findsNothing);
+
+      await tester.tap(find.byKey(const Key('btn_delete_bucket')));
+      await tester.pumpAndSettleAsync();
+      expect(find.byKey(const Key('dialog_delete_bucket')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('btn_cancel_delete_bucket')));
+      await tester.pumpAndSettleAsync();
+      expect(session.listBuckets().contains('delta-bucket'), isTrue);
+
+      await tester.tap(find.byKey(const Key('btn_delete_bucket')));
+      await tester.pumpAndSettleAsync();
+      await tester.tap(find.byKey(const Key('btn_confirm_delete_bucket')));
+      await tester.pump();
+      expect(find.byKey(const Key('snackbar_bucket_deleted')), findsOneWidget);
+      await tester.pumpAndSettleAsync();
+      expect(session.listBuckets().contains('delta-bucket'), isFalse);
+      expect(session.currentBucket(), equals('alpha-bucket'));
+      expect(find.text('alpha_secret.txt'), findsOneWidget);
+
+      // Switch to CupertinoShell and delete gamma-bucket
+      session.setDesignSystem(system: AppDesignSystem.cupertino);
+      await tester.pumpWidget(S3nomiApp(session: session, key: const ValueKey('cup')));
+      await tester.pumpAndSettleAsync();
+      await tester.tap(find.byKey(const Key('nav_explorer')));
+      await tester.pumpAndSettleAsync();
+      await tester.tap(find.byKey(const Key('dropdown_bucket')));
+      await tester.pumpAndSettleAsync();
+      await tester.tap(find.text('gamma-bucket').last);
+      await tester.pumpAndSettleAsync();
+      expect(session.currentBucket(), equals('gamma-bucket'));
+
+      await tester.tap(find.byKey(const Key('btn_delete_bucket')));
+      await tester.pumpAndSettleAsync();
+      expect(find.byKey(const Key('dialog_delete_bucket')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('btn_confirm_delete_bucket')));
+      await tester.pump();
+      expect(find.byKey(const Key('snackbar_bucket_deleted')), findsOneWidget);
+      await tester.pumpAndSettleAsync();
+      expect(session.listBuckets().contains('gamma-bucket'), isFalse);
+
+      // Switch to FluentShell and delete beta-bucket
+      session.setDesignSystem(system: AppDesignSystem.fluent);
+      await tester.pumpWidget(S3nomiApp(session: session, key: const ValueKey('flu')));
+      await tester.pumpAndSettleAsync();
+      await tester.tap(find.byKey(const Key('nav_explorer')));
+      await tester.pumpAndSettleAsync();
+      await tester.tap(find.byKey(const Key('dropdown_bucket')));
+      await tester.pumpAndSettleAsync();
+      await tester.tap(find.text('beta-bucket').last);
+      await tester.pumpAndSettleAsync();
+      expect(session.currentBucket(), equals('beta-bucket'));
+      expect(find.text('beta_report.pdf'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('btn_delete_bucket')));
+      await tester.pumpAndSettleAsync();
+      expect(find.byKey(const Key('dialog_delete_bucket')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('btn_confirm_delete_bucket')));
+      await tester.pump();
+      expect(find.byKey(const Key('snackbar_bucket_deleted')), findsOneWidget);
+      await tester.pumpAndSettleAsync();
+      expect(session.listBuckets(), equals(['alpha-bucket']));
+      expect(find.byKey(const Key('btn_delete_bucket')), findsNothing);
+      expect(find.text('alpha_secret.txt'), findsOneWidget);
     });
   });
 }

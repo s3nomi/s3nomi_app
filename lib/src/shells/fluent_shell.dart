@@ -8,7 +8,8 @@ import 'package:flutter/material.dart'
         DropdownMenuItem,
         Material,
         MaterialType,
-        ScaffoldMessenger;
+        ScaffoldMessenger,
+        SnackBar;
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
 import '../utils/theme_colors.dart';
@@ -76,14 +77,14 @@ class _FluentShellState extends State<FluentShell> {
             DefaultMaterialLocalizations.delegate,
             DefaultCupertinoLocalizations.delegate,
           ],
-          home: Builder(
-            builder: (homeContext) {
+          home: ScaffoldMessenger(
+            child: Builder(
+              builder: (homeContext) {
               final screenWidth = MediaQuery.of(homeContext).size.width;
               final screenMode = widget.session.resolveScreenLayout(widthDp: screenWidth);
               final isDesktop = screenMode == AppScreenMode.desktopTablet;
 
-              return ScaffoldMessenger(
-                child: NavigationView(
+              return NavigationView(
                   titleBar: Container(
                   height: 44,
                   padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -96,7 +97,7 @@ class _FluentShellState extends State<FluentShell> {
                         style: TextStyle(fontWeight: FontWeight.bold),
                       ),
                       const SizedBox(width: 14),
-                      _buildBucketDropdown(),
+                      _buildBucketDropdown(homeContext),
                       const Spacer(),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -178,6 +179,13 @@ class _FluentShellState extends State<FluentShell> {
                                 key: ValueKey('explorer_${_selectedBucket}_$_connectionRevision'),
                                 session: widget.session,
                                 selectedBucket: _selectedBucket.isNotEmpty ? _selectedBucket : null,
+                                onBucketsUpdated: () {
+                                  if (mounted) {
+                                    setState(() {
+                                      _selectedBucket = widget.session.currentBucket();
+                                    });
+                                  }
+                                },
                                 onInspectDurability: (item) {
                                   setState(() {
                                     _inspectingItem = item;
@@ -219,16 +227,16 @@ class _FluentShellState extends State<FluentShell> {
                     ),
                   ],
                 ),
-              ),
-            );
-          },
+              );
+            },
+            ),
           ),
         );
       },
     );
   }
 
-  Widget _buildBucketDropdown() {
+  Widget _buildBucketDropdown(BuildContext homeContext) {
     final buckets = widget.session.listBuckets();
     if (buckets.isEmpty) return const SizedBox.shrink();
 
@@ -239,34 +247,92 @@ class _FluentShellState extends State<FluentShell> {
 
     return Material(
       type: MaterialType.transparency,
-      child: DropdownButtonHideUnderline(
-        child: DropdownButton<String>(
-          key: const Key('dropdown_bucket'),
-          value: selected,
-          isDense: true,
-          items: buckets.map((b) {
-            return DropdownMenuItem<String>(
-              value: b,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(FluentIcons.folder, size: 16),
-                  const SizedBox(width: 6),
-                  Text(b, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                ],
-              ),
-            );
-          }).toList(),
-          onChanged: (val) {
-            if (val != null) {
-              widget.session.selectBucket(name: val);
-              setState(() {
-                _selectedBucket = val;
-              });
-              AppAccessibility.announce(context, 'Switched to bucket $val');
-            }
-          },
-        ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          DropdownButtonHideUnderline(
+            child: DropdownButton<String>(
+              key: const Key('dropdown_bucket'),
+              value: selected,
+              isDense: true,
+              items: buckets.map((b) {
+                return DropdownMenuItem<String>(
+                  value: b,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(FluentIcons.folder, size: 16),
+                      const SizedBox(width: 6),
+                      Text(b, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                    ],
+                  ),
+                );
+              }).toList(),
+              onChanged: (val) {
+                if (val != null) {
+                  widget.session.selectBucket(name: val);
+                  setState(() {
+                    _inspectingItem = null;
+                    _selectedBucket = widget.session.currentBucket();
+                  });
+                  AppAccessibility.announce(homeContext, 'Switched to bucket $val');
+                }
+              },
+            ),
+          ),
+          if (buckets.length > 1) ...[
+            const SizedBox(width: 4),
+            IconButton(
+              key: const Key('btn_delete_bucket'),
+              icon: Icon(FluentIcons.delete, color: Colors.red, size: 16),
+              onPressed: () => _deleteSelectedBucket(homeContext, selected),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  void _deleteSelectedBucket(BuildContext homeContext, String bucketName) {
+    showDialog(
+      context: homeContext,
+      builder: (ctx) => ContentDialog(
+        key: const Key('dialog_delete_bucket'),
+        title: Text('Delete Bucket $bucketName?'),
+        content: Text('Are you sure you want to delete bucket "$bucketName" and all its objects?'),
+        actions: [
+          Button(
+            key: const Key('btn_cancel_delete_bucket'),
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('CANCEL'),
+          ),
+          FilledButton(
+            key: const Key('btn_confirm_delete_bucket'),
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              final deleted = widget.session.deleteBucket(name: bucketName);
+              if (deleted) {
+                final nextBucket = widget.session.currentBucket();
+                setState(() {
+                  _inspectingItem = null;
+                  _selectedBucket = nextBucket;
+                });
+                if (mounted) {
+                  ScaffoldMessenger.of(homeContext)
+                    ..removeCurrentSnackBar()
+                    ..showSnackBar(
+                      SnackBar(
+                        key: const Key('snackbar_bucket_deleted'),
+                        content: Text('Bucket "$bucketName" deleted'),
+                      ),
+                    );
+                  AppAccessibility.announce(homeContext, 'Bucket $bucketName deleted');
+                }
+              }
+            },
+            child: const Text('DELETE'),
+          ),
+        ],
       ),
     );
   }
