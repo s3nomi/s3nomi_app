@@ -615,7 +615,12 @@ impl S3HttpClient {
             let status = resp.status();
             if !status.is_success() {
                 let err_text = resp.text().unwrap_or_default();
-                if status.as_u16() == 404 || err_text.contains("NoSuchBucket") {
+                if status.as_u16() == 404
+                    || err_text.contains("NoSuchBucket")
+                    || (status.as_u16() == 400
+                        && err_text.contains("InvalidBucketName")
+                        && crate::api::client::validate_bucket_name(bucket).is_ok())
+                {
                     // s3nomi provisions buckets lazily on first PutObject; an unmaterialized
                     // bucket returns 404 NoSuchBucket on ListObjectsV2 and has no objects.
                     return Ok(None);

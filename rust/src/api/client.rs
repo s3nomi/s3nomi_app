@@ -88,23 +88,20 @@ pub fn is_endpoint_secure(endpoint: &str) -> bool {
 #[flutter_rust_bridge::frb(sync)]
 pub fn validate_bucket_name(name: &str) -> Result<(), String> {
     let trimmed = name.trim();
-    if trimmed.len() < 3 || trimmed.len() > 63 {
-        return Err("Bucket name must be between 3 and 63 characters long".to_string());
+    if trimmed.is_empty() || name.len() > 63 {
+        return Err("Bucket name must be between 1 and 63 bytes long".to_string());
     }
-    if !trimmed.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.') {
-        return Err("Bucket name can only contain lowercase letters, numbers, hyphens, and dots".to_string());
+    if trimmed == "__batch__" || trimmed == "__system__" {
+        return Err(format!("Bucket name '{trimmed}' is reserved by S3nomi"));
     }
-    let first = trimmed.chars().next().unwrap();
-    let last = trimmed.chars().last().unwrap();
-    if !first.is_ascii_alphanumeric() || !last.is_ascii_alphanumeric() {
-        return Err("Bucket name must start and end with a letter or number".to_string());
+    if trimmed == "." || name.contains("..") {
+        return Err("Bucket name cannot be '.' or contain '..'".to_string());
     }
-    if trimmed.contains("..") {
-        return Err("Bucket name cannot contain consecutive periods ('..')".to_string());
+    if name.contains('\0') || name.contains('/') || name.contains('\\') {
+        return Err("Bucket name cannot contain path separators or null bytes".to_string());
     }
-    let parts: Vec<&str> = trimmed.split('.').collect();
-    if parts.len() == 4 && parts.iter().all(|p| p.parse::<u8>().is_ok()) {
-        return Err("Bucket name must not be formatted as an IPv4 address".to_string());
+    if name.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Bucket name cannot contain whitespace or control characters".to_string());
     }
     Ok(())
 }
@@ -238,7 +235,7 @@ impl ConnectionConfig {
     pub fn is_valid(&self) -> bool {
         validate_endpoint(&self.endpoint).is_ok()
             && !self.tenant.trim().is_empty()
-            && validate_bucket_name(&self.bucket).is_ok()
+            && validate_bucket_name(self.bucket.trim()).is_ok()
             && !self.access_key.trim().is_empty()
             && !self.secret_key.trim().is_empty()
     }
@@ -1183,7 +1180,7 @@ impl S3nomiSession {
 
         let remote_buckets = http_client.list_buckets()?;
 
-        if !bucket.is_empty() {
+        if !bucket.is_empty() && !remote_buckets.iter().any(|b| b.trim() == bucket) {
             http_client.list_objects_page(&bucket, None, 1)?;
         }
 
@@ -2808,32 +2805,49 @@ mod tests {
 
     #[test]
     fn test_bucket_name_validation_and_rejection() {
+        // Valid s3nomi bucket names (1..=63 bytes, underscores, uppercase, dots, hyphens)
         assert!(validate_bucket_name("valid-bucket-123").is_ok());
         assert!(validate_bucket_name("my.sub.domain.vault").is_ok());
+        assert!(validate_bucket_name("b_test").is_ok());
+        assert!(validate_bucket_name("vault_1").is_ok());
+        assert!(validate_bucket_name("vault_primary").is_ok());
+        assert!(validate_bucket_name("MyBucket").is_ok());
+        assert!(validate_bucket_name("ab").is_ok());
+        assert!(validate_bucket_name("a").is_ok());
+        assert!(validate_bucket_name(&"a".repeat(63)).is_ok());
 
-        // Too short (< 3)
-        assert!(validate_bucket_name("ab").is_err());
-        // Too long (> 63)
+        // Empty or whitespace-only
+        assert!(validate_bucket_name("").is_err());
+        assert!(validate_bucket_name("   ").is_err());
+        // Too long (> 63 bytes)
         let long_name = "a".repeat(64);
         assert!(validate_bucket_name(&long_name).is_err());
-        // Uppercase forbidden
-        assert!(validate_bucket_name("MyBucket").is_err());
-        // Invalid symbols
-        assert!(validate_bucket_name("bucket_with_underscore").is_err());
-        assert!(validate_bucket_name("bucket$money").is_err());
-        // Starting or ending with hyphen or period
-        assert!(validate_bucket_name("-leading-hyphen").is_err());
-        assert!(validate_bucket_name("trailing-hyphen-").is_err());
-        assert!(validate_bucket_name(".leading-dot").is_err());
-        assert!(validate_bucket_name("trailing-dot.").is_err());
-        // Adjacent periods
+        // Reserved s3nomi internal bucket/tenant IDs
+        assert!(validate_bucket_name("__batch__").is_err());
+        assert!(validate_bucket_name("__system__").is_err());
+        // Dot or consecutive dots ('..')
+        assert!(validate_bucket_name(".").is_err());
+        assert!(validate_bucket_name("..").is_err());
+        assert!(validate_bucket_name("../escaped").is_err());
         assert!(validate_bucket_name("two..dots").is_err());
-        // IPv4 format forbidden
-        assert!(validate_bucket_name("192.168.1.1").is_err());
+        // Path separators or null bytes
+        assert!(validate_bucket_name("bad/bucket").is_err());
+        assert!(validate_bucket_name("bad\\bucket").is_err());
+        assert!(validate_bucket_name("bad\0bucket").is_err());
+        // Whitespace or control characters
+        assert!(validate_bucket_name("bad bucket").is_err());
+        assert!(validate_bucket_name("bad\tbucket").is_err());
+        assert!(validate_bucket_name("bad\nbucket").is_err());
+        assert!(validate_bucket_name("bad\x7fbucket").is_err());
 
-        // add_bucket integration
+        // add_bucket integration with s3nomi bucket naming rules
         let mut session = S3nomiSession::new(ConnectionConfig::default_config());
-        assert!(!session.add_bucket("INVALID_NAME".to_string()));
+        assert!(session.add_bucket("b_test".to_string()));
+        assert!(session.add_bucket("vault_1".to_string()));
+        assert!(!session.add_bucket("__batch__".to_string()));
+        assert!(!session.add_bucket("__system__".to_string()));
+        assert!(!session.add_bucket("bad/bucket".to_string()));
+        assert!(!session.add_bucket("..".to_string()));
     }
 
     #[test]
@@ -2984,9 +2998,9 @@ mod tests {
         assert!(err0.unwrap_err().contains("Invalid port 0"));
 
         // Invalid bucket name error
-        let err_bucket = start_local_s3nomi_gateway(8080, "t".into(), "INVALID_BUCKET".into());
+        let err_bucket = start_local_s3nomi_gateway(8080, "t".into(), "__batch__".into());
         assert!(err_bucket.is_err());
-        assert!(err_bucket.unwrap_err().contains("lowercase"));
+        assert!(err_bucket.unwrap_err().contains("reserved"));
 
         // Server already running branch with mock TCP server
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -4191,11 +4205,17 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         assert!(validate_object_key("bad\x7fkey.bin").is_err());
         assert!(validate_object_key("docs/report..v2.pdf").is_ok());
 
-        // 3. ConnectionConfig::is_valid validates S3 bucket naming rules
+        // 3. ConnectionConfig::is_valid validates s3nomi bucket naming rules
         let mut bad_bucket_cfg = ConnectionConfig::autofill_test_credentials();
-        bad_bucket_cfg.bucket = "INVALID_UPPERCASE_BUCKET".to_string();
+        bad_bucket_cfg.bucket = "b_test".to_string();
+        assert!(bad_bucket_cfg.is_valid());
+        bad_bucket_cfg.bucket = "vault_1".to_string();
+        assert!(bad_bucket_cfg.is_valid());
+        bad_bucket_cfg.bucket = "__batch__".to_string();
         assert!(!bad_bucket_cfg.is_valid());
-        bad_bucket_cfg.bucket = "ab".to_string();
+        bad_bucket_cfg.bucket = "__system__".to_string();
+        assert!(!bad_bucket_cfg.is_valid());
+        bad_bucket_cfg.bucket = "bad/bucket".to_string();
         assert!(!bad_bucket_cfg.is_valid());
 
         // 4. apply_gateway_snapshot and apply_object_page normalize keys and auto-select first bucket
@@ -4206,7 +4226,13 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         assert_eq!(empty_bucket_session.current_bucket(), "");
 
         empty_bucket_session.apply_gateway_snapshot(GatewaySnapshot {
-            buckets: vec!["  discovered-bucket  ".into(), "   ".into()],
+            buckets: vec![
+                "  discovered-bucket  ".into(),
+                "  vault_primary  ".into(),
+                "__batch__".into(),
+                "__system__".into(),
+                "   ".into(),
+            ],
             objects: vec![
                 ObjectMetadata {
                     key: "  ///folder/file.txt  ".into(),
@@ -4267,14 +4293,23 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         assert_eq!(empty_bucket_session.list_objects().len(), 1);
         assert_eq!(empty_bucket_session.list_objects()[0].size_bytes, 84);
 
-        // 5. update_config and apply_gateway_snapshot do not pollute buckets with invalid names
+        // 5. update_config and apply_gateway_snapshot preserve underscored buckets and filter invalid/reserved names
+        assert!(empty_bucket_session
+            .list_buckets()
+            .contains(&"vault_primary".to_string()));
+        assert!(!empty_bucket_session
+            .list_buckets()
+            .contains(&"__batch__".to_string()));
+        assert!(!empty_bucket_session
+            .list_buckets()
+            .contains(&"__system__".to_string()));
         let mut invalid_cfg = empty_bucket_session.get_config();
-        invalid_cfg.bucket = "INVALID_BUCKET!".into();
+        invalid_cfg.bucket = "bad/bucket".into();
         empty_bucket_session.update_config(invalid_cfg);
         assert_eq!(empty_bucket_session.current_bucket(), "discovered-bucket");
         assert!(!empty_bucket_session
             .list_buckets()
-            .contains(&"INVALID_BUCKET!".to_string()));
+            .contains(&"bad/bucket".to_string()));
     }
 
     #[test]
@@ -4634,7 +4669,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
 
         let mut bad_bucket = S3nomiSession::new(ConnectionConfig {
             endpoint: "http://127.0.0.1:8080".into(),
-            bucket: "INVALID_BUCKET!".into(),
+            bucket: "__batch__".into(),
             access_key: "ak".into(),
             secret_key: "sk".into(),
             ..ConnectionConfig::default_config()
@@ -4677,7 +4712,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
                 } else if first_line.starts_with("GET / HTTP") {
                     (
                         "200 OK",
-                        "<ListAllMyBucketsResult><Buckets><Bucket><Name>alpha-vault</Name></Bucket></Buckets></ListAllMyBucketsResult>".to_string(),
+                        "<ListAllMyBucketsResult><Buckets><Bucket><Name>alpha-vault</Name></Bucket><Bucket><Name>b_test</Name></Bucket><Bucket><Name>__batch__</Name></Bucket></Buckets></ListAllMyBucketsResult>".to_string(),
                     )
                 } else if first_line.starts_with("GET /forbidden-vault?") {
                     (
@@ -4745,6 +4780,8 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         assert!(status_restricted.message.contains("metrics telemetry restricted"));
         assert_eq!(lazy_session.current_bucket(), "lazy-unmaterialized");
         assert!(lazy_session.list_buckets().contains(&"alpha-vault".to_string()));
+        assert!(lazy_session.list_buckets().contains(&"b_test".to_string()));
+        assert!(!lazy_session.list_buckets().contains(&"__batch__".to_string()));
         assert!(lazy_session.list_buckets().contains(&"lazy-unmaterialized".to_string()));
 
         // 2d. Valid S3 credentials + valid metrics_token -> populates spool & tenant quota telemetry!
