@@ -53,23 +53,31 @@ fn get_file_category(rel_path: &str) -> &'static str {
 }
 
 fn encrypt_bytes(path: &str, plaintext: &[u8]) -> Vec<u8> {
+    use chacha20poly1305::{
+        aead::{Aead, KeyInit, Payload},
+        ChaCha20Poly1305, Key, Nonce,
+    };
+
     const MASTER_KEY: &[u8; 32] = b"S3NOMI_DRM_PROTECTED_VAULT_KEY__";
     let mut hasher = blake3::Hasher::new_keyed(MASTER_KEY);
+    hasher.update(b"s3nomi-drm-vault-aead-v1:");
     hasher.update(path.as_bytes());
     let mut xof = hasher.finalize_xof();
+    let mut key_and_nonce = [0u8; 44];
+    xof.fill(&mut key_and_nonce);
 
-    let mut ciphertext = plaintext.to_vec();
-    let mut stream_buf = [0u8; 4096];
-    let mut offset = 0;
-    while offset < ciphertext.len() {
-        let chunk_len = std::cmp::min(stream_buf.len(), ciphertext.len() - offset);
-        xof.fill(&mut stream_buf[..chunk_len]);
-        for i in 0..chunk_len {
-            ciphertext[offset + i] ^= stream_buf[i];
-        }
-        offset += chunk_len;
-    }
-    ciphertext
+    let key = Key::from_slice(&key_and_nonce[..32]);
+    let nonce = Nonce::from_slice(&key_and_nonce[32..44]);
+    let cipher = ChaCha20Poly1305::new(key);
+    cipher
+        .encrypt(
+            nonce,
+            Payload {
+                msg: plaintext,
+                aad: path.as_bytes(),
+            },
+        )
+        .expect("Failed to encrypt DRM vault asset with ChaCha20-Poly1305")
 }
 
 fn collect_s3nomi_files(dir: &Path, base: &Path, list: &mut Vec<PathBuf>) {
@@ -110,8 +118,18 @@ fn main() {
     println!("cargo:rerun-if-changed={}/Cargo.toml", s3nomi_dir.display());
 
     let mut files = Vec::new();
+    let mut base_dir = s3nomi_dir.clone();
     if s3nomi_dir.exists() {
         collect_s3nomi_files(&s3nomi_dir, &s3nomi_dir, &mut files);
+    }
+    if files.is_empty() {
+        println!(
+            "cargo:warning=S3nomi source directory not found at {}; embedding fallback vault files from {}",
+            s3nomi_dir.display(),
+            manifest_dir
+        );
+        base_dir = PathBuf::from(&manifest_dir);
+        collect_s3nomi_files(&base_dir, &base_dir, &mut files);
     }
     files.sort();
 
@@ -131,7 +149,7 @@ fn main() {
 
     for file_path in &files {
         let rel_path = file_path
-            .strip_prefix(&s3nomi_dir)
+            .strip_prefix(&base_dir)
             .unwrap()
             .to_str()
             .unwrap()

@@ -1,7 +1,11 @@
 use blake3::Hasher;
+use zeroize::Zeroizing;
 
 const WATERMARK_MAGIC: &[u8; 4] = b"S3WM";
-const WATERMARK_KEY: &[u8; 32] = b"S3NOMI_FORENSIC_STEGANO_KEY_2026";
+
+fn watermark_key() -> Zeroizing<[u8; 32]> {
+    Zeroizing::new(*obfstr::obfbytes!(b"S3NOMI_FORENSIC_STEGANO_KEY_2026"))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WatermarkPayload {
@@ -46,7 +50,8 @@ impl WatermarkPayload {
         buf.extend_from_slice(&self.timestamp.to_be_bytes());
 
         // Append 8-byte BLAKE3 keyed MAC
-        let mut hasher = Hasher::new_keyed(WATERMARK_KEY);
+        let wm_key = watermark_key();
+        let mut hasher = Hasher::new_keyed(&wm_key);
         hasher.update(&buf);
         let mac = hasher.finalize();
         buf.extend_from_slice(&mac.as_bytes()[..8]);
@@ -80,7 +85,8 @@ impl WatermarkPayload {
         let mac_slice = &bytes[tenant_end + 8..tenant_end + 16];
 
         // Verify MAC
-        let mut hasher = Hasher::new_keyed(WATERMARK_KEY);
+        let wm_key = watermark_key();
+        let mut hasher = Hasher::new_keyed(&wm_key);
         hasher.update(&bytes[0..tenant_end + 8]);
         let expected_mac = hasher.finalize();
         if mac_slice != &expected_mac.as_bytes()[..8] {

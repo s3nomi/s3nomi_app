@@ -1,8 +1,14 @@
-use zeroize::{Zeroize, Zeroizing};
+use chacha20poly1305::{
+    aead::{Aead, KeyInit, Payload},
+    ChaCha20Poly1305, Key, Nonce,
+};
+use zeroize::Zeroizing;
 
 include!(concat!(env!("OUT_DIR"), "/vault_data.rs"));
 
-const MASTER_KEY: &[u8; 32] = b"S3NOMI_DRM_PROTECTED_VAULT_KEY__";
+fn vault_master_key() -> Zeroizing<[u8; 32]> {
+    Zeroizing::new(*obfstr::obfbytes!(b"S3NOMI_DRM_PROTECTED_VAULT_KEY__"))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VaultFileMetadata {
@@ -26,6 +32,31 @@ pub fn list_vault_files() -> Vec<VaultFileMetadata> {
         .collect()
 }
 
+fn decrypt_vault_entry_bytes(path: &str, ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
+    let master_key = vault_master_key();
+    let mut hasher = blake3::Hasher::new_keyed(&master_key);
+    hasher.update(b"s3nomi-drm-vault-aead-v1:");
+    hasher.update(path.as_bytes());
+    let mut xof = hasher.finalize_xof();
+    let mut key_and_nonce = Zeroizing::new([0u8; 44]);
+    xof.fill(&mut *key_and_nonce);
+
+    let key = Key::from_slice(&key_and_nonce[..32]);
+    let nonce = Nonce::from_slice(&key_and_nonce[32..44]);
+    let cipher = ChaCha20Poly1305::new(key);
+    let decrypted = cipher
+        .decrypt(
+            nonce,
+            Payload {
+                msg: ciphertext,
+                aad: path.as_bytes(),
+            },
+        )
+        .map_err(|_| format!("Vault integrity verification failed for: {}", path))?;
+
+    Ok(Zeroizing::new(decrypted))
+}
+
 pub fn decrypt_vault_file(path: &str) -> Result<Zeroizing<String>, String> {
     let normalized = path.trim().trim_start_matches('/');
     let entry = VAULT_FILES
@@ -46,27 +77,11 @@ pub fn decrypt_vault_file(path: &str) -> Result<Zeroizing<String>, String> {
         })
         .ok_or_else(|| format!("File not found in S3nomi DRM vault: {}", path))?;
 
-    let mut hasher = blake3::Hasher::new_keyed(MASTER_KEY);
-    hasher.update(entry.path.as_bytes());
-    let mut xof = hasher.finalize_xof();
-
-    let mut decrypted_bytes = Zeroizing::new(entry.ciphertext.to_vec());
-    let mut stream_buf = [0u8; 4096];
-    let mut offset = 0;
-    while offset < decrypted_bytes.len() {
-        let chunk_len = std::cmp::min(stream_buf.len(), decrypted_bytes.len() - offset);
-        xof.fill(&mut stream_buf[..chunk_len]);
-        for i in 0..chunk_len {
-            decrypted_bytes[offset + i] ^= stream_buf[i];
-        }
-        offset += chunk_len;
-    }
-    stream_buf.zeroize();
+    let mut decrypted_bytes = decrypt_vault_entry_bytes(entry.path, entry.ciphertext)?;
 
     std::str::from_utf8(&decrypted_bytes)
         .map_err(|e| format!("Corrupt UTF-8 in decrypted vault file: {}", e))?;
     let raw_vec = std::mem::take(&mut *decrypted_bytes);
-    // Safety: UTF-8 validity was verified on `decrypted_bytes` immediately above.
     let text = String::from_utf8(raw_vec)
         .map_err(|e| format!("Corrupt UTF-8 in decrypted vault file: {}", e))?;
 
@@ -111,5 +126,16 @@ mod tests {
         let basename_content =
             decrypt_vault_file("gateway.rs").expect("Failed to decrypt unique basename gateway.rs");
         assert!(basename_content.contains("use crate::"));
+
+        // Unknown / empty paths fail cleanly
+        assert!(decrypt_vault_file("").is_err());
+        assert!(decrypt_vault_file("completely_unknown_file.rs").is_err());
+
+        // Tampered ciphertext or mismatched AAD path fails ChaCha20-Poly1305 authentication
+        let first_entry = &VAULT_FILES[0];
+        let mut tampered = first_entry.ciphertext.to_vec();
+        tampered[0] ^= 0x01;
+        assert!(decrypt_vault_entry_bytes(first_entry.path, &tampered).is_err());
+        assert!(decrypt_vault_entry_bytes("wrong/aad/path.rs", first_entry.ciphertext).is_err());
     }
 }

@@ -697,7 +697,6 @@ pub fn start_local_s3nomi_gateway(
         .to_string();
     let spool_dir = format!("{}/spool", run_dir);
     let db_path = format!("{}/s3nomi.db", run_dir);
-    let db_url = format!("sqlite://{}?mode=rwc", db_path);
     let log_path = format!("{}/server.log", run_dir);
     let pid_path = format!("{}/server.pid", run_dir);
     let env_path = format!("{}/credentials.env", run_dir);
@@ -708,7 +707,7 @@ pub fn start_local_s3nomi_gateway(
     // 1. Provision tenant
     let onboard_output = match std::process::Command::new(&onboard_bin)
         .arg("--db")
-        .arg(&db_url)
+        .arg(&db_path)
         .arg("--tenant")
         .arg(&tenant_clean)
         .arg("--bucket")
@@ -763,7 +762,7 @@ pub fn start_local_s3nomi_gateway(
         .arg("--bind")
         .arg(format!("127.0.0.1:{}", port))
         .arg("--db")
-        .arg(&db_url)
+        .arg(&db_path)
         .arg("--spool-dir")
         .arg(&spool_dir)
         .arg("--max-spool-gb")

@@ -21,7 +21,7 @@ impl RgbaColor {
     pub const BACKGROUND: Self = Self(0x18, 0x18, 0x25, 0xff);
     pub const GUTTER_BG: Self = Self(0x11, 0x11, 0x1b, 0xff);
     pub const GUTTER_BORDER: Self = Self(0x31, 0x32, 0x44, 0xff);
-    pub const GUTTER_TEXT: Self = Self(0x6c, 0x70, 0x86, 0xff);
+    pub const GUTTER_TEXT: Self = Self(0x94, 0xa3, 0xb8, 0xff);
     pub const LINE_HIGHLIGHT: Self = Self(0x21, 0x21, 0x33, 0xff);
 
     pub const KEYWORD: Self = Self(0xcb, 0xa6, 0xf7, 0xff);
@@ -29,7 +29,7 @@ impl RgbaColor {
     pub const FUNCTION: Self = Self(0xa6, 0xe3, 0xa1, 0xff);
     pub const STRING: Self = Self(0xf9, 0xe2, 0xaf, 0xff);
     pub const NUMBER: Self = Self(0xfa, 0xb3, 0x87, 0xff);
-    pub const COMMENT: Self = Self(0x6c, 0x70, 0x86, 0xff);
+    pub const COMMENT: Self = Self(0x94, 0xa3, 0xb8, 0xff);
     pub const MACRO: Self = Self(0xee, 0x99, 0xa0, 0xff);
     pub const PUNCTUATION: Self = Self(0x93, 0x99, 0xb2, 0xff);
     pub const OPERATOR: Self = Self(0x89, 0xdc, 0xeb, 0xff);
@@ -87,13 +87,13 @@ impl DrmCodePalette {
                     bg: RgbaColor(0x0f, 0x17, 0x2a, 0xff),
                     gutter_bg: RgbaColor(0x0a, 0x0f, 0x1d, 0xff),
                     gutter_border: RgbaColor(0x1e, 0x29, 0x3b, 0xff),
-                    gutter_text: RgbaColor(0x64, 0x74, 0x8b, 0xff),
+                    gutter_text: RgbaColor(0x94, 0xa3, 0xb8, 0xff),
                     keyword: RgbaColor(0x38, 0xbd, 0xf8, 0xff),
                     r#type: RgbaColor(0x2d, 0xd4, 0xbf, 0xff),
                     function: RgbaColor(0x60, 0xa5, 0xfa, 0xff),
                     string: RgbaColor(0x4a, 0xde, 0x80, 0xff),
                     number: RgbaColor(0xfb, 0xbf, 0x24, 0xff),
-                    comment: RgbaColor(0x64, 0x74, 0x8b, 0xff),
+                    comment: RgbaColor(0x94, 0xa3, 0xb8, 0xff),
                     r#macro: RgbaColor(0xc0, 0x84, 0xfc, 0xff),
                     punctuation: RgbaColor(0x94, 0xa3, 0xb8, 0xff),
                     operator: RgbaColor(0x22, 0xd3, 0xee, 0xff),
@@ -104,13 +104,13 @@ impl DrmCodePalette {
                     bg: RgbaColor(0x06, 0x20, 0x15, 0xff),
                     gutter_bg: RgbaColor(0x03, 0x14, 0x0c, 0xff),
                     gutter_border: RgbaColor(0x13, 0x3e, 0x29, 0xff),
-                    gutter_text: RgbaColor(0x52, 0x79, 0x68, 0xff),
+                    gutter_text: RgbaColor(0x86, 0xb3, 0x9d, 0xff),
                     keyword: RgbaColor(0x86, 0xef, 0xac, 0xff),
                     r#type: RgbaColor(0x5e, 0xea, 0xd4, 0xff),
                     function: RgbaColor(0x4a, 0xde, 0x80, 0xff),
                     string: RgbaColor(0xfd, 0xba, 0x74, 0xff),
                     number: RgbaColor(0xfc, 0xd3, 0x4d, 0xff),
-                    comment: RgbaColor(0x6b, 0x8f, 0x7e, 0xff),
+                    comment: RgbaColor(0x86, 0xb3, 0x9d, 0xff),
                     r#macro: RgbaColor(0x6e, 0xe7, 0xb7, 0xff),
                     punctuation: RgbaColor(0x9c, 0xb8, 0xa9, 0xff),
                     operator: RgbaColor(0x34, 0xd3, 0x99, 0xff),
@@ -138,14 +138,14 @@ impl DrmCodePalette {
                     bg: RgbaColor(0x1f, 0x14, 0x12, 0xff),
                     gutter_bg: RgbaColor(0x14, 0x0c, 0x0a, 0xff),
                     gutter_border: RgbaColor(0x43, 0x26, 0x1f, 0xff),
-                    gutter_text: RgbaColor(0xa1, 0x76, 0x6c, 0xff),
+                    gutter_text: RgbaColor(0xbc, 0x96, 0x8b, 0xff),
                     keyword: RgbaColor(0xff, 0x8a, 0x65, 0xff),
                     r#type: RgbaColor(0xff, 0xb7, 0x4d, 0xff),
                     function: RgbaColor(0xff, 0xd5, 0x4f, 0xff),
                     string: RgbaColor(0xc5, 0xe1, 0xa5, 0xff),
                     number: RgbaColor(0xff, 0xab, 0x91, 0xff),
-                    comment: RgbaColor(0x9e, 0x7a, 0x70, 0xff),
-                    r#macro: RgbaColor(0xff, 0x70, 0x43, 0xff),
+                    comment: RgbaColor(0xbc, 0x96, 0x8b, 0xff),
+                    r#macro: RgbaColor(0xff, 0x8a, 0x65, 0xff),
                     punctuation: RgbaColor(0xd7, 0xcc, 0xc8, 0xff),
                     operator: RgbaColor(0xff, 0xa7, 0x26, 0xff),
                     plain: RgbaColor(0xfb, 0xe9, 0xe7, 0xff),
@@ -155,16 +155,16 @@ impl DrmCodePalette {
                     bg: RgbaColor(0x17, 0x10, 0x26, 0xff),
                     gutter_bg: RgbaColor(0x0e, 0x0a, 0x1a, 0xff),
                     gutter_border: RgbaColor(0x38, 0x25, 0x56, 0xff),
-                    gutter_text: RgbaColor(0x8e, 0x76, 0xab, 0xff),
+                    gutter_text: RgbaColor(0xa9, 0x92, 0xc4, 0xff),
                     keyword: RgbaColor(0xce, 0x93, 0xd8, 0xff),
                     r#type: RgbaColor(0xb3, 0x9d, 0xdb, 0xff),
                     function: RgbaColor(0xe1, 0xbe, 0xe7, 0xff),
                     string: RgbaColor(0x80, 0xcb, 0xc4, 0xff),
                     number: RgbaColor(0xff, 0xb7, 0x4d, 0xff),
-                    comment: RgbaColor(0x7a, 0x64, 0x94, 0xff),
+                    comment: RgbaColor(0xa9, 0x92, 0xc4, 0xff),
                     r#macro: RgbaColor(0xf4, 0x8f, 0xb1, 0xff),
                     punctuation: RgbaColor(0xd1, 0xc4, 0xe9, 0xff),
-                    operator: RgbaColor(0xba, 0x68, 0xc8, 0xff),
+                    operator: RgbaColor(0xce, 0x93, 0xd8, 0xff),
                     plain: RgbaColor(0xf5, 0xee, 0xfb, 0xff),
                     badge: RgbaColor(0xce, 0x93, 0xd8, 0x40),
                 },
@@ -192,13 +192,13 @@ impl DrmCodePalette {
                     bg: RgbaColor(0xf8, 0xfa, 0xfc, 0xff),
                     gutter_bg: RgbaColor(0xf1, 0xf5, 0xf9, 0xff),
                     gutter_border: RgbaColor(0xcb, 0xd5, 0xe1, 0xff),
-                    gutter_text: RgbaColor(0x64, 0x74, 0x8b, 0xff),
+                    gutter_text: RgbaColor(0x47, 0x55, 0x69, 0xff),
                     keyword: RgbaColor(0x03, 0x69, 0xa1, 0xff),
                     r#type: RgbaColor(0x0f, 0x76, 0x6e, 0xff),
                     function: RgbaColor(0x1d, 0x4e, 0xd8, 0xff),
                     string: RgbaColor(0x15, 0x80, 0x3d, 0xff),
                     number: RgbaColor(0xb4, 0x53, 0x09, 0xff),
-                    comment: RgbaColor(0x64, 0x74, 0x8b, 0xff),
+                    comment: RgbaColor(0x47, 0x55, 0x69, 0xff),
                     r#macro: RgbaColor(0x7e, 0x22, 0xce, 0xff),
                     punctuation: RgbaColor(0x33, 0x41, 0x55, 0xff),
                     operator: RgbaColor(0x0e, 0x74, 0x90, 0xff),
@@ -209,13 +209,13 @@ impl DrmCodePalette {
                     bg: RgbaColor(0xf2, 0xf9, 0xf5, 0xff),
                     gutter_bg: RgbaColor(0xe5, 0xf2, 0xeb, 0xff),
                     gutter_border: RgbaColor(0xb8, 0xd8, 0xc7, 0xff),
-                    gutter_text: RgbaColor(0x3e, 0x6b, 0x54, 0xff),
+                    gutter_text: RgbaColor(0x2d, 0x5a, 0x43, 0xff),
                     keyword: RgbaColor(0x16, 0x65, 0x34, 0xff),
                     r#type: RgbaColor(0x11, 0x5e, 0x59, 0xff),
                     function: RgbaColor(0x06, 0x5f, 0x46, 0xff),
                     string: RgbaColor(0x9a, 0x34, 0x12, 0xff),
                     number: RgbaColor(0x85, 0x4d, 0x0e, 0xff),
-                    comment: RgbaColor(0x4d, 0x6d, 0x5d, 0xff),
+                    comment: RgbaColor(0x3b, 0x5e, 0x4c, 0xff),
                     r#macro: RgbaColor(0x04, 0x78, 0x57, 0xff),
                     punctuation: RgbaColor(0x1f, 0x3b, 0x2e, 0xff),
                     operator: RgbaColor(0x0f, 0x76, 0x6e, 0xff),
@@ -226,13 +226,13 @@ impl DrmCodePalette {
                     bg: RgbaColor(0xf6, 0xf8, 0xfa, 0xff),
                     gutter_bg: RgbaColor(0xed, 0xf0, 0xf3, 0xff),
                     gutter_border: RgbaColor(0xd0, 0xd7, 0xde, 0xff),
-                    gutter_text: RgbaColor(0x57, 0x60, 0x6a, 0xff),
+                    gutter_text: RgbaColor(0x48, 0x4f, 0x58, 0xff),
                     keyword: RgbaColor(0xcf, 0x22, 0x2e, 0xff),
                     r#type: RgbaColor(0x05, 0x50, 0xae, 0xff),
                     function: RgbaColor(0x82, 0x50, 0xdf, 0xff),
                     string: RgbaColor(0x0a, 0x30, 0x69, 0xff),
                     number: RgbaColor(0x95, 0x38, 0x00, 0xff),
-                    comment: RgbaColor(0x6e, 0x77, 0x81, 0xff),
+                    comment: RgbaColor(0x57, 0x60, 0x6a, 0xff),
                     r#macro: RgbaColor(0x11, 0x63, 0x29, 0xff),
                     punctuation: RgbaColor(0x24, 0x29, 0x2f, 0xff),
                     operator: RgbaColor(0x05, 0x50, 0xae, 0xff),
@@ -243,33 +243,33 @@ impl DrmCodePalette {
                     bg: RgbaColor(0xfd, 0xf6, 0xf3, 0xff),
                     gutter_bg: RgbaColor(0xfa, 0xeb, 0xe4, 0xff),
                     gutter_border: RgbaColor(0xee, 0xd0, 0xc3, 0xff),
-                    gutter_text: RgbaColor(0x8d, 0x60, 0x54, 0xff),
-                    keyword: RgbaColor(0xbf, 0x36, 0x0c, 0xff),
+                    gutter_text: RgbaColor(0x6d, 0x4c, 0x41, 0xff),
+                    keyword: RgbaColor(0xb5, 0x30, 0x08, 0xff),
                     r#type: RgbaColor(0xb7, 0x1c, 0x1c, 0xff),
-                    function: RgbaColor(0xd8, 0x43, 0x15, 0xff),
+                    function: RgbaColor(0xb5, 0x30, 0x08, 0xff),
                     string: RgbaColor(0x33, 0x69, 0x1e, 0xff),
                     number: RgbaColor(0xa2, 0x1b, 0x00, 0xff),
-                    comment: RgbaColor(0x79, 0x55, 0x48, 0xff),
-                    r#macro: RgbaColor(0x9c, 0x27, 0xb0, 0xff),
+                    comment: RgbaColor(0x6d, 0x4c, 0x41, 0xff),
+                    r#macro: RgbaColor(0x7b, 0x1f, 0xa2, 0xff),
                     punctuation: RgbaColor(0x3e, 0x27, 0x23, 0xff),
-                    operator: RgbaColor(0xd8, 0x43, 0x15, 0xff),
+                    operator: RgbaColor(0xb5, 0x30, 0x08, 0xff),
                     plain: RgbaColor(0x27, 0x15, 0x11, 0xff),
-                    badge: RgbaColor(0xbf, 0x36, 0x0c, 0x35),
+                    badge: RgbaColor(0xb5, 0x30, 0x08, 0x35),
                 },
                 AppColorPreset::RoyalPurple => Self {
                     bg: RgbaColor(0xf9, 0xf5, 0xfc, 0xff),
                     gutter_bg: RgbaColor(0xee, 0xe4, 0xf8, 0xff),
                     gutter_border: RgbaColor(0xd7, 0xc2, 0xec, 0xff),
-                    gutter_text: RgbaColor(0x6b, 0x4e, 0x8d, 0xff),
+                    gutter_text: RgbaColor(0x55, 0x3c, 0x73, 0xff),
                     keyword: RgbaColor(0x4a, 0x14, 0x8c, 0xff),
                     r#type: RgbaColor(0x31, 0x1b, 0x92, 0xff),
                     function: RgbaColor(0x6a, 0x1b, 0x9a, 0xff),
                     string: RgbaColor(0x00, 0x69, 0x5c, 0xff),
-                    number: RgbaColor(0xbf, 0x36, 0x0c, 0xff),
-                    comment: RgbaColor(0x6d, 0x59, 0x7a, 0xff),
+                    number: RgbaColor(0xb5, 0x30, 0x08, 0xff),
+                    comment: RgbaColor(0x5c, 0x47, 0x6e, 0xff),
                     r#macro: RgbaColor(0x88, 0x0e, 0x4f, 0xff),
                     punctuation: RgbaColor(0x3c, 0x18, 0x54, 0xff),
-                    operator: RgbaColor(0x7b, 0x1f, 0xa2, 0xff),
+                    operator: RgbaColor(0x6a, 0x1b, 0x9a, 0xff),
                     plain: RgbaColor(0x21, 0x09, 0x36, 0xff),
                     badge: RgbaColor(0x4a, 0x14, 0x8c, 0x35),
                 },
@@ -317,6 +317,7 @@ impl SyntaxKind {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntaxSpan<'a> {
     pub text: &'a str,
     pub kind: SyntaxKind,
@@ -336,14 +337,30 @@ const BUILTIN_TYPES: &[&str] = &[
     "Cell", "RefCell", "Pin",
 ];
 
+pub fn tokenize_code_lines<'a>(lines: &[&'a str]) -> Vec<Vec<SyntaxSpan<'a>>> {
+    let mut in_block_comment = false;
+    lines
+        .iter()
+        .map(|line| tokenize_line_with_state(line, &mut in_block_comment))
+        .collect()
+}
+
 pub fn tokenize_line(line: &str) -> Vec<SyntaxSpan<'_>> {
+    let mut in_block_comment = false;
+    tokenize_line_with_state(line, &mut in_block_comment)
+}
+
+pub fn tokenize_line_with_state<'a>(
+    line: &'a str,
+    in_block_comment: &mut bool,
+) -> Vec<SyntaxSpan<'a>> {
     let mut spans = Vec::new();
     let chars: Vec<char> = line.chars().collect();
     let len = chars.len();
     let mut i = 0;
 
     let byte_indices: Vec<usize> = line.char_indices().map(|(idx, _)| idx).collect();
-    let get_slice = |start_char: usize, end_char: usize| -> &str {
+    let get_slice = |start_char: usize, end_char: usize| -> &'a str {
         let start_byte = if start_char < byte_indices.len() {
             byte_indices[start_char]
         } else {
@@ -358,6 +375,29 @@ pub fn tokenize_line(line: &str) -> Vec<SyntaxSpan<'_>> {
     };
 
     while i < len {
+        // Active multi-line block comment continuation
+        if *in_block_comment {
+            let start = i;
+            let mut closed = false;
+            while i < len {
+                if chars[i] == '*' && i + 1 < len && chars[i + 1] == '/' {
+                    i += 2;
+                    *in_block_comment = false;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            spans.push(SyntaxSpan {
+                text: get_slice(start, i),
+                kind: SyntaxKind::Comment,
+            });
+            if !closed {
+                break;
+            }
+            continue;
+        }
+
         // Line comment
         if chars[i] == '/' && i + 1 < len && chars[i + 1] == '/' {
             spans.push(SyntaxSpan {
@@ -365,6 +405,56 @@ pub fn tokenize_line(line: &str) -> Vec<SyntaxSpan<'_>> {
                 kind: SyntaxKind::Comment,
             });
             break;
+        }
+
+        // Block comment start `/* ... */`
+        if chars[i] == '/' && i + 1 < len && chars[i + 1] == '*' {
+            let start = i;
+            i += 2;
+            *in_block_comment = true;
+            while i < len {
+                if chars[i] == '*' && i + 1 < len && chars[i + 1] == '/' {
+                    i += 2;
+                    *in_block_comment = false;
+                    break;
+                }
+                i += 1;
+            }
+            spans.push(SyntaxSpan {
+                text: get_slice(start, i),
+                kind: SyntaxKind::Comment,
+            });
+            continue;
+        }
+
+        // Rust raw string literal `r"..."`, `r#"..."#`, `br"..."`, `br#"..."#`
+        if chars[i] == 'r' || (chars[i] == 'b' && i + 1 < len && chars[i + 1] == 'r') {
+            let start = i;
+            let r_idx = if chars[i] == 'b' { i + 1 } else { i };
+            let mut hash_end = r_idx + 1;
+            while hash_end < len && chars[hash_end] == '#' {
+                hash_end += 1;
+            }
+            if hash_end < len && chars[hash_end] == '"' {
+                let hash_count = hash_end - (r_idx + 1);
+                i = hash_end + 1;
+                while i < len {
+                    if chars[i] == '"' {
+                        let hashes_match = i + hash_count < len
+                            && (0..hash_count).all(|h| chars[i + 1 + h] == '#');
+                        if hashes_match {
+                            i += 1 + hash_count;
+                            break;
+                        }
+                    }
+                    i += 1;
+                }
+                spans.push(SyntaxSpan {
+                    text: get_slice(start, i),
+                    kind: SyntaxKind::StringLiteral,
+                });
+                continue;
+            }
         }
 
         // String literal
@@ -388,7 +478,7 @@ pub fn tokenize_line(line: &str) -> Vec<SyntaxSpan<'_>> {
             continue;
         }
 
-        // Char literal (single char `'x'` or escape `'\\''`, `'\n'`, `'\x7f'`, `'\u{1F600}'`)
+        // Char literal (single char `'x'` or escape `'\\''`, `'\n'`, `'\x7f'`, `'\u{1F600}'`) or Rust lifetime (`'a`, `'static`)
         if chars[i] == '\'' {
             let char_end = if i + 2 < len
                 && chars[i + 1] != '\\'
@@ -415,6 +505,24 @@ pub fn tokenize_line(line: &str) -> Vec<SyntaxSpan<'_>> {
                     kind: SyntaxKind::StringLiteral,
                 });
                 i = end;
+                continue;
+            }
+            if i + 1 < len && (chars[i + 1].is_alphabetic() || chars[i + 1] == '_') {
+                let start = i;
+                i += 2;
+                while i < len && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                    i += 1;
+                }
+                let lifetime = get_slice(start, i);
+                let kind = if lifetime == "'static" {
+                    SyntaxKind::Keyword
+                } else {
+                    SyntaxKind::Type
+                };
+                spans.push(SyntaxSpan {
+                    text: lifetime,
+                    kind,
+                });
                 continue;
             }
         }
@@ -574,25 +682,32 @@ mod tests {
                 // Background and gutter background must be distinct or harmonized
                 assert_ne!(palette.bg, palette.gutter_border);
 
-                // Plain text must have strong contrast against background (> 4.5:1 WCAG AA)
-                let contrast = palette.plain.contrast_ratio(&palette.bg);
-                assert!(
-                    contrast >= 4.5,
-                    "Preset {:?} (dark={}) plain text contrast {:.2} below WCAG threshold 4.5",
-                    preset,
-                    is_dark,
-                    contrast
-                );
-
-                // Keywords must have strong contrast against background
-                let kw_contrast = palette.keyword.contrast_ratio(&palette.bg);
-                assert!(
-                    kw_contrast >= 4.5,
-                    "Preset {:?} (dark={}) keyword contrast {:.2} below WCAG threshold 4.5",
-                    preset,
-                    is_dark,
-                    kw_contrast
-                );
+                // Every syntax token and gutter text must have >= 4.5:1 WCAG AA contrast
+                let checks = [
+                    ("plain", palette.plain, palette.bg),
+                    ("keyword", palette.keyword, palette.bg),
+                    ("type", palette.r#type, palette.bg),
+                    ("function", palette.function, palette.bg),
+                    ("string", palette.string, palette.bg),
+                    ("number", palette.number, palette.bg),
+                    ("comment", palette.comment, palette.bg),
+                    ("macro", palette.r#macro, palette.bg),
+                    ("punctuation", palette.punctuation, palette.bg),
+                    ("operator", palette.operator, palette.bg),
+                    ("gutter_text vs bg", palette.gutter_text, palette.bg),
+                    ("gutter_text vs gutter_bg", palette.gutter_text, palette.gutter_bg),
+                ];
+                for (name, fg, bg) in checks {
+                    let ratio = fg.contrast_ratio(&bg);
+                    assert!(
+                        ratio >= 4.5,
+                        "Preset {:?} (dark={}) {} contrast {:.2} below WCAG AA threshold 4.5",
+                        preset,
+                        is_dark,
+                        name,
+                        ratio
+                    );
+                }
 
                 // Verify SyntaxKind resolves correctly
                 assert_eq!(SyntaxKind::Keyword.resolve_color(&palette), palette.keyword);
@@ -601,6 +716,61 @@ mod tests {
                 assert_eq!(SyntaxKind::Comment.resolve_color(&palette), palette.comment);
             }
         }
+    }
+
+    #[test]
+    fn test_block_comments_raw_strings_and_lifetimes() {
+        // Multi-line block comments and inline block comments
+        let code = "let x = /* inline comment */ 42;\n/* start block\nstill in block\nend block */ let y = 99;";
+        let lines: Vec<&str> = code.lines().collect();
+        let line_spans = tokenize_code_lines(&lines);
+        assert_eq!(line_spans.len(), 4);
+        assert!(line_spans[0]
+            .iter()
+            .any(|s| s.text == "/* inline comment */" && s.kind == SyntaxKind::Comment));
+        assert!(line_spans[0]
+            .iter()
+            .any(|s| s.text == "42" && s.kind == SyntaxKind::Number));
+        assert_eq!(line_spans[1].len(), 1);
+        assert_eq!(line_spans[1][0].kind, SyntaxKind::Comment);
+        assert_eq!(line_spans[2].len(), 1);
+        assert_eq!(line_spans[2][0].kind, SyntaxKind::Comment);
+        assert!(line_spans[3]
+            .iter()
+            .any(|s| s.text == "end block */" && s.kind == SyntaxKind::Comment));
+        assert!(line_spans[3]
+            .iter()
+            .any(|s| s.text == "99" && s.kind == SyntaxKind::Number));
+
+        // Raw strings: r"...", r#"..."#, br#"..."#
+        let raw_line = "let a = r\"raw\\n\"; let b = r#\"has \"quotes\" inside\"#; let c = br#\"bytes\"#;";
+        let raw_spans = tokenize_line(raw_line);
+        let str_spans: Vec<_> = raw_spans
+            .iter()
+            .filter(|s| s.kind == SyntaxKind::StringLiteral)
+            .collect();
+        assert_eq!(str_spans.len(), 3);
+        assert_eq!(str_spans[0].text, "r\"raw\\n\"");
+        assert_eq!(str_spans[1].text, "r#\"has \"quotes\" inside\"#");
+        assert_eq!(str_spans[2].text, "br#\"bytes\"#");
+
+        // Multiple lifetimes on a single line must not pair into a giant string literal
+        let lt_line = "pub fn borrow<'a, 'b>(first: &'a str, second: &'b str) -> &'static str";
+        let lt_spans = tokenize_line(lt_line);
+        assert!(
+            lt_spans.iter().all(|s| s.kind != SyntaxKind::StringLiteral),
+            "Lifetimes must not be tokenized as StringLiteral: {:?}",
+            lt_spans
+        );
+        let kw_lt: Vec<_> = lt_spans
+            .iter()
+            .filter(|s| {
+                (s.kind == SyntaxKind::Type || s.kind == SyntaxKind::Keyword)
+                    && s.text.starts_with('\'')
+            })
+            .map(|s| s.text)
+            .collect();
+        assert_eq!(kw_lt, vec!["'a", "'b", "'a", "'b", "'static"]);
     }
 
     #[test]

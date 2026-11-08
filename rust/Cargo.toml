@@ -27,3 +27,10 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
 
 [build-dependencies]
 blake3 = "1.8.5"
+chacha20poly1305 = "0.10.1"
+
+[profile.release]
+strip = "symbols"
+lto = "fat"
+panic = "abort"
+

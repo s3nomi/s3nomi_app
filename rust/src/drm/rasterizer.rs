@@ -1,4 +1,4 @@
-use crate::drm::syntax::{tokenize_line, DrmCodePalette, RgbaColor};
+use crate::drm::syntax::{tokenize_line_with_state, DrmCodePalette, RgbaColor};
 use crate::drm::watermark::apply_forensic_watermark;
 use fontdue::{Font, FontSettings};
 use std::sync::OnceLock;
@@ -123,7 +123,12 @@ impl DrmRasterizer {
             }
         }
 
-        // 3. Render visible code lines
+        // 3. Render visible code lines (tracking multi-line block comment state from top of file)
+        let mut in_block_comment = false;
+        for line_idx in 0..start_line {
+            let _ = tokenize_line_with_state(lines[line_idx], &mut in_block_comment);
+        }
+
         for line_idx in start_line..end_line {
             let rel_line = line_idx - start_line;
             let line_y = (rel_line as u32) * line_height;
@@ -150,7 +155,7 @@ impl DrmRasterizer {
 
             // B. Draw syntax-highlighted tokens
             let line_content = lines[line_idx];
-            let spans = tokenize_line(line_content);
+            let spans = tokenize_line_with_state(line_content, &mut in_block_comment);
             let mut text_x = (gutter_width + char_advance) as i32;
 
             for span in spans {
