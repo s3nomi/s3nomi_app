@@ -65,6 +65,32 @@ void main() {
       final submitBtn = tester.widget<ElevatedButton>(find.byKey(const Key('btn_submit_upload')));
       expect(submitBtn.onPressed, isNull);
 
+      // Verify 70..500B unencrypted ASCII text with 20+ distinct characters still fails entropy check
+      await tester.enterText(
+        find.byKey(const Key('input_payload_content')),
+        'The quick brown fox jumps over 13 lazy dogs! Confidential S3nomi record #2026-ALPHA-99.',
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('entropy_warning_badge')), findsOneWidget);
+      expect(
+        tester.widget<ElevatedButton>(find.byKey(const Key('btn_submit_upload'))).onPressed,
+        isNull,
+      );
+
+      // Verify 1..35B plaintext (e.g. 12B -> 40B encrypted envelope) passes after Encrypt in Rust
+      await tester.enterText(find.byKey(const Key('input_payload_content')), 'short_sec_12');
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('entropy_warning_badge')), findsOneWidget);
+      final encryptBtn = find.byKey(const Key('btn_encrypt'));
+      await tester.ensureVisible(encryptBtn);
+      await tester.tap(encryptBtn);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('entropy_success_badge')), findsOneWidget);
+      expect(
+        tester.widget<ElevatedButton>(find.byKey(const Key('btn_submit_upload'))).onPressed,
+        isNotNull,
+      );
+
       // Missing local file error handling
       await tester.enterText(
         find.byKey(const Key('input_local_file_path')),

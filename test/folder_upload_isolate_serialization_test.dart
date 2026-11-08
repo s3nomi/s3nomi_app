@@ -320,6 +320,58 @@ void main() {
 
       expect(largeUploadedItem, isNotNull);
       expect(largeUploadedItem!.sizeBytes.toInt(), equals(6000 + 28));
+
+      // Verify 70..500B unencrypted ASCII text (with 20+ distinct chars) is NOT falsely marked compliant,
+      // and 1..35B plaintext (e.g. 15B -> 43B encrypted envelope) becomes compliant after Encrypt in Rust.
+      ObjectMetadata? smallUploadedItem;
+      const smallText = 'tiny_secret_123'; // 15 bytes -> 43-byte encrypted envelope
+      const diverseAscii =
+          'The quick brown fox jumps over 13 lazy dogs! Confidential S3nomi record #2026-ALPHA-99.';
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('small_app'),
+          home: Scaffold(
+            body: UploadDialog(
+              key: const ValueKey('small_dialog'),
+              bucket: 'test-bucket',
+              onUploaded: (item) => smallUploadedItem = item,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byKey(const Key('input_payload_content')), diverseAscii);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('entropy_warning_badge')), findsOneWidget);
+      expect(find.byKey(const Key('entropy_success_badge')), findsNothing);
+      expect(
+        tester.widget<ElevatedButton>(find.byKey(const Key('btn_submit_upload'))).onPressed,
+        isNull,
+      );
+
+      await tester.enterText(find.byKey(const Key('input_payload_content')), smallText);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('entropy_warning_badge')), findsOneWidget);
+      expect(
+        tester.widget<ElevatedButton>(find.byKey(const Key('btn_submit_upload'))).onPressed,
+        isNull,
+      );
+
+      await tester.ensureVisible(encryptBtn);
+      await tester.tap(encryptBtn);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('entropy_success_badge')), findsOneWidget);
+      expect(
+        tester.widget<ElevatedButton>(find.byKey(const Key('btn_submit_upload'))).onPressed,
+        isNotNull,
+      );
+
+      await tester.ensureVisible(submitBtn);
+      await tester.tap(submitBtn);
+      await tester.pumpAndSettle();
+      expect(smallUploadedItem, isNotNull);
+      expect(smallUploadedItem!.sizeBytes.toInt(), equals(smallText.length + 28));
     });
 
     testWidgets('UploadDialog local file loader, random 4KB generator, read-only protection, and validation paths', (tester) async {

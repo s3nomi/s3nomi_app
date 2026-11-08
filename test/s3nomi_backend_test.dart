@@ -347,6 +347,37 @@ void main() {
       );
       expect(() => validateObjectKey(key: 'folder/report_v2.txt'), returnsNormally);
       expect(() => validateObjectKey(key: 'docs/.gitignore'), returnsNormally);
+
+      // 6. Small 1..35 byte encrypted envelopes pass client entropy validation, upload to live s3nomi,
+      //    and round-trip decrypt accurately, while 70..500 byte unencrypted ASCII plaintexts are rejected.
+      final unencryptedAscii = S3NomiPayload(
+        data: utf8.encode(
+          'The quick brown fox jumps over 13 lazy dogs! Confidential S3nomi record #2026-ALPHA-99.\n',
+        ),
+      );
+      expect(unencryptedAscii.computeEntropy(), lessThan(6.0));
+      expect(unencryptedAscii.isEntropyValid(), isFalse);
+
+      final shortPlaintext = utf8.encode('TinyVaultKey#1'); // 14 bytes -> 42-byte encrypted envelope
+      final shortPayload = S3NomiPayload(data: shortPlaintext);
+      expect(shortPayload.isEntropyValid(), isFalse);
+      shortPayload.encryptEnvelope(passphrase: 'MasterVaultPassphrase!2026');
+      expect(shortPayload.len(), equals(BigInt.from(14 + 28)));
+      expect(shortPayload.computeEntropy(), greaterThan(0.0));
+      expect(shortPayload.computeEntropy(), lessThan(7.9));
+      expect(shortPayload.isEntropyValid(), isTrue);
+
+      expect(validLazySession.selectBucket(name: fixture.credentials.bucket), isTrue);
+      final uploadedShort = await validLazySession.uploadPayload(
+        key: 'tiny/short_secret.bin',
+        payload: shortPayload,
+      );
+      expect(uploadedShort.key, equals('tiny/short_secret.bin'));
+      expect(uploadedShort.sizeBytes, equals(BigInt.from(14 + 28)));
+      final downloadedShort = await validLazySession.downloadObjectToPayload(
+        key: 'tiny/short_secret.bin',
+      );
+      expect(downloadedShort.intoBytes(), equals(shortPlaintext));
     });
   });
 }

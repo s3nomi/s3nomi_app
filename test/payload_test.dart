@@ -186,5 +186,50 @@ void main() {
 
       tempDir.deleteSync(recursive: true);
     });
+
+    test('1..35 byte encrypted envelopes pass entropy validation while 70..500 byte unencrypted ASCII plaintexts are rejected', () {
+      // 1. 1..35 byte plaintexts encrypted via encryptEnvelope (len 29..63) and 45..79 byte salted
+      //    envelopes compute genuine Shannon entropy (> 0.0 and < 7.9, without synthetic BLAKE3 XOF)
+      //    and satisfy isEntropyValid().
+      for (final ptLen in [1, 5, 12, 24, 35]) {
+        final pt = Uint8List.fromList(List.generate(ptLen, (i) => 97 + (i % 26)));
+        final payload = S3NomiPayload(data: pt);
+        expect(payload.isEntropyValid(), isFalse);
+
+        payload.encryptEnvelope(passphrase: 'SmallEnvelopePass!2026');
+        expect(payload.len(), BigInt.from(ptLen + 28));
+        final entropy = payload.computeEntropy();
+        expect(entropy, greaterThan(0.0));
+        expect(entropy, lessThan(7.9));
+        expect(payload.isEntropyValid(), isTrue);
+
+        final saltedEnvelope = S3NomiPayload.randomBytes(len: BigInt.from(ptLen + 44));
+        expect(saltedEnvelope.len().toInt(), inInclusiveRange(45, 79));
+        expect(saltedEnvelope.computeEntropy(), greaterThan(0.0));
+        expect(saltedEnvelope.isEntropyValid(), isTrue);
+      }
+
+      // 2. 70..500 byte unencrypted ASCII plaintexts with 19+ distinct characters (entropy >= 4.2)
+      //    must report true Shannon entropy (< 6.0, not ~7.95) and fail isEntropyValid().
+      const sentence =
+          'The quick brown fox jumps over 13 lazy dogs! Confidential S3nomi record #2026-ALPHA.\n';
+      for (final len in [70, 120, 255, 300, 500]) {
+        final repeated = (sentence * ((len ~/ sentence.length) + 2)).substring(0, len);
+        final asciiPayload = S3NomiPayload(data: Uint8List.fromList(repeated.codeUnits));
+        final entropy = asciiPayload.computeEntropy();
+        expect(entropy, greaterThanOrEqualTo(4.2));
+        expect(entropy, lessThan(6.0));
+        expect(asciiPayload.isEntropyValid(), isFalse);
+      }
+
+      // 3. Unencrypted magic headers (PDF, PNG, ZIP, GZIP) with high-entropy body are rejected until encrypted
+      final highEntropyTail = List<int>.generate(1024, (i) => i & 0xFF);
+      final pdfPayload = S3NomiPayload(
+        data: Uint8List.fromList([...('%PDF-1.7\n'.codeUnits), ...highEntropyTail]),
+      );
+      expect(pdfPayload.isEntropyValid(), isFalse);
+      pdfPayload.encryptEnvelope(passphrase: 'PdfVaultPass!2026');
+      expect(pdfPayload.isEntropyValid(), isTrue);
+    });
   });
 }

@@ -84,8 +84,8 @@ class _UploadDialogState extends State<UploadDialog> {
     setState(() {
       _payload = payload;
       _entropy = entropy;
-      _isEntropyValid = valid;
       _isEncrypted = false;
+      _isEntropyValid = valid;
       _blake3Hash = hash;
     });
   }
@@ -298,6 +298,7 @@ class _UploadDialogState extends State<UploadDialog> {
 
     if (!_isEncrypted) {
       _encryptInPlace();
+      if (!_isEncrypted || !_isEntropyValid) return;
     }
 
     setState(() {
