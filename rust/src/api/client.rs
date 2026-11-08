@@ -1575,34 +1575,115 @@ impl S3nomiSession {
     }
 
     #[flutter_rust_bridge::frb(ignore)]
+    fn normalize_manifest_datamap(raw: &str) -> String {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed == "spooled" {
+            "spooled".to_string()
+        } else if trimmed.starts_with("autonomi://")
+            || trimmed.starts_with("enc:")
+            || trimmed.starts_with("raw:")
+        {
+            trimmed.to_string()
+        } else {
+            format!("autonomi://{}", trimmed)
+        }
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
     fn collect_datamap_updates(&self, http_client: &S3HttpClient) -> Vec<ObjectMetadata> {
-        if !http_client.is_configured() || !is_endpoint_secure(&self.config.endpoint) {
+        if !http_client.is_configured()
+            || !is_endpoint_secure(&self.config.endpoint)
+            || self.current_bucket.trim().is_empty()
+        {
             return Vec::new();
         }
 
-        let pending: Vec<&ObjectMetadata> = self
+        let pending: Vec<ObjectMetadata> = self
             .objects
             .iter()
-            .filter(|o| !o.key.ends_with('/') && !Self::is_committed_datamap(&o.data_map))
+            .filter(|o| !Self::is_committed_datamap(&o.data_map))
+            .cloned()
             .collect();
 
-        let mut updates = Vec::new();
-        for obj in pending {
-            if let Ok(head_res) = http_client.head_object(&self.current_bucket, &obj.key) {
-                if Self::is_committed_datamap(&head_res.data_map) {
-                    let mut updated = obj.clone();
-                    updated.data_map = head_res.data_map;
-                    if head_res.batch_offset > 0 {
-                        updated.batch_offset = head_res.batch_offset;
+        if pending.is_empty() {
+            return Vec::new();
+        }
+
+        if let Ok(manifest_entries) = http_client.get_bucket_manifest(&self.current_bucket) {
+            let mut by_key: std::collections::HashMap<String, crate::s3_client::ManifestEntry> =
+                std::collections::HashMap::with_capacity(manifest_entries.len());
+            for entry in manifest_entries {
+                by_key.insert(entry.key.clone(), entry);
+            }
+
+            let mut updates = Vec::new();
+            for obj in &pending {
+                if let Some(entry) = by_key.get(&obj.key) {
+                    let normalized = Self::normalize_manifest_datamap(&entry.datamap);
+                    if Self::is_committed_datamap(&normalized) {
+                        let mut updated = obj.clone();
+                        updated.data_map = normalized;
+                        if entry.batch_offset > 0 {
+                            updated.batch_offset = entry.batch_offset;
+                        }
+                        if entry.file_length > 0 {
+                            updated.file_length = entry.file_length;
+                        }
+                        updates.push(updated);
                     }
-                    if head_res.file_length > 0 {
-                        updated.file_length = head_res.file_length;
-                    }
-                    updates.push(updated);
                 }
             }
+            return updates;
         }
-        updates
+
+        self.collect_datamap_updates_via_head(http_client, &pending)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    fn collect_datamap_updates_via_head(
+        &self,
+        http_client: &S3HttpClient,
+        pending: &[ObjectMetadata],
+    ) -> Vec<ObjectMetadata> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const MAX_CONCURRENT_HEADS: usize = 16;
+
+        let workers = pending.len().min(MAX_CONCURRENT_HEADS);
+        if workers == 0 {
+            return Vec::new();
+        }
+        let next = AtomicUsize::new(0);
+        let bucket = &self.current_bucket;
+        let updates_mutex: std::sync::Mutex<Vec<ObjectMetadata>> =
+            std::sync::Mutex::new(Vec::new());
+
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| loop {
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(obj) = pending.get(idx) else {
+                        break;
+                    };
+                    if let Ok(head_res) = http_client.head_object(bucket, &obj.key) {
+                        if Self::is_committed_datamap(&head_res.data_map) {
+                            let mut updated = obj.clone();
+                            updated.data_map = head_res.data_map;
+                            if head_res.batch_offset > 0 {
+                                updated.batch_offset = head_res.batch_offset;
+                            }
+                            if head_res.file_length > 0 {
+                                updated.file_length = head_res.file_length;
+                            }
+                            if let Ok(mut guard) = updates_mutex.lock() {
+                                guard.push(updated);
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        updates_mutex.into_inner().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Local-state phase; fast, so the write lock is held briefly.
@@ -1673,11 +1754,6 @@ impl S3nomiSession {
                 )?;
                 let dm = if !res.data_map.is_empty() {
                     res.data_map
-                } else if is_folder {
-                    format!(
-                        "autonomi://folder-marker/{}",
-                        &blake3_hash[..16.min(blake3_hash.len())]
-                    )
                 } else {
                     "spooled".to_string()
                 };
@@ -1716,7 +1792,7 @@ impl S3nomiSession {
         let was_spooled = self
             .objects
             .iter()
-            .any(|o| o.key == meta.key && !o.key.ends_with('/') && !Self::is_committed_datamap(&o.data_map));
+            .any(|o| o.key == meta.key && !Self::is_committed_datamap(&o.data_map));
         self.objects.retain(|o| o.key != meta.key);
         self.objects.push(meta.clone());
         let after_local = self.local_multi_bucket_used_bytes();
@@ -2257,7 +2333,7 @@ impl S3nomiSession {
                 existing.size_bytes = rec.size_bytes;
                 existing.last_modified_epoch_ms = rec.last_modified_epoch_ms;
             } else {
-                if rec.data_map.is_empty() && !rec.key.ends_with('/') {
+                if rec.data_map.is_empty() {
                     rec.data_map = "spooled".to_string();
                 }
                 self.objects.push(rec);
@@ -2346,7 +2422,7 @@ impl S3nomiSession {
                 existing.size_bytes = rec.size_bytes;
                 existing.last_modified_epoch_ms = rec.last_modified_epoch_ms;
             } else {
-                if rec.data_map.is_empty() && !rec.key.ends_with('/') {
+                if rec.data_map.is_empty() {
                     rec.data_map = "spooled".to_string();
                 }
                 index.insert(rec.key.clone(), self.objects.len());
@@ -2448,12 +2524,18 @@ impl S3nomiSession {
 
         let data_map = if http_client.is_configured() && is_endpoint_secure(&self.config.endpoint) {
             match http_client.put_object(&self.current_bucket, &clean, Vec::new(), false) {
-                Ok(res) => res.data_map,
+                Ok(res) => {
+                    if res.data_map.is_empty() {
+                        "spooled".to_string()
+                    } else {
+                        res.data_map
+                    }
+                }
                 // Don't fake a local marker if the gateway rejected/failed the write.
                 Err(_) => return false,
             }
         } else {
-            "autonomi://folder-marker".to_string()
+            "spooled".to_string()
         };
 
         let folder_marker = ObjectMetadata {
@@ -5306,6 +5388,156 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         let async_err = session.upload_object("async_err.bin".into(), b"payload".to_vec());
         assert!(async_err.is_err());
         assert!(async_err.unwrap_err().contains("RequestTimeout"));
+    }
+
+    #[test]
+    fn test_bucket_manifest_polling_and_folder_markers_and_head_fallback() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        assert_eq!(S3nomiSession::normalize_manifest_datamap(""), "spooled");
+        assert_eq!(S3nomiSession::normalize_manifest_datamap("spooled"), "spooled");
+        assert_eq!(
+            S3nomiSession::normalize_manifest_datamap("{\"chunks\":[\"c1\"]}"),
+            "autonomi://{\"chunks\":[\"c1\"]}"
+        );
+        assert_eq!(
+            S3nomiSession::normalize_manifest_datamap("autonomi://{\"chunks\":[\"c1\"]}"),
+            "autonomi://{\"chunks\":[\"c1\"]}"
+        );
+        assert_eq!(
+            S3nomiSession::normalize_manifest_datamap("enc:deadbeef"),
+            "enc:deadbeef"
+        );
+        assert_eq!(
+            S3nomiSession::normalize_manifest_datamap("raw:cafebabe"),
+            "raw:cafebabe"
+        );
+
+        let request_log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let log_clone = Arc::clone(&request_log);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("").to_string();
+                if first_line.is_empty() {
+                    continue;
+                }
+                log_clone.lock().unwrap().push(first_line.clone());
+
+                let (status, headers, body): (&str, Vec<(&str, &str)>, Vec<u8>) =
+                    if first_line.starts_with("PUT /manifest-bucket/") {
+                        // Spooled PUT (no x-amz-meta-datamap header yet)
+                        ("200 OK", vec![("etag", "\"e-put\"")], Vec::new())
+                    } else if first_line.starts_with("GET /_s3nomi/manifest/manifest-bucket ") {
+                        let manifest = r#"[
+                            {
+                                "key": "folder-a/",
+                                "size": 0,
+                                "etag": "\"e-folder\"",
+                                "datamap": "{\"chunks\":[]}",
+                                "datamap_json": {"chunks":[]},
+                                "batch_offset": 0,
+                                "file_length": 0,
+                                "created_at": "2026-10-12 00:00:00"
+                            },
+                            {
+                                "key": "folder-a/doc1.bin",
+                                "size": 512,
+                                "etag": "\"e-doc1\"",
+                                "datamap": "{\"chunks\":[{\"hash\":\"h1\"}]}",
+                                "datamap_json": {"chunks":[{"hash":"h1"}]},
+                                "batch_offset": 64,
+                                "file_length": 512,
+                                "created_at": "2026-10-12 00:00:00"
+                            },
+                            {
+                                "key": "folder-a/doc2.bin",
+                                "size": 1024,
+                                "etag": "\"e-doc2\"",
+                                "datamap": "",
+                                "datamap_json": null,
+                                "batch_offset": 0,
+                                "file_length": 1024,
+                                "created_at": "2026-10-12 00:00:00"
+                            }
+                        ]"#;
+                        (
+                            "200 OK",
+                            vec![("content-type", "application/json")],
+                            manifest.as_bytes().to_vec(),
+                        )
+                    } else {
+                        ("404 Not Found", Vec::new(), Vec::new())
+                    };
+
+                let mut h_str = String::new();
+                for (k, v) in headers {
+                    h_str.push_str(&format!("{k}: {v}\r\n"));
+                }
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{h_str}Connection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
+            }
+        });
+
+        let mut session = S3nomiSession::new(ConnectionConfig {
+            endpoint: format!("http://{addr}"),
+            tenant: "t-manifest".into(),
+            bucket: "manifest-bucket".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: "MasterVaultPassphrase!2026".into(),
+        });
+
+        // 1. create_folder and upload_object record "spooled" (never synthetic autonomi://folder-marker/...)
+        assert!(session.create_folder("folder-a".into()));
+        let folder_obj = session
+            .list_objects()
+            .into_iter()
+            .find(|o| o.key == "folder-a/")
+            .unwrap();
+        assert_eq!(folder_obj.data_map, "spooled");
+
+        let doc1 = session
+            .upload_object("folder-a/doc1.bin".into(), b"payload 1".to_vec())
+            .unwrap();
+        assert_eq!(doc1.data_map, "spooled");
+        let doc2 = session
+            .upload_object("folder-a/doc2.bin".into(), b"payload 2".to_vec())
+            .unwrap();
+        assert_eq!(doc2.data_map, "spooled");
+
+        request_log.lock().unwrap().clear();
+
+        // 2. update_pending_datamaps uses a single GET /_s3nomi/manifest/{bucket} request and 0 HEAD calls
+        let updated = session.update_pending_datamaps().unwrap();
+        assert_eq!(updated, 2);
+
+        let logged = request_log.lock().unwrap().clone();
+        assert_eq!(logged.len(), 1);
+        assert!(logged[0].starts_with("GET /_s3nomi/manifest/manifest-bucket HTTP"));
+        assert!(!logged.iter().any(|r| r.starts_with("HEAD ")));
+
+        let objs = session.list_objects();
+        let folder_after = objs.iter().find(|o| o.key == "folder-a/").unwrap();
+        let doc1_after = objs.iter().find(|o| o.key == "folder-a/doc1.bin").unwrap();
+        let doc2_after = objs.iter().find(|o| o.key == "folder-a/doc2.bin").unwrap();
+        assert_eq!(folder_after.data_map, "autonomi://{\"chunks\":[]}");
+        assert_eq!(doc1_after.data_map, "autonomi://{\"chunks\":[{\"hash\":\"h1\"}]}");
+        assert_eq!(doc1_after.batch_offset, 64);
+        assert_eq!(doc1_after.file_length, 512);
+        assert_eq!(doc2_after.data_map, "spooled");
     }
 }
 

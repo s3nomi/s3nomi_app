@@ -59,6 +59,30 @@ pub struct HeadObjectResult {
     pub file_length: u64,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ManifestEntry {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub etag: String,
+    #[serde(default)]
+    pub datamap: String,
+    #[serde(default)]
+    pub datamap_json: serde_json::Value,
+    #[serde(default)]
+    pub batch_offset: u64,
+    #[serde(default)]
+    pub file_length: u64,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub version_id: Option<String>,
+    #[serde(default)]
+    pub is_latest: Option<bool>,
+}
+
 fn get_shared_client() -> ReqwestClient {
     static CLIENT: std::sync::OnceLock<ReqwestClient> = std::sync::OnceLock::new();
     CLIENT
@@ -329,12 +353,10 @@ impl S3HttpClient {
             .and_then(|v| v.to_str().ok())
             .map(|s| s.to_string())
             .unwrap_or_else(|| {
-                if clean_key.ends_with('/') {
-                    format!("autonomi://folder-marker/{}", &sha256_hex(clean_key.as_bytes())[..16])
-                } else if is_sync {
-                    String::new()
-                } else {
+                if clean_key.ends_with('/') || !is_sync {
                     "spooled".to_string()
+                } else {
+                    String::new()
                 }
             });
 
@@ -775,6 +797,83 @@ impl S3HttpClient {
         parse_list_buckets_xml(&xml)
     }
 
+    /// Fetches the SigV4-authenticated bucket manifest (`GET /_s3nomi/manifest/{bucket}`)
+    /// returning metadata and committed `DataMap` coordinates for all objects in a single request.
+    /// Treats `404 NoSuchBucket` / unmaterialized lazy buckets as `Ok(Vec::new())`.
+    pub fn get_bucket_manifest(&self, bucket: &str) -> Result<Vec<ManifestEntry>, String> {
+        let clean_bucket = bucket.trim().trim_matches('/');
+        if clean_bucket.is_empty() {
+            return Ok(Vec::new());
+        }
+        let path = format!("/_s3nomi/manifest/{}", uri_encode(clean_bucket, false));
+        let url = format!("{}{}", self.endpoint, path);
+
+        let max_retries = 4;
+        let mut attempt = 0;
+        let json_body = loop {
+            attempt += 1;
+            let headers = self.sign_request("GET", &path, "", &[], &[], None);
+            match self.client.get(&url).headers(headers).send() {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_success() {
+                        match resp.text() {
+                            Ok(body) => break body,
+                            Err(e) => {
+                                if attempt < max_retries {
+                                    let base_ms = 100u64 * (1 << (attempt - 1));
+                                    std::thread::sleep(Duration::from_millis(base_ms));
+                                    continue;
+                                }
+                                return Err(format!("Failed to read manifest response: {}", e));
+                            }
+                        }
+                    }
+                    let err_text = resp.text().unwrap_or_default();
+                    if status.as_u16() == 404
+                        || err_text.contains("NoSuchBucket")
+                        || err_text.contains("not found for tenant")
+                    {
+                        return Ok(Vec::new());
+                    }
+                    let is_slow_down = status.as_u16() == 503
+                        || status.as_u16() == 429
+                        || err_text.contains("SlowDown")
+                        || err_text.contains("Rate limit")
+                        || err_text.contains("Server busy");
+                    if is_slow_down && attempt < max_retries {
+                        let base_ms = 100u64 * (1 << (attempt - 1));
+                        std::thread::sleep(Duration::from_millis(base_ms));
+                        continue;
+                    }
+                    return Err(format!("S3 GET manifest returned status {}: {}", status, err_text));
+                }
+                Err(e) => {
+                    if attempt < max_retries && (e.is_connect() || e.is_timeout() || e.is_request()) {
+                        let base_ms = 100u64 * (1 << (attempt - 1));
+                        std::thread::sleep(Duration::from_millis(base_ms));
+                        continue;
+                    }
+                    return Err(format!("S3 GET manifest failed: {}", e));
+                }
+            }
+        };
+
+        let entries: Vec<ManifestEntry> = serde_json::from_str(&json_body)
+            .map_err(|e| format!("Failed to parse bucket manifest JSON: {}", e))?;
+
+        let mut sanitized = Vec::with_capacity(entries.len());
+        for mut entry in entries {
+            let raw_key = entry.key.clone();
+            entry.key = raw_key.trim().trim_start_matches('/').to_string();
+            entry.etag = entry.etag.trim_matches('"').to_string();
+            if crate::api::client::validate_object_key(&raw_key).is_ok() {
+                sanitized.push(entry);
+            }
+        }
+        Ok(sanitized)
+    }
+
     /// Lists and deletes all objects in `bucket` (plus any `extra_keys` known locally).
     /// Because `s3nomi` provisions buckets lazily and does not implement `DELETE /{bucket}`,
     /// deleting a bucket requires deleting every object inside it via `DELETE /{bucket}/{key}`.
@@ -861,12 +960,7 @@ pub fn parse_list_objects_xml(xml: &str, _bucket: &str) -> Result<Vec<S3ObjectRe
             .map(|dt| dt.with_timezone(&Utc).timestamp_millis())
             .unwrap_or_else(|| Utc::now().timestamp_millis());
 
-        let data_map = if key.ends_with('/') {
-            let clean_key_hash = &sha256_hex(key.as_bytes())[..12];
-            format!("autonomi://folder-marker/{}", clean_key_hash)
-        } else {
-            "spooled".to_string()
-        };
+        let data_map = "spooled".to_string();
 
         if crate::api::client::validate_object_key(&raw_key).is_ok() {
             records.push(S3ObjectRecord {
@@ -1078,7 +1172,7 @@ pub(crate) mod tests {
         assert_eq!(records[0].data_map, "spooled");
         assert_eq!(records[1].key, "photos/");
         assert_eq!(records[1].size_bytes, 0);
-        assert!(records[1].data_map.starts_with("autonomi://folder-marker/"));
+        assert_eq!(records[1].data_map, "spooled");
 
         let xml_buckets = r#"
         <ListAllMyBucketsResult>
@@ -1222,6 +1316,22 @@ pub(crate) mod tests {
                             continue;
                         }
                     }
+                    if req_str.starts_with("GET /_s3nomi/manifest/") {
+                        let next_is_head_or_xml = queue
+                            .front()
+                            .map(|(st, _, b)| {
+                                (*st == 200 && b.is_empty())
+                                    || b.starts_with(b"<List")
+                                    || b.starts_with(b"<?xml")
+                            })
+                            .unwrap_or(true);
+                        if next_is_head_or_xml {
+                            let resp = "HTTP/1.1 501 Not Implemented\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                            let _ = stream.write_all(resp.as_bytes());
+                            let _ = stream.flush();
+                            continue;
+                        }
+                    }
                     let Some((status, headers, body)) = queue.pop_front() else {
                         break;
                     };
@@ -1235,6 +1345,7 @@ pub(crate) mod tests {
                         408 => "408 Request Timeout",
                         409 => "409 Conflict",
                         429 => "429 Too Many Requests",
+                        501 => "501 Not Implemented",
                         503 => "503 Service Unavailable",
                         _ => "500 Internal Server Error",
                     };
@@ -1314,10 +1425,10 @@ pub(crate) mod tests {
         assert_eq!(res1.batch_offset, 1024);
         assert_eq!(res1.file_length, 2048);
 
-        // Folder marker put without datamap header
+        // Folder marker put without datamap header records "spooled" until committed
         let res2 = client.put_object("b1", "docs/", vec![], true).unwrap();
         assert_eq!(res2.etag, "folderetag");
-        assert!(res2.data_map.starts_with("autonomi://folder-marker/"));
+        assert_eq!(res2.data_map, "spooled");
 
         // Error status response
         let res3 = client.put_object("b1", "bad.pdf", b"plain".to_vec(), false);
@@ -1354,7 +1465,7 @@ pub(crate) mod tests {
         assert_eq!(file_res.data_map, "spooled");
 
         let folder_res = client.put_object("b1", "subdir/", vec![], false).unwrap();
-        assert!(folder_res.data_map.starts_with("autonomi://folder-marker/"));
+        assert_eq!(folder_res.data_map, "spooled");
 
         let reqs = handle.join().unwrap();
         assert!(reqs[0].contains("x-amz-meta-x-amz-key: chacha20-poly1305"));
@@ -1804,6 +1915,109 @@ pub(crate) mod tests {
         let sync_invalid = client.put_object("b1", "bad_req.bin", vec![0xDD; 64], true);
         assert!(sync_invalid.is_err());
         assert!(sync_invalid.unwrap_err().contains("InvalidRequest"));
+    }
+
+    #[test]
+    fn test_s3_client_get_bucket_manifest_variations() {
+        let manifest_json = r#"[
+            {
+                "key": "/docs/report.pdf",
+                "size": 2048,
+                "etag": "\"etag-pdf\"",
+                "datamap": "{\"chunks\":[{\"hash\":\"abc123\"}]}",
+                "datamap_json": {"chunks":[{"hash":"abc123"}]},
+                "batch_offset": 128,
+                "file_length": 2048,
+                "created_at": "2026-10-12 00:00:00",
+                "version_id": null,
+                "is_latest": null
+            },
+            {
+                "key": "docs/",
+                "size": 0,
+                "etag": "\"etag-folder\"",
+                "datamap": "{\"chunks\":[]}",
+                "datamap_json": {"chunks":[]},
+                "batch_offset": 0,
+                "file_length": 0,
+                "created_at": "2026-10-12 00:00:00"
+            },
+            {
+                "key": "pending.bin",
+                "size": 512,
+                "etag": "\"etag-pending\"",
+                "datamap": "",
+                "datamap_json": null,
+                "batch_offset": 0,
+                "file_length": 512,
+                "created_at": "2026-10-12 00:00:00"
+            },
+            {
+                "key": "../evil_traversal.txt",
+                "size": 99,
+                "etag": "\"etag-evil\"",
+                "datamap": "{\"chunks\":[]}"
+            }
+        ]"#;
+
+        let (ep, _tx) = spawn_mock_s3_server(vec![
+            // 1. 200 OK with manifest JSON
+            (200, vec![("content-type", "application/json")], manifest_json.as_bytes().to_vec()),
+            // 2. 404 Not Found ("Bucket 'lazy-b' not found for tenant") -> Ok(vec![])
+            (404, vec![], b"Bucket 'lazy-b' not found for tenant".to_vec()),
+            // 3. 503 SlowDown then 200 OK with empty manifest
+            (503, vec![], b"SlowDown: Rate limit exceeded for tenant".to_vec()),
+            (200, vec![("content-type", "application/json")], b"[]".to_vec()),
+            // 4. 403 Forbidden -> Err
+            (403, vec![], b"AccessDenied".to_vec()),
+            // 5. 200 OK with malformed JSON -> Err
+            (200, vec![("content-type", "application/json")], b"not-valid-json".to_vec()),
+        ]);
+
+        let client = S3HttpClient::new(ep, "ak".to_string(), "sk".to_string());
+
+        // Empty bucket name returns empty Vec without making network request
+        assert!(client.get_bucket_manifest("   ").unwrap().is_empty());
+
+        // 1. Valid manifest filters invalid keys, strips leading '/' and quotes on etag
+        let entries = client.get_bucket_manifest("vault-1").unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].key, "docs/report.pdf");
+        assert_eq!(entries[0].size, 2048);
+        assert_eq!(entries[0].etag, "etag-pdf");
+        assert_eq!(entries[0].datamap, "{\"chunks\":[{\"hash\":\"abc123\"}]}");
+        assert_eq!(entries[0].batch_offset, 128);
+        assert_eq!(entries[0].file_length, 2048);
+
+        assert_eq!(entries[1].key, "docs/");
+        assert_eq!(entries[1].size, 0);
+        assert_eq!(entries[1].etag, "etag-folder");
+        assert_eq!(entries[1].datamap, "{\"chunks\":[]}");
+
+        assert_eq!(entries[2].key, "pending.bin");
+        assert_eq!(entries[2].datamap, "");
+
+        // 2. 404 unmaterialized bucket -> empty Vec
+        let lazy = client.get_bucket_manifest("lazy-b").unwrap();
+        assert!(lazy.is_empty());
+
+        // 3. 503 SlowDown retries and succeeds
+        let retried = client.get_bucket_manifest("retry-b").unwrap();
+        assert!(retried.is_empty());
+
+        // 4. 403 Forbidden -> Err
+        let denied = client.get_bucket_manifest("other-b");
+        assert!(denied.is_err());
+        assert!(denied.unwrap_err().contains("status 403 Forbidden"));
+
+        // 5. Malformed JSON -> Err
+        let bad_json = client.get_bucket_manifest("bad-json-b");
+        assert!(bad_json.is_err());
+        assert!(bad_json.unwrap_err().contains("Failed to parse bucket manifest JSON"));
+
+        // 6. Unreachable port -> Err
+        let bad_client = S3HttpClient::new("http://127.0.0.1:1".to_string(), "ak".to_string(), "sk".to_string());
+        assert!(bad_client.get_bucket_manifest("b1").is_err());
     }
 }
 
