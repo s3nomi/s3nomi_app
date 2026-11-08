@@ -181,10 +181,11 @@ void main() {
       expect(find.byKey(const Key('crumb_src/lib/src/components/src/')), findsOneWidget);
     });
 
-    testWidgets('ConnectionView syncs active bucket on rebuild and validates bucket name on connect', (tester) async {
+    testWidgets('ConnectionView syncs active bucket on rebuild and validates bucket name and credentials on connect', (tester) async {
       final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
       session.addBucket(name: 'synced-vault');
 
+      var connectedCount = 0;
       late StateSetter setHostState;
       await tester.pumpWidget(
         MaterialApp(
@@ -194,7 +195,9 @@ void main() {
               return Scaffold(
                 body: ConnectionView(
                   session: session,
-                  onConnected: () {},
+                  onConnected: () {
+                    connectedCount++;
+                  },
                 ),
               );
             },
@@ -219,6 +222,18 @@ void main() {
 
       expect(find.byKey(const Key('status_banner')), findsOneWidget);
       expect(find.textContaining('Invalid bucket configuration'), findsOneWidget);
+      expect(connectedCount, equals(0));
+
+      // Fix bucket name, keep credentials empty -> must reject missing S3 credentials
+      await tester.ensureVisible(find.byKey(const Key('input_bucket')));
+      await tester.enterText(find.byKey(const Key('input_bucket')), 'switched-vault');
+      await tester.ensureVisible(find.byKey(const Key('btn_connect')));
+      await tester.tap(find.byKey(const Key('btn_connect')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('status_banner')), findsOneWidget);
+      expect(find.textContaining('AWS Access Key ID and Secret Access Key are required'), findsOneWidget);
+      expect(connectedCount, equals(0));
     });
 
     testWidgets('showExplorerNewFolderDialog collapses duplicate slashes and rejects dot segments', (tester) async {

@@ -1,5 +1,3 @@
-import 'dart:convert';
-import 'dart:io';
 import 'package:flutter/material.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
@@ -187,25 +185,32 @@ class _ConnectionViewState extends State<ConnectionView> {
 
     widget.session.updateConfig(config: cfg);
 
+    if (cfg.accessKey.isEmpty || cfg.secretKey.isEmpty) {
+      const err = 'Connection failed: AWS Access Key ID and Secret Access Key are required.';
+      setState(() {
+        _isConnecting = false;
+        _isSuccess = false;
+        _statusMessage = err;
+      });
+      if (mounted) {
+        AppAccessibility.announce(context, err);
+      }
+      return;
+    }
+
     if (mounted) {
       AppAccessibility.announce(context, 'Connecting to S3nomi gateway at ${cfg.endpoint}...');
     }
 
-    final client = HttpClient();
     try {
-      final base = cfg.endpoint.trim().replaceAll(RegExp(r'/+$'), '');
-      final uri = Uri.parse('$base/metrics');
-      final req = await client.getUrl(uri).timeout(const Duration(seconds: 4));
-      final resp = await req.close().timeout(const Duration(seconds: 6));
-      final body = await resp.transform(utf8.decoder).join().timeout(const Duration(seconds: 6));
+      final status = await widget.session.verifyAndConnect();
 
-      final status = parseMetricsResponse(
-        statusCode: resp.statusCode,
-        body: body,
-      );
-
-      if (resp.statusCode == 200 && status.isConnected) {
+      if (status.isConnected) {
         if (mounted) {
+          final activeBucket = widget.session.currentBucket();
+          if (activeBucket.isNotEmpty && _bucketCtrl.text.trim() != activeBucket) {
+            _bucketCtrl.text = activeBucket;
+          }
           setState(() {
             _isSuccess = true;
             _statusMessage = status.message;
@@ -214,7 +219,7 @@ class _ConnectionViewState extends State<ConnectionView> {
         }
         widget.onConnected();
       } else {
-        final errMsg = 'Gateway error (${resp.statusCode}): ${status.message}';
+        final errMsg = 'Gateway error: ${status.message}';
         if (mounted) {
           setState(() {
             _isSuccess = false;
@@ -224,7 +229,7 @@ class _ConnectionViewState extends State<ConnectionView> {
         }
       }
     } catch (e) {
-      final errMsg = 'Connection failed: Unable to reach gateway at ${cfg.endpoint}. Verify S3nomi daemon is running.';
+      final errMsg = 'Connection failed: $e';
       if (mounted) {
         setState(() {
           _isSuccess = false;
@@ -233,7 +238,6 @@ class _ConnectionViewState extends State<ConnectionView> {
         AppAccessibility.announce(context, errMsg);
       }
     } finally {
-      client.close(force: true);
       if (mounted) {
         setState(() {
           _isConnecting = false;

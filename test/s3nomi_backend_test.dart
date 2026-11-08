@@ -231,5 +231,61 @@ void main() {
         reason: 'All remote objects in deleted bucket must have been purged from s3nomi',
       );
     });
+
+    test('verifyAndConnect authenticates S3 credentials, verifies bucket access, and parses live /metrics telemetry', () async {
+      // 1. Wrong accessKey must be rejected by s3nomi with 403 InvalidAccessKeyId
+      final wrongAccessSession = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: fixture.credentials.endpoint,
+          tenant: fixture.credentials.tenant,
+          bucket: fixture.credentials.bucket,
+          accessKey: 'NOMI_INVALID_ACCESS_KEY',
+          secretKey: fixture.credentials.secretKey,
+          passphrase: 'MasterVaultPassphrase!2026',
+        ),
+      );
+      await expectLater(
+        wrongAccessSession.verifyAndConnect(),
+        throwsA(
+          predicate((e) => e.toString().contains('403') && e.toString().contains('InvalidAccessKeyId')),
+        ),
+      );
+
+      // 2. Wrong secretKey must be rejected by s3nomi with 403 SignatureDoesNotMatch
+      final wrongSecretSession = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: fixture.credentials.endpoint,
+          tenant: fixture.credentials.tenant,
+          bucket: fixture.credentials.bucket,
+          accessKey: fixture.credentials.accessKey,
+          secretKey: 'wrong-secret-key-for-sigv4',
+          passphrase: 'MasterVaultPassphrase!2026',
+        ),
+      );
+      await expectLater(
+        wrongSecretSession.verifyAndConnect(),
+        throwsA(
+          predicate((e) => e.toString().contains('403') && e.toString().contains('SignatureDoesNotMatch')),
+        ),
+      );
+
+      // 3. Valid credentials on an unmaterialized lazy bucket (404 NoSuchBucket on ListObjectsV2)
+      //    must succeed and populate spool + tenant quota metrics from live /metrics
+      final validLazySession = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: fixture.credentials.endpoint,
+          tenant: fixture.credentials.tenant,
+          bucket: 'brand-new-unmaterialized-bucket',
+          accessKey: fixture.credentials.accessKey,
+          secretKey: fixture.credentials.secretKey,
+          passphrase: 'MasterVaultPassphrase!2026',
+        ),
+      );
+      final status = await validLazySession.verifyAndConnect();
+      expect(status.isConnected, isTrue);
+      expect(status.spoolMaxBytes, greaterThan(BigInt.zero));
+      expect(validLazySession.getQuotaInfo().totalBytes, greaterThan(BigInt.zero));
+      expect(validLazySession.currentBucket(), equals('brand-new-unmaterialized-bucket'));
+    });
   });
 }

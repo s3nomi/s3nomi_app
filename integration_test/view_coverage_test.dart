@@ -37,16 +37,30 @@ void main() {
       expect(find.byKey(const Key('view_connection')), findsOneWidget);
       expect(find.byKey(const Key('btn_start_local_server')), findsOneWidget);
 
-      // Enter live server credentials from real running fixture
+      // Enter live server credentials with an invalid secret key first to verify SigV4 auth rejection
       await tester.enterText(find.byKey(const Key('input_endpoint')), fixture.credentials.endpoint);
       await tester.enterText(find.byKey(const Key('input_tenant')), fixture.credentials.tenant);
       await tester.enterText(find.byKey(const Key('input_bucket')), fixture.credentials.bucket);
       await tester.enterText(find.byKey(const Key('input_access_key')), fixture.credentials.accessKey);
-      await tester.enterText(find.byKey(const Key('input_secret_key')), fixture.credentials.secretKey);
+      await tester.enterText(find.byKey(const Key('input_secret_key')), 'wrong-secret-key');
       await tester.enterText(find.byKey(const Key('input_passphrase')), 'TestPassphrase!2026');
       await tester.pumpAndSettle();
 
       final connectBtn = find.byKey(const Key('btn_connect'));
+      await tester.ensureVisible(connectBtn);
+      await tester.tap(connectBtn);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+
+      // ConnectionView must reject wrong S3 credentials even when /metrics is reachable
+      expect(find.byKey(const Key('view_connection')), findsOneWidget);
+      expect(find.byKey(const Key('status_banner')), findsOneWidget);
+      expect(find.textContaining('Connection failed:'), findsOneWidget);
+
+      // Now enter the valid secret key and connect
+      await tester.ensureVisible(find.byKey(const Key('input_secret_key')));
+      await tester.enterText(find.byKey(const Key('input_secret_key')), fixture.credentials.secretKey);
+      await tester.pumpAndSettle();
       await tester.ensureVisible(connectBtn);
       await tester.tap(connectBtn);
       await tester.pump(const Duration(milliseconds: 300));
