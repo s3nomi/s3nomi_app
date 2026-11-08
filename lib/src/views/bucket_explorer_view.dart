@@ -962,7 +962,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                             key: folderKey,
                             sizeBytes: BigInt.from((entry['sizeBytes'] as int?) ?? 0),
                             lastModifiedEpochMs: ((entry['lastModifiedEpochMs'] as num?) ?? 0).toInt(),
-                            dataMap: (entry['dataMap'] as String?) ?? 'folder-marker',
+                            dataMap: (entry['dataMap'] as String?) ?? 'spooled',
                             batchOffset: BigInt.from((entry['batchOffset'] as int?) ?? 0),
                             fileLength: BigInt.from((entry['fileLength'] as int?) ?? 0),
                           ),

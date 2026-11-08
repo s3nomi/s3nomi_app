@@ -102,7 +102,31 @@ void _runServerIsolate(SendPort sendPort) async {
       continue;
     }
 
-    // 3. S3 ListObjectsV2
+    // 3. S3nomi Bucket Manifest GET /_s3nomi/manifest/driver-bucket
+    if (method == 'GET' && path == '/_s3nomi/manifest/driver-bucket') {
+      final entries = spooledSyncKeys
+          .map(
+            (k) => {
+              'key': k,
+              'size': 128,
+              'etag': 'spooled-etag',
+              'datamap': returnTimeout ? '' : 'mock-datamap/driver-bucket/$k',
+              'datamap_json': returnTimeout ? null : {'chunks': [k]},
+              'batch_offset': returnTimeout ? 0 : 64,
+              'file_length': 1024,
+              'created_at': '2026-10-11 00:00:00',
+            },
+          )
+          .toList();
+      request.response
+        ..statusCode = HttpStatus.ok
+        ..headers.contentType = ContentType.json
+        ..write(jsonEncode(entries));
+      await request.response.close();
+      continue;
+    }
+
+    // 4. S3 ListObjectsV2
     if (method == 'GET' && path.startsWith('/driver-bucket')) {
       final contentsXml = spooledSyncKeys
           .map(

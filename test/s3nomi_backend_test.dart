@@ -424,5 +424,66 @@ void main() {
       expect(syncedQuota.usedBytes, greaterThanOrEqualTo(BigInt.from(42)));
       expect(syncedQuota.monthlyUsedBytes, greaterThanOrEqualTo(BigInt.from(42)));
     });
+
+    test('GET /_s3nomi/manifest/{bucket} resolves spooled files and folder markers to real Autonomi DataMaps without synthetic folder-marker URIs', () async {
+      final session = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: fixture.credentials.endpoint,
+          tenant: fixture.credentials.tenant,
+          bucket: 'manifest-bucket',
+          accessKey: fixture.credentials.accessKey,
+          secretKey: fixture.credentials.secretKey,
+          passphrase: 'MasterVaultPassphrase!2026',
+        ),
+      );
+
+      // 1. Create folder marker and upload files in Fast Mode (spooled)
+      expect(session.createFolder(folderPath: 'manifest_dir'), isTrue);
+      final folderInitial = session
+          .listObjects()
+          .firstWhere((o) => o.key == 'manifest_dir/');
+      expect(folderInitial.dataMap, isNot(startsWith('autonomi://folder-marker')));
+      expect(
+        folderInitial.dataMap,
+        anyOf(equals('spooled'), startsWith('autonomi://')),
+      );
+
+      final fileA = await session.uploadObject(
+        key: 'manifest_dir/item_a.bin',
+        rawBytes: utf8.encode('Manifest item A payload for batch datamap resolution'),
+      );
+      final fileB = await session.uploadObject(
+        key: 'manifest_dir/item_b.bin',
+        rawBytes: utf8.encode('Manifest item B payload for batch datamap resolution'),
+      );
+      expect(fileA.key, equals('manifest_dir/item_a.bin'));
+      expect(fileB.key, equals('manifest_dir/item_b.bin'));
+
+      // 2. Poll fetchPendingDatamaps (which queries GET /_s3nomi/manifest/manifest-bucket)
+      //    until the s3nomi background batcher commits the spooled objects and folder marker.
+      var allCommitted = false;
+      for (var attempt = 0; attempt < 30; attempt++) {
+        final updates = await session.fetchPendingDatamaps();
+        if (updates.isNotEmpty) {
+          session.applyDatamapUpdates(updates: updates);
+        }
+        final objs = session.listObjects();
+        if (objs.length >= 3 &&
+            objs.every((o) =>
+                o.dataMap.startsWith('autonomi://') &&
+                !o.dataMap.startsWith('autonomi://folder-marker'))) {
+          allCommitted = true;
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
+
+      expect(
+        allCommitted,
+        isTrue,
+        reason:
+            'All spooled objects and folder markers must transition to real autonomi:// DataMaps via GET /_s3nomi/manifest/{bucket}',
+      );
+    });
   });
 }

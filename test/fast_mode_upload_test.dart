@@ -277,9 +277,11 @@ void main() {
     });
 
     test(
-      'Sync upload (x-s3nomi-sync: true) receiving RequestTimeout is tracked as spooled and transitions to autonomi:// on datamap polling',
+      'Sync upload (x-s3nomi-sync: true) and folder markers receiving RequestTimeout/spooled transition to autonomi:// via GET /_s3nomi/manifest/{bucket}',
       () async {
         var committed = false;
+        var manifestCalls = 0;
+        var headCalls = 0;
         final syncedHeaders = <String>[];
         final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
         addTearDown(() async {
@@ -290,6 +292,13 @@ void main() {
           await req.drain<void>();
           final path = req.uri.path;
           if (req.method == 'PUT') {
+            if (path.endsWith('/')) {
+              req.response
+                ..statusCode = HttpStatus.ok
+                ..headers.set('etag', '"folder-etag"');
+              await req.response.close();
+              return;
+            }
             syncedHeaders.add(req.headers.value('x-s3nomi-sync') ?? '');
             req.response
               ..statusCode = path.endsWith('408.bin')
@@ -305,7 +314,50 @@ void main() {
             await req.response.close();
             return;
           }
+          if (req.method == 'GET' && path == '/_s3nomi/manifest/sync-bucket') {
+            manifestCalls++;
+            final dm = committed ? '{"chunks":["c1","c2"]}' : '';
+            final body = jsonEncode([
+              {
+                'key': 'docs/',
+                'size': 0,
+                'etag': 'folder-etag',
+                'datamap': dm,
+                'datamap_json': committed ? {'chunks': ['c1', 'c2']} : null,
+                'batch_offset': 0,
+                'file_length': 0,
+                'created_at': '2026-10-12 00:00:00',
+              },
+              {
+                'key': 'slow_commit_400.bin',
+                'size': 512,
+                'etag': 'e400',
+                'datamap': dm,
+                'datamap_json': committed ? {'chunks': ['c1', 'c2']} : null,
+                'batch_offset': 128,
+                'file_length': 512,
+                'created_at': '2026-10-12 00:00:00',
+              },
+              {
+                'key': 'slow_commit_408.bin',
+                'size': 512,
+                'etag': 'e408',
+                'datamap': dm,
+                'datamap_json': committed ? {'chunks': ['c1', 'c2']} : null,
+                'batch_offset': 128,
+                'file_length': 512,
+                'created_at': '2026-10-12 00:00:00',
+              },
+            ]);
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..headers.contentType = ContentType.json
+              ..write(body);
+            await req.response.close();
+            return;
+          }
           if (req.method == 'HEAD') {
+            headCalls++;
             req.response
               ..statusCode = HttpStatus.ok
               ..headers.set('etag', '"head-etag"');
@@ -334,6 +386,13 @@ void main() {
         );
         session.setFastMode(enabled: false);
 
+        final folderMeta = await session.uploadObject(
+          key: 'docs/',
+          rawBytes: const <int>[],
+        );
+        expect(folderMeta.key, equals('docs/'));
+        expect(folderMeta.dataMap, equals('spooled'));
+
         final meta400 = await session.uploadObject(
           key: 'slow_commit_400.bin',
           rawBytes: utf8.encode('Synchronous upload payload exceeding 30s P2P commit window'),
@@ -346,19 +405,26 @@ void main() {
         );
         expect(meta408.dataMap, equals('spooled'));
         expect(syncedHeaders, equals(['true', 'true']));
-        expect(session.listObjects().map((o) => o.dataMap).toList(), equals(['spooled', 'spooled']));
+        expect(
+          session.listObjects().map((o) => o.dataMap).toList(),
+          equals(['spooled', 'spooled', 'spooled']),
+        );
 
         // Simulate background Autonomi batcher finishing the commit
         committed = true;
         final pendingUpdates = await session.fetchPendingDatamaps();
-        expect(pendingUpdates.length, equals(2));
+        expect(pendingUpdates.length, equals(3));
+        expect(manifestCalls, equals(1));
+        expect(headCalls, equals(0));
         final applied = session.applyDatamapUpdates(updates: pendingUpdates);
-        expect(applied, equals(BigInt.from(2)));
+        expect(applied, equals(BigInt.from(3)));
 
         for (final obj in session.listObjects()) {
           expect(obj.dataMap, equals('autonomi://{"chunks":["c1","c2"]}'));
-          expect(obj.batchOffset, equals(BigInt.from(128)));
-          expect(obj.fileLength, equals(BigInt.from(512)));
+          if (!obj.key.endsWith('/')) {
+            expect(obj.batchOffset, equals(BigInt.from(128)));
+            expect(obj.fileLength, equals(BigInt.from(512)));
+          }
         }
       },
     );
