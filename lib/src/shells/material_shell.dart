@@ -6,6 +6,7 @@ import '../views/bucket_explorer_view.dart';
 import '../views/connection_view.dart';
 import '../views/durability_inspector_view.dart';
 import '../views/secure_code_view.dart';
+import '../widgets/s3nomi_snake_icon.dart';
 import 'adaptive_settings_dialog.dart';
 
 class MaterialShell extends StatefulWidget {
@@ -164,7 +165,7 @@ class _MaterialShellState extends State<MaterialShell> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(Icons.cloud_sync, color: Colors.blueAccent),
+                    const S3nomiSnakeIcon(key: Key('appbar_snake_icon')),
                     const SizedBox(width: 10),
                     const Text('S3nomi Client', style: TextStyle(fontWeight: FontWeight.bold)),
                     const SizedBox(width: 14),

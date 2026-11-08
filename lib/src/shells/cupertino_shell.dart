@@ -16,6 +16,7 @@ import '../views/bucket_explorer_view.dart';
 import '../views/connection_view.dart';
 import '../views/durability_inspector_view.dart';
 import '../views/secure_code_view.dart';
+import '../widgets/s3nomi_snake_icon.dart';
 import 'adaptive_settings_dialog.dart';
 
 class CupertinoShell extends StatefulWidget {
@@ -173,7 +174,7 @@ class _CupertinoShellState extends State<CupertinoShell> {
                   middle: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(CupertinoIcons.cloud_upload, color: cupertinoTheme.primaryColor),
+                      const S3nomiSnakeIcon(key: Key('appbar_snake_icon'), size: 24),
                       const SizedBox(width: 8),
                       const Text('S3nomi Client'),
                       const SizedBox(width: 12),

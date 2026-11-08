@@ -17,6 +17,7 @@ import '../views/bucket_explorer_view.dart';
 import '../views/connection_view.dart';
 import '../views/durability_inspector_view.dart';
 import '../views/secure_code_view.dart';
+import '../widgets/s3nomi_snake_icon.dart';
 import 'adaptive_settings_dialog.dart';
 
 class FluentShell extends StatefulWidget {
@@ -90,7 +91,7 @@ class _FluentShellState extends State<FluentShell> {
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Row(
                     children: [
-                      Icon(FluentIcons.cloud, color: fluentTheme.accentColor),
+                      const S3nomiSnakeIcon(key: Key('appbar_snake_icon'), size: 24),
                       const SizedBox(width: 8),
                       const Text(
                         'S3nomi Client',
