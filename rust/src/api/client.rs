@@ -1238,6 +1238,16 @@ impl S3nomiSession {
     }
 
     #[flutter_rust_bridge::frb(ignore)]
+    fn is_committed_datamap(data_map: &str) -> bool {
+        let trimmed = data_map.trim();
+        !trimmed.is_empty()
+            && trimmed != "spooled"
+            && (trimmed.starts_with("autonomi://")
+                || trimmed.starts_with("enc:")
+                || trimmed.starts_with("raw:"))
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
     fn collect_datamap_updates(&self, http_client: &S3HttpClient) -> Vec<ObjectMetadata> {
         if !http_client.is_configured() || !is_endpoint_secure(&self.config.endpoint) {
             return Vec::new();
@@ -1246,13 +1256,13 @@ impl S3nomiSession {
         let pending: Vec<&ObjectMetadata> = self
             .objects
             .iter()
-            .filter(|o| !o.key.ends_with('/') && (o.data_map == "spooled" || o.data_map.is_empty() || !o.data_map.starts_with("autonomi://")))
+            .filter(|o| !o.key.ends_with('/') && !Self::is_committed_datamap(&o.data_map))
             .collect();
 
         let mut updates = Vec::new();
         for obj in pending {
             if let Ok(head_res) = http_client.head_object(&self.current_bucket, &obj.key) {
-                if !head_res.data_map.is_empty() && head_res.data_map.starts_with("autonomi://") {
+                if Self::is_committed_datamap(&head_res.data_map) {
                     let mut updated = obj.clone();
                     updated.data_map = head_res.data_map;
                     if head_res.batch_offset > 0 {
@@ -1320,26 +1330,42 @@ impl S3nomiSession {
             self.config.secret_key.clone(),
         );
 
-        let mut data_map = if is_folder {
-            format!("autonomi://folder-marker/{}", &blake3_hash[..16.min(blake3_hash.len())])
-        } else if !is_sync {
-            "spooled".to_string()
-        } else {
-            format!("autonomi://datamap/{}/{}", self.current_bucket, &blake3_hash[..12.min(blake3_hash.len())])
-        };
-        let mut batch_offset = 0u64;
-        let mut file_length = payload_len;
-
-        if http_client.is_configured() && is_endpoint_secure(&self.config.endpoint) {
-            let res = http_client.put_object(&self.current_bucket, &clean_key, encrypted_bytes, is_sync)?;
-            if !res.data_map.is_empty() {
-                data_map = res.data_map;
-            } else if !is_sync {
-                data_map = "spooled".to_string();
-            }
-            batch_offset = res.batch_offset;
-            file_length = res.file_length;
-        }
+        let (data_map, batch_offset, file_length) =
+            if http_client.is_configured() && is_endpoint_secure(&self.config.endpoint) {
+                let res = http_client.put_object(
+                    &self.current_bucket,
+                    &clean_key,
+                    encrypted_bytes,
+                    is_sync,
+                )?;
+                let dm = if !res.data_map.is_empty() {
+                    res.data_map
+                } else if is_folder {
+                    format!(
+                        "autonomi://folder-marker/{}",
+                        &blake3_hash[..16.min(blake3_hash.len())]
+                    )
+                } else {
+                    "spooled".to_string()
+                };
+                (dm, res.batch_offset, res.file_length)
+            } else {
+                let dm = if is_folder {
+                    format!(
+                        "autonomi://folder-marker/{}",
+                        &blake3_hash[..16.min(blake3_hash.len())]
+                    )
+                } else if !is_sync {
+                    "spooled".to_string()
+                } else {
+                    format!(
+                        "autonomi://datamap/{}/{}",
+                        self.current_bucket,
+                        &blake3_hash[..12.min(blake3_hash.len())]
+                    )
+                };
+                (dm, 0u64, payload_len)
+            };
 
         let meta = ObjectMetadata {
             key: clean_key,
@@ -1811,9 +1837,11 @@ impl S3nomiSession {
             self.objects.retain(|o| remote_keys.contains(o.key.as_str()));
         }
 
-        for rec in normalized_objects {
+        for mut rec in normalized_objects {
             if let Some(existing) = self.objects.iter_mut().find(|o| o.key == rec.key) {
-                if !rec.data_map.is_empty() && (existing.data_map == "spooled" || !existing.data_map.starts_with("autonomi://")) {
+                if Self::is_committed_datamap(&rec.data_map)
+                    || (existing.data_map.is_empty() && !rec.data_map.is_empty())
+                {
                     existing.data_map = rec.data_map;
                 }
                 if rec.batch_offset > 0 {
@@ -1825,6 +1853,9 @@ impl S3nomiSession {
                 existing.size_bytes = rec.size_bytes;
                 existing.last_modified_epoch_ms = rec.last_modified_epoch_ms;
             } else {
+                if rec.data_map.is_empty() && !rec.key.ends_with('/') {
+                    rec.data_map = "spooled".to_string();
+                }
                 self.objects.push(rec);
             }
         }
@@ -1894,7 +1925,9 @@ impl S3nomiSession {
             }
             if let Some(&i) = index.get(&rec.key) {
                 let existing = &mut self.objects[i];
-                if !rec.data_map.is_empty() && (existing.data_map == "spooled" || !existing.data_map.starts_with("autonomi://")) {
+                if Self::is_committed_datamap(&rec.data_map)
+                    || (existing.data_map.is_empty() && !rec.data_map.is_empty())
+                {
                     existing.data_map = rec.data_map;
                 }
                 if rec.batch_offset > 0 {
@@ -1906,6 +1939,9 @@ impl S3nomiSession {
                 existing.size_bytes = rec.size_bytes;
                 existing.last_modified_epoch_ms = rec.last_modified_epoch_ms;
             } else {
+                if rec.data_map.is_empty() && !rec.key.ends_with('/') {
+                    rec.data_map = "spooled".to_string();
+                }
                 index.insert(rec.key.clone(), self.objects.len());
                 self.objects.push(rec);
             }
@@ -4168,6 +4204,125 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         let _ = std::fs::remove_file(&empty_src);
         let _ = std::fs::remove_file(&empty_dst);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn test_list_objects_and_sync_preserve_spooled_state_for_head_polling() {
+        let list_buckets_xml = r#"<ListAllMyBucketsResult><Buckets><Bucket><Name>test-bucket</Name></Bucket></Buckets></ListAllMyBucketsResult>"#;
+        let list_xml = r#"<ListBucketResult><Contents><Key>still_spooled.dat</Key><Size>128</Size><ETag>"e-spool"</ETag></Contents><Contents><Key>enc_committed.dat</Key><Size>256</Size><ETag>"e-enc"</ETag></Contents><Contents><Key>remote_discovered.dat</Key><Size>512</Size><ETag>"e-rem"</ETag></Contents></ListBucketResult>"#;
+
+        let (ep, _tx) = crate::s3_client::tests::spawn_mock_s3_server(vec![
+            // 1. PUT sync without x-amz-meta-datamap header -> must record "spooled", not fake URI
+            (200, vec![("etag", "\"etag-no-dm\"")], vec![]),
+            // 2. sync_from_gateway: list_buckets
+            (200, vec![], list_buckets_xml.as_bytes().to_vec()),
+            // 3. sync_from_gateway: list_objects
+            (200, vec![], list_xml.as_bytes().to_vec()),
+            // 4. sync_from_gateway: collect_datamap_updates HEAD for still_spooled.dat (still no header)
+            (200, vec![("etag", "\"e-spool\"")], vec![]),
+            // 5. Subsequent update_pending_datamaps: HEAD for still_spooled.dat -> now committed with enc:
+            (
+                200,
+                vec![
+                    ("etag", "\"e-spool\""),
+                    ("x-amz-meta-datamap", "enc:9f8e7d6c5b4a"),
+                    ("x-amz-meta-batch-offset", "64"),
+                    ("x-amz-meta-file-length", "128"),
+                ],
+                vec![],
+            ),
+            // 6. Subsequent update_pending_datamaps: HEAD for remote_discovered.dat -> committed with raw:
+            (
+                200,
+                vec![
+                    ("etag", "\"e-rem\""),
+                    ("x-amz-meta-datamap", "raw:1a2b3c4d5e6f"),
+                    ("x-amz-meta-batch-offset", "128"),
+                    ("x-amz-meta-file-length", "512"),
+                ],
+                vec![],
+            ),
+        ]);
+
+        let mut session = S3nomiSession::new(ConnectionConfig {
+            endpoint: ep,
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            bucket: "test-bucket".into(),
+            ..ConnectionConfig::default_config()
+        });
+
+        // 1. Sync upload when gateway omits x-amz-meta-datamap must stay "spooled"
+        let uploaded = session
+            .upload_object_sync("still_spooled.dat".into(), b"payload".to_vec())
+            .unwrap();
+        assert_eq!(uploaded.data_map, "spooled");
+
+        // Pre-populate an object committed with an "enc:" coordinate
+        session.add_object(ObjectMetadata {
+            key: "enc_committed.dat".into(),
+            size_bytes: 256,
+            last_modified_epoch_ms: 1000,
+            data_map: "enc:already_committed_hex".into(),
+            batch_offset: 32,
+            file_length: 256,
+        });
+
+        // 2. sync_from_gateway runs ListObjectsV2; must NOT overwrite "spooled" or "enc:..." with fake URIs
+        let total = session.sync_from_gateway().unwrap();
+        assert_eq!(total, 3);
+
+        let objs = session.list_objects();
+        let spooled_obj = objs.iter().find(|o| o.key == "still_spooled.dat").unwrap();
+        let enc_obj = objs.iter().find(|o| o.key == "enc_committed.dat").unwrap();
+        let rem_obj = objs.iter().find(|o| o.key == "remote_discovered.dat").unwrap();
+        assert_eq!(spooled_obj.data_map, "spooled");
+        assert_eq!(enc_obj.data_map, "enc:already_committed_hex");
+        assert_eq!(rem_obj.data_map, "spooled");
+
+        // 3. Streamed page sync (apply_object_page) with empty/spooled data_map also preserves state
+        session.begin_object_sync();
+        session.apply_object_page(vec![
+            ObjectMetadata {
+                key: "still_spooled.dat".into(),
+                size_bytes: 128,
+                last_modified_epoch_ms: 2000,
+                data_map: "spooled".into(),
+                batch_offset: 0,
+                file_length: 128,
+            },
+            ObjectMetadata {
+                key: "enc_committed.dat".into(),
+                size_bytes: 256,
+                last_modified_epoch_ms: 2000,
+                data_map: String::new(),
+                batch_offset: 0,
+                file_length: 256,
+            },
+            ObjectMetadata {
+                key: "remote_discovered.dat".into(),
+                size_bytes: 512,
+                last_modified_epoch_ms: 2000,
+                data_map: String::new(),
+                batch_offset: 0,
+                file_length: 512,
+            },
+        ]);
+        session.finish_object_sync(true);
+
+        // 4. Subsequent HEAD polling resolves both pending objects (and skips enc_committed.dat)
+        let updated_count = session.update_pending_datamaps().unwrap();
+        assert_eq!(updated_count, 2);
+
+        let objs_after = session.list_objects();
+        let spooled_after = objs_after.iter().find(|o| o.key == "still_spooled.dat").unwrap();
+        let enc_after = objs_after.iter().find(|o| o.key == "enc_committed.dat").unwrap();
+        let rem_after = objs_after.iter().find(|o| o.key == "remote_discovered.dat").unwrap();
+        assert_eq!(spooled_after.data_map, "enc:9f8e7d6c5b4a");
+        assert_eq!(spooled_after.batch_offset, 64);
+        assert_eq!(enc_after.data_map, "enc:already_committed_hex");
+        assert_eq!(rem_after.data_map, "raw:1a2b3c4d5e6f");
+        assert_eq!(rem_after.batch_offset, 128);
     }
 }
 

@@ -773,7 +773,7 @@ impl S3HttpClient {
     }
 }
 
-pub fn parse_list_objects_xml(xml: &str, bucket: &str) -> Result<Vec<S3ObjectRecord>, String> {
+pub fn parse_list_objects_xml(xml: &str, _bucket: &str) -> Result<Vec<S3ObjectRecord>, String> {
     let mut records = Vec::new();
     let mut pos = 0;
 
@@ -799,11 +799,11 @@ pub fn parse_list_objects_xml(xml: &str, bucket: &str) -> Result<Vec<S3ObjectRec
             .map(|dt| dt.with_timezone(&Utc).timestamp_millis())
             .unwrap_or_else(|| Utc::now().timestamp_millis());
 
-        let clean_key_hash = &sha256_hex(key.as_bytes())[..12];
         let data_map = if key.ends_with('/') {
+            let clean_key_hash = &sha256_hex(key.as_bytes())[..12];
             format!("autonomi://folder-marker/{}", clean_key_hash)
         } else {
-            format!("autonomi://datamap/{}/{}", bucket, clean_key_hash)
+            "spooled".to_string()
         };
 
         if !key.is_empty() && !key.split(['/', '\\']).any(|seg| seg == "..") {
@@ -1013,8 +1013,10 @@ pub(crate) mod tests {
         assert_eq!(records[0].key, "documents/report.pdf");
         assert_eq!(records[0].size_bytes, 2048);
         assert_eq!(records[0].etag, "abc123etag");
+        assert_eq!(records[0].data_map, "spooled");
         assert_eq!(records[1].key, "photos/");
         assert_eq!(records[1].size_bytes, 0);
+        assert!(records[1].data_map.starts_with("autonomi://folder-marker/"));
 
         let xml_buckets = r#"
         <ListAllMyBucketsResult>
