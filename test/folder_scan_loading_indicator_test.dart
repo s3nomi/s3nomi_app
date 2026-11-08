@@ -236,7 +236,7 @@ void main() {
       expect(connectedCount, equals(0));
     });
 
-    testWidgets('showExplorerNewFolderDialog collapses duplicate slashes and rejects dot segments', (tester) async {
+    testWidgets('showExplorerNewFolderDialog collapses duplicate slashes and enforces s3nomi key rules', (tester) async {
       String? confirmedPath;
       await tester.pumpWidget(
         MaterialApp(
@@ -263,14 +263,42 @@ void main() {
       await tester.tap(find.byKey(const Key('open_folder_dlg')));
       await tester.pumpAndSettle();
 
-      // Enter a path with '..' segment -> rejected, dialog stays open
+      // 1. '..' path segment -> rejected, dialog stays open
       await tester.enterText(find.byKey(const Key('input_new_folder_name')), 'sub/../escape');
       await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
       await tester.pumpAndSettle();
       expect(confirmedPath, isNull);
       expect(find.byKey(const Key('input_new_folder_name')), findsOneWidget);
 
-      // Enter a path with duplicate slashes -> normalized to 'base/alpha/beta/'
+      // 2. '.' path segment -> rejected, dialog stays open
+      await tester.enterText(find.byKey(const Key('input_new_folder_name')), 'sub/./escape');
+      await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+      await tester.pumpAndSettle();
+      expect(confirmedPath, isNull);
+      expect(find.byKey(const Key('input_new_folder_name')), findsOneWidget);
+
+      // 3. '..' substring anywhere in key -> rejected, dialog stays open
+      await tester.enterText(find.byKey(const Key('input_new_folder_name')), 'report..v2');
+      await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+      await tester.pumpAndSettle();
+      expect(confirmedPath, isNull);
+      expect(find.byKey(const Key('input_new_folder_name')), findsOneWidget);
+
+      // 4. Dot-only folder name ('...' or '.') -> rejected, dialog stays open
+      await tester.enterText(find.byKey(const Key('input_new_folder_name')), '...');
+      await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+      await tester.pumpAndSettle();
+      expect(confirmedPath, isNull);
+      expect(find.byKey(const Key('input_new_folder_name')), findsOneWidget);
+
+      // 5. Control character (0x7F DEL) -> rejected, dialog stays open
+      await tester.enterText(find.byKey(const Key('input_new_folder_name')), 'bad\x7ffolder');
+      await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+      await tester.pumpAndSettle();
+      expect(confirmedPath, isNull);
+      expect(find.byKey(const Key('input_new_folder_name')), findsOneWidget);
+
+      // 6. Valid path with duplicate slashes -> normalized to 'base/alpha/beta/'
       await tester.enterText(find.byKey(const Key('input_new_folder_name')), '///alpha///beta///');
       await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
       await tester.pumpAndSettle();

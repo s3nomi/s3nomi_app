@@ -28,6 +28,7 @@ class UploadDialog extends StatefulWidget {
 
 class _UploadDialogState extends State<UploadDialog> {
   late final TextEditingController _keyCtrl;
+  final _keyFocusNode = FocusNode();
   final _contentCtrl = TextEditingController(
     text: 'This is plaintext company data that must never be sent in the clear.',
   );
@@ -55,6 +56,7 @@ class _UploadDialogState extends State<UploadDialog> {
   @override
   void dispose() {
     _keyCtrl.dispose();
+    _keyFocusNode.dispose();
     _contentCtrl.dispose();
     _localFileCtrl.dispose();
     super.dispose();
@@ -275,8 +277,10 @@ class _UploadDialogState extends State<UploadDialog> {
       return;
     }
 
-    final key = _keyCtrl.text.trim();
+    final rawKey = _keyCtrl.text;
+    final key = rawKey.trim();
     try {
+      validateObjectKey(key: rawKey);
       validateObjectKey(key: key);
     } catch (e) {
       final messenger = ScaffoldMessenger.of(context);
@@ -288,6 +292,7 @@ class _UploadDialogState extends State<UploadDialog> {
           backgroundColor: Colors.red,
         ),
       );
+      _keyFocusNode.requestFocus();
       return;
     }
 
@@ -395,6 +400,7 @@ class _UploadDialogState extends State<UploadDialog> {
                   child: TextField(
                     key: const Key('input_object_name'),
                     controller: _keyCtrl,
+                    focusNode: _keyFocusNode,
                     textInputAction: TextInputAction.next,
                     decoration: const InputDecoration(
                       labelText: 'S3 Object Key Name',

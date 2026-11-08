@@ -326,6 +326,27 @@ void main() {
       expect(snapshot.buckets, contains('b_test'));
       discoverySession.applyGatewaySnapshot(snapshot: snapshot);
       expect(discoverySession.listBuckets(), contains('b_test'));
+
+      // 5. Object key validation aligns with s3nomi::gateway::validate_and_sanitize_s3_key:
+      //    rejects '..' substrings, '.' and '..' segments, dot-only keys, and 0x7F DEL.
+      expect(() => validateObjectKey(key: 'folder/report..v2.txt'), throwsA(anything));
+      expect(() => validateObjectKey(key: './evil.txt'), throwsA(anything));
+      expect(() => validateObjectKey(key: 'folder/./evil.txt'), throwsA(anything));
+      expect(() => validateObjectKey(key: '...'), throwsA(anything));
+      expect(() => validateObjectKey(key: '.'), throwsA(anything));
+      expect(() => validateObjectKey(key: 'bad\x7fkey.txt'), throwsA(anything));
+      expect(validLazySession.createFolder(folderPath: 'folder/report..v2/'), isFalse);
+      expect(validLazySession.createFolder(folderPath: 'folder/./sub/'), isFalse);
+      expect(validLazySession.createFolder(folderPath: '...'), isFalse);
+      await expectLater(
+        validLazySession.uploadObject(
+          key: 'folder/report..v2.txt',
+          rawBytes: utf8.encode('rejected before hitting s3nomi'),
+        ),
+        throwsA(anything),
+      );
+      expect(() => validateObjectKey(key: 'folder/report_v2.txt'), returnsNormally);
+      expect(() => validateObjectKey(key: 'docs/.gitignore'), returnsNormally);
     });
   });
 }

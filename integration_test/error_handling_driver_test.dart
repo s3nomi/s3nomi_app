@@ -81,12 +81,24 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('entropy_success_badge')), findsOneWidget);
 
-      await tester.enterText(find.byKey(const Key('input_object_name')), '../invalid_traversal.bin');
-      final submitFinder = find.byKey(const Key('btn_submit_upload'));
-      await tester.ensureVisible(submitFinder);
-      await tester.tap(submitFinder);
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('snackbar_invalid_object_key')), findsOneWidget);
+      for (final invalidKey in [
+        '../invalid_traversal.bin',
+        'folder/report..v2.txt',
+        'folder/./invalid_dot_segment.bin',
+        '...',
+        'bad\x7fkey.bin',
+      ]) {
+        await tester.enterText(find.byKey(const Key('input_object_name')), invalidKey);
+        final submitFinder = find.byKey(const Key('btn_submit_upload'));
+        await tester.ensureVisible(submitFinder);
+        await tester.tap(submitFinder);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('snackbar_invalid_object_key')),
+          findsOneWidget,
+          reason: 'Expected key "$invalidKey" to be rejected by UploadDialog',
+        );
+      }
 
       // Close upload dialog via header close icon button
       final closeBtn = find.byKey(const Key('btn_close_upload_dialog'));

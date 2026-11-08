@@ -157,35 +157,31 @@ void showExplorerNewFolderDialog({
   required void Function(String fullPath) onFolderConfirmed,
 }) {
   final nameCtrl = TextEditingController();
+  final inputFocusNode = FocusNode();
 
   void submit(BuildContext dialogCtx) {
-    final raw = nameCtrl.text
-        .trim()
-        .replaceAll(RegExp(r'^/+|/+$'), '')
-        .replaceAll(RegExp(r'/+'), '/')
-        .trim();
+    final rawInput = nameCtrl.text;
+    final raw = rawInput
+        .replaceAll(RegExp(r'^[ /]+|[ /]+$'), '')
+        .replaceAll(RegExp(r'/+'), '/');
     if (raw.isNotEmpty) {
-      if (raw.split('/').any((seg) => seg == '.' || seg == '..')) {
-        if (dialogCtx.mounted) {
-          ScaffoldMessenger.maybeOf(dialogCtx)?.showSnackBar(
-            const SnackBar(
-              content: Text("Invalid folder name: cannot contain '.' or '..' segments"),
-              backgroundColor: Colors.red,
-            ),
-          );
-        }
-        return;
-      }
       final folderSegment = '$raw/';
       final fullPath = '$currentPrefix$folderSegment';
       try {
+        validateObjectKey(key: rawInput);
+        validateObjectKey(key: raw);
         validateObjectKey(key: fullPath);
       } catch (e) {
         if (dialogCtx.mounted) {
           ScaffoldMessenger.maybeOf(dialogCtx)?.showSnackBar(
-            SnackBar(content: Text('Invalid folder name: $e'), backgroundColor: Colors.red),
+            SnackBar(
+              key: const Key('snackbar_invalid_folder_name'),
+              content: Text('Invalid folder name: $e'),
+              backgroundColor: Colors.red,
+            ),
           );
         }
+        inputFocusNode.requestFocus();
         return;
       }
       Navigator.of(dialogCtx).pop();
@@ -203,6 +199,7 @@ void showExplorerNewFolderDialog({
           child: cupertino.CupertinoTextField(
             key: const Key('input_new_folder_name'),
             controller: nameCtrl,
+            focusNode: inputFocusNode,
             autofocus: true,
             onSubmitted: (_) => submit(ctx),
             placeholder: 'Folder Name (e.g. documents)',
@@ -244,6 +241,7 @@ void showExplorerNewFolderDialog({
           child: fluent.TextBox(
             key: const Key('input_new_folder_name'),
             controller: nameCtrl,
+            focusNode: inputFocusNode,
             autofocus: true,
             onSubmitted: (_) => submit(ctx),
             placeholder: 'Folder Name (e.g. documents)',
@@ -284,6 +282,7 @@ void showExplorerNewFolderDialog({
         child: TextField(
           key: const Key('input_new_folder_name'),
           controller: nameCtrl,
+          focusNode: inputFocusNode,
           autofocus: true,
           textInputAction: TextInputAction.done,
           onSubmitted: (_) => submit(ctx),
