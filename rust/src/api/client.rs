@@ -1613,12 +1613,18 @@ impl S3nomiSession {
         for upd in updates {
             let clean_key = upd.key.trim().trim_start_matches('/');
             if let Some(obj) = self.objects.iter_mut().find(|o| o.key == clean_key) {
+                let was_pending = !Self::is_committed_datamap(&obj.data_map);
                 obj.data_map = upd.data_map;
                 if upd.batch_offset > 0 {
                     obj.batch_offset = upd.batch_offset;
                 }
                 if upd.file_length > 0 {
                     obj.file_length = upd.file_length;
+                }
+                if was_pending && Self::is_committed_datamap(&obj.data_map) {
+                    if let Some(pending) = self.pending_uploads {
+                        self.pending_uploads = Some(pending.saturating_sub(1));
+                    }
                 }
                 updated_count += 1;
             }
@@ -1707,11 +1713,15 @@ impl S3nomiSession {
         };
 
         let before_local = self.local_multi_bucket_used_bytes();
+        let was_spooled = self
+            .objects
+            .iter()
+            .any(|o| o.key == meta.key && !o.key.ends_with('/') && !Self::is_committed_datamap(&o.data_map));
         self.objects.retain(|o| o.key != meta.key);
         self.objects.push(meta.clone());
         let after_local = self.local_multi_bucket_used_bytes();
         self.adjust_local_quota_delta(before_local, after_local);
-        if !is_sync && meta.data_map == "spooled" {
+        if meta.data_map == "spooled" && !was_spooled {
             if let Some(pending) = self.pending_uploads {
                 self.pending_uploads = Some(pending.saturating_add(1));
             }
@@ -5223,6 +5233,79 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         let q_after_rem = quota_session.get_quota_info();
         assert_eq!(q_after_rem.used_bytes, 5_242_880);
         assert_eq!(q_after_rem.monthly_used_bytes, 2_097_152);
+    }
+
+    #[test]
+    fn test_sync_upload_timeout_downgrades_to_spooled_and_resolves_via_polling() {
+        let timeout_xml = r#"<?xml version="1.0" encoding="UTF-8"?><Error><Code>RequestTimeout</Code><Message>Upload spooled but timed out waiting for decentralized Autonomi commit</Message></Error>"#;
+        let (ep, _tx) = crate::s3_client::tests::spawn_mock_s3_server(vec![
+            // 1. upload_object_sync -> 400 RequestTimeout -> downgraded to "spooled"
+            (400, vec![], timeout_xml.as_bytes().to_vec()),
+            // 2. upload_payload (with fast_mode = false) -> 408 RequestTimeout -> downgraded to "spooled"
+            (408, vec![], timeout_xml.as_bytes().to_vec()),
+            // 3. HEAD polling for first object -> committed autonomi:// datamap
+            (
+                200,
+                vec![
+                    ("x-amz-meta-datamap", "autonomi://{\"chunks\":[\"a\"]}"),
+                    ("x-amz-meta-batch-offset", "64"),
+                    ("x-amz-meta-file-length", "128"),
+                ],
+                vec![],
+            ),
+            // 4. HEAD polling for second object -> still spooled (no datamap header yet)
+            (200, vec![], vec![]),
+            // 5. Async upload (fast_mode = true) receiving 400 RequestTimeout -> still fails
+            (400, vec![], timeout_xml.as_bytes().to_vec()),
+        ]);
+
+        let mut session = S3nomiSession::new(ConnectionConfig {
+            endpoint: ep,
+            tenant: "t-sync".into(),
+            bucket: "b-sync".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: "MasterVaultPassphrase!2026".into(),
+        });
+        session.apply_gateway_snapshot(GatewaySnapshot {
+            pending_uploads: Some(0),
+            ..GatewaySnapshot::default()
+        });
+
+        // 1. upload_object_sync downgrades RequestTimeout to "spooled" and increments pending_uploads
+        let meta1 = session
+            .upload_object_sync("sync_slow_1.bin".into(), b"confidential sync payload 1".to_vec())
+            .unwrap();
+        assert_eq!(meta1.key, "sync_slow_1.bin");
+        assert_eq!(meta1.data_map, "spooled");
+        assert_eq!(session.get_quota_info().pending_uploads, 1);
+
+        // 2. Switching session to Sync Mode (fast_mode = false) also downgrades 408 RequestTimeout to "spooled"
+        session.set_fast_mode(false);
+        let payload2 = crate::api::payload::S3nomiPayload::new(b"confidential sync payload 2".to_vec());
+        let meta2 = session.upload_payload("sync_slow_2.bin".into(), &payload2).unwrap();
+        assert_eq!(meta2.key, "sync_slow_2.bin");
+        assert_eq!(meta2.data_map, "spooled");
+        assert_eq!(session.get_quota_info().pending_uploads, 2);
+        assert_eq!(session.list_objects().len(), 2);
+
+        // 3. Background datamap polling transitions sync_slow_1.bin to autonomi:// and decrements pending_uploads
+        let updated = session.update_pending_datamaps().unwrap();
+        assert_eq!(updated, 1);
+        assert_eq!(session.get_quota_info().pending_uploads, 1);
+        let objs = session.list_objects();
+        let o1 = objs.iter().find(|o| o.key == "sync_slow_1.bin").unwrap();
+        let o2 = objs.iter().find(|o| o.key == "sync_slow_2.bin").unwrap();
+        assert_eq!(o1.data_map, "autonomi://{\"chunks\":[\"a\"]}");
+        assert_eq!(o1.batch_offset, 64);
+        assert_eq!(o1.file_length, 128);
+        assert_eq!(o2.data_map, "spooled");
+
+        // 4. In Fast Mode (is_sync = false), a 400 RequestTimeout response remains an error
+        session.set_fast_mode(true);
+        let async_err = session.upload_object("async_err.bin".into(), b"payload".to_vec());
+        assert!(async_err.is_err());
+        assert!(async_err.unwrap_err().contains("RequestTimeout"));
     }
 }
 

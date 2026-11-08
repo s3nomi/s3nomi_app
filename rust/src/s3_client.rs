@@ -257,7 +257,29 @@ impl S3HttpClient {
                         break resp;
                     }
 
+                    let etag = resp
+                        .headers()
+                        .get("etag")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .trim_matches('"')
+                        .to_string();
                     let err_text = resp.text().unwrap_or_default();
+                    let is_sync_commit_timeout = is_sync
+                        && (status.as_u16() == 400 || status.as_u16() == 408)
+                        && (err_text.contains("RequestTimeout")
+                            || err_text.contains("Upload spooled but timed out")
+                            || err_text.contains("timed out waiting for decentralized Autonomi commit"));
+                    if is_sync_commit_timeout {
+                        return Ok(PutObjectResult {
+                            key: clean_key.to_string(),
+                            etag,
+                            data_map: "spooled".to_string(),
+                            batch_offset: 0,
+                            file_length: payload_len,
+                        });
+                    }
+
                     let is_slow_down = status.as_u16() == 503
                         || status.as_u16() == 429
                         || err_text.contains("SlowDown")
@@ -1206,9 +1228,11 @@ pub(crate) mod tests {
                     let status_text = match status {
                         200 => "200 OK",
                         204 => "204 No Content",
+                        400 => "400 Bad Request",
                         401 => "401 Unauthorized",
                         403 => "403 Forbidden",
                         404 => "404 Not Found",
+                        408 => "408 Request Timeout",
                         409 => "409 Conflict",
                         429 => "429 Too Many Requests",
                         503 => "503 Service Unavailable",
@@ -1734,6 +1758,52 @@ pub(crate) mod tests {
         // 6. fetch_metrics against closed port returns Err
         let bad_client = S3HttpClient::new("http://127.0.0.1:1".into(), "ak".into(), "sk".into());
         assert!(bad_client.fetch_metrics(None).is_err());
+    }
+
+    #[test]
+    fn test_s3_client_put_object_sync_timeout_downgrades_to_spooled() {
+        let timeout_400_xml = r#"<?xml version="1.0" encoding="UTF-8"?><Error><Code>RequestTimeout</Code><Message>Upload spooled but timed out waiting for decentralized Autonomi commit</Message></Error>"#;
+        let timeout_408_msg = b"Upload spooled but timed out waiting for decentralized Autonomi commit".to_vec();
+        let invalid_req_xml = r#"<?xml version="1.0" encoding="UTF-8"?><Error><Code>InvalidRequest</Code><Message>Invalid S3 key</Message></Error>"#;
+
+        let (ep, _tx) = spawn_mock_s3_server(vec![
+            // 1. Sync PUT (is_sync = true) receiving 400 RequestTimeout -> downgraded to "spooled"
+            (400, vec![("etag", "\"spooled-etag-1\"")], timeout_400_xml.as_bytes().to_vec()),
+            // 2. Sync PUT (is_sync = true) receiving 408 Request Timeout -> downgraded to "spooled"
+            (408, vec![], timeout_408_msg),
+            // 3. Async PUT (is_sync = false) receiving 400 RequestTimeout -> remains hard error
+            (400, vec![], timeout_400_xml.as_bytes().to_vec()),
+            // 4. Sync PUT (is_sync = true) receiving non-timeout 400 InvalidRequest -> hard error
+            (400, vec![], invalid_req_xml.as_bytes().to_vec()),
+        ]);
+
+        let client = S3HttpClient::new(ep, "ak".to_string(), "sk".to_string());
+
+        let sync_400 = client
+            .put_object("b1", "/folder/large_sync.bin", vec![0xAA; 512], true)
+            .unwrap();
+        assert_eq!(sync_400.key, "folder/large_sync.bin");
+        assert_eq!(sync_400.etag, "spooled-etag-1");
+        assert_eq!(sync_400.data_map, "spooled");
+        assert_eq!(sync_400.batch_offset, 0);
+        assert_eq!(sync_400.file_length, 512);
+
+        let sync_408 = client
+            .put_object("b1", "second_sync.bin", vec![0xBB; 256], true)
+            .unwrap();
+        assert_eq!(sync_408.key, "second_sync.bin");
+        assert_eq!(sync_408.etag, "");
+        assert_eq!(sync_408.data_map, "spooled");
+        assert_eq!(sync_408.batch_offset, 0);
+        assert_eq!(sync_408.file_length, 256);
+
+        let async_400 = client.put_object("b1", "async_fail.bin", vec![0xCC; 64], false);
+        assert!(async_400.is_err());
+        assert!(async_400.unwrap_err().contains("RequestTimeout"));
+
+        let sync_invalid = client.put_object("b1", "bad_req.bin", vec![0xDD; 64], true);
+        assert!(sync_invalid.is_err());
+        assert!(sync_invalid.unwrap_err().contains("InvalidRequest"));
     }
 }
 
