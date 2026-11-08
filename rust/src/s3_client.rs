@@ -217,7 +217,7 @@ impl S3HttpClient {
         if is_sync {
             extra_headers.push(("x-s3nomi-sync", "true"));
         }
-        if clean_key.ends_with('/') || payload.is_empty() {
+        if clean_key.ends_with('/') {
             extra_headers.push(("x-amz-meta-x-amz-key", "folder-marker"));
             extra_headers.push(("x-amz-meta-x-amz-key-v2", "folder-marker"));
         } else {
@@ -1242,6 +1242,39 @@ pub(crate) mod tests {
         // Connection failure
         let bad_client = S3HttpClient::new("http://127.0.0.1:1".to_string(), "ak".to_string(), "sk".to_string());
         assert!(bad_client.put_object("b1", "f", vec![], false).is_err());
+    }
+
+    #[test]
+    fn test_s3_client_empty_file_uses_chacha20_header_not_folder_marker() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let mut captured = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                captured.push(String::from_utf8_lossy(&buf[..n]).to_lowercase());
+                let resp = "HTTP/1.1 200 OK\r\nETag: \"e0\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes());
+            }
+            captured
+        });
+
+        let client = S3HttpClient::new(format!("http://{addr}"), "ak".into(), "sk".into());
+        let file_res = client.put_object("b1", "empty.txt", vec![], false).unwrap();
+        assert_eq!(file_res.data_map, "spooled");
+
+        let folder_res = client.put_object("b1", "subdir/", vec![], false).unwrap();
+        assert!(folder_res.data_map.starts_with("autonomi://folder-marker/"));
+
+        let reqs = handle.join().unwrap();
+        assert!(reqs[0].contains("x-amz-meta-x-amz-key: chacha20-poly1305"));
+        assert!(!reqs[0].contains("folder-marker"));
+        assert!(reqs[1].contains("x-amz-meta-x-amz-key: folder-marker"));
     }
 
     #[test]

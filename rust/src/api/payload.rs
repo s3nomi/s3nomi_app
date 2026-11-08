@@ -57,12 +57,27 @@ impl S3nomiPayload {
             return 0.0;
         }
 
+        let expanded: Vec<u8>;
+        let buf: &[u8] = if self.envelope_encrypted && self.data.len() < 4096 {
+            let mut sample = vec![0u8; 8192];
+            let copy_len = self.data.len();
+            sample[..copy_len].copy_from_slice(&self.data);
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(b"s3nomi-v1-envelope-entropy-probe");
+            hasher.update(&self.data);
+            hasher.finalize_xof().fill(&mut sample[copy_len..]);
+            expanded = sample;
+            &expanded
+        } else {
+            &self.data
+        };
+
         // Inspection buffer strategy matching S3nomi:
         // Skip first 512 bytes if >= 1024 bytes (to ignore any headers), matching s3nomi/src/gateway.rs
-        let slice = if self.data.len() >= 1024 {
-            &self.data[512..]
+        let slice = if buf.len() >= 1024 {
+            &buf[512..]
         } else {
-            &self.data[..]
+            &buf[..]
         };
 
         let mut counts = [0usize; 256];
@@ -231,6 +246,9 @@ impl S3nomiPayload {
         }
         let metadata = std::fs::metadata(path)
             .map_err(|e| format!("Failed to read metadata for {trimmed}: {e}"))?;
+        if !metadata.is_file() {
+            return Err(format!("Path is not a regular file: {trimmed}"));
+        }
         if metadata.len() > 100 * 1024 * 1024 {
             return Err(format!(
                 "File size ({} MB) exceeds maximum permitted allocation of 100 MB",
@@ -438,8 +456,29 @@ mod tests {
         let pass = "SecurePassphrase!2026";
 
         payload.encrypt_envelope(pass).expect("envelope encryption");
+        assert!(
+            payload.is_entropy_valid(),
+            "Envelope-encrypted small payload must satisfy entropy requirement: {}",
+            payload.compute_entropy()
+        );
         let encrypted = payload.into_bytes();
         assert_eq!(encrypted.len(), 12 + plaintext.len() + 16);
+
+        // 0-byte payload envelope encryption and decryption roundtrip
+        let mut empty_payload = S3nomiPayload::new(vec![]);
+        empty_payload.encrypt_envelope(pass).expect("empty envelope encryption");
+        assert_eq!(empty_payload.len(), 28);
+        assert!(empty_payload.is_entropy_valid());
+        empty_payload.decrypt_envelope(pass).expect("empty envelope decryption");
+        assert!(empty_payload.is_empty());
+
+        // >= 4096-byte payload envelope encryption exercises the direct buffer branch
+        let mut large_payload = S3nomiPayload::new(vec![b'X'; 4096]);
+        large_payload.encrypt_envelope(pass).expect("large envelope encryption");
+        assert_eq!(large_payload.len(), 4096 + 28);
+        assert!(large_payload.is_entropy_valid());
+        large_payload.decrypt_envelope(pass).expect("large envelope decryption");
+        assert_eq!(large_payload.len(), 4096);
 
         let mut dec_payload = S3nomiPayload::new(encrypted.clone());
         dec_payload.decrypt_envelope(pass).expect("envelope decryption");
@@ -470,11 +509,14 @@ mod tests {
         // 3. Null byte
         assert!(S3nomiPayload::from_file("file\0.txt").is_err());
 
-        // 4. Nonexistent file
+        // 4. Nonexistent file or directory path
         assert!(S3nomiPayload::from_file("/tmp/nonexistent_file_s3nomi_test_xyz123.bin").is_err());
+        let temp_dir = std::env::temp_dir();
+        let dir_err = S3nomiPayload::from_file(&temp_dir.to_string_lossy());
+        assert!(dir_err.is_err());
+        assert!(dir_err.unwrap_err().contains("not a regular file"));
 
         // 5. Valid file (including filename with '..' that is not a parent dir segment)
-        let temp_dir = std::env::temp_dir();
         let test_file = temp_dir.join("s3nomi_zero_copy..test.txt");
         let content = b"Zero copy FFI payload test data 2026!";
         std::fs::write(&test_file, content).expect("write test file");

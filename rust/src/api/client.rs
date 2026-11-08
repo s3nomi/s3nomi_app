@@ -1366,7 +1366,7 @@ impl S3nomiSession {
     ) -> Result<ObjectMetadata, String> {
         validate_object_key(&key)?;
         let clean_key = key.trim().trim_start_matches('/').to_string();
-        let is_folder = clean_key.ends_with('/') || payload_len == 0;
+        let is_folder = clean_key.ends_with('/');
         let dummy_bytes = if is_folder {
             Vec::new()
         } else {
@@ -4085,6 +4085,89 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         assert!(!empty_bucket_session
             .list_buckets()
             .contains(&"INVALID_BUCKET!".to_string()));
+    }
+
+    #[test]
+    fn test_empty_zero_byte_file_upload_and_download_roundtrip() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let stored_bytes: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let stored_clone = Arc::clone(&stored_bytes);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = vec![0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&buf[..n]);
+                if req_str.starts_with("PUT ") {
+                    if let Some(idx) = buf[..n].windows(4).position(|w| w == b"\r\n\r\n") {
+                        let body = &buf[idx + 4..n];
+                        *stored_clone.lock().unwrap() = body.to_vec();
+                    }
+                    let resp = "HTTP/1.1 200 OK\r\nETag: \"etag-empty\"\r\nx-amz-meta-datamap: autonomi://datamap/empty\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes());
+                } else {
+                    let body = stored_clone.lock().unwrap().clone();
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(&body);
+                }
+            }
+        });
+
+        let mut cfg = ConnectionConfig::autofill_test_credentials();
+        cfg.endpoint = format!("http://{addr}");
+        cfg.passphrase = "ZeroByteFileVaultKey!2026".to_string();
+        let mut session = S3nomiSession::new(cfg);
+
+        // 1. put_object_sync with payload_len == 0 on a regular file key must encrypt a 28-byte envelope
+        let sync_meta = session
+            .put_object_sync("empty_sync.txt".into(), 0, "0123456789abcdef0123456789abcdef".into())
+            .unwrap();
+        assert_eq!(sync_meta.key, "empty_sync.txt");
+        assert_eq!(sync_meta.size_bytes, 28);
+        assert!(!sync_meta.data_map.starts_with("autonomi://folder-marker/"));
+
+        let dec_sync = session.download_object_to_payload("empty_sync.txt".into()).unwrap();
+        assert!(dec_sync.is_empty());
+        assert_eq!(dec_sync.len(), 0);
+
+        // 2. upload_file_from_path with a 0-byte disk file must also encrypt and decrypt back to 0 bytes
+        let temp_dir = std::env::temp_dir();
+        let empty_src = temp_dir.join("s3nomi_zero_byte_src.txt");
+        let empty_dst = temp_dir.join("s3nomi_zero_byte_dst.txt");
+        std::fs::write(&empty_src, b"").unwrap();
+        let _ = std::fs::remove_file(&empty_dst);
+
+        let file_meta = session
+            .upload_file_from_path_mode(
+                "empty_disk.txt".into(),
+                empty_src.to_string_lossy().to_string(),
+                true,
+            )
+            .unwrap();
+        assert_eq!(file_meta.size_bytes, 28);
+
+        let saved_path = session
+            .download_object_to_path(
+                "empty_disk.txt".into(),
+                empty_dst.to_string_lossy().to_string(),
+                true,
+            )
+            .unwrap();
+        assert_eq!(std::fs::read(&saved_path).unwrap(), b"");
+
+        let _ = std::fs::remove_file(&empty_src);
+        let _ = std::fs::remove_file(&empty_dst);
+        server.join().unwrap();
     }
 }
 
