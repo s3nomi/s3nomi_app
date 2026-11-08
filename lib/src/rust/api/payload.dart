@@ -8,16 +8,17 @@ import '../frb_generated.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
+// These functions are ignored because they are not marked as `pub`: `has_unencrypted_magic_header`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `fmt`
-// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `get_data`, `is_envelope_encrypted`
+// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `effective_entropy_threshold`, `get_data`, `is_encrypted`, `is_envelope_encrypted`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiPayload>>
 abstract class S3NomiPayload implements RustOpaqueInterface {
   /// Computes BLAKE3 cryptographic hash of the payload in hex format.
   String blake3Digest();
 
-  /// Calculates Shannon entropy of the payload in bits/byte.
-  /// S3nomi mandates entropy >= 7.9 for client-side encrypted payloads.
+  /// Calculates Shannon entropy of the payload in bits/byte,
+  /// matching `s3nomi::gateway::inspection::calculate_content_entropy`.
   double computeEntropy();
 
   /// Performs in-place ChaCha20-Poly1305 decryption on the buffer.
@@ -69,7 +70,7 @@ abstract class S3NomiPayload implements RustOpaqueInterface {
   /// Check if the payload is empty.
   bool isEmpty();
 
-  /// Returns whether this payload satisfies S3nomi's zero-knowledge entropy threshold (>= 7.9).
+  /// Returns whether this payload satisfies S3nomi's zero-knowledge encryption and entropy inspection rules.
   bool isEntropyValid();
 
   /// Return the length in bytes of the payload without moving data across the bridge.

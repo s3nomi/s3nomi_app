@@ -1176,13 +1176,33 @@ pub(crate) mod tests {
 
         std::thread::spawn(move || {
             use std::io::{Read, Write};
-            for (status, headers, body) in responses {
+            let mut queue = std::collections::VecDeque::from(responses);
+            while !queue.is_empty() {
                 if rx.try_recv().is_ok() {
                     break;
                 }
                 if let Ok((mut stream, _)) = listener.accept() {
                     let mut req_buf = [0u8; 2048];
-                    let _ = stream.read(&mut req_buf);
+                    let n = stream.read(&mut req_buf).unwrap_or(0);
+                    let req_str = String::from_utf8_lossy(&req_buf[..n]);
+                    if req_str.starts_with("GET /metrics ") {
+                        let next_is_metrics = queue
+                            .front()
+                            .map(|(_, _, b)| {
+                                let s = String::from_utf8_lossy(b);
+                                s.contains("s3nomi_") || s.starts_with("# ")
+                            })
+                            .unwrap_or(false);
+                        if !next_is_metrics {
+                            let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                            let _ = stream.write_all(resp.as_bytes());
+                            let _ = stream.flush();
+                            continue;
+                        }
+                    }
+                    let Some((status, headers, body)) = queue.pop_front() else {
+                        break;
+                    };
                     let status_text = match status {
                         200 => "200 OK",
                         204 => "204 No Content",

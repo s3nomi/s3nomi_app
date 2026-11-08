@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'payload.dart';
 
-// These functions are ignored because they are not marked as `pub`: `collect_datamap_updates`, `effective_metrics_token`, `extract_metric_val`, `extract_tenant_quota_bytes`, `is_committed_datamap`, `normalize_folder_prefix`, `stream_gateway_objects_inner`, `switch_active_bucket`, `upload_payload_internal`
+// These functions are ignored because they are not marked as `pub`: `adjust_local_quota_delta`, `apply_metrics_status`, `collect_datamap_updates`, `effective_metrics_token`, `extract_metric_val`, `extract_tenant_metric_bytes`, `extract_tenant_quota_bytes`, `fetch_metrics_into_snapshot`, `is_committed_datamap`, `local_multi_bucket_used_bytes`, `normalize_folder_prefix`, `stream_gateway_objects_inner`, `switch_active_bucket`, `upload_payload_internal`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `delete_folder`, `delete_objects_batch`, `fetch_gateway_snapshot`, `find_s3nomi_binary`, `sync_from_gateway`, `update_pending_datamaps`
 
@@ -39,6 +39,16 @@ ConnectionStatus parseMetricsResponse({
   body: body,
 );
 
+ConnectionStatus parseMetricsResponseForTenant({
+  required int statusCode,
+  required String body,
+  required String tenantId,
+}) => RustLib.instance.api.crateApiClientParseMetricsResponseForTenant(
+  statusCode: statusCode,
+  body: body,
+  tenantId: tenantId,
+);
+
 String formatBytes({required BigInt bytes}) =>
     RustLib.instance.api.crateApiClientFormatBytes(bytes: bytes);
 
@@ -48,6 +58,20 @@ StorageQuotaInfo calculateQuota({
 }) => RustLib.instance.api.crateApiClientCalculateQuota(
   usedBytes: usedBytes,
   totalBytes: totalBytes,
+);
+
+StorageQuotaInfo calculateTenantQuota({
+  required BigInt usedBytes,
+  required BigInt totalBytes,
+  required BigInt monthlyUsedBytes,
+  required BigInt monthlyTotalBytes,
+  required BigInt pendingUploads,
+}) => RustLib.instance.api.crateApiClientCalculateTenantQuota(
+  usedBytes: usedBytes,
+  totalBytes: totalBytes,
+  monthlyUsedBytes: monthlyUsedBytes,
+  monthlyTotalBytes: monthlyTotalBytes,
+  pendingUploads: pendingUploads,
 );
 
 ObjectMetadata createObjectFromPayload({
@@ -421,12 +445,22 @@ class ConnectionStatus {
   final String message;
   final BigInt? spoolUsedBytes;
   final BigInt? spoolMaxBytes;
+  final BigInt? pendingUploads;
+  final BigInt? tenantUsedBytes;
+  final BigInt? tenantQuotaBytes;
+  final BigInt? tenantMonthlyUsedBytes;
+  final BigInt? tenantMonthlyQuotaBytes;
 
   const ConnectionStatus({
     required this.isConnected,
     required this.message,
     this.spoolUsedBytes,
     this.spoolMaxBytes,
+    this.pendingUploads,
+    this.tenantUsedBytes,
+    this.tenantQuotaBytes,
+    this.tenantMonthlyUsedBytes,
+    this.tenantMonthlyQuotaBytes,
   });
 
   @override
@@ -434,7 +468,12 @@ class ConnectionStatus {
       isConnected.hashCode ^
       message.hashCode ^
       spoolUsedBytes.hashCode ^
-      spoolMaxBytes.hashCode;
+      spoolMaxBytes.hashCode ^
+      pendingUploads.hashCode ^
+      tenantUsedBytes.hashCode ^
+      tenantQuotaBytes.hashCode ^
+      tenantMonthlyUsedBytes.hashCode ^
+      tenantMonthlyQuotaBytes.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -444,7 +483,12 @@ class ConnectionStatus {
           isConnected == other.isConnected &&
           message == other.message &&
           spoolUsedBytes == other.spoolUsedBytes &&
-          spoolMaxBytes == other.spoolMaxBytes;
+          spoolMaxBytes == other.spoolMaxBytes &&
+          pendingUploads == other.pendingUploads &&
+          tenantUsedBytes == other.tenantUsedBytes &&
+          tenantQuotaBytes == other.tenantQuotaBytes &&
+          tenantMonthlyUsedBytes == other.tenantMonthlyUsedBytes &&
+          tenantMonthlyQuotaBytes == other.tenantMonthlyQuotaBytes;
 }
 
 /// Owned connection details for streaming a bucket listing without borrowing the session.
@@ -488,12 +532,26 @@ class GatewaySnapshot {
   /// (so objects absent from it may be pruned locally).
   final bool objectsListed;
   final List<ObjectMetadata> datamapUpdates;
+  final BigInt? tenantUsedBytes;
+  final BigInt? tenantQuotaBytes;
+  final BigInt? tenantMonthlyUsedBytes;
+  final BigInt? tenantMonthlyQuotaBytes;
+  final BigInt? pendingUploads;
+  final BigInt? spoolUsedBytes;
+  final BigInt? spoolMaxBytes;
 
   const GatewaySnapshot({
     required this.buckets,
     required this.objects,
     required this.objectsListed,
     required this.datamapUpdates,
+    this.tenantUsedBytes,
+    this.tenantQuotaBytes,
+    this.tenantMonthlyUsedBytes,
+    this.tenantMonthlyQuotaBytes,
+    this.pendingUploads,
+    this.spoolUsedBytes,
+    this.spoolMaxBytes,
   });
 
   static Future<GatewaySnapshot> default_() =>
@@ -504,7 +562,14 @@ class GatewaySnapshot {
       buckets.hashCode ^
       objects.hashCode ^
       objectsListed.hashCode ^
-      datamapUpdates.hashCode;
+      datamapUpdates.hashCode ^
+      tenantUsedBytes.hashCode ^
+      tenantQuotaBytes.hashCode ^
+      tenantMonthlyUsedBytes.hashCode ^
+      tenantMonthlyQuotaBytes.hashCode ^
+      pendingUploads.hashCode ^
+      spoolUsedBytes.hashCode ^
+      spoolMaxBytes.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -514,7 +579,14 @@ class GatewaySnapshot {
           buckets == other.buckets &&
           objects == other.objects &&
           objectsListed == other.objectsListed &&
-          datamapUpdates == other.datamapUpdates;
+          datamapUpdates == other.datamapUpdates &&
+          tenantUsedBytes == other.tenantUsedBytes &&
+          tenantQuotaBytes == other.tenantQuotaBytes &&
+          tenantMonthlyUsedBytes == other.tenantMonthlyUsedBytes &&
+          tenantMonthlyQuotaBytes == other.tenantMonthlyQuotaBytes &&
+          pendingUploads == other.pendingUploads &&
+          spoolUsedBytes == other.spoolUsedBytes &&
+          spoolMaxBytes == other.spoolMaxBytes;
 }
 
 class LocalServerInfo {
@@ -680,6 +752,12 @@ class StorageQuotaInfo {
   final String usedDisplay;
   final String totalDisplay;
   final double ratio;
+  final BigInt monthlyUsedBytes;
+  final BigInt monthlyTotalBytes;
+  final String monthlyUsedDisplay;
+  final String monthlyTotalDisplay;
+  final double monthlyRatio;
+  final BigInt pendingUploads;
 
   const StorageQuotaInfo({
     required this.usedBytes,
@@ -687,6 +765,12 @@ class StorageQuotaInfo {
     required this.usedDisplay,
     required this.totalDisplay,
     required this.ratio,
+    required this.monthlyUsedBytes,
+    required this.monthlyTotalBytes,
+    required this.monthlyUsedDisplay,
+    required this.monthlyTotalDisplay,
+    required this.monthlyRatio,
+    required this.pendingUploads,
   });
 
   @override
@@ -695,7 +779,13 @@ class StorageQuotaInfo {
       totalBytes.hashCode ^
       usedDisplay.hashCode ^
       totalDisplay.hashCode ^
-      ratio.hashCode;
+      ratio.hashCode ^
+      monthlyUsedBytes.hashCode ^
+      monthlyTotalBytes.hashCode ^
+      monthlyUsedDisplay.hashCode ^
+      monthlyTotalDisplay.hashCode ^
+      monthlyRatio.hashCode ^
+      pendingUploads.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -706,5 +796,11 @@ class StorageQuotaInfo {
           totalBytes == other.totalBytes &&
           usedDisplay == other.usedDisplay &&
           totalDisplay == other.totalDisplay &&
-          ratio == other.ratio;
+          ratio == other.ratio &&
+          monthlyUsedBytes == other.monthlyUsedBytes &&
+          monthlyTotalBytes == other.monthlyTotalBytes &&
+          monthlyUsedDisplay == other.monthlyUsedDisplay &&
+          monthlyTotalDisplay == other.monthlyTotalDisplay &&
+          monthlyRatio == other.monthlyRatio &&
+          pendingUploads == other.pendingUploads;
 }

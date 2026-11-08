@@ -256,6 +256,11 @@ pub struct ConnectionStatus {
     pub message: String,
     pub spool_used_bytes: Option<u64>,
     pub spool_max_bytes: Option<u64>,
+    pub pending_uploads: Option<u64>,
+    pub tenant_used_bytes: Option<u64>,
+    pub tenant_quota_bytes: Option<u64>,
+    pub tenant_monthly_used_bytes: Option<u64>,
+    pub tenant_monthly_quota_bytes: Option<u64>,
 }
 
 fn extract_metric_val(line: &str, prefix: &str) -> Option<u64> {
@@ -282,71 +287,113 @@ fn extract_metric_val(line: &str, prefix: &str) -> Option<u64> {
     })
 }
 
-#[flutter_rust_bridge::frb(sync)]
-pub fn parse_metrics_response(status_code: u16, body: &str) -> ConnectionStatus {
-    if status_code != 200 {
-        return ConnectionStatus {
-            is_connected: false,
-            message: format!("Gateway returned HTTP error status: {status_code}"),
-            spool_used_bytes: None,
-            spool_max_bytes: None,
-        };
-    }
-
-    if !body.contains("s3nomi_spool") {
-        return ConnectionStatus {
-            is_connected: false,
-            message: "Connected to host, but S3nomi metrics not confirmed.".to_string(),
-            spool_used_bytes: None,
-            spool_max_bytes: None,
-        };
-    }
-
-    let mut spool_used = None;
-    let mut spool_max = None;
-
-    for line in body.lines() {
-        if let Some(val) = extract_metric_val(line, "s3nomi_spool_used_bytes") {
-            spool_used = Some(val);
-        } else if let Some(val) = extract_metric_val(line, "s3nomi_spool_max_bytes") {
-            spool_max = Some(val);
-        }
-    }
-
-    ConnectionStatus {
-        is_connected: true,
-        message: "Connected to S3nomi Gateway! Spool cache active.".to_string(),
-        spool_used_bytes: spool_used,
-        spool_max_bytes: spool_max,
-    }
-}
-
-fn extract_tenant_quota_bytes(body: &str, tenant_id: &str) -> Option<u64> {
+fn extract_tenant_metric_bytes(body: &str, metric_prefix: &str, tenant_id: &str) -> Option<u64> {
     let clean_tenant = tenant_id.trim();
     let escaped_tenant = clean_tenant
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('\n', "\\n");
     let target_label = format!("tenant_id=\"{}\"", escaped_tenant);
-    let mut fallback_quota = None;
+    let mut fallback_val = None;
     let mut matched_count = 0usize;
 
     for line in body.lines() {
-        if let Some(val) = extract_metric_val(line, "s3nomi_tenant_quota_bytes") {
+        if let Some(val) = extract_metric_val(line, metric_prefix) {
             matched_count += 1;
             if !clean_tenant.is_empty() && line.contains(&target_label) {
                 return Some(val);
             }
-            if fallback_quota.is_none() {
-                fallback_quota = Some(val);
+            if fallback_val.is_none() {
+                fallback_val = Some(val);
             }
         }
     }
 
     if clean_tenant.is_empty() || matched_count == 1 {
-        fallback_quota
+        fallback_val
     } else {
         None
+    }
+}
+
+fn extract_tenant_quota_bytes(body: &str, tenant_id: &str) -> Option<u64> {
+    extract_tenant_metric_bytes(body, "s3nomi_tenant_quota_bytes", tenant_id)
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn parse_metrics_response(status_code: u16, body: &str) -> ConnectionStatus {
+    parse_metrics_response_for_tenant(status_code, body, "")
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn parse_metrics_response_for_tenant(
+    status_code: u16,
+    body: &str,
+    tenant_id: &str,
+) -> ConnectionStatus {
+    if status_code != 200 {
+        return ConnectionStatus {
+            is_connected: false,
+            message: format!("Gateway returned HTTP error status: {status_code}"),
+            spool_used_bytes: None,
+            spool_max_bytes: None,
+            pending_uploads: None,
+            tenant_used_bytes: None,
+            tenant_quota_bytes: None,
+            tenant_monthly_used_bytes: None,
+            tenant_monthly_quota_bytes: None,
+        };
+    }
+
+    if !body.contains("s3nomi_spool")
+        && !body.contains("s3nomi_tenant_")
+        && !body.contains("s3nomi_pending_uploads")
+    {
+        return ConnectionStatus {
+            is_connected: false,
+            message: "Connected to host, but S3nomi metrics not confirmed.".to_string(),
+            spool_used_bytes: None,
+            spool_max_bytes: None,
+            pending_uploads: None,
+            tenant_used_bytes: None,
+            tenant_quota_bytes: None,
+            tenant_monthly_used_bytes: None,
+            tenant_monthly_quota_bytes: None,
+        };
+    }
+
+    let mut spool_used = None;
+    let mut spool_max = None;
+    let mut pending_uploads = None;
+
+    for line in body.lines() {
+        if let Some(val) = extract_metric_val(line, "s3nomi_spool_used_bytes") {
+            spool_used = Some(val);
+        } else if let Some(val) = extract_metric_val(line, "s3nomi_spool_max_bytes") {
+            spool_max = Some(val);
+        } else if let Some(val) = extract_metric_val(line, "s3nomi_pending_uploads") {
+            pending_uploads = Some(val);
+        }
+    }
+
+    let tenant_used_bytes =
+        extract_tenant_metric_bytes(body, "s3nomi_tenant_used_bytes", tenant_id);
+    let tenant_quota_bytes = extract_tenant_quota_bytes(body, tenant_id);
+    let tenant_monthly_used_bytes =
+        extract_tenant_metric_bytes(body, "s3nomi_tenant_monthly_used_bytes", tenant_id);
+    let tenant_monthly_quota_bytes =
+        extract_tenant_metric_bytes(body, "s3nomi_tenant_monthly_quota_bytes", tenant_id);
+
+    ConnectionStatus {
+        is_connected: true,
+        message: "Connected to S3nomi Gateway! Spool cache active.".to_string(),
+        spool_used_bytes: spool_used,
+        spool_max_bytes: spool_max,
+        pending_uploads,
+        tenant_used_bytes,
+        tenant_quota_bytes,
+        tenant_monthly_used_bytes,
+        tenant_monthly_quota_bytes,
     }
 }
 
@@ -412,13 +459,34 @@ pub struct StorageQuotaInfo {
     pub used_display: String,
     pub total_display: String,
     pub ratio: f64,
+    pub monthly_used_bytes: u64,
+    pub monthly_total_bytes: u64,
+    pub monthly_used_display: String,
+    pub monthly_total_display: String,
+    pub monthly_ratio: f64,
+    pub pending_uploads: u64,
 }
 
 #[flutter_rust_bridge::frb(sync)]
 pub fn calculate_quota(used_bytes: u64, total_bytes: u64) -> StorageQuotaInfo {
+    calculate_tenant_quota(used_bytes, total_bytes, 0, 0, 0)
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn calculate_tenant_quota(
+    used_bytes: u64,
+    total_bytes: u64,
+    monthly_used_bytes: u64,
+    monthly_total_bytes: u64,
+    pending_uploads: u64,
+) -> StorageQuotaInfo {
     let ratio = match total_bytes.cmp(&0) {
         Ordering::Equal => 0.0,
         _ => (used_bytes as f64 / total_bytes as f64).clamp(0.0, 1.0),
+    };
+    let monthly_ratio = match monthly_total_bytes.cmp(&0) {
+        Ordering::Equal => 0.0,
+        _ => (monthly_used_bytes as f64 / monthly_total_bytes as f64).clamp(0.0, 1.0),
     };
 
     StorageQuotaInfo {
@@ -427,6 +495,12 @@ pub fn calculate_quota(used_bytes: u64, total_bytes: u64) -> StorageQuotaInfo {
         used_display: format_bytes(used_bytes),
         total_display: format_bytes(total_bytes),
         ratio,
+        monthly_used_bytes,
+        monthly_total_bytes,
+        monthly_used_display: format_bytes(monthly_used_bytes),
+        monthly_total_display: format_bytes(monthly_total_bytes),
+        monthly_ratio,
+        pending_uploads,
     }
 }
 
@@ -1031,6 +1105,13 @@ pub struct GatewaySnapshot {
     /// (so objects absent from it may be pruned locally).
     pub objects_listed: bool,
     pub datamap_updates: Vec<ObjectMetadata>,
+    pub tenant_used_bytes: Option<u64>,
+    pub tenant_quota_bytes: Option<u64>,
+    pub tenant_monthly_used_bytes: Option<u64>,
+    pub tenant_monthly_quota_bytes: Option<u64>,
+    pub pending_uploads: Option<u64>,
+    pub spool_used_bytes: Option<u64>,
+    pub spool_max_bytes: Option<u64>,
 }
 
 #[flutter_rust_bridge::frb(opaque)]
@@ -1043,6 +1124,13 @@ pub struct S3nomiSession {
     objects: Vec<ObjectMetadata>,
     bucket_objects: std::collections::HashMap<String, Vec<ObjectMetadata>>,
     total_quota_bytes: u64,
+    server_quota_synced: bool,
+    tenant_used_bytes: Option<u64>,
+    monthly_used_bytes: Option<u64>,
+    monthly_quota_bytes: Option<u64>,
+    pending_uploads: Option<u64>,
+    spool_used_bytes: Option<u64>,
+    spool_max_bytes: Option<u64>,
     design_system: AppDesignSystem,
     theme_mode: AppThemeMode,
     color_preset: AppColorPreset,
@@ -1127,7 +1215,14 @@ impl S3nomiSession {
             current_bucket: initial_bucket,
             objects: Vec::new(),
             bucket_objects: std::collections::HashMap::new(),
-            total_quota_bytes: 10 * 1024 * 1024 * 1024, // 10 GB
+            total_quota_bytes: 100 * 1024 * 1024 * 1024, // 100 GiB (s3nomi-onboard default)
+            server_quota_synced: false,
+            tenant_used_bytes: None,
+            monthly_used_bytes: None,
+            monthly_quota_bytes: None,
+            pending_uploads: None,
+            spool_used_bytes: None,
+            spool_max_bytes: None,
             design_system: AppDesignSystem::Auto,
             theme_mode: AppThemeMode::System,
             color_preset: AppColorPreset::OceanBlue,
@@ -1160,6 +1255,83 @@ impl S3nomiSession {
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    fn apply_metrics_status(&mut self, status: &ConnectionStatus) {
+        if let Some(quota) = status.tenant_quota_bytes {
+            if quota > 0 {
+                self.total_quota_bytes = quota;
+                self.server_quota_synced = true;
+            }
+        }
+        if let Some(used) = status.tenant_used_bytes {
+            self.tenant_used_bytes = Some(used);
+        }
+        if let Some(monthly_used) = status.tenant_monthly_used_bytes {
+            self.monthly_used_bytes = Some(monthly_used);
+        }
+        if let Some(monthly_quota) = status.tenant_monthly_quota_bytes {
+            self.monthly_quota_bytes = Some(monthly_quota);
+        }
+        if let Some(pending) = status.pending_uploads {
+            self.pending_uploads = Some(pending);
+        }
+        if let Some(spool_used) = status.spool_used_bytes {
+            self.spool_used_bytes = Some(spool_used);
+        }
+        if let Some(spool_max) = status.spool_max_bytes {
+            self.spool_max_bytes = Some(spool_max);
+        }
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    fn fetch_metrics_into_snapshot(&self, http_client: &S3HttpClient, snapshot: &mut GatewaySnapshot) {
+        let token = self.effective_metrics_token();
+        if let Ok((200, body)) = http_client.fetch_metrics(token.as_deref()) {
+            let parsed = parse_metrics_response_for_tenant(200, &body, &self.config.tenant);
+            snapshot.tenant_used_bytes = parsed.tenant_used_bytes;
+            snapshot.tenant_quota_bytes = parsed.tenant_quota_bytes;
+            snapshot.tenant_monthly_used_bytes = parsed.tenant_monthly_used_bytes;
+            snapshot.tenant_monthly_quota_bytes = parsed.tenant_monthly_quota_bytes;
+            snapshot.pending_uploads = parsed.pending_uploads;
+            snapshot.spool_used_bytes = parsed.spool_used_bytes;
+            snapshot.spool_max_bytes = parsed.spool_max_bytes;
+        }
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    fn local_multi_bucket_used_bytes(&self) -> u64 {
+        let active_used: u64 = self.objects.iter().map(|o| o.size_bytes).sum();
+        let inactive_used: u64 = self
+            .bucket_objects
+            .iter()
+            .filter(|(b, _)| *b != &self.current_bucket)
+            .flat_map(|(_, objs)| objs.iter())
+            .map(|o| o.size_bytes)
+            .sum();
+        active_used.saturating_add(inactive_used)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    fn adjust_local_quota_delta(&mut self, before_local: u64, after_local: u64) {
+        if after_local > before_local {
+            let added = after_local - before_local;
+            if let Some(used) = self.tenant_used_bytes {
+                self.tenant_used_bytes = Some(used.saturating_add(added));
+            }
+            if let Some(monthly) = self.monthly_used_bytes {
+                self.monthly_used_bytes = Some(monthly.saturating_add(added));
+            }
+        } else if before_local > after_local {
+            let removed = before_local - after_local;
+            if let Some(used) = self.tenant_used_bytes {
+                self.tenant_used_bytes = Some(used.saturating_sub(removed));
+            }
+            if let Some(monthly) = self.monthly_used_bytes {
+                self.monthly_used_bytes = Some(monthly.saturating_sub(removed));
+            }
+        }
     }
 
     /// Verifies S3 credentials (`access_key` + `secret_key`) via a SigV4-authenticated
@@ -1218,12 +1390,8 @@ impl S3nomiSession {
         let token = self.effective_metrics_token();
         match http_client.fetch_metrics(token.as_deref()) {
             Ok((200, body)) => {
-                if let Some(quota) = extract_tenant_quota_bytes(&body, &self.config.tenant) {
-                    if quota > 0 {
-                        self.total_quota_bytes = quota;
-                    }
-                }
-                let parsed = parse_metrics_response(200, &body);
+                let parsed = parse_metrics_response_for_tenant(200, &body, &self.config.tenant);
+                self.apply_metrics_status(&parsed);
                 if parsed.is_connected {
                     Ok(parsed)
                 } else {
@@ -1231,8 +1399,13 @@ impl S3nomiSession {
                         is_connected: true,
                         message: "Connected to S3nomi Gateway! S3 credentials verified."
                             .to_string(),
-                        spool_used_bytes: None,
-                        spool_max_bytes: None,
+                        spool_used_bytes: parsed.spool_used_bytes,
+                        spool_max_bytes: parsed.spool_max_bytes,
+                        pending_uploads: parsed.pending_uploads,
+                        tenant_used_bytes: parsed.tenant_used_bytes,
+                        tenant_quota_bytes: parsed.tenant_quota_bytes,
+                        tenant_monthly_used_bytes: parsed.tenant_monthly_used_bytes,
+                        tenant_monthly_quota_bytes: parsed.tenant_monthly_quota_bytes,
                     })
                 }
             }
@@ -1243,6 +1416,11 @@ impl S3nomiSession {
                         .to_string(),
                 spool_used_bytes: None,
                 spool_max_bytes: None,
+                pending_uploads: None,
+                tenant_used_bytes: None,
+                tenant_quota_bytes: None,
+                tenant_monthly_used_bytes: None,
+                tenant_monthly_quota_bytes: None,
             }),
         }
     }
@@ -1280,6 +1458,9 @@ impl S3nomiSession {
 
     #[flutter_rust_bridge::frb(sync)]
     pub fn set_spawned_server(&mut self, server: Option<LocalServerInfo>) {
+        if server.is_some() && !self.server_quota_synced {
+            self.total_quota_bytes = 20 * 1024 * 1024 * 1024; // 20 GiB (--quota-gb 20 in start_local_s3nomi_gateway)
+        }
         self.spawned_server = server;
     }
 
@@ -1525,8 +1706,16 @@ impl S3nomiSession {
             file_length,
         };
 
+        let before_local = self.local_multi_bucket_used_bytes();
         self.objects.retain(|o| o.key != meta.key);
         self.objects.push(meta.clone());
+        let after_local = self.local_multi_bucket_used_bytes();
+        self.adjust_local_quota_delta(before_local, after_local);
+        if !is_sync && meta.data_map == "spooled" {
+            if let Some(pending) = self.pending_uploads {
+                self.pending_uploads = Some(pending.saturating_add(1));
+            }
+        }
         Ok(meta)
     }
 
@@ -1620,6 +1809,8 @@ impl S3nomiSession {
 
     #[flutter_rust_bridge::frb(sync)]
     pub fn update_config(&mut self, mut config: ConnectionConfig) {
+        let tenant_changed = config.tenant.trim() != self.config.tenant.trim()
+            || config.endpoint.trim() != self.config.endpoint.trim();
         let trimmed_bucket = config.bucket.trim().to_string();
         if !trimmed_bucket.is_empty() && validate_bucket_name(&trimmed_bucket).is_ok() {
             self.deleted_buckets.remove(&trimmed_bucket);
@@ -1632,6 +1823,12 @@ impl S3nomiSession {
             config.bucket = self.current_bucket.clone();
         } else {
             config.bucket = trimmed_bucket;
+        }
+        if tenant_changed {
+            self.server_quota_synced = false;
+            self.tenant_used_bytes = None;
+            self.monthly_used_bytes = None;
+            self.monthly_quota_bytes = None;
         }
         self.config = config;
     }
@@ -1700,6 +1897,7 @@ impl S3nomiSession {
                     return false;
                 }
             }
+            let before_local = self.local_multi_bucket_used_bytes();
             self.deleted_buckets.insert(trimmed.to_string());
             self.buckets.remove(pos);
             self.bucket_objects.remove(trimmed);
@@ -1717,6 +1915,8 @@ impl S3nomiSession {
                     .unwrap_or_default();
                 self.config.bucket = self.current_bucket.clone();
             }
+            let after_local = self.local_multi_bucket_used_bytes();
+            self.adjust_local_quota_delta(before_local, after_local);
             true
         } else {
             false
@@ -1880,11 +2080,14 @@ impl S3nomiSession {
         if item.key.is_empty() {
             return;
         }
+        let before_local = self.local_multi_bucket_used_bytes();
         if let Some(existing) = self.objects.iter_mut().find(|o| o.key == item.key) {
             *existing = item;
         } else {
             self.objects.push(item);
         }
+        let after_local = self.local_multi_bucket_used_bytes();
+        self.adjust_local_quota_delta(before_local, after_local);
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -1899,7 +2102,10 @@ impl S3nomiSession {
             if http_client.is_configured() && is_endpoint_secure(&self.config.endpoint) {
                 let _ = http_client.delete_object(&self.current_bucket, &key);
             }
+            let before_local = self.local_multi_bucket_used_bytes();
             self.objects.remove(index);
+            let after_local = self.local_multi_bucket_used_bytes();
+            self.adjust_local_quota_delta(before_local, after_local);
             true
         } else {
             false
@@ -1947,18 +2153,46 @@ impl S3nomiSession {
         };
         let datamap_updates = self.collect_datamap_updates(&http_client);
 
-        Ok(GatewaySnapshot {
+        let mut snapshot = GatewaySnapshot {
             buckets,
             objects,
             objects_listed,
             datamap_updates,
-        })
+            ..GatewaySnapshot::default()
+        };
+        self.fetch_metrics_into_snapshot(&http_client, &mut snapshot);
+        Ok(snapshot)
     }
 
     /// Local-state phase of a gateway sync; fast, so the write lock is held briefly.
     /// Returns the resulting number of known objects.
     #[flutter_rust_bridge::frb(sync)]
     pub fn apply_gateway_snapshot(&mut self, snapshot: GatewaySnapshot) -> usize {
+        if let Some(quota) = snapshot.tenant_quota_bytes {
+            if quota > 0 {
+                self.total_quota_bytes = quota;
+                self.server_quota_synced = true;
+            }
+        }
+        if let Some(used) = snapshot.tenant_used_bytes {
+            self.tenant_used_bytes = Some(used);
+        }
+        if let Some(monthly_used) = snapshot.tenant_monthly_used_bytes {
+            self.monthly_used_bytes = Some(monthly_used);
+        }
+        if let Some(monthly_quota) = snapshot.tenant_monthly_quota_bytes {
+            self.monthly_quota_bytes = Some(monthly_quota);
+        }
+        if let Some(pending) = snapshot.pending_uploads {
+            self.pending_uploads = Some(pending);
+        }
+        if let Some(spool_used) = snapshot.spool_used_bytes {
+            self.spool_used_bytes = Some(spool_used);
+        }
+        if let Some(spool_max) = snapshot.spool_max_bytes {
+            self.spool_max_bytes = Some(spool_max);
+        }
+
         for b in snapshot.buckets {
             let b = b.trim().to_string();
             if !b.is_empty()
@@ -2036,12 +2270,15 @@ impl S3nomiSession {
         if !http_client.is_configured() || !is_endpoint_secure(&self.config.endpoint) {
             return Ok(GatewaySnapshot::default());
         }
-        Ok(GatewaySnapshot {
+        let mut snapshot = GatewaySnapshot {
             buckets: http_client.list_buckets().unwrap_or_default(),
             objects: Vec::new(),
             objects_listed: false,
             datamap_updates: self.collect_datamap_updates(&http_client),
-        })
+            ..GatewaySnapshot::default()
+        };
+        self.fetch_metrics_into_snapshot(&http_client, &mut snapshot);
+        Ok(snapshot)
     }
 
     /// Snapshot of what is needed to stream the current bucket's listing. Owned, so
@@ -2125,8 +2362,18 @@ impl S3nomiSession {
 
     #[flutter_rust_bridge::frb(sync)]
     pub fn get_quota_info(&self) -> StorageQuotaInfo {
-        let total_used = self.objects.iter().map(|o| o.size_bytes).sum();
-        calculate_quota(total_used, self.total_quota_bytes)
+        let local_used = self.local_multi_bucket_used_bytes();
+        let total_used = self
+            .tenant_used_bytes
+            .map(|u| u.max(local_used))
+            .unwrap_or(local_used);
+        calculate_tenant_quota(
+            total_used,
+            self.total_quota_bytes,
+            self.monthly_used_bytes.unwrap_or(0),
+            self.monthly_quota_bytes.unwrap_or(0),
+            self.pending_uploads.unwrap_or(0),
+        )
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -2275,8 +2522,11 @@ impl S3nomiSession {
             .map(|k| k.trim().trim_start_matches('/').to_string())
             .filter(|k| !k.is_empty())
             .collect();
+        let before_local = self.local_multi_bucket_used_bytes();
         let initial_len = self.objects.len();
         self.objects.retain(|o| !key_set.contains(&o.key));
+        let after_local = self.local_multi_bucket_used_bytes();
+        self.adjust_local_quota_delta(before_local, after_local);
         initial_len - self.objects.len()
     }
 
@@ -2327,8 +2577,11 @@ impl S3nomiSession {
         let Some(clean) = Self::normalize_folder_prefix(&folder_prefix) else {
             return 0;
         };
+        let before_local = self.local_multi_bucket_used_bytes();
         let initial_len = self.objects.len();
         self.objects.retain(|o| !o.key.starts_with(&clean));
+        let after_local = self.local_multi_bucket_used_bytes();
+        self.adjust_local_quota_delta(before_local, after_local);
         initial_len - self.objects.len()
     }
 }
@@ -3872,26 +4125,26 @@ mod tests {
         assert_eq!(session.get_quota_info().used_bytes, 100);
         assert_eq!(session.list_folders_and_files("".into()).subfolders, vec!["alpha_dir/"]);
 
-        // 1. Adding a new bucket switches to it with an empty object list and 0 used quota.
+        // 1. Adding a new bucket switches to it with an empty object list while preserving multi-bucket tenant quota.
         assert!(session.add_bucket("bucket-beta".into()));
         assert_eq!(session.current_bucket(), "bucket-beta");
         assert!(session.list_objects().is_empty());
-        assert_eq!(session.get_quota_info().used_bytes, 0);
+        assert_eq!(session.get_quota_info().used_bytes, 100);
         assert!(session.list_folders_and_files("".into()).subfolders.is_empty());
         assert!(session.list_folders_and_files("".into()).files.is_empty());
 
         session.add_object(obj("beta_report.pdf", 250));
         assert_eq!(session.list_objects().len(), 1);
-        assert_eq!(session.get_quota_info().used_bytes, 250);
+        assert_eq!(session.get_quota_info().used_bytes, 350);
 
-        // 2. Switching back to bucket-alpha restores alpha's objects and quota.
+        // 2. Switching back to bucket-alpha restores alpha's objects and keeps total multi-bucket quota.
         assert!(session.select_bucket("bucket-alpha".into()));
         assert_eq!(session.current_bucket(), "bucket-alpha");
         assert_eq!(session.list_objects().len(), 2);
-        assert_eq!(session.get_quota_info().used_bytes, 100);
+        assert_eq!(session.get_quota_info().used_bytes, 350);
         assert_eq!(session.list_folders_and_files("".into()).files[0].key, "alpha_doc.txt");
 
-        // 3. update_config switching to a third bucket isolates its state as well.
+        // 3. update_config switching to a third bucket isolates its object list while aggregating tenant quota.
         session.update_config(ConnectionConfig {
             bucket: "bucket-gamma".into(),
             ..session.get_config()
@@ -3900,21 +4153,24 @@ mod tests {
         assert!(session.list_objects().is_empty());
         session.add_object(obj("gamma_notes.md", 50));
         assert_eq!(session.list_objects().len(), 1);
+        assert_eq!(session.get_quota_info().used_bytes, 400);
 
-        // 4. Deleting an inactive bucket (bucket-beta) purges its cached objects without affecting active bucket.
+        // 4. Deleting an inactive bucket (bucket-beta) purges its cached objects and subtracts its bytes from tenant quota.
         assert!(session.delete_bucket("bucket-beta".into()));
         assert_eq!(session.current_bucket(), "bucket-gamma");
         assert_eq!(session.list_objects().len(), 1);
+        assert_eq!(session.get_quota_info().used_bytes, 150);
         // Re-adding bucket-beta starts fresh with 0 objects.
         assert!(session.add_bucket("bucket-beta".into()));
         assert!(session.list_objects().is_empty());
 
         // 5. Deleting the active bucket (bucket-beta) purges its objects and restores the first remaining bucket (bucket-alpha).
         session.add_object(obj("beta_temp.bin", 999));
+        assert_eq!(session.get_quota_info().used_bytes, 1149);
         assert!(session.delete_bucket("bucket-beta".into()));
         assert_eq!(session.current_bucket(), "bucket-alpha");
         assert_eq!(session.list_objects().len(), 2);
-        assert_eq!(session.get_quota_info().used_bytes, 100);
+        assert_eq!(session.get_quota_info().used_bytes, 150);
     }
 
     #[test]
@@ -3983,6 +4239,7 @@ mod tests {
             }],
             objects_listed: true,
             datamap_updates: vec![],
+            ..GatewaySnapshot::default()
         });
         assert_eq!(session.list_objects()[0].size_bytes, 512);
         assert_eq!(session.list_objects()[0].last_modified_epoch_ms, 30);
@@ -4313,6 +4570,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
                 batch_offset: 12,
                 file_length: 42,
             }],
+            ..GatewaySnapshot::default()
         });
         assert_eq!(empty_bucket_session.current_bucket(), "discovered-bucket");
         assert_eq!(empty_bucket_session.get_config().bucket, "discovered-bucket");
@@ -4885,6 +5143,86 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             ),
             None
         );
+
+        // 4. Tenant metrics parsing, monthly quota, pending uploads, and local delta adjustments
+        let full_prom = concat!(
+            "# HELP s3nomi_spool_used_bytes Current bytes in spool\n",
+            "s3nomi_spool_used_bytes 4096\n",
+            "s3nomi_spool_max_bytes 21474836480\n",
+            "s3nomi_pending_uploads 3\n",
+            "s3nomi_tenant_used_bytes{tenant_id=\"other\"} 999999\n",
+            "s3nomi_tenant_used_bytes{tenant_id=\"tenant-alpha\"} 5242880\n",
+            "s3nomi_tenant_quota_bytes{tenant_id=\"tenant-alpha\"} 21474836480\n",
+            "s3nomi_tenant_monthly_used_bytes{tenant_id=\"tenant-alpha\"} 2097152\n",
+            "s3nomi_tenant_monthly_quota_bytes{tenant_id=\"tenant-alpha\"} 9019431321\n",
+        );
+        let parsed_tenant = parse_metrics_response_for_tenant(200, full_prom, "tenant-alpha");
+        assert!(parsed_tenant.is_connected);
+        assert_eq!(parsed_tenant.spool_used_bytes, Some(4096));
+        assert_eq!(parsed_tenant.spool_max_bytes, Some(21_474_836_480));
+        assert_eq!(parsed_tenant.pending_uploads, Some(3));
+        assert_eq!(parsed_tenant.tenant_used_bytes, Some(5_242_880));
+        assert_eq!(parsed_tenant.tenant_quota_bytes, Some(21_474_836_480));
+        assert_eq!(parsed_tenant.tenant_monthly_used_bytes, Some(2_097_152));
+        assert_eq!(parsed_tenant.tenant_monthly_quota_bytes, Some(9_019_431_321));
+
+        // Default session starts at 100 GiB (s3nomi-onboard default); spawned local server adjusts to 20 GiB if unsynced
+        let mut quota_session = S3nomiSession::new(ConnectionConfig {
+            tenant: "tenant-alpha".into(),
+            bucket: "b1".into(),
+            ..ConnectionConfig::default_config()
+        });
+        assert_eq!(quota_session.get_quota_info().total_bytes, 100 * 1024 * 1024 * 1024);
+        quota_session.set_spawned_server(Some(LocalServerInfo {
+            port: 9099,
+            endpoint: "http://127.0.0.1:9099".into(),
+            pid: 0,
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            tenant: "tenant-alpha".into(),
+            bucket: "b1".into(),
+            is_running: true,
+            message: String::new(),
+        }));
+        assert_eq!(quota_session.get_quota_info().total_bytes, 20 * 1024 * 1024 * 1024);
+
+        // Applying gateway snapshot with tenant metrics updates total/monthly quota and pending uploads
+        quota_session.apply_gateway_snapshot(GatewaySnapshot {
+            tenant_used_bytes: parsed_tenant.tenant_used_bytes,
+            tenant_quota_bytes: parsed_tenant.tenant_quota_bytes,
+            tenant_monthly_used_bytes: parsed_tenant.tenant_monthly_used_bytes,
+            tenant_monthly_quota_bytes: parsed_tenant.tenant_monthly_quota_bytes,
+            pending_uploads: parsed_tenant.pending_uploads,
+            spool_used_bytes: parsed_tenant.spool_used_bytes,
+            spool_max_bytes: parsed_tenant.spool_max_bytes,
+            ..GatewaySnapshot::default()
+        });
+        let q = quota_session.get_quota_info();
+        assert_eq!(q.used_bytes, 5_242_880);
+        assert_eq!(q.total_bytes, 21_474_836_480);
+        assert_eq!(q.monthly_used_bytes, 2_097_152);
+        assert_eq!(q.monthly_total_bytes, 9_019_431_321);
+        assert_eq!(q.pending_uploads, 3);
+        assert_eq!(q.used_display, "5.00 MB");
+        assert_eq!(q.monthly_used_display, "2.00 MB");
+
+        // Adding and removing local objects adjusts server-reported tenant_used_bytes and monthly_used_bytes immediately
+        quota_session.add_object(ObjectMetadata {
+            key: "extra.bin".into(),
+            size_bytes: 1_048_576,
+            last_modified_epoch_ms: 100,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 1_048_576,
+        });
+        let q_after_add = quota_session.get_quota_info();
+        assert_eq!(q_after_add.used_bytes, 6_291_456);
+        assert_eq!(q_after_add.monthly_used_bytes, 3_145_728);
+
+        assert_eq!(quota_session.remove_local_objects(vec!["extra.bin".into()]), 1);
+        let q_after_rem = quota_session.get_quota_info();
+        assert_eq!(q_after_rem.used_bytes, 5_242_880);
+        assert_eq!(q_after_rem.monthly_used_bytes, 2_097_152);
     }
 }
 

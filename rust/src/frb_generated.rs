@@ -41,7 +41,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -549851948;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1352989918;
 
 // Section: executor
 
@@ -3687,6 +3687,46 @@ fn wire__crate__api__client__calculate_quota_impl(
         },
     )
 }
+fn wire__crate__api__client__calculate_tenant_quota_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "calculate_tenant_quota",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_used_bytes = <u64>::sse_decode(&mut deserializer);
+            let api_total_bytes = <u64>::sse_decode(&mut deserializer);
+            let api_monthly_used_bytes = <u64>::sse_decode(&mut deserializer);
+            let api_monthly_total_bytes = <u64>::sse_decode(&mut deserializer);
+            let api_pending_uploads = <u64>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>(crate::api::client::calculate_tenant_quota(
+                    api_used_bytes,
+                    api_total_bytes,
+                    api_monthly_used_bytes,
+                    api_monthly_total_bytes,
+                    api_pending_uploads,
+                ))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__client__connection_config_autofill_test_credentials_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -4310,6 +4350,43 @@ fn wire__crate__api__client__parse_metrics_response_impl(
                     api_status_code,
                     &api_body,
                 ))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__client__parse_metrics_response_for_tenant_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "parse_metrics_response_for_tenant",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_status_code = <u16>::sse_decode(&mut deserializer);
+            let api_body = <String>::sse_decode(&mut deserializer);
+            let api_tenant_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok =
+                    Ok::<_, ()>(crate::api::client::parse_metrics_response_for_tenant(
+                        api_status_code,
+                        &api_body,
+                        &api_tenant_id,
+                    ))?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -4991,11 +5068,21 @@ impl SseDecode for crate::api::client::ConnectionStatus {
         let mut var_message = <String>::sse_decode(deserializer);
         let mut var_spoolUsedBytes = <Option<u64>>::sse_decode(deserializer);
         let mut var_spoolMaxBytes = <Option<u64>>::sse_decode(deserializer);
+        let mut var_pendingUploads = <Option<u64>>::sse_decode(deserializer);
+        let mut var_tenantUsedBytes = <Option<u64>>::sse_decode(deserializer);
+        let mut var_tenantQuotaBytes = <Option<u64>>::sse_decode(deserializer);
+        let mut var_tenantMonthlyUsedBytes = <Option<u64>>::sse_decode(deserializer);
+        let mut var_tenantMonthlyQuotaBytes = <Option<u64>>::sse_decode(deserializer);
         return crate::api::client::ConnectionStatus {
             is_connected: var_isConnected,
             message: var_message,
             spool_used_bytes: var_spoolUsedBytes,
             spool_max_bytes: var_spoolMaxBytes,
+            pending_uploads: var_pendingUploads,
+            tenant_used_bytes: var_tenantUsedBytes,
+            tenant_quota_bytes: var_tenantQuotaBytes,
+            tenant_monthly_used_bytes: var_tenantMonthlyUsedBytes,
+            tenant_monthly_quota_bytes: var_tenantMonthlyQuotaBytes,
         };
     }
 }
@@ -5100,11 +5187,25 @@ impl SseDecode for crate::api::client::GatewaySnapshot {
         let mut var_objectsListed = <bool>::sse_decode(deserializer);
         let mut var_datamapUpdates =
             <Vec<crate::api::client::ObjectMetadata>>::sse_decode(deserializer);
+        let mut var_tenantUsedBytes = <Option<u64>>::sse_decode(deserializer);
+        let mut var_tenantQuotaBytes = <Option<u64>>::sse_decode(deserializer);
+        let mut var_tenantMonthlyUsedBytes = <Option<u64>>::sse_decode(deserializer);
+        let mut var_tenantMonthlyQuotaBytes = <Option<u64>>::sse_decode(deserializer);
+        let mut var_pendingUploads = <Option<u64>>::sse_decode(deserializer);
+        let mut var_spoolUsedBytes = <Option<u64>>::sse_decode(deserializer);
+        let mut var_spoolMaxBytes = <Option<u64>>::sse_decode(deserializer);
         return crate::api::client::GatewaySnapshot {
             buckets: var_buckets,
             objects: var_objects,
             objects_listed: var_objectsListed,
             datamap_updates: var_datamapUpdates,
+            tenant_used_bytes: var_tenantUsedBytes,
+            tenant_quota_bytes: var_tenantQuotaBytes,
+            tenant_monthly_used_bytes: var_tenantMonthlyUsedBytes,
+            tenant_monthly_quota_bytes: var_tenantMonthlyQuotaBytes,
+            pending_uploads: var_pendingUploads,
+            spool_used_bytes: var_spoolUsedBytes,
+            spool_max_bytes: var_spoolMaxBytes,
         };
     }
 }
@@ -5344,12 +5445,24 @@ impl SseDecode for crate::api::client::StorageQuotaInfo {
         let mut var_usedDisplay = <String>::sse_decode(deserializer);
         let mut var_totalDisplay = <String>::sse_decode(deserializer);
         let mut var_ratio = <f64>::sse_decode(deserializer);
+        let mut var_monthlyUsedBytes = <u64>::sse_decode(deserializer);
+        let mut var_monthlyTotalBytes = <u64>::sse_decode(deserializer);
+        let mut var_monthlyUsedDisplay = <String>::sse_decode(deserializer);
+        let mut var_monthlyTotalDisplay = <String>::sse_decode(deserializer);
+        let mut var_monthlyRatio = <f64>::sse_decode(deserializer);
+        let mut var_pendingUploads = <u64>::sse_decode(deserializer);
         return crate::api::client::StorageQuotaInfo {
             used_bytes: var_usedBytes,
             total_bytes: var_totalBytes,
             used_display: var_usedDisplay,
             total_display: var_totalDisplay,
             ratio: var_ratio,
+            monthly_used_bytes: var_monthlyUsedBytes,
+            monthly_total_bytes: var_monthlyTotalBytes,
+            monthly_used_display: var_monthlyUsedDisplay,
+            monthly_total_display: var_monthlyTotalDisplay,
+            monthly_ratio: var_monthlyRatio,
+            pending_uploads: var_pendingUploads,
         };
     }
 }
@@ -5533,33 +5646,33 @@ fn pde_ffi_dispatcher_primary_impl(
             rust_vec_len,
             data_len,
         ),
-        81 => wire__crate__api__client__gateway_snapshot_default_impl(
+        82 => wire__crate__api__client__gateway_snapshot_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        87 => wire__crate__api__simple__init_app_impl(port, ptr, rust_vec_len, data_len),
-        95 => wire__crate__api__client__put_object_sync_impl(port, ptr, rust_vec_len, data_len),
-        96 => wire__crate__api__drm__render_drm_viewport_from_code_impl(
+        88 => wire__crate__api__simple__init_app_impl(port, ptr, rust_vec_len, data_len),
+        97 => wire__crate__api__client__put_object_sync_impl(port, ptr, rust_vec_len, data_len),
+        98 => wire__crate__api__drm__render_drm_viewport_from_code_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        97 => wire__crate__api__drm__render_drm_viewport_from_vault_impl(
+        99 => wire__crate__api__drm__render_drm_viewport_from_vault_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        101 => wire__crate__api__client__start_local_s3nomi_gateway_impl(
+        103 => wire__crate__api__client__start_local_s3nomi_gateway_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        103 => {
+        105 => {
             wire__crate__api__client__stream_gateway_objects_impl(port, ptr, rust_vec_len, data_len)
         }
         _ => unreachable!(),
@@ -5792,60 +5905,66 @@ fn pde_ffi_dispatcher_sync_impl(
             wire__crate__api__client__S3NomiSession_update_config_impl(ptr, rust_vec_len, data_len)
         }
         74 => wire__crate__api__client__calculate_quota_impl(ptr, rust_vec_len, data_len),
-        75 => wire__crate__api__client__connection_config_autofill_test_credentials_impl(
+        75 => wire__crate__api__client__calculate_tenant_quota_impl(ptr, rust_vec_len, data_len),
+        76 => wire__crate__api__client__connection_config_autofill_test_credentials_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        76 => wire__crate__api__client__connection_config_default_config_impl(
+        77 => wire__crate__api__client__connection_config_default_config_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        77 => {
+        78 => {
             wire__crate__api__client__connection_config_is_valid_impl(ptr, rust_vec_len, data_len)
         }
-        78 => {
+        79 => {
             wire__crate__api__client__create_object_from_payload_impl(ptr, rust_vec_len, data_len)
         }
-        79 => {
+        80 => {
             wire__crate__api__client__evaluate_passphrase_strength_impl(ptr, rust_vec_len, data_len)
         }
-        80 => wire__crate__api__client__format_bytes_impl(ptr, rust_vec_len, data_len),
-        82 => wire__crate__api__client__get_all_preset_details_impl(ptr, rust_vec_len, data_len),
-        83 => wire__crate__api__drm__get_drm_palette_info_impl(ptr, rust_vec_len, data_len),
-        84 => {
+        81 => wire__crate__api__client__format_bytes_impl(ptr, rust_vec_len, data_len),
+        83 => wire__crate__api__client__get_all_preset_details_impl(ptr, rust_vec_len, data_len),
+        84 => wire__crate__api__drm__get_drm_palette_info_impl(ptr, rust_vec_len, data_len),
+        85 => {
             wire__crate__api__client__get_platform_downloads_dir_impl(ptr, rust_vec_len, data_len)
         }
-        85 => wire__crate__api__client__get_preset_details_impl(ptr, rust_vec_len, data_len),
-        86 => wire__crate__api__simple__greet_impl(ptr, rust_vec_len, data_len),
-        88 => wire__crate__api__client__is_endpoint_secure_impl(ptr, rust_vec_len, data_len),
-        89 => wire__crate__api__client__is_local_s3nomi_running_impl(ptr, rust_vec_len, data_len),
-        90 => wire__crate__api__drm__list_vault_files_impl(ptr, rust_vec_len, data_len),
-        91 => {
+        86 => wire__crate__api__client__get_preset_details_impl(ptr, rust_vec_len, data_len),
+        87 => wire__crate__api__simple__greet_impl(ptr, rust_vec_len, data_len),
+        89 => wire__crate__api__client__is_endpoint_secure_impl(ptr, rust_vec_len, data_len),
+        90 => wire__crate__api__client__is_local_s3nomi_running_impl(ptr, rust_vec_len, data_len),
+        91 => wire__crate__api__drm__list_vault_files_impl(ptr, rust_vec_len, data_len),
+        92 => {
             wire__crate__api__client__object_metadata_format_size_impl(ptr, rust_vec_len, data_len)
         }
-        92 => wire__crate__api__client__object_metadata_get_display_name_impl(
+        93 => wire__crate__api__client__object_metadata_get_display_name_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        93 => wire__crate__api__client__object_metadata_is_folder_impl(ptr, rust_vec_len, data_len),
-        94 => wire__crate__api__client__parse_metrics_response_impl(ptr, rust_vec_len, data_len),
-        98 => wire__crate__api__client__resolve_design_system_impl(ptr, rust_vec_len, data_len),
-        99 => wire__crate__api__client__resolve_screen_mode_impl(ptr, rust_vec_len, data_len),
-        100 => wire__crate__api__client__shutdown_and_cleanup_local_server_impl(
+        94 => wire__crate__api__client__object_metadata_is_folder_impl(ptr, rust_vec_len, data_len),
+        95 => wire__crate__api__client__parse_metrics_response_impl(ptr, rust_vec_len, data_len),
+        96 => wire__crate__api__client__parse_metrics_response_for_tenant_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        102 => {
+        100 => wire__crate__api__client__resolve_design_system_impl(ptr, rust_vec_len, data_len),
+        101 => wire__crate__api__client__resolve_screen_mode_impl(ptr, rust_vec_len, data_len),
+        102 => wire__crate__api__client__shutdown_and_cleanup_local_server_impl(
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        104 => {
             wire__crate__api__client__stop_local_s3nomi_gateway_impl(ptr, rust_vec_len, data_len)
         }
-        104 => wire__crate__api__client__validate_bucket_name_impl(ptr, rust_vec_len, data_len),
-        105 => wire__crate__api__client__validate_endpoint_impl(ptr, rust_vec_len, data_len),
-        106 => wire__crate__api__client__validate_object_key_impl(ptr, rust_vec_len, data_len),
-        107 => wire__crate__api__drm__verify_forensic_watermark_impl(ptr, rust_vec_len, data_len),
+        106 => wire__crate__api__client__validate_bucket_name_impl(ptr, rust_vec_len, data_len),
+        107 => wire__crate__api__client__validate_endpoint_impl(ptr, rust_vec_len, data_len),
+        108 => wire__crate__api__client__validate_object_key_impl(ptr, rust_vec_len, data_len),
+        109 => wire__crate__api__drm__verify_forensic_watermark_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -6056,6 +6175,11 @@ impl flutter_rust_bridge::IntoDart for crate::api::client::ConnectionStatus {
             self.message.into_into_dart().into_dart(),
             self.spool_used_bytes.into_into_dart().into_dart(),
             self.spool_max_bytes.into_into_dart().into_dart(),
+            self.pending_uploads.into_into_dart().into_dart(),
+            self.tenant_used_bytes.into_into_dart().into_dart(),
+            self.tenant_quota_bytes.into_into_dart().into_dart(),
+            self.tenant_monthly_used_bytes.into_into_dart().into_dart(),
+            self.tenant_monthly_quota_bytes.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -6178,6 +6302,13 @@ impl flutter_rust_bridge::IntoDart for crate::api::client::GatewaySnapshot {
             self.objects.into_into_dart().into_dart(),
             self.objects_listed.into_into_dart().into_dart(),
             self.datamap_updates.into_into_dart().into_dart(),
+            self.tenant_used_bytes.into_into_dart().into_dart(),
+            self.tenant_quota_bytes.into_into_dart().into_dart(),
+            self.tenant_monthly_used_bytes.into_into_dart().into_dart(),
+            self.tenant_monthly_quota_bytes.into_into_dart().into_dart(),
+            self.pending_uploads.into_into_dart().into_dart(),
+            self.spool_used_bytes.into_into_dart().into_dart(),
+            self.spool_max_bytes.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -6323,6 +6454,12 @@ impl flutter_rust_bridge::IntoDart for crate::api::client::StorageQuotaInfo {
             self.used_display.into_into_dart().into_dart(),
             self.total_display.into_into_dart().into_dart(),
             self.ratio.into_into_dart().into_dart(),
+            self.monthly_used_bytes.into_into_dart().into_dart(),
+            self.monthly_total_bytes.into_into_dart().into_dart(),
+            self.monthly_used_display.into_into_dart().into_dart(),
+            self.monthly_total_display.into_into_dart().into_dart(),
+            self.monthly_ratio.into_into_dart().into_dart(),
+            self.pending_uploads.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -6554,6 +6691,11 @@ impl SseEncode for crate::api::client::ConnectionStatus {
         <String>::sse_encode(self.message, serializer);
         <Option<u64>>::sse_encode(self.spool_used_bytes, serializer);
         <Option<u64>>::sse_encode(self.spool_max_bytes, serializer);
+        <Option<u64>>::sse_encode(self.pending_uploads, serializer);
+        <Option<u64>>::sse_encode(self.tenant_used_bytes, serializer);
+        <Option<u64>>::sse_encode(self.tenant_quota_bytes, serializer);
+        <Option<u64>>::sse_encode(self.tenant_monthly_used_bytes, serializer);
+        <Option<u64>>::sse_encode(self.tenant_monthly_quota_bytes, serializer);
     }
 }
 
@@ -6625,6 +6767,13 @@ impl SseEncode for crate::api::client::GatewaySnapshot {
         <Vec<crate::api::client::ObjectMetadata>>::sse_encode(self.objects, serializer);
         <bool>::sse_encode(self.objects_listed, serializer);
         <Vec<crate::api::client::ObjectMetadata>>::sse_encode(self.datamap_updates, serializer);
+        <Option<u64>>::sse_encode(self.tenant_used_bytes, serializer);
+        <Option<u64>>::sse_encode(self.tenant_quota_bytes, serializer);
+        <Option<u64>>::sse_encode(self.tenant_monthly_used_bytes, serializer);
+        <Option<u64>>::sse_encode(self.tenant_monthly_quota_bytes, serializer);
+        <Option<u64>>::sse_encode(self.pending_uploads, serializer);
+        <Option<u64>>::sse_encode(self.spool_used_bytes, serializer);
+        <Option<u64>>::sse_encode(self.spool_max_bytes, serializer);
     }
 }
 
@@ -6814,6 +6963,12 @@ impl SseEncode for crate::api::client::StorageQuotaInfo {
         <String>::sse_encode(self.used_display, serializer);
         <String>::sse_encode(self.total_display, serializer);
         <f64>::sse_encode(self.ratio, serializer);
+        <u64>::sse_encode(self.monthly_used_bytes, serializer);
+        <u64>::sse_encode(self.monthly_total_bytes, serializer);
+        <String>::sse_encode(self.monthly_used_display, serializer);
+        <String>::sse_encode(self.monthly_total_display, serializer);
+        <f64>::sse_encode(self.monthly_ratio, serializer);
+        <u64>::sse_encode(self.pending_uploads, serializer);
     }
 }
 
