@@ -1005,6 +1005,7 @@ pub struct S3nomiSession {
     buckets: Vec<String>,
     current_bucket: String,
     objects: Vec<ObjectMetadata>,
+    bucket_objects: std::collections::HashMap<String, Vec<ObjectMetadata>>,
     total_quota_bytes: u64,
     design_system: AppDesignSystem,
     theme_mode: AppThemeMode,
@@ -1087,6 +1088,7 @@ impl S3nomiSession {
             buckets: initial_buckets,
             current_bucket: initial_bucket,
             objects: Vec::new(),
+            bucket_objects: std::collections::HashMap::new(),
             total_quota_bytes: 10 * 1024 * 1024 * 1024, // 10 GB
             design_system: AppDesignSystem::Auto,
             theme_mode: AppThemeMode::System,
@@ -1097,6 +1099,22 @@ impl S3nomiSession {
             sync_seen_keys: None,
             sync_bucket: String::new(),
         }
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    fn switch_active_bucket(&mut self, new_bucket: String) {
+        if self.current_bucket != new_bucket {
+            let prev_bucket = std::mem::replace(&mut self.current_bucket, new_bucket);
+            let prev_objects = std::mem::take(&mut self.objects);
+            if !prev_bucket.is_empty() || !prev_objects.is_empty() {
+                self.bucket_objects.insert(prev_bucket, prev_objects);
+            }
+            self.objects = self
+                .bucket_objects
+                .remove(&self.current_bucket)
+                .unwrap_or_default();
+        }
+        self.config.bucket = self.current_bucket.clone();
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -1435,7 +1453,7 @@ impl S3nomiSession {
             if !self.buckets.contains(&trimmed_bucket) {
                 self.buckets.push(trimmed_bucket.clone());
             }
-            self.current_bucket = trimmed_bucket.clone();
+            self.switch_active_bucket(trimmed_bucket.clone());
             config.bucket = trimmed_bucket;
         } else if trimmed_bucket.is_empty() {
             config.bucket = self.current_bucket.clone();
@@ -1470,8 +1488,7 @@ impl S3nomiSession {
                 let _ = http_client.create_bucket(&trimmed);
             }
             self.buckets.push(trimmed.clone());
-            self.current_bucket = trimmed.clone();
-            self.config.bucket = trimmed;
+            self.switch_active_bucket(trimmed);
             true
         }
     }
@@ -1480,8 +1497,7 @@ impl S3nomiSession {
     pub fn select_bucket(&mut self, name: String) -> bool {
         let trimmed = name.trim().to_string();
         if self.buckets.contains(&trimmed) {
-            self.current_bucket = trimmed.clone();
-            self.config.bucket = trimmed;
+            self.switch_active_bucket(trimmed);
             true
         } else {
             false
@@ -1504,11 +1520,18 @@ impl S3nomiSession {
                 let _ = http_client.delete_bucket(trimmed);
             }
             self.buckets.remove(pos);
+            self.bucket_objects.remove(trimmed);
             if self.current_bucket == trimmed {
-                self.current_bucket = self
+                self.objects.clear();
+                let next_bucket = self
                     .buckets
                     .first()
                     .cloned()
+                    .unwrap_or_default();
+                self.current_bucket = next_bucket;
+                self.objects = self
+                    .bucket_objects
+                    .remove(&self.current_bucket)
                     .unwrap_or_default();
                 self.config.bucket = self.current_bucket.clone();
             }
@@ -2680,8 +2703,11 @@ mod tests {
         assert!(strong.is_acceptable);
     }
 
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn test_find_s3nomi_binary_branches() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // Via environment variable
         std::env::set_var("SH_TEST_BIN", "/bin/sh");
         let found_sh = find_s3nomi_binary("sh_test");
@@ -2758,6 +2784,7 @@ mod tests {
 
     #[test]
     fn test_start_local_s3nomi_gateway_validation_and_running_branches() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use std::io::Write;
         use std::net::TcpListener;
 
@@ -3555,15 +3582,88 @@ mod tests {
         // Finishing with no sync in flight is a harmless no-op.
         assert_eq!(session.finish_object_sync(true), 2);
 
-        // Switching buckets mid-sync must ignore incoming pages from the old bucket and skip pruning.
+        // Switching buckets mid-sync must isolate per-bucket state, ignore incoming pages from the old bucket, and skip pruning.
         session.add_bucket("first-bucket".into());
+        assert!(session.list_objects().is_empty());
         session.add_bucket("second-bucket".into());
+        session.add_object(obj("b2-keep-1", 10));
+        session.add_object(obj("b2-keep-2", 20));
+        assert_eq!(session.list_objects().len(), 2);
+
         session.select_bucket("first-bucket".into());
+        assert!(session.list_objects().is_empty());
         session.begin_object_sync();
         session.select_bucket("second-bucket".into());
         assert_eq!(session.apply_object_page(vec![obj("stale-from-old-bucket", 99)]), 2);
         assert_eq!(session.finish_object_sync(true), 2);
         assert!(session.list_objects().iter().all(|o| o.key != "stale-from-old-bucket"));
+        assert_eq!(session.list_objects().len(), 2);
+    }
+
+    #[test]
+    fn test_cross_bucket_object_state_isolation() {
+        let obj = |k: &str, size: u64| ObjectMetadata {
+            key: k.into(),
+            size_bytes: size,
+            last_modified_epoch_ms: 1000,
+            data_map: format!("autonomi://datamap/{k}"),
+            batch_offset: 0,
+            file_length: size,
+        };
+
+        let mut session = S3nomiSession::new(ConnectionConfig {
+            bucket: "bucket-alpha".into(),
+            ..ConnectionConfig::default_config()
+        });
+        session.add_object(obj("alpha_doc.txt", 100));
+        session.create_folder("alpha_dir".into());
+        assert_eq!(session.list_objects().len(), 2);
+        assert_eq!(session.get_quota_info().used_bytes, 100);
+        assert_eq!(session.list_folders_and_files("".into()).subfolders, vec!["alpha_dir/"]);
+
+        // 1. Adding a new bucket switches to it with an empty object list and 0 used quota.
+        assert!(session.add_bucket("bucket-beta".into()));
+        assert_eq!(session.current_bucket(), "bucket-beta");
+        assert!(session.list_objects().is_empty());
+        assert_eq!(session.get_quota_info().used_bytes, 0);
+        assert!(session.list_folders_and_files("".into()).subfolders.is_empty());
+        assert!(session.list_folders_and_files("".into()).files.is_empty());
+
+        session.add_object(obj("beta_report.pdf", 250));
+        assert_eq!(session.list_objects().len(), 1);
+        assert_eq!(session.get_quota_info().used_bytes, 250);
+
+        // 2. Switching back to bucket-alpha restores alpha's objects and quota.
+        assert!(session.select_bucket("bucket-alpha".into()));
+        assert_eq!(session.current_bucket(), "bucket-alpha");
+        assert_eq!(session.list_objects().len(), 2);
+        assert_eq!(session.get_quota_info().used_bytes, 100);
+        assert_eq!(session.list_folders_and_files("".into()).files[0].key, "alpha_doc.txt");
+
+        // 3. update_config switching to a third bucket isolates its state as well.
+        session.update_config(ConnectionConfig {
+            bucket: "bucket-gamma".into(),
+            ..session.get_config()
+        });
+        assert_eq!(session.current_bucket(), "bucket-gamma");
+        assert!(session.list_objects().is_empty());
+        session.add_object(obj("gamma_notes.md", 50));
+        assert_eq!(session.list_objects().len(), 1);
+
+        // 4. Deleting an inactive bucket (bucket-beta) purges its cached objects without affecting active bucket.
+        assert!(session.delete_bucket("bucket-beta".into()));
+        assert_eq!(session.current_bucket(), "bucket-gamma");
+        assert_eq!(session.list_objects().len(), 1);
+        // Re-adding bucket-beta starts fresh with 0 objects.
+        assert!(session.add_bucket("bucket-beta".into()));
+        assert!(session.list_objects().is_empty());
+
+        // 5. Deleting the active bucket (bucket-beta) purges its objects and restores the first remaining bucket (bucket-alpha).
+        session.add_object(obj("beta_temp.bin", 999));
+        assert!(session.delete_bucket("bucket-beta".into()));
+        assert_eq!(session.current_bucket(), "bucket-alpha");
+        assert_eq!(session.list_objects().len(), 2);
+        assert_eq!(session.get_quota_info().used_bytes, 100);
     }
 
     #[test]
