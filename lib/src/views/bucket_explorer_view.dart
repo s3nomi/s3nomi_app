@@ -393,7 +393,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       if (mounted && widget.session.currentBucket() == initialBucket) {
         setState(() {
           item.progress = 1.0;
-          item.status = 'Datamap confirmed: ${meta.dataMap}';
+          item.status = meta.dataMap == 'spooled'
+              ? 'Folder spooled on disk (Autonomi committing in background)'
+              : 'Datamap confirmed: ${meta.dataMap}';
           item.resultMeta = meta;
         });
       }
@@ -408,7 +410,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         if (widget.session.currentBucket() == initialBucket) {
           AppAccessibility.announce(
             context,
-            'Folder $cleanPath created with confirmed datamap ${meta.dataMap}',
+            meta.dataMap == 'spooled'
+                ? 'Folder $cleanPath spooled to gateway and committing to Autonomi in background'
+                : 'Folder $cleanPath created with confirmed datamap ${meta.dataMap}',
           );
         }
       }
@@ -742,6 +746,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     });
 
     int uploadedCount = 0;
+    int spooledCount = 0;
     int errorCount = 0;
     Object? lastError;
     int consecutiveErrors = 0;
@@ -749,6 +754,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     int lastRustSyncMs = 0;
 
     void updateFolderProgress(String fileKey, String datamap) {
+      if (datamap == 'spooled') {
+        spooledCount++;
+      }
       int updateSlash = fileKey.indexOf('/');
       while (updateSlash != -1) {
         final prefix = fileKey.substring(0, updateSlash + 1);
@@ -1066,7 +1074,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       if (mounted) {
         setState(() {
           rootItem.progress = 1.0;
-          rootItem.status = _fastMode
+          rootItem.status = (_fastMode || spooledCount > 0)
               ? 'Uploaded $uploadedCount file(s) to disk (Autonomi committing in background)'
               : 'Uploaded $uploadedCount file(s) into $baseDirName';
         });

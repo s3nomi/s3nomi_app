@@ -56,12 +56,14 @@ void _runServerIsolate(SendPort sendPort) async {
 
   bool returnTimeout = true;
   int reqCount = 0;
+  final spooledSyncKeys = <String>{};
 
   cmdPort.listen((msg) {
     if (msg == 'stop') {
       server.close(force: true);
     } else if (msg == 'mode_timeout') {
       returnTimeout = true;
+      spooledSyncKeys.clear();
     } else if (msg == 'mode_success') {
       returnTimeout = false;
     }
@@ -102,6 +104,12 @@ void _runServerIsolate(SendPort sendPort) async {
 
     // 3. S3 ListObjectsV2
     if (method == 'GET' && path.startsWith('/driver-bucket')) {
+      final contentsXml = spooledSyncKeys
+          .map(
+            (k) =>
+                '  <Contents><Key>$k</Key><Size>128</Size><ETag>"spooled-etag"</ETag></Contents>',
+          )
+          .join('\n');
       request.response
         ..statusCode = HttpStatus.ok
         ..headers.contentType = ContentType('application', 'xml')
@@ -109,9 +117,10 @@ void _runServerIsolate(SendPort sendPort) async {
 <ListBucketResult>
   <Name>driver-bucket</Name>
   <Prefix></Prefix>
-  <KeyCount>0</KeyCount>
+  <KeyCount>${spooledSyncKeys.length}</KeyCount>
   <MaxKeys>1000</MaxKeys>
   <IsTruncated>false</IsTruncated>
+$contentsXml
 </ListBucketResult>''');
       await request.response.close();
       continue;
@@ -119,6 +128,13 @@ void _runServerIsolate(SendPort sendPort) async {
 
     // 4. S3 PUT /driver-bucket/...
     if (method == 'PUT') {
+      final isSyncHeader = request.headers.value('x-s3nomi-sync') == 'true';
+      final key = path.startsWith('/driver-bucket/')
+          ? Uri.decodeComponent(path.substring('/driver-bucket/'.length))
+          : '';
+      if (isSyncHeader && key.isNotEmpty) {
+        spooledSyncKeys.add(key);
+      }
       if (returnTimeout) {
         request.response
           ..statusCode = HttpStatus.badRequest
@@ -143,6 +159,21 @@ void _runServerIsolate(SendPort sendPort) async {
           ..headers.set(HttpHeaders.connectionHeader, 'close');
         await request.response.close();
       }
+      continue;
+    }
+
+    // 5. S3 HEAD /driver-bucket/...
+    if (method == 'HEAD') {
+      request.response
+        ..statusCode = HttpStatus.ok
+        ..headers.add('etag', '"mock-etag-head-$reqCount"');
+      if (!returnTimeout) {
+        request.response
+          ..headers.add('x-amz-meta-datamap', 'autonomi://mock-datamap$path')
+          ..headers.add('x-amz-meta-batch-offset', '64')
+          ..headers.add('x-amz-meta-file-length', '1024');
+      }
+      await request.response.close();
       continue;
     }
 
@@ -330,5 +361,112 @@ void main() {
       expect(meta.dataMap, startsWith('autonomi://mock-datamap/'));
       expect(session.listObjects().any((o) => o.key == 'no-std-http/Cargo.toml'), isTrue);
     });
+
+    test('4. Sync Mode (x-s3nomi-sync: true) upload downgrades RequestTimeout to spooled and resolves via polling', () async {
+      mockServer.setMode(timeout: true);
+
+      final session = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: mockServer.endpoint,
+          tenant: 'driver-tenant',
+          bucket: 'driver-bucket',
+          accessKey: 'AKIA_DRIVER_TEST_KEY',
+          secretKey: 'SECRET_DRIVER_TEST_KEY_S3NOMI',
+          passphrase: 'MasterVaultPassphrase!2026',
+        ),
+      );
+      session.setFastMode(enabled: false);
+
+      final spooledMeta = await session.uploadObject(
+        key: 'no-std-http/Cargo.toml',
+        rawBytes: Uint8List.fromList(utf8.encode('[package]\nname = "no-std-http"\n')),
+      );
+      expect(spooledMeta.key, equals('no-std-http/Cargo.toml'));
+      expect(spooledMeta.dataMap, equals('spooled'));
+      expect(session.listObjects().single.dataMap, equals('spooled'));
+
+      // Simulate background Autonomi batcher finishing commit
+      mockServer.setMode(timeout: false);
+      final updates = await session.fetchPendingDatamaps();
+      expect(updates, isNotEmpty);
+      final applied = session.applyDatamapUpdates(updates: updates);
+      expect(applied, equals(BigInt.one));
+      expect(session.listObjects().single.dataMap, startsWith('autonomi://mock-datamap/'));
+    });
+
+    testWidgets(
+      '5. UI Driver Walkthrough (Sync Mode): Dropping no-std-http under RequestTimeout spools files and confirms datamaps on refresh',
+      (tester) async {
+        mockServer.setMode(timeout: true);
+
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final session = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: 'driver-tenant',
+            bucket: 'driver-bucket',
+            accessKey: 'AKIA_DRIVER_TEST_KEY',
+            secretKey: 'SECRET_DRIVER_TEST_KEY_S3NOMI',
+            passphrase: 'MasterVaultPassphrase!2026',
+          ),
+        );
+        await tester.pumpWidget(S3nomiApp(session: session));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('nav_explorer')));
+        await tester.pumpAndSettle();
+
+        // Switch from Fast Mode to Sync Mode
+        expect(session.isFastMode(), isTrue);
+        await tester.tap(find.byKey(const Key('btn_toggle_fast_mode')));
+        await tester.pumpAndSettle();
+        expect(session.isFastMode(), isFalse);
+        expect(find.text('Sync Mode'), findsOneWidget);
+
+        // Drop no-std-http directory while mock server returns RequestTimeout
+        final dropTarget = tester.widget<DropTarget>(find.byType(DropTarget));
+        dropTarget.onDragDone!(
+          DropDoneDetails(
+            files: [DropItemDirectory(noStdHttpDir.path, const [])],
+            localPosition: const Offset(200, 200),
+            globalPosition: const Offset(200, 200),
+          ),
+        );
+
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pumpAndSettle();
+
+        // Upload succeeds with spooled objects instead of failing
+        expect(find.byKey(const Key('snackbar_drop_success')), findsOneWidget);
+        expect(find.byKey(const Key('snackbar_drop_error')), findsNothing);
+        expect(session.listObjects(), isNotEmpty);
+        expect(session.listObjects().every((o) => o.dataMap == 'spooled'), isTrue);
+
+        // Navigate into no-std-http/ and verify On Disk (Spooled) badges are shown
+        await tester.tap(find.byKey(const Key('tile_folder_0')));
+        await tester.pumpAndSettle();
+        expect(find.text('On Disk (Spooled)'), findsWidgets);
+
+        // Switch mock server to committed state and tap refresh button
+        mockServer.setMode(timeout: false);
+        await tester.tap(find.byKey(const Key('btn_refresh_objects')));
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+
+        expect(find.text('On Disk (Spooled)'), findsNothing);
+        expect(
+          session.listObjects().every((o) => o.dataMap.startsWith('autonomi://mock-datamap/')),
+          isTrue,
+        );
+      },
+    );
   });
 }

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/main.dart';
@@ -274,5 +275,92 @@ void main() {
         await tester.pumpAndSettleAsync();
       }
     });
+
+    test(
+      'Sync upload (x-s3nomi-sync: true) receiving RequestTimeout is tracked as spooled and transitions to autonomi:// on datamap polling',
+      () async {
+        var committed = false;
+        final syncedHeaders = <String>[];
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() async {
+          await server.close(force: true);
+        });
+
+        server.listen((HttpRequest req) async {
+          await req.drain<void>();
+          final path = req.uri.path;
+          if (req.method == 'PUT') {
+            syncedHeaders.add(req.headers.value('x-s3nomi-sync') ?? '');
+            req.response
+              ..statusCode = path.endsWith('408.bin')
+                  ? HttpStatus.requestTimeout
+                  : HttpStatus.badRequest
+              ..headers.contentType = ContentType('application', 'xml')
+              ..write(
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<Error><Code>RequestTimeout</Code>'
+                '<Message>Upload spooled but timed out waiting for decentralized Autonomi commit</Message>'
+                '</Error>',
+              );
+            await req.response.close();
+            return;
+          }
+          if (req.method == 'HEAD') {
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..headers.set('etag', '"head-etag"');
+            if (committed) {
+              req.response
+                ..headers.set('x-amz-meta-datamap', 'autonomi://{"chunks":["c1","c2"]}')
+                ..headers.set('x-amz-meta-batch-offset', '128')
+                ..headers.set('x-amz-meta-file-length', '512');
+            }
+            await req.response.close();
+            return;
+          }
+          req.response.statusCode = HttpStatus.ok;
+          await req.response.close();
+        });
+
+        final session = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: 'http://127.0.0.1:${server.port}',
+            tenant: 'sync-tenant',
+            bucket: 'sync-bucket',
+            accessKey: 'AKIA_SYNC_TEST',
+            secretKey: 'SECRET_SYNC_TEST',
+            passphrase: 'MasterVaultPassphrase!2026',
+          ),
+        );
+        session.setFastMode(enabled: false);
+
+        final meta400 = await session.uploadObject(
+          key: 'slow_commit_400.bin',
+          rawBytes: utf8.encode('Synchronous upload payload exceeding 30s P2P commit window'),
+        );
+        expect(meta400.dataMap, equals('spooled'));
+
+        final meta408 = await session.uploadObjectSync(
+          key: 'slow_commit_408.bin',
+          rawBytes: utf8.encode('Second synchronous upload hitting HTTP 408 RequestTimeout'),
+        );
+        expect(meta408.dataMap, equals('spooled'));
+        expect(syncedHeaders, equals(['true', 'true']));
+        expect(session.listObjects().map((o) => o.dataMap).toList(), equals(['spooled', 'spooled']));
+
+        // Simulate background Autonomi batcher finishing the commit
+        committed = true;
+        final pendingUpdates = await session.fetchPendingDatamaps();
+        expect(pendingUpdates.length, equals(2));
+        final applied = session.applyDatamapUpdates(updates: pendingUpdates);
+        expect(applied, equals(BigInt.from(2)));
+
+        for (final obj in session.listObjects()) {
+          expect(obj.dataMap, equals('autonomi://{"chunks":["c1","c2"]}'));
+          expect(obj.batchOffset, equals(BigInt.from(128)));
+          expect(obj.fileLength, equals(BigInt.from(512)));
+        }
+      },
+    );
   });
 }
