@@ -92,73 +92,70 @@ class _MaterialShellState extends State<MaterialShell> {
           final isDesktop = screenMode == AppScreenMode.desktopTablet;
           final activeNavIndex = _inspectingItem != null ? 1 : _currentIndex;
 
-          final Widget bodyViews;
-          if (_inspectingItem != null) {
-            bodyViews = DurabilityInspectorView(
-              item: _inspectingItem,
-              onBack: () {
-                setState(() {
-                  _inspectingItem = null;
-                });
-              },
-            );
-          } else {
-            bodyViews = IndexedStack(
-              index: _currentIndex,
-              children: [
-                ConnectionView(
-                  session: widget.session,
-                  onConnected: () {
+          final Widget bodyViews = IndexedStack(
+            index: _inspectingItem != null ? 3 : _currentIndex,
+            children: [
+              ConnectionView(
+                session: widget.session,
+                onConnected: () {
+                  setState(() {
+                    _selectedBucket = widget.session.currentBucket();
+                    _connectionRevision++;
+                    _currentIndex = 1;
+                  });
+                },
+              ),
+              BucketExplorerView(
+                key: ValueKey('explorer_${_selectedBucket}_$_connectionRevision'),
+                session: widget.session,
+                selectedBucket: _selectedBucket.isNotEmpty ? _selectedBucket : null,
+                onBucketsUpdated: () {
+                  if (mounted) {
                     setState(() {
                       _selectedBucket = widget.session.currentBucket();
-                      _connectionRevision++;
-                      _currentIndex = 1;
                     });
-                  },
-                ),
-                BucketExplorerView(
-                  key: ValueKey('explorer_${_selectedBucket}_$_connectionRevision'),
-                  session: widget.session,
-                  selectedBucket: _selectedBucket.isNotEmpty ? _selectedBucket : null,
-                  onBucketsUpdated: () {
-                    if (mounted) {
-                      setState(() {
-                        _selectedBucket = widget.session.currentBucket();
-                      });
-                    }
-                  },
-                  onInspectDurability: (item) {
-                    setState(() {
-                      _inspectingItem = item;
-                    });
-                  },
-                  onOpenCodeVault: ({String? filePath, String? code, String? title}) {
-                    setState(() {
-                      _drmFilePath = filePath;
-                      _drmCode = code;
-                      _drmTitle = title;
-                      _inspectingItem = null;
-                      _currentIndex = 2;
-                    });
-                  },
-                ),
-                SecureCodeView(
-                  session: widget.session,
-                  initialFilePath: _drmFilePath,
-                  initialCode: _drmCode,
-                  customTitle: _drmTitle,
+                  }
+                },
+                onInspectDurability: (item) {
+                  setState(() {
+                    _inspectingItem = item;
+                  });
+                },
+                onOpenCodeVault: ({String? filePath, String? code, String? title}) {
+                  setState(() {
+                    _drmFilePath = filePath;
+                    _drmCode = code;
+                    _drmTitle = title;
+                    _inspectingItem = null;
+                    _currentIndex = 2;
+                  });
+                },
+              ),
+              SecureCodeView(
+                session: widget.session,
+                initialFilePath: _drmFilePath,
+                initialCode: _drmCode,
+                customTitle: _drmTitle,
+                onBack: () {
+                  setState(() {
+                    _drmFilePath = null;
+                    _drmCode = null;
+                    _drmTitle = null;
+                    _currentIndex = 1;
+                  });
+                },
+              ),
+              if (_inspectingItem != null)
+                DurabilityInspectorView(
+                  item: _inspectingItem,
                   onBack: () {
                     setState(() {
-                      _drmFilePath = null;
-                      _drmCode = null;
-                      _drmTitle = null;
-                      _currentIndex = 1;
+                      _inspectingItem = null;
                     });
                   },
                 ),
-              ],
-            );
-          }
+            ],
+          );
 
           return Scaffold(
             appBar: AppBar(

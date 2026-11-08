@@ -1,9 +1,13 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:s3nomi_app/main.dart';
+import 'package:s3nomi_app/src/models/app_state.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
+import 'package:s3nomi_app/src/views/durability_inspector_view.dart';
+import 'test_helpers/async_pump.dart';
 
 void main() {
   setUpAll(() async {
@@ -88,6 +92,187 @@ void main() {
       // Look for the On Disk (Spooled) badge
       expect(find.text('On Disk (Spooled)'), findsOneWidget);
       expect(find.byIcon(Icons.hourglass_top), findsOneWidget);
+    });
+
+    testWidgets('DurabilityInspectorView renders empty state, spooled pending banner, and verified swarm banner', (tester) async {
+      var backCalled = 0;
+
+      // 1. Empty state (item == null)
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DurabilityInspectorView(
+              item: null,
+              onBack: () => backCalled++,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('No Object Selected'), findsOneWidget);
+      final emptyBackBtn = find.byKey(const Key('btn_back_to_explorer_empty'));
+      expect(emptyBackBtn, findsOneWidget);
+      expect(tester.getSize(emptyBackBtn).height, greaterThanOrEqualTo(48.0));
+      await tester.tap(emptyBackBtn);
+      await tester.pumpAndSettle();
+      expect(backCalled, equals(1));
+
+      // 2. Spooled object state (dataMap == 'spooled')
+      final spooledItem = ObjectMetadata(
+        key: 'spooled_report.pdf',
+        sizeBytes: BigInt.from(1024),
+        lastModifiedEpochMs: 1700000000000,
+        dataMap: 'spooled',
+        batchOffset: BigInt.zero,
+        fileLength: BigInt.from(1024),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DurabilityInspectorView(
+              item: spooledItem,
+              onBack: () => backCalled++,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Pending (Spooled in Local Gateway)'), findsOneWidget);
+      expect(find.byKey(const Key('banner_swarm_pending')), findsOneWidget);
+      expect(find.byKey(const Key('banner_swarm_verified')), findsNothing);
+
+      // 3. Empty dataMap state (dataMap == '')
+      final emptyDmItem = ObjectMetadata(
+        key: 'ingesting.bin',
+        sizeBytes: BigInt.from(512),
+        lastModifiedEpochMs: 1700000000000,
+        dataMap: '',
+        batchOffset: BigInt.zero,
+        fileLength: BigInt.from(512),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DurabilityInspectorView(
+              item: emptyDmItem,
+              onBack: () => backCalled++,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Pending chunk ingestion'), findsOneWidget);
+      expect(find.byKey(const Key('banner_swarm_pending')), findsOneWidget);
+      expect(find.byKey(const Key('banner_swarm_verified')), findsNothing);
+
+      // 4. Committed enc: dataMap state
+      final committedItem = ObjectMetadata(
+        key: 'committed.bin',
+        sizeBytes: BigInt.from(2048),
+        lastModifiedEpochMs: 1700000000000,
+        dataMap: 'enc:9a8b7c6d5e4f',
+        batchOffset: BigInt.from(64),
+        fileLength: BigInt.from(2048),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DurabilityInspectorView(
+              item: committedItem,
+              onBack: () => backCalled++,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('enc:9a8b7c6d5e4f'), findsOneWidget);
+      expect(find.byKey(const Key('banner_swarm_verified')), findsOneWidget);
+      expect(find.byKey(const Key('banner_swarm_pending')), findsNothing);
+    });
+
+    testWidgets('Inspecting durability across Material, Cupertino, and Fluent shells preserves BucketExplorerView state and subfolder navigation', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final session = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: '',
+          tenant: 'test-tenant',
+          bucket: 'test-bucket',
+          accessKey: '',
+          secretKey: '',
+          passphrase: '',
+        ),
+      );
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'nested/spooled_doc.txt',
+          sizeBytes: BigInt.from(256),
+          lastModifiedEpochMs: 1700000000000,
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(256),
+        ),
+      );
+
+      for (final system in [
+        AppDesignSystem.material,
+        AppDesignSystem.cupertino,
+        AppDesignSystem.fluent,
+      ]) {
+        session.setDesignSystem(system: system);
+        await tester.pumpWidget(
+          S3nomiApp(session: session, key: ValueKey(system.name)),
+        );
+        await tester.pumpAndSettleAsync();
+
+        await tester.tap(find.byKey(const Key('nav_explorer')));
+        await tester.pumpAndSettleAsync();
+
+        final explorerElementBefore = tester.element(
+          find.byType(StorageExplorerView, skipOffstage: false),
+        );
+
+        // Navigate into 'nested/' subfolder
+        await tester.tap(find.byKey(const Key('tile_folder_0')));
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(const Key('crumb_nested')), findsOneWidget);
+        expect(find.text('spooled_doc.txt'), findsOneWidget);
+
+        // Open Durability Inspector on nested/spooled_doc.txt
+        await tester.tap(find.byKey(const Key('btn_object_options_0')));
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(const Key('menu_item_inspect_file')));
+        await tester.pumpAndSettleAsync();
+
+        expect(find.byKey(const Key('view_durability_inspector')), findsOneWidget);
+        expect(find.byKey(const Key('banner_swarm_pending')), findsOneWidget);
+        expect(find.byKey(const Key('banner_swarm_verified')), findsNothing);
+
+        // StorageExplorerView must remain mounted in the IndexedStack (same Element)
+        final explorerElementDuring = tester.element(
+          find.byType(StorageExplorerView, skipOffstage: false),
+        );
+        expect(identical(explorerElementBefore, explorerElementDuring), isTrue);
+
+        // Return to explorer and verify subfolder navigation ('nested/') was preserved
+        await tester.tap(find.byKey(const Key('btn_back_durability')));
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(const Key('crumb_nested')), findsOneWidget);
+        expect(find.text('spooled_doc.txt'), findsOneWidget);
+
+        // Navigate back up to root for the next shell iteration
+        await tester.tap(find.byKey(const Key('btn_navigate_up')));
+        await tester.pumpAndSettleAsync();
+      }
     });
   });
 }

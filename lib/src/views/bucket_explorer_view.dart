@@ -234,6 +234,12 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
               widget.session.finishObjectSync(complete: complete);
             }
           }
+          if (complete && mounted && generation == _syncGeneration) {
+            final pending = await widget.session.fetchPendingDatamaps();
+            if (mounted && generation == _syncGeneration) {
+              widget.session.applyDatamapUpdates(updates: pending);
+            }
+          }
         } catch (_) {}
         if (!mounted) return;
         _refreshFromSession();
@@ -2211,7 +2217,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                 style: TextStyle(fontFamily: _isCupertino ? '.SF Pro Text' : (_isFluent ? 'Segoe UI' : null)),
               ),
               const SizedBox(height: 3),
-              if (item.dataMap == 'spooled')
+              if (item.dataMap == 'spooled' || item.dataMap.isEmpty)
                 Wrap(
                   children: [
                     Tooltip(
@@ -2238,7 +2244,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                     ),
                   ],
                 )
-              else if (item.dataMap.startsWith('autonomi://'))
+              else if (item.dataMap.startsWith('autonomi://') ||
+                  item.dataMap.startsWith('enc:') ||
+                  item.dataMap.startsWith('raw:'))
                 Tooltip(
                   message: 'Confirmed on Autonomi: ${item.dataMap}',
                   child: Padding(

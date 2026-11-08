@@ -79,6 +79,11 @@ class DurabilityInspectorView extends StatelessWidget {
                           const SizedBox(height: 24),
                           FilledButton.icon(
                             key: const Key('btn_back_to_explorer_empty'),
+                            style: FilledButton.styleFrom(
+                              visualDensity: VisualDensity.standard,
+                              tapTargetSize: MaterialTapTargetSize.padded,
+                              minimumSize: const Size(48, 48),
+                            ),
                             onPressed: onBack,
                             icon: const Icon(Icons.folder_open),
                             label: const Text('Return to Storage Explorer'),
@@ -96,6 +101,20 @@ class DurabilityInspectorView extends StatelessWidget {
     }
 
     final currentItem = item!;
+    final trimmedDataMap = currentItem.dataMap.trim();
+    final isCommitted = trimmedDataMap.isNotEmpty && trimmedDataMap != 'spooled';
+    final String dataMapDisplay;
+    if (isCommitted) {
+      dataMapDisplay = trimmedDataMap;
+    } else if (trimmedDataMap == 'spooled') {
+      dataMapDisplay = 'Pending (Spooled in Local Gateway)';
+    } else {
+      dataMapDisplay = 'Pending chunk ingestion';
+    }
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final pendingFg = isDark ? Colors.amber.shade300 : const Color(0xFF78350F);
+    final pendingBorder = isDark ? Colors.amber.shade400 : Colors.amber.shade700;
+
     return SingleChildScrollView(
       key: const Key('view_durability_inspector'),
       padding: const EdgeInsets.fromLTRB(24, 24, 24, 100),
@@ -164,9 +183,7 @@ class DurabilityInspectorView extends StatelessWidget {
                         const Divider(height: 24),
                         _buildCoordinateRow(
                           'DataMap Root Hash (x-amz-meta-datamap):',
-                          currentItem.dataMap.isNotEmpty
-                              ? currentItem.dataMap
-                              : 'Pending chunk ingestion',
+                          dataMapDisplay,
                           const Key('text_coord_datamap'),
                         ),
                         const SizedBox(height: 12),
@@ -182,32 +199,62 @@ class DurabilityInspectorView extends StatelessWidget {
                           const Key('text_coord_length'),
                         ),
                         const SizedBox(height: 20),
-                        Semantics(
-                          label: 'Verification status: Object chunks dispersed across Autonomi P2P Swarm with 25 nodes verified.',
-                          child: Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: Colors.teal.withAlpha(20),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: Colors.teal),
-                            ),
-                            child: const Row(
-                              children: [
-                                Icon(Icons.verified, color: Colors.teal),
-                                SizedBox(width: 10),
-                                Expanded(
-                                  child: Text(
-                                    'Object chunks dispersed across Autonomi P2P Swarm (25 nodes verified).',
-                                    style: TextStyle(
-                                      color: Colors.teal,
-                                      fontWeight: FontWeight.w600,
+                        if (isCommitted)
+                          Semantics(
+                            key: const Key('banner_swarm_verified'),
+                            label: 'Verification status: Object chunks dispersed across Autonomi P2P Swarm with 25 nodes verified.',
+                            child: Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: Colors.teal.withAlpha(20),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: Colors.teal),
+                              ),
+                              child: const Row(
+                                children: [
+                                  Icon(Icons.verified, color: Colors.teal),
+                                  SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      'Object chunks dispersed across Autonomi P2P Swarm (25 nodes verified).',
+                                      style: TextStyle(
+                                        color: Colors.teal,
+                                        fontWeight: FontWeight.w600,
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
+                            ),
+                          )
+                        else
+                          Semantics(
+                            key: const Key('banner_swarm_pending'),
+                            label: 'Verification status: Object spooled in local gateway cache awaiting Autonomi P2P Swarm commit.',
+                            child: Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: Colors.amber.withAlpha(30),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: pendingBorder),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(Icons.hourglass_top, color: pendingFg),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      'Object spooled in local gateway cache — awaiting Autonomi P2P Swarm commit.',
+                                      style: TextStyle(
+                                        color: pendingFg,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
-                        ),
                       ],
                     ),
                   ),

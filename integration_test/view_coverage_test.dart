@@ -129,7 +129,10 @@ void main() {
 
       await tester.pumpAndSettle();
 
-      // 5. Durability Inspector View: inspect coordinates and navigate back
+      // 5. Durability Inspector View: inspect coordinates and navigate back without unmounting explorer
+      final explorerBeforeInspect = tester.element(
+        find.byKey(const Key('view_bucket_explorer'), skipOffstage: false),
+      );
       await tester.tap(optionsBtn);
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('menu_item_inspect_file')));
@@ -139,6 +142,13 @@ void main() {
       expect(find.byKey(const Key('text_coord_datamap')), findsOneWidget);
       expect(find.byKey(const Key('text_coord_offset')), findsOneWidget);
       expect(find.byKey(const Key('text_coord_length')), findsOneWidget);
+      expect(
+        identical(
+          explorerBeforeInspect,
+          tester.element(find.byKey(const Key('view_bucket_explorer'), skipOffstage: false)),
+        ),
+        isTrue,
+      );
 
       await tester.tap(find.byKey(const Key('btn_back_durability')));
       await tester.pumpAndSettle();

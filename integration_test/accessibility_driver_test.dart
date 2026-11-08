@@ -181,6 +181,54 @@ void main() {
       expect(find.byKey(const Key('text_coord_datamap')), findsOneWidget);
       expect(find.byKey(const Key('text_coord_offset')), findsOneWidget);
       expect(find.byKey(const Key('text_coord_length')), findsOneWidget);
+      expect(find.byKey(const Key('banner_swarm_verified')), findsOneWidget);
+      expect(find.byKey(const Key('banner_swarm_pending')), findsNothing);
+
+      // Spooled object state must render pending banner rather than false 25-node verified banner
+      final spooledItem = ObjectMetadata(
+        key: 'spooled_record.enc',
+        sizeBytes: BigInt.from(2048),
+        lastModifiedEpochMs: 1775800000000,
+        dataMap: 'spooled',
+        batchOffset: BigInt.zero,
+        fileLength: BigInt.from(2048),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DurabilityInspectorView(
+              item: spooledItem,
+              onBack: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('banner_swarm_pending')), findsOneWidget);
+      expect(find.byKey(const Key('banner_swarm_verified')), findsNothing);
+
+      // Empty (item == null) state must meet >= 48x48 dp touch target on both back buttons
+      var emptyBackTapped = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DurabilityInspectorView(
+              item: null,
+              onBack: () {
+                emptyBackTapped = true;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('No Object Selected'), findsOneWidget);
+      final emptyBackBtn = find.byKey(const Key('btn_back_to_explorer_empty'));
+      expect(tester.getSize(emptyBackBtn).width, greaterThanOrEqualTo(48.0));
+      expect(tester.getSize(emptyBackBtn).height, greaterThanOrEqualTo(48.0));
+      await tester.tap(emptyBackBtn);
+      await tester.pumpAndSettle();
+      expect(emptyBackTapped, isTrue);
 
       handle.dispose();
     });

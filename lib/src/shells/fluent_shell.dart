@@ -166,41 +166,46 @@ class _FluentShellState extends State<FluentShell> {
                       title: const Text('Storage Explorer'),
                       body: Material(
                         type: MaterialType.transparency,
-                        child: _inspectingItem != null
-                            ? DurabilityInspectorView(
+                        child: IndexedStack(
+                          index: _inspectingItem != null ? 1 : 0,
+                          children: [
+                            BucketExplorerView(
+                              key: ValueKey('explorer_${_selectedBucket}_$_connectionRevision'),
+                              session: widget.session,
+                              selectedBucket: _selectedBucket.isNotEmpty ? _selectedBucket : null,
+                              onBucketsUpdated: () {
+                                if (mounted) {
+                                  setState(() {
+                                    _selectedBucket = widget.session.currentBucket();
+                                  });
+                                }
+                              },
+                              onInspectDurability: (item) {
+                                setState(() {
+                                  _inspectingItem = item;
+                                });
+                              },
+                              onOpenCodeVault: ({String? filePath, String? code, String? title}) {
+                                setState(() {
+                                  _drmFilePath = filePath;
+                                  _drmCode = code;
+                                  _drmTitle = title;
+                                  _inspectingItem = null;
+                                  _currentIndex = 2;
+                                });
+                              },
+                            ),
+                            if (_inspectingItem != null)
+                              DurabilityInspectorView(
                                 item: _inspectingItem,
                                 onBack: () {
                                   setState(() {
                                     _inspectingItem = null;
                                   });
                                 },
-                              )
-                            : BucketExplorerView(
-                                key: ValueKey('explorer_${_selectedBucket}_$_connectionRevision'),
-                                session: widget.session,
-                                selectedBucket: _selectedBucket.isNotEmpty ? _selectedBucket : null,
-                                onBucketsUpdated: () {
-                                  if (mounted) {
-                                    setState(() {
-                                      _selectedBucket = widget.session.currentBucket();
-                                    });
-                                  }
-                                },
-                                onInspectDurability: (item) {
-                                  setState(() {
-                                    _inspectingItem = item;
-                                  });
-                                },
-                                onOpenCodeVault: ({String? filePath, String? code, String? title}) {
-                                  setState(() {
-                                    _drmFilePath = filePath;
-                                    _drmCode = code;
-                                    _drmTitle = title;
-                                    _inspectingItem = null;
-                                    _currentIndex = 2;
-                                  });
-                                },
                               ),
+                          ],
+                        ),
                       ),
                     ),
                     PaneItem(
