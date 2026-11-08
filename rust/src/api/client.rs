@@ -108,6 +108,12 @@ pub fn validate_bucket_name(name: &str) -> Result<(), String> {
 
 #[flutter_rust_bridge::frb(sync)]
 pub fn validate_object_key(key: &str) -> Result<(), String> {
+    if key.contains('\0') {
+        return Err("Object key cannot contain null bytes".to_string());
+    }
+    if key.chars().any(|c| c.is_ascii_control()) {
+        return Err("Object key cannot contain control characters".to_string());
+    }
     let trimmed = key.trim().trim_start_matches('/');
     if trimmed.is_empty() {
         return Err("Object key cannot be empty".to_string());
@@ -115,14 +121,17 @@ pub fn validate_object_key(key: &str) -> Result<(), String> {
     if trimmed.len() > 1024 {
         return Err("Object key cannot exceed 1024 bytes".to_string());
     }
-    if trimmed.contains('\0') {
-        return Err("Object key cannot contain null bytes".to_string());
+    if trimmed.trim_matches('.').is_empty() {
+        return Err("Object key cannot consist solely of dots".to_string());
     }
-    if trimmed.chars().any(|c| (c as u32) < 0x20 || c == '\x7f') {
-        return Err("Object key cannot contain control characters".to_string());
-    }
-    if trimmed.split(['/', '\\']).any(|seg| seg == "..") {
-        return Err("Object key cannot contain '..' path traversal segments".to_string());
+    if trimmed
+        .split(['/', '\\'])
+        .any(|seg| seg == "." || seg == "..")
+        || trimmed.contains("..")
+    {
+        return Err(
+            "Object key cannot contain '.' or '..' path traversal sequences".to_string(),
+        );
     }
     Ok(())
 }
@@ -1972,7 +1981,7 @@ impl S3nomiSession {
             .into_iter()
             .filter_map(|mut rec| {
                 rec.key = rec.key.trim().trim_start_matches('/').to_string();
-                if rec.key.is_empty() {
+                if validate_object_key(&rec.key).is_err() {
                     None
                 } else {
                     Some(rec)
@@ -2068,7 +2077,7 @@ impl S3nomiSession {
             .collect();
         for mut rec in page {
             rec.key = rec.key.trim().trim_start_matches('/').to_string();
-            if rec.key.is_empty() {
+            if validate_object_key(&rec.key).is_err() {
                 continue;
             }
             if let Some(seen) = self.sync_seen_keys.as_mut() {
@@ -2853,11 +2862,49 @@ mod tests {
     #[test]
     fn test_object_key_validation_branches() {
         assert!(validate_object_key("documents/report.pdf").is_ok());
+        assert!(validate_object_key("folder/report_v2.txt").is_ok());
+        assert!(validate_object_key(".hidden").is_ok());
+        assert!(validate_object_key("docs/.gitignore").is_ok());
+        assert!(validate_object_key(&"k".repeat(1024)).is_ok());
+
+        // Empty or slash-only
         assert!(validate_object_key("").is_err());
+        assert!(validate_object_key("   ").is_err());
         let long_key = "k".repeat(1025);
         assert!(validate_object_key(&long_key).is_err());
+
+        // Null bytes and ASCII control characters (0x00..=0x1F and 0x7F DEL)
         assert!(validate_object_key("file\0null.txt").is_err());
         assert!(validate_object_key("file\x01ctrl.txt").is_err());
+        assert!(validate_object_key("file\nnewline.txt").is_err());
+        assert!(validate_object_key("file\x7fdel.txt").is_err());
+
+        // Dot-only keys
+        assert!(validate_object_key(".").is_err());
+        assert!(validate_object_key("..").is_err());
+        assert!(validate_object_key("...").is_err());
+        assert!(validate_object_key("/...").is_err());
+
+        // '.' and '..' path segments and '..' substrings
+        assert!(validate_object_key("./evil.txt").is_err());
+        assert!(validate_object_key("folder/./evil.txt").is_err());
+        assert!(validate_object_key("folder\\.\\evil.txt").is_err());
+        assert!(validate_object_key("../evil.txt").is_err());
+        assert!(validate_object_key("folder/../evil.txt").is_err());
+        assert!(validate_object_key("folder\\..\\evil.txt").is_err());
+        assert!(validate_object_key("folder/report..v2.txt").is_err());
+        assert!(validate_object_key("foo..bar").is_err());
+
+        // create_folder enforces s3nomi object key rules
+        let mut session = S3nomiSession::new(ConnectionConfig::default_config());
+        assert!(session.create_folder("valid_folder".to_string()));
+        assert!(!session.create_folder(".".to_string()));
+        assert!(!session.create_folder("..".to_string()));
+        assert!(!session.create_folder("...".to_string()));
+        assert!(!session.create_folder("sub/./dir".to_string()));
+        assert!(!session.create_folder("sub/../dir".to_string()));
+        assert!(!session.create_folder("report..v2".to_string()));
+        assert!(!session.create_folder("bad\x7ffolder".to_string()));
     }
 
     #[test]
@@ -4198,12 +4245,18 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             .expect("download and decrypt high-entropy payload");
         assert_eq!(downloaded.into_bytes(), expected_bytes);
 
-        // 2. validate_object_key rejects '..' traversal segments and DEL (\x7f)
+        // 2. validate_object_key rejects '.' / '..' segments, '..' substrings, dot-only keys, and DEL (\x7f)
         assert!(validate_object_key("../secret.bin").is_err());
         assert!(validate_object_key("docs/../../etc/passwd").is_err());
         assert!(validate_object_key("docs\\..\\secret.bin").is_err());
+        assert!(validate_object_key("./secret.bin").is_err());
+        assert!(validate_object_key("docs/./secret.bin").is_err());
+        assert!(validate_object_key(".").is_err());
+        assert!(validate_object_key("...").is_err());
         assert!(validate_object_key("bad\x7fkey.bin").is_err());
-        assert!(validate_object_key("docs/report..v2.pdf").is_ok());
+        assert!(validate_object_key("docs/report..v2.pdf").is_err());
+        assert!(validate_object_key("folder/report..v2.txt").is_err());
+        assert!(validate_object_key("docs/report_v2.pdf").is_ok());
 
         // 3. ConnectionConfig::is_valid validates s3nomi bucket naming rules
         let mut bad_bucket_cfg = ConnectionConfig::autofill_test_credentials();

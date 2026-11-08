@@ -846,7 +846,7 @@ pub fn parse_list_objects_xml(xml: &str, _bucket: &str) -> Result<Vec<S3ObjectRe
             "spooled".to_string()
         };
 
-        if !key.is_empty() && !key.split(['/', '\\']).any(|seg| seg == "..") {
+        if crate::api::client::validate_object_key(&raw_key).is_ok() {
             records.push(S3ObjectRecord {
                 key: key.to_string(),
                 size_bytes,
@@ -1626,15 +1626,21 @@ pub(crate) mod tests {
         let xml = r#"<ListBucketResult>
             <Contents><Key>/folder/item.txt</Key><Size>10</Size></Contents>
             <Contents><Key>///</Key><Size>0</Size></Contents>
+            <Contents><Key>.</Key><Size>0</Size></Contents>
+            <Contents><Key>...</Key><Size>0</Size></Contents>
+            <Contents><Key>./evil.txt</Key><Size>99</Size></Contents>
+            <Contents><Key>folder/./evil.txt</Key><Size>99</Size></Contents>
             <Contents><Key>../evil.txt</Key><Size>99</Size></Contents>
             <Contents><Key>folder/../../etc/passwd</Key><Size>99</Size></Contents>
             <Contents><Key>folder\..\evil.txt</Key><Size>99</Size></Contents>
             <Contents><Key>folder/report..v2.txt</Key><Size>20</Size></Contents>
+            <Contents><Key>bad&#127;key.txt</Key><Size>20</Size></Contents>
+            <Contents><Key>folder/report_v2.txt</Key><Size>20</Size></Contents>
         </ListBucketResult>"#;
         let records = parse_list_objects_xml(xml, "b1").unwrap();
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].key, "folder/item.txt");
-        assert_eq!(records[1].key, "folder/report..v2.txt");
+        assert_eq!(records[1].key, "folder/report_v2.txt");
     }
 
     #[test]
