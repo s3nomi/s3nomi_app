@@ -80,6 +80,46 @@ void main() {
       expect(secondTenant.bucket, equals('dynamic-bucket-2'));
       expect(secondTenant.tenant, equals('dynamic-tenant-2'));
       expect(secondTenant.accessKey, isNot(equals(fixture.credentials.accessKey)));
+
+      // Verify onboardTenant persisted into the primary Fjall s3nomi.db rather than a separate unlocked directory
+      expect(
+        Directory('${fixture.runDir.path}/s3nomi.db').existsSync(),
+        isTrue,
+      );
+      expect(
+        Directory('${fixture.runDir.path}/s3nomi_dynamic-tenant-2_dynamic-bucket-2.db').existsSync(),
+        isFalse,
+      );
+
+      // Verify the dynamically onboarded tenant can authenticate, upload, list, and download against the running s3nomi server
+      final secondSession = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: secondTenant.endpoint,
+          tenant: secondTenant.tenant,
+          bucket: secondTenant.bucket,
+          accessKey: secondTenant.accessKey,
+          secretKey: secondTenant.secretKey,
+          passphrase: 'TenantTwoPassphrase!2026',
+        ),
+      );
+      final status = await secondSession.verifyAndConnect();
+      expect(status.isConnected, isTrue);
+      expect(
+        secondSession.getQuotaInfo().totalBytes,
+        equals(BigInt.from(25 * 1024 * 1024 * 1024)),
+      );
+
+      final tenant2Bytes = utf8.encode('Dynamic tenant 2 live Fjall authentication and storage payload!');
+      final uploaded = await secondSession.uploadObject(
+        key: 'tenant2/secret_record.bin',
+        rawBytes: tenant2Bytes,
+      );
+      expect(uploaded.key, equals('tenant2/secret_record.bin'));
+
+      final downloaded = await secondSession.downloadObjectToPayload(
+        key: 'tenant2/secret_record.bin',
+      );
+      expect(downloaded.intoBytes(), equals(tenant2Bytes));
     });
 
     test('pure-rust S3 upload genuinely persists to disk_info and object_index in s3nomi.db', () async {
@@ -301,10 +341,22 @@ void main() {
 
       final onboardedUnderscore = await fixture.onboardTenant(
         'tenant_underscore',
-        'vault_1',
+        'vault_underscore_1',
         quotaGb: 10,
       );
-      expect(onboardedUnderscore.bucket, equals('vault_1'));
+      expect(onboardedUnderscore.bucket, equals('vault_underscore_1'));
+      final underscoreSession = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: onboardedUnderscore.endpoint,
+          tenant: onboardedUnderscore.tenant,
+          bucket: onboardedUnderscore.bucket,
+          accessKey: onboardedUnderscore.accessKey,
+          secretKey: onboardedUnderscore.secretKey,
+          passphrase: 'MasterVaultPassphrase!2026',
+        ),
+      );
+      final underscoreStatus = await underscoreSession.verifyAndConnect();
+      expect(underscoreStatus.isConnected, isTrue);
 
       // Connecting with an empty bucket discovers 'b_test' (provisioned via s3nomi-onboard) from
       // live s3nomi ListBuckets without dropping it in verifyAndConnect or applyGatewaySnapshot.
@@ -552,6 +604,92 @@ void main() {
       );
       expect(failingSession.listBuckets(), contains(fixture.credentials.bucket));
       expect(failingSession.listObjects().length, equals(1));
+    });
+
+    test('scripts/test_server.sh passes Fjall directory path (--db) without sqlite:// URI and stops existing server.pid before onboard', () async {
+      final scriptPort = await S3nomiTestFixture.findAvailablePort();
+      final scriptRunDir = Directory('/tmp/s3nomi_test_$scriptPort');
+      if (scriptRunDir.existsSync()) {
+        scriptRunDir.deleteSync(recursive: true);
+      }
+      scriptRunDir.createSync(recursive: true);
+
+      // Spawn a dummy process recorded in server.pid to verify test_server.sh stops it before onboarding
+      final staleProc = await Process.start('sleep', ['30']);
+      File('${scriptRunDir.path}/server.pid').writeAsStringSync('${staleProc.pid}\n');
+
+      final mockS3nomi = File('/tmp/mock_test_server_s3nomi_$scriptPort.sh');
+      mockS3nomi.writeAsStringSync('''#!/usr/bin/env bash
+DB_ARG=""
+PORT_ARG="$scriptPort"
+while [[ \$# -gt 0 ]]; do
+  if [[ "\$1" == "--db" ]]; then
+    DB_ARG="\$2"
+    shift 2
+  elif [[ "\$1" == "--bind" ]]; then
+    PORT_ARG="\${2#*:}"
+    shift 2
+  else
+    shift
+  fi
+done
+if [[ "\$DB_ARG" == sqlite:* ]]; then
+  echo "Invalid sqlite URI passed to --db: \$DB_ARG" >&2
+  exit 1
+fi
+exec python3 -c "from http.server import HTTPServer, BaseHTTPRequestHandler
+import sys
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b's3nomi_spool_max_bytes 53687091200\\n')
+    def log_message(self, format, *args):
+        pass
+HTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()" "\$PORT_ARG"
+''');
+      await Process.run('chmod', ['+x', mockS3nomi.path]);
+
+      try {
+        final res = await Process.run(
+          'bash',
+          [
+            'scripts/test_server.sh',
+            '$scriptPort',
+            'script-tenant',
+            'script_bucket',
+            '15',
+          ],
+          environment: {
+            ...Platform.environment,
+            'S3NOMI_BIN': mockS3nomi.path,
+          },
+        );
+        expect(res.exitCode, equals(0), reason: 'test_server.sh failed: ${res.stdout}\n${res.stderr}');
+
+        // Real onboard binary must have created the Fjall directory at /tmp/s3nomi_test_$scriptPort/s3nomi.db
+        expect(Directory('${scriptRunDir.path}/s3nomi.db').existsSync(), isTrue);
+        expect(File('${scriptRunDir.path}/s3nomi.db/version').existsSync(), isTrue);
+        expect(Directory('sqlite:').existsSync(), isFalse);
+
+        final envContent = File('${scriptRunDir.path}/credentials.env').readAsStringSync();
+        expect(envContent, contains('export S3NOMI_TEST_BUCKET="script_bucket"'));
+        expect(envContent, contains('export S3NOMI_TEST_TENANT="script-tenant"'));
+      } finally {
+        final pidFile = File('${scriptRunDir.path}/server.pid');
+        if (pidFile.existsSync()) {
+          final pid = int.tryParse(pidFile.readAsStringSync().trim());
+          if (pid != null && pid > 0) {
+            stopLocalS3NomiGateway(pid: pid);
+          }
+        }
+        if (mockS3nomi.existsSync()) {
+          mockS3nomi.deleteSync();
+        }
+        if (scriptRunDir.existsSync()) {
+          scriptRunDir.deleteSync(recursive: true);
+        }
+      }
     });
   });
 }

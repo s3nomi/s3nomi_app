@@ -15,8 +15,8 @@ TENANT="${2:-test-tenant}"
 BUCKET="${3:-test-bucket}"
 QUOTA_GB="${4:-50}"
 
-ONBOARD_BIN="$S3NOMI_ROOT/target/release/onboard"
-S3NOMI_BIN="$S3NOMI_ROOT/target/release/s3nomi"
+ONBOARD_BIN="${ONBOARD_BIN:-$S3NOMI_ROOT/target/release/onboard}"
+S3NOMI_BIN="${S3NOMI_BIN:-$S3NOMI_ROOT/target/release/s3nomi}"
 
 # Fall back to debug if release binary is not compiled
 if [[ ! -x "$ONBOARD_BIN" ]]; then
@@ -33,18 +33,30 @@ if [[ ! -x "$ONBOARD_BIN" || ! -x "$S3NOMI_BIN" ]]; then
 fi
 
 RUN_DIR="/tmp/s3nomi_test_${PORT}"
+if [[ -f "$RUN_DIR/server.pid" ]]; then
+    OLD_PID=$(cat "$RUN_DIR/server.pid" 2>/dev/null || true)
+    if [[ -n "$OLD_PID" ]] && kill -0 "$OLD_PID" 2>/dev/null; then
+        kill "$OLD_PID" 2>/dev/null || true
+        for _ in {1..30}; do
+            if ! kill -0 "$OLD_PID" 2>/dev/null; then
+                break
+            fi
+            sleep 0.1
+        done
+        kill -9 "$OLD_PID" 2>/dev/null || true
+    fi
+fi
 rm -rf "$RUN_DIR"
 mkdir -p "$RUN_DIR/spool"
 
 DB_PATH="$RUN_DIR/s3nomi.db"
-DB_URL="sqlite://${DB_PATH}?mode=rwc"
 SPOOL_DIR="$RUN_DIR/spool"
 SERVER_LOG="$RUN_DIR/server.log"
 PID_FILE="$RUN_DIR/server.pid"
 ENV_FILE="$RUN_DIR/credentials.env"
 
 echo "=== Provisioning Test Tenant on port $PORT ==="
-ONBOARD_OUT=$("$ONBOARD_BIN" --db "$DB_URL" --tenant "$TENANT" --bucket "$BUCKET" --quota-gb "$QUOTA_GB")
+ONBOARD_OUT=$("$ONBOARD_BIN" --db "$DB_PATH" --tenant "$TENANT" --bucket "$BUCKET" --quota-gb "$QUOTA_GB")
 
 ACCESS_KEY=$(echo "$ONBOARD_OUT" | awk -F': ' '/Access Key ID/ {print $2}' | tr -d '[:space:]')
 SECRET_KEY=$(echo "$ONBOARD_OUT" | awk -F': ' '/Secret Key/ {print $2}' | tr -d '[:space:]')
@@ -63,7 +75,7 @@ echo "Starting s3nomi server (logging to $SERVER_LOG)..."
 
 nohup "$S3NOMI_BIN" \
     --bind "127.0.0.1:${PORT}" \
-    --db "$DB_URL" \
+    --db "$DB_PATH" \
     --spool-dir "$SPOOL_DIR" \
     --max-spool-gb 50 \
     --upload-workers 4 \

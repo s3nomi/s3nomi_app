@@ -34,6 +34,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // 1. Connection View: exercise live server start button presence and connect with live credentials
+      expect(Directory('${fixture.runDir.path}/s3nomi.db').existsSync(), isTrue);
       expect(find.byKey(const Key('view_connection')), findsOneWidget);
       expect(find.byKey(const Key('btn_start_local_server')), findsOneWidget);
 

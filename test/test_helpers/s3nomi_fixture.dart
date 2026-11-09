@@ -68,6 +68,120 @@ class S3nomiTestFixture {
     return null;
   }
 
+  Future<void> _stopServerProcess() async {
+    if (_serverProcess != null) {
+      final proc = _serverProcess!;
+      _serverProcess = null;
+      final pid = proc.pid;
+      proc.kill(ProcessSignal.sigterm);
+      try {
+        await proc.exitCode.timeout(const Duration(seconds: 5));
+      } catch (_) {
+        try {
+          await Process.run('pkill', ['-TERM', '-P', '$pid']);
+        } catch (_) {}
+        try {
+          await proc.exitCode.timeout(const Duration(seconds: 2));
+        } catch (_) {
+          try {
+            await Process.run('pkill', ['-KILL', '-P', '$pid']);
+          } catch (_) {}
+          proc.kill(ProcessSignal.sigkill);
+          try {
+            await proc.exitCode.timeout(const Duration(seconds: 1));
+          } catch (_) {}
+        }
+      }
+      try {
+        await Process.run('pkill', ['-KILL', '-P', '$pid']);
+      } catch (_) {}
+      try {
+        await Process.run('killall', ['-9', 'anvil']);
+      } catch (_) {}
+      await Future.delayed(const Duration(milliseconds: 600));
+    }
+  }
+
+  Future<void> _spawnServerAndWaitForHealth(
+    String s3nomiBin,
+    String dbPath,
+    String spoolPath,
+    File logFile, {
+    bool appendLog = false,
+  }) async {
+    final client = HttpClient();
+    var isHealthy = false;
+    final redirectOp = appendLog ? '>>' : '>';
+
+    for (var attempt = 1; attempt <= 3 && !isHealthy; attempt++) {
+      var exitedEarly = false;
+      _serverProcess = await Process.start(
+        'bash',
+        [
+          '-c',
+          'exec "\$0" "\$@" $redirectOp "${logFile.path}" 2>&1',
+          s3nomiBin,
+          '--bind',
+          '127.0.0.1:$port',
+          '--db',
+          dbPath,
+          '--spool-dir',
+          spoolPath,
+          '--max-spool-gb',
+          '20',
+          '--upload-workers',
+          '2',
+          '--download-workers',
+          '4',
+          '--commit-batch-size',
+          '5',
+          '--commit-window-ms',
+          '100',
+          '--devnet',
+          '--log-level',
+          's3nomi=debug,ant_core=info,s3s=info,warn',
+        ],
+      );
+      _serverProcess!.exitCode.then((_) {
+        exitedEarly = true;
+      });
+
+      final start = DateTime.now();
+      while (DateTime.now().difference(start).inSeconds < 45 && !exitedEarly) {
+        try {
+          final req = await client.getUrl(Uri.parse('http://127.0.0.1:$port/metrics'));
+          final resp = await req.close();
+          if (resp.statusCode == 200) {
+            final body = await resp.transform(utf8.decoder).join();
+            if (body.contains('s3nomi_spool_max_bytes')) {
+              isHealthy = true;
+              break;
+            }
+          }
+        } catch (_) {
+          // Retry
+        }
+        await Future.delayed(const Duration(milliseconds: 300));
+      }
+
+      if (!isHealthy && attempt < 3) {
+        await _stopServerProcess();
+      }
+    }
+    client.close();
+
+    if (!isHealthy) {
+      final errLog = logFile.existsSync() ? logFile.readAsStringSync() : 'no log';
+      await stop();
+      throw StateError(
+        's3nomi failed health check on port $port within 45s. Log:\n$errLog',
+      );
+    }
+
+    // Allow Autonomi devnet P2P nodes to stabilize peer tables
+    await Future.delayed(const Duration(seconds: 8));
+  }
+
   Future<S3nomiCredentials> onboardTenant(
     String tenantName,
     String bucketName, {
@@ -77,40 +191,83 @@ class S3nomiTestFixture {
     if (onboardBin == null) {
       throw StateError('onboard binary not found');
     }
-    final dbPath = _serverProcess != null
-        ? '${runDir.path}/s3nomi_${tenantName}_$bucketName.db'
-        : '${runDir.path}/s3nomi.db';
-
-    final res = await Process.run(onboardBin, [
-      '--db',
-      dbPath,
-      '--tenant',
-      tenantName,
-      '--bucket',
-      bucketName,
-      '--quota-gb',
-      '$quotaGb',
-    ]);
-    if (res.exitCode != 0) {
-      throw StateError('Onboard failed: ${res.stderr}');
-    }
-    final stdoutStr = res.stdout.toString();
-    final accessKeyMatch =
-        RegExp(r'Access Key ID\s*:\s*([A-Za-z0-9]+)').firstMatch(stdoutStr);
-    final secretKeyMatch =
-        RegExp(r'Secret Key\s*:\s*([A-Za-z0-9+/=]+)').firstMatch(stdoutStr);
-
-    if (accessKeyMatch == null || secretKeyMatch == null) {
-      throw StateError('Failed to parse onboard credentials:\n$stdoutStr');
+    final wasRunning = _serverProcess != null;
+    final s3nomiBin = wasRunning ? findBinary('s3nomi') : null;
+    if (wasRunning && s3nomiBin == null) {
+      throw StateError('s3nomi binary not found');
     }
 
-    return S3nomiCredentials(
-      accessKey: accessKeyMatch.group(1)!,
-      secretKey: secretKeyMatch.group(1)!,
-      endpoint: 'http://127.0.0.1:$port',
-      bucket: bucketName,
-      tenant: tenantName,
-    );
+    if (!runDir.existsSync()) {
+      runDir.createSync(recursive: true);
+    }
+    final spoolDir = Directory('${runDir.path}/spool');
+    if (!spoolDir.existsSync()) {
+      spoolDir.createSync(recursive: true);
+    }
+    final dbPath = '${runDir.path}/s3nomi.db';
+    final logFile = File('${runDir.path}/server.log');
+
+    if (wasRunning) {
+      await _stopServerProcess();
+    }
+
+    try {
+      final res = await Process.run(onboardBin, [
+        '--db',
+        dbPath,
+        '--tenant',
+        tenantName,
+        '--bucket',
+        bucketName,
+        '--quota-gb',
+        '$quotaGb',
+      ]);
+      if (res.exitCode != 0) {
+        throw StateError('Onboard failed: ${res.stderr}');
+      }
+      final stdoutStr = res.stdout.toString();
+      final accessKeyMatch =
+          RegExp(r'Access Key ID\s*:\s*([A-Za-z0-9]+)').firstMatch(stdoutStr);
+      final secretKeyMatch =
+          RegExp(r'Secret Key\s*:\s*([A-Za-z0-9+/=]+)').firstMatch(stdoutStr);
+
+      if (accessKeyMatch == null || secretKeyMatch == null) {
+        throw StateError('Failed to parse onboard credentials:\n$stdoutStr');
+      }
+
+      final creds = S3nomiCredentials(
+        accessKey: accessKeyMatch.group(1)!,
+        secretKey: secretKeyMatch.group(1)!,
+        endpoint: 'http://127.0.0.1:$port',
+        bucket: bucketName,
+        tenant: tenantName,
+      );
+
+      if (wasRunning) {
+        await _spawnServerAndWaitForHealth(
+          s3nomiBin!,
+          dbPath,
+          spoolDir.path,
+          logFile,
+          appendLog: true,
+        );
+      }
+
+      return creds;
+    } catch (e) {
+      if (wasRunning && _serverProcess == null && s3nomiBin != null) {
+        try {
+          await _spawnServerAndWaitForHealth(
+            s3nomiBin,
+            dbPath,
+            spoolDir.path,
+            logFile,
+            appendLog: true,
+          );
+        } catch (_) {}
+      }
+      rethrow;
+    }
   }
 
   Future<void> _acquireDevnetLock() async {
@@ -215,80 +372,13 @@ class S3nomiTestFixture {
     // 2. Launch s3nomi daemon with OS-level file redirection to eliminate pipe deadlocks
     //    (retry up to 3 times if LocalDevnet::start encounters a transient UDP port bind collision)
     final logFile = File('${runDir.path}/server.log');
-    final client = HttpClient();
-    var isHealthy = false;
-
-    for (var attempt = 1; attempt <= 3 && !isHealthy; attempt++) {
-      var exitedEarly = false;
-      _serverProcess = await Process.start(
-        'bash',
-        [
-          '-c',
-          'exec "\$0" "\$@" > "${logFile.path}" 2>&1',
-          s3nomiBin,
-          '--bind',
-          '127.0.0.1:$port',
-          '--db',
-          dbPath,
-          '--spool-dir',
-          spoolDir.path,
-          '--max-spool-gb',
-          '20',
-          '--upload-workers',
-          '2',
-          '--download-workers',
-          '4',
-          '--commit-batch-size',
-          '5',
-          '--commit-window-ms',
-          '100',
-          '--devnet',
-          '--log-level',
-          's3nomi=debug,ant_core=info,s3s=info,warn',
-        ],
-      );
-      _serverProcess!.exitCode.then((_) {
-        exitedEarly = true;
-      });
-
-      // 3. Poll health
-      final start = DateTime.now();
-      while (DateTime.now().difference(start).inSeconds < 45 && !exitedEarly) {
-        try {
-          final req = await client.getUrl(Uri.parse('http://127.0.0.1:$port/metrics'));
-          final resp = await req.close();
-          if (resp.statusCode == 200) {
-            final body = await resp.transform(utf8.decoder).join();
-            if (body.contains('s3nomi_spool_max_bytes')) {
-              isHealthy = true;
-              break;
-            }
-          }
-        } catch (_) {
-          // Retry
-        }
-        await Future.delayed(const Duration(milliseconds: 300));
-      }
-
-      if (!isHealthy && attempt < 3) {
-        try {
-          await Process.run('killall', ['-9', 'anvil']);
-        } catch (_) {}
-        await Future.delayed(const Duration(milliseconds: 500));
-      }
-    }
-    client.close();
-
-    if (!isHealthy) {
-      final errLog = logFile.existsSync() ? logFile.readAsStringSync() : 'no log';
-      await stop();
-      throw StateError(
-        's3nomi failed health check on port $port within 45s. Log:\n$errLog',
-      );
-    }
-
-    // Allow Autonomi devnet P2P nodes to stabilize peer tables
-    await Future.delayed(const Duration(seconds: 8));
+    await _spawnServerAndWaitForHealth(
+      s3nomiBin,
+      dbPath,
+      spoolDir.path,
+      logFile,
+      appendLog: false,
+    );
   }
 
   Future<void> stop() async {
@@ -308,26 +398,7 @@ class S3nomiTestFixture {
           print('=== S3NOMI FILTERED LOG (COUNT: ${tail.length}) ===\n${tail.join('\n')}\n=== END SERVER LOG ===');
         }
       }
-      if (_serverProcess != null) {
-        final pid = _serverProcess!.pid;
-        try {
-          await Process.run('pkill', ['-TERM', '-P', '$pid']);
-        } catch (_) {}
-        _serverProcess!.kill(ProcessSignal.sigterm);
-        try {
-          await _serverProcess!.exitCode.timeout(const Duration(seconds: 3));
-        } catch (_) {
-          try {
-            await Process.run('pkill', ['-KILL', '-P', '$pid']);
-          } catch (_) {}
-          _serverProcess!.kill(ProcessSignal.sigkill);
-        }
-        _serverProcess = null;
-        try {
-          await Process.run('killall', ['-9', 'anvil']);
-        } catch (_) {}
-        await Future.delayed(const Duration(milliseconds: 600));
-      }
+      await _stopServerProcess();
       if (runDir.existsSync()) {
         try {
           runDir.deleteSync(recursive: true);
