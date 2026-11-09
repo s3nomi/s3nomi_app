@@ -70,19 +70,15 @@ pub fn is_endpoint_secure(endpoint: &str) -> bool {
     if authority.contains('@') {
         return false;
     }
-    // Unbracketed "::1" (optionally with a trailing port) is tolerated for legacy configs.
-    if authority == "::1" || authority.starts_with("::1:") {
-        return true;
-    }
-    let host = if let Some(inner) = authority.strip_prefix('[') {
+    if let Some(inner) = authority.strip_prefix('[') {
         match inner.split_once(']') {
-            Some((h, tail)) if tail.is_empty() || tail.starts_with(':') => h,
-            _ => return false,
+            Some((h, tail)) if tail.is_empty() || tail.starts_with(':') => h == "::1",
+            _ => false,
         }
     } else {
-        authority.split(':').next().unwrap_or("")
-    };
-    matches!(host, "127.0.0.1" | "localhost" | "::1")
+        let host = authority.split(':').next().unwrap_or("");
+        matches!(host, "127.0.0.1" | "localhost")
+    }
 }
 
 #[flutter_rust_bridge::frb(sync)]
@@ -1661,23 +1657,36 @@ impl S3nomiSession {
         let trimmed = data_map.trim();
         !trimmed.is_empty()
             && trimmed != "spooled"
-            && (trimmed.starts_with("autonomi://")
-                || trimmed.starts_with("enc:")
-                || trimmed.starts_with("raw:"))
+            && trimmed.starts_with("autonomi://")
+            && trimmed.len() > "autonomi://".len()
+            && !trimmed.starts_with("autonomi://datamap/")
+            && !trimmed.starts_with("autonomi://folder-marker/")
     }
 
     #[flutter_rust_bridge::frb(ignore)]
     fn normalize_manifest_datamap(raw: &str) -> String {
         let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed == "spooled" {
-            "spooled".to_string()
-        } else if trimmed.starts_with("autonomi://")
+        if trimmed.is_empty()
+            || trimmed == "spooled"
             || trimmed.starts_with("enc:")
             || trimmed.starts_with("raw:")
+            || trimmed.starts_with("autonomi://datamap/")
+            || trimmed.starts_with("autonomi://folder-marker/")
         {
-            trimmed.to_string()
+            "spooled".to_string()
+        } else if trimmed.starts_with("autonomi://") {
+            if Self::is_committed_datamap(trimmed) {
+                trimmed.to_string()
+            } else {
+                "spooled".to_string()
+            }
         } else {
-            format!("autonomi://{}", trimmed)
+            let candidate = format!("autonomi://{}", trimmed);
+            if Self::is_committed_datamap(&candidate) {
+                candidate
+            } else {
+                "spooled".to_string()
+            }
         }
     }
 
@@ -1863,7 +1872,7 @@ impl S3nomiSession {
             encrypted_bytes,
             is_sync,
         )?;
-        let data_map = if !res.data_map.is_empty() {
+        let data_map = if Self::is_committed_datamap(&res.data_map) {
             res.data_map
         } else {
             "spooled".to_string()
@@ -2756,7 +2765,7 @@ mod tests {
                         {
                             vec![
                                 ("etag", "\"mock-etag\""),
-                                ("x-amz-meta-datamap", "autonomi://datamap/mock"),
+                                ("x-amz-meta-datamap", "autonomi://{\"chunks\":[\"mock\"]}"),
                             ]
                         } else {
                             vec![("etag", "\"mock-etag\"")]
@@ -2982,7 +2991,7 @@ mod tests {
             key: "test.bin".to_string(),
             size_bytes: 1024,
             last_modified_epoch_ms: 100,
-            data_map: "autonomi://datamap/test".to_string(),
+            data_map: "autonomi://{\"chunks\":[\"test\"]}".to_string(),
             batch_offset: 0,
             file_length: 1024,
         };
@@ -3123,7 +3132,7 @@ mod tests {
             key: "welcome_package.bin".to_string(),
             size_bytes: 65536,
             last_modified_epoch_ms: 1775800000000,
-            data_map: "autonomi://datamap/89f2a4b0c1e87d3a24b1".to_string(),
+            data_map: "autonomi://{\"chunks\":[\"89f2a4b0c1e87d3a24b1\"]}".to_string(),
             batch_offset: 0,
             file_length: 65536,
         };
@@ -3393,7 +3402,11 @@ mod tests {
         assert!(is_endpoint_secure("http://127.0.0.1:8080"));
         assert!(is_endpoint_secure("http://localhost:9120"));
         assert!(is_endpoint_secure("http://[::1]:8080"));
-        assert!(is_endpoint_secure("http://::1:8080"));
+        assert!(is_endpoint_secure("http://[::1]"));
+        assert!(is_endpoint_secure("http://[::1]/path"));
+        // Unbracketed ::1 is invalid per RFC 3986 and must be rejected
+        assert!(!is_endpoint_secure("http://::1:8080"));
+        assert!(!is_endpoint_secure("http://::1"));
         assert!(!is_endpoint_secure("http://remote.insecure.gateway.org:8080"));
         assert!(!is_endpoint_secure("http://127.0.0.1.attacker.com"));
         assert!(!is_endpoint_secure("http://localhost.attacker.com:80"));
@@ -4294,7 +4307,7 @@ mod tests {
             key: k.into(),
             size_bytes: size,
             last_modified_epoch_ms: 1000,
-            data_map: format!("autonomi://datamap/{k}"),
+            data_map: format!("autonomi://{{\"key\":\"{k}\"}}"),
             batch_offset: 0,
             file_length: size,
         };
@@ -4397,7 +4410,7 @@ mod tests {
             key: "dup.bin".into(),
             size_bytes: 100,
             last_modified_epoch_ms: 10,
-            data_map: "autonomi://datamap/old".into(),
+            data_map: "autonomi://{\"v\":\"old\"}".into(),
             batch_offset: 0,
             file_length: 100,
         });
@@ -4405,7 +4418,7 @@ mod tests {
             key: "dup.bin".into(),
             size_bytes: 250,
             last_modified_epoch_ms: 20,
-            data_map: "autonomi://datamap/new".into(),
+            data_map: "autonomi://{\"v\":\"new\"}".into(),
             batch_offset: 0,
             file_length: 250,
         });
@@ -4420,7 +4433,7 @@ mod tests {
                 key: "dup.bin".into(),
                 size_bytes: 512,
                 last_modified_epoch_ms: 30,
-                data_map: "autonomi://datamap/new2".into(),
+                data_map: "autonomi://{\"v\":\"new2\"}".into(),
                 batch_offset: 0,
                 file_length: 512,
             }],
@@ -4435,7 +4448,7 @@ mod tests {
             key: "dup.bin".into(),
             size_bytes: 1024,
             last_modified_epoch_ms: 40,
-            data_map: "autonomi://datamap/new3".into(),
+            data_map: "autonomi://{\"v\":\"new3\"}".into(),
             batch_offset: 0,
             file_length: 1024,
         }]);
@@ -4558,7 +4571,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             key: "  ///docs/readme.txt  ".into(),
             size_bytes: 12,
             last_modified_epoch_ms: 1000,
-            data_map: "autonomi://datamap/norm".into(),
+            data_map: "autonomi://{\"chunks\":[\"norm\"]}".into(),
             batch_offset: 0,
             file_length: 12,
         });
@@ -4657,7 +4670,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
                     let _ = reader.read_exact(&mut body);
                     if step == 0 {
                         stored_body = body;
-                        let resp = "HTTP/1.1 200 OK\r\nETag: \"etag-he\"\r\nx-amz-meta-datamap: autonomi://datamap/he\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let resp = "HTTP/1.1 200 OK\r\nETag: \"etag-he\"\r\nx-amz-meta-datamap: autonomi://{\"chunks\":[\"he\"]}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                         let _ = stream.write_all(resp.as_bytes());
                     } else {
                         let resp = format!(
@@ -4752,7 +4765,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
                 key: "  /folder/file.txt  ".into(),
                 size_bytes: 42,
                 last_modified_epoch_ms: 100,
-                data_map: "autonomi://datamap/confirmed".into(),
+                data_map: "autonomi://{\"chunks\":[\"confirmed\"]}".into(),
                 batch_offset: 12,
                 file_length: 42,
             }],
@@ -4764,7 +4777,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         assert_eq!(empty_bucket_session.list_objects()[0].key, "folder/file.txt");
         assert_eq!(
             empty_bucket_session.list_objects()[0].data_map,
-            "autonomi://datamap/confirmed"
+            "autonomi://{\"chunks\":[\"confirmed\"]}"
         );
 
         empty_bucket_session.begin_object_sync();
@@ -4773,7 +4786,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
                 key: "  /folder/file.txt  ".into(),
                 size_bytes: 84,
                 last_modified_epoch_ms: 200,
-                data_map: "autonomi://datamap/confirmed2".into(),
+                data_map: "autonomi://{\"chunks\":[\"confirmed2\"]}".into(),
                 batch_offset: 0,
                 file_length: 84,
             },
@@ -4831,7 +4844,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
                         let body = &buf[idx + 4..n];
                         *stored_clone.lock().unwrap() = body.to_vec();
                     }
-                    let resp = "HTTP/1.1 200 OK\r\nETag: \"etag-empty\"\r\nx-amz-meta-datamap: autonomi://datamap/empty\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let resp = "HTTP/1.1 200 OK\r\nETag: \"etag-empty\"\r\nx-amz-meta-datamap: autonomi://{\"chunks\":[\"empty\"]}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                     let _ = stream.write_all(resp.as_bytes());
                 } else {
                     let body = stored_clone.lock().unwrap().clone();
@@ -4896,7 +4909,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
     #[test]
     fn test_list_objects_and_sync_preserve_spooled_state_for_head_polling() {
         let list_buckets_xml = r#"<ListAllMyBucketsResult><Buckets><Bucket><Name>test-bucket</Name></Bucket></Buckets></ListAllMyBucketsResult>"#;
-        let list_xml = r#"<ListBucketResult><Contents><Key>still_spooled.dat</Key><Size>128</Size><ETag>"e-spool"</ETag></Contents><Contents><Key>enc_committed.dat</Key><Size>256</Size><ETag>"e-enc"</ETag></Contents><Contents><Key>remote_discovered.dat</Key><Size>512</Size><ETag>"e-rem"</ETag></Contents></ListBucketResult>"#;
+        let list_xml = r#"<ListBucketResult><Contents><Key>still_spooled.dat</Key><Size>128</Size><ETag>"e-spool"</ETag></Contents><Contents><Key>already_committed.dat</Key><Size>256</Size><ETag>"e-comm"</ETag></Contents><Contents><Key>remote_discovered.dat</Key><Size>512</Size><ETag>"e-rem"</ETag></Contents></ListBucketResult>"#;
 
         let (ep, _tx) = crate::s3_client::tests::spawn_mock_s3_server(vec![
             // 1. PUT sync without x-amz-meta-datamap header -> must record "spooled", not fake URI
@@ -4907,23 +4920,23 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             (200, vec![], list_xml.as_bytes().to_vec()),
             // 4. sync_from_gateway: collect_datamap_updates HEAD for still_spooled.dat (still no header)
             (200, vec![("etag", "\"e-spool\"")], vec![]),
-            // 5. Subsequent update_pending_datamaps: HEAD for still_spooled.dat -> now committed with enc:
+            // 5. Subsequent update_pending_datamaps: HEAD for still_spooled.dat -> now committed with autonomi://
             (
                 200,
                 vec![
                     ("etag", "\"e-spool\""),
-                    ("x-amz-meta-datamap", "enc:9f8e7d6c5b4a"),
+                    ("x-amz-meta-datamap", "autonomi://{\"chunks\":[\"9f8e7d6c5b4a\"]}"),
                     ("x-amz-meta-batch-offset", "64"),
                     ("x-amz-meta-file-length", "128"),
                 ],
                 vec![],
             ),
-            // 6. Subsequent update_pending_datamaps: HEAD for remote_discovered.dat -> committed with raw:
+            // 6. Subsequent update_pending_datamaps: HEAD for remote_discovered.dat -> committed with autonomi://
             (
                 200,
                 vec![
                     ("etag", "\"e-rem\""),
-                    ("x-amz-meta-datamap", "raw:1a2b3c4d5e6f"),
+                    ("x-amz-meta-datamap", "autonomi://{\"chunks\":[\"1a2b3c4d5e6f\"]}"),
                     ("x-amz-meta-batch-offset", "128"),
                     ("x-amz-meta-file-length", "512"),
                 ],
@@ -4946,26 +4959,26 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             .unwrap();
         assert_eq!(uploaded.data_map, "spooled");
 
-        // Pre-populate an object committed with an "enc:" coordinate
+        // Pre-populate an object committed with a genuine "autonomi://" coordinate
         session.add_object(ObjectMetadata {
-            key: "enc_committed.dat".into(),
+            key: "already_committed.dat".into(),
             size_bytes: 256,
             last_modified_epoch_ms: 1000,
-            data_map: "enc:already_committed_hex".into(),
+            data_map: "autonomi://{\"chunks\":[\"already_committed_hex\"]}".into(),
             batch_offset: 32,
             file_length: 256,
         });
 
-        // 2. sync_from_gateway runs ListObjectsV2; must NOT overwrite "spooled" or "enc:..." with fake URIs
+        // 2. sync_from_gateway runs ListObjectsV2; must NOT overwrite "spooled" or committed "autonomi://..." with fake URIs
         let total = session.sync_from_gateway().unwrap();
         assert_eq!(total, 3);
 
         let objs = session.list_objects();
         let spooled_obj = objs.iter().find(|o| o.key == "still_spooled.dat").unwrap();
-        let enc_obj = objs.iter().find(|o| o.key == "enc_committed.dat").unwrap();
+        let comm_obj = objs.iter().find(|o| o.key == "already_committed.dat").unwrap();
         let rem_obj = objs.iter().find(|o| o.key == "remote_discovered.dat").unwrap();
         assert_eq!(spooled_obj.data_map, "spooled");
-        assert_eq!(enc_obj.data_map, "enc:already_committed_hex");
+        assert_eq!(comm_obj.data_map, "autonomi://{\"chunks\":[\"already_committed_hex\"]}");
         assert_eq!(rem_obj.data_map, "spooled");
 
         // 3. Streamed page sync (apply_object_page) with empty/spooled data_map also preserves state
@@ -4980,7 +4993,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
                 file_length: 128,
             },
             ObjectMetadata {
-                key: "enc_committed.dat".into(),
+                key: "already_committed.dat".into(),
                 size_bytes: 256,
                 last_modified_epoch_ms: 2000,
                 data_map: String::new(),
@@ -4998,15 +5011,15 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         ]);
         session.finish_object_sync(true);
 
-        // 4. Subsequent HEAD polling resolves both pending objects (and skips enc_committed.dat)
+        // 4. Subsequent HEAD polling resolves both pending objects (and skips already_committed.dat)
         let updated_count = session.update_pending_datamaps().unwrap();
         assert_eq!(updated_count, 2);
 
         let objs_after = session.list_objects();
         let spooled_after = objs_after.iter().find(|o| o.key == "still_spooled.dat").unwrap();
-        let enc_after = objs_after.iter().find(|o| o.key == "enc_committed.dat").unwrap();
+        let comm_after = objs_after.iter().find(|o| o.key == "already_committed.dat").unwrap();
         let rem_after = objs_after.iter().find(|o| o.key == "remote_discovered.dat").unwrap();
-        assert_eq!(enc_after.data_map, "enc:already_committed_hex");
+        assert_eq!(comm_after.data_map, "autonomi://{\"chunks\":[\"already_committed_hex\"]}");
         let mut resolved = vec![
             (spooled_after.data_map.as_str(), spooled_after.batch_offset),
             (rem_after.data_map.as_str(), rem_after.batch_offset),
@@ -5014,7 +5027,10 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         resolved.sort_unstable();
         assert_eq!(
             resolved,
-            vec![("enc:9f8e7d6c5b4a", 64), ("raw:1a2b3c4d5e6f", 128)]
+            vec![
+                ("autonomi://{\"chunks\":[\"1a2b3c4d5e6f\"]}", 128),
+                ("autonomi://{\"chunks\":[\"9f8e7d6c5b4a\"]}", 64),
+            ]
         );
     }
 
@@ -5105,7 +5121,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             key: "stale_ghost.bin".into(),
             size_bytes: 10,
             last_modified_epoch_ms: 1,
-            data_map: "autonomi://datamap/ghost".into(),
+            data_map: "autonomi://{\"chunks\":[\"ghost\"]}".into(),
             batch_offset: 0,
             file_length: 10,
         });
@@ -5125,7 +5141,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             key: "local_cached.bin".into(),
             size_bytes: 64,
             last_modified_epoch_ms: 100,
-            data_map: "autonomi://datamap/local".into(),
+            data_map: "autonomi://{\"chunks\":[\"local\"]}".into(),
             batch_offset: 0,
             file_length: 64,
         });
@@ -5493,6 +5509,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
 
         assert_eq!(S3nomiSession::normalize_manifest_datamap(""), "spooled");
         assert_eq!(S3nomiSession::normalize_manifest_datamap("spooled"), "spooled");
+        assert_eq!(S3nomiSession::normalize_manifest_datamap("autonomi://"), "spooled");
         assert_eq!(
             S3nomiSession::normalize_manifest_datamap("{\"chunks\":[\"c1\"]}"),
             "autonomi://{\"chunks\":[\"c1\"]}"
@@ -5503,12 +5520,28 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         );
         assert_eq!(
             S3nomiSession::normalize_manifest_datamap("enc:deadbeef"),
-            "enc:deadbeef"
+            "spooled"
         );
         assert_eq!(
             S3nomiSession::normalize_manifest_datamap("raw:cafebabe"),
-            "raw:cafebabe"
+            "spooled"
         );
+        assert_eq!(
+            S3nomiSession::normalize_manifest_datamap("autonomi://datamap/legacy"),
+            "spooled"
+        );
+        assert_eq!(
+            S3nomiSession::normalize_manifest_datamap("autonomi://folder-marker/legacy"),
+            "spooled"
+        );
+        assert!(S3nomiSession::is_committed_datamap("autonomi://{\"chunks\":[\"c1\"]}"));
+        assert!(!S3nomiSession::is_committed_datamap(""));
+        assert!(!S3nomiSession::is_committed_datamap("spooled"));
+        assert!(!S3nomiSession::is_committed_datamap("autonomi://"));
+        assert!(!S3nomiSession::is_committed_datamap("enc:deadbeef"));
+        assert!(!S3nomiSession::is_committed_datamap("raw:cafebabe"));
+        assert!(!S3nomiSession::is_committed_datamap("autonomi://datamap/legacy"));
+        assert!(!S3nomiSession::is_committed_datamap("autonomi://folder-marker/legacy"));
 
         let request_log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let log_clone = Arc::clone(&request_log);
@@ -5682,7 +5715,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             key: "folder1/nested.bin".into(),
             size_bytes: 512,
             last_modified_epoch_ms: 200,
-            data_map: "autonomi://datamap/nested".into(),
+            data_map: "autonomi://{\"chunks\":[\"nested\"]}".into(),
             batch_offset: 0,
             file_length: 512,
         });
@@ -5941,7 +5974,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             key: "secret.bin".into(),
             size_bytes: 16,
             last_modified_epoch_ms: 100,
-            data_map: "autonomi://datamap/1".into(),
+            data_map: "autonomi://{\"chunks\":[\"1\"]}".into(),
             batch_offset: 0,
             file_length: 16,
         });
@@ -6052,7 +6085,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             key: "docs/file.txt".into(),
             size_bytes: 128,
             last_modified_epoch_ms: 1000,
-            data_map: "autonomi://datamap/existing".into(),
+            data_map: "autonomi://{\"chunks\":[\"existing\"]}".into(),
             batch_offset: 0,
             file_length: 128,
         });
@@ -6190,6 +6223,83 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             .delete_bucket("vault-2".into())
             .unwrap_err()
             .contains("not secure"));
+
+        // Unbracketed ::1 endpoint must also be rejected as insecure per RFC 3986
+        session.update_config(ConnectionConfig {
+            endpoint: "http://::1:8080".into(),
+            tenant: "t".into(),
+            bucket: "vault-2".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: "UnitVaultPassphrase!2026".into(),
+        });
+        assert!(session
+            .upload_object("new.bin".into(), vec![1, 2, 3])
+            .unwrap_err()
+            .contains("not secure"));
+        assert!(session.fetch_pending_datamaps().is_empty());
+    }
+
+    #[test]
+    fn test_legacy_datamap_prefixes_are_rejected_and_polled_until_real_autonomi_uri() {
+        let manifest_legacy = br#"[
+            {"key":"item_enc.bin","size":64,"etag":"\"e1\"","datamap":"enc:deadbeef","batch_offset":0,"file_length":64},
+            {"key":"item_raw.bin","size":64,"etag":"\"e2\"","datamap":"raw:cafebabe","batch_offset":0,"file_length":64},
+            {"key":"item_dm.bin","size":64,"etag":"\"e3\"","datamap":"autonomi://datamap/legacy","batch_offset":0,"file_length":64},
+            {"key":"item_fm.bin","size":64,"etag":"\"e4\"","datamap":"autonomi://folder-marker/legacy","batch_offset":0,"file_length":64}
+        ]"#;
+        let manifest_committed = br#"[
+            {"key":"item_enc.bin","size":64,"etag":"\"e1\"","datamap":"{\"chunks\":[\"c1\"]}","batch_offset":16,"file_length":64},
+            {"key":"item_raw.bin","size":64,"etag":"\"e2\"","datamap":"autonomi://{\"chunks\":[\"c2\"]}","batch_offset":32,"file_length":64},
+            {"key":"item_dm.bin","size":64,"etag":"\"e3\"","datamap":"{\"chunks\":[\"c3\"]}","batch_offset":48,"file_length":64},
+            {"key":"item_fm.bin","size":64,"etag":"\"e4\"","datamap":"{\"chunks\":[]}","batch_offset":0,"file_length":0}
+        ]"#;
+
+        let (ep, _tx) = crate::s3_client::tests::spawn_mock_s3_server(vec![
+            // 1. PUT returning legacy enc: header -> downgraded to "spooled"
+            (200, vec![("etag", "\"e1\""), ("x-amz-meta-datamap", "enc:deadbeef")], vec![]),
+            // 2. PUT returning legacy raw: header -> downgraded to "spooled"
+            (200, vec![("etag", "\"e2\""), ("x-amz-meta-datamap", "raw:cafebabe")], vec![]),
+            // 3. PUT returning legacy autonomi://datamap/ header -> downgraded to "spooled"
+            (200, vec![("etag", "\"e3\""), ("x-amz-meta-datamap", "autonomi://datamap/legacy")], vec![]),
+            // 4. PUT returning legacy autonomi://folder-marker/ header -> downgraded to "spooled"
+            (200, vec![("etag", "\"e4\""), ("x-amz-meta-datamap", "autonomi://folder-marker/legacy")], vec![]),
+            // 5. First manifest poll returns legacy prefixes -> 0 updates applied
+            (200, vec![("content-type", "application/json")], manifest_legacy.to_vec()),
+            // 6. Second manifest poll returns real DataMap JSON -> all 4 objects transition to autonomi://
+            (200, vec![("content-type", "application/json")], manifest_committed.to_vec()),
+        ]);
+
+        let mut session = S3nomiSession::new(ConnectionConfig {
+            endpoint: ep,
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            bucket: "legacy-test-bucket".into(),
+            passphrase: "UnitVaultPassphrase!2026".into(),
+            ..ConnectionConfig::default_config()
+        });
+
+        for key in ["item_enc.bin", "item_raw.bin", "item_dm.bin", "item_fm.bin"] {
+            let meta = session
+                .upload_object_sync(key.into(), b"payload".to_vec())
+                .unwrap();
+            assert_eq!(
+                meta.data_map, "spooled",
+                "Legacy datamap header for {key} must be normalized to spooled"
+            );
+        }
+
+        // First poll: manifest contains legacy prefixes -> none considered committed
+        assert_eq!(session.update_pending_datamaps().unwrap(), 0);
+        for obj in session.list_objects() {
+            assert_eq!(obj.data_map, "spooled");
+        }
+
+        // Second poll: manifest contains real DataMap JSON -> all 4 transition to autonomi://
+        assert_eq!(session.update_pending_datamaps().unwrap(), 4);
+        for obj in session.list_objects() {
+            assert!(obj.data_map.starts_with("autonomi://{\"chunks\":"));
+        }
     }
 }
 

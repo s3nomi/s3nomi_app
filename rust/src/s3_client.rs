@@ -1620,7 +1620,7 @@ pub(crate) mod tests {
         let (ep, _tx) = spawn_mock_s3_server(vec![
             (200, vec![
                 ("etag", "\"etag-head-1\""),
-                ("x-amz-meta-datamap", "autonomi://datamap/head123"),
+                ("x-amz-meta-datamap", "autonomi://{\"chunks\":[\"head123\"]}"),
                 ("x-amz-meta-batch-offset", "4096"),
                 ("x-amz-meta-file-length", "8192"),
             ], vec![]),
@@ -1634,7 +1634,7 @@ pub(crate) mod tests {
         let head1 = client.head_object("bucket1", "doc.pdf").unwrap();
         assert_eq!(head1.key, "doc.pdf");
         assert_eq!(head1.etag, "etag-head-1");
-        assert_eq!(head1.data_map, "autonomi://datamap/head123");
+        assert_eq!(head1.data_map, "autonomi://{\"chunks\":[\"head123\"]}");
         assert_eq!(head1.batch_offset, 4096);
         assert_eq!(head1.file_length, 8192);
 
