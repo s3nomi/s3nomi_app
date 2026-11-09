@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'payload.dart';
 
-// These functions are ignored because they are not marked as `pub`: `adjust_local_quota_delta`, `apply_metrics_status`, `collect_datamap_updates_via_head`, `collect_datamap_updates`, `effective_metrics_token`, `extract_metric_val`, `extract_tenant_metric_bytes`, `extract_tenant_quota_bytes`, `fetch_metrics_into_snapshot`, `is_committed_datamap`, `local_multi_bucket_used_bytes`, `normalize_folder_prefix`, `normalize_manifest_datamap`, `stream_gateway_objects_inner`, `switch_active_bucket`, `upload_payload_internal`
+// These functions are ignored because they are not marked as `pub`: `adjust_local_quota_delta`, `apply_metrics_status`, `collect_datamap_updates_via_head`, `collect_datamap_updates`, `effective_metrics_token`, `extract_metric_val`, `extract_tenant_metric_bytes`, `extract_tenant_quota_bytes`, `fetch_metrics_into_snapshot`, `is_committed_datamap`, `is_pid_alive`, `local_multi_bucket_used_bytes`, `normalize_folder_prefix`, `normalize_manifest_datamap`, `pid_uses_run_dir`, `stream_gateway_objects_inner`, `switch_active_bucket`, `terminate_existing_server_for_dir`, `upload_payload_internal`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `delete_folder`, `delete_objects_batch`, `fetch_gateway_snapshot`, `find_s3nomi_binary`, `sync_from_gateway`, `update_pending_datamaps`
 
@@ -100,20 +100,6 @@ bool shutdownAndCleanupLocalServer({required int port, required int pid}) =>
       port: port,
       pid: pid,
     );
-
-Future<ObjectMetadata> putObjectSync({
-  required String endpoint,
-  required String bucket,
-  required String key,
-  required BigInt payloadLen,
-  required String blake3Hash,
-}) => RustLib.instance.api.crateApiClientPutObjectSync(
-  endpoint: endpoint,
-  bucket: bucket,
-  key: key,
-  payloadLen: payloadLen,
-  blake3Hash: blake3Hash,
-);
 
 Future<LocalServerInfo> startLocalS3NomiGateway({
   required int port,
@@ -239,12 +225,6 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// Snapshot of what is needed to stream the current bucket's listing. Owned, so
   /// the stream does not hold a lock on the session while pages are applied.
   GatewayListSource objectStreamSource();
-
-  Future<ObjectMetadata> putObjectSync({
-    required String key,
-    required BigInt payloadLen,
-    required String blake3Hash,
-  });
 
   /// Local-state phase of a folder delete; fast, so the write lock is held briefly.
   /// Returns the number of local objects removed.

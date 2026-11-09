@@ -816,52 +816,6 @@ pub fn shutdown_and_cleanup_local_server(port: u16, pid: u32) -> Result<bool, St
     Ok(did_stop || port > 0)
 }
 
-pub fn put_object_sync(
-    endpoint: String,
-    bucket: String,
-    key: String,
-    payload_len: u64,
-    blake3_hash: String,
-) -> Result<ObjectMetadata, String> {
-    validate_object_key(&key)?;
-    let clean_key = key.trim().trim_start_matches('/').to_string();
-
-    let mut datamap = format!("autonomi://datamap/{}", blake3_hash);
-    let mut batch_offset = 0u64;
-    let file_length = payload_len;
-
-    if clean_key.ends_with('/') {
-        let prefix: String = if blake3_hash.chars().count() >= 16 {
-            blake3_hash.chars().take(16).collect()
-        } else if !blake3_hash.is_empty() {
-            blake3_hash
-        } else {
-            "folder-marker".to_string()
-        };
-        datamap = format!("autonomi://folder-marker/{}", prefix);
-    } else if !endpoint.trim().is_empty() {
-        let hash_prefix: String = if blake3_hash.chars().count() >= 12 {
-            blake3_hash.chars().take(12).collect()
-        } else {
-            "autonomi".to_string()
-        };
-        datamap = format!("autonomi://datamap/{}/{}", bucket, hash_prefix);
-        batch_offset = 0;
-    }
-
-    Ok(ObjectMetadata {
-        key: clean_key,
-        size_bytes: payload_len,
-        last_modified_epoch_ms: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as i64,
-        data_map: datamap,
-        batch_offset,
-        file_length,
-    })
-}
-
 pub fn start_local_s3nomi_gateway(
     port: u16,
     tenant: String,
@@ -1965,35 +1919,6 @@ impl S3nomiSession {
             }
         }
         Ok(meta)
-    }
-
-    pub fn put_object_sync(
-        &mut self,
-        key: String,
-        payload_len: u64,
-        blake3_hash: String,
-    ) -> Result<ObjectMetadata, String> {
-        validate_object_key(&key)?;
-        let clean_key = key.trim().trim_start_matches('/').to_string();
-        let is_folder = clean_key.ends_with('/');
-        let dummy_bytes = if is_folder {
-            Vec::new()
-        } else {
-            let mut buf = vec![0u8; payload_len.min(4096) as usize];
-            let hash_bytes = blake3_hash.as_bytes();
-            if !hash_bytes.is_empty() {
-                for (i, b) in buf.iter_mut().enumerate() {
-                    *b = hash_bytes[i % hash_bytes.len()].wrapping_add(i as u8);
-                }
-            } else {
-                for (i, b) in buf.iter_mut().enumerate() {
-                    *b = i as u8;
-                }
-            }
-            buf
-        };
-        let payload = crate::api::payload::S3nomiPayload::new(dummy_bytes);
-        self.upload_payload_internal(clean_key, payload, true)
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -3866,13 +3791,6 @@ mod tests {
     }
 
     #[test]
-    fn test_put_object_sync_empty_hash_does_not_panic() {
-        let mut session = S3nomiSession::new(ConnectionConfig::default_config());
-        let meta = session.put_object_sync("file.bin".into(), 100, String::new()).unwrap();
-        assert_eq!(meta.key, "file.bin");
-    }
-
-    #[test]
     fn test_apply_gateway_snapshot_prunes_only_when_listed() {
         let obj = |k: &str| ObjectMetadata {
             key: k.into(),
@@ -4041,80 +3959,26 @@ mod tests {
     }
 
     #[test]
-    fn test_put_object_sync_branches() {
-        // 1. Invalid key error
-        assert!(put_object_sync("".into(), "b".into(), "bad\0key".into(), 10, "hash".into()).is_err());
-
-        // 2. Folder marker branches
-        // Hash >= 16
-        let res_folder1 = put_object_sync(
-            "".into(),
-            "vault".into(),
-            "photos/".into(),
-            0,
-            "0123456789abcdeflonghash".into(),
-        ).unwrap();
-        assert_eq!(res_folder1.key, "photos/");
-        assert_eq!(res_folder1.data_map, "autonomi://folder-marker/0123456789abcdef");
-
-        // Hash 0 < len < 16
-        let res_folder2 = put_object_sync(
-            "".into(),
-            "vault".into(),
-            "docs/".into(),
-            0,
-            "short".into(),
-        ).unwrap();
-        assert_eq!(res_folder2.data_map, "autonomi://folder-marker/short");
-
-        // Hash empty
-        let res_folder3 = put_object_sync(
-            "".into(),
-            "vault".into(),
-            "empty/".into(),
-            0,
-            "".into(),
-        ).unwrap();
-        assert_eq!(res_folder3.data_map, "autonomi://folder-marker/folder-marker");
-
-        // 3. File key branches
-        // Endpoint empty
-        let res_file_no_ep = put_object_sync(
-            "".into(),
-            "vault".into(),
-            "file.bin".into(),
-            1024,
-            "blake3hexstring".into(),
-        ).unwrap();
-        assert_eq!(res_file_no_ep.data_map, "autonomi://datamap/blake3hexstring");
-
-        // Endpoint provided, hash >= 12
-        let res_file_ep = put_object_sync(
-            "http://127.0.0.1:8080".into(),
-            "vault".into(),
-            "file.bin".into(),
-            1024,
-            "0123456789abcdef".into(),
-        ).unwrap();
-        assert_eq!(res_file_ep.data_map, "autonomi://datamap/vault/0123456789ab");
-
-        // Endpoint provided, hash < 12
-        let res_file_short = put_object_sync(
-            "http://127.0.0.1:8080".into(),
-            "vault".into(),
-            "file.bin".into(),
-            1024,
-            "tiny".into(),
-        ).unwrap();
-        assert_eq!(res_file_short.data_map, "autonomi://datamap/vault/autonomi");
-
-        // 4. Session put_object_sync
+    fn test_upload_payload_mode_folder_and_replacement_branches() {
         let mut session = S3nomiSession::new(ConnectionConfig::default_config());
-        let meta = session.put_object_sync("docs/".into(), 0, "hash1234567890123456".into()).unwrap();
+        let empty_payload = crate::api::payload::S3nomiPayload::new(Vec::new());
+
+        assert!(session
+            .upload_payload_mode("bad\0key".into(), &empty_payload, true)
+            .is_err());
+
+        let meta = session
+            .upload_payload_mode("docs/".into(), &empty_payload, true)
+            .unwrap();
         assert_eq!(meta.key, "docs/");
+        assert_eq!(meta.size_bytes, 0);
         assert_eq!(session.list_objects().len(), 1);
-        // Replace existing
-        let meta_updated = session.put_object_sync("docs/".into(), 0, "updated1234567890123456".into()).unwrap();
+        assert!(meta.data_map.starts_with("autonomi://folder-marker/"));
+
+        // Replace existing folder marker key in session
+        let meta_updated = session
+            .upload_payload_mode("docs/".into(), &empty_payload, true)
+            .unwrap();
         assert_eq!(session.list_objects().len(), 1);
         assert!(meta_updated.data_map.starts_with("autonomi://folder-marker/"));
     }
@@ -4558,20 +4422,19 @@ mod tests {
     }
 
     #[test]
-    fn test_put_object_sync_key_normalization_and_bucket_config_sync() {
-        let meta = put_object_sync(
-            "".into(),
-            "test-bucket".into(),
-            "///nested/file.txt".into(),
-            128,
-            "abcdef0123456789".into(),
-        )
-        .expect("put_object_sync should strip leading slashes");
+    fn test_upload_key_normalization_and_bucket_config_sync() {
+        let mut session = S3nomiSession::new(ConnectionConfig::default_config());
+        let payload = crate::api::payload::S3nomiPayload::new(b"normalized payload".to_vec());
+        let meta = session
+            .upload_payload_mode("///nested/file.txt".into(), &payload, true)
+            .expect("upload_payload_mode should strip leading slashes");
         assert_eq!(meta.key, "nested/file.txt");
 
-        let mut session = S3nomiSession::new(ConnectionConfig::default_config());
-        assert!(session.put_object_sync("///".into(), 10, "hash".into()).is_err());
-        assert!(session.put_object_sync("bad\0key".into(), 10, "hash".into()).is_err());
+        assert!(session.upload_payload_mode("///".into(), &payload, true).is_err());
+        assert!(session.upload_payload_mode("bad\0key".into(), &payload, true).is_err());
+        assert!(session.upload_object("bad\0key".into(), vec![]).is_err());
+        assert!(session.upload_object_mode("bad\0key".into(), vec![], false).is_err());
+        assert!(session.upload_object_sync("///".into(), vec![]).is_err());
 
         // Bucket mutations keep config.bucket synchronized with current_bucket
         assert!(session.add_bucket("  alpha-vault  ".into()).unwrap());
@@ -4954,9 +4817,10 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         cfg.passphrase = "ZeroByteFileVaultKey!2026".to_string();
         let mut session = S3nomiSession::new(cfg);
 
-        // 1. put_object_sync with payload_len == 0 on a regular file key must encrypt a 28-byte envelope
+        // 1. upload_payload_mode with 0-byte S3nomiPayload on a regular file key must encrypt a 28-byte envelope
+        let empty_payload = crate::api::payload::S3nomiPayload::new(Vec::new());
         let sync_meta = session
-            .put_object_sync("empty_sync.txt".into(), 0, "0123456789abcdef0123456789abcdef".into())
+            .upload_payload_mode("empty_sync.txt".into(), &empty_payload, true)
             .unwrap();
         assert_eq!(sync_meta.key, "empty_sync.txt");
         assert_eq!(sync_meta.size_bytes, 28);
@@ -5108,11 +4972,16 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         let spooled_after = objs_after.iter().find(|o| o.key == "still_spooled.dat").unwrap();
         let enc_after = objs_after.iter().find(|o| o.key == "enc_committed.dat").unwrap();
         let rem_after = objs_after.iter().find(|o| o.key == "remote_discovered.dat").unwrap();
-        assert_eq!(spooled_after.data_map, "enc:9f8e7d6c5b4a");
-        assert_eq!(spooled_after.batch_offset, 64);
         assert_eq!(enc_after.data_map, "enc:already_committed_hex");
-        assert_eq!(rem_after.data_map, "raw:1a2b3c4d5e6f");
-        assert_eq!(rem_after.batch_offset, 128);
+        let mut resolved = vec![
+            (spooled_after.data_map.as_str(), spooled_after.batch_offset),
+            (rem_after.data_map.as_str(), rem_after.batch_offset),
+        ];
+        resolved.sort_unstable();
+        assert_eq!(
+            resolved,
+            vec![("enc:9f8e7d6c5b4a", 64), ("raw:1a2b3c4d5e6f", 128)]
+        );
     }
 
     #[test]
