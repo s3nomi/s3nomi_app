@@ -25,7 +25,7 @@ void main() {
   group('Right-Click Context Menus & Folder Download Tests', () {
     testWidgets('Folder right-click displays Open, Download, and Delete menu options', (tester) async {
       final session = S3NomiSession(config: mockServer.config());
-      session.createFolder(folderPath: 'documents/');
+      await tester.runAsync(() => session.createFolder(folderPath: 'documents/'));
 
       await tester.pumpWidget(
         MaterialApp(
@@ -65,7 +65,7 @@ void main() {
 
     testWidgets('Folder context menu Delete Folder deletes folder', (tester) async {
       final session = S3NomiSession(config: mockServer.config());
-      session.createFolder(folderPath: 'to_delete/');
+      await tester.runAsync(() => session.createFolder(folderPath: 'to_delete/'));
 
       await tester.pumpWidget(
         MaterialApp(
@@ -101,7 +101,7 @@ void main() {
 
     testWidgets('Folder deletion confirmation dialog Cancel keeps folder intact', (tester) async {
       final session = S3NomiSession(config: mockServer.config());
-      session.createFolder(folderPath: 'keep_folder/');
+      await tester.runAsync(() => session.createFolder(folderPath: 'keep_folder/'));
 
       await tester.pumpWidget(
         MaterialApp(
@@ -140,7 +140,7 @@ void main() {
 
     testWidgets('Folder deletion displays progress bar, status, and completion feedback without freezing UI', (tester) async {
       final session = S3NomiSession(config: mockServer.config());
-      session.createFolder(folderPath: 'big_folder/');
+      await tester.runAsync(() => session.createFolder(folderPath: 'big_folder/'));
       for (int i = 0; i < 20; i++) {
         mockServer.seedObject(
           session,
@@ -353,7 +353,7 @@ void main() {
       });
 
       final session = S3NomiSession(config: mockServer.config());
-      session.createFolder(folderPath: 'assets/');
+      await tester.runAsync(() => session.createFolder(folderPath: 'assets/'));
 
       await tester.pumpWidget(
         MaterialApp(
@@ -391,7 +391,7 @@ void main() {
       });
 
       final session = S3NomiSession(config: mockServer.config());
-      session.createFolder(folderPath: 'media/');
+      await tester.runAsync(() => session.createFolder(folderPath: 'media/'));
       mockServer.seedObject(
         session,
         ObjectMetadata(
@@ -472,7 +472,7 @@ void main() {
 
     testWidgets('Folder 3-dots options button opens folder context menu', (tester) async {
       final session = S3NomiSession(config: mockServer.config());
-      session.createFolder(folderPath: 'photos/');
+      await tester.runAsync(() => session.createFolder(folderPath: 'photos/'));
 
       await tester.pumpWidget(
         MaterialApp(
@@ -591,7 +591,13 @@ void main() {
       await tester.tap(find.byKey(const Key('menu_item_delete_file')));
       await tester.pumpAndSettleAsync();
       await tester.tap(find.byKey(const Key('btn_confirm_delete_file')));
-      await tester.pumpAndSettleAsync();
+      for (int i = 0; i < 30; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tester.pump(const Duration(milliseconds: 50));
+        if (find.byKey(const Key('snackbar_file_delete_error')).evaluate().isNotEmpty) {
+          break;
+        }
+      }
 
       expect(find.byKey(const Key('snackbar_file_delete_error')), findsOneWidget);
       expect(find.byKey(const Key('tile_object_0')), findsOneWidget);

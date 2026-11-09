@@ -184,9 +184,8 @@ void main() {
       await tester.enterText(find.byKey(const Key('input_new_bucket_name')), 'secondary_bucket_1');
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('btn_confirm_add_bucket')));
-      await tester.pump();
-      expect(find.byKey(const Key('snackbar_bucket_added')), findsOneWidget);
       await tester.pumpAndSettle();
+      expect(find.byKey(const Key('snackbar_bucket_added')), findsOneWidget);
       expect(session.currentBucket(), equals('secondary_bucket_1'));
       expect(find.text('confidential_document.txt'), findsNothing);
 
@@ -221,9 +220,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('dialog_delete_bucket')), findsOneWidget);
       await tester.tap(find.byKey(const Key('btn_confirm_delete_bucket')));
-      await tester.pump();
-      expect(find.byKey(const Key('snackbar_bucket_deleted')), findsOneWidget);
       await tester.pumpAndSettle();
+      expect(find.byKey(const Key('snackbar_bucket_deleted')), findsOneWidget);
       expect(session.currentBucket(), equals('driver-bucket'));
       expect(find.text('confidential_document.txt'), findsOneWidget);
 

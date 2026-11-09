@@ -115,7 +115,7 @@ void main() {
       final session = S3NomiSession(
         config: mockServer.config(bucket: 'alpha-vault'),
       );
-      session.addBucket(name: 'beta-vault');
+      await tester.runAsync(() => session.addBucket(name: 'beta-vault'));
       session.selectBucket(name: 'alpha-vault');
 
       await tester.pumpWidget(

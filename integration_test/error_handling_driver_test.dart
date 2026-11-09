@@ -46,15 +46,19 @@ void main() {
           fileLength: BigInt.from(28),
         ),
       );
-      expect(
+      await expectLater(
         () => unconfigured.createFolder(folderPath: 'unconfigured/'),
         throwsA(predicate((e) => e.toString().contains('Not connected to an S3nomi gateway'))),
       );
-      expect(
+      await expectLater(
         () => unconfigured.removeObject(index: BigInt.zero),
         throwsA(predicate((e) => e.toString().contains('Not connected to an S3nomi gateway'))),
       );
-      expect(
+      await expectLater(
+        () => unconfigured.deleteFolder(folderPrefix: 'unconfigured/'),
+        throwsA(predicate((e) => e.toString().contains('Not connected to an S3nomi gateway'))),
+      );
+      await expectLater(
         () => unconfigured.deleteBucket(name: 'unconfigured-bucket'),
         throwsA(predicate((e) => e.toString().contains('Not connected to an S3nomi gateway'))),
       );
@@ -333,6 +337,12 @@ void main() {
       await tester.tap(find.byKey(const Key('menu_item_delete_file')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('btn_confirm_delete_file')));
+      for (int i = 0; i < 30; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        if (find.byKey(const Key('snackbar_file_delete_error')).evaluate().isNotEmpty) {
+          break;
+        }
+      }
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('snackbar_file_delete_error')), findsOneWidget);

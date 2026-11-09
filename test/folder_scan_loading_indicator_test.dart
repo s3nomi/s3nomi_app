@@ -99,10 +99,12 @@ void main() {
           passphrase: 'ScanIndicatorPass!2026',
         ),
       );
-      session.addBucket(name: 'bucket-one');
-      session.addBucket(name: 'bucket-two');
-      session.selectBucket(name: 'bucket-one');
-      session.createFolder(folderPath: 'other_dir/');
+      await tester.runAsync(() async {
+        await session.addBucket(name: 'bucket-one');
+        await session.addBucket(name: 'bucket-two');
+        session.selectBucket(name: 'bucket-one');
+        await session.createFolder(folderPath: 'other_dir/');
+      });
 
       final tempDir = Directory.systemTemp.createTempSync('s3nomi_scan_scope_');
       addTearDown(() {
@@ -163,7 +165,9 @@ void main() {
 
     testWidgets('ExplorerBreadcrumbBar handles deep paths and repeated folder names without overflow or duplicate keys', (tester) async {
       final session = S3NomiSession(config: mockServer.config());
-      session.createFolder(folderPath: 'src/lib/src/components/src/deep/nested/folder/');
+      await tester.runAsync(
+        () => session.createFolder(folderPath: 'src/lib/src/components/src/deep/nested/folder/'),
+      );
 
       tester.view.physicalSize = const Size(480, 800);
       tester.view.devicePixelRatio = 1.0;
@@ -198,7 +202,7 @@ void main() {
 
     testWidgets('ConnectionView syncs active bucket on rebuild and validates bucket name and credentials on connect', (tester) async {
       final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
-      session.addBucket(name: 'synced-vault');
+      await tester.runAsync(() => session.addBucket(name: 'synced-vault'));
 
       var connectedCount = 0;
       late StateSetter setHostState;
@@ -222,7 +226,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Switch bucket externally to an underscored s3nomi bucket and trigger parent rebuild
-      session.addBucket(name: 'vault_primary');
+      await tester.runAsync(() => session.addBucket(name: 'vault_primary'));
       setHostState(() {});
       await tester.pumpAndSettle();
 
@@ -344,7 +348,7 @@ void main() {
           fileLength: BigInt.from(128),
         ),
       );
-      expect(session.addBucket(name: 'beta-bucket'), isTrue);
+      expect(await tester.runAsync(() => session.addBucket(name: 'beta-bucket')), isTrue);
       mockServer.seedObject(
         session,
         ObjectMetadata(
@@ -356,7 +360,7 @@ void main() {
           fileLength: BigInt.from(256),
         ),
       );
-      expect(session.addBucket(name: 'gamma-bucket'), isTrue);
+      expect(await tester.runAsync(() => session.addBucket(name: 'gamma-bucket')), isTrue);
       expect(session.selectBucket(name: 'alpha-bucket'), isTrue);
 
       await tester.pumpWidget(S3nomiApp(session: session));
@@ -393,9 +397,8 @@ void main() {
 
       await tester.enterText(find.byKey(const Key('input_new_bucket_name')), 'delta_bucket');
       await tester.tap(find.byKey(const Key('btn_confirm_add_bucket')));
-      await tester.pump();
-      expect(find.byKey(const Key('snackbar_bucket_added')), findsOneWidget);
       await tester.pumpAndSettleAsync();
+      expect(find.byKey(const Key('snackbar_bucket_added')), findsOneWidget);
       expect(session.currentBucket(), equals('delta_bucket'));
       expect(find.text('beta_report.pdf'), findsNothing);
 
@@ -410,9 +413,8 @@ void main() {
       await tester.tap(find.byKey(const Key('btn_delete_bucket')));
       await tester.pumpAndSettleAsync();
       await tester.tap(find.byKey(const Key('btn_confirm_delete_bucket')));
-      await tester.pump();
-      expect(find.byKey(const Key('snackbar_bucket_deleted')), findsOneWidget);
       await tester.pumpAndSettleAsync();
+      expect(find.byKey(const Key('snackbar_bucket_deleted')), findsOneWidget);
       expect(session.listBuckets().contains('delta_bucket'), isFalse);
       expect(session.currentBucket(), equals('alpha-bucket'));
       expect(find.text('alpha_secret.txt'), findsOneWidget);
@@ -433,9 +435,8 @@ void main() {
       await tester.pumpAndSettleAsync();
       expect(find.byKey(const Key('dialog_delete_bucket')), findsOneWidget);
       await tester.tap(find.byKey(const Key('btn_confirm_delete_bucket')));
-      await tester.pump();
-      expect(find.byKey(const Key('snackbar_bucket_deleted')), findsOneWidget);
       await tester.pumpAndSettleAsync();
+      expect(find.byKey(const Key('snackbar_bucket_deleted')), findsOneWidget);
       expect(session.listBuckets().contains('gamma-bucket'), isFalse);
 
       // Switch to FluentShell and delete beta-bucket
@@ -455,9 +456,8 @@ void main() {
       await tester.pumpAndSettleAsync();
       expect(find.byKey(const Key('dialog_delete_bucket')), findsOneWidget);
       await tester.tap(find.byKey(const Key('btn_confirm_delete_bucket')));
-      await tester.pump();
-      expect(find.byKey(const Key('snackbar_bucket_deleted')), findsOneWidget);
       await tester.pumpAndSettleAsync();
+      expect(find.byKey(const Key('snackbar_bucket_deleted')), findsOneWidget);
       expect(session.listBuckets(), equals(['alpha-bucket']));
       expect(find.byKey(const Key('btn_delete_bucket')), findsNothing);
       expect(find.text('alpha_secret.txt'), findsOneWidget);

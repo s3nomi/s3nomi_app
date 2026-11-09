@@ -166,7 +166,7 @@ void main() {
         ),
         throwsA(predicate((e) => e.toString().contains('Not connected to an S3nomi gateway'))),
       );
-      expect(
+      await expectLater(
         () => unconfiguredSession.createFolder(folderPath: 'rejected/'),
         throwsA(predicate((e) => e.toString().contains('Not connected to an S3nomi gateway'))),
       );
@@ -180,14 +180,42 @@ void main() {
           fileLength: BigInt.from(28),
         ),
       );
-      expect(
+      await expectLater(
         () => unconfiguredSession.removeObject(index: BigInt.zero),
         throwsA(predicate((e) => e.toString().contains('Not connected to an S3nomi gateway'))),
       );
-      expect(
+      await expectLater(
+        () => unconfiguredSession.deleteFolder(folderPrefix: 'rejected/'),
+        throwsA(predicate((e) => e.toString().contains('Not connected to an S3nomi gateway'))),
+      );
+      await expectLater(
         () => unconfiguredSession.deleteBucket(name: 'rejected-bucket'),
         throwsA(predicate((e) => e.toString().contains('Not connected to an S3nomi gateway'))),
       );
+
+      // Verify async worker-pool execution of addBucket, createFolder, removeObject, deleteFolder, and deleteBucket
+      expect(await session.addBucket(name: 'async-worker-bucket'), isTrue);
+      expect(session.currentBucket(), equals('async-worker-bucket'));
+      expect(await session.createFolder(folderPath: 'async_dir/'), isTrue);
+      final folderMeta = await session.uploadPayload(
+        key: 'async_dir/nested.bin',
+        payload: S3NomiPayload(data: Uint8List.fromList([1, 2, 3, 4])),
+      );
+      expect(folderMeta.key, equals('async_dir/nested.bin'));
+      final standaloneMeta = await session.uploadPayload(
+        key: 'standalone.bin',
+        payload: S3NomiPayload(data: Uint8List.fromList([5, 6, 7, 8])),
+      );
+      expect(standaloneMeta.key, equals('standalone.bin'));
+      final standaloneIdx = session.listObjects().indexWhere((o) => o.key == 'standalone.bin');
+      expect(standaloneIdx, greaterThanOrEqualTo(0));
+      expect(await session.removeObject(index: BigInt.from(standaloneIdx)), isTrue);
+      expect(session.listObjects().any((o) => o.key == 'standalone.bin'), isFalse);
+      final removedFromFolder = await session.deleteFolder(folderPrefix: 'async_dir/');
+      expect(removedFromFolder, equals(BigInt.from(2)));
+      expect(session.listObjects(), isEmpty);
+      expect(await session.deleteBucket(name: 'async-worker-bucket'), isTrue);
+      expect(session.currentBucket(), equals('test-bucket-1'));
 
       // 1. Upload via S3NomiPayload handle
       final raw = Uint8List.fromList(List.filled(1024, 77));

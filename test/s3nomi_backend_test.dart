@@ -218,7 +218,7 @@ void main() {
 
       // 1. Add a lazy bucket; s3nomi does not support PUT /{bucket} (501 NotImplemented),
       //    so addBucket registers it locally and switches to it without error.
-      expect(session.addBucket(name: 'lazy-secondary-vault'), isTrue);
+      expect(await session.addBucket(name: 'lazy-secondary-vault'), isTrue);
       expect(session.currentBucket(), equals('lazy-secondary-vault'));
 
       // 2. Streaming ListObjectsV2 against the unmaterialized bucket (which returns HTTP 404 NoSuchBucket
@@ -252,7 +252,7 @@ void main() {
       // 4. Delete 'lazy-secondary-vault': since s3nomi returns 501 NotImplemented for DELETE /{bucket},
       //    deleteBucket must list and delete all objects inside 'lazy-secondary-vault' on the gateway,
       //    switch back to the primary bucket, and prevent applyGatewaySnapshot from resurrecting it.
-      expect(session.deleteBucket(name: 'lazy-secondary-vault'), isTrue);
+      expect(await session.deleteBucket(name: 'lazy-secondary-vault'), isTrue);
       expect(session.currentBucket(), equals(fixture.credentials.bucket));
       expect(session.listBuckets(), isNot(contains('lazy-secondary-vault')));
 
@@ -266,7 +266,7 @@ void main() {
 
       // 5. Re-adding 'lazy-secondary-vault' and streaming its remote listing from s3nomi confirms
       //    that 'nested/lazy_secret.txt' was genuinely deleted from the gateway.
-      expect(session.addBucket(name: 'lazy-secondary-vault'), isTrue);
+      expect(await session.addBucket(name: 'lazy-secondary-vault'), isTrue);
       session.beginObjectSync();
       await for (final page in streamGatewayObjects(source: session.objectStreamSource())) {
         session.applyObjectPage(page: page);
@@ -341,9 +341,9 @@ void main() {
       expect(() => validateBucketName(name: 'vault_1'), returnsNormally);
       expect(() => validateBucketName(name: '__batch__'), throwsA(anything));
       expect(() => validateBucketName(name: '__system__'), throwsA(anything));
-      expect(() => validLazySession.addBucket(name: '__batch__'), throwsA(anything));
-      expect(() => validLazySession.addBucket(name: '__system__'), throwsA(anything));
-      expect(validLazySession.addBucket(name: 'vault_1'), isTrue);
+      await expectLater(validLazySession.addBucket(name: '__batch__'), throwsA(anything));
+      await expectLater(validLazySession.addBucket(name: '__system__'), throwsA(anything));
+      expect(await validLazySession.addBucket(name: 'vault_1'), isTrue);
       expect(validLazySession.currentBucket(), equals('vault_1'));
 
       final onboardedUnderscore = await fixture.onboardTenant(
@@ -394,9 +394,9 @@ void main() {
       expect(() => validateObjectKey(key: '...'), throwsA(anything));
       expect(() => validateObjectKey(key: '.'), throwsA(anything));
       expect(() => validateObjectKey(key: 'bad\x7fkey.txt'), throwsA(anything));
-      expect(() => validLazySession.createFolder(folderPath: 'folder/report..v2/'), throwsA(anything));
-      expect(() => validLazySession.createFolder(folderPath: 'folder/./sub/'), throwsA(anything));
-      expect(() => validLazySession.createFolder(folderPath: '...'), throwsA(anything));
+      await expectLater(validLazySession.createFolder(folderPath: 'folder/report..v2/'), throwsA(anything));
+      await expectLater(validLazySession.createFolder(folderPath: 'folder/./sub/'), throwsA(anything));
+      await expectLater(validLazySession.createFolder(folderPath: '...'), throwsA(anything));
       await expectLater(
         validLazySession.uploadObject(
           key: 'folder/report..v2.txt',
@@ -497,7 +497,7 @@ void main() {
       );
 
       // 1. Create folder marker and upload files in Fast Mode (spooled)
-      expect(session.createFolder(folderPath: 'manifest_dir'), isTrue);
+      expect(await session.createFolder(folderPath: 'manifest_dir'), isTrue);
       final folderInitial = session
           .listObjects()
           .firstWhere((o) => o.key == 'manifest_dir/');
@@ -557,7 +557,7 @@ void main() {
           passphrase: 'MasterVaultPassphrase!2026',
         ),
       );
-      expect(failingSession.addBucket(name: 'secondary-err-bucket'), isTrue);
+      expect(await failingSession.addBucket(name: 'secondary-err-bucket'), isTrue);
       expect(failingSession.selectBucket(name: fixture.credentials.bucket), isTrue);
 
       failingSession.addObject(
@@ -579,21 +579,25 @@ void main() {
       );
 
       // 2. createFolder must propagate 403 InvalidAccessKeyId and not add a phantom local folder marker
-      expect(
-        () => failingSession.createFolder(folderPath: 'new_remote_folder'),
+      await expectLater(
+        failingSession.createFolder(folderPath: 'new_remote_folder'),
         throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('InvalidAccessKeyId'))),
       );
       expect(failingSession.listObjects().length, equals(1));
 
       // 3. removeObject must propagate 403 InvalidAccessKeyId and keep the local object intact
-      expect(
-        () => failingSession.removeObject(index: BigInt.zero),
+      await expectLater(
+        failingSession.removeObject(index: BigInt.zero),
         throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('InvalidAccessKeyId'))),
       );
       expect(failingSession.listObjects().length, equals(1));
       expect(failingSession.listObjects().first.key, equals('protected_dir/important.bin'));
 
-      // 4. deleteFolderRemote and deleteRemoteObjects must propagate 403 InvalidAccessKeyId
+      // 4. deleteFolder, deleteFolderRemote, and deleteRemoteObjects must propagate 403 InvalidAccessKeyId
+      await expectLater(
+        failingSession.deleteFolder(folderPrefix: 'protected_dir/'),
+        throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('InvalidAccessKeyId'))),
+      );
       await expectLater(
         failingSession.deleteFolderRemote(folderPrefix: 'protected_dir/'),
         throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('InvalidAccessKeyId'))),
@@ -605,8 +609,8 @@ void main() {
       expect(failingSession.listObjects().length, equals(1));
 
       // 5. deleteBucket must propagate 403 InvalidAccessKeyId and keep the bucket and its objects intact
-      expect(
-        () => failingSession.deleteBucket(name: fixture.credentials.bucket),
+      await expectLater(
+        failingSession.deleteBucket(name: fixture.credentials.bucket),
         throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('InvalidAccessKeyId'))),
       );
       expect(failingSession.listBuckets(), contains(fixture.credentials.bucket));
