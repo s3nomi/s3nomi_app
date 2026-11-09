@@ -377,9 +377,6 @@ class ConnectionConfig {
     required this.passphrase,
   });
 
-  static ConnectionConfig autofillTestCredentials() => RustLib.instance.api
-      .crateApiClientConnectionConfigAutofillTestCredentials();
-
   static ConnectionConfig defaultConfig() =>
       RustLib.instance.api.crateApiClientConnectionConfigDefaultConfig();
 

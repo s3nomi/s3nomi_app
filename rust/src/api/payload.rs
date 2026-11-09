@@ -191,6 +191,11 @@ impl S3nomiPayload {
     /// and securely zeroizes the derived key in memory.
     #[frb(sync)]
     pub fn encrypt_with_passphrase(&mut self, passphrase: &str) -> Result<[u8; 12], String> {
+        if passphrase.trim().is_empty() {
+            return Err(
+                "Vault passphrase is required for zero-knowledge encryption/decryption".to_string(),
+            );
+        }
         let mut key = Self::derive_key_from_passphrase(passphrase);
         let nonce = Self::generate_nonce()?;
         let res = self.encrypt_chacha20(key, nonce);
@@ -202,6 +207,11 @@ impl S3nomiPayload {
     /// from the vault passphrase and the specified 12-byte nonce, securely zeroizing the key.
     #[frb(sync)]
     pub fn decrypt_with_passphrase(&mut self, passphrase: &str, nonce: [u8; 12]) -> Result<(), String> {
+        if passphrase.trim().is_empty() {
+            return Err(
+                "Vault passphrase is required for zero-knowledge encryption/decryption".to_string(),
+            );
+        }
         let mut key = Self::derive_key_from_passphrase(passphrase);
         let res = self.decrypt_chacha20(key, nonce);
         key.zeroize();
@@ -259,6 +269,11 @@ impl S3nomiPayload {
     /// Performs zero-knowledge ChaCha20-Poly1305 encryption prepending the 12-byte nonce
     #[frb(sync)]
     pub fn encrypt_envelope(&mut self, passphrase: &str) -> Result<(), String> {
+        if passphrase.trim().is_empty() {
+            return Err(
+                "Vault passphrase is required for zero-knowledge encryption/decryption".to_string(),
+            );
+        }
         if self.envelope_encrypted {
             return Ok(());
         }
@@ -275,6 +290,11 @@ impl S3nomiPayload {
     /// Performs zero-knowledge ChaCha20-Poly1305 decryption extracting the prepended 12-byte nonce
     #[frb(sync)]
     pub fn decrypt_envelope(&mut self, passphrase: &str) -> Result<(), String> {
+        if passphrase.trim().is_empty() {
+            return Err(
+                "Vault passphrase is required for zero-knowledge encryption/decryption".to_string(),
+            );
+        }
         if self.data.len() < 12 + 16 {
             return Err("Payload too short for ChaCha20-Poly1305 envelope".to_string());
         }
@@ -570,6 +590,43 @@ mod tests {
         // Payload too short
         let mut too_short = S3nomiPayload::new(vec![1, 2, 3]);
         assert!(too_short.decrypt_envelope(pass).is_err());
+
+        // Empty or whitespace-only passphrases must be rejected across all passphrase crypto methods
+        let mut unenc = S3nomiPayload::new(plaintext.to_vec());
+        for empty_pass in ["", "   ", "\t\n"] {
+            let err_enc_env = unenc.encrypt_envelope(empty_pass).unwrap_err();
+            assert_eq!(
+                err_enc_env,
+                "Vault passphrase is required for zero-knowledge encryption/decryption"
+            );
+            assert!(!unenc.is_encrypted());
+            assert!(!unenc.is_envelope_encrypted());
+            assert_eq!(unenc.get_data(), plaintext);
+
+            let err_enc_pass = unenc.encrypt_with_passphrase(empty_pass).unwrap_err();
+            assert_eq!(
+                err_enc_pass,
+                "Vault passphrase is required for zero-knowledge encryption/decryption"
+            );
+            assert!(!unenc.is_encrypted());
+            assert_eq!(unenc.get_data(), plaintext);
+
+            let mut env_copy = S3nomiPayload::new(encrypted.clone());
+            let err_dec_env = env_copy.decrypt_envelope(empty_pass).unwrap_err();
+            assert_eq!(
+                err_dec_env,
+                "Vault passphrase is required for zero-knowledge encryption/decryption"
+            );
+            assert_eq!(env_copy.get_data(), encrypted.as_slice());
+
+            let err_dec_pass = env_copy
+                .decrypt_with_passphrase(empty_pass, [0u8; 12])
+                .unwrap_err();
+            assert_eq!(
+                err_dec_pass,
+                "Vault passphrase is required for zero-knowledge encryption/decryption"
+            );
+        }
     }
 
     #[test]

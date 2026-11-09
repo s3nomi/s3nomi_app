@@ -229,18 +229,6 @@ impl ConnectionConfig {
     }
 
     #[flutter_rust_bridge::frb(sync)]
-    pub fn autofill_test_credentials() -> Self {
-        Self {
-            endpoint: "http://127.0.0.1:8080".to_string(),
-            tenant: "test-tenant".to_string(),
-            bucket: "test-bucket".to_string(),
-            access_key: "AKIA_TEST_KEY_S3NOMI".to_string(),
-            secret_key: "TEST_SECRET_KEY_3dqSUgSg4JECIdmEvA5".to_string(),
-            passphrase: "MasterVaultPassphrase!2026".to_string(),
-        }
-    }
-
-    #[flutter_rust_bridge::frb(sync)]
     pub fn is_valid(&self) -> bool {
         validate_endpoint(&self.endpoint).is_ok()
             && !self.tenant.trim().is_empty()
@@ -824,7 +812,7 @@ pub fn start_local_s3nomi_gateway(
     let pid_path = format!("{}/server.pid", run_dir);
     let env_path = format!("{}/credentials.env", run_dir);
 
-    // If already running on this port, reuse if credentials match (or if no local Fjall DB exists)
+    // If already running on this port, reuse only when valid credentials match
     if is_local_s3nomi_running(port) {
         let mut access_key = String::new();
         let mut secret_key = String::new();
@@ -834,13 +822,13 @@ pub fn start_local_s3nomi_gateway(
         if let Ok(content) = std::fs::read_to_string(&env_path) {
             for line in content.lines() {
                 if let Some(ak) = line.strip_prefix("export AWS_ACCESS_KEY_ID=\"") {
-                    access_key = ak.trim_end_matches('"').to_string();
+                    access_key = ak.trim_end_matches('"').trim().to_string();
                 } else if let Some(sk) = line.strip_prefix("export AWS_SECRET_ACCESS_KEY=\"") {
-                    secret_key = sk.trim_end_matches('"').to_string();
+                    secret_key = sk.trim_end_matches('"').trim().to_string();
                 } else if let Some(tn) = line.strip_prefix("export S3NOMI_TEST_TENANT=\"") {
-                    env_tenant = tn.trim_end_matches('"').to_string();
+                    env_tenant = tn.trim_end_matches('"').trim().to_string();
                 } else if let Some(bk) = line.strip_prefix("export S3NOMI_TEST_BUCKET=\"") {
-                    env_bucket = bk.trim_end_matches('"').to_string();
+                    env_bucket = bk.trim_end_matches('"').trim().to_string();
                 } else {
                     // Ignore irrelevant export lines
                 }
@@ -850,19 +838,14 @@ pub fn start_local_s3nomi_gateway(
         let has_fjall_db = std::path::Path::new(&db_path).join("version").exists();
         let tenant_matches = env_tenant.is_empty() || env_tenant == tenant_clean;
         let bucket_matches = env_bucket.is_empty() || env_bucket == bucket_clean;
-        let can_reuse = !has_fjall_db
-            || (!access_key.is_empty() && !secret_key.is_empty() && tenant_matches && bucket_matches);
+        let can_reuse =
+            !access_key.is_empty() && !secret_key.is_empty() && tenant_matches && bucket_matches;
 
         if can_reuse {
             let pid: u32 = std::fs::read_to_string(&pid_path)
                 .ok()
                 .and_then(|s| s.trim().parse().ok())
                 .unwrap_or(0);
-
-            if access_key.is_empty() {
-                access_key = "AKIA_LOCAL_AUTONOMI".to_string();
-                secret_key = "SECRET_LOCAL_AUTONOMI_KEY".to_string();
-            }
 
             return Ok(LocalServerInfo {
                 pid,
@@ -875,6 +858,13 @@ pub fn start_local_s3nomi_gateway(
                 is_running: true,
                 message: format!("S3nomi server is already active on port {}", port),
             });
+        }
+
+        if !has_fjall_db && (access_key.is_empty() || secret_key.is_empty()) {
+            return Err(format!(
+                "S3nomi server is already active on port {}, but valid AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY were not found in {}",
+                port, env_path
+            ));
         }
     }
 
@@ -925,7 +915,12 @@ pub fn start_local_s3nomi_gateway(
     let mut secret_key = String::new();
 
     for line in onboard_stdout.lines() {
-        if let Some((k, v)) = line.split_once(':') {
+        let trimmed = line.trim();
+        if let Some(ak) = trimmed.strip_prefix("export AWS_ACCESS_KEY_ID=\"") {
+            access_key = ak.trim_end_matches('"').trim().to_string();
+        } else if let Some(sk) = trimmed.strip_prefix("export AWS_SECRET_ACCESS_KEY=\"") {
+            secret_key = sk.trim_end_matches('"').trim().to_string();
+        } else if let Some((k, v)) = trimmed.split_once(':') {
             if k.contains("Access Key ID") {
                 access_key = v.trim().to_string();
             } else if k.contains("Secret Key") {
@@ -937,7 +932,9 @@ pub fn start_local_s3nomi_gateway(
     }
 
     if access_key.is_empty() || secret_key.is_empty() {
-        return Err("Failed to parse onboard credentials from onboard output".to_string());
+        return Err(
+            "Failed to parse onboard credentials: onboard did not output valid AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY".to_string(),
+        );
     }
 
     let env_content = format!(
@@ -1816,13 +1813,14 @@ impl S3nomiSession {
             let hash = crate::api::payload::S3nomiPayload::new(clean_key.as_bytes().to_vec()).blake3_digest();
             (Vec::new(), hash, 0u64)
         } else {
-            let pass = if !self.config.passphrase.trim().is_empty() {
-                self.config.passphrase.clone()
-            } else {
-                "MasterVaultPassphrase!2026".to_string()
-            };
             if !payload.is_envelope_encrypted() {
-                payload.encrypt_envelope(&pass)?;
+                if self.config.passphrase.trim().is_empty() {
+                    return Err(
+                        "Vault passphrase is required for zero-knowledge encryption/decryption"
+                            .to_string(),
+                    );
+                }
+                payload.encrypt_envelope(&self.config.passphrase)?;
             }
             let hash = payload.blake3_digest();
             let enc = payload.into_bytes();
@@ -2164,19 +2162,20 @@ impl S3nomiSession {
         );
 
         let enc_bytes = if http_client.is_configured() && is_endpoint_secure(&self.config.endpoint) {
+            if self.config.passphrase.trim().is_empty() {
+                return Err(
+                    "Vault passphrase is required for zero-knowledge encryption/decryption"
+                        .to_string(),
+                );
+            }
             http_client.get_object(&self.current_bucket, trimmed_key)?
         } else {
             return Err("S3 gateway is not configured or endpoint is invalid".to_string());
         };
 
-        let pass = if !self.config.passphrase.trim().is_empty() {
-            self.config.passphrase.clone()
-        } else {
-            "MasterVaultPassphrase!2026".to_string()
-        };
         let mut payload = crate::api::payload::S3nomiPayload::new(enc_bytes);
         payload
-            .decrypt_envelope(&pass)
+            .decrypt_envelope(&self.config.passphrase)
             .map_err(|e| format!("Failed to decrypt '{trimmed_key}': {e}"))?;
         Ok(payload)
     }
@@ -2781,12 +2780,23 @@ impl S3nomiSession {
 mod tests {
     use super::*;
 
+    fn sample_valid_config() -> ConnectionConfig {
+        ConnectionConfig {
+            endpoint: "http://127.0.0.1:8080".to_string(),
+            tenant: "test-tenant".to_string(),
+            bucket: "test-bucket".to_string(),
+            access_key: "AKIA_UNIT_TEST_KEY".to_string(),
+            secret_key: "SECRET_UNIT_TEST_KEY_3dqSUgSg4JECIdmEvA5".to_string(),
+            passphrase: "UnitVaultPassphrase!2026".to_string(),
+        }
+    }
+
     #[test]
     fn test_connection_config_defaults_and_validation() {
         let def = ConnectionConfig::default_config();
         assert!(!def.is_valid());
 
-        let auto = ConnectionConfig::autofill_test_credentials();
+        let auto = sample_valid_config();
         assert!(auto.is_valid());
 
         let mut partial = auto.clone();
@@ -2811,8 +2821,8 @@ mod tests {
 
         // Credential redaction in Debug
         let debug_str = format!("{:?}", auto);
-        assert!(!debug_str.contains("TEST_SECRET_KEY_3dqSUgSg4JECIdmEvA5"));
-        assert!(!debug_str.contains("MasterVaultPassphrase!2026"));
+        assert!(!debug_str.contains("SECRET_UNIT_TEST_KEY_3dqSUgSg4JECIdmEvA5"));
+        assert!(!debug_str.contains("UnitVaultPassphrase!2026"));
         assert!(debug_str.contains("***REDACTED***"));
 
         // validate_endpoint branches
@@ -3124,7 +3134,7 @@ mod tests {
 
         let raw_payload = b"Authentic decrypted content for live download test!";
         let mut enc_payload = crate::api::payload::S3nomiPayload::new(raw_payload.to_vec());
-        enc_payload.encrypt_envelope("MasterVaultPassphrase!2026").unwrap();
+        enc_payload.encrypt_envelope("UnitVaultPassphrase!2026").unwrap();
         let enc_bytes = enc_payload.into_bytes();
 
         let enc_bytes_clone = enc_bytes.clone();
@@ -3145,7 +3155,7 @@ mod tests {
             }
         });
 
-        let mut configured_cfg = ConnectionConfig::autofill_test_credentials();
+        let mut configured_cfg = sample_valid_config();
         configured_cfg.endpoint = format!("http://127.0.0.1:{}", port);
         configured_cfg.bucket = "test-bucket".to_string();
         let mut configured_session = S3nomiSession::new(configured_cfg);
@@ -3539,7 +3549,7 @@ mod tests {
         let _ = handle.join();
         let _ = std::fs::remove_dir_all(&run_dir);
 
-        // Server already running branch without credentials env file (fallback branch)
+        // Server already running branch without credentials env file must fail instead of returning fake credentials
         let listener_fb = TcpListener::bind("127.0.0.1:0").unwrap();
         let port_fb = listener_fb.local_addr().unwrap().port();
 
@@ -3550,11 +3560,12 @@ mod tests {
         });
 
         let res_fb = start_local_s3nomi_gateway(port_fb, "custom-t".into(), "custom-b".into());
-        assert!(res_fb.is_ok());
-        let info_fb = res_fb.unwrap();
-        assert_eq!(info_fb.tenant, "custom-t");
-        assert_eq!(info_fb.bucket, "custom-b");
-        assert_eq!(info_fb.access_key, "AKIA_LOCAL_AUTONOMI");
+        assert!(res_fb.is_err());
+        let err_fb = res_fb.unwrap_err();
+        assert!(
+            err_fb.contains("valid AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY"),
+            "Expected missing credentials error, got: {err_fb}"
+        );
 
         let _ = handle_fb.join();
 
@@ -3743,7 +3754,16 @@ mod tests {
             file_length: 512,
         });
 
-        // Test uploading empty non-folder file
+        // Test uploading empty non-folder file requires passphrase; fails when empty and succeeds when set
+        assert_eq!(
+            session
+                .upload_object("empty_zero_byte.txt".to_string(), vec![])
+                .unwrap_err(),
+            "Vault passphrase is required for zero-knowledge encryption/decryption"
+        );
+        let mut cfg_with_pass = session.get_config();
+        cfg_with_pass.passphrase = "UnitVaultPassphrase!2026".to_string();
+        session.update_config(cfg_with_pass);
         let empty_file_meta = session.upload_object("empty_zero_byte.txt".to_string(), vec![]).unwrap();
         assert_eq!(empty_file_meta.key, "empty_zero_byte.txt");
 
@@ -3850,7 +3870,7 @@ mod tests {
             }
         });
 
-        let mut cfg = ConnectionConfig::autofill_test_credentials();
+        let mut cfg = sample_valid_config();
         cfg.endpoint = format!("http://127.0.0.1:{}", port);
         cfg.bucket = "test-bucket".to_string();
         let mut session = S3nomiSession::new(cfg);
@@ -3972,7 +3992,10 @@ mod tests {
 
     #[test]
     fn test_client_fast_mode_and_upload_mode() {
-        let mut session = S3nomiSession::new(ConnectionConfig::default_config());
+        let mut session = S3nomiSession::new(ConnectionConfig {
+            passphrase: "UnitVaultPassphrase!2026".into(),
+            ..ConnectionConfig::default_config()
+        });
         assert!(session.is_fast_mode());
         session.set_fast_mode(false);
         assert!(!session.is_fast_mode());
@@ -4022,6 +4045,7 @@ mod tests {
             access_key: "ak".into(),
             secret_key: "sk".into(),
             bucket: "test-bucket".into(),
+            passphrase: "UnitVaultPassphrase!2026".into(),
             ..ConnectionConfig::default_config()
         });
 
@@ -4126,7 +4150,10 @@ mod tests {
 
     #[test]
     fn test_zero_copy_payload_and_file_uploads_and_downloads() {
-        let mut session = S3nomiSession::new(ConnectionConfig::default_config());
+        let mut session = S3nomiSession::new(ConnectionConfig {
+            passphrase: "UnitVaultPassphrase!2026".into(),
+            ..ConnectionConfig::default_config()
+        });
 
         // 1. Upload via S3nomiPayload handle
         let raw = b"Zero-copy FFI payload content test 2026!";
@@ -4137,7 +4164,7 @@ mod tests {
 
         // Upload already-encrypted payload via upload_payload_mode
         let mut enc_payload = crate::api::payload::S3nomiPayload::new(raw.to_vec());
-        enc_payload.encrypt_envelope("MasterVaultPassphrase!2026").unwrap();
+        enc_payload.encrypt_envelope("UnitVaultPassphrase!2026").unwrap();
         let meta_enc = session.upload_payload_mode("enc_payload.bin".into(), &enc_payload, false).unwrap();
         assert_eq!(meta_enc.key, "enc_payload.bin");
         assert_eq!(session.list_objects().len(), 2);
@@ -4181,6 +4208,7 @@ mod tests {
             access_key: "ak".into(),
             secret_key: "sk".into(),
             bucket: "test-bucket".into(),
+            passphrase: "UnitVaultPassphrase!2026".into(),
             ..ConnectionConfig::default_config()
         });
 
@@ -4410,7 +4438,9 @@ mod tests {
 
     #[test]
     fn test_upload_key_normalization_and_bucket_config_sync() {
-        let mut session = S3nomiSession::new(ConnectionConfig::default_config());
+        let mut cfg = ConnectionConfig::default_config();
+        cfg.passphrase = "VaultPassphrase!Test".into();
+        let mut session = S3nomiSession::new(cfg);
         let payload = crate::api::payload::S3nomiPayload::new(b"normalized payload".to_vec());
         let meta = session
             .upload_payload_mode("///nested/file.txt".into(), &payload, true)
@@ -4570,16 +4600,16 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         // Idempotent encrypt_envelope check
         let mut idempotent_payload = high_entropy_raw.clone();
         idempotent_payload
-            .encrypt_envelope("MasterVaultPassphrase!2026")
+            .encrypt_envelope("UnitVaultPassphrase!2026")
             .unwrap();
         assert!(idempotent_payload.is_envelope_encrypted());
         let len_after_first = idempotent_payload.len();
         idempotent_payload
-            .encrypt_envelope("MasterVaultPassphrase!2026")
+            .encrypt_envelope("UnitVaultPassphrase!2026")
             .unwrap();
         assert_eq!(idempotent_payload.len(), len_after_first);
         idempotent_payload
-            .decrypt_envelope("MasterVaultPassphrase!2026")
+            .decrypt_envelope("UnitVaultPassphrase!2026")
             .unwrap();
         assert!(!idempotent_payload.is_envelope_encrypted());
         assert_eq!(idempotent_payload.into_bytes(), expected_bytes);
@@ -4623,7 +4653,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             }
         });
 
-        let mut cfg = ConnectionConfig::autofill_test_credentials();
+        let mut cfg = sample_valid_config();
         cfg.endpoint = format!("http://127.0.0.1:{port}");
         cfg.bucket = "vault-test".to_string();
         let mut session = S3nomiSession::new(cfg);
@@ -4653,7 +4683,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         assert!(validate_object_key("docs/report_v2.pdf").is_ok());
 
         // 3. ConnectionConfig::is_valid validates s3nomi bucket naming rules
-        let mut bad_bucket_cfg = ConnectionConfig::autofill_test_credentials();
+        let mut bad_bucket_cfg = sample_valid_config();
         bad_bucket_cfg.bucket = "b_test".to_string();
         assert!(bad_bucket_cfg.is_valid());
         bad_bucket_cfg.bucket = "vault_1".to_string();
@@ -4796,7 +4826,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             }
         });
 
-        let mut cfg = ConnectionConfig::autofill_test_credentials();
+        let mut cfg = sample_valid_config();
         cfg.endpoint = format!("http://{addr}");
         cfg.passphrase = "ZeroByteFileVaultKey!2026".to_string();
         let mut session = S3nomiSession::new(cfg);
@@ -4887,6 +4917,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             access_key: "ak".into(),
             secret_key: "sk".into(),
             bucket: "test-bucket".into(),
+            passphrase: "UnitVaultPassphrase!2026".into(),
             ..ConnectionConfig::default_config()
         });
 
@@ -5392,7 +5423,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             bucket: "b-sync".into(),
             access_key: "ak".into(),
             secret_key: "sk".into(),
-            passphrase: "MasterVaultPassphrase!2026".into(),
+            passphrase: "UnitVaultPassphrase!2026".into(),
         });
         session.apply_gateway_snapshot(GatewaySnapshot {
             pending_uploads: Some(0),
@@ -5542,7 +5573,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             bucket: "manifest-bucket".into(),
             access_key: "ak".into(),
             secret_key: "sk".into(),
-            passphrase: "MasterVaultPassphrase!2026".into(),
+            passphrase: "UnitVaultPassphrase!2026".into(),
         });
 
         // 1. create_folder and upload_object record "spooled" (never synthetic autonomi://folder-marker/...)
@@ -5613,7 +5644,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             bucket: "b-err".into(),
             access_key: "ak".into(),
             secret_key: "sk".into(),
-            passphrase: "MasterVaultPassphrase!2026".into(),
+            passphrase: "VaultPassphrase!Test".into(),
         });
         session.apply_gateway_snapshot(GatewaySnapshot {
             pending_uploads: Some(2),
@@ -5822,6 +5853,165 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         assert_eq!(shutdown_and_cleanup_local_server(port, 0), Ok(true));
         assert!(!is_pid_alive(info2.pid));
         assert!(!std::path::Path::new(&run_dir).exists());
+    }
+
+    #[test]
+    fn test_empty_passphrase_and_onboard_credentials_enforcement() {
+        let mut session = S3nomiSession::new(ConnectionConfig {
+            endpoint: String::new(),
+            tenant: "t".into(),
+            bucket: "b".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: "   ".into(),
+        });
+
+        let err1 = session
+            .upload_object("secret.bin".into(), vec![1, 2, 3])
+            .unwrap_err();
+        assert_eq!(
+            err1,
+            "Vault passphrase is required for zero-knowledge encryption/decryption"
+        );
+
+        let err2 = session
+            .upload_object_mode("secret.bin".into(), vec![1, 2, 3], true)
+            .unwrap_err();
+        assert_eq!(
+            err2,
+            "Vault passphrase is required for zero-knowledge encryption/decryption"
+        );
+
+        let err3 = session
+            .upload_object_sync("secret.bin".into(), vec![1, 2, 3])
+            .unwrap_err();
+        assert_eq!(
+            err3,
+            "Vault passphrase is required for zero-knowledge encryption/decryption"
+        );
+
+        let payload = crate::api::payload::S3nomiPayload::new(b"hello".to_vec());
+        let err4 = session
+            .upload_payload("secret.bin".into(), &payload)
+            .unwrap_err();
+        assert_eq!(
+            err4,
+            "Vault passphrase is required for zero-knowledge encryption/decryption"
+        );
+
+        let tmp_file = format!("/tmp/s3nomi_empty_pass_{}.bin", std::process::id());
+        std::fs::write(&tmp_file, b"file-data").unwrap();
+        let err5 = session
+            .upload_file_from_path("secret.bin".into(), tmp_file.clone())
+            .unwrap_err();
+        let _ = std::fs::remove_file(&tmp_file);
+        assert_eq!(
+            err5,
+            "Vault passphrase is required for zero-knowledge encryption/decryption"
+        );
+
+        // Folder markers do not encrypt payload bytes and remain allowed without a passphrase.
+        assert!(session.create_folder("docs".into()).is_ok());
+
+        // Download with empty/whitespace passphrase must also fail with explicit error before network I/O.
+        session.add_object(ObjectMetadata {
+            key: "secret.bin".into(),
+            size_bytes: 16,
+            last_modified_epoch_ms: 100,
+            data_map: "autonomi://datamap/1".into(),
+            batch_offset: 0,
+            file_length: 16,
+        });
+        session.update_config(ConnectionConfig {
+            endpoint: "http://127.0.0.1:9".into(),
+            tenant: "t".into(),
+            bucket: "b".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: "   ".into(),
+        });
+        let err_dl1 = session
+            .download_object_to_payload("secret.bin".into())
+            .unwrap_err();
+        assert_eq!(
+            err_dl1,
+            "Vault passphrase is required for zero-knowledge encryption/decryption"
+        );
+        let err_dl2 = session
+            .download_object_to_path("secret.bin".into(), "/tmp/s3nomi_dl_never.bin".into(), true)
+            .unwrap_err();
+        assert_eq!(
+            err_dl2,
+            "Vault passphrase is required for zero-knowledge encryption/decryption"
+        );
+        let err_dl3 = session
+            .download_object_to_downloads_folder("secret.bin".into())
+            .unwrap_err();
+        assert_eq!(
+            err_dl3,
+            "Vault passphrase is required for zero-knowledge encryption/decryption"
+        );
+
+        #[cfg(unix)]
+        {
+            let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            use std::net::TcpListener;
+            use std::os::unix::fs::PermissionsExt;
+
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            drop(listener);
+
+            let mock_onboard_empty = format!("/tmp/mock_onboard_empty_{}.sh", port);
+            std::fs::write(&mock_onboard_empty, "#!/bin/sh\necho 'Done without credentials'\nexit 0\n")
+                .unwrap();
+            std::fs::set_permissions(&mock_onboard_empty, std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            std::env::set_var("ONBOARD_BIN", &mock_onboard_empty);
+
+            let gw_err = start_local_s3nomi_gateway(port, "t1".into(), "b1".into()).unwrap_err();
+            assert!(
+                gw_err.contains("Failed to parse onboard credentials"),
+                "unexpected error: {gw_err}"
+            );
+
+            // Verify real onboard export format (`export AWS_ACCESS_KEY_ID="..."`) is parsed properly
+            let mock_s3nomi = format!("/tmp/mock_s3nomi_export_{}.sh", port);
+            std::fs::write(
+                &mock_onboard_empty,
+                "#!/bin/sh\necho 'export AWS_ACCESS_KEY_ID=\"AKIA_REAL_ONBOARD\"'\necho 'export AWS_SECRET_ACCESS_KEY=\"SECRET_REAL_ONBOARD\"'\nexit 0\n",
+            )
+            .unwrap();
+            std::fs::write(
+                &mock_s3nomi,
+                "#!/bin/sh\n\
+                 PORT=8080\n\
+                 while [ $# -gt 0 ]; do\n\
+                   if [ \"$1\" = \"--bind\" ]; then\n\
+                     PORT=$(echo \"$2\" | cut -d: -f2)\n\
+                     shift 2\n\
+                   else\n\
+                     shift\n\
+                   fi\n\
+                 done\n\
+                 exec python3 -c \"from http.server import HTTPServer, BaseHTTPRequestHandler\nimport sys\nclass H(BaseHTTPRequestHandler):\n    def do_GET(self):\n        self.send_response(200)\n        self.end_headers()\n        self.wfile.write(b's3nomi_spool_max_bytes 50')\n    def log_message(self, format, *args):\n        pass\nHTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()\" \"$PORT\"\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&mock_s3nomi, std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            std::env::set_var("S3NOMI_BIN", &mock_s3nomi);
+
+            let info = start_local_s3nomi_gateway(port, "t1".into(), "b1".into())
+                .expect("export AWS_ACCESS_KEY_ID format must be parsed");
+            assert_eq!(info.access_key, "AKIA_REAL_ONBOARD");
+            assert_eq!(info.secret_key, "SECRET_REAL_ONBOARD");
+
+            std::env::remove_var("ONBOARD_BIN");
+            std::env::remove_var("S3NOMI_BIN");
+            let _ = std::fs::remove_file(&mock_onboard_empty);
+            let _ = std::fs::remove_file(&mock_s3nomi);
+            let _ = shutdown_and_cleanup_local_server(port, info.pid);
+        }
     }
 }
 
