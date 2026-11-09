@@ -505,30 +505,6 @@ pub fn calculate_tenant_quota(
 }
 
 #[flutter_rust_bridge::frb(sync)]
-pub fn create_object_from_payload(
-    key: String,
-    payload_len: u64,
-    blake3_hash: String,
-    epoch_ms: i64,
-) -> ObjectMetadata {
-    let stripped = key.trim().trim_start_matches('/');
-    let clean_key = if stripped.is_empty() {
-        key.trim().to_string()
-    } else {
-        stripped.to_string()
-    };
-    let hash_prefix: String = blake3_hash.chars().take(24).collect();
-    ObjectMetadata {
-        key: clean_key,
-        size_bytes: payload_len,
-        last_modified_epoch_ms: epoch_ms,
-        data_map: format!("autonomi://datamap/{hash_prefix}"),
-        batch_offset: 0,
-        file_length: payload_len,
-    }
-}
-
-#[flutter_rust_bridge::frb(sync)]
 pub fn get_platform_downloads_dir() -> String {
     if let Some(dir) = dirs::download_dir() {
         dir.to_string_lossy().to_string()
@@ -2903,19 +2879,30 @@ mod tests {
     }
 
     #[test]
-    fn test_object_metadata_and_create_from_payload() {
-        let short_hash = "abc".to_string();
-        let item_short = create_object_from_payload("file1".to_string(), 128, short_hash, 1000);
-        assert_eq!(item_short.data_map, "autonomi://datamap/abc");
+    fn test_object_metadata_formatting_and_helpers() {
+        let item_short = ObjectMetadata {
+            key: "folder/file1".to_string(),
+            size_bytes: 128,
+            last_modified_epoch_ms: 1000,
+            data_map: "autonomi://{\"key\":\"folder/file1\"}".to_string(),
+            batch_offset: 0,
+            file_length: 128,
+        };
         assert_eq!(item_short.format_size(), "128 B");
+        assert!(!item_short.is_folder());
+        assert_eq!(item_short.get_display_name("folder/".to_string()), "file1");
+        assert_eq!(item_short.get_display_name("".to_string()), "folder/file1");
 
-        let long_hash = "123456789012345678901234567890".to_string();
-        let item_long = create_object_from_payload("file2".to_string(), 65536, long_hash, 2000);
-        assert_eq!(
-            item_long.data_map,
-            "autonomi://datamap/123456789012345678901234"
-        );
+        let item_long = ObjectMetadata {
+            key: "folder/".to_string(),
+            size_bytes: 65536,
+            last_modified_epoch_ms: 2000,
+            data_map: "spooled".to_string(),
+            batch_offset: 0,
+            file_length: 65536,
+        };
         assert_eq!(item_long.format_size(), "64.0 KB");
+        assert!(item_long.is_folder());
     }
 
     #[test]
@@ -4476,13 +4463,10 @@ mod tests {
         assert_eq!(s2.current_bucket(), "updated-bucket");
         assert_eq!(s2.get_config().bucket, "updated-bucket");
 
-        // create_object_from_payload strips leading slashes and trims whitespace
-        let created = create_object_from_payload(
-            "  ///dir/item.bin  ".into(),
-            64,
-            "0123456789abcdef0123456789abcdef".into(),
-            1000,
-        );
+        // upload_payload strips leading slashes and trims whitespace
+        let created = session
+            .upload_payload("  ///dir/item.bin  ".into(), &payload)
+            .expect("upload_payload should strip leading slashes and trim whitespace");
         assert_eq!(created.key, "dir/item.bin");
 
         // parse_metrics_response supports Prometheus labels, float format, and trailing timestamps

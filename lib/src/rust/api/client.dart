@@ -74,18 +74,6 @@ StorageQuotaInfo calculateTenantQuota({
   pendingUploads: pendingUploads,
 );
 
-ObjectMetadata createObjectFromPayload({
-  required String key,
-  required BigInt payloadLen,
-  required String blake3Hash,
-  required PlatformInt64 epochMs,
-}) => RustLib.instance.api.crateApiClientCreateObjectFromPayload(
-  key: key,
-  payloadLen: payloadLen,
-  blake3Hash: blake3Hash,
-  epochMs: epochMs,
-);
-
 String getPlatformDownloadsDir() =>
     RustLib.instance.api.crateApiClientGetPlatformDownloadsDir();
 
