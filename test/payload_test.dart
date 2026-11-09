@@ -4,10 +4,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
+import 'test_helpers/mock_s3_server.dart';
 
 void main() {
+  late MockS3Server mockServer;
+
   setUpAll(() async {
     await RustLib.init();
+    mockServer = await MockS3Server.start();
+  });
+
+  tearDownAll(() async {
+    await mockServer.stop();
   });
 
   group('S3NomiPayload RustAutoOpaque Tests', () {
@@ -135,16 +143,51 @@ void main() {
     });
 
     test('Zero-Copy: S3NomiSession uploadPayload and uploadFileFromPath operate via opaque handles', () async {
-      final d = ConnectionConfig.defaultConfig();
-      final config = ConnectionConfig(
-        endpoint: d.endpoint,
-        tenant: d.tenant,
-        bucket: d.bucket,
-        accessKey: d.accessKey,
-        secretKey: d.secretKey,
-        passphrase: 'ZeroCopyVaultPass!2026',
+      final session = S3NomiSession(
+        config: mockServer.config(passphrase: 'ZeroCopyVaultPass!2026'),
       );
-      final session = S3NomiSession(config: config);
+
+      // Unconfigured session must reject remote S3 operations instead of falling back to offline mock state
+      final d = ConnectionConfig.defaultConfig();
+      final unconfiguredSession = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: d.endpoint,
+          tenant: d.tenant,
+          bucket: d.bucket,
+          accessKey: d.accessKey,
+          secretKey: d.secretKey,
+          passphrase: 'UnconfiguredVaultPass!2026',
+        ),
+      );
+      await expectLater(
+        () => unconfiguredSession.uploadPayload(
+          key: 'rejected.bin',
+          payload: S3NomiPayload(data: Uint8List(0)),
+        ),
+        throwsA(predicate((e) => e.toString().contains('Not connected to an S3nomi gateway'))),
+      );
+      expect(
+        () => unconfiguredSession.createFolder(folderPath: 'rejected/'),
+        throwsA(predicate((e) => e.toString().contains('Not connected to an S3nomi gateway'))),
+      );
+      unconfiguredSession.addObject(
+        item: ObjectMetadata(
+          key: 'rejected.bin',
+          sizeBytes: BigInt.from(28),
+          lastModifiedEpochMs: 1000,
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(28),
+        ),
+      );
+      expect(
+        () => unconfiguredSession.removeObject(index: BigInt.zero),
+        throwsA(predicate((e) => e.toString().contains('Not connected to an S3nomi gateway'))),
+      );
+      expect(
+        () => unconfiguredSession.deleteBucket(name: 'rejected-bucket'),
+        throwsA(predicate((e) => e.toString().contains('Not connected to an S3nomi gateway'))),
+      );
 
       // 1. Upload via S3NomiPayload handle
       final raw = Uint8List.fromList(List.filled(1024, 77));

@@ -246,26 +246,6 @@ class _ConnectionViewState extends State<ConnectionView> {
     }
   }
 
-  void _enterOfflineSandbox() {
-    if (_bucketCtrl.text.trim().isEmpty && widget.session.currentBucket().isEmpty) {
-      _bucketCtrl.text = 'sandbox-vault';
-    }
-    final cfg = _buildConfig();
-    final fallback = parseMetricsResponse(
-      statusCode: 200,
-      body: 's3nomi_spool_used_bytes 4096\ns3nomi_spool_max_bytes 21474836480\n',
-    );
-    widget.session.updateConfig(config: cfg);
-    setState(() {
-      _isSuccess = true;
-      _statusMessage = '${fallback.message} (Offline sandbox active)';
-    });
-    if (mounted) {
-      AppAccessibility.announce(context, 'Offline sandbox mode activated');
-    }
-    widget.onConnected();
-  }
-
   @override
   Widget build(BuildContext context) {
     return SingleChildScrollView(
@@ -576,25 +556,6 @@ class _ConnectionViewState extends State<ConnectionView> {
                     ),
                   ),
                 ),
-                if (!_isSuccess) ...[
-                  const SizedBox(height: 16),
-                  Semantics(
-                    button: true,
-                    label: 'Launch offline sandbox test mode without live gateway',
-                    child: ElevatedButton.icon(
-                      key: const Key('btn_offline_demo'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.amber.shade800,
-                        foregroundColor: Colors.white,
-                        minimumSize: const Size(double.infinity, 48),
-                        fixedSize: const Size.fromHeight(48),
-                      ),
-                      onPressed: _enterOfflineSandbox,
-                      icon: const Icon(Icons.cloud_off),
-                      label: const Text('Continue in Offline Sandbox Mode'),
-                    ),
-                  ),
-                ],
               ],
             ],
           ),

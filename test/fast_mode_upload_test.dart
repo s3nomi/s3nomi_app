@@ -9,10 +9,18 @@ import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/durability_inspector_view.dart';
 import 'test_helpers/async_pump.dart';
+import 'test_helpers/mock_s3_server.dart';
 
 void main() {
+  late MockS3Server mockServer;
+
   setUpAll(() async {
     await RustLib.init();
+    mockServer = await MockS3Server.start();
+  });
+
+  tearDownAll(() async {
+    await mockServer.stop();
   });
 
   group('Fast Mode and Datamap Polling Tests', () {
@@ -71,16 +79,8 @@ void main() {
     });
 
     testWidgets('Object with spooled datamap displays On Disk (Spooled) badge in explorer', (tester) async {
-      final d = ConnectionConfig.defaultConfig();
       final session = S3NomiSession(
-        config: ConnectionConfig(
-          endpoint: d.endpoint,
-          tenant: d.tenant,
-          bucket: d.bucket,
-          accessKey: d.accessKey,
-          secretKey: d.secretKey,
-          passphrase: 'FastModeVaultPass!2026',
-        ),
+        config: mockServer.config(passphrase: 'FastModeVaultPass!2026'),
       );
       // In fast mode, upload object returns spooled
       await tester.runAsync(() => session.uploadObject(
@@ -98,7 +98,7 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await tester.pumpAndSettleAsync();
 
       // Look for the On Disk (Spooled) badge
       expect(find.text('On Disk (Spooled)'), findsOneWidget);

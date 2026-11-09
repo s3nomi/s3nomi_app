@@ -6,12 +6,20 @@ import 'package:s3nomi_app/main.dart';
 import 'package:s3nomi_app/src/models/app_state.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
+import '../test/test_helpers/mock_s3_server.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
+  late MockS3Server mockServer;
+
   setUpAll(() async {
     await RustLib.init();
+    mockServer = await MockS3Server.start();
+  });
+
+  tearDownAll(() async {
+    await mockServer.stop();
   });
 
   group('Exhaustive Panic & Exception Handling Driver Tests', () {
@@ -24,26 +32,58 @@ void main() {
       });
 
       final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+
+      // 0. Unconfigured session must reject remote S3 operations instead of silent offline fallback
+      final unconfigured = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      unconfigured.addObject(
+        item: ObjectMetadata(
+          key: 'unconfigured.bin',
+          sizeBytes: BigInt.from(28),
+          lastModifiedEpochMs: 1000,
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(28),
+        ),
+      );
+      expect(
+        () => unconfigured.createFolder(folderPath: 'unconfigured/'),
+        throwsA(predicate((e) => e.toString().contains('Not connected to an S3nomi gateway'))),
+      );
+      expect(
+        () => unconfigured.removeObject(index: BigInt.zero),
+        throwsA(predicate((e) => e.toString().contains('Not connected to an S3nomi gateway'))),
+      );
+      expect(
+        () => unconfigured.deleteBucket(name: 'unconfigured-bucket'),
+        throwsA(predicate((e) => e.toString().contains('Not connected to an S3nomi gateway'))),
+      );
+
       await tester.pumpWidget(S3nomiApp(session: session));
       await tester.pumpAndSettle();
 
       // 1. Unreachable / Invalid Gateway handling in ConnectionView
       final endpointField = find.byKey(const Key('input_endpoint'));
       await tester.enterText(endpointField, 'http://127.0.0.1:1'); // Closed port
+      await tester.enterText(find.byKey(const Key('input_bucket')), 'driver-bucket');
+      await tester.enterText(find.byKey(const Key('input_access_key')), 'AKIA_MOCK_TEST');
+      await tester.enterText(find.byKey(const Key('input_secret_key')), 'SECRET_MOCK_TEST_KEY');
       final connectBtn = find.byKey(const Key('btn_connect'));
       await tester.ensureVisible(connectBtn);
       await tester.tap(connectBtn);
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
-      // Ensure no crash or uncaught exception and UI continues safely
+      // Ensure no crash or uncaught exception and UI continues safely without offline sandbox demo button
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('status_banner')), findsOneWidget);
+      expect(find.byKey(const Key('btn_offline_demo')), findsNothing);
 
-      final offlineBtn = find.byKey(const Key('btn_offline_demo'));
-      expect(offlineBtn, findsOneWidget);
-      await tester.ensureVisible(offlineBtn);
-      await tester.tap(offlineBtn);
+      // Connect to live local mock S3nomi server to transition into BucketExplorerView
+      await tester.ensureVisible(endpointField);
+      await tester.enterText(endpointField, mockServer.endpoint);
+      await tester.ensureVisible(connectBtn);
+      await tester.tap(connectBtn);
+      await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
       // 2. Upload Dialog: low-entropy warning, missing local file, invalid object key, random 4KB binary, and close button

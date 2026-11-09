@@ -8,24 +8,24 @@ import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
+import 'test_helpers/mock_s3_server.dart';
 
 void main() {
+  late MockS3Server mockServer;
+
   setUpAll(() async {
     await RustLib.init();
+    mockServer = await MockS3Server.start();
+  });
+
+  tearDownAll(() async {
+    await mockServer.stop();
   });
 
   group('Off-thread Folder Scan & Loading Circle Tests', () {
     testWidgets('Folder scan displays loading circle and message before uploading begins', (tester) async {
-      final d = ConnectionConfig.defaultConfig();
       final session = S3NomiSession(
-        config: ConnectionConfig(
-          endpoint: d.endpoint,
-          tenant: d.tenant,
-          bucket: d.bucket,
-          accessKey: d.accessKey,
-          secretKey: d.secretKey,
-          passphrase: 'ScanIndicatorPass!2026',
-        ),
+        config: mockServer.config(passphrase: 'ScanIndicatorPass!2026'),
       );
 
       final tempDir = Directory.systemTemp.createTempSync('s3nomi_scan_test_');
@@ -50,7 +50,7 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await tester.pumpAndSettleAsync();
 
       final dropTarget = tester.widget<DropTarget>(find.byType(DropTarget));
       expect(dropTarget.onDragDone, isNotNull);
@@ -93,14 +93,9 @@ void main() {
     });
 
     testWidgets('Folder scan indicator is scoped to its target prefix and cleared on bucket switch', (tester) async {
-      final d = ConnectionConfig.defaultConfig();
       final session = S3NomiSession(
-        config: ConnectionConfig(
-          endpoint: d.endpoint,
-          tenant: d.tenant,
-          bucket: d.bucket,
-          accessKey: d.accessKey,
-          secretKey: d.secretKey,
+        config: mockServer.config(
+          bucket: 'bucket-one',
           passphrase: 'ScanIndicatorPass!2026',
         ),
       );
@@ -167,7 +162,7 @@ void main() {
     });
 
     testWidgets('ExplorerBreadcrumbBar handles deep paths and repeated folder names without overflow or duplicate keys', (tester) async {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final session = S3NomiSession(config: mockServer.config());
       session.createFolder(folderPath: 'src/lib/src/components/src/deep/nested/folder/');
 
       tester.view.physicalSize = const Size(480, 800);
@@ -242,6 +237,7 @@ void main() {
 
       expect(find.byKey(const Key('status_banner')), findsOneWidget);
       expect(find.textContaining('Invalid bucket configuration'), findsOneWidget);
+      expect(find.byKey(const Key('btn_offline_demo')), findsNothing);
       expect(connectedCount, equals(0));
 
       // Fix bucket name to underscored 'vault_primary', keep credentials empty -> must reject missing S3 credentials
@@ -253,6 +249,7 @@ void main() {
 
       expect(find.byKey(const Key('status_banner')), findsOneWidget);
       expect(find.textContaining('AWS Access Key ID and Secret Access Key are required'), findsOneWidget);
+      expect(find.byKey(const Key('btn_offline_demo')), findsNothing);
       expect(connectedCount, equals(0));
     });
 
@@ -334,17 +331,11 @@ void main() {
       });
 
       final session = S3NomiSession(
-        config: ConnectionConfig(
-          endpoint: '',
-          tenant: 'test-tenant',
-          bucket: 'alpha-bucket',
-          accessKey: '',
-          secretKey: '',
-          passphrase: '',
-        ),
+        config: mockServer.config(bucket: 'alpha-bucket'),
       );
-      session.addObject(
-        item: ObjectMetadata(
+      mockServer.seedObject(
+        session,
+        ObjectMetadata(
           key: 'alpha_secret.txt',
           sizeBytes: BigInt.from(128),
           lastModifiedEpochMs: 1000,
@@ -354,8 +345,9 @@ void main() {
         ),
       );
       expect(session.addBucket(name: 'beta-bucket'), isTrue);
-      session.addObject(
-        item: ObjectMetadata(
+      mockServer.seedObject(
+        session,
+        ObjectMetadata(
           key: 'beta_report.pdf',
           sizeBytes: BigInt.from(256),
           lastModifiedEpochMs: 2000,

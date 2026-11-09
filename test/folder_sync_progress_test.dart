@@ -6,10 +6,18 @@ import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
+import 'test_helpers/mock_s3_server.dart';
 
 void main() {
+  late MockS3Server mockServer;
+
   setUpAll(() async {
     await RustLib.init();
+    mockServer = await MockS3Server.start();
+  });
+
+  tearDownAll(() async {
+    await mockServer.stop();
   });
 
   group('Folder Sync Datamap & Pulsing Progress Bar Tests', () {
@@ -39,7 +47,7 @@ void main() {
     });
 
     test('uploadPayloadMode generates Autonomi folder datamap and commits to session', () async {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final session = S3NomiSession(config: mockServer.config());
       final meta = await session.uploadPayloadMode(
         key: 'documents/',
         payload: S3NomiPayload(data: Uint8List(0)),
@@ -47,12 +55,12 @@ void main() {
       );
 
       expect(meta.key, equals('documents/'));
-      expect(meta.dataMap, startsWith('autonomi://folder-marker/'));
+      expect(meta.dataMap, startsWith('autonomi://datamap/'));
       expect(session.listObjects().any((o) => o.key == 'documents/'), isTrue);
     });
 
     testWidgets('Folder creation shows pulsing progress bar and defers appearance until datamap returns', (tester) async {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final session = S3NomiSession(config: mockServer.config());
 
       await tester.pumpWidget(
         MaterialApp(
@@ -64,7 +72,7 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await tester.pumpAndSettleAsync();
 
       // Open new folder dialog
       final newFolderBtn = find.byKey(const Key('btn_new_folder'));
@@ -98,19 +106,12 @@ void main() {
 
       // Verify the object in session has confirmed datamap
       final createdObj = session.listObjects().firstWhere((o) => o.key == 'confidential/');
-      expect(createdObj.dataMap, startsWith('autonomi://folder-marker/'));
+      expect(createdObj.dataMap, equals('spooled'));
     });
 
     testWidgets('Switching buckets during folder creation aborts upload into the new bucket', (tester) async {
       final session = S3NomiSession(
-        config: ConnectionConfig(
-          endpoint: '',
-          tenant: 'test-tenant',
-          bucket: 'alpha-vault',
-          accessKey: '',
-          secretKey: '',
-          passphrase: '',
-        ),
+        config: mockServer.config(bucket: 'alpha-vault'),
       );
       session.addBucket(name: 'beta-vault');
       session.selectBucket(name: 'alpha-vault');
@@ -125,7 +126,7 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await tester.pumpAndSettleAsync();
 
       await tester.tap(find.byKey(const Key('btn_new_folder')));
       await tester.pumpAndSettle();

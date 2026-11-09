@@ -7,16 +7,24 @@ import 'test_helpers/async_pump.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
+import 'test_helpers/mock_s3_server.dart';
 import 'test_helpers/s3nomi_fixture.dart';
 
 void main() {
+  late MockS3Server mockServer;
+
   setUpAll(() async {
     await RustLib.init();
+    mockServer = await MockS3Server.start();
+  });
+
+  tearDownAll(() async {
+    await mockServer.stop();
   });
 
   group('Right-Click Context Menus & Folder Download Tests', () {
     testWidgets('Folder right-click displays Open, Download, and Delete menu options', (tester) async {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final session = S3NomiSession(config: mockServer.config());
       session.createFolder(folderPath: 'documents/');
 
       await tester.pumpWidget(
@@ -56,7 +64,7 @@ void main() {
     });
 
     testWidgets('Folder context menu Delete Folder deletes folder', (tester) async {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final session = S3NomiSession(config: mockServer.config());
       session.createFolder(folderPath: 'to_delete/');
 
       await tester.pumpWidget(
@@ -92,7 +100,7 @@ void main() {
     });
 
     testWidgets('Folder deletion confirmation dialog Cancel keeps folder intact', (tester) async {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final session = S3NomiSession(config: mockServer.config());
       session.createFolder(folderPath: 'keep_folder/');
 
       await tester.pumpWidget(
@@ -131,11 +139,12 @@ void main() {
     });
 
     testWidgets('Folder deletion displays progress bar, status, and completion feedback without freezing UI', (tester) async {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final session = S3NomiSession(config: mockServer.config());
       session.createFolder(folderPath: 'big_folder/');
       for (int i = 0; i < 20; i++) {
-        session.addObject(
-          item: ObjectMetadata(
+        mockServer.seedObject(
+          session,
+          ObjectMetadata(
             key: 'big_folder/item_$i.dat',
             sizeBytes: BigInt.from(100),
             lastModifiedEpochMs: 1700000000000,
@@ -242,9 +251,10 @@ void main() {
     });
 
     testWidgets('File context menu Delete Object removes file from bucket', (tester) async {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
-      session.addObject(
-        item: ObjectMetadata(
+      final session = S3NomiSession(config: mockServer.config());
+      mockServer.seedObject(
+        session,
+        ObjectMetadata(
           key: 'file_to_delete.txt',
           sizeBytes: BigInt.from(512),
           lastModifiedEpochMs: 1700000000000,
@@ -342,7 +352,7 @@ void main() {
         }
       });
 
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final session = S3NomiSession(config: mockServer.config());
       session.createFolder(folderPath: 'assets/');
 
       await tester.pumpWidget(
@@ -380,10 +390,11 @@ void main() {
         }
       });
 
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final session = S3NomiSession(config: mockServer.config());
       session.createFolder(folderPath: 'media/');
-      session.addObject(
-        item: ObjectMetadata(
+      mockServer.seedObject(
+        session,
+        ObjectMetadata(
           key: 'media/track1.mp3',
           sizeBytes: BigInt.from(1024),
           lastModifiedEpochMs: 1700000000000,
@@ -392,8 +403,9 @@ void main() {
           fileLength: BigInt.from(1024),
         ),
       );
-      session.addObject(
-        item: ObjectMetadata(
+      mockServer.seedObject(
+        session,
+        ObjectMetadata(
           key: 'media/track2.mp3',
           sizeBytes: BigInt.from(2048),
           lastModifiedEpochMs: 1700000000000,
@@ -404,8 +416,9 @@ void main() {
       );
 
       // Malicious traversal keys under the same prefix must be ignored during folder download
-      session.addObject(
-        item: ObjectMetadata(
+      mockServer.seedObject(
+        session,
+        ObjectMetadata(
           key: 'media/../escaped_dir/',
           sizeBytes: BigInt.zero,
           lastModifiedEpochMs: 1700000000000,
@@ -414,8 +427,9 @@ void main() {
           fileLength: BigInt.zero,
         ),
       );
-      session.addObject(
-        item: ObjectMetadata(
+      mockServer.seedObject(
+        session,
+        ObjectMetadata(
           key: 'media/../escaped_file.bin',
           sizeBytes: BigInt.from(64),
           lastModifiedEpochMs: 1700000000000,
@@ -457,7 +471,7 @@ void main() {
     });
 
     testWidgets('Folder 3-dots options button opens folder context menu', (tester) async {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final session = S3NomiSession(config: mockServer.config());
       session.createFolder(folderPath: 'photos/');
 
       await tester.pumpWidget(

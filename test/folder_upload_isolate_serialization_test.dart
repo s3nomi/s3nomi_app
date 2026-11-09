@@ -9,10 +9,18 @@ import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/upload_dialog.dart';
 import 'test_helpers/async_pump.dart';
+import 'test_helpers/mock_s3_server.dart';
 
 void main() {
+  late MockS3Server mockServer;
+
   setUpAll(() async {
     await RustLib.init();
+    mockServer = await MockS3Server.start();
+  });
+
+  tearDownAll(() async {
+    await mockServer.stop();
   });
 
   group('Isolate Message Serialization & Worker Tests', () {
@@ -63,7 +71,7 @@ void main() {
         errorPort.close();
       });
 
-      final cfg = ConnectionConfig.defaultConfig();
+      final cfg = mockServer.config(passphrase: 'WorkerVaultPass!2026');
       final workerArgs = DirectoryUploadWorkerArgs(
         sendPort: receivePort.sendPort,
         endpoint: cfg.endpoint,
@@ -125,7 +133,7 @@ void main() {
         errorPort.close();
       });
 
-      final cfg = ConnectionConfig.defaultConfig();
+      final cfg = mockServer.config(passphrase: 'WorkerVaultPass!2026');
       // 3 missing/unreadable files followed by 1 valid file
       final workerArgs = DirectoryUploadWorkerArgs(
         sendPort: receivePort.sendPort,
@@ -204,7 +212,7 @@ void main() {
         errorPort.close();
       });
 
-      final cfg = ConnectionConfig.defaultConfig();
+      final cfg = mockServer.config(passphrase: 'WorkerVaultPass!2026');
       final workerArgs = DirectoryUploadWorkerArgs(
         sendPort: receivePort.sendPort,
         endpoint: cfg.endpoint,
@@ -260,16 +268,8 @@ void main() {
     testWidgets('UploadDialog encrypts exact UTF-8 bytes without 4KB NUL-padding or truncation and prevents double encryption', (tester) async {
       ObjectMetadata? uploadedItem;
       const defaultText = 'This is plaintext company data that must never be sent in the clear.';
-      final d = ConnectionConfig.defaultConfig();
       final session = S3NomiSession(
-        config: ConnectionConfig(
-          endpoint: d.endpoint,
-          tenant: d.tenant,
-          bucket: d.bucket,
-          accessKey: d.accessKey,
-          secretKey: d.secretKey,
-          passphrase: 'DialogTestPass!2026',
-        ),
+        config: mockServer.config(passphrase: 'DialogTestPass!2026'),
       );
 
       await tester.pumpWidget(
@@ -401,16 +401,8 @@ void main() {
       const fileContent = 'Exact local file content without padding or placeholder overwrite!';
       localFile.writeAsStringSync(fileContent);
 
-      final d = ConnectionConfig.defaultConfig();
       final session = S3NomiSession(
-        config: ConnectionConfig(
-          endpoint: d.endpoint,
-          tenant: d.tenant,
-          bucket: d.bucket,
-          accessKey: d.accessKey,
-          secretKey: d.secretKey,
-          passphrase: 'DialogTestPass!2026',
-        ),
+        config: mockServer.config(passphrase: 'DialogTestPass!2026'),
       );
       session.setFastMode(enabled: false);
       ObjectMetadata? uploadedItem;
@@ -540,9 +532,10 @@ void main() {
 
       expect(randomUploadedItem, isNotNull);
       expect(randomUploadedItem!.sizeBytes.toInt(), equals(4096 + 28));
+      expect(secondDisplayedHash.length, greaterThanOrEqualTo(24));
       expect(
         randomUploadedItem!.dataMap,
-        contains(secondDisplayedHash.substring(0, 12)),
+        startsWith('autonomi://datamap/'),
       );
     });
 

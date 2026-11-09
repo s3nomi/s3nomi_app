@@ -9,19 +9,27 @@ import 'package:s3nomi_app/src/views/connection_view.dart';
 import 'package:s3nomi_app/src/utils/theme_colors.dart';
 import 'package:s3nomi_app/src/views/durability_inspector_view.dart';
 import 'package:s3nomi_app/src/views/settings_view.dart';
+import '../test/test_helpers/mock_s3_server.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
+  late MockS3Server mockServer;
+
   setUpAll(() async {
     await RustLib.init();
+    mockServer = await MockS3Server.start();
+  });
+
+  tearDownAll(() async {
+    await mockServer.stop();
   });
 
   group('Accessibility & WCAG Compliance Driver Tests', () {
     late S3NomiSession session;
 
     setUp(() {
-      session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      session = S3NomiSession(config: mockServer.config());
     });
 
     testWidgets('1. Semantics Tree: ConnectionView headers, inputs, and touch targets >= 48dp', (tester) async {
@@ -92,8 +100,9 @@ void main() {
         tester.view.resetDevicePixelRatio();
       });
 
-      session.addObject(
-        item: ObjectMetadata(
+      mockServer.seedObject(
+        session,
+        ObjectMetadata(
           key: 'payroll_records.enc',
           sizeBytes: BigInt.from(1024 * 1024),
           lastModifiedEpochMs: 1775800000000,
@@ -251,15 +260,17 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('view_connection')), findsOneWidget);
 
-      // Trigger validation failure to instantly reveal offline fallback demo button
+      // Trigger validation failure and verify no offline fallback demo button appears
       await tester.enterText(find.byKey(const Key('input_endpoint')), 'invalid-endpoint');
       await tester.ensureVisible(find.byKey(const Key('btn_connect')));
       await tester.tap(find.byKey(const Key('btn_connect')));
       await tester.pumpAndSettle();
+      expect(find.byKey(const Key('status_banner')), findsOneWidget);
+      expect(find.byKey(const Key('btn_offline_demo')), findsNothing);
 
-      // Enter offline sandbox mode under 2.0x text scale
-      await tester.ensureVisible(find.byKey(const Key('btn_offline_demo')));
-      await tester.tap(find.byKey(const Key('btn_offline_demo')));
+      // Restore connected mock server config and navigate to Storage Explorer under 2.0x text scale
+      session.updateConfig(config: mockServer.config());
+      await tester.tap(find.byKey(const Key('nav_explorer')));
       await tester.pumpAndSettle();
 
       // Explorer under 2.0x scale

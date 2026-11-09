@@ -6,24 +6,24 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
+import 'test_helpers/mock_s3_server.dart';
 
 void main() {
+  late MockS3Server mockServer;
+
   setUpAll(() async {
     await RustLib.init();
+    mockServer = await MockS3Server.start();
+  });
+
+  tearDownAll(() async {
+    await mockServer.stop();
   });
 
   group('Incremental Folder Upload & Progress Bar Tests', () {
     testWidgets('Pre-scan discovers all subfolders, displays progress bars, and incrementally renders files', (tester) async {
-      final d = ConnectionConfig.defaultConfig();
       final session = S3NomiSession(
-        config: ConnectionConfig(
-          endpoint: d.endpoint,
-          tenant: d.tenant,
-          bucket: d.bucket,
-          accessKey: d.accessKey,
-          secretKey: d.secretKey,
-          passphrase: 'FolderProgressPass!2026',
-        ),
+        config: mockServer.config(passphrase: 'FolderProgressPass!2026'),
       );
 
       // Prepare a synthetic folder structure:
@@ -62,7 +62,7 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await tester.pumpAndSettleAsync();
 
       // Find DropTarget and simulate dropping my_pkg folder
       final dropTarget = tester.widget<DropTarget>(find.byType(DropTarget));
@@ -112,7 +112,9 @@ void main() {
     });
 
     testWidgets('Tapping uploading folder tile during upload navigates into it and shows subfolders', (tester) async {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final session = S3NomiSession(
+        config: mockServer.config(passphrase: 'FolderProgressPass!2026'),
+      );
 
       await tester.pumpWidget(
         MaterialApp(
@@ -124,7 +126,7 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await tester.pumpAndSettleAsync();
 
       // Open new folder dialog
       await tester.tap(find.byKey(const Key('btn_new_folder')));
@@ -147,7 +149,7 @@ void main() {
 
       // Settle upload
       await tester.pump(const Duration(milliseconds: 600));
-      await tester.pumpAndSettle();
+      await tester.pumpAndSettleAsync();
 
       expect(session.listObjects().any((o) => o.key == 'async_workspace/'), isTrue);
     });
