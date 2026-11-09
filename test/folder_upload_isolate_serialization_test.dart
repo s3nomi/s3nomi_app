@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -259,12 +260,14 @@ void main() {
     testWidgets('UploadDialog encrypts exact UTF-8 bytes without 4KB NUL-padding or truncation and prevents double encryption', (tester) async {
       ObjectMetadata? uploadedItem;
       const defaultText = 'This is plaintext company data that must never be sent in the clear.';
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
 
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: UploadDialog(
               bucket: 'test-bucket',
+              session: session,
               onUploaded: (item) => uploadedItem = item,
             ),
           ),
@@ -284,7 +287,7 @@ void main() {
       final submitBtn = find.byKey(const Key('btn_submit_upload'));
       await tester.ensureVisible(submitBtn);
       await tester.tap(submitBtn);
-      await tester.pumpAndSettle();
+      await tester.pumpAndSettleAsync();
 
       expect(uploadedItem, isNotNull);
       // Exact 68-byte UTF-8 payload + 12-byte nonce + 16-byte Poly1305 tag = 96 bytes (no 4096-byte NUL padding)
@@ -300,6 +303,7 @@ void main() {
             body: UploadDialog(
               key: const ValueKey('large_dialog'),
               bucket: 'test-bucket',
+              session: session,
               onUploaded: (item) => largeUploadedItem = item,
             ),
           ),
@@ -316,7 +320,7 @@ void main() {
 
       await tester.ensureVisible(submitBtn);
       await tester.tap(submitBtn);
-      await tester.pumpAndSettle();
+      await tester.pumpAndSettleAsync();
 
       expect(largeUploadedItem, isNotNull);
       expect(largeUploadedItem!.sizeBytes.toInt(), equals(6000 + 28));
@@ -334,6 +338,7 @@ void main() {
             body: UploadDialog(
               key: const ValueKey('small_dialog'),
               bucket: 'test-bucket',
+              session: session,
               onUploaded: (item) => smallUploadedItem = item,
             ),
           ),
@@ -369,7 +374,7 @@ void main() {
 
       await tester.ensureVisible(submitBtn);
       await tester.tap(submitBtn);
-      await tester.pumpAndSettle();
+      await tester.pumpAndSettleAsync();
       expect(smallUploadedItem, isNotNull);
       expect(smallUploadedItem!.sizeBytes.toInt(), equals(smallText.length + 28));
     });
@@ -386,6 +391,8 @@ void main() {
       const fileContent = 'Exact local file content without padding or placeholder overwrite!';
       localFile.writeAsStringSync(fileContent);
 
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      session.setFastMode(enabled: false);
       ObjectMetadata? uploadedItem;
       await tester.pumpWidget(
         MaterialApp(
@@ -393,6 +400,7 @@ void main() {
             body: UploadDialog(
               bucket: 'test-bucket',
               prefix: 'team/reports',
+              session: session,
               onUploaded: (item) => uploadedItem = item,
             ),
           ),
@@ -454,7 +462,7 @@ void main() {
       await tester.enterText(find.byKey(const Key('input_object_name')), 'team/reports/local_secret.txt');
       await tester.ensureVisible(submitBtn);
       await tester.tap(submitBtn);
-      await tester.pumpAndSettle();
+      await tester.pumpAndSettleAsync();
 
       expect(uploadedItem, isNotNull);
       expect(uploadedItem!.key, equals('team/reports/local_secret.txt'));
@@ -462,8 +470,6 @@ void main() {
 
       // 3. Generate 4KB Binary aligns displayed BLAKE3 hash & size with committed envelope state
       ObjectMetadata? randomUploadedItem;
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
-      session.setFastMode(enabled: false);
       await tester.pumpWidget(
         MaterialApp(
           key: const ValueKey('random_app'),
@@ -517,6 +523,118 @@ void main() {
       expect(
         randomUploadedItem!.dataMap,
         contains(secondDisplayedHash.substring(0, 12)),
+      );
+    });
+
+    testWidgets('UploadDialog commits payload through S3NomiSession to gateway and surfaces gateway upload errors', (tester) async {
+      var failPut = true;
+      final storedBytes = <String, Uint8List>{};
+      late HttpServer server;
+      await tester.runAsync(() async {
+        server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        server.listen((HttpRequest req) async {
+          final key = req.uri.pathSegments.skip(1).join('/');
+          if (req.method == 'PUT') {
+            final builder = BytesBuilder(copy: false);
+            await for (final chunk in req) {
+              builder.add(chunk);
+            }
+            if (failPut) {
+              req.response.statusCode = 403;
+              req.response.write('<Error><Code>AccessDenied</Code><Message>Bucket quota exceeded</Message></Error>');
+              await req.response.close();
+              return;
+            }
+            final body = builder.takeBytes();
+            storedBytes[key] = body;
+            req.response.statusCode = 200;
+            req.response.headers.set('etag', '"etag-$key"');
+            req.response.headers.set('x-amz-meta-datamap', 'autonomi://{"key":"$key"}');
+            req.response.headers.set('x-amz-meta-batch-offset', '128');
+            req.response.headers.set('x-amz-meta-file-length', '${body.length}');
+            await req.response.close();
+          } else if (req.method == 'GET') {
+            final body = storedBytes[key];
+            if (body == null) {
+              req.response.statusCode = 404;
+              await req.response.close();
+              return;
+            }
+            req.response.statusCode = 200;
+            req.response.contentLength = body.length;
+            req.response.add(body);
+            await req.response.close();
+          } else {
+            req.response.statusCode = 200;
+            await req.response.close();
+          }
+        });
+      });
+      addTearDown(() async {
+        await tester.runAsync(() => server.close(force: true));
+      });
+
+      final session = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: 'http://127.0.0.1:${server.port}',
+          tenant: 'test-tenant',
+          bucket: 'test-bucket',
+          accessKey: 'AKIA_UPLOAD_DIALOG',
+          secretKey: 'SECRET_UPLOAD_DIALOG',
+          passphrase: 'DialogSessionPassphrase!2026',
+        ),
+      );
+
+      ObjectMetadata? uploadedItem;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: UploadDialog(
+              bucket: 'test-bucket',
+              session: session,
+              onUploaded: (item) => uploadedItem = item,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final encryptBtn = find.byKey(const Key('btn_encrypt'));
+      await tester.ensureVisible(encryptBtn);
+      await tester.tap(encryptBtn);
+      await tester.pumpAndSettle();
+
+      final submitBtn = find.byKey(const Key('btn_submit_upload'));
+      await tester.ensureVisible(submitBtn);
+      await tester.tap(submitBtn);
+      await tester.pumpAndSettleAsync();
+
+      // 1. Gateway 403 error surfaces snackbar_upload_error and does not invoke onUploaded
+      expect(uploadedItem, isNull);
+      expect(find.byKey(const Key('snackbar_upload_error')), findsOneWidget);
+      expect(session.listObjects(), isEmpty);
+      ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
+      await tester.pumpAndSettle();
+
+      // 2. Retry succeeds against gateway and records genuine autonomi:// datamap in session
+      failPut = false;
+      await tester.ensureVisible(submitBtn);
+      await tester.tap(submitBtn);
+      await tester.pumpAndSettleAsync();
+
+      expect(uploadedItem, isNotNull);
+      expect(uploadedItem!.key, equals('confidential_document.txt'));
+      expect(uploadedItem!.dataMap, equals('autonomi://{"key":"confidential_document.txt"}'));
+      expect(uploadedItem!.batchOffset, equals(BigInt.from(128)));
+      expect(session.listObjects().length, equals(1));
+      expect(session.listObjects().first.dataMap, equals('autonomi://{"key":"confidential_document.txt"}'));
+
+      final downloaded = await tester.runAsync(
+        () => session.downloadObjectToPayload(key: 'confidential_document.txt'),
+      );
+      expect(
+        String.fromCharCodes(downloaded!.intoBytes()),
+        equals('This is plaintext company data that must never be sent in the clear.'),
       );
     });
 

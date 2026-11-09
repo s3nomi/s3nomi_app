@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
-import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import '../rust/api/client.dart';
 import '../rust/api/payload.dart';
 import '../utils/accessibility.dart';
@@ -10,7 +10,7 @@ class UploadDialog extends StatefulWidget {
   final String bucket;
   final String prefix;
   final String? passphrase;
-  final S3NomiSession? session;
+  final S3NomiSession session;
   final Function(ObjectMetadata item) onUploaded;
 
   const UploadDialog({
@@ -18,7 +18,7 @@ class UploadDialog extends StatefulWidget {
     required this.bucket,
     this.prefix = '',
     this.passphrase,
-    this.session,
+    required this.session,
     required this.onUploaded,
   });
 
@@ -66,8 +66,8 @@ class _UploadDialogState extends State<UploadDialog> {
     if (widget.passphrase != null && widget.passphrase!.trim().isNotEmpty) {
       return widget.passphrase!;
     }
-    if (widget.session != null && widget.session!.getConfig().passphrase.trim().isNotEmpty) {
-      return widget.session!.getConfig().passphrase;
+    if (widget.session.getConfig().passphrase.trim().isNotEmpty) {
+      return widget.session.getConfig().passphrase;
     }
     return 'MasterVaultPassphrase!2026';
   }
@@ -306,20 +306,10 @@ class _UploadDialogState extends State<UploadDialog> {
     });
 
     try {
-      final ObjectMetadata item;
-      if (widget.session != null) {
-        item = await widget.session!.uploadPayload(
-          key: key,
-          payload: _payload!,
-        );
-      } else {
-        item = createObjectFromPayload(
-          key: key,
-          payloadLen: _payload!.len(),
-          blake3Hash: _blake3Hash ?? 'd74981efa70a0c880b8d8c19',
-          epochMs: PlatformInt64Util.from(DateTime.now().millisecondsSinceEpoch),
-        );
-      }
+      final item = await widget.session.uploadPayload(
+        key: key,
+        payload: _payload!,
+      );
 
       widget.onUploaded(item);
       if (mounted) {
