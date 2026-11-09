@@ -124,16 +124,15 @@ For comprehensive prerequisites, system packages, build instructions, and troubl
 2. **Runtime & Integration Tests:** `scripts/test_server.sh`, `test/test_helpers/s3nomi_fixture.dart`, and the in-app **Launch Local Gateway** button execute `../s3nomi/target/release/onboard` and `../s3nomi/target/release/s3nomi` (or `$ONBOARD_BIN` / `$S3NOMI_BIN`).
 
 ### 2. Set Up & Build `../s3nomi` First
-Place `s3nomi` and `s3nomi_app` side by side in a shared parent directory (`parent_dir/{s3nomi,s3nomi_app}`), install Foundry's `anvil` (required by `s3nomi --devnet`), initialize the SQLite schema, and build `s3nomi` in release mode:
+Place `s3nomi` and `s3nomi_app` side by side in a shared parent directory (`parent_dir/{s3nomi,s3nomi_app}`), install Foundry's `anvil` (required by `s3nomi --devnet`), and build `s3nomi` in release mode (`s3nomi` uses the embedded pure-Rust **Fjall** LSM-tree storage engine at `--db s3nomi.db` and requires no external database daemon or schema migration step):
 
 ```bash
 # Install Foundry ('anvil' is required at runtime for s3nomi --devnet)
 curl -L https://foundry.paradigm.xyz | bash && foundryup
 
-# Clone, initialize DB, and build ../s3nomi
+# Clone and build ../s3nomi
 git clone https://github.com/autonomi/s3nomi.git ../s3nomi
 cd ../s3nomi
-./scripts/init_db.sh
 cargo build --release
 cd ../s3nomi_app
 ```

@@ -69,11 +69,11 @@ curl -s "http://127.0.0.1:9120/metrics" | grep "s3nomi_spool_max_bytes"
 PORT=8080
 RUN_DIR="/tmp/s3nomi_test_${PORT}"
 mkdir -p "$RUN_DIR/spool"
-DB_URL="sqlite://${RUN_DIR}/s3nomi.db?mode=rwc"
+DB_PATH="${RUN_DIR}/s3nomi.db"
 
-# 1. Provision tenant & bucket
+# 1. Provision tenant & bucket in the Fjall LSM-tree directory
 ../s3nomi/target/release/onboard \
-    --db "$DB_URL" \
+    --db "$DB_PATH" \
     --tenant "dev-tenant" \
     --bucket "dev-bucket" \
     --quota-gb 100
@@ -81,11 +81,12 @@ DB_URL="sqlite://${RUN_DIR}/s3nomi.db?mode=rwc"
 # 2. Launch daemon with devnet
 ../s3nomi/target/release/s3nomi \
     --bind "127.0.0.1:${PORT}" \
-    --db "$DB_URL" \
+    --db "$DB_PATH" \
     --spool-dir "$RUN_DIR/spool" \
     --max-spool-gb 50 \
     --upload-workers 4 \
     --download-workers 8 \
+    --max-tenant-rps 10000 \
     --commit-batch-size 10 \
     --commit-window-ms 100 \
     --devnet
@@ -334,7 +335,7 @@ To guarantee reliability, avoid regressions, and prove accessibility:
     - Removed hardcoded `'test-bucket'` fallback from `BucketExplorerView` and implemented accessible empty states when no objects or buckets exist.
     - Updated `DurabilityInspectorView` to support nullable `ObjectMetadata? item` with an accessible "No Object Selected" state.
   * **Pure-Rust Local Server Daemon Orchestrator (`client.rs`)**:
-    - Implemented `start_local_s3nomi_gateway(port, tenant, bucket) -> Result<LocalServerInfo, String>` running on FRB's asynchronous threadpool: executes `onboard` binary to provision SQLite database and HMAC credentials, writes `credentials.env`, launches `s3nomi` with `--devnet`, polls health up to 24s via TCP stream, and returns live PID and onboarded credentials.
+    - Implemented `start_local_s3nomi_gateway(port, tenant, bucket) -> Result<LocalServerInfo, String>` running on FRB's asynchronous threadpool: executes `onboard` binary to provision the Fjall database directory (`--db`) and HMAC credentials, writes `credentials.env`, launches `s3nomi` with `--devnet`, polls health up to 24s via TCP stream, and returns live PID and onboarded credentials.
     - Implemented `stop_local_s3nomi_gateway(pid: u32) -> Result<bool, String>` for graceful SIGTERM shutdown and process verification.
     - Implemented `is_local_s3nomi_running(port: u16) -> bool` using raw `TcpStream` HTTP/1.0 `/metrics` probing without external HTTP dependencies.
   * **Dedicated UI Server Launcher in `ConnectionView`**:
@@ -387,7 +388,7 @@ To guarantee reliability, avoid regressions, and prove accessibility:
     - Renders active visual border and indicator banner when dragging over the storage browser.
     - On drop, automatically reads dropped files and recursively traverses dropped directories, uploading each object directly under the currently open S3 prefix (`_currentPrefix`) with zero-knowledge encryption ($H \ge 7.9$).
   * **Automatic Server & Database Teardown on Application Exit**:
-    - Pure Rust Engine: Added `shutdown_and_cleanup_local_server(port, pid)` to terminate the gateway process and completely delete the run directory `/tmp/s3nomi_srv_{port}` along with `s3nomi.db`, SQLite WAL/SHM files, and spool caches.
+    - Pure Rust Engine: Added `shutdown_and_cleanup_local_server(port, pid)` to terminate the gateway process and completely delete the run directory `/tmp/s3nomi_srv_{port}` along with the `s3nomi.db` Fjall LSM-tree directory and spool caches.
     - Session Lifecycle Tracking: `S3nomiSession.set_spawned_server` tracks if the server was started by the app; `shutdown_and_cleanup_server` safely stops and purges the DB *only if* the gateway was started by the app.
     - Flutter Exit Handling: Registered `AppLifecycleListener(onExitRequested: ...)` in `S3nomiApp` and POSIX signal handlers (`ProcessSignal.sigint`, `ProcessSignal.sigterm`) in `main.dart` to guarantee full cleanup on exit, window close, or process termination.
     - Pure-Rust 100.00% Coverage: Maintained 1,396 / 1,396 regions (100.00%), 52 / 52 functions (100.00%), and 936 / 936 lines (100.00%) in `cargo +nightly llvm-cov` across 36 tests.
@@ -398,7 +399,7 @@ To guarantee reliability, avoid regressions, and prove accessibility:
     - Extended Reqwest client HTTP timeout to 120 seconds in `s3_client.rs` to allow decentralized chunk quoting, on-chain EVM payment settlement, and disaster recovery ledger commits to complete without premature timeouts.
     - Removed all synthetic, fake, or template datamap fallbacks in `s3_client.rs`: Non-folder objects return genuine `enc:<hex>` or `raw:<hex>` Autonomi datamaps parsed directly from the `x-amz-meta-datamap` response header, guaranteeing zero fake metadata.
   * **Backend Database Concurrency & Polling Protection (`../s3nomi`)**:
-    - Initialized SQLite in WAL (`Write-Ahead Logging`) journal mode directly in `onboard.rs` via `SqliteConnectOptions` with a 15-second busy timeout, guaranteeing that the database file is created in WAL mode from inception so background writer transactions never block concurrent readers.
+    - Configured embedded Fjall LSM-tree database storage (`s3nomi.db`) in `onboard.rs` and `main.rs` (`--db <dir>`) with single-writer `DbWriter` and lock-free concurrent `DbStore` readers so background writer transactions never block concurrent readers.
     - Expanded `read_pool` max connections from 8 to 64 in `main.rs` to eliminate connection starvation during concurrent client and background worker operations.
     - Extended gateway synchronous commit polling loop to 90 seconds in `gateway.rs` and protected the query with a 500ms non-blocking `tokio::time::timeout`.
   * **OS-Level Pipe Deadlock Elimination in Test Fixture**:

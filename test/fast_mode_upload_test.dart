@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/main.dart';
-import 'package:s3nomi_app/src/models/app_state.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';

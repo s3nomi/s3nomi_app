@@ -92,10 +92,7 @@ cargo install flutter_rust_bridge_codegen --version 2.13.0
 parent_dir/
 ├── s3nomi/               # S3-to-Autonomi Gateway, Devnet & Admin CLI (Required Sibling)
 │   ├── Cargo.toml
-│   ├── .sqlx/            # Offline SQLx compile-time query metadata
-│   ├── migrations/       # SQLite schema migrations
-│   ├── scripts/init_db.sh# Helper script to initialize s3nomi.db and .env
-│   ├── src/              # Gateway, coordinator, spooler, and CLI binaries
+│   ├── src/              # Gateway, Fjall DbStore/DbWriter, spooler, and CLI binaries
 │   └── target/release/   # Compiled 's3nomi' and 'onboard' binaries
 └── s3nomi_app/           # Flutter + Rust Zero-Knowledge Client Application (this repo)
     ├── lib/              # Flutter UI presentation layer & platform shells
@@ -120,10 +117,10 @@ parent_dir/
 Before building or testing `s3nomi_app` on a fresh machine, set up `../s3nomi` first:
 
 ### Step 5.1: Install Backend System Prerequisites & Foundry (`anvil`)
-`s3nomi --devnet` uses an embedded Autonomi `LocalDevnet` that requires Foundry's `anvil` local EVM node binary in `PATH`, plus SQLite and OpenSSL headers:
+`s3nomi --devnet` uses an embedded Autonomi `LocalDevnet` that requires Foundry's `anvil` local EVM node binary in `PATH`, plus OpenSSL headers (`s3nomi` uses the embedded pure-Rust **Fjall** LSM-tree storage engine for `--db s3nomi.db` and requires no external database packages):
 ```bash
 sudo apt-get update
-sudo apt-get install -y sqlite3 libsqlite3-dev libssl-dev pkg-config openssl curl python3
+sudo apt-get install -y libssl-dev pkg-config openssl curl python3
 
 # Install Foundry (provides 'anvil' required for s3nomi --devnet)
 curl -L https://foundry.paradigm.xyz | bash
@@ -131,17 +128,14 @@ foundryup
 anvil --version
 ```
 
-### Step 5.2: Clone, Initialize Database & Build `../s3nomi`
-Ensure `s3nomi` and `s3nomi_app` sit side by side in the same parent directory:
+### Step 5.2: Clone & Build `../s3nomi`
+Ensure `s3nomi` and `s3nomi_app` sit side by side in the same parent directory (`onboard --db <dir>` and `s3nomi --db <dir>` automatically create and initialize the Fjall LSM-tree directory `s3nomi.db`):
 ```bash
 cd ..
 git clone https://github.com/autonomi/s3nomi.git
 cd s3nomi
 
-# 1. Initialize local SQLite database (s3nomi.db) from migrations/*.sql and create .env
-./scripts/init_db.sh
-
-# 2. Compile release binaries ('s3nomi' and 'onboard')
+# Compile release binaries ('s3nomi' and 'onboard')
 cargo build --release
 ```
 

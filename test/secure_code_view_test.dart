@@ -44,6 +44,33 @@ void main() {
 
       final testFile = files.firstWhere((f) => f.path == 'tests/integration_test.rs');
       expect(testFile.category, equals('Integration Test'));
+
+      final dbFile = files.firstWhere((f) => f.path == 'src/db.rs');
+      expect(
+        dbFile.summary,
+        equals('Fjall LSM-tree state database actor and metadata repository'),
+      );
+      for (final file in files) {
+        expect(
+          file.summary.toLowerCase(),
+          isNot(contains('sqlite')),
+          reason: 'Vault summary for ${file.path} must describe Fjall, not SQLite',
+        );
+      }
+    });
+
+    test('legacy template shims and SQLite docs are absent from repository', () {
+      expect(File('rust/src/api/simple.rs').existsSync(), isFalse);
+      expect(File('lib/src/rust/api/simple.dart').existsSync(), isFalse);
+      expect(File('lib/src/models/app_state.dart').existsSync(), isFalse);
+
+      for (final docPath in ['rust/build.rs', 'AGENT.md', 'README.md', 'SETUP.md']) {
+        final content = File(docPath).readAsStringSync();
+        expect(content.toLowerCase(), isNot(contains('sqlite')), reason: '$docPath must not reference SQLite');
+        expect(content, isNot(contains('.sqlx')), reason: '$docPath must not reference .sqlx');
+        expect(content, isNot(contains('migrations/')), reason: '$docPath must not reference migrations/');
+        expect(content, isNot(contains('init_db.sh')), reason: '$docPath must not reference init_db.sh');
+      }
     });
 
     test('renderDrmViewportFromVault produces raw RGBA pixel stream with watermark', () async {
