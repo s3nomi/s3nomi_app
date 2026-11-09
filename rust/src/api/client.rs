@@ -631,6 +631,93 @@ pub fn is_local_s3nomi_running(port: u16) -> bool {
     false
 }
 
+#[cfg(unix)]
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    if let Ok(status_str) = std::fs::read_to_string(format!("/proc/{}/status", pid)) {
+        for line in status_str.lines() {
+            if let Some(state) = line.strip_prefix("State:") {
+                if state.trim_start().starts_with('Z') {
+                    return false;
+                }
+            }
+        }
+    }
+    std::process::Command::new("kill")
+        .arg("-0")
+        .arg(pid.to_string())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[cfg(unix)]
+fn pid_uses_run_dir(pid: u32, run_dir: &str) -> bool {
+    if pid == 0 || pid == std::process::id() || run_dir.trim().is_empty() {
+        return false;
+    }
+    if let Ok(cmdline) = std::fs::read(format!("/proc/{}/cmdline", pid)) {
+        let cmd_str = String::from_utf8_lossy(&cmdline).replace('\0', " ");
+        if cmd_str.contains(run_dir) || cmd_str.contains("s3nomi") {
+            return true;
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(format!("/proc/{}/fd", pid)) {
+        for entry in entries.flatten() {
+            if let Ok(target) = std::fs::read_link(entry.path()) {
+                if target.to_string_lossy().contains(run_dir) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[cfg(unix)]
+fn terminate_existing_server_for_dir(run_dir: &str, pid_path: &str) -> bool {
+    let self_pid = std::process::id();
+    let mut stopped_any = false;
+    let mut killed_pids = std::collections::HashSet::new();
+
+    if let Ok(pid_str) = std::fs::read_to_string(pid_path) {
+        if let Ok(old_pid) = pid_str.trim().parse::<u32>() {
+            if old_pid > 0 && old_pid != self_pid && pid_uses_run_dir(old_pid, run_dir) {
+                if let Ok(true) = stop_local_s3nomi_gateway(old_pid) {
+                    stopped_any = true;
+                }
+                killed_pids.insert(old_pid);
+            }
+        }
+    }
+
+    if !run_dir.trim().is_empty() {
+        if let Ok(out) = std::process::Command::new("pgrep")
+            .arg("-f")
+            .arg(run_dir)
+            .output()
+        {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            for line in stdout.lines() {
+                if let Ok(pid) = line.trim().parse::<u32>() {
+                    if pid > 0 && pid != self_pid && !killed_pids.contains(&pid) {
+                        if let Ok(true) = stop_local_s3nomi_gateway(pid) {
+                            stopped_any = true;
+                        }
+                        killed_pids.insert(pid);
+                    }
+                }
+            }
+        }
+    }
+
+    stopped_any
+}
+
 #[flutter_rust_bridge::frb(sync)]
 pub fn stop_local_s3nomi_gateway(pid: u32) -> Result<bool, String> {
     if pid == 0 {
@@ -641,9 +728,50 @@ pub fn stop_local_s3nomi_gateway(pid: u32) -> Result<bool, String> {
         let status = std::process::Command::new("kill")
             .arg("-TERM")
             .arg(pid.to_string())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status();
         match status {
-            Ok(s) => Ok(s.success()),
+            Ok(s) => {
+                if !s.success() {
+                    return Ok(false);
+                }
+                for i in 0..60 {
+                    if !is_pid_alive(pid) {
+                        return Ok(true);
+                    }
+                    if i == 1 {
+                        let _ = std::process::Command::new("pkill")
+                            .arg("-TERM")
+                            .arg("-P")
+                            .arg(pid.to_string())
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .status();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                let _ = std::process::Command::new("pkill")
+                    .arg("-KILL")
+                    .arg("-P")
+                    .arg(pid.to_string())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+                let _ = std::process::Command::new("kill")
+                    .arg("-KILL")
+                    .arg(pid.to_string())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+                for _ in 0..20 {
+                    if !is_pid_alive(pid) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Ok(true)
+            }
             Err(e) => Err(format!("Failed to stop PID {}: {}", pid, e)),
         }
     }
@@ -671,6 +799,16 @@ pub fn shutdown_and_cleanup_local_server(port: u16, pid: u32) -> Result<bool, St
     }
     if port > 0 {
         let run_path = std::env::temp_dir().join(format!("s3nomi_srv_{}", port));
+        #[cfg(unix)]
+        {
+            let pid_path = run_path.join("server.pid");
+            if terminate_existing_server_for_dir(
+                &run_path.to_string_lossy(),
+                &pid_path.to_string_lossy(),
+            ) {
+                did_stop = true;
+            }
+        }
         if run_path.exists() {
             let _ = std::fs::remove_dir_all(&run_path);
         }
@@ -748,13 +886,20 @@ pub fn start_local_s3nomi_gateway(
     validate_bucket_name(&bucket_clean)?;
 
     let endpoint = format!("http://127.0.0.1:{}", port);
+    let srv_dir = std::env::temp_dir().join(format!("s3nomi_srv_{}", port));
+    let run_dir = srv_dir.to_string_lossy().to_string();
+    let spool_dir = format!("{}/spool", run_dir);
+    let db_path = format!("{}/s3nomi.db", run_dir);
+    let log_path = format!("{}/server.log", run_dir);
+    let pid_path = format!("{}/server.pid", run_dir);
+    let env_path = format!("{}/credentials.env", run_dir);
 
-    // If already running on this port, read credentials if available and return
+    // If already running on this port, reuse if credentials match (or if no local Fjall DB exists)
     if is_local_s3nomi_running(port) {
-        let srv_dir = std::env::temp_dir().join(format!("s3nomi_srv_{}", port));
-        let env_path = srv_dir.join("credentials.env");
         let mut access_key = String::new();
         let mut secret_key = String::new();
+        let mut env_tenant = String::new();
+        let mut env_bucket = String::new();
 
         if let Ok(content) = std::fs::read_to_string(&env_path) {
             for line in content.lines() {
@@ -762,34 +907,45 @@ pub fn start_local_s3nomi_gateway(
                     access_key = ak.trim_end_matches('"').to_string();
                 } else if let Some(sk) = line.strip_prefix("export AWS_SECRET_ACCESS_KEY=\"") {
                     secret_key = sk.trim_end_matches('"').to_string();
+                } else if let Some(tn) = line.strip_prefix("export S3NOMI_TEST_TENANT=\"") {
+                    env_tenant = tn.trim_end_matches('"').to_string();
+                } else if let Some(bk) = line.strip_prefix("export S3NOMI_TEST_BUCKET=\"") {
+                    env_bucket = bk.trim_end_matches('"').to_string();
                 } else {
                     // Ignore irrelevant export lines
                 }
             }
         }
 
-        let pid_path = srv_dir.join("server.pid");
-        let pid: u32 = std::fs::read_to_string(&pid_path)
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-            .unwrap_or(0);
+        let has_fjall_db = std::path::Path::new(&db_path).join("version").exists();
+        let tenant_matches = env_tenant.is_empty() || env_tenant == tenant_clean;
+        let bucket_matches = env_bucket.is_empty() || env_bucket == bucket_clean;
+        let can_reuse = !has_fjall_db
+            || (!access_key.is_empty() && !secret_key.is_empty() && tenant_matches && bucket_matches);
 
-        if access_key.is_empty() {
-            access_key = "AKIA_LOCAL_AUTONOMI".to_string();
-            secret_key = "SECRET_LOCAL_AUTONOMI_KEY".to_string();
+        if can_reuse {
+            let pid: u32 = std::fs::read_to_string(&pid_path)
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+                .unwrap_or(0);
+
+            if access_key.is_empty() {
+                access_key = "AKIA_LOCAL_AUTONOMI".to_string();
+                secret_key = "SECRET_LOCAL_AUTONOMI_KEY".to_string();
+            }
+
+            return Ok(LocalServerInfo {
+                pid,
+                port,
+                endpoint,
+                tenant: tenant_clean,
+                bucket: bucket_clean,
+                access_key,
+                secret_key,
+                is_running: true,
+                message: format!("S3nomi server is already active on port {}", port),
+            });
         }
-
-        return Ok(LocalServerInfo {
-            pid,
-            port,
-            endpoint,
-            tenant: tenant_clean,
-            bucket: bucket_clean,
-            access_key,
-            secret_key,
-            is_running: true,
-            message: format!("S3nomi server is already active on port {}", port),
-        });
     }
 
     // Locate binaries
@@ -800,17 +956,17 @@ pub fn start_local_s3nomi_gateway(
         "Cannot find 's3nomi' binary. Please build s3nomi via: (cd ../s3nomi && cargo build --release)".to_string()
     })?;
 
-    let run_dir = std::env::temp_dir()
-        .join(format!("s3nomi_srv_{}", port))
-        .to_string_lossy()
-        .to_string();
-    let spool_dir = format!("{}/spool", run_dir);
-    let db_path = format!("{}/s3nomi.db", run_dir);
-    let log_path = format!("{}/server.log", run_dir);
-    let pid_path = format!("{}/server.pid", run_dir);
-    let env_path = format!("{}/credentials.env", run_dir);
+    // Terminate any existing s3nomi process using /tmp/s3nomi_srv_{port} before running onboard
+    // so Fjall's exclusive directory lock on s3nomi.db is released.
+    #[cfg(unix)]
+    terminate_existing_server_for_dir(&run_dir, &pid_path);
 
-    let _ = std::fs::remove_dir_all(&run_dir);
+    if !std::path::Path::new(&db_path).join("version").exists() {
+        let _ = std::fs::remove_dir_all(&run_dir);
+    } else {
+        let _ = std::fs::remove_file(&pid_path);
+        let _ = std::fs::remove_file(&env_path);
+    }
     let _ = std::fs::create_dir_all(&spool_dir);
 
     // 1. Provision tenant
@@ -917,12 +1073,18 @@ pub fn start_local_s3nomi_gateway(
     }
 
     if !healthy {
+        let _ = child.kill();
+        let _ = child.wait();
         let _ = stop_local_s3nomi_gateway(pid);
         return Err(format!(
             "S3nomi server failed health check on port {} within 35 seconds. See log at {}",
             port, log_path
         ));
     }
+
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
 
     Ok(LocalServerInfo {
         pid,
@@ -5361,19 +5523,13 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             (400, vec![], timeout_xml.as_bytes().to_vec()),
             // 2. upload_payload (with fast_mode = false) -> 408 RequestTimeout -> downgraded to "spooled"
             (408, vec![], timeout_xml.as_bytes().to_vec()),
-            // 3. HEAD polling for first object -> committed autonomi:// datamap
+            // 3. Manifest polling -> sync_slow_1.bin committed to autonomi://, sync_slow_2.bin still spooled
             (
                 200,
-                vec![
-                    ("x-amz-meta-datamap", "autonomi://{\"chunks\":[\"a\"]}"),
-                    ("x-amz-meta-batch-offset", "64"),
-                    ("x-amz-meta-file-length", "128"),
-                ],
-                vec![],
+                vec![("content-type", "application/json")],
+                br#"[{"key":"sync_slow_1.bin","size":128,"etag":"\"e1\"","datamap":"{\"chunks\":[\"a\"]}","batch_offset":64,"file_length":128},{"key":"sync_slow_2.bin","size":128,"etag":"\"e2\"","datamap":"","batch_offset":0,"file_length":0}]"#.to_vec(),
             ),
-            // 4. HEAD polling for second object -> still spooled (no datamap header yet)
-            (200, vec![], vec![]),
-            // 5. Async upload (fast_mode = true) receiving 400 RequestTimeout -> still fails
+            // 4. Async upload (fast_mode = true) receiving 400 RequestTimeout -> still fails
             (400, vec![], timeout_xml.as_bytes().to_vec()),
         ]);
 
@@ -5677,6 +5833,142 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             sync_err.contains("InternalError"),
             "unexpected error: {sync_err}"
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_start_local_s3nomi_gateway_terminates_existing_fjall_lock_holder_before_onboard() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        use std::net::TcpListener;
+        use std::os::unix::fs::PermissionsExt;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let run_dir = std::env::temp_dir()
+            .join(format!("s3nomi_srv_{}", port))
+            .to_string_lossy()
+            .to_string();
+        let db_dir = format!("{}/s3nomi.db", run_dir);
+        let spool_dir = format!("{}/spool", run_dir);
+        let pid_file = format!("{}/server.pid", run_dir);
+        let lock_holder_pid_file = format!("{}/lock_holder.pid", run_dir);
+        let _ = std::fs::remove_dir_all(&run_dir);
+        std::fs::create_dir_all(&db_dir).unwrap();
+        std::fs::create_dir_all(&spool_dir).unwrap();
+        std::fs::write(format!("{}/version", db_dir), b"2").unwrap();
+
+        // Spawn a background process referencing run_dir (simulating an existing s3nomi daemon
+        // holding the Fjall lock on /tmp/s3nomi_srv_{port}/s3nomi.db before HTTP metrics are ready).
+        let mut stale_child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("sleep 30 # --db {}", db_dir))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let stale_pid = stale_child.id();
+        std::fs::write(&pid_file, format!("{}\n", stale_pid)).unwrap();
+        std::fs::write(&lock_holder_pid_file, format!("{}\n", stale_pid)).unwrap();
+        std::thread::spawn(move || {
+            let _ = stale_child.wait();
+        });
+        assert!(is_pid_alive(stale_pid));
+
+        let mock_onboard = format!("/tmp/mock_onboard_fjall_{}.sh", port);
+        let mock_s3nomi = format!("/tmp/mock_s3nomi_fjall_{}.sh", port);
+
+        // mock_onboard verifies that the old lock-holder PID is no longer alive when onboard runs,
+        // and creates s3nomi.db/version to mimic Fjall directory persistence.
+        std::fs::write(
+            &mock_onboard,
+            format!(
+                "#!/bin/sh\n\
+                 if [ -f \"{lock_pid}\" ]; then\n\
+                   OLD_PID=$(cat \"{lock_pid}\")\n\
+                   if [ -n \"$OLD_PID\" ] && kill -0 \"$OLD_PID\" 2>/dev/null; then\n\
+                     echo \"Fjall database lock held by running s3nomi PID $OLD_PID\" >&2\n\
+                     exit 1\n\
+                   fi\n\
+                 fi\n\
+                 TENANT=\"dev-tenant\"\n\
+                 while [ $# -gt 0 ]; do\n\
+                   if [ \"$1\" = \"--tenant\" ]; then\n\
+                     TENANT=\"$2\"\n\
+                     shift 2\n\
+                   elif [ \"$1\" = \"--db\" ]; then\n\
+                     mkdir -p \"$2\"\n\
+                     echo 2 > \"$2/version\"\n\
+                     shift 2\n\
+                   else\n\
+                     shift\n\
+                   fi\n\
+                 done\n\
+                 echo \"Access Key ID: AK_${{TENANT}}\"\n\
+                 echo \"Secret Key: SK_${{TENANT}}\"\n\
+                 exit 0\n",
+                lock_pid = lock_holder_pid_file
+            ),
+        )
+        .unwrap();
+
+        std::fs::write(
+            &mock_s3nomi,
+            "#!/bin/sh\n\
+             PORT=8080\n\
+             while [ $# -gt 0 ]; do\n\
+               if [ \"$1\" = \"--bind\" ]; then\n\
+                 PORT=$(echo \"$2\" | cut -d: -f2)\n\
+                 shift 2\n\
+               else\n\
+                 shift\n\
+               fi\n\
+             done\n\
+             exec python3 -c \"from http.server import HTTPServer, BaseHTTPRequestHandler\nimport sys\nclass H(BaseHTTPRequestHandler):\n    def do_GET(self):\n        self.send_response(200)\n        self.end_headers()\n        self.wfile.write(b's3nomi_spool_max_bytes 50')\n    def log_message(self, format, *args):\n        pass\nHTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()\" \"$PORT\"\n",
+        )
+        .unwrap();
+
+        std::fs::set_permissions(&mock_onboard, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&mock_s3nomi, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        std::env::set_var("ONBOARD_BIN", &mock_onboard);
+        std::env::set_var("S3NOMI_BIN", &mock_s3nomi);
+
+        // 1. start_local_s3nomi_gateway must terminate stale_pid BEFORE running mock_onboard
+        let info1 = start_local_s3nomi_gateway(port, "tenant_one".into(), "bucket_one".into())
+            .expect("start_local_s3nomi_gateway must stop existing Fjall lock holder before onboard");
+        assert!(!is_pid_alive(stale_pid));
+        assert_eq!(info1.access_key, "AK_tenant_one");
+        assert_eq!(info1.secret_key, "SK_tenant_one");
+        assert!(is_pid_alive(info1.pid));
+
+        // 2. Calling start_local_s3nomi_gateway again with the same tenant & bucket reuses the running server
+        let info_same = start_local_s3nomi_gateway(port, "tenant_one".into(), "bucket_one".into())
+            .expect("same tenant/bucket should reuse running server");
+        assert_eq!(info_same.pid, info1.pid);
+        assert_eq!(info_same.access_key, "AK_tenant_one");
+
+        // 3. Calling start_local_s3nomi_gateway with a new tenant stops info1.pid (releasing Fjall lock),
+        //    runs onboard for tenant_two against the same s3nomi.db, and starts a new daemon.
+        std::fs::write(&lock_holder_pid_file, format!("{}\n", info1.pid)).unwrap();
+        let info2 = start_local_s3nomi_gateway(port, "tenant_two".into(), "bucket_two".into())
+            .expect("re-onboarding a new tenant on the same port must stop previous daemon before onboard");
+        assert!(!is_pid_alive(info1.pid));
+        assert_eq!(info2.access_key, "AK_tenant_two");
+        assert_eq!(info2.secret_key, "SK_tenant_two");
+        assert!(is_pid_alive(info2.pid));
+
+        std::env::remove_var("ONBOARD_BIN");
+        std::env::remove_var("S3NOMI_BIN");
+        let _ = std::fs::remove_file(&mock_onboard);
+        let _ = std::fs::remove_file(&mock_s3nomi);
+
+        // 4. shutdown_and_cleanup_local_server with pid == 0 still terminates info2.pid via server.pid/run_dir
+        assert_eq!(shutdown_and_cleanup_local_server(port, 0), Ok(true));
+        assert!(!is_pid_alive(info2.pid));
+        assert!(!std::path::Path::new(&run_dir).exists());
     }
 }
 
