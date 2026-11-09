@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -219,11 +220,51 @@ void main() {
       await tester.tap(closeBtn);
       await tester.pumpAndSettle();
 
-      // 3. Download Error Handling: downloading non-existent key in Rust
+      // 3. Download Error Handling: downloading non-existent key & symlink/TOCTOU path rejection in Rust
       await expectLater(
         () => session.downloadObjectToDownloadsFolder(key: 'completely_missing_key.bin'),
         throwsA(anything),
       );
+      final driverTempDir = Directory.systemTemp.createTempSync('s3nomi_driver_symlink_');
+      try {
+        final victimFile = File('${driverTempDir.path}/victim.txt')
+          ..writeAsStringSync('DRIVER_PROTECTED_HOST_FILE');
+        final fileLink = Link('${driverTempDir.path}/evil_link.txt')..createSync(victimFile.path);
+        final outsideDir = Directory('${driverTempDir.path}/outside')..createSync();
+        final dirLink = Link('${driverTempDir.path}/linked_dir')..createSync(outsideDir.path);
+        session.addObject(
+          item: ObjectMetadata(
+            key: 'driver_dl_sec.bin',
+            sizeBytes: BigInt.from(44),
+            lastModifiedEpochMs: 1700000000000,
+            dataMap: 'spooled',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(44),
+          ),
+        );
+        await expectLater(
+          () => session.downloadObjectToPath(
+            key: 'driver_dl_sec.bin',
+            targetPath: fileLink.path,
+            overwrite: true,
+          ),
+          throwsA(predicate((e) => e.toString().contains('symlink'))),
+        );
+        await expectLater(
+          () => session.downloadObjectToPath(
+            key: 'driver_dl_sec.bin',
+            targetPath: '${dirLink.path}/escaped.bin',
+            overwrite: true,
+          ),
+          throwsA(predicate((e) => e.toString().contains('symlink'))),
+        );
+        expect(victimFile.readAsStringSync(), equals('DRIVER_PROTECTED_HOST_FILE'));
+        session.removeLocalObjects(keys: ['driver_dl_sec.bin']);
+      } finally {
+        if (driverTempDir.existsSync()) {
+          driverTempDir.deleteSync(recursive: true);
+        }
+      }
 
       // 4. Rust allocation cap resilience (> 100 MB buffer request is safely rejected)
       expect(

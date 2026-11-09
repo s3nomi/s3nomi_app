@@ -673,5 +673,80 @@ void main() {
         await fixture.stop();
       }
     }, timeout: const Timeout(Duration(minutes: 2)));
+
+    test('downloadObjectToPath rejects target file symlinks, dangling symlinks, and parent directory symlinks without modifying host files', () async {
+      final session = S3NomiSession(config: mockServer.config());
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'pkg/secret.txt',
+          sizeBytes: BigInt.from(64),
+          lastModifiedEpochMs: 1700000000000,
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(64),
+        ),
+      );
+
+      final tempDir = Directory.systemTemp.createTempSync('s3nomi_symlink_dl_test_');
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final outsideDir = Directory('${tempDir.path}/outside_host')..createSync(recursive: true);
+      final workDir = Directory('${tempDir.path}/workspace')..createSync(recursive: true);
+      final victimFile = File('${outsideDir.path}/host_config.conf')
+        ..writeAsStringSync('PROTECTED_HOST_CONTENT_2026');
+
+      final fileSymlink = Link('${workDir.path}/symlink_to_victim.conf')
+        ..createSync(victimFile.path);
+      final danglingTarget = File('${outsideDir.path}/never_created.conf');
+      final danglingSymlink = Link('${workDir.path}/dangling_link.conf')
+        ..createSync(danglingTarget.path);
+      final parentDirSymlink = Link('${workDir.path}/linked_outside_dir')
+        ..createSync(outsideDir.path);
+
+      for (final overwrite in [false, true]) {
+        await expectLater(
+          () => session.downloadObjectToPath(
+            key: 'pkg/secret.txt',
+            targetPath: fileSymlink.path,
+            overwrite: overwrite,
+          ),
+          throwsA(predicate((e) => e.toString().contains('symlink'))),
+        );
+        expect(victimFile.readAsStringSync(), equals('PROTECTED_HOST_CONTENT_2026'));
+
+        await expectLater(
+          () => session.downloadObjectToPath(
+            key: 'pkg/secret.txt',
+            targetPath: danglingSymlink.path,
+            overwrite: overwrite,
+          ),
+          throwsA(predicate((e) => e.toString().contains('symlink'))),
+        );
+        expect(danglingTarget.existsSync(), isFalse);
+
+        await expectLater(
+          () => session.downloadObjectToPath(
+            key: 'pkg/secret.txt',
+            targetPath: '${parentDirSymlink.path}/host_config.conf',
+            overwrite: overwrite,
+          ),
+          throwsA(predicate((e) => e.toString().contains('symlink'))),
+        );
+        await expectLater(
+          () => session.downloadObjectToPath(
+            key: 'pkg/secret.txt',
+            targetPath: '${parentDirSymlink.path}/nested_dir/escaped.conf',
+            overwrite: overwrite,
+          ),
+          throwsA(predicate((e) => e.toString().contains('symlink'))),
+        );
+        expect(victimFile.readAsStringSync(), equals('PROTECTED_HOST_CONTENT_2026'));
+        expect(Directory('${outsideDir.path}/nested_dir').existsSync(), isFalse);
+      }
+    });
   });
 }
