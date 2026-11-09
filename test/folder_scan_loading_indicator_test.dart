@@ -16,7 +16,17 @@ void main() {
 
   group('Off-thread Folder Scan & Loading Circle Tests', () {
     testWidgets('Folder scan displays loading circle and message before uploading begins', (tester) async {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final d = ConnectionConfig.defaultConfig();
+      final session = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: d.endpoint,
+          tenant: d.tenant,
+          bucket: d.bucket,
+          accessKey: d.accessKey,
+          secretKey: d.secretKey,
+          passphrase: 'ScanIndicatorPass!2026',
+        ),
+      );
 
       final tempDir = Directory.systemTemp.createTempSync('s3nomi_scan_test_');
       addTearDown(() {
@@ -83,7 +93,17 @@ void main() {
     });
 
     testWidgets('Folder scan indicator is scoped to its target prefix and cleared on bucket switch', (tester) async {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final d = ConnectionConfig.defaultConfig();
+      final session = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: d.endpoint,
+          tenant: d.tenant,
+          bucket: d.bucket,
+          accessKey: d.accessKey,
+          secretKey: d.secretKey,
+          passphrase: 'ScanIndicatorPass!2026',
+        ),
+      );
       session.addBucket(name: 'bucket-one');
       session.addBucket(name: 'bucket-two');
       session.selectBucket(name: 'bucket-one');

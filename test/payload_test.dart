@@ -135,7 +135,15 @@ void main() {
     });
 
     test('Zero-Copy: S3NomiSession uploadPayload and uploadFileFromPath operate via opaque handles', () async {
-      final config = ConnectionConfig.defaultConfig();
+      final d = ConnectionConfig.defaultConfig();
+      final config = ConnectionConfig(
+        endpoint: d.endpoint,
+        tenant: d.tenant,
+        bucket: d.bucket,
+        accessKey: d.accessKey,
+        secretKey: d.secretKey,
+        passphrase: 'ZeroCopyVaultPass!2026',
+      );
       final session = S3NomiSession(config: config);
 
       // 1. Upload via S3NomiPayload handle
@@ -337,6 +345,51 @@ void main() {
       expect(pdfPayload.isEntropyValid(), isFalse);
       pdfPayload.encryptEnvelope(passphrase: 'PdfVaultPass!2026');
       expect(pdfPayload.isEntropyValid(), isTrue);
+    });
+
+    test('Empty or whitespace-only passphrases are rejected without falling back to a hardcoded default', () async {
+      final p = S3NomiPayload(data: Uint8List.fromList('confidential'.codeUnits));
+      final dummyNonce = U8Array12(Uint8List(12)..fillRange(0, 12, 1));
+      for (final blank in ['', '   ']) {
+        expect(
+          () => p.encryptEnvelope(passphrase: blank),
+          throwsA(predicate((e) => e.toString().contains(
+            'Vault passphrase is required for zero-knowledge encryption/decryption',
+          ))),
+        );
+        expect(
+          () => p.decryptEnvelope(passphrase: blank),
+          throwsA(predicate((e) => e.toString().contains(
+            'Vault passphrase is required for zero-knowledge encryption/decryption',
+          ))),
+        );
+        expect(
+          () => p.encryptWithPassphrase(passphrase: blank),
+          throwsA(predicate((e) => e.toString().contains(
+            'Vault passphrase is required for zero-knowledge encryption/decryption',
+          ))),
+        );
+        expect(
+          () => p.decryptWithPassphrase(passphrase: blank, nonce: dummyNonce),
+          throwsA(predicate((e) => e.toString().contains(
+            'Vault passphrase is required for zero-knowledge encryption/decryption',
+          ))),
+        );
+      }
+
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      expect(
+        () => session.uploadPayload(key: 'secret.bin', payload: p),
+        throwsA(predicate((e) => e.toString().contains(
+          'Vault passphrase is required for zero-knowledge encryption/decryption',
+        ))),
+      );
+      expect(
+        () => session.uploadObject(key: 'secret.bin', rawBytes: [1, 2, 3]),
+        throwsA(predicate((e) => e.toString().contains(
+          'Vault passphrase is required for zero-knowledge encryption/decryption',
+        ))),
+      );
     });
   });
 }

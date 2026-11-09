@@ -71,7 +71,17 @@ void main() {
     });
 
     testWidgets('Object with spooled datamap displays On Disk (Spooled) badge in explorer', (tester) async {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final d = ConnectionConfig.defaultConfig();
+      final session = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: d.endpoint,
+          tenant: d.tenant,
+          bucket: d.bucket,
+          accessKey: d.accessKey,
+          secretKey: d.secretKey,
+          passphrase: 'FastModeVaultPass!2026',
+        ),
+      );
       // In fast mode, upload object returns spooled
       await tester.runAsync(() => session.uploadObject(
             key: 'offline_draft.txt',

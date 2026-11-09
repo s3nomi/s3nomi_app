@@ -71,7 +71,7 @@ void main() {
         bucket: cfg.bucket,
         accessKey: cfg.accessKey,
         secretKey: cfg.secretKey,
-        passphrase: cfg.passphrase,
+        passphrase: 'WorkerVaultPass!2026',
         filePaths: [testFile.path],
         fileKeys: ['test_folder/item.txt'],
         isFastMode: true,
@@ -134,7 +134,7 @@ void main() {
         bucket: cfg.bucket,
         accessKey: cfg.accessKey,
         secretKey: cfg.secretKey,
-        passphrase: cfg.passphrase,
+        passphrase: 'WorkerVaultPass!2026',
         filePaths: [
           '${tempDir.path}/non_existent_1.txt',
           '${tempDir.path}/non_existent_2.txt',
@@ -212,7 +212,7 @@ void main() {
         bucket: cfg.bucket,
         accessKey: cfg.accessKey,
         secretKey: cfg.secretKey,
-        passphrase: cfg.passphrase,
+        passphrase: 'WorkerVaultPass!2026',
         filePaths: paths,
         fileKeys: keys,
         emptyFolderKeys: ['batch_folder/empty_sub/'],
@@ -260,7 +260,17 @@ void main() {
     testWidgets('UploadDialog encrypts exact UTF-8 bytes without 4KB NUL-padding or truncation and prevents double encryption', (tester) async {
       ObjectMetadata? uploadedItem;
       const defaultText = 'This is plaintext company data that must never be sent in the clear.';
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final d = ConnectionConfig.defaultConfig();
+      final session = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: d.endpoint,
+          tenant: d.tenant,
+          bucket: d.bucket,
+          accessKey: d.accessKey,
+          secretKey: d.secretKey,
+          passphrase: 'DialogTestPass!2026',
+        ),
+      );
 
       await tester.pumpWidget(
         MaterialApp(
@@ -391,7 +401,17 @@ void main() {
       const fileContent = 'Exact local file content without padding or placeholder overwrite!';
       localFile.writeAsStringSync(fileContent);
 
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final d = ConnectionConfig.defaultConfig();
+      final session = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: d.endpoint,
+          tenant: d.tenant,
+          bucket: d.bucket,
+          accessKey: d.accessKey,
+          secretKey: d.secretKey,
+          passphrase: 'DialogTestPass!2026',
+        ),
+      );
       session.setFastMode(enabled: false);
       ObjectMetadata? uploadedItem;
       await tester.pumpWidget(
@@ -704,6 +724,55 @@ void main() {
       await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
       await tester.pumpAndSettle();
       expect(confirmedFolder, equals('parent/docs/'));
+    });
+
+    testWidgets('UploadDialog rejects encryption and random generation when vault passphrase is empty', (tester) async {
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      ObjectMetadata? uploadedItem;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: UploadDialog(
+              bucket: 'test-bucket',
+              session: session,
+              passphrase: '   ',
+              onUploaded: (item) => uploadedItem = item,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Tapping Encrypt in Rust without a passphrase surfaces snackbar_encryption_error
+      final encryptBtn = find.byKey(const Key('btn_encrypt'));
+      await tester.ensureVisible(encryptBtn);
+      await tester.tap(encryptBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('snackbar_encryption_error')), findsOneWidget);
+      expect(
+        find.textContaining('Vault passphrase is required for zero-knowledge encryption/decryption'),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('entropy_warning_badge')), findsOneWidget);
+      expect(
+        tester.widget<ElevatedButton>(find.byKey(const Key('btn_submit_upload'))).onPressed,
+        isNull,
+      );
+
+      // 2. Tapping Generate 4KB Binary without a passphrase also surfaces snackbar_encryption_error
+      final genBtn = find.byKey(const Key('btn_generate_random'));
+      await tester.ensureVisible(genBtn);
+      await tester.tap(genBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('snackbar_encryption_error')), findsOneWidget);
+      expect(
+        find.textContaining('Vault passphrase is required for zero-knowledge encryption/decryption'),
+        findsOneWidget,
+      );
+      expect(uploadedItem, isNull);
     });
   });
 }

@@ -14,7 +14,17 @@ void main() {
 
   group('Incremental Folder Upload & Progress Bar Tests', () {
     testWidgets('Pre-scan discovers all subfolders, displays progress bars, and incrementally renders files', (tester) async {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final d = ConnectionConfig.defaultConfig();
+      final session = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: d.endpoint,
+          tenant: d.tenant,
+          bucket: d.bucket,
+          accessKey: d.accessKey,
+          secretKey: d.secretKey,
+          passphrase: 'FolderProgressPass!2026',
+        ),
+      );
 
       // Prepare a synthetic folder structure:
       // temp_project/

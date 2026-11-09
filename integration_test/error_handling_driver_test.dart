@@ -77,12 +77,37 @@ void main() {
         isNull,
       );
 
-      // Verify 1..35B plaintext (e.g. 12B -> 40B encrypted envelope) passes after Encrypt in Rust
+      // Verify 1..35B plaintext (e.g. 12B -> 40B encrypted envelope) rejects encryption when passphrase is empty,
+      // and passes after a valid passphrase is configured on the session
       await tester.enterText(find.byKey(const Key('input_payload_content')), 'short_sec_12');
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('entropy_warning_badge')), findsOneWidget);
       final encryptBtn = find.byKey(const Key('btn_encrypt'));
       await tester.ensureVisible(encryptBtn);
+      await tester.tap(encryptBtn);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('snackbar_encryption_error')), findsOneWidget);
+      expect(
+        find.textContaining('Vault passphrase is required for zero-knowledge encryption/decryption'),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('entropy_warning_badge')), findsOneWidget);
+      expect(
+        tester.widget<ElevatedButton>(find.byKey(const Key('btn_submit_upload'))).onPressed,
+        isNull,
+      );
+
+      final curCfg = session.getConfig();
+      session.updateConfig(
+        config: ConnectionConfig(
+          endpoint: curCfg.endpoint,
+          tenant: curCfg.tenant,
+          bucket: curCfg.bucket,
+          accessKey: curCfg.accessKey,
+          secretKey: curCfg.secretKey,
+          passphrase: 'DriverVaultPass!2026',
+        ),
+      );
       await tester.tap(encryptBtn);
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('entropy_success_badge')), findsOneWidget);

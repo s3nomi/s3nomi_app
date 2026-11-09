@@ -66,10 +66,13 @@ class _UploadDialogState extends State<UploadDialog> {
     if (widget.passphrase != null && widget.passphrase!.trim().isNotEmpty) {
       return widget.passphrase!;
     }
-    if (widget.session.getConfig().passphrase.trim().isNotEmpty) {
-      return widget.session.getConfig().passphrase;
+    final cfgPass = widget.session.getConfig().passphrase;
+    if (cfgPass.trim().isNotEmpty) {
+      return cfgPass;
     }
-    return 'MasterVaultPassphrase!2026';
+    throw StateError(
+      'Vault passphrase is required for zero-knowledge encryption/decryption',
+    );
   }
 
   void _recomputePayload() {
@@ -123,9 +126,15 @@ class _UploadDialogState extends State<UploadDialog> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to generate random bytes: $e'), backgroundColor: Colors.red),
-        );
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              key: const Key('snackbar_encryption_error'),
+              content: Text('Failed to generate random bytes: $e'),
+              backgroundColor: Colors.red,
+            ),
+          );
       }
     }
   }
@@ -227,9 +236,15 @@ class _UploadDialogState extends State<UploadDialog> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Encryption error: $e'), backgroundColor: Colors.red),
-        );
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              key: const Key('snackbar_encryption_error'),
+              content: Text('Encryption error: $e'),
+              backgroundColor: Colors.red,
+            ),
+          );
       }
     }
   }

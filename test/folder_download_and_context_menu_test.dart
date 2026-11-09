@@ -524,7 +524,7 @@ void main() {
           bucket: 'err-bucket',
           accessKey: 'AKIA_TEST_KEY',
           secretKey: 'SECRET_TEST_KEY',
-          passphrase: 'MasterVaultPassphrase!2026',
+          passphrase: 'DeleteTestPass!2026',
         ),
       );
       session.addObject(
@@ -582,6 +582,8 @@ void main() {
       expect(find.byKey(const Key('snackbar_file_delete_error')), findsOneWidget);
       expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
       expect(session.listObjects().any((o) => o.key == 'keep_file.txt'), isTrue);
+      ScaffoldMessenger.of(tester.element(find.byType(StorageExplorerView))).clearSnackBars();
+      await tester.pumpAndSettleAsync();
 
       // 3. Deleting a folder when gateway is unreachable surfaces snackbar_folder_delete_error and keeps tile_folder_0
       await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
