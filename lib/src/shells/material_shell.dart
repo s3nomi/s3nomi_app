@@ -27,7 +27,6 @@ class _MaterialShellState extends State<MaterialShell> {
   int _currentIndex = 0;
   ObjectMetadata? _inspectingItem;
   String? _drmFilePath;
-  String? _drmCode;
   String? _drmTitle;
 
   void _openSettings(BuildContext context) {
@@ -63,7 +62,6 @@ class _MaterialShellState extends State<MaterialShell> {
     setState(() {
       _inspectingItem = null;
       _drmFilePath = null;
-      _drmCode = null;
       _drmTitle = null;
       _selectedBucket = widget.session.currentBucket();
       _currentIndex = index;
@@ -122,10 +120,9 @@ class _MaterialShellState extends State<MaterialShell> {
                     _inspectingItem = item;
                   });
                 },
-                onOpenCodeVault: ({String? filePath, String? code, String? title}) {
+                onOpenCodeVault: ({String? filePath, String? title}) {
                   setState(() {
                     _drmFilePath = filePath;
-                    _drmCode = code;
                     _drmTitle = title;
                     _inspectingItem = null;
                     _currentIndex = 2;
@@ -135,12 +132,10 @@ class _MaterialShellState extends State<MaterialShell> {
               SecureCodeView(
                 session: widget.session,
                 initialFilePath: _drmFilePath,
-                initialCode: _drmCode,
                 customTitle: _drmTitle,
                 onBack: () {
                   setState(() {
                     _drmFilePath = null;
-                    _drmCode = null;
                     _drmTitle = null;
                     _currentIndex = 1;
                   });

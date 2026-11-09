@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert' show utf8;
 import 'dart:ui' as ui;
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/cupertino.dart' as cupertino;
@@ -15,7 +14,6 @@ import '../utils/theme_colors.dart';
 class SecureCodeView extends StatefulWidget {
   final S3NomiSession session;
   final String? initialFilePath;
-  final String? initialCode;
   final String? customTitle;
   final VoidCallback? onBack;
 
@@ -23,7 +21,6 @@ class SecureCodeView extends StatefulWidget {
     super.key,
     required this.session,
     this.initialFilePath,
-    this.initialCode,
     this.customTitle,
     this.onBack,
   });
@@ -46,9 +43,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
 
   List<VaultFileInfo> _vaultFiles = [];
   String _selectedFilePath = 'src/gateway.rs';
-  String? _directCode;
   bool _isS3ObjectPreview = false;
-  final Map<String, String> _s3ObjectCodeCache = {};
   int _lineOffset = 0;
   DrmViewportFrame? _currentFrame;
   ui.Image? _decodedImage;
@@ -72,12 +67,11 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       _tenantId = 's3nomi-licensed-tenant';
     }
 
-    _directCode = widget.initialCode;
     _initVaultListAndSelection();
   }
 
   bool _detectS3ObjectPreview(String? candidatePath) {
-    if (_directCode != null || candidatePath == null || candidatePath.trim().isEmpty) {
+    if (candidatePath == null || candidatePath.trim().isEmpty) {
       return false;
     }
     final clean = candidatePath.trim().replaceAll(RegExp(r'^/+'), '');
@@ -92,41 +86,6 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       }
     } catch (_) {}
     return false;
-  }
-
-  String _decodePayloadBytes(Uint8List bytes) {
-    try {
-      if (bytes.isEmpty) return '';
-      try {
-        final decoded = utf8.decode(bytes);
-        final hasBinaryControl = decoded.codeUnits.any(
-          (c) => c < 0x20 && c != 0x09 && c != 0x0A && c != 0x0D,
-        );
-        if (!hasBinaryControl) {
-          return decoded;
-        }
-      } on FormatException {
-        // Fall through to hex/ASCII inspection dump for binary payloads
-      }
-      final sb = StringBuffer();
-      sb.writeln('// Binary S3 Object Payload (${bytes.length} bytes)');
-      final previewLen = bytes.length > 4096 ? 4096 : bytes.length;
-      for (var offset = 0; offset < previewLen; offset += 16) {
-        final end = (offset + 16 < previewLen) ? offset + 16 : previewLen;
-        final chunk = bytes.sublist(offset, end);
-        final hexPart =
-            chunk.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ').padRight(47);
-        final asciiPart =
-            chunk.map((b) => (b >= 32 && b <= 126) ? String.fromCharCode(b) : '.').join();
-        sb.writeln('${offset.toRadixString(16).padLeft(8, '0')}  $hexPart  |$asciiPart|');
-      }
-      if (bytes.length > previewLen) {
-        sb.writeln('// ... (${bytes.length - previewLen} more bytes truncated)');
-      }
-      return sb.toString();
-    } finally {
-      bytes.fillRange(0, bytes.length, 0);
-    }
   }
 
   String _resolveVaultFilePath(String candidate, List<VaultFileInfo> files) {
@@ -157,15 +116,11 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     final cfg = widget.session.getConfig();
     final newTenant = cfg.tenant.trim().isNotEmpty ? cfg.tenant.trim() : 's3nomi-licensed-tenant';
     final pathChanged = widget.initialFilePath != oldWidget.initialFilePath;
-    final codeChanged = widget.initialCode != oldWidget.initialCode;
     final titleChanged = widget.customTitle != oldWidget.customTitle;
     final sessionChanged = widget.session != oldWidget.session;
     final tenantChanged = newTenant != _tenantId;
-    if (pathChanged || codeChanged || titleChanged || sessionChanged || tenantChanged) {
+    if (pathChanged || titleChanged || sessionChanged || tenantChanged) {
       _tenantId = newTenant;
-      if (codeChanged) {
-        _directCode = widget.initialCode;
-      }
       final wasS3Preview = _isS3ObjectPreview;
       final oldSessionState =
           _sessionViewState[oldWidget.session] ??= _DrmSessionViewState();
@@ -179,12 +134,10 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         _selectedFilePath = widget.initialFilePath!.trim().replaceAll(RegExp(r'^/+'), '');
         _lineOffset = _sessionState.rememberedScrollOffsets['s3::$_selectedFilePath'] ?? 0;
       } else if (widget.initialFilePath != null) {
-        _selectedFilePath = _directCode == null
-            ? _resolveVaultFilePath(widget.initialFilePath!, _vaultFiles)
-            : widget.initialFilePath!;
+        _selectedFilePath = _resolveVaultFilePath(widget.initialFilePath!, _vaultFiles);
         _sessionState.rememberedFilePath = _selectedFilePath;
         _lineOffset = _sessionState.rememberedScrollOffsets[_selectedFilePath] ?? 0;
-      } else if (_directCode == null && _vaultFiles.isNotEmpty) {
+      } else if (_vaultFiles.isNotEmpty) {
         final fallback = (wasS3Preview || sessionChanged)
             ? (_sessionState.rememberedFilePath ?? 'src/gateway.rs')
             : _selectedFilePath;
@@ -223,7 +176,6 @@ class _SecureCodeViewState extends State<SecureCodeView> {
 
   @override
   void dispose() {
-    _s3ObjectCodeCache.clear();
     _focusNode.dispose();
     _decodedImage?.dispose();
     super.dispose();
@@ -243,7 +195,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         } else if (_sessionState.rememberedFilePath != null) {
           _selectedFilePath = _sessionState.rememberedFilePath!;
         }
-        if (_directCode == null && files.isNotEmpty) {
+        if (files.isNotEmpty) {
           _selectedFilePath = _resolveVaultFilePath(_selectedFilePath, files);
         }
         _sessionState.rememberedFilePath = _selectedFilePath;
@@ -272,29 +224,10 @@ class _SecureCodeViewState extends State<SecureCodeView> {
 
     try {
       DrmViewportFrame frame;
-      if (_directCode != null) {
-        frame = await renderDrmViewportFromCode(
-          code: _directCode!,
-          tenantId: _tenantId,
-          lineOffset: BigInt.from(currentOffset),
-          viewportWidth: width,
-          viewportHeight: height,
-          fontSize: _fontSize,
-          preset: activePreset,
-          isDark: activeIsDark,
-        );
-      } else if (_isS3ObjectPreview) {
-        final cacheKey = '${widget.session.currentBucket()}::$_selectedFilePath';
-        String? s3Code = _s3ObjectCodeCache[cacheKey];
-        if (s3Code == null) {
-          final payload = await widget.session.downloadObjectToPayload(
-            key: _selectedFilePath,
-          );
-          s3Code = _decodePayloadBytes(payload.intoBytes());
-          _s3ObjectCodeCache[cacheKey] = s3Code;
-        }
-        frame = await renderDrmViewportFromCode(
-          code: s3Code,
+      if (_isS3ObjectPreview) {
+        frame = await renderDrmViewportFromS3Object(
+          session: widget.session,
+          objectKey: _selectedFilePath,
           tenantId: _tenantId,
           lineOffset: BigInt.from(currentOffset),
           viewportWidth: width,
@@ -385,7 +318,6 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     final restoredOffset = _sessionState.rememberedScrollOffsets[path] ?? 0;
     setState(() {
       _selectedFilePath = path;
-      _directCode = null;
       _isS3ObjectPreview = false;
       _lineOffset = restoredOffset;
       _isLoading = true;
@@ -643,7 +575,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     return Column(
       children: [
         // Vault file selector strip
-        if (_directCode == null && !_isS3ObjectPreview)
+        if (!_isS3ObjectPreview)
           _buildVaultFileBar(
             barBg: barBg,
             borderColor: borderColor,

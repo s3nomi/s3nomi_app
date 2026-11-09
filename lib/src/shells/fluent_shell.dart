@@ -41,7 +41,6 @@ class _FluentShellState extends State<FluentShell> {
   int _connectionRevision = 0;
   ObjectMetadata? _inspectingItem;
   String? _drmFilePath;
-  String? _drmCode;
   String? _drmTitle;
 
   @override
@@ -137,7 +136,6 @@ class _FluentShellState extends State<FluentShell> {
                     setState(() {
                       _inspectingItem = null;
                       _drmFilePath = null;
-                      _drmCode = null;
                       _drmTitle = null;
                       _selectedBucket = widget.session.currentBucket();
                       _currentIndex = index;
@@ -192,10 +190,9 @@ class _FluentShellState extends State<FluentShell> {
                                   _inspectingItem = item;
                                 });
                               },
-                              onOpenCodeVault: ({String? filePath, String? code, String? title}) {
+                              onOpenCodeVault: ({String? filePath, String? title}) {
                                 setState(() {
                                   _drmFilePath = filePath;
-                                  _drmCode = code;
                                   _drmTitle = title;
                                   _inspectingItem = null;
                                   _currentIndex = 2;
@@ -224,12 +221,10 @@ class _FluentShellState extends State<FluentShell> {
                         child: SecureCodeView(
                           session: widget.session,
                           initialFilePath: _drmFilePath,
-                          initialCode: _drmCode,
                           customTitle: _drmTitle,
                           onBack: () {
                             setState(() {
                               _drmFilePath = null;
-                              _drmCode = null;
                               _drmTitle = null;
                               _currentIndex = 1;
                             });

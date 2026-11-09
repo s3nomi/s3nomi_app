@@ -102,11 +102,12 @@ void main() {
       expect(res.timestamp.toInt(), greaterThan(0));
     });
 
-    test('renderDrmViewportFromCode handles custom snippet securely', () async {
+    test('renderDrmViewportFromPayload and renderDrmViewportFromS3Object rasterize without exposing plaintext strings to Dart', () async {
       const snippet = 'pub fn secret_transfer() -> bool { true }';
       const tenant = 'tenant-audit-202';
-      final frame = await renderDrmViewportFromCode(
-        code: snippet,
+      final payload = S3NomiPayload(data: utf8.encode(snippet));
+      final frame = await renderDrmViewportFromPayload(
+        payload: payload,
         tenantId: tenant,
         lineOffset: BigInt.zero,
         viewportWidth: 640,
@@ -118,6 +119,42 @@ void main() {
       expect(frame.height, equals(480));
       expect(frame.totalLines.toInt(), equals(1));
       expect(frame.watermarkDetected, isTrue);
+
+      final verified = verifyForensicWatermark(
+        frame: frame,
+        expectedTenantId: tenant,
+      );
+      expect(verified.verified, isTrue);
+      expect(verified.tenantId, equals(tenant));
+
+      // Verify binary payload > 4096 bytes formats hex/ASCII dump with truncation in Rust
+      final largeBinary = Uint8List(4100);
+      largeBinary.fillRange(0, largeBinary.length, 0xFE);
+      final binPayload = S3NomiPayload(data: largeBinary);
+      final binFrame = await renderDrmViewportFromPayload(
+        payload: binPayload,
+        tenantId: tenant,
+        lineOffset: BigInt.zero,
+        viewportWidth: 640,
+        viewportHeight: 480,
+        fontSize: 14.0,
+      );
+      expect(binFrame.totalLines.toInt(), equals(258));
+      expect(binFrame.watermarkDetected, isTrue);
+    });
+
+    test('zero-plaintext-in-Dart-heap DRM surface is enforced across FFI and SecureCodeView', () {
+      final drmFfiSource = File('lib/src/rust/api/drm.dart').readAsStringSync();
+      expect(drmFfiSource, isNot(contains('renderDrmViewportFromCode')));
+      expect(drmFfiSource, contains('renderDrmViewportFromPayload'));
+      expect(drmFfiSource, contains('renderDrmViewportFromS3Object'));
+
+      final secureViewSource = File('lib/src/views/secure_code_view.dart').readAsStringSync();
+      expect(secureViewSource, isNot(contains('renderDrmViewportFromCode')));
+      expect(secureViewSource, isNot(contains('initialCode')));
+      expect(secureViewSource, isNot(contains('_directCode')));
+      expect(secureViewSource, isNot(contains('_decodePayloadBytes')));
+      expect(secureViewSource, isNot(contains('_s3ObjectCodeCache')));
     });
   });
 
@@ -395,10 +432,45 @@ void main() {
       expect(find.text('Line 1 of 500'), findsNothing);
     });
 
-    testWidgets('displays Line 0 of 0 for empty code and guards dropdown against unknown initialFilePath', (tester) async {
+    testWidgets('displays Line 0 of 0 for empty S3 object and guards dropdown against unknown initialFilePath', (tester) async {
+      final storedObjects = <String, Uint8List>{};
+      late HttpServer server;
+      await tester.runAsync(() async {
+        server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        server.listen((HttpRequest request) async {
+          final path = request.uri.path;
+          if (request.method == 'PUT') {
+            final builder = BytesBuilder(copy: false);
+            await for (final chunk in request) {
+              builder.add(chunk);
+            }
+            storedObjects[path] = builder.takeBytes();
+            request.response.statusCode = 200;
+            await request.response.close();
+          } else if (request.method == 'GET') {
+            final data = storedObjects[path];
+            if (data != null) {
+              request.response.statusCode = 200;
+              request.response.add(data);
+            } else {
+              request.response.statusCode = 404;
+            }
+            await request.response.close();
+          } else {
+            request.response.statusCode = 200;
+            await request.response.close();
+          }
+        });
+      });
+      addTearDown(() async {
+        await tester.runAsync(() async {
+          await server.close(force: true);
+        });
+      });
+
       final session = S3NomiSession(
         config: ConnectionConfig(
-          endpoint: 'http://127.0.0.1:9000',
+          endpoint: 'http://127.0.0.1:${server.port}',
           tenant: '   ',
           bucket: 'vault-bucket',
           accessKey: 'ak',
@@ -406,6 +478,16 @@ void main() {
           passphrase: 'pass',
         ),
       );
+      await tester.runAsync(() async {
+        final emptyPayload = S3NomiPayload(data: Uint8List(0));
+        emptyPayload.encryptEnvelope(passphrase: 'pass');
+        await session.uploadPayload(key: 'empty_object.txt', payload: emptyPayload);
+
+        final customPayload = S3NomiPayload(data: utf8.encode('fn preview() {}'));
+        customPayload.encryptEnvelope(passphrase: 'pass');
+        await session.uploadPayload(key: 'custom_s3_object.txt', payload: customPayload);
+      });
+
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
@@ -418,7 +500,8 @@ void main() {
           home: Scaffold(
             body: SecureCodeView(
               session: session,
-              initialCode: '',
+              initialFilePath: 'empty_object.txt',
+              customTitle: 'DRM Protected: empty_object.txt',
             ),
           ),
         ),
@@ -468,14 +551,14 @@ void main() {
       expect(find.byKey(const Key('vault_file_dropdown')), findsOneWidget);
       expect(tester.takeException(), isNull);
 
-      // Update widget to direct-code preview for a non-vault S3 object key, then back to vault mode (null initialCode & initialFilePath)
+      // Update widget to S3 object preview for a non-vault S3 object key, then back to vault mode (null initialFilePath)
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: SecureCodeView(
               session: session,
               initialFilePath: 'custom_s3_object.txt',
-              initialCode: 'fn preview() {}',
+              customTitle: 'DRM Protected: custom_s3_object.txt',
             ),
           ),
         ),
@@ -485,6 +568,7 @@ void main() {
       });
       await tester.pumpAndSettleAsync();
       expect(find.byKey(const Key('vault_file_dropdown')), findsNothing);
+      expect(find.text('Line 1 of 1'), findsOneWidget);
 
       await tester.pumpWidget(
         MaterialApp(

@@ -30,7 +30,7 @@ typedef BucketExplorerView = StorageExplorerView;
 class StorageExplorerView extends StatefulWidget {
   final S3NomiSession session;
   final Function(ObjectMetadata item) onInspectDurability;
-  final Function({String? filePath, String? code, String? title})? onOpenCodeVault;
+  final Function({String? filePath, String? title})? onOpenCodeVault;
   final Future<String?> Function()? onPickDirectory;
   final String? selectedBucket;
   final VoidCallback? onBucketsUpdated;
@@ -334,9 +334,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     }
   }
 
-  void _openSecureCodeVault({String? filePath, String? code, String? title}) {
+  void _openSecureCodeVault({String? filePath, String? title}) {
     if (widget.onOpenCodeVault != null) {
-      widget.onOpenCodeVault!(filePath: filePath, code: code, title: title);
+      widget.onOpenCodeVault!(filePath: filePath, title: title);
       return;
     }
     Navigator.of(context).push(
@@ -344,7 +344,6 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         builder: (ctx) => SecureCodeView(
           session: widget.session,
           initialFilePath: filePath,
-          initialCode: code,
           customTitle: title,
           onBack: () => Navigator.of(ctx).pop(),
         ),
