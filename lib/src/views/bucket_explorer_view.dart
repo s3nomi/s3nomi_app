@@ -427,7 +427,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       );
 
       if (meta.dataMap.isEmpty) {
-        throw 'No datamap returned from put_object_sync';
+        throw 'No datamap returned from uploadObject';
       }
 
       item.timer?.cancel();

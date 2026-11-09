@@ -176,15 +176,122 @@ void main() {
       expect(metaEmpty.sizeBytes, BigInt.from(28));
       expect(metaEmpty.dataMap.startsWith('autonomi://folder-marker/'), isFalse);
 
-      final metaEmptySync = await session.putObjectSync(
+      final metaEmptyPayloadSync = await session.uploadPayloadMode(
         key: 'empty_sync.txt',
-        payloadLen: BigInt.zero,
-        blake3Hash: '0123456789abcdef0123456789abcdef',
+        payload: S3NomiPayload(data: Uint8List(0)),
+        isSync: true,
       );
-      expect(metaEmptySync.sizeBytes, BigInt.from(28));
-      expect(metaEmptySync.dataMap.startsWith('autonomi://folder-marker/'), isFalse);
+      expect(metaEmptyPayloadSync.key, equals('empty_sync.txt'));
+      expect(metaEmptyPayloadSync.sizeBytes, BigInt.from(28));
+      expect(metaEmptyPayloadSync.dataMap.startsWith('autonomi://folder-marker/'), isFalse);
+
+      final metaEmptyFileSync = await session.uploadFileFromPathMode(
+        key: 'empty_file_sync.txt',
+        filePath: emptyFile.path,
+        isSync: true,
+      );
+      expect(metaEmptyFileSync.key, equals('empty_file_sync.txt'));
+      expect(metaEmptyFileSync.sizeBytes, BigInt.from(28));
+      expect(metaEmptyFileSync.dataMap.startsWith('autonomi://folder-marker/'), isFalse);
 
       tempDir.deleteSync(recursive: true);
+    });
+
+    test('uploadPayloadMode and uploadFileFromPathMode transmit genuine encrypted payload bytes and roundtrip', () async {
+      final storedObjects = <String, Uint8List>{};
+      final syncHeaders = <String, String?>{};
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async => server.close(force: true));
+
+      server.listen((HttpRequest req) async {
+        final key = req.uri.pathSegments.skip(1).join('/');
+        if (req.method == 'PUT') {
+          final builder = BytesBuilder(copy: false);
+          await for (final chunk in req) {
+            builder.add(chunk);
+          }
+          storedObjects[key] = builder.takeBytes();
+          syncHeaders[key] = req.headers.value('x-s3nomi-sync');
+          req.response.statusCode = 200;
+          req.response.headers.set('etag', '"etag-$key"');
+          req.response.headers.set('x-amz-meta-datamap', 'autonomi://{"key":"$key"}');
+          await req.response.close();
+        } else if (req.method == 'GET') {
+          final body = storedObjects[key];
+          if (body == null) {
+            req.response.statusCode = 404;
+            await req.response.close();
+            return;
+          }
+          req.response.statusCode = 200;
+          req.response.contentLength = body.length;
+          req.response.add(body);
+          await req.response.close();
+        } else {
+          req.response.statusCode = 200;
+          await req.response.close();
+        }
+      });
+
+      final session = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: 'http://127.0.0.1:${server.port}',
+          tenant: 'test-tenant',
+          bucket: 'test-bucket',
+          accessKey: 'AKIA_TEST',
+          secretKey: 'SECRET_TEST',
+          passphrase: 'RealPayloadRoundtripPass!2026',
+        ),
+      );
+
+      // 1. uploadPayloadMode with real payload bytes
+      final expectedPayloadBytes = Uint8List.fromList(
+        List<int>.generate(384, (i) => (i * 37 + 13) & 0xFF),
+      );
+      final payload = S3NomiPayload(data: expectedPayloadBytes);
+      final metaPayload = await session.uploadPayloadMode(
+        key: 'genuine_payload.bin',
+        payload: payload,
+        isSync: true,
+      );
+      expect(metaPayload.key, equals('genuine_payload.bin'));
+      expect(metaPayload.sizeBytes, equals(BigInt.from(expectedPayloadBytes.length + 28)));
+      expect(metaPayload.dataMap, equals('autonomi://{"key":"genuine_payload.bin"}'));
+      expect(syncHeaders['genuine_payload.bin'], equals('true'));
+      expect(storedObjects['genuine_payload.bin']?.length, equals(expectedPayloadBytes.length + 28));
+
+      final downloadedPayload = await session.downloadObjectToPayload(key: 'genuine_payload.bin');
+      expect(downloadedPayload.intoBytes(), equals(expectedPayloadBytes));
+
+      // 2. uploadFileFromPathMode with real file bytes on disk
+      final tempDir = Directory.systemTemp.createTempSync('s3nomi_genuine_file_mode_');
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+      final srcFile = File('${tempDir.path}/input.bin');
+      final dstFile = File('${tempDir.path}/output.bin');
+      final expectedFileBytes = Uint8List.fromList(
+        List<int>.generate(640, (i) => (255 - (i % 251)) & 0xFF),
+      );
+      srcFile.writeAsBytesSync(expectedFileBytes);
+
+      final metaFile = await session.uploadFileFromPathMode(
+        key: 'genuine_file.bin',
+        filePath: srcFile.path,
+        isSync: false,
+      );
+      expect(metaFile.key, equals('genuine_file.bin'));
+      expect(metaFile.sizeBytes, equals(BigInt.from(expectedFileBytes.length + 28)));
+      expect(syncHeaders['genuine_file.bin'], isNull);
+
+      final savedPath = await session.downloadObjectToPath(
+        key: 'genuine_file.bin',
+        targetPath: dstFile.path,
+        overwrite: true,
+      );
+      expect(File(savedPath).readAsBytesSync(), equals(expectedFileBytes));
     });
 
     test('1..35 byte encrypted envelopes pass entropy validation while 70..500 byte unencrypted ASCII plaintexts are rejected', () {

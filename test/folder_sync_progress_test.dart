@@ -1,7 +1,9 @@
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'test_helpers/async_pump.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
+import 'package:s3nomi_app/src/rust/api/payload.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 
@@ -36,12 +38,12 @@ void main() {
       expect(progressFinder, findsOneWidget);
     });
 
-    test('putObjectSync generates Autonomi folder datamap and commits to session', () async {
+    test('uploadPayloadMode generates Autonomi folder datamap and commits to session', () async {
       final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
-      final meta = await session.putObjectSync(
+      final meta = await session.uploadPayloadMode(
         key: 'documents/',
-        payloadLen: BigInt.zero,
-        blake3Hash: '1234567890abcdef123456',
+        payload: S3NomiPayload(data: Uint8List(0)),
+        isSync: true,
       );
 
       expect(meta.key, equals('documents/'));

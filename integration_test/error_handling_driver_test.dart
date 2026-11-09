@@ -144,12 +144,20 @@ void main() {
         throwsA(anything),
       );
 
-      // 5. Rust slicing out-of-bounds resilience
+      // 5. Rust slicing out-of-bounds resilience & opaque uploadPayloadMode verification
       final smallPayload = S3NomiPayload(data: Uint8List.fromList([1, 2, 3]));
       expect(
         () => smallPayload.sliceChunk(offset: BigInt.from(100), length: BigInt.from(10)),
         throwsA(anything),
       );
+      final emptySyncMeta = await session.uploadPayloadMode(
+        key: 'driver_empty_sync.bin',
+        payload: S3NomiPayload(data: Uint8List(0)),
+        isSync: true,
+      );
+      expect(emptySyncMeta.key, equals('driver_empty_sync.bin'));
+      expect(emptySyncMeta.sizeBytes, equals(BigInt.from(28)));
+      session.removeLocalObjects(keys: ['driver_empty_sync.bin']);
 
       // 6. Gateway Sync & Delete Error Propagation: configure session with unreachable endpoint
       //    and verify refresh surfaces banner_gateway_sync_error + snackbar_gateway_sync_error,
