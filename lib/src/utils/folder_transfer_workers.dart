@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
+import '../rust/api/payload.dart';
 import '../rust/frb_generated.dart';
 
 DirectoryScanResult scanDirectoryWorker(DirectoryScanArgs args) {
@@ -71,15 +72,31 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
     if (!RustLib.instance.initialized) {
       await RustLib.init();
     }
+    Uint8List? workerKeyBytes;
+    final incomingKey = args.derivedKey;
+    if (incomingKey != null && incomingKey.length == 32) {
+      workerKeyBytes = Uint8List.fromList(incomingKey);
+      incomingKey.fillRange(0, incomingKey.length, 0);
+    } else if (args.passphrase.trim().isNotEmpty) {
+      workerKeyBytes = Uint8List.fromList(
+        S3NomiPayload.deriveKeyFromPassphrase(passphrase: args.passphrase),
+      );
+    }
     final config = ConnectionConfig(
       endpoint: args.endpoint,
       tenant: args.tenant,
       bucket: args.bucket,
       accessKey: args.accessKey,
       secretKey: args.secretKey,
-      passphrase: args.passphrase,
+      passphrase: '',
     );
-    final session = S3NomiSession(config: config);
+    final session = workerKeyBytes != null
+        ? S3NomiSession.withDerivedKey(
+            config: config,
+            derivedKey: U8Array32(workerKeyBytes),
+          )
+        : S3NomiSession(config: config);
+    workerKeyBytes?.fillRange(0, workerKeyBytes.length, 0);
     session.selectBucket(name: args.bucket);
     session.setFastMode(enabled: args.isFastMode);
 

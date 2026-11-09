@@ -771,6 +771,88 @@ void main() {
       );
       expect(uploadedItem, isNull);
     });
+
+    test('DirectoryUploadWorkerArgs strips cleartext passphrase and worker isolate encrypts with pre-derived 32-byte key', () async {
+      final tempDir = Directory.systemTemp.createTempSync('s3nomi_derived_key_worker_');
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final file = File('${tempDir.path}/confidential.txt');
+      const plaintext = 'Zero-knowledge worker isolate upload using pre-derived 32-byte vault key!';
+      file.writeAsStringSync(plaintext);
+
+      final parentSession = S3NomiSession(
+        config: mockServer.config(passphrase: 'ParentMasterPassphrase!2026'),
+      );
+      expect(parentSession.hasVaultKey(), isTrue);
+      final derivedVaultKey = Uint8List.fromList(parentSession.deriveVaultKey());
+      expect(derivedVaultKey.length, equals(32));
+
+      final receivePort = ReceivePort();
+      final errorPort = ReceivePort();
+      addTearDown(() {
+        receivePort.close();
+        errorPort.close();
+      });
+
+      final cfg = parentSession.getConfig();
+      final workerArgs = DirectoryUploadWorkerArgs(
+        sendPort: receivePort.sendPort,
+        endpoint: cfg.endpoint,
+        tenant: cfg.tenant,
+        bucket: cfg.bucket,
+        accessKey: cfg.accessKey,
+        secretKey: cfg.secretKey,
+        derivedKey: derivedVaultKey,
+        filePaths: [file.path],
+        fileKeys: ['derived_key_folder/confidential.txt'],
+        isFastMode: false,
+      );
+
+      // Cleartext passphrase must NEVER be retained on DirectoryUploadWorkerArgs
+      expect(workerArgs.passphrase, isEmpty);
+      expect(workerArgs.derivedKey, isNotNull);
+      expect(workerArgs.derivedKey!.length, equals(32));
+
+      // Also verify legacy constructor fallback derives 32-byte key and clears passphrase
+      final fallbackArgs = DirectoryUploadWorkerArgs(
+        sendPort: receivePort.sendPort,
+        endpoint: cfg.endpoint,
+        tenant: cfg.tenant,
+        bucket: cfg.bucket,
+        accessKey: cfg.accessKey,
+        secretKey: cfg.secretKey,
+        passphrase: 'ParentMasterPassphrase!2026',
+        filePaths: const [],
+        fileKeys: const [],
+        isFastMode: true,
+      );
+      expect(fallbackArgs.passphrase, isEmpty);
+      expect(fallbackArgs.derivedKey, equals(derivedVaultKey));
+
+      final isolate = await Isolate.spawn(
+        directoryUploadWorkerEntryPoint,
+        workerArgs,
+        onError: errorPort.sendPort,
+      );
+
+      final messages = <Map>[];
+      await for (final msg in receivePort) {
+        if (msg is Map) {
+          messages.add(msg);
+          if (msg['type'] == 'done' || msg['type'] == 'fatal_error') {
+            break;
+          }
+        }
+      }
+      isolate.kill(priority: Isolate.immediate);
+
+      final doneMsg = messages.firstWhere((m) => m['type'] == 'done');
+      expect(doneMsg['uploadedCount'], equals(1));
+    });
   });
 }
 

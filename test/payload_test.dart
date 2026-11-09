@@ -434,5 +434,59 @@ void main() {
         ))),
       );
     });
+
+    test('Pre-derived 32-byte key APIs encrypt and decrypt without exposing cleartext passphrase', () {
+      final parentCfg = ConnectionConfig(
+        endpoint: mockServer.endpoint,
+        tenant: 'test-tenant',
+        bucket: 'test-bucket',
+        accessKey: 'AKIA_TEST',
+        secretKey: 'SECRET_TEST',
+        passphrase: 'SessionVaultMasterKey!2026',
+      );
+      final parentSession = S3NomiSession(config: parentCfg);
+      expect(parentSession.hasVaultKey(), isTrue);
+
+      final derivedKey = parentSession.deriveVaultKey();
+      expect(derivedKey.length, equals(32));
+
+      // Encrypt via S3NomiSession.encryptPayloadEnvelope without reading passphrase into Dart
+      final plaintext = Uint8List.fromList('Confidential zero-knowledge payload bytes'.codeUnits);
+      final payload = S3NomiPayload(data: plaintext);
+      parentSession.encryptPayloadEnvelope(payload: payload);
+      expect(payload.isEntropyValid(), isTrue);
+      expect(payload.len().toInt(), equals(plaintext.length + 28));
+
+      // Decrypt via pre-derived 32-byte key on S3NomiPayload
+      payload.decryptEnvelopeWithKey(key: derivedKey);
+      expect(payload.intoBytes(), equals(plaintext));
+
+      // Encrypt via S3NomiPayload.encryptEnvelopeWithKey and decrypt with passphrase
+      final payload2 = S3NomiPayload(data: plaintext);
+      payload2.encryptEnvelopeWithKey(key: derivedKey);
+      expect(payload2.isEntropyValid(), isTrue);
+      payload2.decryptEnvelope(passphrase: 'SessionVaultMasterKey!2026');
+      expect(payload2.intoBytes(), equals(plaintext));
+
+      // Worker session initialized with empty passphrase and pre-derived 32-byte key
+      final workerCfg = ConnectionConfig(
+        endpoint: mockServer.endpoint,
+        tenant: 'test-tenant',
+        bucket: 'test-bucket',
+        accessKey: 'AKIA_TEST',
+        secretKey: 'SECRET_TEST',
+        passphrase: '',
+      );
+      final workerSession = S3NomiSession.withDerivedKey(
+        config: workerCfg,
+        derivedKey: derivedKey,
+      );
+      expect(workerSession.hasVaultKey(), isTrue);
+      expect(workerSession.getConfig().passphrase, isEmpty);
+
+      final workerPayload = S3NomiPayload(data: plaintext);
+      workerSession.encryptPayloadEnvelope(payload: workerPayload);
+      expect(workerPayload.isEntropyValid(), isTrue);
+    });
   });
 }

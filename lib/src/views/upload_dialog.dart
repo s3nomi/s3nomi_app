@@ -62,17 +62,12 @@ class _UploadDialogState extends State<UploadDialog> {
     super.dispose();
   }
 
-  String _effectivePassphrase() {
+  void _encryptPayloadEnvelope(S3NomiPayload payload) {
     if (widget.passphrase != null && widget.passphrase!.trim().isNotEmpty) {
-      return widget.passphrase!;
+      payload.encryptEnvelope(passphrase: widget.passphrase!);
+      return;
     }
-    final cfgPass = widget.session.getConfig().passphrase;
-    if (cfgPass.trim().isNotEmpty) {
-      return cfgPass;
-    }
-    throw StateError(
-      'Vault passphrase is required for zero-knowledge encryption/decryption',
-    );
+    widget.session.encryptPayloadEnvelope(payload: payload);
   }
 
   void _recomputePayload() {
@@ -104,7 +99,7 @@ class _UploadDialogState extends State<UploadDialog> {
   void _generateRandomPayload() {
     try {
       final payload = S3NomiPayload.randomBytes(len: BigInt.from(4096));
-      payload.encryptEnvelope(passphrase: _effectivePassphrase());
+      _encryptPayloadEnvelope(payload);
       final entropy = payload.computeEntropy();
       final valid = payload.isEntropyValid();
       final hash = payload.blake3Digest();
@@ -215,9 +210,7 @@ class _UploadDialogState extends State<UploadDialog> {
     if (_payload == null || _isEncrypted) return;
 
     try {
-      final pass = _effectivePassphrase();
-
-      _payload!.encryptEnvelope(passphrase: pass);
+      _encryptPayloadEnvelope(_payload!);
       final entropy = _payload!.computeEntropy();
       final valid = _payload!.isEntropyValid();
       final hash = _payload!.blake3Digest();

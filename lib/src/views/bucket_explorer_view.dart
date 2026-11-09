@@ -630,14 +630,12 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   void _showUploadDialog() {
-    final cfg = widget.session.getConfig();
     showDialog(
       context: context,
       builder: (ctx) => UploadDialog(
         session: widget.session,
         bucket: _selectedBucket,
         prefix: _currentPrefix,
-        passphrase: cfg.passphrase,
         onUploaded: (newItem) {
           try {
             _loadStateFromRust();
@@ -877,6 +875,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         });
 
         final cfg = widget.session.getConfig();
+        final Uint8List? derivedVaultKey = widget.session.hasVaultKey()
+            ? Uint8List.fromList(widget.session.deriveVaultKey())
+            : null;
         final workerCount = filePaths.isEmpty
             ? 1
             : _maxUploadWorkers.clamp(1, filePaths.length);
@@ -888,6 +889,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           if (isShutDown) return;
           isShutDown = true;
           _activeTransferCancels.remove(shutdownAll);
+          derivedVaultKey?.fillRange(0, derivedVaultKey.length, 0);
           receivePort.close();
           errorPort.close();
           for (final iso in isolates) {
@@ -912,7 +914,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
               bucket: initialBucket,
               accessKey: cfg.accessKey,
               secretKey: cfg.secretKey,
-              passphrase: cfg.passphrase,
+              derivedKey: derivedVaultKey,
               filePaths: slicePaths,
               fileKeys: sliceKeys,
               emptyFolderKeys: w == 0 ? emptyFolderKeys : const [],
