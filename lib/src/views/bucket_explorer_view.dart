@@ -847,7 +847,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
     void handleWorkerSuccessMap(Map msg) {
       final fileKey = msg['key'] as String;
-      final datamap = msg['dataMap'] as String? ?? 'confirmed';
+      final datamap = msg['dataMap'] as String? ?? 'spooled';
       final meta = ObjectMetadata(
         key: fileKey,
         sizeBytes: BigInt.from(msg['sizeBytes'] as int),
@@ -1079,7 +1079,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             uploadedCount++;
             consecutiveErrors = 0;
 
-            final datamap = meta.dataMap.isNotEmpty ? meta.dataMap : 'confirmed';
+            final datamap = meta.dataMap.isNotEmpty ? meta.dataMap : 'spooled';
             updateFolderProgress(fileKey, datamap);
 
             final isDirectChild = _isDirectChildFile(fileKey, _currentPrefix);
@@ -2326,9 +2326,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                     ),
                   ],
                 )
-              else if (item.dataMap.startsWith('autonomi://') ||
-                  item.dataMap.startsWith('enc:') ||
-                  item.dataMap.startsWith('raw:'))
+              else if (item.dataMap.startsWith('autonomi://') &&
+                  item.dataMap.length > 'autonomi://'.length &&
+                  !item.dataMap.startsWith('autonomi://datamap/') &&
+                  !item.dataMap.startsWith('autonomi://folder-marker/'))
                 Tooltip(
                   message: 'Confirmed on Autonomi: ${item.dataMap}',
                   child: Padding(

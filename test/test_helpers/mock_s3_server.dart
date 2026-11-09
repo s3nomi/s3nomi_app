@@ -159,7 +159,9 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
         final isSync = req.headers.value('x-s3nomi-sync') == 'true' ||
             req.headers.value('x-amz-meta-sync') == 'true' ||
             req.uri.queryParameters['sync'] == 'true';
-        final dataMap = isSync ? 'autonomi://datamap/$bucket/$key' : 'spooled';
+        final dataMap = isSync
+            ? 'autonomi://{"bucket":"$bucket","key":"$key"}'
+            : 'spooled';
         buckets.putIfAbsent(bucket, () => {})[key] = _MockStoredObject(
           key: key,
           bytes: bodyBytes,

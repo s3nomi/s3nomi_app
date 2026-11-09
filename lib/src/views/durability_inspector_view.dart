@@ -102,7 +102,10 @@ class DurabilityInspectorView extends StatelessWidget {
 
     final currentItem = item!;
     final trimmedDataMap = currentItem.dataMap.trim();
-    final isCommitted = trimmedDataMap.isNotEmpty && trimmedDataMap != 'spooled';
+    final isCommitted = trimmedDataMap.startsWith('autonomi://') &&
+        trimmedDataMap.length > 'autonomi://'.length &&
+        !trimmedDataMap.startsWith('autonomi://datamap/') &&
+        !trimmedDataMap.startsWith('autonomi://folder-marker/');
     final String dataMapDisplay;
     if (isCommitted) {
       dataMapDisplay = trimmedDataMap;

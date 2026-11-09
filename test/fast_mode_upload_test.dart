@@ -179,12 +179,45 @@ void main() {
       expect(find.byKey(const Key('banner_swarm_pending')), findsOneWidget);
       expect(find.byKey(const Key('banner_swarm_verified')), findsNothing);
 
-      // 4. Committed enc: dataMap state
+      // 4. Legacy datamap prefixes (enc:, raw:, autonomi://datamap/, autonomi://folder-marker/) are NOT treated as committed
+      for (final legacyDm in [
+        'enc:9a8b7c6d5e4f',
+        'raw:1a2b3c4d5e6f',
+        'autonomi://datamap/legacy',
+        'autonomi://folder-marker/legacy',
+      ]) {
+        final legacyItem = ObjectMetadata(
+          key: 'legacy.bin',
+          sizeBytes: BigInt.from(2048),
+          lastModifiedEpochMs: 1700000000000,
+          dataMap: legacyDm,
+          batchOffset: BigInt.from(64),
+          fileLength: BigInt.from(2048),
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: DurabilityInspectorView(
+                item: legacyItem,
+                onBack: () => backCalled++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Pending chunk ingestion'), findsOneWidget);
+        expect(find.byKey(const Key('banner_swarm_pending')), findsOneWidget);
+        expect(find.byKey(const Key('banner_swarm_verified')), findsNothing);
+      }
+
+      // 5. Committed autonomi://{DataMap JSON} state
+      const committedDm = 'autonomi://{"chunks":["9a8b7c6d5e4f"]}';
       final committedItem = ObjectMetadata(
         key: 'committed.bin',
         sizeBytes: BigInt.from(2048),
         lastModifiedEpochMs: 1700000000000,
-        dataMap: 'enc:9a8b7c6d5e4f',
+        dataMap: committedDm,
         batchOffset: BigInt.from(64),
         fileLength: BigInt.from(2048),
       );
@@ -200,9 +233,65 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('enc:9a8b7c6d5e4f'), findsOneWidget);
+      expect(find.text(committedDm), findsOneWidget);
       expect(find.byKey(const Key('banner_swarm_verified')), findsOneWidget);
       expect(find.byKey(const Key('banner_swarm_pending')), findsNothing);
+    });
+
+    testWidgets('StorageExplorerView and ConnectionView enforce canonical autonomi:// datamaps and bracketed [::1] IPv6 endpoints', (tester) async {
+      expect(isEndpointSecure(endpoint: 'http://[::1]:8080'), isTrue);
+      expect(isEndpointSecure(endpoint: 'http://[::1]'), isTrue);
+      expect(isEndpointSecure(endpoint: 'http://::1:8080'), isFalse);
+      expect(isEndpointSecure(endpoint: 'http://::1'), isFalse);
+
+      final session = S3NomiSession(
+        config: mockServer.config(bucket: 'datamap-check-bucket'),
+      );
+      mockServer.seedObject(
+        session,
+        ObjectMetadata(
+          key: 'a_legacy_enc.bin',
+          sizeBytes: BigInt.from(256),
+          lastModifiedEpochMs: 1000,
+          dataMap: 'enc:9a8b7c6d5e4f',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(256),
+        ),
+      );
+      mockServer.seedObject(
+        session,
+        ObjectMetadata(
+          key: 'b_committed.bin',
+          sizeBytes: BigInt.from(256),
+          lastModifiedEpochMs: 2000,
+          dataMap: 'autonomi://{"chunks":["confirmed123"]}',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(256),
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StorageExplorerView(
+              session: session,
+              onInspectDurability: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettleAsync();
+
+      // Only the genuine autonomi://{DataMap JSON} object renders the green check_circle icon
+      expect(find.byIcon(Icons.check_circle), findsOneWidget);
+      expect(
+        find.byTooltip('Confirmed on Autonomi: autonomi://{"chunks":["confirmed123"]}'),
+        findsOneWidget,
+      );
+      expect(
+        find.byTooltip('Confirmed on Autonomi: enc:9a8b7c6d5e4f'),
+        findsNothing,
+      );
     });
 
     testWidgets('Inspecting durability across Material, Cupertino, and Fluent shells preserves BucketExplorerView state and subfolder navigation', (tester) async {

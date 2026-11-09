@@ -55,7 +55,9 @@ void main() {
       );
 
       expect(meta.key, equals('documents/'));
-      expect(meta.dataMap, startsWith('autonomi://datamap/'));
+      expect(meta.dataMap, startsWith('autonomi://'));
+      expect(meta.dataMap, isNot(startsWith('autonomi://datamap/')));
+      expect(meta.dataMap, isNot(startsWith('autonomi://folder-marker/')));
       expect(session.listObjects().any((o) => o.key == 'documents/'), isTrue);
     });
 

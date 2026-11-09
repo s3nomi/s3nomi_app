@@ -535,7 +535,11 @@ void main() {
       expect(secondDisplayedHash.length, greaterThanOrEqualTo(24));
       expect(
         randomUploadedItem!.dataMap,
-        startsWith('autonomi://datamap/'),
+        startsWith('autonomi://'),
+      );
+      expect(
+        randomUploadedItem!.dataMap,
+        isNot(startsWith('autonomi://datamap/')),
       );
     });
 
@@ -658,7 +662,7 @@ void main() {
           key: 'folder/report.txt',
           sizeBytes: BigInt.from(100),
           lastModifiedEpochMs: 1000,
-          dataMap: 'autonomi://datamap/v1',
+          dataMap: 'autonomi://{"version":1}',
           batchOffset: BigInt.zero,
           fileLength: BigInt.from(100),
         ),
@@ -668,7 +672,7 @@ void main() {
           key: 'folder/report.txt',
           sizeBytes: BigInt.from(350),
           lastModifiedEpochMs: 2000,
-          dataMap: 'autonomi://datamap/v2',
+          dataMap: 'autonomi://{"version":2}',
           batchOffset: BigInt.zero,
           fileLength: BigInt.from(350),
         ),

@@ -106,7 +106,7 @@ void main() {
           key: 'payroll_records.enc',
           sizeBytes: BigInt.from(1024 * 1024),
           lastModifiedEpochMs: 1775800000000,
-          dataMap: 'autonomi://datamap/abc123hash',
+          dataMap: 'autonomi://{"chunks":["abc123hash"]}',
           batchOffset: BigInt.from(512),
           fileLength: BigInt.from(1024 * 1024),
         ),
@@ -166,7 +166,7 @@ void main() {
         key: 'medical_record.enc',
         sizeBytes: BigInt.from(2048),
         lastModifiedEpochMs: 1775800000000,
-        dataMap: 'autonomi://datamap/med999xyz',
+        dataMap: 'autonomi://{"chunks":["med999xyz"]}',
         batchOffset: BigInt.from(128),
         fileLength: BigInt.from(2048),
       );

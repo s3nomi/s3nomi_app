@@ -141,7 +141,14 @@ void main() {
       );
 
       expect(meta.key, equals('reports/audit_2026.pdf'));
-      expect(meta.dataMap, anyOf(startsWith('enc:'), startsWith('autonomi://'), equals('spooled')));
+      expect(meta.dataMap, anyOf(startsWith('autonomi://'), equals('spooled')));
+      expect(meta.dataMap, isNot(startsWith('enc:')));
+      expect(meta.dataMap, isNot(startsWith('raw:')));
+      expect(meta.dataMap, isNot(startsWith('autonomi://datamap/')));
+      expect(meta.dataMap, isNot(startsWith('autonomi://folder-marker/')));
+      expect(isEndpointSecure(endpoint: 'http://[::1]:8080'), isTrue);
+      expect(isEndpointSecure(endpoint: 'http://::1:8080'), isFalse);
+      expect(isEndpointSecure(endpoint: 'http://::1'), isFalse);
 
       // Verify Fjall LSM-tree database directory (s3nomi.db) and gateway index persistence
       final dbDir = Directory('${fixture.runDir.path}/s3nomi.db');
