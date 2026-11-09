@@ -30,60 +30,181 @@ impl std::fmt::Debug for ConnectionConfig {
     }
 }
 
-#[flutter_rust_bridge::frb(sync)]
-pub fn validate_endpoint(endpoint: &str) -> Result<(), String> {
-    let trimmed = endpoint.trim();
-    if trimmed.is_empty() {
-        return Err("Endpoint cannot be empty".to_string());
+fn extract_embedded_ipv4(v6: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
+    if let Some(v4) = v6.to_ipv4_mapped() {
+        return Some(v4);
     }
-    let rest = if let Some(r) = trimmed.strip_prefix("http://") {
-        r
-    } else if let Some(r) = trimmed.strip_prefix("https://") {
-        r
-    } else {
-        return Err("Endpoint must start with http:// or https://".to_string());
-    };
-    if trimmed.contains("169.254.169.254") {
-        return Err("Forbidden: Cloud metadata service IP (169.254.169.254) is rejected".to_string());
+    if !v6.is_loopback() && !v6.is_unspecified() {
+        if let Some(v4) = v6.to_ipv4() {
+            return Some(v4);
+        }
     }
-    if trimmed.contains('\0') {
-        return Err("Forbidden: Endpoint contains null bytes".to_string());
+    let segs = v6.segments();
+    if segs[0..6] == [0, 0, 0, 0, 0xffff, 0]
+        || segs[0..6] == [0x0064, 0xff9b, 0, 0, 0, 0]
+    {
+        return Some(std::net::Ipv4Addr::from(
+            ((segs[6] as u32) << 16) | (segs[7] as u32),
+        ));
     }
-    if trimmed.chars().any(|c| c.is_whitespace() || (c as u32) < 0x20 || c == '\x7f') {
-        return Err("Endpoint cannot contain whitespace or control characters".to_string());
+    None
+}
+
+fn validate_endpoint_ipv4(v4: std::net::Ipv4Addr) -> Result<(), String> {
+    if v4.octets()[0] == 0 {
+        return Err(format!(
+            "Forbidden: Unspecified IPv4 address ({v4}) is rejected"
+        ));
     }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() {
-        return Err("Endpoint must include a host name or IP address".to_string());
+    if v4.is_link_local() {
+        return Err(format!(
+            "Forbidden: Cloud metadata service or link-local IP ({v4}) is rejected"
+        ));
+    }
+    if v4 == std::net::Ipv4Addr::new(100, 100, 100, 200) {
+        return Err(
+            "Forbidden: Cloud metadata service IP (100.100.100.200) is rejected".to_string(),
+        );
+    }
+    if v4.is_multicast() || v4.is_broadcast() {
+        return Err(format!(
+            "Forbidden: Multicast or broadcast IPv4 address ({v4}) is rejected"
+        ));
     }
     Ok(())
 }
 
+fn validate_endpoint_ipv6(v6: std::net::Ipv6Addr) -> Result<(), String> {
+    if v6.is_unspecified() {
+        return Err("Forbidden: Unspecified IPv6 address (::) is rejected".to_string());
+    }
+    if v6.is_multicast() {
+        return Err(format!(
+            "Forbidden: Multicast IPv6 address ({v6}) is rejected"
+        ));
+    }
+    let segs = v6.segments();
+    if (segs[0] & 0xffc0) == 0xfe80 {
+        return Err(format!(
+            "Forbidden: Link-local IPv6 address ({v6}) is rejected"
+        ));
+    }
+    if segs[0] == 0xfd00 && segs[1] == 0x0ec2 {
+        return Err(format!(
+            "Forbidden: Cloud metadata service IPv6 address ({v6}) is rejected"
+        ));
+    }
+    if let Some(v4) = extract_embedded_ipv4(v6) {
+        validate_endpoint_ipv4(v4)?;
+    }
+    Ok(())
+}
+
+fn validate_endpoint_ip(ip: std::net::IpAddr) -> Result<(), String> {
+    match ip {
+        std::net::IpAddr::V4(v4) => validate_endpoint_ipv4(v4),
+        std::net::IpAddr::V6(v6) => validate_endpoint_ipv6(v6),
+    }
+}
+
+fn validate_endpoint_domain(domain: &str) -> Result<(), String> {
+    let clean = domain.trim_end_matches('.').to_ascii_lowercase();
+    if clean.is_empty() {
+        return Err("Endpoint must include a host name or IP address".to_string());
+    }
+    if matches!(
+        clean.as_str(),
+        "metadata.google.internal"
+            | "metadata.goog"
+            | "metadata"
+            | "instance-data"
+            | "instance-data.ec2.internal"
+            | "metadata.azure.internal"
+    ) || clean.ends_with(".metadata.google.internal")
+        || clean.ends_with(".metadata.goog")
+        || clean.contains("169.254.169.254")
+    {
+        return Err(format!(
+            "Forbidden: Cloud metadata service host ({domain}) is rejected"
+        ));
+    }
+    Ok(())
+}
+
+fn parse_and_validate_endpoint(endpoint: &str) -> Result<url::Url, String> {
+    let trimmed = endpoint.trim();
+    if trimmed.is_empty() {
+        return Err("Endpoint cannot be empty".to_string());
+    }
+    if trimmed.contains('\0') {
+        return Err("Forbidden: Endpoint contains null bytes".to_string());
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || (c as u32) < 0x20 || c == '\x7f')
+    {
+        return Err("Endpoint cannot contain whitespace or control characters".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else {
+        return Err("Endpoint must start with http:// or https://".to_string());
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() {
+        return Err("Endpoint must include a host name or IP address".to_string());
+    }
+    if authority.contains('\\') {
+        return Err("Forbidden: Endpoint authority cannot contain backslashes".to_string());
+    }
+    if authority.contains('@') {
+        return Err("Forbidden: Endpoint URL cannot contain userinfo credentials".to_string());
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|e| format!("Invalid endpoint URL: {e}"))?;
+    match parsed.host() {
+        Some(url::Host::Ipv4(v4)) => {
+            validate_endpoint_ip(std::net::IpAddr::V4(v4))?;
+            let raw_host = authority.split(':').next().unwrap_or("");
+            if raw_host.parse::<std::net::Ipv4Addr>() != Ok(v4) {
+                return Err(format!(
+                    "Forbidden: Non-canonical IPv4 address encoding ({raw_host}) is rejected"
+                ));
+            }
+            Ok(parsed)
+        }
+        Some(url::Host::Ipv6(v6)) => {
+            validate_endpoint_ip(std::net::IpAddr::V6(v6))?;
+            Ok(parsed)
+        }
+        Some(url::Host::Domain(domain)) => {
+            validate_endpoint_domain(domain)?;
+            Ok(parsed)
+        }
+        None => Err("Endpoint must include a host name or IP address".to_string()),
+    }
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn validate_endpoint(endpoint: &str) -> Result<(), String> {
+    parse_and_validate_endpoint(endpoint).map(|_| ())
+}
+
 #[flutter_rust_bridge::frb(sync)]
 pub fn is_endpoint_secure(endpoint: &str) -> bool {
-    if validate_endpoint(endpoint).is_err() {
-        return false;
-    }
-    let lower = endpoint.trim().to_lowercase();
-    if lower.starts_with("https://") {
-        return true;
-    }
-    let Some(rest) = lower.strip_prefix("http://") else {
+    let Ok(parsed) = parse_and_validate_endpoint(endpoint) else {
         return false;
     };
-    // Authority ends at the first '/', '?' or '#'; drop any userinfo.
-    let authority = rest.split(|c| c == '/' || c == '?' || c == '#').next().unwrap_or("");
-    if authority.contains('@') {
-        return false;
+    if parsed.scheme() == "https" {
+        return true;
     }
-    if let Some(inner) = authority.strip_prefix('[') {
-        match inner.split_once(']') {
-            Some((h, tail)) if tail.is_empty() || tail.starts_with(':') => h == "::1",
-            _ => false,
-        }
-    } else {
-        let host = authority.split(':').next().unwrap_or("");
-        matches!(host, "127.0.0.1" | "localhost")
+    match parsed.host() {
+        Some(url::Host::Ipv4(v4)) => v4.is_loopback(),
+        Some(url::Host::Ipv6(v6)) => v6.is_loopback(),
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        None => false,
     }
 }
 
@@ -6535,6 +6656,120 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         worker_session.zeroize();
         assert!(!worker_session.has_vault_key());
         assert!(worker_session.derive_vault_key().is_err());
+    }
+
+    #[test]
+    fn test_ssrf_endpoint_validation_ipv4_ipv6_mapped_and_hostnames() {
+        // Valid endpoints remain accepted
+        let valid_endpoints = [
+            "http://127.0.0.1:8080",
+            "http://localhost:9120",
+            "http://[::1]:8080",
+            "https://s3nomi.example.com:8443",
+            "https://[2001:db8::1]:8443",
+            "https://192.0.2.10:9000",
+        ];
+        for ep in valid_endpoints {
+            assert!(
+                validate_endpoint(ep).is_ok(),
+                "Expected valid endpoint '{ep}' to be accepted, got: {:?}",
+                validate_endpoint(ep)
+            );
+        }
+
+        // SSRF vectors that must be rejected across both HTTP and HTTPS
+        let forbidden_endpoints = [
+            // IPv4 link-local (169.254.0.0/16) & cloud metadata
+            "http://169.254.169.254/latest/meta-data/",
+            "https://169.254.169.254/latest/meta-data/",
+            "http://169.254.170.2/v2/credentials",
+            "http://169.254.0.1:8080",
+            "http://169.254.255.254",
+            "http://100.100.100.200/latest/meta-data/",
+            "https://100.100.100.200/",
+            // Unspecified IPv4 (0.0.0.0/8)
+            "http://0.0.0.0:8080",
+            "https://0.0.0.0/",
+            "http://0.1.2.3:8080",
+            "http://0:8080",
+            // Multicast & broadcast IPv4
+            "http://224.0.0.1:8080",
+            "https://239.255.255.250:1900",
+            "http://255.255.255.255:8080",
+            // Alternate IPv4 encodings (decimal integer, hex, octal, shorthand, trailing dot)
+            "http://2852039166/latest",
+            "http://0xa9fea9fe/latest",
+            "http://0xa9.0xfe.0xa9.0xfe/latest",
+            "http://0251.0376.0251.0376/latest",
+            "http://169.254.43518/latest",
+            "http://2130706433:8080",
+            "http://0177.0.0.1:8080",
+            "http://0x7f.0.0.1:8080",
+            "http://127.1:8080",
+            "http://127.0.0.1.:8080",
+            // IPv6 unspecified, link-local (fe80::/10), multicast (ff00::/8), AWS EC2 metadata (fd00:ec2::254)
+            "http://[::]:8080",
+            "https://[0:0:0:0:0:0:0:0]:8443",
+            "http://[fe80::1]:8080",
+            "https://[fe80::aede:48ff:fe00:1122]/",
+            "http://[febf::1]:8080",
+            "http://[fe80::1%25eth0]:8080",
+            "http://[fd00:ec2::254]/latest/meta-data/",
+            "https://[fd00:ec2::254]/",
+            "http://[ff02::1]:8080",
+            "https://[ff00::1]:8443",
+            // IPv4-mapped IPv6 (::ffff:0:0/96) & IPv4-compatible / SIIT / NAT64 IPv6
+            "http://[::ffff:169.254.169.254]/latest/meta-data/",
+            "https://[::ffff:a9fe:a9fe]/",
+            "http://[::ffff:169.254.170.2]/",
+            "http://[::ffff:0.0.0.0]:8080",
+            "http://[::ffff:100.100.100.200]/",
+            "http://[::ffff:224.0.0.1]/",
+            "http://[::ffff:255.255.255.255]/",
+            "http://[::169.254.169.254]/",
+            "http://[::ffff:0:169.254.169.254]/",
+            "http://[64:ff9b::169.254.169.254]/",
+            // Cloud metadata hostnames & authority bypasses
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "https://metadata.google.internal./",
+            "http://sub.metadata.google.internal/",
+            "http://metadata.goog/",
+            "http://sub.metadata.goog/",
+            "http://metadata/",
+            "http://instance-data/",
+            "http://instance-data.ec2.internal/",
+            "http://metadata.azure.internal/",
+            "http://169.254.169.254.nip.io/",
+            "http://127.0.0.1@169.254.169.254/",
+            "http://user:pass@localhost:8080/",
+            "http://127.0.0.1\\evil.com/",
+            "http://./",
+        ];
+
+        for ep in forbidden_endpoints {
+            assert!(
+                validate_endpoint(ep).is_err(),
+                "Expected SSRF/forbidden endpoint '{ep}' to be rejected"
+            );
+            assert!(
+                !is_endpoint_secure(ep),
+                "Expected SSRF/forbidden endpoint '{ep}' to not be marked secure"
+            );
+        }
+
+        // Session verify_and_connect must reject SSRF endpoints before making any network request
+        let mut session = S3nomiSession::new(ConnectionConfig {
+            endpoint: "http://[::ffff:169.254.169.254]".into(),
+            tenant: "t".into(),
+            bucket: "vault".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: "UnitVaultPassphrase!2026".into(),
+        });
+        let err = session
+            .verify_and_connect()
+            .expect_err("verify_and_connect must reject IPv4-mapped metadata endpoint");
+        assert!(err.contains("Forbidden") || err.contains("169.254.169.254"));
     }
 }
 
