@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 use crate::s3_client::S3HttpClient;
 
 #[flutter_rust_bridge::frb(init)]
@@ -6,7 +7,7 @@ pub fn init_app() {
     flutter_rust_bridge::setup_default_user_utils();
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct ConnectionConfig {
     pub endpoint: String,
     pub tenant: String,
@@ -507,7 +508,7 @@ pub fn get_platform_downloads_dir() -> String {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct LocalServerInfo {
     pub pid: u32,
     pub port: u16,
@@ -518,6 +519,22 @@ pub struct LocalServerInfo {
     pub secret_key: String,
     pub is_running: bool,
     pub message: String,
+}
+
+impl std::fmt::Debug for LocalServerInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalServerInfo")
+            .field("pid", &self.pid)
+            .field("port", &self.port)
+            .field("endpoint", &self.endpoint)
+            .field("tenant", &self.tenant)
+            .field("bucket", &self.bucket)
+            .field("access_key", &self.access_key)
+            .field("secret_key", &"***REDACTED***")
+            .field("is_running", &self.is_running)
+            .field("message", &self.message)
+            .finish()
+    }
 }
 
 #[flutter_rust_bridge::frb(ignore)]
@@ -1207,7 +1224,9 @@ pub struct GatewaySnapshot {
 #[flutter_rust_bridge::frb(opaque)]
 pub struct S3nomiSession {
     config: ConnectionConfig,
-    metrics_token: Option<String>,
+    derived_key: Option<Zeroizing<[u8; 32]>>,
+    http_client: S3HttpClient,
+    metrics_token: Option<Zeroizing<String>>,
     buckets: Vec<String>,
     deleted_buckets: std::collections::HashSet<String>,
     current_bucket: String,
@@ -1232,13 +1251,50 @@ pub struct S3nomiSession {
     sync_bucket: String,
 }
 
+impl Zeroize for S3nomiSession {
+    fn zeroize(&mut self) {
+        self.config.zeroize();
+        if let Some(key) = self.derived_key.as_mut() {
+            key.zeroize();
+        }
+        self.derived_key = None;
+        self.http_client.zeroize();
+        if let Some(tok) = self.metrics_token.as_mut() {
+            tok.zeroize();
+        }
+        self.metrics_token = None;
+        if let Some(srv) = self.spawned_server.as_mut() {
+            srv.zeroize();
+        }
+    }
+}
+
+impl Drop for S3nomiSession {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for S3nomiSession {}
+
 /// Owned connection details for streaming a bucket listing without borrowing the session.
-#[derive(Debug, Clone)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct GatewayListSource {
     pub endpoint: String,
     pub access_key: String,
     pub secret_key: String,
     pub bucket: String,
+}
+
+impl std::fmt::Debug for GatewayListSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GatewayListSource")
+            .field("endpoint", &self.endpoint)
+            .field("access_key", &self.access_key)
+            .field("secret_key", &"***REDACTED***")
+            .field("bucket", &self.bucket)
+            .finish()
+    }
 }
 
 /// Streams the bucket listing to Dart one page at a time instead of buffering the
@@ -1260,7 +1316,11 @@ fn stream_gateway_objects_inner(
     source: GatewayListSource,
     sink: &crate::frb_generated::StreamSink<Vec<ObjectMetadata>>,
 ) -> Result<(), String> {
-    let http_client = S3HttpClient::new(source.endpoint.clone(), source.access_key, source.secret_key);
+    let http_client = S3HttpClient::new(
+        source.endpoint.clone(),
+        source.access_key.clone(),
+        source.secret_key.clone(),
+    );
     if !http_client.is_configured() {
         return Err("Not connected to an S3nomi gateway".to_string());
     }
@@ -1300,8 +1360,24 @@ impl S3nomiSession {
             Vec::new()
         };
 
+        let derived_key = if config.passphrase.trim().is_empty() {
+            None
+        } else {
+            Some(Zeroizing::new(
+                crate::api::payload::S3nomiPayload::derive_key_from_passphrase(&config.passphrase),
+            ))
+        };
+
+        let http_client = S3HttpClient::new(
+            config.endpoint.clone(),
+            config.access_key.clone(),
+            config.secret_key.clone(),
+        );
+
         Self {
             config,
+            derived_key,
+            http_client,
             metrics_token: None,
             buckets: initial_buckets,
             deleted_buckets: std::collections::HashSet::new(),
@@ -1327,27 +1403,88 @@ impl S3nomiSession {
         }
     }
 
+    /// Creates a session initialized with a pre-derived 256-bit vault encryption key,
+    /// avoiding passing cleartext passphrases across background worker isolates.
     #[flutter_rust_bridge::frb(sync)]
-    pub fn set_metrics_token(&mut self, token: Option<String>) {
-        self.metrics_token = token
+    pub fn with_derived_key(mut config: ConnectionConfig, mut derived_key: [u8; 32]) -> Self {
+        config.passphrase.zeroize();
+        let mut session = Self::new(config);
+        session.derived_key = Some(Zeroizing::new(derived_key));
+        derived_key.zeroize();
+        session
+    }
+
+    /// Updates the session's pre-derived 256-bit vault encryption key in-place.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn set_derived_key(&mut self, mut derived_key: [u8; 32]) {
+        self.derived_key = Some(Zeroizing::new(derived_key));
+        derived_key.zeroize();
+    }
+
+    /// Returns whether this session has an active 256-bit vault encryption key configured.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn has_vault_key(&self) -> bool {
+        self.derived_key.is_some()
+    }
+
+    /// Returns the session's 256-bit vault encryption key derived once in Rust.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn derive_vault_key(&self) -> Result<[u8; 32], String> {
+        self.derived_key.as_ref().map(|k| **k).ok_or_else(|| {
+            "Vault passphrase is required for zero-knowledge encryption/decryption".to_string()
+        })
+    }
+
+    /// Encrypts a payload in-place using the session's pre-derived 256-bit vault key
+    /// without exposing the cleartext passphrase to Dart.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn encrypt_payload_envelope(
+        &self,
+        payload: &mut crate::api::payload::S3nomiPayload,
+    ) -> Result<(), String> {
+        let key = self.derived_key.as_ref().ok_or_else(|| {
+            "Vault passphrase is required for zero-knowledge encryption/decryption".to_string()
+        })?;
+        payload.encrypt_envelope_with_key(**key)
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn set_metrics_token(&mut self, mut token: Option<String>) {
+        let cleaned = token
+            .as_ref()
             .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty());
+            .filter(|t| !t.is_empty())
+            .map(Zeroizing::new);
+        if let Some(t) = token.as_mut() {
+            t.zeroize();
+        }
+        self.metrics_token = cleaned;
     }
 
     #[flutter_rust_bridge::frb(sync)]
     pub fn get_metrics_token(&self) -> Option<String> {
-        self.metrics_token.clone()
+        self.metrics_token.as_ref().map(|t| (**t).clone())
     }
 
     #[flutter_rust_bridge::frb(ignore)]
-    fn effective_metrics_token(&self) -> Option<String> {
-        if let Some(tok) = self.metrics_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            return Some(tok.to_string());
+    fn effective_metrics_token(&self) -> Option<Zeroizing<String>> {
+        if let Some(tok) = self
+            .metrics_token
+            .as_deref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            return Some(Zeroizing::new(tok.to_string()));
         }
         std::env::var("S3NOMI_METRICS_TOKEN")
             .ok()
-            .map(|s| s.trim().to_string())
+            .map(|mut s| {
+                let trimmed = s.trim().to_string();
+                s.zeroize();
+                trimmed
+            })
             .filter(|s| !s.is_empty())
+            .map(Zeroizing::new)
     }
 
     #[flutter_rust_bridge::frb(ignore)]
@@ -1381,7 +1518,7 @@ impl S3nomiSession {
     #[flutter_rust_bridge::frb(ignore)]
     fn fetch_metrics_into_snapshot(&self, http_client: &S3HttpClient, snapshot: &mut GatewaySnapshot) {
         let token = self.effective_metrics_token();
-        if let Ok((200, body)) = http_client.fetch_metrics(token.as_deref()) {
+        if let Ok((200, body)) = http_client.fetch_metrics(token.as_deref().map(String::as_str)) {
             let parsed = parse_metrics_response_for_tenant(200, &body, &self.config.tenant);
             snapshot.tenant_used_bytes = parsed.tenant_used_bytes;
             snapshot.tenant_quota_bytes = parsed.tenant_quota_bytes;
@@ -1440,22 +1577,17 @@ impl S3nomiSession {
             validate_bucket_name(&bucket)?;
         }
 
-        let http_client = S3HttpClient::new(
-            self.config.endpoint.clone(),
-            self.config.access_key.clone(),
-            self.config.secret_key.clone(),
-        );
-        if !http_client.is_configured() {
+        if !self.http_client.is_configured() {
             return Err(
                 "AWS Access Key ID and Secret Access Key are required to authenticate with S3nomi"
                     .to_string(),
             );
         }
 
-        let remote_buckets = http_client.list_buckets()?;
+        let remote_buckets = self.http_client.list_buckets()?;
 
         if !bucket.is_empty() && !remote_buckets.iter().any(|b| b.trim() == bucket) {
-            http_client.list_objects_page(&bucket, None, 1)?;
+            self.http_client.list_objects_page(&bucket, None, 1)?;
         }
 
         for b in remote_buckets {
@@ -1481,7 +1613,7 @@ impl S3nomiSession {
         }
 
         let token = self.effective_metrics_token();
-        match http_client.fetch_metrics(token.as_deref()) {
+        match self.http_client.fetch_metrics(token.as_deref().map(String::as_str)) {
             Ok((200, body)) => {
                 let parsed = parse_metrics_response_for_tenant(200, &body, &self.config.tenant);
                 self.apply_metrics_status(&parsed);
@@ -1649,12 +1781,7 @@ impl S3nomiSession {
     /// Network phase: HEADs every object lacking a real datamap. Takes `&self` so
     /// flutter_rust_bridge only holds a shared read lock during the HTTP calls.
     pub fn fetch_pending_datamaps(&self) -> Vec<ObjectMetadata> {
-        let http_client = S3HttpClient::new(
-            self.config.endpoint.clone(),
-            self.config.access_key.clone(),
-            self.config.secret_key.clone(),
-        );
-        self.collect_datamap_updates(&http_client)
+        self.collect_datamap_updates(&self.http_client)
     }
 
     #[flutter_rust_bridge::frb(ignore)]
@@ -1820,21 +1947,16 @@ impl S3nomiSession {
     }
 
     #[flutter_rust_bridge::frb(ignore)]
-    fn http_client(&self) -> Option<S3HttpClient> {
-        let client = S3HttpClient::new(
-            self.config.endpoint.clone(),
-            self.config.access_key.clone(),
-            self.config.secret_key.clone(),
-        );
-        if client.is_configured() {
-            Some(client)
+    fn http_client(&self) -> Option<&S3HttpClient> {
+        if self.http_client.is_configured() {
+            Some(&self.http_client)
         } else {
             None
         }
     }
 
     #[flutter_rust_bridge::frb(ignore)]
-    fn require_http_client(&self) -> Result<S3HttpClient, String> {
+    fn require_http_client(&self) -> Result<&S3HttpClient, String> {
         let client = self
             .http_client()
             .ok_or_else(|| "Not connected to an S3nomi gateway".to_string())?;
@@ -1857,21 +1979,18 @@ impl S3nomiSession {
             (Vec::new(), 0u64)
         } else {
             if !payload.is_envelope_encrypted() {
-                if self.config.passphrase.trim().is_empty() {
-                    return Err(
-                        "Vault passphrase is required for zero-knowledge encryption/decryption"
-                            .to_string(),
-                    );
-                }
-                payload.encrypt_envelope(&self.config.passphrase)?;
+                let key = self.derived_key.as_ref().ok_or_else(|| {
+                    "Vault passphrase is required for zero-knowledge encryption/decryption"
+                        .to_string()
+                })?;
+                payload.encrypt_envelope_with_key(**key)?;
             }
             let enc = payload.into_bytes();
             let len = enc.len() as u64;
             (enc, len)
         };
 
-        let http_client = self.require_http_client()?;
-        let res = http_client.put_object(
+        let res = self.require_http_client()?.put_object(
             &self.current_bucket,
             &clean_key,
             encrypted_bytes,
@@ -1996,6 +2115,18 @@ impl S3nomiSession {
             self.monthly_used_bytes = None;
             self.monthly_quota_bytes = None;
         }
+        self.derived_key = if config.passphrase.trim().is_empty() {
+            None
+        } else {
+            Some(Zeroizing::new(
+                crate::api::payload::S3nomiPayload::derive_key_from_passphrase(&config.passphrase),
+            ))
+        };
+        self.http_client = S3HttpClient::new(
+            config.endpoint.clone(),
+            config.access_key.clone(),
+            config.secret_key.clone(),
+        );
         self.config = config;
     }
 
@@ -2164,17 +2295,14 @@ impl S3nomiSession {
             .ok_or_else(|| format!("Object '{trimmed_key}' not found in bucket '{}'", self.current_bucket))?;
 
         let http_client = self.require_http_client()?;
-        if self.config.passphrase.trim().is_empty() {
-            return Err(
-                "Vault passphrase is required for zero-knowledge encryption/decryption"
-                    .to_string(),
-            );
-        }
+        let key = self.derived_key.as_ref().ok_or_else(|| {
+            "Vault passphrase is required for zero-knowledge encryption/decryption".to_string()
+        })?;
         let enc_bytes = http_client.get_object(&self.current_bucket, trimmed_key)?;
 
         let mut payload = crate::api::payload::S3nomiPayload::new(enc_bytes);
         payload
-            .decrypt_envelope(&self.config.passphrase)
+            .decrypt_envelope_with_key(**key)
             .map_err(|e| format!("Failed to decrypt '{trimmed_key}': {e}"))?;
         Ok(payload)
     }
@@ -2597,7 +2725,7 @@ impl S3nomiSession {
     /// holds a shared read lock while HTTP requests are in flight, keeping other
     /// session reads (theme, listings) responsive.
     pub fn delete_remote_objects(&self, keys: Vec<String>) -> Result<(), String> {
-        let http_client = std::sync::Arc::new(self.require_http_client()?);
+        let http_client = self.require_http_client()?;
         if keys.is_empty() {
             return Ok(());
         }
@@ -2611,7 +2739,7 @@ impl S3nomiSession {
         let next = AtomicUsize::new(0);
         let first_err: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
         let keys_ref = &keys;
-        let client_ref = &http_client;
+        let client_ref = http_client;
         let bucket_ref = &current_bucket;
         let err_ref = &first_err;
         std::thread::scope(|scope| {
@@ -4044,10 +4172,9 @@ mod tests {
     #[test]
     fn test_client_update_pending_datamaps_and_sync() {
         // Unconfigured endpoint returns Ok(0)
-        let mut unconfigured = S3nomiSession::new(ConnectionConfig {
-            endpoint: "invalid-url".into(),
-            ..ConnectionConfig::default_config()
-        });
+        let mut unconfigured_cfg = ConnectionConfig::default_config();
+        unconfigured_cfg.endpoint = "invalid-url".into();
+        let mut unconfigured = S3nomiSession::new(unconfigured_cfg);
         assert_eq!(unconfigured.update_pending_datamaps().unwrap(), 0);
 
         // No pending keys
@@ -4074,11 +4201,11 @@ mod tests {
 
         let mut session = S3nomiSession::new(ConnectionConfig {
             endpoint: ep,
+            tenant: String::new(),
             access_key: "ak".into(),
             secret_key: "sk".into(),
             bucket: "test-bucket".into(),
             passphrase: "UnitVaultPassphrase!2026".into(),
-            ..ConnectionConfig::default_config()
         });
 
         session.add_object(ObjectMetadata {
@@ -4119,11 +4246,11 @@ mod tests {
 
         let mut session = S3nomiSession::new(ConnectionConfig {
             endpoint: ep,
+            tenant: String::new(),
             access_key: "ak".into(),
             secret_key: "sk".into(),
             bucket: "b1".into(),
             passphrase: "CustomPassphrase!123".into(),
-            ..ConnectionConfig::default_config()
         });
 
         session.add_object(ObjectMetadata {
@@ -4238,11 +4365,11 @@ mod tests {
         ]);
         let mut session = S3nomiSession::new(ConnectionConfig {
             endpoint: ep,
+            tenant: String::new(),
             access_key: "ak".into(),
             secret_key: "sk".into(),
             bucket: "test-bucket".into(),
             passphrase: "UnitVaultPassphrase!2026".into(),
-            ..ConnectionConfig::default_config()
         });
 
         // Gateway error: returns Err and leaves no phantom folder in the local cache.
@@ -4317,10 +4444,9 @@ mod tests {
             file_length: size,
         };
 
-        let mut session = S3nomiSession::new(ConnectionConfig {
-            bucket: "bucket-alpha".into(),
-            ..sample_connected_config()
-        });
+        let mut alpha_cfg = sample_connected_config();
+        alpha_cfg.bucket = "bucket-alpha".into();
+        let mut session = S3nomiSession::new(alpha_cfg);
         session.add_object(obj("alpha_doc.txt", 100));
         session.create_folder("alpha_dir".into()).unwrap();
         assert_eq!(session.list_objects().len(), 2);
@@ -4347,10 +4473,9 @@ mod tests {
         assert_eq!(session.list_folders_and_files("".into()).files[0].key, "alpha_doc.txt");
 
         // 3. update_config switching to a third bucket isolates its object list while aggregating tenant quota.
-        session.update_config(ConnectionConfig {
-            bucket: "bucket-gamma".into(),
-            ..session.get_config()
-        });
+        let mut gamma_cfg = session.get_config();
+        gamma_cfg.bucket = "bucket-gamma".into();
+        session.update_config(gamma_cfg);
         assert_eq!(session.current_bucket(), "bucket-gamma");
         assert!(session.list_objects().is_empty());
         session.add_object(obj("gamma_notes.md", 50));
@@ -4381,10 +4506,11 @@ mod tests {
         let (ep, _tx) = crate::s3_client::tests::spawn_mock_s3_server(vec![(200, vec![], list_b_xml.as_bytes().to_vec())]);
         let session = S3nomiSession::new(ConnectionConfig {
             endpoint: ep.clone(),
+            tenant: String::new(),
             access_key: "ak".into(),
             secret_key: "sk".into(),
             bucket: "test-bucket".into(),
-            ..ConnectionConfig::default_config()
+            passphrase: String::new(),
         });
 
         let meta = session.fetch_gateway_metadata().unwrap();
@@ -4508,25 +4634,22 @@ mod tests {
         assert_eq!(session.current_bucket(), session.get_config().bucket);
 
         // S3nomiSession::new and update_config keep config.bucket normalized and synced
-        let mut s2 = S3nomiSession::new(ConnectionConfig {
-            bucket: "  padded-bucket  ".into(),
-            ..ConnectionConfig::default_config()
-        });
+        let mut padded_cfg = ConnectionConfig::default_config();
+        padded_cfg.bucket = "  padded-bucket  ".into();
+        let mut s2 = S3nomiSession::new(padded_cfg);
         assert_eq!(s2.current_bucket(), "padded-bucket");
         assert_eq!(s2.get_config().bucket, "padded-bucket");
 
-        s2.update_config(ConnectionConfig {
-            bucket: "  updated-bucket  ".into(),
-            ..ConnectionConfig::default_config()
-        });
+        let mut updated_cfg = ConnectionConfig::default_config();
+        updated_cfg.bucket = "  updated-bucket  ".into();
+        s2.update_config(updated_cfg);
         assert_eq!(s2.current_bucket(), "updated-bucket");
         assert_eq!(s2.get_config().bucket, "updated-bucket");
 
         // Empty bucket in update_config preserves active current_bucket in config.bucket
-        s2.update_config(ConnectionConfig {
-            bucket: "   ".into(),
-            ..ConnectionConfig::default_config()
-        });
+        let mut blank_cfg = ConnectionConfig::default_config();
+        blank_cfg.bucket = "   ".into();
+        s2.update_config(blank_cfg);
         assert_eq!(s2.current_bucket(), "updated-bucket");
         assert_eq!(s2.get_config().bucket, "updated-bucket");
 
@@ -4568,10 +4691,9 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         assert!(is_endpoint_secure("  https://s3.example.com  "));
 
         // add_object, remove_local_objects, and download folder-marker guards normalize keys
-        let mut session = S3nomiSession::new(ConnectionConfig {
-            bucket: "norm-bucket".into(),
-            ..ConnectionConfig::default_config()
-        });
+        let mut norm_cfg = ConnectionConfig::default_config();
+        norm_cfg.bucket = "norm-bucket".into();
+        let mut session = S3nomiSession::new(norm_cfg);
         session.add_object(ObjectMetadata {
             key: "  ///docs/readme.txt  ".into(),
             size_bytes: 12,
@@ -4733,10 +4855,9 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         assert!(!bad_bucket_cfg.is_valid());
 
         // 4. apply_gateway_snapshot and apply_object_page normalize keys and auto-select first bucket
-        let mut empty_bucket_session = S3nomiSession::new(ConnectionConfig {
-            bucket: String::new(),
-            ..ConnectionConfig::default_config()
-        });
+        let mut empty_b_cfg = ConnectionConfig::default_config();
+        empty_b_cfg.bucket = String::new();
+        let mut empty_bucket_session = S3nomiSession::new(empty_b_cfg);
         assert_eq!(empty_bucket_session.current_bucket(), "");
 
         empty_bucket_session.apply_gateway_snapshot(GatewaySnapshot {
@@ -4951,11 +5072,11 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
 
         let mut session = S3nomiSession::new(ConnectionConfig {
             endpoint: ep,
+            tenant: String::new(),
             access_key: "ak".into(),
             secret_key: "sk".into(),
             bucket: "test-bucket".into(),
             passphrase: "UnitVaultPassphrase!2026".into(),
-            ..ConnectionConfig::default_config()
         });
 
         // 1. Sync upload when gateway omits x-amz-meta-datamap must stay "spooled"
@@ -5109,10 +5230,11 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
 
         let mut session = S3nomiSession::new(ConnectionConfig {
             endpoint: format!("http://{addr}"),
+            tenant: String::new(),
             access_key: "ak".into(),
             secret_key: "sk".into(),
             bucket: "primary-bucket".into(),
-            ..ConnectionConfig::default_config()
+            passphrase: String::new(),
         });
 
         // 1. add_bucket must be purely lazy and make 0 HTTP calls (never PUT /{bucket}).
@@ -5186,18 +5308,18 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         use std::net::TcpListener;
 
         // 1. Validation & empty credential errors before network
-        let mut bad_ep = S3nomiSession::new(ConnectionConfig {
-            endpoint: "ftp://bad".into(),
-            ..ConnectionConfig::default_config()
-        });
+        let mut bad_ep_cfg = ConnectionConfig::default_config();
+        bad_ep_cfg.endpoint = "ftp://bad".into();
+        let mut bad_ep = S3nomiSession::new(bad_ep_cfg);
         assert!(bad_ep.verify_and_connect().is_err());
 
         let mut bad_bucket = S3nomiSession::new(ConnectionConfig {
             endpoint: "http://127.0.0.1:8080".into(),
+            tenant: String::new(),
             bucket: "__batch__".into(),
             access_key: "ak".into(),
             secret_key: "sk".into(),
-            ..ConnectionConfig::default_config()
+            passphrase: String::new(),
         });
         assert!(bad_bucket.verify_and_connect().is_err());
 
@@ -5381,11 +5503,10 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         assert_eq!(parsed_tenant.tenant_monthly_quota_bytes, Some(9_019_431_321));
 
         // Default session starts at 100 GiB (s3nomi-onboard default); spawned local server adjusts to 20 GiB if unsynced
-        let mut quota_session = S3nomiSession::new(ConnectionConfig {
-            tenant: "tenant-alpha".into(),
-            bucket: "b1".into(),
-            ..ConnectionConfig::default_config()
-        });
+        let mut quota_cfg = ConnectionConfig::default_config();
+        quota_cfg.tenant = "tenant-alpha".into();
+        quota_cfg.bucket = "b1".into();
+        let mut quota_session = S3nomiSession::new(quota_cfg);
         assert_eq!(quota_session.get_quota_info().total_bytes, 100 * 1024 * 1024 * 1024);
         quota_session.set_spawned_server(Some(LocalServerInfo {
             port: 9099,
@@ -5968,10 +6089,9 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         );
 
         // Folder markers do not encrypt payload bytes and remain allowed without a passphrase when connected.
-        let mut folder_session = S3nomiSession::new(ConnectionConfig {
-            passphrase: "   ".into(),
-            ..sample_connected_config()
-        });
+        let mut folder_cfg = sample_connected_config();
+        folder_cfg.passphrase = "   ".into();
+        let mut folder_session = S3nomiSession::new(folder_cfg);
         assert!(folder_session.create_folder("docs".into()).is_ok());
 
         // Download with empty/whitespace passphrase must also fail with explicit error before network I/O.
@@ -6277,11 +6397,11 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
 
         let mut session = S3nomiSession::new(ConnectionConfig {
             endpoint: ep,
+            tenant: String::new(),
             access_key: "ak".into(),
             secret_key: "sk".into(),
             bucket: "legacy-test-bucket".into(),
             passphrase: "UnitVaultPassphrase!2026".into(),
-            ..ConnectionConfig::default_config()
         });
 
         for key in ["item_enc.bin", "item_raw.bin", "item_dm.bin", "item_fm.bin"] {
@@ -6311,6 +6431,110 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
     fn test_init_app_is_idempotent() {
         init_app();
         init_app();
+    }
+
+    #[test]
+    fn test_zeroize_on_drop_debug_redaction_and_prederived_key_session() {
+        use zeroize::{Zeroize, ZeroizeOnDrop};
+
+        fn assert_zeroize_on_drop<T: Zeroize + ZeroizeOnDrop>() {}
+        assert_zeroize_on_drop::<ConnectionConfig>();
+        assert_zeroize_on_drop::<GatewayListSource>();
+        assert_zeroize_on_drop::<LocalServerInfo>();
+        assert_zeroize_on_drop::<crate::s3_client::S3HttpClient>();
+        assert_zeroize_on_drop::<S3nomiSession>();
+
+        // 1. Debug redaction on ConnectionConfig, GatewayListSource, LocalServerInfo, and S3HttpClient
+        let mut cfg = ConnectionConfig {
+            endpoint: "http://127.0.0.1:8080".into(),
+            tenant: "tenant-1".into(),
+            bucket: "vault-1".into(),
+            access_key: "AKIA_PUBLIC_ID".into(),
+            secret_key: "SUPER_SECRET_AWS_KEY_VALUE".into(),
+            passphrase: "SUPER_SECRET_VAULT_PASSPHRASE".into(),
+        };
+        let cfg_dbg = format!("{cfg:?}");
+        assert!(!cfg_dbg.contains("SUPER_SECRET_AWS_KEY_VALUE"));
+        assert!(!cfg_dbg.contains("SUPER_SECRET_VAULT_PASSPHRASE"));
+        assert!(cfg_dbg.contains("***REDACTED***"));
+
+        let mut src = GatewayListSource {
+            endpoint: "http://127.0.0.1:8080".into(),
+            access_key: "AKIA_PUBLIC_ID".into(),
+            secret_key: "SUPER_SECRET_AWS_KEY_VALUE".into(),
+            bucket: "vault-1".into(),
+        };
+        let src_dbg = format!("{src:?}");
+        assert!(!src_dbg.contains("SUPER_SECRET_AWS_KEY_VALUE"));
+        assert!(src_dbg.contains("***REDACTED***"));
+
+        let mut srv = LocalServerInfo {
+            port: 8080,
+            endpoint: "http://127.0.0.1:8080".into(),
+            pid: 1234,
+            access_key: "AKIA_PUBLIC_ID".into(),
+            secret_key: "SUPER_SECRET_AWS_KEY_VALUE".into(),
+            tenant: "tenant-1".into(),
+            bucket: "vault-1".into(),
+            is_running: true,
+            message: "ok".into(),
+        };
+        let srv_dbg = format!("{srv:?}");
+        assert!(!srv_dbg.contains("SUPER_SECRET_AWS_KEY_VALUE"));
+        assert!(srv_dbg.contains("***REDACTED***"));
+
+        let http = crate::s3_client::S3HttpClient::new(
+            "http://127.0.0.1:8080".into(),
+            "AKIA_PUBLIC_ID".into(),
+            "SUPER_SECRET_AWS_KEY_VALUE".into(),
+        );
+        let http_dbg = format!("{http:?}");
+        assert!(!http_dbg.contains("SUPER_SECRET_AWS_KEY_VALUE"));
+        assert!(http_dbg.contains("***REDACTED***"));
+
+        // Explicit zeroize clears secret fields
+        cfg.zeroize();
+        src.zeroize();
+        srv.zeroize();
+        assert!(cfg.secret_key.is_empty() && cfg.passphrase.is_empty());
+        assert!(src.secret_key.is_empty());
+        assert!(srv.secret_key.is_empty());
+
+        // 2. S3nomiSession::with_derived_key & encrypt_payload_envelope work without cleartext passphrase
+        let mut parent_cfg = sample_connected_config();
+        parent_cfg.passphrase = "MainSessionMasterPassphrase!2026".into();
+        let parent_session = S3nomiSession::new(parent_cfg);
+        assert!(parent_session.has_vault_key());
+        let derived_key = parent_session
+            .derive_vault_key()
+            .expect("derive_vault_key should return cached 32-byte key");
+
+        // Encrypt a payload via session without reading passphrase out of session
+        let plaintext = b"Confidential payload encrypted via session derived key".to_vec();
+        let mut payload = crate::api::payload::S3nomiPayload::new(plaintext.clone());
+        parent_session
+            .encrypt_payload_envelope(&mut payload)
+            .expect("encrypt_payload_envelope should succeed");
+        assert!(payload.is_envelope_encrypted());
+
+        // Worker session constructed with empty passphrase and pre-derived 32-byte key
+        let mut worker_cfg = sample_connected_config();
+        worker_cfg.passphrase = String::new();
+        let mut worker_session = S3nomiSession::with_derived_key(worker_cfg, derived_key);
+        assert!(worker_session.has_vault_key());
+        assert!(worker_session.get_config().passphrase.is_empty());
+
+        // Upload & download roundtrip on worker session with empty passphrase
+        let raw_upload = b"Worker isolate file upload without cleartext passphrase".to_vec();
+        let upload_meta = worker_session
+            .upload_object_sync("worker_file.bin".into(), raw_upload.clone())
+            .expect("worker_session should encrypt and upload using pre-derived key");
+        assert_eq!(upload_meta.key, "worker_file.bin");
+
+        // Zeroize worker session clears derived_key and credentials
+        worker_session.zeroize();
+        assert!(!worker_session.has_vault_key());
+        assert!(worker_session.derive_vault_key().is_err());
     }
 }
 

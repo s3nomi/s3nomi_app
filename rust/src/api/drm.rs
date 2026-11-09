@@ -237,11 +237,12 @@ pub fn render_drm_viewport_from_s3_object(
 ) -> Result<DrmViewportFrame, String> {
     let payload = session.download_object_to_payload(object_key)?;
     let effective_tenant = if tenant_id.trim().is_empty() {
-        let cfg_tenant = session.get_config().tenant;
-        if cfg_tenant.trim().is_empty() {
+        let cfg = session.get_config();
+        let cfg_tenant = cfg.tenant.trim();
+        if cfg_tenant.is_empty() {
             "s3nomi-licensed-tenant".to_string()
         } else {
-            cfg_tenant.trim().to_string()
+            cfg_tenant.to_string()
         }
     } else {
         tenant_id

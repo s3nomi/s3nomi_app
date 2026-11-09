@@ -10,7 +10,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'payload.dart';
 
 // These functions are ignored because they are not marked as `pub`: `adjust_local_quota_delta`, `apply_metrics_status`, `collect_datamap_updates_via_head`, `collect_datamap_updates`, `effective_metrics_token`, `extract_metric_val`, `extract_tenant_metric_bytes`, `extract_tenant_quota_bytes`, `fetch_metrics_into_snapshot`, `http_client`, `is_committed_datamap`, `is_pid_alive`, `local_multi_bucket_used_bytes`, `normalize_folder_prefix`, `normalize_manifest_datamap`, `pid_uses_run_dir`, `require_http_client`, `stream_gateway_objects_inner`, `switch_active_bucket`, `terminate_existing_server_for_dir`, `upload_payload_internal`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `drop`, `drop`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `zeroize`, `zeroize`, `zeroize`, `zeroize`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `delete_folder`, `delete_objects_batch`, `fetch_gateway_snapshot`, `find_s3nomi_binary`, `sync_from_gateway`, `update_pending_datamaps`
 
 void validateEndpoint({required String endpoint}) =>
@@ -159,6 +159,9 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// session reads (theme, listings) responsive.
   Future<void> deleteRemoteObjects({required List<String> keys});
 
+  /// Returns the session's 256-bit vault encryption key derived once in Rust.
+  U8Array32 deriveVaultKey();
+
   Future<String> downloadObjectToDownloadsFolder({required String key});
 
   /// Saves an object to `target_path`. If the file already exists the call fails
@@ -170,6 +173,10 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   });
 
   Future<S3NomiPayload> downloadObjectToPayload({required String key});
+
+  /// Encrypts a payload in-place using the session's pre-derived 256-bit vault key
+  /// without exposing the cleartext passphrase to Dart.
+  void encryptPayloadEnvelope({required S3NomiPayload payload});
 
   /// Network phase for everything except the object catalog (buckets + pending
   /// datamap updates). Pair with `stream_gateway_objects` for the listing.
@@ -198,6 +205,9 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   LocalServerInfo? getSpawnedServer();
 
   AppThemeMode getThemeMode();
+
+  /// Returns whether this session has an active 256-bit vault encryption key configured.
+  bool hasVaultKey();
 
   bool isFastMode();
 
@@ -228,6 +238,9 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   bool selectBucket({required String name});
 
   void setColorPreset({required AppColorPreset preset});
+
+  /// Updates the session's pre-derived 256-bit vault encryption key in-place.
+  void setDerivedKey({required U8Array32 derivedKey});
 
   void setDesignSystem({required AppDesignSystem system});
 
@@ -290,6 +303,16 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// (with an optional Bearer token) to populate spool and tenant quota telemetry
   /// without failing the S3 connection if `/metrics` returns `401` or `403`.
   Future<ConnectionStatus> verifyAndConnect();
+
+  /// Creates a session initialized with a pre-derived 256-bit vault encryption key,
+  /// avoiding passing cleartext passphrases across background worker isolates.
+  static S3NomiSession withDerivedKey({
+    required ConnectionConfig config,
+    required U8Array32 derivedKey,
+  }) => RustLib.instance.api.crateApiClientS3NomiSessionWithDerivedKey(
+    config: config,
+    derivedKey: derivedKey,
+  );
 }
 
 enum AppColorPreset {

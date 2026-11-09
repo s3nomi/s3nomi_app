@@ -194,4 +194,41 @@ fn main() {
     code.push_str("];\n");
 
     fs::write(&dest_path, code).expect("Failed to write vault_data.rs");
+
+    let frb_path = Path::new(&manifest_dir).join("src/frb_generated.rs");
+    if let Ok(frb_src) = fs::read_to_string(&frb_path) {
+        let mut patched = frb_src.clone();
+        let replacements = [
+            (
+                "impl flutter_rust_bridge::IntoDart for crate::api::client::ConnectionConfig {\n    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {\n        [\n            self.endpoint.into_into_dart().into_dart(),\n            self.tenant.into_into_dart().into_dart(),\n            self.bucket.into_into_dart().into_dart(),\n            self.access_key.into_into_dart().into_dart(),\n            self.secret_key.into_into_dart().into_dart(),\n            self.passphrase.into_into_dart().into_dart(),\n        ]\n        .into_dart()\n    }\n}",
+                "impl flutter_rust_bridge::IntoDart for crate::api::client::ConnectionConfig {\n    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {\n        [\n            self.endpoint.clone().into_into_dart().into_dart(),\n            self.tenant.clone().into_into_dart().into_dart(),\n            self.bucket.clone().into_into_dart().into_dart(),\n            self.access_key.clone().into_into_dart().into_dart(),\n            self.secret_key.clone().into_into_dart().into_dart(),\n            self.passphrase.clone().into_into_dart().into_dart(),\n        ]\n        .into_dart()\n    }\n}",
+            ),
+            (
+                "impl SseEncode for crate::api::client::ConnectionConfig {\n    // Codec=Sse (Serialization based), see doc to use other codecs\n    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {\n        <String>::sse_encode(self.endpoint, serializer);\n        <String>::sse_encode(self.tenant, serializer);\n        <String>::sse_encode(self.bucket, serializer);\n        <String>::sse_encode(self.access_key, serializer);\n        <String>::sse_encode(self.secret_key, serializer);\n        <String>::sse_encode(self.passphrase, serializer);\n    }\n}",
+                "impl SseEncode for crate::api::client::ConnectionConfig {\n    // Codec=Sse (Serialization based), see doc to use other codecs\n    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {\n        <String>::sse_encode(self.endpoint.clone(), serializer);\n        <String>::sse_encode(self.tenant.clone(), serializer);\n        <String>::sse_encode(self.bucket.clone(), serializer);\n        <String>::sse_encode(self.access_key.clone(), serializer);\n        <String>::sse_encode(self.secret_key.clone(), serializer);\n        <String>::sse_encode(self.passphrase.clone(), serializer);\n    }\n}",
+            ),
+            (
+                "impl flutter_rust_bridge::IntoDart for crate::api::client::GatewayListSource {\n    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {\n        [\n            self.endpoint.into_into_dart().into_dart(),\n            self.access_key.into_into_dart().into_dart(),\n            self.secret_key.into_into_dart().into_dart(),\n            self.bucket.into_into_dart().into_dart(),\n        ]\n        .into_dart()\n    }\n}",
+                "impl flutter_rust_bridge::IntoDart for crate::api::client::GatewayListSource {\n    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {\n        [\n            self.endpoint.clone().into_into_dart().into_dart(),\n            self.access_key.clone().into_into_dart().into_dart(),\n            self.secret_key.clone().into_into_dart().into_dart(),\n            self.bucket.clone().into_into_dart().into_dart(),\n        ]\n        .into_dart()\n    }\n}",
+            ),
+            (
+                "impl SseEncode for crate::api::client::GatewayListSource {\n    // Codec=Sse (Serialization based), see doc to use other codecs\n    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {\n        <String>::sse_encode(self.endpoint, serializer);\n        <String>::sse_encode(self.access_key, serializer);\n        <String>::sse_encode(self.secret_key, serializer);\n        <String>::sse_encode(self.bucket, serializer);\n    }\n}",
+                "impl SseEncode for crate::api::client::GatewayListSource {\n    // Codec=Sse (Serialization based), see doc to use other codecs\n    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {\n        <String>::sse_encode(self.endpoint.clone(), serializer);\n        <String>::sse_encode(self.access_key.clone(), serializer);\n        <String>::sse_encode(self.secret_key.clone(), serializer);\n        <String>::sse_encode(self.bucket.clone(), serializer);\n    }\n}",
+            ),
+            (
+                "impl flutter_rust_bridge::IntoDart for crate::api::client::LocalServerInfo {\n    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {\n        [\n            self.pid.into_into_dart().into_dart(),\n            self.port.into_into_dart().into_dart(),\n            self.endpoint.into_into_dart().into_dart(),\n            self.tenant.into_into_dart().into_dart(),\n            self.bucket.into_into_dart().into_dart(),\n            self.access_key.into_into_dart().into_dart(),\n            self.secret_key.into_into_dart().into_dart(),\n            self.is_running.into_into_dart().into_dart(),\n            self.message.into_into_dart().into_dart(),\n        ]\n        .into_dart()\n    }\n}",
+                "impl flutter_rust_bridge::IntoDart for crate::api::client::LocalServerInfo {\n    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {\n        [\n            self.pid.into_into_dart().into_dart(),\n            self.port.into_into_dart().into_dart(),\n            self.endpoint.clone().into_into_dart().into_dart(),\n            self.tenant.clone().into_into_dart().into_dart(),\n            self.bucket.clone().into_into_dart().into_dart(),\n            self.access_key.clone().into_into_dart().into_dart(),\n            self.secret_key.clone().into_into_dart().into_dart(),\n            self.is_running.into_into_dart().into_dart(),\n            self.message.clone().into_into_dart().into_dart(),\n        ]\n        .into_dart()\n    }\n}",
+            ),
+            (
+                "impl SseEncode for crate::api::client::LocalServerInfo {\n    // Codec=Sse (Serialization based), see doc to use other codecs\n    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {\n        <u32>::sse_encode(self.pid, serializer);\n        <u16>::sse_encode(self.port, serializer);\n        <String>::sse_encode(self.endpoint, serializer);\n        <String>::sse_encode(self.tenant, serializer);\n        <String>::sse_encode(self.bucket, serializer);\n        <String>::sse_encode(self.access_key, serializer);\n        <String>::sse_encode(self.secret_key, serializer);\n        <bool>::sse_encode(self.is_running, serializer);\n        <String>::sse_encode(self.message, serializer);\n    }\n}",
+                "impl SseEncode for crate::api::client::LocalServerInfo {\n    // Codec=Sse (Serialization based), see doc to use other codecs\n    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {\n        <u32>::sse_encode(self.pid, serializer);\n        <u16>::sse_encode(self.port, serializer);\n        <String>::sse_encode(self.endpoint.clone(), serializer);\n        <String>::sse_encode(self.tenant.clone(), serializer);\n        <String>::sse_encode(self.bucket.clone(), serializer);\n        <String>::sse_encode(self.access_key.clone(), serializer);\n        <String>::sse_encode(self.secret_key.clone(), serializer);\n        <bool>::sse_encode(self.is_running, serializer);\n        <String>::sse_encode(self.message.clone(), serializer);\n    }\n}",
+            ),
+        ];
+        for (from, to) in replacements {
+            patched = patched.replace(from, to);
+        }
+        if patched != frb_src {
+            let _ = fs::write(&frb_path, patched);
+        }
+    }
 }

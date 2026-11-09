@@ -6,6 +6,7 @@ use hmac::{Hmac, Mac};
 use reqwest::blocking::Client as ReqwestClient;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use sha2::{Digest, Sha256};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -99,22 +100,36 @@ fn get_shared_client() -> ReqwestClient {
         .clone()
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct S3HttpClient {
     pub endpoint: String,
     pub access_key: String,
-    pub secret_key: String,
+    pub secret_key: Zeroizing<String>,
     pub region: String,
+    #[zeroize(skip)]
     client: ReqwestClient,
 }
 
+impl std::fmt::Debug for S3HttpClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("S3HttpClient")
+            .field("endpoint", &self.endpoint)
+            .field("access_key", &self.access_key)
+            .field("secret_key", &"***REDACTED***")
+            .field("region", &self.region)
+            .finish()
+    }
+}
+
 impl S3HttpClient {
-    pub fn new(endpoint: String, access_key: String, secret_key: String) -> Self {
+    pub fn new(endpoint: String, access_key: String, mut secret_key: String) -> Self {
         let clean_endpoint = endpoint.trim().trim_end_matches('/').to_string();
+        let clean_secret = Zeroizing::new(secret_key.trim().to_string());
+        secret_key.zeroize();
         Self {
             endpoint: clean_endpoint,
             access_key: access_key.trim().to_string(),
-            secret_key: secret_key.trim().to_string(),
+            secret_key: clean_secret,
             region: "us-east-1".to_string(),
             client: get_shared_client(),
         }
@@ -126,11 +141,14 @@ impl S3HttpClient {
             && !self.secret_key.trim().is_empty()
     }
 
-    fn derive_signing_key(&self, date_stamp: &str) -> Vec<u8> {
-        let k_date = hmac_sha256(format!("AWS4{}", self.secret_key).as_bytes(), date_stamp.as_bytes());
-        let k_region = hmac_sha256(&k_date, self.region.as_bytes());
-        let k_service = hmac_sha256(&k_region, b"s3");
-        hmac_sha256(&k_service, b"aws4_request")
+    fn derive_signing_key(&self, date_stamp: &str) -> Zeroizing<Vec<u8>> {
+        let mut aws4_secret = Zeroizing::new(String::with_capacity(4 + self.secret_key.len()));
+        aws4_secret.push_str("AWS4");
+        aws4_secret.push_str(&self.secret_key);
+        let k_date = Zeroizing::new(hmac_sha256(aws4_secret.as_bytes(), date_stamp.as_bytes()));
+        let k_region = Zeroizing::new(hmac_sha256(&k_date, self.region.as_bytes()));
+        let k_service = Zeroizing::new(hmac_sha256(&k_region, b"s3"));
+        Zeroizing::new(hmac_sha256(&k_service, b"aws4_request"))
     }
 
     pub fn sign_request(
@@ -206,7 +224,8 @@ impl S3HttpClient {
         );
 
         let signing_key = self.derive_signing_key(&date_stamp);
-        let signature = hex::encode(hmac_sha256(&signing_key, string_to_sign.as_bytes()));
+        let sig_bytes = Zeroizing::new(hmac_sha256(&signing_key, string_to_sign.as_bytes()));
+        let signature = hex::encode(&*sig_bytes);
 
         let auth_value = format!(
             "AWS4-HMAC-SHA256 Credential={}/{}, SignedHeaders={}, Signature={}",
@@ -1760,7 +1779,14 @@ pub(crate) mod tests {
         );
         assert_eq!(client.endpoint, "http://127.0.0.1:8080");
         assert_eq!(client.access_key, "ak-test");
-        assert_eq!(client.secret_key, "sk-test");
+        assert_eq!(client.secret_key.as_str(), "sk-test");
+        let debug_str = format!("{:?}", client);
+        assert!(debug_str.contains("***REDACTED***"));
+        assert!(!debug_str.contains("sk-test"));
+        let mut zeroize_client = client.clone();
+        zeroize_client.zeroize();
+        assert!(zeroize_client.secret_key.is_empty());
+        assert!(zeroize_client.access_key.is_empty());
 
         let clean_client = S3HttpClient::new(
             "http://127.0.0.1:8080".to_string(),

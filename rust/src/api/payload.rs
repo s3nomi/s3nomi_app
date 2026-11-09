@@ -196,11 +196,10 @@ impl S3nomiPayload {
                 "Vault passphrase is required for zero-knowledge encryption/decryption".to_string(),
             );
         }
-        let mut key = Self::derive_key_from_passphrase(passphrase);
+        let key = Zeroizing::new(Self::derive_key_from_passphrase(passphrase));
         let nonce = Self::generate_nonce()?;
-        let res = self.encrypt_chacha20(key, nonce);
-        key.zeroize();
-        res.map(|_| nonce)
+        self.encrypt_chacha20(*key, nonce)?;
+        Ok(nonce)
     }
 
     /// Performs zero-knowledge ChaCha20-Poly1305 in-place decryption using a key derived
@@ -212,17 +211,16 @@ impl S3nomiPayload {
                 "Vault passphrase is required for zero-knowledge encryption/decryption".to_string(),
             );
         }
-        let mut key = Self::derive_key_from_passphrase(passphrase);
-        let res = self.decrypt_chacha20(key, nonce);
-        key.zeroize();
-        res
+        let key = Zeroizing::new(Self::derive_key_from_passphrase(passphrase));
+        self.decrypt_chacha20(*key, nonce)
     }
 
     /// Performs in-place zero-knowledge ChaCha20-Poly1305 encryption on the buffer.
     /// Appends the 16-byte Poly1305 MAC tag to the payload.
     #[frb(sync)]
-    pub fn encrypt_chacha20(&mut self, key: [u8; 32], nonce: [u8; 12]) -> Result<(), String> {
+    pub fn encrypt_chacha20(&mut self, mut key: [u8; 32], nonce: [u8; 12]) -> Result<(), String> {
         let cipher = ChaCha20Poly1305::new((&key).into());
+        key.zeroize();
         let nonce = chacha20poly1305::Nonce::from_slice(&nonce);
 
         cipher
@@ -235,8 +233,9 @@ impl S3nomiPayload {
 
     /// Performs in-place ChaCha20-Poly1305 decryption on the buffer.
     #[frb(sync)]
-    pub fn decrypt_chacha20(&mut self, key: [u8; 32], nonce: [u8; 12]) -> Result<(), String> {
+    pub fn decrypt_chacha20(&mut self, mut key: [u8; 32], nonce: [u8; 12]) -> Result<(), String> {
         let cipher = ChaCha20Poly1305::new((&key).into());
+        key.zeroize();
         let nonce = chacha20poly1305::Nonce::from_slice(&nonce);
 
         cipher
@@ -266,6 +265,55 @@ impl S3nomiPayload {
         })
     }
 
+    /// Performs zero-knowledge ChaCha20-Poly1305 encryption using a pre-derived 256-bit key
+    /// and prepending a fresh 12-byte CSPRNG nonce.
+    #[frb(sync)]
+    pub fn encrypt_envelope_with_key(&mut self, mut key: [u8; 32]) -> Result<(), String> {
+        if self.envelope_encrypted {
+            key.zeroize();
+            return Ok(());
+        }
+        let nonce = match Self::generate_nonce() {
+            Ok(n) => n,
+            Err(e) => {
+                key.zeroize();
+                return Err(e);
+            }
+        };
+        let res = self.encrypt_chacha20(key, nonce);
+        key.zeroize();
+        res?;
+        let mut full = Vec::with_capacity(12 + self.data.len());
+        full.extend_from_slice(&nonce);
+        full.append(&mut self.data);
+        self.data = Zeroizing::new(full);
+        self.encrypted = true;
+        self.envelope_encrypted = true;
+        Ok(())
+    }
+
+    /// Performs zero-knowledge ChaCha20-Poly1305 decryption using a pre-derived 256-bit key,
+    /// extracting the prepended 12-byte nonce.
+    #[frb(sync)]
+    pub fn decrypt_envelope_with_key(&mut self, mut key: [u8; 32]) -> Result<(), String> {
+        if self.data.len() < 12 + 16 {
+            key.zeroize();
+            return Err("Payload too short for ChaCha20-Poly1305 envelope".to_string());
+        }
+        let mut nonce = [0u8; 12];
+        nonce.copy_from_slice(&self.data[..12]);
+        self.data.drain(..12);
+        let res = self.decrypt_chacha20(key, nonce);
+        key.zeroize();
+        if let Err(e) = res {
+            self.data.splice(0..0, nonce);
+            return Err(e);
+        }
+        self.encrypted = false;
+        self.envelope_encrypted = false;
+        Ok(())
+    }
+
     /// Performs zero-knowledge ChaCha20-Poly1305 encryption prepending the 12-byte nonce
     #[frb(sync)]
     pub fn encrypt_envelope(&mut self, passphrase: &str) -> Result<(), String> {
@@ -277,14 +325,8 @@ impl S3nomiPayload {
         if self.envelope_encrypted {
             return Ok(());
         }
-        let nonce = self.encrypt_with_passphrase(passphrase)?;
-        let mut full = Vec::with_capacity(12 + self.data.len());
-        full.extend_from_slice(&nonce);
-        full.append(&mut self.data);
-        self.data = Zeroizing::new(full);
-        self.encrypted = true;
-        self.envelope_encrypted = true;
-        Ok(())
+        let key = Zeroizing::new(Self::derive_key_from_passphrase(passphrase));
+        self.encrypt_envelope_with_key(*key)
     }
 
     /// Performs zero-knowledge ChaCha20-Poly1305 decryption extracting the prepended 12-byte nonce
@@ -295,19 +337,8 @@ impl S3nomiPayload {
                 "Vault passphrase is required for zero-knowledge encryption/decryption".to_string(),
             );
         }
-        if self.data.len() < 12 + 16 {
-            return Err("Payload too short for ChaCha20-Poly1305 envelope".to_string());
-        }
-        let mut nonce = [0u8; 12];
-        nonce.copy_from_slice(&self.data[..12]);
-        self.data.drain(..12);
-        if let Err(e) = self.decrypt_with_passphrase(passphrase, nonce) {
-            self.data.splice(0..0, nonce);
-            return Err(e);
-        }
-        self.encrypted = false;
-        self.envelope_encrypted = false;
-        Ok(())
+        let key = Zeroizing::new(Self::derive_key_from_passphrase(passphrase));
+        self.decrypt_envelope_with_key(*key)
     }
 
     #[frb(ignore)]
@@ -813,6 +844,41 @@ mod tests {
                 "Encrypted magic payload must be accepted by is_entropy_valid()"
             );
         }
+    }
+
+    #[test]
+    fn test_encrypt_and_decrypt_envelope_with_prederived_key() {
+        let key = S3nomiPayload::derive_key_from_passphrase("WorkerIsolateVaultKey!2026");
+        let plaintext = b"Secret file uploaded by worker isolate using pre-derived 32-byte key".to_vec();
+        let mut payload = S3nomiPayload::new(plaintext.clone());
+
+        payload
+            .encrypt_envelope_with_key(key)
+            .expect("encrypt_envelope_with_key should succeed");
+        assert!(payload.is_envelope_encrypted());
+        assert_eq!(payload.len(), plaintext.len() + 28);
+
+        // Idempotent when already envelope-encrypted
+        let encrypted_snapshot = payload.data.clone();
+        payload
+            .encrypt_envelope_with_key(key)
+            .expect("idempotent encrypt_envelope_with_key");
+        assert_eq!(payload.data, encrypted_snapshot);
+
+        // Wrong key fails authentication and preserves envelope nonce prefix
+        let wrong_key = S3nomiPayload::derive_key_from_passphrase("WrongVaultKey!2026");
+        assert!(payload.decrypt_envelope_with_key(wrong_key).is_err());
+        assert_eq!(payload.data, encrypted_snapshot);
+
+        // Matching pre-derived key decrypts back to exact plaintext
+        payload
+            .decrypt_envelope_with_key(key)
+            .expect("decrypt_envelope_with_key should succeed");
+        assert_eq!(payload.into_bytes(), plaintext);
+
+        // Short buffer without S3NM magic fails cleanly
+        let mut short = S3nomiPayload::new(vec![1, 2, 3]);
+        assert!(short.decrypt_envelope_with_key(key).is_err());
     }
 }
 
