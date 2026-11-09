@@ -1,7 +1,7 @@
 use chacha20poly1305::aead::{AeadInPlace, KeyInit};
 use chacha20poly1305::ChaCha20Poly1305;
 use flutter_rust_bridge::frb;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// In-memory payload buffer held entirely on the Rust heap (or WASM linear memory).
 /// Wrapped as RustAutoOpaque so that large file chunks, ciphertexts, and buffers
@@ -9,7 +9,7 @@ use zeroize::Zeroize;
 #[derive(Debug, Clone)]
 #[frb(opaque)]
 pub struct S3nomiPayload {
-    data: Vec<u8>,
+    data: Zeroizing<Vec<u8>>,
     encrypted: bool,
     envelope_encrypted: bool,
 }
@@ -45,7 +45,7 @@ impl S3nomiPayload {
     #[frb(sync)]
     pub fn new(data: Vec<u8>) -> Self {
         Self {
-            data,
+            data: Zeroizing::new(data),
             encrypted: false,
             envelope_encrypted: false,
         }
@@ -60,7 +60,7 @@ impl S3nomiPayload {
         let mut buf = vec![0u8; len];
         getrandom::getrandom(&mut buf).map_err(|e| format!("Failed to generate random bytes: {e}"))?;
         Ok(Self {
-            data: buf,
+            data: Zeroizing::new(buf),
             encrypted: true,
             envelope_encrypted: false,
         })
@@ -226,7 +226,7 @@ impl S3nomiPayload {
         let nonce = chacha20poly1305::Nonce::from_slice(&nonce);
 
         cipher
-            .encrypt_in_place(nonce, b"", &mut self.data)
+            .encrypt_in_place(nonce, b"", &mut *self.data)
             .map_err(|e| format!("Encryption failure: {e}"))?;
 
         self.encrypted = true;
@@ -240,7 +240,7 @@ impl S3nomiPayload {
         let nonce = chacha20poly1305::Nonce::from_slice(&nonce);
 
         cipher
-            .decrypt_in_place(nonce, b"", &mut self.data)
+            .decrypt_in_place(nonce, b"", &mut *self.data)
             .map_err(|e| format!("Decryption failure: {e}"))?;
 
         self.encrypted = false;
@@ -260,7 +260,7 @@ impl S3nomiPayload {
         }
         let end = offset.saturating_add(length).min(self.data.len());
         Ok(S3nomiPayload {
-            data: self.data[offset..end].to_vec(),
+            data: Zeroizing::new(self.data[offset..end].to_vec()),
             encrypted: self.encrypted,
             envelope_encrypted: false,
         })
@@ -281,7 +281,7 @@ impl S3nomiPayload {
         let mut full = Vec::with_capacity(12 + self.data.len());
         full.extend_from_slice(&nonce);
         full.append(&mut self.data);
-        self.data = full;
+        self.data = Zeroizing::new(full);
         self.encrypted = true;
         self.envelope_encrypted = true;
         Ok(())
@@ -352,7 +352,7 @@ impl S3nomiPayload {
         let data = std::fs::read(path)
             .map_err(|e| format!("Failed to read file {trimmed}: {e}"))?;
         Ok(Self {
-            data,
+            data: Zeroizing::new(data),
             encrypted: false,
             envelope_encrypted: false,
         })
@@ -367,7 +367,8 @@ impl S3nomiPayload {
     /// Extract raw bytes to Dart only when explicitly needed.
     #[frb(sync)]
     pub fn into_bytes(self) -> Vec<u8> {
-        self.data
+        let mut d = self.data;
+        std::mem::take(&mut *d)
     }
 }
 

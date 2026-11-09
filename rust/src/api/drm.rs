@@ -1,4 +1,7 @@
-use crate::api::client::AppColorPreset;
+use crate::api::client::{AppColorPreset, S3nomiSession};
+use crate::api::payload::S3nomiPayload;
+use std::fmt::Write as _;
+use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VaultFileInfo {
@@ -49,9 +52,18 @@ pub fn get_drm_palette_info(
     let palette = crate::drm::syntax::DrmCodePalette::for_preset(preset, is_dark_bool);
     DrmPaletteInfo {
         bg_hex: format!("#{:02x}{:02x}{:02x}", palette.bg.0, palette.bg.1, palette.bg.2),
-        gutter_bg_hex: format!("#{:02x}{:02x}{:02x}", palette.gutter_bg.0, palette.gutter_bg.1, palette.gutter_bg.2),
-        gutter_border_hex: format!("#{:02x}{:02x}{:02x}", palette.gutter_border.0, palette.gutter_border.1, palette.gutter_border.2),
-        gutter_text_hex: format!("#{:02x}{:02x}{:02x}", palette.gutter_text.0, palette.gutter_text.1, palette.gutter_text.2),
+        gutter_bg_hex: format!(
+            "#{:02x}{:02x}{:02x}",
+            palette.gutter_bg.0, palette.gutter_bg.1, palette.gutter_bg.2
+        ),
+        gutter_border_hex: format!(
+            "#{:02x}{:02x}{:02x}",
+            palette.gutter_border.0, palette.gutter_border.1, palette.gutter_border.2
+        ),
+        gutter_text_hex: format!(
+            "#{:02x}{:02x}{:02x}",
+            palette.gutter_text.0, palette.gutter_text.1, palette.gutter_text.2
+        ),
         is_dark: is_dark_bool,
     }
 }
@@ -70,8 +82,56 @@ pub fn list_vault_files() -> Vec<VaultFileInfo> {
         .collect()
 }
 
-pub fn render_drm_viewport_from_vault(
-    file_path: String,
+fn format_payload_for_drm(bytes: &[u8]) -> Zeroizing<String> {
+    if bytes.is_empty() {
+        return Zeroizing::new(String::new());
+    }
+    if let Ok(decoded) = std::str::from_utf8(bytes) {
+        let has_binary_control = decoded
+            .chars()
+            .any(|c| (c as u32) < 0x20 && c != '\t' && c != '\n' && c != '\r');
+        if !has_binary_control {
+            return Zeroizing::new(decoded.to_string());
+        }
+    }
+
+    let mut out = Zeroizing::new(String::new());
+    let _ = writeln!(out, "// Binary S3 Object Payload ({} bytes)", bytes.len());
+    let preview_len = bytes.len().min(4096);
+    for offset in (0..preview_len).step_by(16) {
+        let end = (offset + 16).min(preview_len);
+        let chunk = &bytes[offset..end];
+        let mut hex_part = String::with_capacity(48);
+        for (i, &b) in chunk.iter().enumerate() {
+            if i > 0 {
+                hex_part.push(' ');
+            }
+            let _ = write!(hex_part, "{b:02x}");
+        }
+        while hex_part.len() < 47 {
+            hex_part.push(' ');
+        }
+        let mut ascii_part: String = chunk
+            .iter()
+            .map(|&b| if (32..=126).contains(&b) { b as char } else { '.' })
+            .collect();
+        let _ = writeln!(out, "{offset:08x}  {hex_part}  |{ascii_part}|");
+        hex_part.zeroize();
+        ascii_part.zeroize();
+    }
+    if bytes.len() > preview_len {
+        let _ = writeln!(
+            out,
+            "// ... ({} more bytes truncated)",
+            bytes.len() - preview_len
+        );
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_zeroizing_code_to_frame(
+    mut code_zeroizing: Zeroizing<String>,
     tenant_id: String,
     line_offset: usize,
     viewport_width: u32,
@@ -81,7 +141,6 @@ pub fn render_drm_viewport_from_vault(
     is_dark: Option<bool>,
 ) -> Result<DrmViewportFrame, String> {
     let now = chrono::Utc::now().timestamp() as u64;
-    let mut code_zeroizing = crate::drm::vault::decrypt_vault_file(&file_path)?;
     let rasterizer = crate::drm::rasterizer::DrmRasterizer::new();
     let palette = crate::drm::syntax::DrmCodePalette::for_preset(preset, is_dark.unwrap_or(true));
     let output = rasterizer.render_viewport(
@@ -116,8 +175,9 @@ pub fn render_drm_viewport_from_vault(
     })
 }
 
-pub fn render_drm_viewport_from_code(
-    code: String,
+#[allow(clippy::too_many_arguments)]
+pub fn render_drm_viewport_from_vault(
+    file_path: String,
     tenant_id: String,
     line_offset: usize,
     viewport_width: u32,
@@ -126,39 +186,76 @@ pub fn render_drm_viewport_from_code(
     preset: Option<AppColorPreset>,
     is_dark: Option<bool>,
 ) -> Result<DrmViewportFrame, String> {
-    let now = chrono::Utc::now().timestamp() as u64;
-    let rasterizer = crate::drm::rasterizer::DrmRasterizer::new();
-    let palette = crate::drm::syntax::DrmCodePalette::for_preset(preset, is_dark.unwrap_or(true));
-    let output = rasterizer.render_viewport(
-        code,
-        &tenant_id,
-        now,
+    let code_zeroizing = crate::drm::vault::decrypt_vault_file(&file_path)?;
+    render_zeroizing_code_to_frame(
+        code_zeroizing,
+        tenant_id,
         line_offset,
         viewport_width,
         viewport_height,
         font_size,
-        &palette,
-    );
-
-    let watermark_detected = crate::drm::watermark::extract_forensic_watermark(
-        &output.pixels,
-        output.width,
-        output.height,
+        preset,
+        is_dark,
     )
-    .is_ok();
+}
 
-    Ok(DrmViewportFrame {
-        pixels: output.pixels,
-        width: output.width,
-        height: output.height,
-        total_lines: output.total_lines,
-        visible_lines: output.visible_lines,
-        line_height: output.line_height,
-        line_offset: output.line_offset,
+#[allow(clippy::too_many_arguments)]
+pub fn render_drm_viewport_from_payload(
+    payload: &S3nomiPayload,
+    tenant_id: String,
+    line_offset: usize,
+    viewport_width: u32,
+    viewport_height: u32,
+    font_size: f32,
+    preset: Option<AppColorPreset>,
+    is_dark: Option<bool>,
+) -> Result<DrmViewportFrame, String> {
+    let formatted = format_payload_for_drm(payload.get_data());
+    render_zeroizing_code_to_frame(
+        formatted,
         tenant_id,
-        timestamp: now,
-        watermark_detected,
-    })
+        line_offset,
+        viewport_width,
+        viewport_height,
+        font_size,
+        preset,
+        is_dark,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_drm_viewport_from_s3_object(
+    session: &S3nomiSession,
+    object_key: String,
+    tenant_id: String,
+    line_offset: usize,
+    viewport_width: u32,
+    viewport_height: u32,
+    font_size: f32,
+    preset: Option<AppColorPreset>,
+    is_dark: Option<bool>,
+) -> Result<DrmViewportFrame, String> {
+    let payload = session.download_object_to_payload(object_key)?;
+    let effective_tenant = if tenant_id.trim().is_empty() {
+        let cfg_tenant = session.get_config().tenant;
+        if cfg_tenant.trim().is_empty() {
+            "s3nomi-licensed-tenant".to_string()
+        } else {
+            cfg_tenant.trim().to_string()
+        }
+    } else {
+        tenant_id
+    };
+    render_drm_viewport_from_payload(
+        &payload,
+        effective_tenant,
+        line_offset,
+        viewport_width,
+        viewport_height,
+        font_size,
+        preset,
+        is_dark,
+    )
 }
 
 #[flutter_rust_bridge::frb(sync)]
@@ -195,6 +292,9 @@ pub fn verify_forensic_watermark(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::client::ConnectionConfig;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
 
     #[test]
     fn test_list_vault_files() {
@@ -226,24 +326,25 @@ mod tests {
         assert!(frame.total_lines > 2000, "gateway.rs has >2000 lines");
         assert!(frame.watermark_detected);
 
-        let verification = verify_forensic_watermark(frame, tenant.to_string())
+        let verification = verify_forensic_watermark(frame.clone(), tenant.to_string())
             .expect("Watermark verification must succeed");
         assert!(verification.verified);
         assert_eq!(verification.tenant_id, tenant);
+
+        let mismatch = verify_forensic_watermark(frame, "wrong-tenant".to_string());
+        assert!(mismatch.is_err());
+        assert!(mismatch.unwrap_err().contains("Tenant mismatch"));
     }
 
     #[test]
-    fn test_render_drm_viewport_from_code() {
-        let code = r#"
-pub struct SecretKey {
-    bytes: [u8; 32],
-}
-"#
-        .to_string();
+    fn test_render_drm_viewport_from_payload_utf8_binary_and_truncation() {
+        let code_payload = S3nomiPayload::new(
+            b"\npub struct SecretKey {\n    bytes: [u8; 32],\n}\n".to_vec(),
+        );
 
         let tenant = "tenant-custom-99";
-        let frame = render_drm_viewport_from_code(
-            code.clone(),
+        let frame = render_drm_viewport_from_payload(
+            &code_payload,
             tenant.to_string(),
             0,
             800,
@@ -252,16 +353,17 @@ pub struct SecretKey {
             Some(AppColorPreset::RoyalPurple),
             Some(false),
         )
-        .expect("Failed to render code viewport");
+        .expect("Failed to render payload viewport");
 
         assert_eq!(frame.width, 800);
         assert_eq!(frame.height, 400);
+        assert_eq!(frame.total_lines, 4);
         assert!(frame.watermark_detected);
 
         // Oversized tenant ID (> 256 bytes) verifies cleanly via normalized comparison
         let long_tenant = "🔐".repeat(80); // 320 bytes
-        let long_frame = render_drm_viewport_from_code(
-            code,
+        let long_frame = render_drm_viewport_from_payload(
+            &code_payload,
             long_tenant.clone(),
             0,
             800,
@@ -275,6 +377,178 @@ pub struct SecretKey {
             .expect("Oversized tenant watermark verification must succeed");
         assert!(verified.verified);
         assert_eq!(verified.tenant_id, "🔐".repeat(64));
+
+        // Empty payload produces 0 lines
+        let empty_payload = S3nomiPayload::new(Vec::new());
+        let empty_frame = render_drm_viewport_from_payload(
+            &empty_payload,
+            tenant.to_string(),
+            0,
+            640,
+            360,
+            14.0,
+            None,
+            None,
+        )
+        .expect("Empty payload frame");
+        assert_eq!(empty_frame.total_lines, 0);
+
+        // Valid UTF-8 containing binary control character (e.g. NUL 0x00) falls back to hex/ASCII dump
+        let ctrl_payload = S3nomiPayload::new(b"hello\x00world".to_vec());
+        let ctrl_frame = render_drm_viewport_from_payload(
+            &ctrl_payload,
+            tenant.to_string(),
+            0,
+            640,
+            360,
+            14.0,
+            None,
+            None,
+        )
+        .expect("Control char payload frame");
+        assert_eq!(ctrl_frame.total_lines, 2);
+
+        // Invalid UTF-8 > 4096 bytes formats 256 hex rows + header + truncation line = 258 lines
+        let mut large_binary = vec![0xFFu8; 4100];
+        large_binary[0] = b'A';
+        let large_bin_payload = S3nomiPayload::new(large_binary);
+        let large_bin_frame = render_drm_viewport_from_payload(
+            &large_bin_payload,
+            tenant.to_string(),
+            0,
+            640,
+            360,
+            14.0,
+            None,
+            None,
+        )
+        .expect("Large binary payload frame");
+        assert_eq!(large_bin_frame.total_lines, 258);
+    }
+
+    #[test]
+    fn test_render_drm_viewport_from_s3_object_end_to_end() {
+        let mut enc_payload = S3nomiPayload::new(b"fn zero_knowledge_s3() -> u32 {\n    42\n}".to_vec());
+        enc_payload
+            .encrypt_envelope("StrongVaultPass!2026")
+            .expect("encrypt envelope");
+        let body_bytes = enc_payload.into_bytes();
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock S3");
+        let port = listener.local_addr().unwrap().port();
+        let body_for_server = body_bytes.clone();
+
+        let handle = std::thread::spawn(move || {
+            for _ in 0..3 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut req_buf = [0u8; 2048];
+                    let _ = stream.read(&mut req_buf);
+                    let resp_header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body_for_server.len()
+                    );
+                    let _ = stream.write_all(resp_header.as_bytes());
+                    let _ = stream.write_all(&body_for_server);
+                    let _ = stream.flush();
+                }
+            }
+        });
+
+        let mut session = S3nomiSession::new(ConnectionConfig {
+            endpoint: format!("http://127.0.0.1:{port}"),
+            tenant: "  config-tenant-id  ".to_string(),
+            bucket: "drm-bucket".to_string(),
+            access_key: "ak".to_string(),
+            secret_key: "sk".to_string(),
+            passphrase: "StrongVaultPass!2026".to_string(),
+        });
+        session.add_object(crate::api::client::ObjectMetadata {
+            key: "src/secret_mod.rs".to_string(),
+            size_bytes: 40,
+            last_modified_epoch_ms: 0,
+            data_map: "autonomi://dm".to_string(),
+            batch_offset: 0,
+            file_length: 40,
+        });
+
+        // 1. Explicit tenant_id
+        let frame1 = render_drm_viewport_from_s3_object(
+            &session,
+            "src/secret_mod.rs".to_string(),
+            "explicit-tenant".to_string(),
+            0,
+            640,
+            360,
+            14.0,
+            Some(AppColorPreset::OceanBlue),
+            Some(true),
+        )
+        .expect("render from s3 object with explicit tenant");
+        assert_eq!(frame1.total_lines, 3);
+        assert_eq!(frame1.tenant_id, "explicit-tenant");
+        assert!(frame1.watermark_detected);
+
+        // 2. Empty tenant_id falls back to session config tenant
+        let frame2 = render_drm_viewport_from_s3_object(
+            &session,
+            "src/secret_mod.rs".to_string(),
+            "   ".to_string(),
+            0,
+            640,
+            360,
+            14.0,
+            None,
+            None,
+        )
+        .expect("render from s3 object with config tenant fallback");
+        assert_eq!(frame2.tenant_id, "config-tenant-id");
+
+        // 3. Both explicit and config tenant empty falls back to s3nomi-licensed-tenant
+        let mut anon_session = S3nomiSession::new(ConnectionConfig {
+            endpoint: format!("http://127.0.0.1:{port}"),
+            tenant: "   ".to_string(),
+            bucket: "drm-bucket".to_string(),
+            access_key: "ak".to_string(),
+            secret_key: "sk".to_string(),
+            passphrase: "StrongVaultPass!2026".to_string(),
+        });
+        anon_session.add_object(crate::api::client::ObjectMetadata {
+            key: "src/secret_mod.rs".to_string(),
+            size_bytes: 40,
+            last_modified_epoch_ms: 0,
+            data_map: "autonomi://dm".to_string(),
+            batch_offset: 0,
+            file_length: 40,
+        });
+        let frame3 = render_drm_viewport_from_s3_object(
+            &anon_session,
+            "src/secret_mod.rs".to_string(),
+            String::new(),
+            0,
+            640,
+            360,
+            14.0,
+            None,
+            None,
+        )
+        .expect("render from s3 object with default tenant fallback");
+        assert_eq!(frame3.tenant_id, "s3nomi-licensed-tenant");
+
+        // 4. Missing object key propagates error
+        let missing_err = render_drm_viewport_from_s3_object(
+            &session,
+            "does_not_exist.rs".to_string(),
+            "explicit-tenant".to_string(),
+            0,
+            640,
+            360,
+            14.0,
+            None,
+            None,
+        );
+        assert!(missing_err.is_err());
+
+        let _ = handle.join();
     }
 
     #[test]

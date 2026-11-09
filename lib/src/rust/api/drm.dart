@@ -8,6 +8,9 @@ import 'client.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
+import 'payload.dart';
+
+// These functions are ignored because they are not marked as `pub`: `format_payload_for_drm`, `render_zeroizing_code_to_frame`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`
 
 DrmPaletteInfo getDrmPaletteInfo({AppColorPreset? preset, bool? isDark}) =>
@@ -39,8 +42,8 @@ Future<DrmViewportFrame> renderDrmViewportFromVault({
   isDark: isDark,
 );
 
-Future<DrmViewportFrame> renderDrmViewportFromCode({
-  required String code,
+Future<DrmViewportFrame> renderDrmViewportFromPayload({
+  required S3NomiPayload payload,
   required String tenantId,
   required BigInt lineOffset,
   required int viewportWidth,
@@ -48,8 +51,30 @@ Future<DrmViewportFrame> renderDrmViewportFromCode({
   required double fontSize,
   AppColorPreset? preset,
   bool? isDark,
-}) => RustLib.instance.api.crateApiDrmRenderDrmViewportFromCode(
-  code: code,
+}) => RustLib.instance.api.crateApiDrmRenderDrmViewportFromPayload(
+  payload: payload,
+  tenantId: tenantId,
+  lineOffset: lineOffset,
+  viewportWidth: viewportWidth,
+  viewportHeight: viewportHeight,
+  fontSize: fontSize,
+  preset: preset,
+  isDark: isDark,
+);
+
+Future<DrmViewportFrame> renderDrmViewportFromS3Object({
+  required S3NomiSession session,
+  required String objectKey,
+  required String tenantId,
+  required BigInt lineOffset,
+  required int viewportWidth,
+  required int viewportHeight,
+  required double fontSize,
+  AppColorPreset? preset,
+  bool? isDark,
+}) => RustLib.instance.api.crateApiDrmRenderDrmViewportFromS3Object(
+  session: session,
+  objectKey: objectKey,
   tenantId: tenantId,
   lineOffset: lineOffset,
   viewportWidth: viewportWidth,

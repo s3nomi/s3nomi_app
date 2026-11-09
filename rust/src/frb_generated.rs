@@ -41,7 +41,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 68351322;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 450962381;
 
 // Section: executor
 
@@ -4231,7 +4231,7 @@ fn wire__crate__api__client__parse_metrics_response_for_tenant_impl(
         },
     )
 }
-fn wire__crate__api__drm__render_drm_viewport_from_code_impl(
+fn wire__crate__api__drm__render_drm_viewport_from_payload_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -4239,7 +4239,7 @@ fn wire__crate__api__drm__render_drm_viewport_from_code_impl(
 ) {
     FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
         flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "render_drm_viewport_from_code",
+            debug_name: "render_drm_viewport_from_payload",
             port: Some(port_),
             mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
         },
@@ -4253,7 +4253,9 @@ fn wire__crate__api__drm__render_drm_viewport_from_code_impl(
             };
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_code = <String>::sse_decode(&mut deserializer);
+            let api_payload = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiPayload>,
+            >>::sse_decode(&mut deserializer);
             let api_tenant_id = <String>::sse_decode(&mut deserializer);
             let api_line_offset = <usize>::sse_decode(&mut deserializer);
             let api_viewport_width = <u32>::sse_decode(&mut deserializer);
@@ -4265,8 +4267,94 @@ fn wire__crate__api__drm__render_drm_viewport_from_code_impl(
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
-                    let output_ok = crate::api::drm::render_drm_viewport_from_code(
-                        api_code,
+                    let mut api_payload_guard = None;
+                    let decode_indices_ =
+                        flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                            flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                                &api_payload,
+                                0,
+                                false,
+                            ),
+                        ]);
+                    for i in decode_indices_ {
+                        match i {
+                            0 => api_payload_guard = Some(api_payload.lockable_decode_sync_ref()),
+                            _ => unreachable!(),
+                        }
+                    }
+                    let api_payload_guard = api_payload_guard.unwrap();
+                    let output_ok = crate::api::drm::render_drm_viewport_from_payload(
+                        &*api_payload_guard,
+                        api_tenant_id,
+                        api_line_offset,
+                        api_viewport_width,
+                        api_viewport_height,
+                        api_font_size,
+                        api_preset,
+                        api_is_dark,
+                    )?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__drm__render_drm_viewport_from_s3_object_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "render_drm_viewport_from_s3_object",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_session = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>,
+            >>::sse_decode(&mut deserializer);
+            let api_object_key = <String>::sse_decode(&mut deserializer);
+            let api_tenant_id = <String>::sse_decode(&mut deserializer);
+            let api_line_offset = <usize>::sse_decode(&mut deserializer);
+            let api_viewport_width = <u32>::sse_decode(&mut deserializer);
+            let api_viewport_height = <u32>::sse_decode(&mut deserializer);
+            let api_font_size = <f32>::sse_decode(&mut deserializer);
+            let api_preset =
+                <Option<crate::api::client::AppColorPreset>>::sse_decode(&mut deserializer);
+            let api_is_dark = <Option<bool>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let mut api_session_guard = None;
+                    let decode_indices_ =
+                        flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                            flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                                &api_session,
+                                0,
+                                false,
+                            ),
+                        ]);
+                    for i in decode_indices_ {
+                        match i {
+                            0 => api_session_guard = Some(api_session.lockable_decode_sync_ref()),
+                            _ => unreachable!(),
+                        }
+                    }
+                    let api_session_guard = api_session_guard.unwrap();
+                    let output_ok = crate::api::drm::render_drm_viewport_from_s3_object(
+                        &*api_session_guard,
+                        api_object_key,
                         api_tenant_id,
                         api_line_offset,
                         api_viewport_width,
@@ -5443,25 +5531,31 @@ fn pde_ffi_dispatcher_primary_impl(
             data_len,
         ),
         84 => wire__crate__api__client__init_app_impl(port, ptr, rust_vec_len, data_len),
-        93 => wire__crate__api__drm__render_drm_viewport_from_code_impl(
+        93 => wire__crate__api__drm__render_drm_viewport_from_payload_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        94 => wire__crate__api__drm__render_drm_viewport_from_vault_impl(
+        94 => wire__crate__api__drm__render_drm_viewport_from_s3_object_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        98 => wire__crate__api__client__start_local_s3nomi_gateway_impl(
+        95 => wire__crate__api__drm__render_drm_viewport_from_vault_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        100 => {
+        99 => wire__crate__api__client__start_local_s3nomi_gateway_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        101 => {
             wire__crate__api__client__stream_gateway_objects_impl(port, ptr, rust_vec_len, data_len)
         }
         _ => unreachable!(),
@@ -5731,18 +5825,20 @@ fn pde_ffi_dispatcher_sync_impl(
             rust_vec_len,
             data_len,
         ),
-        95 => wire__crate__api__client__resolve_design_system_impl(ptr, rust_vec_len, data_len),
-        96 => wire__crate__api__client__resolve_screen_mode_impl(ptr, rust_vec_len, data_len),
-        97 => wire__crate__api__client__shutdown_and_cleanup_local_server_impl(
+        96 => wire__crate__api__client__resolve_design_system_impl(ptr, rust_vec_len, data_len),
+        97 => wire__crate__api__client__resolve_screen_mode_impl(ptr, rust_vec_len, data_len),
+        98 => wire__crate__api__client__shutdown_and_cleanup_local_server_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        99 => wire__crate__api__client__stop_local_s3nomi_gateway_impl(ptr, rust_vec_len, data_len),
-        101 => wire__crate__api__client__validate_bucket_name_impl(ptr, rust_vec_len, data_len),
-        102 => wire__crate__api__client__validate_endpoint_impl(ptr, rust_vec_len, data_len),
-        103 => wire__crate__api__client__validate_object_key_impl(ptr, rust_vec_len, data_len),
-        104 => wire__crate__api__drm__verify_forensic_watermark_impl(ptr, rust_vec_len, data_len),
+        100 => {
+            wire__crate__api__client__stop_local_s3nomi_gateway_impl(ptr, rust_vec_len, data_len)
+        }
+        102 => wire__crate__api__client__validate_bucket_name_impl(ptr, rust_vec_len, data_len),
+        103 => wire__crate__api__client__validate_endpoint_impl(ptr, rust_vec_len, data_len),
+        104 => wire__crate__api__client__validate_object_key_impl(ptr, rust_vec_len, data_len),
+        105 => wire__crate__api__drm__verify_forensic_watermark_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
