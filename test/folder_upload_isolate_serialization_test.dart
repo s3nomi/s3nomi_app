@@ -300,8 +300,8 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       expect(uploadedItem, isNotNull);
-      // Exact 68-byte UTF-8 payload + 12-byte nonce + 16-byte Poly1305 tag = 96 bytes (no 4096-byte NUL padding)
-      expect(uploadedItem!.sizeBytes.toInt(), equals(defaultText.length + 28));
+      // Exact 68-byte UTF-8 payload + 16-byte Argon2id salt + 12-byte nonce + 16-byte Poly1305 tag = 112 bytes (no 4096-byte NUL padding)
+      expect(uploadedItem!.sizeBytes.toInt(), equals(defaultText.length + 44));
 
       // Verify > 4096 byte text input is not truncated at 4096 bytes
       ObjectMetadata? largeUploadedItem;
@@ -333,12 +333,12 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       expect(largeUploadedItem, isNotNull);
-      expect(largeUploadedItem!.sizeBytes.toInt(), equals(6000 + 28));
+      expect(largeUploadedItem!.sizeBytes.toInt(), equals(6000 + 44));
 
       // Verify 70..500B unencrypted ASCII text (with 20+ distinct chars) is NOT falsely marked compliant,
-      // and 1..35B plaintext (e.g. 15B -> 43B encrypted envelope) becomes compliant after Encrypt in Rust.
+      // and 1..35B plaintext (e.g. 15B -> 59B encrypted envelope) becomes compliant after Encrypt in Rust.
       ObjectMetadata? smallUploadedItem;
-      const smallText = 'tiny_secret_123'; // 15 bytes -> 43-byte encrypted envelope
+      const smallText = 'tiny_secret_123'; // 15 bytes -> 59-byte encrypted envelope
       const diverseAscii =
           'The quick brown fox jumps over 13 lazy dogs! Confidential S3nomi record #2026-ALPHA-99.';
       await tester.pumpWidget(
@@ -386,7 +386,7 @@ void main() {
       await tester.tap(submitBtn);
       await tester.pumpAndSettleAsync();
       expect(smallUploadedItem, isNotNull);
-      expect(smallUploadedItem!.sizeBytes.toInt(), equals(smallText.length + 28));
+      expect(smallUploadedItem!.sizeBytes.toInt(), equals(smallText.length + 44));
     });
 
     testWidgets('UploadDialog local file loader, random 4KB generator, read-only protection, and validation paths', (tester) async {
@@ -478,7 +478,7 @@ void main() {
 
       expect(uploadedItem, isNotNull);
       expect(uploadedItem!.key, equals('team/reports/local_secret.txt'));
-      expect(uploadedItem!.sizeBytes.toInt(), equals(fileContent.length + 28));
+      expect(uploadedItem!.sizeBytes.toInt(), equals(fileContent.length + 44));
 
       // 3. Generate 4KB Binary aligns displayed BLAKE3 hash & size with committed envelope state
       ObjectMetadata? randomUploadedItem;
@@ -531,7 +531,7 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       expect(randomUploadedItem, isNotNull);
-      expect(randomUploadedItem!.sizeBytes.toInt(), equals(4096 + 28));
+      expect(randomUploadedItem!.sizeBytes.toInt(), equals(4096 + 44));
       expect(secondDisplayedHash.length, greaterThanOrEqualTo(24));
       expect(
         randomUploadedItem!.dataMap,

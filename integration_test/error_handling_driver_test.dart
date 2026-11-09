@@ -221,7 +221,7 @@ void main() {
         isSync: true,
       );
       expect(emptySyncMeta.key, equals('driver_empty_sync.bin'));
-      expect(emptySyncMeta.sizeBytes, equals(BigInt.from(28)));
+      expect(emptySyncMeta.sizeBytes, equals(BigInt.from(44)));
       session.removeLocalObjects(keys: ['driver_empty_sync.bin']);
 
       // 6. Gateway Sync & Delete Error Propagation: configure session with unreachable endpoint

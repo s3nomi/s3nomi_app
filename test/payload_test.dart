@@ -194,7 +194,7 @@ void main() {
       final payload = S3NomiPayload(data: raw);
       final meta1 = await session.uploadPayload(key: 'opaque_payload.bin', payload: payload);
       expect(meta1.key, equals('opaque_payload.bin'));
-      expect(meta1.sizeBytes, BigInt.from(1024 + 28)); // 1024 + 12-byte nonce + 16-byte Poly1305 MAC
+      expect(meta1.sizeBytes, BigInt.from(1024 + 44)); // 1024 + 16-byte Argon2id salt + 12-byte nonce + 16-byte Poly1305 MAC
 
       // 2. Upload via file path directly in Rust
       final tempDir = Directory.systemTemp.createTempSync('s3nomi_upload_file_');
@@ -203,7 +203,7 @@ void main() {
 
       final meta2 = await session.uploadFileFromPath(key: 'direct_disk.bin', filePath: file.path);
       expect(meta2.key, equals('direct_disk.bin'));
-      expect(meta2.sizeBytes, BigInt.from(512 + 28)); // 512 + 12-byte nonce + 16-byte Poly1305 MAC
+      expect(meta2.sizeBytes, BigInt.from(512 + 44)); // 512 + 16-byte Argon2id salt + 12-byte nonce + 16-byte Poly1305 MAC
 
       // Mode variations
       final meta3 = await session.uploadFileFromPathMode(key: 'disk_sync.bin', filePath: file.path, isSync: true);
@@ -212,19 +212,19 @@ void main() {
       final meta4 = await session.uploadPayloadMode(key: 'payload_sync.bin', payload: payload, isSync: true);
       expect(meta4.key, equals('payload_sync.bin'));
 
-      // 3. 0-byte file upload must produce a 28-byte encrypted envelope and not a folder-marker
+      // 3. 0-byte file upload must produce a 44-byte encrypted envelope and not a folder-marker
       final emptyFile = File('${tempDir.path}/empty_zero.txt');
       emptyFile.writeAsBytesSync(const []);
       final emptyPayload = S3NomiPayload.fromFile(filePath: emptyFile.path);
       expect(emptyPayload.isEmpty(), isTrue);
       expect(emptyPayload.isEntropyValid(), isFalse);
       emptyPayload.encryptEnvelope(passphrase: 'TestVaultPass!2026');
-      expect(emptyPayload.len(), BigInt.from(28));
+      expect(emptyPayload.len(), BigInt.from(44));
       expect(emptyPayload.isEntropyValid(), isTrue);
 
       final metaEmpty = await session.uploadFileFromPath(key: 'empty_zero.txt', filePath: emptyFile.path);
       expect(metaEmpty.key, equals('empty_zero.txt'));
-      expect(metaEmpty.sizeBytes, BigInt.from(28));
+      expect(metaEmpty.sizeBytes, BigInt.from(44));
       expect(metaEmpty.dataMap.startsWith('autonomi://folder-marker/'), isFalse);
 
       final metaEmptyPayloadSync = await session.uploadPayloadMode(
@@ -233,7 +233,7 @@ void main() {
         isSync: true,
       );
       expect(metaEmptyPayloadSync.key, equals('empty_sync.txt'));
-      expect(metaEmptyPayloadSync.sizeBytes, BigInt.from(28));
+      expect(metaEmptyPayloadSync.sizeBytes, BigInt.from(44));
       expect(metaEmptyPayloadSync.dataMap.startsWith('autonomi://folder-marker/'), isFalse);
 
       final metaEmptyFileSync = await session.uploadFileFromPathMode(
@@ -242,7 +242,7 @@ void main() {
         isSync: true,
       );
       expect(metaEmptyFileSync.key, equals('empty_file_sync.txt'));
-      expect(metaEmptyFileSync.sizeBytes, BigInt.from(28));
+      expect(metaEmptyFileSync.sizeBytes, BigInt.from(44));
       expect(metaEmptyFileSync.dataMap.startsWith('autonomi://folder-marker/'), isFalse);
 
       tempDir.deleteSync(recursive: true);
@@ -306,10 +306,10 @@ void main() {
         isSync: true,
       );
       expect(metaPayload.key, equals('genuine_payload.bin'));
-      expect(metaPayload.sizeBytes, equals(BigInt.from(expectedPayloadBytes.length + 28)));
+      expect(metaPayload.sizeBytes, equals(BigInt.from(expectedPayloadBytes.length + 44)));
       expect(metaPayload.dataMap, equals('autonomi://{"key":"genuine_payload.bin"}'));
       expect(syncHeaders['genuine_payload.bin'], equals('true'));
-      expect(storedObjects['genuine_payload.bin']?.length, equals(expectedPayloadBytes.length + 28));
+      expect(storedObjects['genuine_payload.bin']?.length, equals(expectedPayloadBytes.length + 44));
 
       final downloadedPayload = await session.downloadObjectToPayload(key: 'genuine_payload.bin');
       expect(downloadedPayload.intoBytes(), equals(expectedPayloadBytes));
@@ -334,7 +334,7 @@ void main() {
         isSync: false,
       );
       expect(metaFile.key, equals('genuine_file.bin'));
-      expect(metaFile.sizeBytes, equals(BigInt.from(expectedFileBytes.length + 28)));
+      expect(metaFile.sizeBytes, equals(BigInt.from(expectedFileBytes.length + 44)));
       expect(syncHeaders['genuine_file.bin'], isNull);
 
       final savedPath = await session.downloadObjectToPath(
@@ -346,8 +346,8 @@ void main() {
     });
 
     test('1..35 byte encrypted envelopes pass entropy validation while 70..500 byte unencrypted ASCII plaintexts are rejected', () {
-      // 1. 1..35 byte plaintexts encrypted via encryptEnvelope (len 29..63) and 45..79 byte salted
-      //    envelopes compute genuine Shannon entropy (> 0.0 and < 7.9, without synthetic BLAKE3 XOF)
+      // 1. 1..35 byte plaintexts encrypted via encryptEnvelope (len 45..79 with 16-byte Argon2id salt)
+      //    compute genuine Shannon entropy (> 0.0 and < 7.9, without synthetic BLAKE3 XOF)
       //    and satisfy isEntropyValid().
       for (final ptLen in [1, 5, 12, 24, 35]) {
         final pt = Uint8List.fromList(List.generate(ptLen, (i) => 97 + (i % 26)));
@@ -355,16 +355,12 @@ void main() {
         expect(payload.isEntropyValid(), isFalse);
 
         payload.encryptEnvelope(passphrase: 'SmallEnvelopePass!2026');
-        expect(payload.len(), BigInt.from(ptLen + 28));
+        expect(payload.len(), BigInt.from(ptLen + 44));
+        expect(payload.len().toInt(), inInclusiveRange(45, 79));
         final entropy = payload.computeEntropy();
         expect(entropy, greaterThan(0.0));
         expect(entropy, lessThan(7.9));
         expect(payload.isEntropyValid(), isTrue);
-
-        final saltedEnvelope = S3NomiPayload.randomBytes(len: BigInt.from(ptLen + 44));
-        expect(saltedEnvelope.len().toInt(), inInclusiveRange(45, 79));
-        expect(saltedEnvelope.computeEntropy(), greaterThan(0.0));
-        expect(saltedEnvelope.isEntropyValid(), isTrue);
       }
 
       // 2. 70..500 byte unencrypted ASCII plaintexts with 19+ distinct characters (entropy >= 4.2)
@@ -455,7 +451,7 @@ void main() {
       final payload = S3NomiPayload(data: plaintext);
       parentSession.encryptPayloadEnvelope(payload: payload);
       expect(payload.isEntropyValid(), isTrue);
-      expect(payload.len().toInt(), equals(plaintext.length + 28));
+      expect(payload.len().toInt(), equals(plaintext.length + 44));
 
       // Decrypt via pre-derived 32-byte key on S3NomiPayload
       payload.decryptEnvelopeWithKey(key: derivedKey);
@@ -487,6 +483,61 @@ void main() {
       final workerPayload = S3NomiPayload(data: plaintext);
       workerSession.encryptPayloadEnvelope(payload: workerPayload);
       expect(workerPayload.isEntropyValid(), isTrue);
+    });
+
+    test('Argon2id envelope encryption prepends 16-byte random salt and 12-byte nonce (44-byte overhead) and rejects legacy v1 envelopes', () {
+      const passphrase = 'Argon2idRandomSaltPassphrase!2026';
+      final plaintext = Uint8List.fromList('Identical plaintext encrypted twice with same passphrase'.codeUnits);
+
+      final p1 = S3NomiPayload(data: plaintext);
+      p1.encryptEnvelope(passphrase: passphrase);
+      final env1 = p1.intoBytes();
+
+      final p2 = S3NomiPayload(data: plaintext);
+      p2.encryptEnvelope(passphrase: passphrase);
+      final env2 = p2.intoBytes();
+
+      // Layout: [16-byte salt || 12-byte nonce || ciphertext || 16-byte Poly1305 tag] -> 44-byte overhead
+      expect(env1.length, equals(plaintext.length + 44));
+      expect(env2.length, equals(plaintext.length + 44));
+
+      final salt1 = env1.sublist(0, 16);
+      final nonce1 = env1.sublist(16, 28);
+      final ct1 = env1.sublist(28);
+
+      final salt2 = env2.sublist(0, 16);
+      final nonce2 = env2.sublist(16, 28);
+      final ct2 = env2.sublist(28);
+
+      expect(salt1, isNot(equals(salt2)), reason: 'Each envelope must use a fresh 16-byte CSPRNG salt');
+      expect(nonce1, isNot(equals(nonce2)), reason: 'Each envelope must use a fresh 12-byte CSPRNG nonce');
+      expect(ct1, isNot(equals(ct2)));
+
+      // Swapping the 16-byte salt between two envelopes with the same passphrase must fail Poly1305 authentication
+      // because Argon2id derives a distinct 32-byte key from each random salt.
+      final swappedSaltEnvelope = Uint8List.fromList([...salt2, ...nonce1, ...ct1]);
+      final swappedPayload = S3NomiPayload(data: swappedSaltEnvelope);
+      expect(
+        () => swappedPayload.decryptEnvelope(passphrase: passphrase),
+        throwsA(predicate((e) => e.toString().contains('Decryption failure'))),
+      );
+      // Failed decryption must preserve the full 44-byte-overhead envelope in-place
+      expect(swappedPayload.intoBytes(), equals(swappedSaltEnvelope));
+
+      // Authentic envelopes decrypt back to exact plaintext
+      final dec1 = S3NomiPayload(data: env1)..decryptEnvelope(passphrase: passphrase);
+      final dec2 = S3NomiPayload(data: env2)..decryptEnvelope(passphrase: passphrase);
+      expect(dec1.intoBytes(), equals(plaintext));
+      expect(dec2.intoBytes(), equals(plaintext));
+
+      // Legacy v1 28-byte envelope (or any buffer < 44 bytes) must be rejected with zero legacy fallback
+      for (final invalidLen in [0, 12, 28, 43]) {
+        final legacyShort = S3NomiPayload(data: Uint8List(invalidLen));
+        expect(
+          () => legacyShort.decryptEnvelope(passphrase: passphrase),
+          throwsA(predicate((e) => e.toString().contains('Payload too short for ChaCha20-Poly1305 envelope'))),
+        );
+      }
     });
   });
 }

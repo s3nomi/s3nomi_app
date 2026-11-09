@@ -417,11 +417,11 @@ void main() {
       expect(unencryptedAscii.computeEntropy(), lessThan(6.0));
       expect(unencryptedAscii.isEntropyValid(), isFalse);
 
-      final shortPlaintext = utf8.encode('TinyVaultKey#1'); // 14 bytes -> 42-byte encrypted envelope
+      final shortPlaintext = utf8.encode('TinyVaultKey#1'); // 14 bytes -> 58-byte encrypted envelope
       final shortPayload = S3NomiPayload(data: shortPlaintext);
       expect(shortPayload.isEntropyValid(), isFalse);
       shortPayload.encryptEnvelope(passphrase: 'MasterVaultPassphrase!2026');
-      expect(shortPayload.len(), equals(BigInt.from(14 + 28)));
+      expect(shortPayload.len(), equals(BigInt.from(14 + 44)));
       expect(shortPayload.computeEntropy(), greaterThan(0.0));
       expect(shortPayload.computeEntropy(), lessThan(7.9));
       expect(shortPayload.isEntropyValid(), isTrue);
@@ -432,7 +432,7 @@ void main() {
         payload: shortPayload,
       );
       expect(uploadedShort.key, equals('tiny/short_secret.bin'));
-      expect(uploadedShort.sizeBytes, equals(BigInt.from(14 + 28)));
+      expect(uploadedShort.sizeBytes, equals(BigInt.from(14 + 44)));
       final downloadedShort = await validLazySession.downloadObjectToPayload(
         key: 'tiny/short_secret.bin',
       );
