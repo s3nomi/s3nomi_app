@@ -67,6 +67,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   final Set<String> _inFlightDownloadKeys = {};
   final List<VoidCallback> _activeTransferCancels = [];
   int _syncGeneration = 0;
+  String? _gatewaySyncError;
 
   AppDesignSystem get _activeDesignSystem =>
       widget.session.activeDesignSystem(osName: defaultTargetPlatform.name);
@@ -98,6 +99,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       }
       _selectedBucket = widget.selectedBucket!;
       _currentPrefix = '';
+      _gatewaySyncError = null;
       _loadStateFromRust();
     }
   }
@@ -207,14 +209,25 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     }
   }
 
-  Future<void> _loadStateFromRust({bool syncGateway = true}) async {
+  Future<void> _loadStateFromRust({
+    bool syncGateway = true,
+    bool showSyncErrorSnackBar = false,
+  }) async {
     try {
       _refreshFromSession();
       if (syncGateway) {
+        final source = widget.session.objectStreamSource();
+        final isGatewayConfigured =
+            source.endpoint.trim().isNotEmpty &&
+            source.accessKey.trim().isNotEmpty &&
+            source.secretKey.trim().isNotEmpty;
+        if (!isGatewayConfigured) {
+          return;
+        }
+        final generation = ++_syncGeneration;
         try {
           // A newer sync (e.g. bucket switch or disposal) supersedes this one; a stale
           // stream must not touch the shared session sync state.
-          final generation = ++_syncGeneration;
           final meta = await widget.session.fetchGatewayMetadata();
           if (!mounted || generation != _syncGeneration) return;
           widget.session.applyGatewaySnapshot(snapshot: meta);
@@ -235,12 +248,42 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             }
           }
           if (complete && mounted && generation == _syncGeneration) {
+            _gatewaySyncError = null;
             final pending = await widget.session.fetchPendingDatamaps();
             if (mounted && generation == _syncGeneration) {
               widget.session.applyDatamapUpdates(updates: pending);
             }
           }
-        } catch (_) {}
+        } catch (e) {
+          debugPrint('Gateway sync error: $e');
+          if (mounted && generation == _syncGeneration) {
+            final cleanErr = e
+                .toString()
+                .replaceAll('AnyhowException(', '')
+                .replaceAll(')', '');
+            final changed = _gatewaySyncError != cleanErr;
+            setState(() {
+              _gatewaySyncError = cleanErr;
+            });
+            if (changed || showSyncErrorSnackBar) {
+              AppAccessibility.announce(
+                context,
+                'Gateway sync failed: $cleanErr',
+              );
+            }
+            if (showSyncErrorSnackBar) {
+              final messenger = ScaffoldMessenger.maybeOf(context);
+              messenger?.clearSnackBars();
+              messenger?.showSnackBar(
+                SnackBar(
+                  key: const Key('snackbar_gateway_sync_error'),
+                  content: Text('Gateway sync failed: $cleanErr'),
+                  backgroundColor: Colors.red.shade800,
+                ),
+              );
+            }
+          }
+        }
         if (!mounted) return;
         _refreshFromSession();
       }
@@ -423,13 +466,17 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         setState(() {
           _uploadingFolders.remove(item);
         });
-        _loadStateFromRust();
-        ScaffoldMessenger.of(context).showSnackBar(
+        _loadStateFromRust(syncGateway: false);
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        messenger?.clearSnackBars();
+        messenger?.showSnackBar(
           SnackBar(
+            key: const Key('snackbar_folder_create_error'),
             content: Text('Failed to sync folder: $e'),
             backgroundColor: Colors.red,
           ),
         );
+        AppAccessibility.announce(context, 'Failed to sync folder: $e');
       }
     }
   }
@@ -568,10 +615,17 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         setState(() {
           _deletingFolders.remove(deleteItem);
         });
-        _loadStateFromRust();
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(content: Text('Delete folder failed: $e'), backgroundColor: Colors.red),
+        _loadStateFromRust(syncGateway: false);
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        messenger?.clearSnackBars();
+        messenger?.showSnackBar(
+          SnackBar(
+            key: const Key('snackbar_folder_delete_error'),
+            content: Text('Delete folder failed: $e'),
+            backgroundColor: Colors.red,
+          ),
         );
+        AppAccessibility.announce(context, 'Delete folder failed: $e');
       }
     }
   }
@@ -1916,13 +1970,33 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                 ),
               );
             }
+          } else if (mounted) {
+            _loadStateFromRust(syncGateway: false);
+            AppAccessibility.announce(context, 'Failed to remove object ${item.key}');
+            final messenger = ScaffoldMessenger.maybeOf(context);
+            messenger?.clearSnackBars();
+            messenger?.showSnackBar(
+              SnackBar(
+                key: const Key('snackbar_file_delete_error'),
+                content: Text('Failed to remove object "${item.key}".'),
+                backgroundColor: Colors.red,
+              ),
+            );
           }
         }
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(content: Text('Failed to remove object: $e'), backgroundColor: Colors.red),
+        _loadStateFromRust(syncGateway: false);
+        AppAccessibility.announce(context, 'Failed to remove object: $e');
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        messenger?.clearSnackBars();
+        messenger?.showSnackBar(
+          SnackBar(
+            key: const Key('snackbar_file_delete_error'),
+            content: Text('Failed to remove object: $e'),
+            backgroundColor: Colors.red,
+          ),
         );
       }
     }
@@ -2402,7 +2476,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   Widget _buildRefreshButton() {
     void handleRefresh() {
       _pollDatamapsFromGateway();
-      _loadStateFromRust();
+      _loadStateFromRust(syncGateway: true, showSyncErrorSnackBar: true);
       if (mounted) {
         AppAccessibility.announce(context, 'Storage objects refreshed');
       }
@@ -2701,6 +2775,52 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                     ),
                                   ),
                                   const Divider(),
+                                  if (_gatewaySyncError != null)
+                                    Semantics(
+                                      liveRegion: true,
+                                      label: 'Gateway sync failed: $_gatewaySyncError',
+                                      child: Container(
+                                        key: const Key('banner_gateway_sync_error'),
+                                        margin: const EdgeInsets.only(bottom: 12),
+                                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                        decoration: BoxDecoration(
+                                          color: Colors.red.withAlpha(28),
+                                          borderRadius: BorderRadius.circular(8),
+                                          border: Border.all(color: Colors.redAccent),
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            const Icon(Icons.error_outline, color: Colors.redAccent, size: 20),
+                                            const SizedBox(width: 10),
+                                            Expanded(
+                                              child: Text(
+                                                'Gateway sync failed: $_gatewaySyncError',
+                                                key: const Key('text_gateway_sync_error'),
+                                                style: const TextStyle(color: Colors.redAccent, fontSize: 13),
+                                              ),
+                                            ),
+                                            TextButton(
+                                              key: const Key('btn_retry_gateway_sync'),
+                                              onPressed: () => _loadStateFromRust(
+                                                syncGateway: true,
+                                                showSyncErrorSnackBar: true,
+                                              ),
+                                              child: const Text('RETRY'),
+                                            ),
+                                            IconButton(
+                                              key: const Key('btn_dismiss_gateway_sync_error'),
+                                              icon: const Icon(Icons.close, size: 18, color: Colors.redAccent),
+                                              tooltip: 'Dismiss gateway sync error',
+                                              onPressed: () {
+                                                setState(() {
+                                                  _gatewaySyncError = null;
+                                                });
+                                              },
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
 
                                   if (visibleSubfolders.isEmpty &&
                                       _files.isEmpty &&

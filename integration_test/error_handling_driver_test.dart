@@ -151,6 +151,63 @@ void main() {
         throwsA(anything),
       );
 
+      // 6. Gateway Sync & Delete Error Propagation: configure session with unreachable endpoint
+      //    and verify refresh surfaces banner_gateway_sync_error + snackbar_gateway_sync_error,
+      //    and file delete failure surfaces snackbar_file_delete_error while keeping local object intact.
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'driver_protected.bin',
+          sizeBytes: BigInt.from(256),
+          lastModifiedEpochMs: 1700000000000,
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(256),
+        ),
+      );
+      session.updateConfig(
+        config: ConnectionConfig(
+          endpoint: 'http://127.0.0.1:1',
+          tenant: 'driver-tenant',
+          bucket: session.currentBucket(),
+          accessKey: 'AKIA_DRIVER_UNREACHABLE',
+          secretKey: 'SECRET_DRIVER_UNREACHABLE',
+          passphrase: 'MasterVaultPassphrase!2026',
+        ),
+      );
+
+      final refreshBtn = find.byKey(const Key('btn_refresh_objects'));
+      await tester.ensureVisible(refreshBtn);
+      await tester.tap(refreshBtn);
+      for (int i = 0; i < 30; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        if (find.byKey(const Key('snackbar_gateway_sync_error')).evaluate().isNotEmpty) {
+          break;
+        }
+      }
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('banner_gateway_sync_error')), findsOneWidget);
+      expect(find.byKey(const Key('snackbar_gateway_sync_error')), findsOneWidget);
+      expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
+
+      final objOptionsBtn = find.byKey(const Key('btn_object_options_0'));
+      await tester.ensureVisible(objOptionsBtn);
+      await tester.tap(objOptionsBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('menu_item_delete_file')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('btn_confirm_delete_file')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('snackbar_file_delete_error')), findsOneWidget);
+      expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
+      expect(session.listObjects().any((o) => o.key == 'driver_protected.bin'), isTrue);
+
+      // Dismiss gateway sync error banner
+      await tester.tap(find.byKey(const Key('btn_dismiss_gateway_sync_error')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('banner_gateway_sync_error')), findsNothing);
+
       // Verify the app remains completely alive and responsive
       expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
       expect(tester.takeException(), isNull);

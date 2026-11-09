@@ -516,6 +516,92 @@ void main() {
       expect(find.byKey(const Key('menu_item_delete_file')), findsOneWidget);
     });
 
+    testWidgets('Gateway sync and delete failures surface accessible error banners and snackbars without removing local items', (tester) async {
+      final session = S3NomiSession(
+        config: const ConnectionConfig(
+          endpoint: 'http://127.0.0.1:1',
+          tenant: 'err-tenant',
+          bucket: 'err-bucket',
+          accessKey: 'AKIA_TEST_KEY',
+          secretKey: 'SECRET_TEST_KEY',
+          passphrase: 'MasterVaultPassphrase!2026',
+        ),
+      );
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'keep_file.txt',
+          sizeBytes: BigInt.from(256),
+          lastModifiedEpochMs: 1700000000000,
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(256),
+        ),
+      );
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'keep_folder/nested.txt',
+          sizeBytes: BigInt.from(128),
+          lastModifiedEpochMs: 1700000000000,
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(128),
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StorageExplorerView(
+              session: session,
+              onInspectDurability: (_) {},
+            ),
+          ),
+        ),
+      );
+      for (int i = 0; i < 30; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tester.pump(const Duration(milliseconds: 50));
+        if (find.byKey(const Key('banner_gateway_sync_error')).evaluate().isNotEmpty) {
+          break;
+        }
+      }
+
+      // 1. Initial gateway sync failure surfaces banner_gateway_sync_error while preserving local items
+      expect(find.byKey(const Key('banner_gateway_sync_error')), findsOneWidget);
+      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
+      expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
+
+      // 2. Deleting a file when gateway is unreachable surfaces snackbar_file_delete_error and keeps tile_object_0
+      await tester.tap(find.byKey(const Key('tile_object_0')), buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettleAsync();
+      await tester.tap(find.byKey(const Key('menu_item_delete_file')));
+      await tester.pumpAndSettleAsync();
+      await tester.tap(find.byKey(const Key('btn_confirm_delete_file')));
+      await tester.pumpAndSettleAsync();
+
+      expect(find.byKey(const Key('snackbar_file_delete_error')), findsOneWidget);
+      expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
+      expect(session.listObjects().any((o) => o.key == 'keep_file.txt'), isTrue);
+
+      // 3. Deleting a folder when gateway is unreachable surfaces snackbar_folder_delete_error and keeps tile_folder_0
+      await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettleAsync();
+      await tester.tap(find.byKey(const Key('menu_item_delete_folder')));
+      await tester.pumpAndSettleAsync();
+      await tester.tap(find.byKey(const Key('btn_confirm_delete_folder')));
+      for (int i = 0; i < 30; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tester.pump(const Duration(milliseconds: 50));
+        if (find.byKey(const Key('snackbar_folder_delete_error')).evaluate().isNotEmpty) {
+          break;
+        }
+      }
+
+      expect(find.byKey(const Key('snackbar_folder_delete_error')), findsOneWidget);
+      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
+      expect(session.listObjects().any((o) => o.key == 'keep_folder/nested.txt'), isTrue);
+    });
+
     test('Live End-to-End recursive folder download preserves directory tree', () async {
       HttpOverrides.global = null;
       final port = await S3nomiTestFixture.findAvailablePort();

@@ -294,8 +294,8 @@ void main() {
       expect(() => validateBucketName(name: 'vault_1'), returnsNormally);
       expect(() => validateBucketName(name: '__batch__'), throwsA(anything));
       expect(() => validateBucketName(name: '__system__'), throwsA(anything));
-      expect(validLazySession.addBucket(name: '__batch__'), isFalse);
-      expect(validLazySession.addBucket(name: '__system__'), isFalse);
+      expect(() => validLazySession.addBucket(name: '__batch__'), throwsA(anything));
+      expect(() => validLazySession.addBucket(name: '__system__'), throwsA(anything));
       expect(validLazySession.addBucket(name: 'vault_1'), isTrue);
       expect(validLazySession.currentBucket(), equals('vault_1'));
 
@@ -335,9 +335,9 @@ void main() {
       expect(() => validateObjectKey(key: '...'), throwsA(anything));
       expect(() => validateObjectKey(key: '.'), throwsA(anything));
       expect(() => validateObjectKey(key: 'bad\x7fkey.txt'), throwsA(anything));
-      expect(validLazySession.createFolder(folderPath: 'folder/report..v2/'), isFalse);
-      expect(validLazySession.createFolder(folderPath: 'folder/./sub/'), isFalse);
-      expect(validLazySession.createFolder(folderPath: '...'), isFalse);
+      expect(() => validLazySession.createFolder(folderPath: 'folder/report..v2/'), throwsA(anything));
+      expect(() => validLazySession.createFolder(folderPath: 'folder/./sub/'), throwsA(anything));
+      expect(() => validLazySession.createFolder(folderPath: '...'), throwsA(anything));
       await expectLater(
         validLazySession.uploadObject(
           key: 'folder/report..v2.txt',
@@ -484,6 +484,74 @@ void main() {
         reason:
             'All spooled objects and folder markers must transition to real autonomi:// DataMaps via GET /_s3nomi/manifest/{bucket}',
       );
+    });
+
+    test('gateway error propagation: removeObject, createFolder, deleteFolderRemote, deleteRemoteObjects, deleteBucket, and fetchGatewayMetadata surface live s3nomi errors without local state divergence', () async {
+      // Configure a session against the live s3nomi server with invalid credentials so every HTTP call fails with 403 InvalidAccessKeyId
+      final failingSession = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: fixture.credentials.endpoint,
+          tenant: fixture.credentials.tenant,
+          bucket: fixture.credentials.bucket,
+          accessKey: 'NOMI_REVOKED_KEY_FOR_ERROR_PROPAGATION',
+          secretKey: fixture.credentials.secretKey,
+          passphrase: 'MasterVaultPassphrase!2026',
+        ),
+      );
+      expect(failingSession.addBucket(name: 'secondary-err-bucket'), isTrue);
+      expect(failingSession.selectBucket(name: fixture.credentials.bucket), isTrue);
+
+      failingSession.addObject(
+        item: ObjectMetadata(
+          key: 'protected_dir/important.bin',
+          sizeBytes: BigInt.from(512),
+          lastModifiedEpochMs: 1700000000000,
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(512),
+        ),
+      );
+      expect(failingSession.listObjects().length, equals(1));
+
+      // 1. fetchGatewayMetadata must propagate 403 InvalidAccessKeyId instead of swallowing via unwrap_or_default()
+      await expectLater(
+        failingSession.fetchGatewayMetadata(),
+        throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('InvalidAccessKeyId'))),
+      );
+
+      // 2. createFolder must propagate 403 InvalidAccessKeyId and not add a phantom local folder marker
+      expect(
+        () => failingSession.createFolder(folderPath: 'new_remote_folder'),
+        throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('InvalidAccessKeyId'))),
+      );
+      expect(failingSession.listObjects().length, equals(1));
+
+      // 3. removeObject must propagate 403 InvalidAccessKeyId and keep the local object intact
+      expect(
+        () => failingSession.removeObject(index: BigInt.zero),
+        throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('InvalidAccessKeyId'))),
+      );
+      expect(failingSession.listObjects().length, equals(1));
+      expect(failingSession.listObjects().first.key, equals('protected_dir/important.bin'));
+
+      // 4. deleteFolderRemote and deleteRemoteObjects must propagate 403 InvalidAccessKeyId
+      await expectLater(
+        failingSession.deleteFolderRemote(folderPrefix: 'protected_dir/'),
+        throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('InvalidAccessKeyId'))),
+      );
+      await expectLater(
+        failingSession.deleteRemoteObjects(keys: const ['protected_dir/important.bin']),
+        throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('InvalidAccessKeyId'))),
+      );
+      expect(failingSession.listObjects().length, equals(1));
+
+      // 5. deleteBucket must propagate 403 InvalidAccessKeyId and keep the bucket and its objects intact
+      expect(
+        () => failingSession.deleteBucket(name: fixture.credentials.bucket),
+        throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('InvalidAccessKeyId'))),
+      );
+      expect(failingSession.listBuckets(), contains(fixture.credentials.bucket));
+      expect(failingSession.listObjects().length, equals(1));
     });
   });
 }

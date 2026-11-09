@@ -416,23 +416,37 @@ class _MaterialShellState extends State<MaterialShell> {
                   inputFocusNode.requestFocus();
                   return;
                 }
-                Navigator.of(ctx).pop();
-                if (widget.session.addBucket(name: candidate)) {
-                  setState(() {
-                    _inspectingItem = null;
-                    _selectedBucket = widget.session.currentBucket();
-                  });
-                  if (mounted) {
-                    ScaffoldMessenger.of(homeContext)
-                      ..removeCurrentSnackBar()
-                      ..showSnackBar(
-                        SnackBar(
-                          key: const Key('snackbar_bucket_added'),
-                          content: Text('Bucket "$candidate" added'),
-                        ),
-                      );
-                    AppAccessibility.announce(homeContext, 'Bucket $candidate added');
+                try {
+                  final added = widget.session.addBucket(name: candidate);
+                  if (!added) {
+                    setDialogState(() {
+                      errorMessage = 'Bucket "$candidate" already exists';
+                    });
+                    inputFocusNode.requestFocus();
+                    return;
                   }
+                } catch (e) {
+                  setDialogState(() {
+                    errorMessage = e.toString().replaceAll('AnyhowException(', '').replaceAll(')', '');
+                  });
+                  inputFocusNode.requestFocus();
+                  return;
+                }
+                Navigator.of(ctx).pop();
+                setState(() {
+                  _inspectingItem = null;
+                  _selectedBucket = widget.session.currentBucket();
+                });
+                if (mounted) {
+                  ScaffoldMessenger.of(homeContext)
+                    ..removeCurrentSnackBar()
+                    ..showSnackBar(
+                      SnackBar(
+                        key: const Key('snackbar_bucket_added'),
+                        content: Text('Bucket "$candidate" added'),
+                      ),
+                    );
+                  AppAccessibility.announce(homeContext, 'Bucket $candidate added');
                 }
               },
               child: const Text('ADD'),
@@ -461,37 +475,58 @@ class _MaterialShellState extends State<MaterialShell> {
             style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
             onPressed: () {
               Navigator.of(ctx).pop();
-              final deleted = widget.session.deleteBucket(name: bucketName);
-              if (deleted) {
-                final nextBucket = widget.session.currentBucket();
-                setState(() {
-                  _inspectingItem = null;
-                  _selectedBucket = nextBucket;
-                });
-                if (mounted) {
+              try {
+                final deleted = widget.session.deleteBucket(name: bucketName);
+                if (deleted) {
+                  final nextBucket = widget.session.currentBucket();
+                  setState(() {
+                    _inspectingItem = null;
+                    _selectedBucket = nextBucket;
+                  });
+                  if (mounted) {
+                    ScaffoldMessenger.of(homeContext)
+                      ..removeCurrentSnackBar()
+                      ..showSnackBar(
+                        SnackBar(
+                          key: const Key('snackbar_bucket_deleted'),
+                          content: Text('Bucket "$bucketName" deleted'),
+                        ),
+                      );
+                    AppAccessibility.announce(homeContext, 'Bucket $bucketName deleted');
+                  }
+                } else if (mounted) {
                   ScaffoldMessenger.of(homeContext)
                     ..removeCurrentSnackBar()
                     ..showSnackBar(
                       SnackBar(
-                        key: const Key('snackbar_bucket_deleted'),
-                        content: Text('Bucket "$bucketName" deleted'),
+                        key: const Key('snackbar_bucket_delete_error'),
+                        content: Text('Failed to delete bucket "$bucketName" on gateway'),
                       ),
                     );
-                  AppAccessibility.announce(homeContext, 'Bucket $bucketName deleted');
-                }
-              } else if (mounted) {
-                ScaffoldMessenger.of(homeContext)
-                  ..removeCurrentSnackBar()
-                  ..showSnackBar(
-                    SnackBar(
-                      key: const Key('snackbar_bucket_delete_error'),
-                      content: Text('Failed to delete bucket "$bucketName" on gateway'),
-                    ),
+                  AppAccessibility.announce(
+                    homeContext,
+                    'Failed to delete bucket $bucketName on gateway',
                   );
-                AppAccessibility.announce(
-                  homeContext,
-                  'Failed to delete bucket $bucketName on gateway',
-                );
+                }
+              } catch (e) {
+                if (mounted) {
+                  final cleanErr = e
+                      .toString()
+                      .replaceAll('AnyhowException(', '')
+                      .replaceAll(')', '');
+                  ScaffoldMessenger.of(homeContext)
+                    ..removeCurrentSnackBar()
+                    ..showSnackBar(
+                      SnackBar(
+                        key: const Key('snackbar_bucket_delete_error'),
+                        content: Text('Failed to delete bucket "$bucketName": $cleanErr'),
+                      ),
+                    );
+                  AppAccessibility.announce(
+                    homeContext,
+                    'Failed to delete bucket $bucketName: $cleanErr',
+                  );
+                }
               }
             },
             child: const Text('DELETE', style: TextStyle(color: Colors.white)),
