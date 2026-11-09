@@ -1,6 +1,11 @@
 use std::cmp::Ordering;
 use crate::s3_client::S3HttpClient;
 
+#[flutter_rust_bridge::frb(init)]
+pub fn init_app() {
+    flutter_rust_bridge::setup_default_user_utils();
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct ConnectionConfig {
     pub endpoint: String,
@@ -3952,7 +3957,7 @@ mod tests {
             .to_string();
         std::fs::create_dir_all(&run_dir).unwrap();
         let db_file = format!("{}/s3nomi.db", run_dir);
-        std::fs::write(&db_file, b"sqlite dummy database content").unwrap();
+        std::fs::write(&db_file, b"fjall dummy database content").unwrap();
         assert!(std::path::Path::new(&db_file).exists());
 
         let res = shutdown_and_cleanup_local_server(port, 0);
@@ -6300,6 +6305,12 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         for obj in session.list_objects() {
             assert!(obj.data_map.starts_with("autonomi://{\"chunks\":"));
         }
+    }
+
+    #[test]
+    fn test_init_app_is_idempotent() {
+        init_app();
+        init_app();
     }
 }
 

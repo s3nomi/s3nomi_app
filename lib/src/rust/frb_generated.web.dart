@@ -9,7 +9,6 @@
 import 'api/client.dart';
 import 'api/drm.dart';
 import 'api/payload.dart';
-import 'api/simple.dart';
 
 import 'dart:async';
 import 'dart:convert';

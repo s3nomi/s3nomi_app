@@ -108,6 +108,22 @@ mod tests {
             list.iter().any(|f| f.path == "tests/integration_test.rs"),
             "Must contain integration_test.rs"
         );
+        let db_entry = list
+            .iter()
+            .find(|f| f.path == "src/db.rs")
+            .expect("Must contain src/db.rs");
+        assert_eq!(
+            db_entry.summary,
+            "Fjall LSM-tree state database actor and metadata repository"
+        );
+        for entry in &list {
+            assert!(
+                !entry.summary.to_ascii_lowercase().contains("sqlite"),
+                "Vault file summary for {} must not reference legacy SQLite: {}",
+                entry.path,
+                entry.summary
+            );
+        }
     }
 
     #[test]
