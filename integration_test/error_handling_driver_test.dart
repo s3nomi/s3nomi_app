@@ -58,6 +58,28 @@ void main() {
         throwsA(predicate((e) => e.toString().contains('Not connected to an S3nomi gateway'))),
       );
 
+      // 0b. SSRF endpoint filtering (IPv4 link-local, IPv6 link-local/metadata, IPv4-mapped IPv6, unspecified, multicast, alternate IPv4, metadata hostnames)
+      for (final ssrfEndpoint in [
+        'http://169.254.169.254/latest/meta-data/',
+        'http://100.100.100.200/latest/meta-data/',
+        'http://[fe80::1]:8080',
+        'http://[fd00:ec2::254]/latest/meta-data/',
+        'http://[::ffff:169.254.169.254]/latest/meta-data/',
+        'http://0.0.0.0:8080',
+        'http://[::]:8080',
+        'http://224.0.0.1:8080',
+        'http://2852039166/latest',
+        'http://0251.0376.0251.0376/latest',
+        'http://metadata.google.internal/',
+      ]) {
+        expect(
+          () => validateEndpoint(endpoint: ssrfEndpoint),
+          throwsA(predicate((e) => e.toString().contains('Forbidden'))),
+          reason: 'Expected SSRF endpoint "$ssrfEndpoint" to be rejected',
+        );
+        expect(isEndpointSecure(endpoint: ssrfEndpoint), isFalse);
+      }
+
       await tester.pumpWidget(S3nomiApp(session: session));
       await tester.pumpAndSettle();
 

@@ -243,6 +243,35 @@ void main() {
       expect(isEndpointSecure(endpoint: 'http://::1:8080'), isFalse);
       expect(isEndpointSecure(endpoint: 'http://::1'), isFalse);
 
+      // SSRF endpoints (link-local, IPv6 metadata, IPv4-mapped IPv6, unspecified, multicast, alternate IPv4, cloud metadata hostnames)
+      for (final ssrfEndpoint in [
+        'http://169.254.169.254/latest/meta-data/',
+        'https://169.254.170.2/v2/credentials',
+        'http://100.100.100.200/latest/meta-data/',
+        'http://[fe80::1]:8080',
+        'http://[fd00:ec2::254]/latest/meta-data/',
+        'https://[::ffff:169.254.169.254]/',
+        'http://0.0.0.0:8080',
+        'http://[::]:8080',
+        'http://224.0.0.1:8080',
+        'http://[ff02::1]:8080',
+        'http://2852039166/latest',
+        'http://0251.0376.0251.0376/latest',
+        'http://0xa9fea9fe/latest',
+        'http://metadata.google.internal/computeMetadata/v1/',
+      ]) {
+        expect(
+          () => validateEndpoint(endpoint: ssrfEndpoint),
+          throwsA(anything),
+          reason: 'Expected SSRF endpoint "$ssrfEndpoint" to be rejected by validateEndpoint',
+        );
+        expect(
+          isEndpointSecure(endpoint: ssrfEndpoint),
+          isFalse,
+          reason: 'Expected SSRF endpoint "$ssrfEndpoint" to be rejected by isEndpointSecure',
+        );
+      }
+
       final session = S3NomiSession(
         config: mockServer.config(bucket: 'datamap-check-bucket'),
       );
