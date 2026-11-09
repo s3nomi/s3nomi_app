@@ -204,7 +204,7 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
     for (final emptyKey in args.emptyFolderKeys) {
       try {
         final cleanEmptyKey = emptyKey.endsWith('/') ? emptyKey : '$emptyKey/';
-        if (session.createFolder(folderPath: cleanEmptyKey)) {
+        if (await session.createFolder(folderPath: cleanEmptyKey)) {
           final matches = session.listObjects().where((o) => o.key == cleanEmptyKey);
           if (matches.isNotEmpty) {
             final meta = matches.first;

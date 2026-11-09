@@ -2426,7 +2426,6 @@ impl S3nomiSession {
         self.current_bucket.clone()
     }
 
-    #[flutter_rust_bridge::frb(sync)]
     pub fn add_bucket(&mut self, name: String) -> Result<bool, String> {
         let trimmed = name.trim().to_string();
         validate_bucket_name(&trimmed)?;
@@ -2453,7 +2452,6 @@ impl S3nomiSession {
         }
     }
 
-    #[flutter_rust_bridge::frb(sync)]
     pub fn delete_bucket(&mut self, name: String) -> Result<bool, String> {
         let http_client = self.require_http_client()?;
         let trimmed = name.trim();
@@ -2708,7 +2706,6 @@ impl S3nomiSession {
         self.adjust_local_quota_delta(before_local, after_local);
     }
 
-    #[flutter_rust_bridge::frb(sync)]
     pub fn remove_object(&mut self, index: usize) -> Result<bool, String> {
         let http_client = self.require_http_client()?;
         if index < self.objects.len() {
@@ -3019,7 +3016,6 @@ impl S3nomiSession {
         }
     }
 
-    #[flutter_rust_bridge::frb(sync)]
     pub fn create_folder(&mut self, folder_path: String) -> Result<bool, String> {
         let mut clean = folder_path.trim().trim_start_matches('/').to_string();
         if clean.is_empty() {
@@ -3144,8 +3140,7 @@ impl S3nomiSession {
         Some(clean)
     }
 
-    /// Convenience wrapper (not exposed over FFI) running both phases back to back.
-    #[flutter_rust_bridge::frb(ignore)]
+    /// Convenience wrapper running both folder-delete phases back to back on a worker thread.
     pub fn delete_folder(&mut self, folder_prefix: String) -> Result<usize, String> {
         self.delete_folder_remote(folder_prefix.clone())?;
         Ok(self.remove_local_folder(folder_prefix))
@@ -7240,6 +7235,56 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
 
         let _ = std::fs::remove_dir_all(&base_dir);
     }
+
+    #[test]
+    fn test_network_session_methods_use_async_frb_call_mode() {
+        let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let frb_rs = std::fs::read_to_string(manifest_dir.join("src/frb_generated.rs"))
+            .expect("src/frb_generated.rs must exist");
+        let client_dart =
+            std::fs::read_to_string(manifest_dir.join("../lib/src/rust/api/client.dart"))
+                .expect("../lib/src/rust/api/client.dart must exist");
+
+        let sync_dispatch_section = frb_rs
+            .split("fn pde_ffi_dispatcher_sync_impl(")
+            .nth(1)
+            .expect("pde_ffi_dispatcher_sync_impl must exist in frb_generated.rs");
+
+        for method in [
+            "add_bucket",
+            "delete_bucket",
+            "remove_object",
+            "create_folder",
+            "delete_folder",
+        ] {
+            let impl_fn = format!("fn wire__crate__api__client__S3NomiSession_{method}_impl(");
+            let fn_body = frb_rs
+                .split(&impl_fn)
+                .nth(1)
+                .and_then(|rest| rest.split("\nfn ").next())
+                .unwrap_or_else(|| panic!("Missing {impl_fn} in frb_generated.rs"));
+
+            assert!(
+                fn_body.contains("FfiCallMode::Normal"),
+                "{method} must use FfiCallMode::Normal (async worker pool), got:\n{fn_body}"
+            );
+            assert!(
+                !fn_body.contains("FfiCallMode::Sync"),
+                "{method} must not use FfiCallMode::Sync"
+            );
+            assert!(
+                !sync_dispatch_section.contains(&format!("S3NomiSession_{method}_impl")),
+                "{method} must not be registered in pde_ffi_dispatcher_sync_impl"
+            );
+        }
+
+        assert!(client_dart.contains("Future<bool> addBucket({required String name});"));
+        assert!(client_dart.contains("Future<bool> deleteBucket({required String name});"));
+        assert!(client_dart.contains("Future<bool> removeObject({required BigInt index});"));
+        assert!(client_dart.contains("Future<bool> createFolder({required String folderPath});"));
+        assert!(client_dart.contains("Future<BigInt> deleteFolder({required String folderPrefix});"));
+    }
 }
+
 
 

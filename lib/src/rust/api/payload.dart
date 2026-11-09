@@ -10,7 +10,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `has_unencrypted_magic_header`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `fmt`
-// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `effective_entropy_threshold`, `get_data`, `is_encrypted`, `is_envelope_encrypted`
+// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `derive_argon2id_key`, `derive_key_with_salt`, `effective_entropy_threshold`, `generate_salt`, `get_data`, `is_encrypted`, `is_envelope_encrypted`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiPayload>>
 abstract class S3NomiPayload implements RustOpaqueInterface {
@@ -24,11 +24,13 @@ abstract class S3NomiPayload implements RustOpaqueInterface {
   /// Performs in-place ChaCha20-Poly1305 decryption on the buffer.
   void decryptChacha20({required U8Array32 key, required U8Array12 nonce});
 
-  /// Performs zero-knowledge ChaCha20-Poly1305 decryption extracting the prepended 12-byte nonce
+  /// Performs zero-knowledge ChaCha20-Poly1305 decryption using Argon2id key derivation,
+  /// extracting the prepended 16-byte salt and 12-byte nonce (`[16B salt || 12B nonce || ciphertext || 16B tag]`).
   void decryptEnvelope({required String passphrase});
 
-  /// Performs zero-knowledge ChaCha20-Poly1305 decryption using a pre-derived 256-bit key,
-  /// extracting the prepended 12-byte nonce.
+  /// Performs zero-knowledge ChaCha20-Poly1305 envelope decryption using Argon2id,
+  /// extracting the prepended 16-byte salt and 12-byte nonce from
+  /// `[16-byte salt || 12-byte nonce || ciphertext || 16-byte Poly1305 tag]`.
   void decryptEnvelopeWithKey({required U8Array32 key});
 
   /// Performs zero-knowledge ChaCha20-Poly1305 in-place decryption using a key derived
@@ -38,7 +40,7 @@ abstract class S3NomiPayload implements RustOpaqueInterface {
     required U8Array12 nonce,
   });
 
-  /// Derives a cryptographically secure 256-bit AEAD key from a passphrase using BLAKE3 KDF.
+  /// Derives a cryptographically secure 256-bit vault key from a passphrase using Argon2id.
   static U8Array32 deriveKeyFromPassphrase({required String passphrase}) =>
       RustLib.instance.api.crateApiPayloadS3NomiPayloadDeriveKeyFromPassphrase(
         passphrase: passphrase,
@@ -48,11 +50,13 @@ abstract class S3NomiPayload implements RustOpaqueInterface {
   /// Appends the 16-byte Poly1305 MAC tag to the payload.
   void encryptChacha20({required U8Array32 key, required U8Array12 nonce});
 
-  /// Performs zero-knowledge ChaCha20-Poly1305 encryption prepending the 12-byte nonce
+  /// Performs zero-knowledge ChaCha20-Poly1305 encryption using Argon2id key derivation,
+  /// prepending a 16-byte CSPRNG salt and 12-byte CSPRNG nonce (`[16B salt || 12B nonce || ciphertext || 16B tag]`).
   void encryptEnvelope({required String passphrase});
 
-  /// Performs zero-knowledge ChaCha20-Poly1305 encryption using a pre-derived 256-bit key
-  /// and prepending a fresh 12-byte CSPRNG nonce.
+  /// Performs zero-knowledge ChaCha20-Poly1305 envelope encryption using Argon2id with a fresh
+  /// 16-byte CSPRNG salt and 12-byte CSPRNG nonce prepended to the ciphertext:
+  /// `[16-byte salt || 12-byte nonce || ciphertext || 16-byte Poly1305 tag]` (44-byte overhead).
   void encryptEnvelopeWithKey({required U8Array32 key});
 
   /// Performs zero-knowledge ChaCha20-Poly1305 in-place encryption using a key derived

@@ -9,9 +9,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'payload.dart';
 
-// These functions are ignored because they are not marked as `pub`: `adjust_local_quota_delta`, `apply_metrics_status`, `collect_datamap_updates_via_head`, `collect_datamap_updates`, `effective_metrics_token`, `extract_metric_val`, `extract_tenant_metric_bytes`, `extract_tenant_quota_bytes`, `fetch_metrics_into_snapshot`, `http_client`, `is_committed_datamap`, `is_pid_alive`, `local_multi_bucket_used_bytes`, `normalize_folder_prefix`, `normalize_manifest_datamap`, `pid_uses_run_dir`, `require_http_client`, `stream_gateway_objects_inner`, `switch_active_bucket`, `terminate_existing_server_for_dir`, `upload_payload_internal`
+// These functions are ignored because they are not marked as `pub`: `adjust_local_quota_delta`, `apply_metrics_status`, `collect_datamap_updates_via_head`, `collect_datamap_updates`, `effective_metrics_token`, `extract_embedded_ipv4`, `extract_metric_val`, `extract_tenant_metric_bytes`, `extract_tenant_quota_bytes`, `fetch_metrics_into_snapshot`, `http_client`, `is_committed_datamap`, `is_pid_alive`, `local_multi_bucket_used_bytes`, `normalize_folder_prefix`, `normalize_manifest_datamap`, `parse_and_validate_endpoint`, `pid_uses_run_dir`, `prepare_and_canonicalize_download_target`, `require_http_client`, `stream_gateway_objects_inner`, `switch_active_bucket`, `terminate_existing_server_for_dir`, `upload_payload_internal`, `validate_endpoint_domain`, `validate_endpoint_ip`, `validate_endpoint_ipv4`, `validate_endpoint_ipv6`, `verify_no_symlink_components`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `drop`, `drop`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `zeroize`, `zeroize`, `zeroize`, `zeroize`
-// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `delete_folder`, `delete_objects_batch`, `fetch_gateway_snapshot`, `find_s3nomi_binary`, `sync_from_gateway`, `update_pending_datamaps`
+// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `delete_objects_batch`, `fetch_gateway_snapshot`, `find_s3nomi_binary`, `sync_from_gateway`, `update_pending_datamaps`
 
 void validateEndpoint({required String endpoint}) =>
     RustLib.instance.api.crateApiClientValidateEndpoint(endpoint: endpoint);
@@ -126,7 +126,7 @@ Stream<List<ObjectMetadata>> streamGatewayObjects({
 abstract class S3NomiSession implements RustOpaqueInterface {
   AppDesignSystem activeDesignSystem({required String osName});
 
-  bool addBucket({required String name});
+  Future<bool> addBucket({required String name});
 
   void addObject({required ObjectMetadata item});
 
@@ -144,11 +144,14 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// Starts a streamed object sync: resets the set of keys seen remotely.
   void beginObjectSync();
 
-  bool createFolder({required String folderPath});
+  Future<bool> createFolder({required String folderPath});
 
   String currentBucket();
 
-  bool deleteBucket({required String name});
+  Future<bool> deleteBucket({required String name});
+
+  /// Convenience wrapper running both folder-delete phases back to back on a worker thread.
+  Future<BigInt> deleteFolder({required String folderPrefix});
 
   /// Network phase of a folder delete. Takes `&self` so flutter_rust_bridge only
   /// holds a shared read lock while HTTP requests are in flight.
@@ -231,7 +234,7 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// Local-state phase of a batch delete; fast, so the write lock is held briefly.
   BigInt removeLocalObjects({required List<String> keys});
 
-  bool removeObject({required BigInt index});
+  Future<bool> removeObject({required BigInt index});
 
   AppScreenMode resolveScreenLayout({required double widthDp});
 

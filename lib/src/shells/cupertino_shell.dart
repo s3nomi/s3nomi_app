@@ -450,7 +450,7 @@ class _CupertinoShellState extends State<CupertinoShell> {
             CupertinoDialogAction(
               key: const Key('btn_confirm_add_bucket'),
               isDefaultAction: true,
-              onPressed: () {
+              onPressed: () async {
                 final candidate = controller.text.trim();
                 try {
                   validateBucketName(name: candidate);
@@ -469,27 +469,34 @@ class _CupertinoShellState extends State<CupertinoShell> {
                   return;
                 }
                 try {
-                  final added = widget.session.addBucket(name: candidate);
+                  final added = await widget.session.addBucket(name: candidate);
                   if (!added) {
-                    setDialogState(() {
-                      errorMessage = 'Bucket "$candidate" already exists';
-                    });
-                    inputFocusNode.requestFocus();
+                    if (ctx.mounted) {
+                      setDialogState(() {
+                        errorMessage = 'Bucket "$candidate" already exists';
+                      });
+                      inputFocusNode.requestFocus();
+                    }
                     return;
                   }
                 } catch (e) {
-                  setDialogState(() {
-                    errorMessage = e.toString().replaceAll('AnyhowException(', '').replaceAll(')', '');
-                  });
-                  inputFocusNode.requestFocus();
+                  if (ctx.mounted) {
+                    setDialogState(() {
+                      errorMessage = e.toString().replaceAll('AnyhowException(', '').replaceAll(')', '');
+                    });
+                    inputFocusNode.requestFocus();
+                  }
                   return;
                 }
-                Navigator.of(ctx).pop();
+                if (ctx.mounted) {
+                  Navigator.of(ctx).pop();
+                }
+                if (!mounted) return;
                 setState(() {
                   _inspectingItem = null;
                   _selectedBucket = widget.session.currentBucket();
                 });
-                if (mounted) {
+                if (homeContext.mounted) {
                   ScaffoldMessenger.of(homeContext)
                     ..removeCurrentSnackBar()
                     ..showSnackBar(
@@ -525,17 +532,18 @@ class _CupertinoShellState extends State<CupertinoShell> {
           CupertinoDialogAction(
             key: const Key('btn_confirm_delete_bucket'),
             isDestructiveAction: true,
-            onPressed: () {
+            onPressed: () async {
               Navigator.of(ctx).pop();
               try {
-                final deleted = widget.session.deleteBucket(name: bucketName);
+                final deleted = await widget.session.deleteBucket(name: bucketName);
+                if (!mounted) return;
                 if (deleted) {
                   final nextBucket = widget.session.currentBucket();
                   setState(() {
                     _inspectingItem = null;
                     _selectedBucket = nextBucket;
                   });
-                  if (mounted) {
+                  if (homeContext.mounted) {
                     ScaffoldMessenger.of(homeContext)
                       ..removeCurrentSnackBar()
                       ..showSnackBar(
@@ -546,7 +554,7 @@ class _CupertinoShellState extends State<CupertinoShell> {
                       );
                     AppAccessibility.announce(homeContext, 'Bucket $bucketName deleted');
                   }
-                } else if (mounted) {
+                } else if (homeContext.mounted) {
                   ScaffoldMessenger.of(homeContext)
                     ..removeCurrentSnackBar()
                     ..showSnackBar(
@@ -561,7 +569,7 @@ class _CupertinoShellState extends State<CupertinoShell> {
                   );
                 }
               } catch (e) {
-                if (mounted) {
+                if (mounted && homeContext.mounted) {
                   final cleanErr = e
                       .toString()
                       .replaceAll('AnyhowException(', '')

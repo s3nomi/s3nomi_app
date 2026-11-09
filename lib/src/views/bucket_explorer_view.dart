@@ -786,7 +786,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
     // If completely empty directory (0 files anywhere)
     if (fileKeys.isEmpty) {
-      widget.session.createFolder(folderPath: rootFolderKey);
+      await widget.session.createFolder(folderPath: rootFolderKey);
       _loadStateFromRust(syncGateway: false);
       return 0;
     }
@@ -1108,7 +1108,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         if (mounted && widget.session.currentBucket() == initialBucket) {
           for (final emptyKey in emptyFolderKeys) {
             try {
-              widget.session.createFolder(folderPath: emptyKey);
+              await widget.session.createFolder(folderPath: emptyKey);
             } catch (_) {}
           }
         }
@@ -1944,20 +1944,20 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       case 'delete':
         final confirmed = await _confirmDeleteFileDialog(item.key);
         if (confirmed) {
-          _deleteObject(idx);
+          await _deleteObject(idx);
         }
         break;
     }
   }
 
-  void _deleteObject(int index) {
+  Future<void> _deleteObject(int index) async {
     try {
       if (index >= 0 && index < _files.length) {
         final item = _files[index];
         final all = widget.session.listObjects();
         final globalIdx = all.indexWhere((o) => o.key == item.key);
         if (globalIdx >= 0) {
-          final deleted = widget.session.removeObject(index: BigInt.from(globalIdx));
+          final deleted = await widget.session.removeObject(index: BigInt.from(globalIdx));
           if (deleted) {
             _loadStateFromRust();
             if (mounted) {
