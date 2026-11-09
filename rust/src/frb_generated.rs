@@ -905,7 +905,7 @@ fn wire__crate__api__client__S3NomiSession_add_bucket_impl(
             >>::sse_decode(&mut deserializer);
             let api_name = <String>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, ()>((move || {
+            transform_result_sse::<_, String>((move || {
                 let mut api_that_guard = None;
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -920,10 +920,8 @@ fn wire__crate__api__client__S3NomiSession_add_bucket_impl(
                     }
                 }
                 let mut api_that_guard = api_that_guard.unwrap();
-                let output_ok = Ok::<_, ()>(crate::api::client::S3nomiSession::add_bucket(
-                    &mut *api_that_guard,
-                    api_name,
-                ))?;
+                let output_ok =
+                    crate::api::client::S3nomiSession::add_bucket(&mut *api_that_guard, api_name)?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -1205,7 +1203,7 @@ fn wire__crate__api__client__S3NomiSession_create_folder_impl(
             >>::sse_decode(&mut deserializer);
             let api_folder_path = <String>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, ()>((move || {
+            transform_result_sse::<_, String>((move || {
                 let mut api_that_guard = None;
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -1220,10 +1218,10 @@ fn wire__crate__api__client__S3NomiSession_create_folder_impl(
                     }
                 }
                 let mut api_that_guard = api_that_guard.unwrap();
-                let output_ok = Ok::<_, ()>(crate::api::client::S3nomiSession::create_folder(
+                let output_ok = crate::api::client::S3nomiSession::create_folder(
                     &mut *api_that_guard,
                     api_folder_path,
-                ))?;
+                )?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -1303,7 +1301,7 @@ fn wire__crate__api__client__S3NomiSession_delete_bucket_impl(
             >>::sse_decode(&mut deserializer);
             let api_name = <String>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, ()>((move || {
+            transform_result_sse::<_, String>((move || {
                 let mut api_that_guard = None;
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -1318,10 +1316,10 @@ fn wire__crate__api__client__S3NomiSession_delete_bucket_impl(
                     }
                 }
                 let mut api_that_guard = api_that_guard.unwrap();
-                let output_ok = Ok::<_, ()>(crate::api::client::S3nomiSession::delete_bucket(
+                let output_ok = crate::api::client::S3nomiSession::delete_bucket(
                     &mut *api_that_guard,
                     api_name,
-                ))?;
+                )?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -1355,7 +1353,7 @@ fn wire__crate__api__client__S3NomiSession_delete_folder_remote_impl(
             let api_folder_prefix = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, ()>((move || {
+                transform_result_sse::<_, String>((move || {
                     let mut api_that_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -1370,12 +1368,10 @@ fn wire__crate__api__client__S3NomiSession_delete_folder_remote_impl(
                         }
                     }
                     let api_that_guard = api_that_guard.unwrap();
-                    let output_ok = Ok::<_, ()>({
-                        crate::api::client::S3nomiSession::delete_folder_remote(
-                            &*api_that_guard,
-                            api_folder_prefix,
-                        );
-                    })?;
+                    let output_ok = crate::api::client::S3nomiSession::delete_folder_remote(
+                        &*api_that_guard,
+                        api_folder_prefix,
+                    )?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -1410,7 +1406,7 @@ fn wire__crate__api__client__S3NomiSession_delete_remote_objects_impl(
             let api_keys = <Vec<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, ()>((move || {
+                transform_result_sse::<_, String>((move || {
                     let mut api_that_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -1425,12 +1421,10 @@ fn wire__crate__api__client__S3NomiSession_delete_remote_objects_impl(
                         }
                     }
                     let api_that_guard = api_that_guard.unwrap();
-                    let output_ok = Ok::<_, ()>({
-                        crate::api::client::S3nomiSession::delete_remote_objects(
-                            &*api_that_guard,
-                            api_keys,
-                        );
-                    })?;
+                    let output_ok = crate::api::client::S3nomiSession::delete_remote_objects(
+                        &*api_that_guard,
+                        api_keys,
+                    )?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -2598,7 +2592,7 @@ fn wire__crate__api__client__S3NomiSession_remove_object_impl(
             >>::sse_decode(&mut deserializer);
             let api_index = <usize>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, ()>((move || {
+            transform_result_sse::<_, String>((move || {
                 let mut api_that_guard = None;
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -2613,10 +2607,10 @@ fn wire__crate__api__client__S3NomiSession_remove_object_impl(
                     }
                 }
                 let mut api_that_guard = api_that_guard.unwrap();
-                let output_ok = Ok::<_, ()>(crate::api::client::S3nomiSession::remove_object(
+                let output_ok = crate::api::client::S3nomiSession::remove_object(
                     &mut *api_that_guard,
                     api_index,
-                ))?;
+                )?;
                 std::result::Result::Ok(output_ok)
             })())
         },

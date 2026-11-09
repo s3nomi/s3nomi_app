@@ -1930,17 +1930,18 @@ impl S3nomiSession {
     }
 
     #[flutter_rust_bridge::frb(sync)]
-    pub fn add_bucket(&mut self, name: String) -> bool {
+    pub fn add_bucket(&mut self, name: String) -> Result<bool, String> {
         let trimmed = name.trim().to_string();
-        if trimmed.is_empty() || self.buckets.contains(&trimmed) || validate_bucket_name(&trimmed).is_err() {
-            false
+        validate_bucket_name(&trimmed)?;
+        if self.buckets.contains(&trimmed) {
+            Ok(false)
         } else {
             // s3nomi provisions buckets lazily on the first object write (PutObject);
             // PUT /{bucket} (CreateBucket) is not supported and returns 501 NotImplemented.
             self.deleted_buckets.remove(&trimmed);
             self.buckets.push(trimmed.clone());
             self.switch_active_bucket(trimmed);
-            true
+            Ok(true)
         }
     }
 
@@ -1956,10 +1957,10 @@ impl S3nomiSession {
     }
 
     #[flutter_rust_bridge::frb(sync)]
-    pub fn delete_bucket(&mut self, name: String) -> bool {
+    pub fn delete_bucket(&mut self, name: String) -> Result<bool, String> {
         let trimmed = name.trim();
         if self.buckets.len() <= 1 {
-            return false;
+            return Ok(false);
         }
         if let Some(pos) = self.buckets.iter().position(|b| b == trimmed) {
             let local_keys: Vec<String> = if self.current_bucket == trimmed {
@@ -1975,13 +1976,13 @@ impl S3nomiSession {
                 self.config.access_key.clone(),
                 self.config.secret_key.clone(),
             );
-            if http_client.is_configured() && is_endpoint_secure(&self.config.endpoint) {
-                if http_client
-                    .delete_all_objects_in_bucket(trimmed, &local_keys)
-                    .is_err()
-                {
-                    return false;
+            if http_client.is_configured() {
+                if !is_endpoint_secure(&self.config.endpoint) {
+                    return Err(
+                        "Gateway endpoint is not secure (HTTPS or loopback required)".to_string(),
+                    );
                 }
+                http_client.delete_all_objects_in_bucket(trimmed, &local_keys)?;
             }
             let before_local = self.local_multi_bucket_used_bytes();
             self.deleted_buckets.insert(trimmed.to_string());
@@ -2003,9 +2004,9 @@ impl S3nomiSession {
             }
             let after_local = self.local_multi_bucket_used_bytes();
             self.adjust_local_quota_delta(before_local, after_local);
-            true
+            Ok(true)
         } else {
-            false
+            Ok(false)
         }
     }
 
@@ -2177,7 +2178,7 @@ impl S3nomiSession {
     }
 
     #[flutter_rust_bridge::frb(sync)]
-    pub fn remove_object(&mut self, index: usize) -> bool {
+    pub fn remove_object(&mut self, index: usize) -> Result<bool, String> {
         if index < self.objects.len() {
             let key = self.objects[index].key.clone();
             let http_client = S3HttpClient::new(
@@ -2185,16 +2186,26 @@ impl S3nomiSession {
                 self.config.access_key.clone(),
                 self.config.secret_key.clone(),
             );
-            if http_client.is_configured() && is_endpoint_secure(&self.config.endpoint) {
-                let _ = http_client.delete_object(&self.current_bucket, &key);
+            if http_client.is_configured() {
+                if !is_endpoint_secure(&self.config.endpoint) {
+                    return Err(
+                        "Gateway endpoint is not secure (HTTPS or loopback required)".to_string(),
+                    );
+                }
+                http_client.delete_object(&self.current_bucket, &key)?;
             }
             let before_local = self.local_multi_bucket_used_bytes();
-            self.objects.remove(index);
+            let removed = self.objects.remove(index);
             let after_local = self.local_multi_bucket_used_bytes();
             self.adjust_local_quota_delta(before_local, after_local);
-            true
+            if !Self::is_committed_datamap(&removed.data_map) {
+                if let Some(pending) = self.pending_uploads {
+                    self.pending_uploads = Some(pending.saturating_sub(1));
+                }
+            }
+            Ok(true)
         } else {
-            false
+            Ok(false)
         }
     }
 
@@ -2215,13 +2226,19 @@ impl S3nomiSession {
             self.config.access_key.clone(),
             self.config.secret_key.clone(),
         );
-        if !http_client.is_configured() || !is_endpoint_secure(&self.config.endpoint) {
+        if !http_client.is_configured() {
             return Ok(GatewaySnapshot::default());
         }
+        if !is_endpoint_secure(&self.config.endpoint) {
+            return Err("Gateway endpoint is not secure (HTTPS or loopback required)".to_string());
+        }
 
-        let buckets = http_client.list_buckets().unwrap_or_default();
-        let (objects, objects_listed) = match http_client.list_objects(&self.current_bucket, "") {
-            Ok(records) => (
+        let buckets = http_client.list_buckets()?;
+        let (objects, objects_listed) = if self.current_bucket.trim().is_empty() {
+            (Vec::new(), false)
+        } else {
+            let records = http_client.list_objects(&self.current_bucket, "")?;
+            (
                 records
                     .into_iter()
                     .map(|rec| ObjectMetadata {
@@ -2234,8 +2251,7 @@ impl S3nomiSession {
                     })
                     .collect(),
                 true,
-            ),
-            Err(_) => (Vec::new(), false),
+            )
         };
         let datamap_updates = self.collect_datamap_updates(&http_client);
 
@@ -2353,11 +2369,14 @@ impl S3nomiSession {
             self.config.access_key.clone(),
             self.config.secret_key.clone(),
         );
-        if !http_client.is_configured() || !is_endpoint_secure(&self.config.endpoint) {
+        if !http_client.is_configured() {
             return Ok(GatewaySnapshot::default());
         }
+        if !is_endpoint_secure(&self.config.endpoint) {
+            return Err("Gateway endpoint is not secure (HTTPS or loopback required)".to_string());
+        }
         let mut snapshot = GatewaySnapshot {
-            buckets: http_client.list_buckets().unwrap_or_default(),
+            buckets: http_client.list_buckets()?,
             objects: Vec::new(),
             objects_listed: false,
             datamap_updates: self.collect_datamap_updates(&http_client),
@@ -2501,19 +2520,17 @@ impl S3nomiSession {
     }
 
     #[flutter_rust_bridge::frb(sync)]
-    pub fn create_folder(&mut self, folder_path: String) -> bool {
+    pub fn create_folder(&mut self, folder_path: String) -> Result<bool, String> {
         let mut clean = folder_path.trim().trim_start_matches('/').to_string();
         if clean.is_empty() {
-            return false;
+            return Err("Folder path cannot be empty".to_string());
         }
         if !clean.ends_with('/') {
             clean.push('/');
         }
-        if validate_object_key(&clean).is_err() {
-            return false;
-        }
+        validate_object_key(&clean)?;
         if self.objects.iter().any(|o| o.key == clean) {
-            return false;
+            return Ok(false);
         }
 
         let http_client = S3HttpClient::new(
@@ -2522,17 +2539,17 @@ impl S3nomiSession {
             self.config.secret_key.clone(),
         );
 
-        let data_map = if http_client.is_configured() && is_endpoint_secure(&self.config.endpoint) {
-            match http_client.put_object(&self.current_bucket, &clean, Vec::new(), false) {
-                Ok(res) => {
-                    if res.data_map.is_empty() {
-                        "spooled".to_string()
-                    } else {
-                        res.data_map
-                    }
-                }
-                // Don't fake a local marker if the gateway rejected/failed the write.
-                Err(_) => return false,
+        let data_map = if http_client.is_configured() {
+            if !is_endpoint_secure(&self.config.endpoint) {
+                return Err(
+                    "Gateway endpoint is not secure (HTTPS or loopback required)".to_string(),
+                );
+            }
+            let res = http_client.put_object(&self.current_bucket, &clean, Vec::new(), false)?;
+            if res.data_map.is_empty() {
+                "spooled".to_string()
+            } else {
+                res.data_map
             }
         } else {
             "spooled".to_string()
@@ -2550,22 +2567,22 @@ impl S3nomiSession {
             file_length: 0,
         };
         self.objects.push(folder_marker);
-        true
+        Ok(true)
     }
 
     /// Convenience wrapper (not exposed over FFI) running both phases back to back.
     #[flutter_rust_bridge::frb(ignore)]
-    pub fn delete_objects_batch(&mut self, keys: Vec<String>) -> usize {
-        self.delete_remote_objects(keys.clone());
-        self.remove_local_objects(keys)
+    pub fn delete_objects_batch(&mut self, keys: Vec<String>) -> Result<usize, String> {
+        self.delete_remote_objects(keys.clone())?;
+        Ok(self.remove_local_objects(keys))
     }
 
     /// Network phase of a batch delete. Takes `&self` so flutter_rust_bridge only
     /// holds a shared read lock while HTTP requests are in flight, keeping other
     /// session reads (theme, listings) responsive.
-    pub fn delete_remote_objects(&self, keys: Vec<String>) {
+    pub fn delete_remote_objects(&self, keys: Vec<String>) -> Result<(), String> {
         if keys.is_empty() {
-            return;
+            return Ok(());
         }
 
         let http_client = std::sync::Arc::new(S3HttpClient::new(
@@ -2574,36 +2591,55 @@ impl S3nomiSession {
             self.config.secret_key.clone(),
         ));
 
-        let current_bucket = self.current_bucket.clone();
-        let is_configured = http_client.is_configured() && is_endpoint_secure(&self.config.endpoint);
+        if !http_client.is_configured() {
+            return Ok(());
+        }
+        if !is_endpoint_secure(&self.config.endpoint) {
+            return Err("Gateway endpoint is not secure (HTTPS or loopback required)".to_string());
+        }
 
-        if is_configured {
-            use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
-            // Bounded worker pool: at most 16 workers, created once per call,
-            // each pulling the next key from a shared counter.
-            const MAX_WORKERS: usize = 16;
-            let workers = keys.len().min(MAX_WORKERS);
-            let next = AtomicUsize::new(0);
-            let keys_ref = &keys;
-            let client_ref = &http_client;
-            let bucket_ref = &current_bucket;
-            std::thread::scope(|scope| {
-                for _ in 0..workers {
-                    scope.spawn(|| loop {
-                        let i = next.fetch_add(1, AtomicOrdering::Relaxed);
-                        match keys_ref.get(i) {
-                            Some(k) => {
-                                let clean_k = k.trim().trim_start_matches('/');
-                                if !clean_k.is_empty() {
-                                    let _ = client_ref.delete_object(bucket_ref, clean_k);
+        let current_bucket = self.current_bucket.clone();
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+        // Bounded worker pool: at most 16 workers, created once per call,
+        // each pulling the next key from a shared counter.
+        const MAX_WORKERS: usize = 16;
+        let workers = keys.len().min(MAX_WORKERS);
+        let next = AtomicUsize::new(0);
+        let first_err: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        let keys_ref = &keys;
+        let client_ref = &http_client;
+        let bucket_ref = &current_bucket;
+        let err_ref = &first_err;
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| loop {
+                    if err_ref.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+                        break;
+                    }
+                    let i = next.fetch_add(1, AtomicOrdering::Relaxed);
+                    match keys_ref.get(i) {
+                        Some(k) => {
+                            let clean_k = k.trim().trim_start_matches('/');
+                            if !clean_k.is_empty() {
+                                if let Err(e) = client_ref.delete_object(bucket_ref, clean_k) {
+                                    let mut guard = err_ref.lock().unwrap_or_else(|e| e.into_inner());
+                                    if guard.is_none() {
+                                        *guard = Some(e);
+                                    }
+                                    break;
                                 }
                             }
-                            None => break,
                         }
-                    });
-                }
-            });
+                        None => break,
+                    }
+                });
+            }
+        });
+
+        if let Some(err) = first_err.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            return Err(err);
         }
+        Ok(())
     }
 
     /// Local-state phase of a batch delete; fast, so the write lock is held briefly.
@@ -2636,16 +2672,16 @@ impl S3nomiSession {
 
     /// Convenience wrapper (not exposed over FFI) running both phases back to back.
     #[flutter_rust_bridge::frb(ignore)]
-    pub fn delete_folder(&mut self, folder_prefix: String) -> usize {
-        self.delete_folder_remote(folder_prefix.clone());
-        self.remove_local_folder(folder_prefix)
+    pub fn delete_folder(&mut self, folder_prefix: String) -> Result<usize, String> {
+        self.delete_folder_remote(folder_prefix.clone())?;
+        Ok(self.remove_local_folder(folder_prefix))
     }
 
     /// Network phase of a folder delete. Takes `&self` so flutter_rust_bridge only
     /// holds a shared read lock while HTTP requests are in flight.
-    pub fn delete_folder_remote(&self, folder_prefix: String) {
+    pub fn delete_folder_remote(&self, folder_prefix: String) -> Result<(), String> {
         let Some(clean) = Self::normalize_folder_prefix(&folder_prefix) else {
-            return;
+            return Ok(());
         };
 
         let mut keys_to_delete: Vec<String> = self
@@ -2659,7 +2695,7 @@ impl S3nomiSession {
             keys_to_delete.push(clean);
         }
 
-        self.delete_remote_objects(keys_to_delete);
+        self.delete_remote_objects(keys_to_delete)
     }
 
     /// Local-state phase of a folder delete; fast, so the write lock is held briefly.
@@ -2805,14 +2841,14 @@ mod tests {
         assert_eq!(session.get_config().bucket, "custom-init");
 
         // Add valid bucket
-        assert!(session.add_bucket("vault-2".to_string()));
+        assert!(session.add_bucket("vault-2".to_string()).unwrap());
         assert_eq!(session.current_bucket(), "vault-2");
 
         // Duplicate bucket
-        assert!(!session.add_bucket("vault-2".to_string()));
+        assert!(!session.add_bucket("vault-2".to_string()).unwrap());
 
         // Empty bucket
-        assert!(!session.add_bucket("   ".to_string()));
+        assert!(session.add_bucket("   ".to_string()).is_err());
 
         // Select bucket branches
         assert!(session.select_bucket("custom-init".to_string()));
@@ -2860,8 +2896,8 @@ mod tests {
         assert_eq!(quota.used_bytes, 1024);
 
         // Remove object branches
-        assert!(session.remove_object(0));
-        assert!(!session.remove_object(999));
+        assert!(session.remove_object(0).unwrap());
+        assert!(!session.remove_object(999).unwrap());
 
         // Quota info with empty objects
         let empty_quota = session.get_quota_info();
@@ -2954,29 +2990,29 @@ mod tests {
         cfg.bucket = "test-bucket".to_string();
         let mut session = S3nomiSession::new(cfg);
         // Initially 1 bucket: cannot delete sole bucket
-        assert!(!session.delete_bucket("test-bucket".to_string()));
+        assert!(!session.delete_bucket("test-bucket".to_string()).unwrap());
         assert_eq!(session.list_buckets().len(), 1);
 
         // Add 2 more buckets
-        assert!(session.add_bucket("backup-bucket".to_string()));
-        assert!(session.add_bucket("archive-bucket".to_string()));
+        assert!(session.add_bucket("backup-bucket".to_string()).unwrap());
+        assert!(session.add_bucket("archive-bucket".to_string()).unwrap());
         assert_eq!(session.current_bucket(), "archive-bucket");
 
         // Try deleting non-existent bucket
-        assert!(!session.delete_bucket("unknown-bucket".to_string()));
+        assert!(!session.delete_bucket("unknown-bucket".to_string()).unwrap());
 
         // Delete active bucket -> falls back to buckets[0]
-        assert!(session.delete_bucket("archive-bucket".to_string()));
+        assert!(session.delete_bucket("archive-bucket".to_string()).unwrap());
         assert_eq!(session.current_bucket(), "test-bucket");
         assert_eq!(session.list_buckets().len(), 2);
 
         // Delete non-active bucket
-        assert!(session.delete_bucket("backup-bucket".to_string()));
+        assert!(session.delete_bucket("backup-bucket".to_string()).unwrap());
         assert_eq!(session.list_buckets().len(), 1);
         assert_eq!(session.current_bucket(), "test-bucket");
 
         // Now cannot delete again
-        assert!(!session.delete_bucket("test-bucket".to_string()));
+        assert!(!session.delete_bucket("test-bucket".to_string()).unwrap());
     }
 
     #[test]
@@ -3196,12 +3232,12 @@ mod tests {
 
         // add_bucket integration with s3nomi bucket naming rules
         let mut session = S3nomiSession::new(ConnectionConfig::default_config());
-        assert!(session.add_bucket("b_test".to_string()));
-        assert!(session.add_bucket("vault_1".to_string()));
-        assert!(!session.add_bucket("__batch__".to_string()));
-        assert!(!session.add_bucket("__system__".to_string()));
-        assert!(!session.add_bucket("bad/bucket".to_string()));
-        assert!(!session.add_bucket("..".to_string()));
+        assert!(session.add_bucket("b_test".to_string()).unwrap());
+        assert!(session.add_bucket("vault_1".to_string()).unwrap());
+        assert!(session.add_bucket("__batch__".to_string()).is_err());
+        assert!(session.add_bucket("__system__".to_string()).is_err());
+        assert!(session.add_bucket("bad/bucket".to_string()).is_err());
+        assert!(session.add_bucket("..".to_string()).is_err());
     }
 
     #[test]
@@ -3242,14 +3278,14 @@ mod tests {
 
         // create_folder enforces s3nomi object key rules
         let mut session = S3nomiSession::new(ConnectionConfig::default_config());
-        assert!(session.create_folder("valid_folder".to_string()));
-        assert!(!session.create_folder(".".to_string()));
-        assert!(!session.create_folder("..".to_string()));
-        assert!(!session.create_folder("...".to_string()));
-        assert!(!session.create_folder("sub/./dir".to_string()));
-        assert!(!session.create_folder("sub/../dir".to_string()));
-        assert!(!session.create_folder("report..v2".to_string()));
-        assert!(!session.create_folder("bad\x7ffolder".to_string()));
+        assert!(session.create_folder("valid_folder".to_string()).unwrap());
+        assert!(session.create_folder(".".to_string()).is_err());
+        assert!(session.create_folder("..".to_string()).is_err());
+        assert!(session.create_folder("...".to_string()).is_err());
+        assert!(session.create_folder("sub/./dir".to_string()).is_err());
+        assert!(session.create_folder("sub/../dir".to_string()).is_err());
+        assert!(session.create_folder("report..v2".to_string()).is_err());
+        assert!(session.create_folder("bad\x7ffolder".to_string()).is_err());
     }
 
     #[test]
@@ -3610,10 +3646,10 @@ mod tests {
         assert_eq!(meta_file.get_display_name("".to_string()), "documents/report.pdf");
 
         let mut session = S3nomiSession::new(ConnectionConfig::default_config());
-        assert!(session.create_folder("docs".to_string()));
-        assert!(!session.create_folder("docs".to_string())); // duplicate returns false
-        assert!(!session.create_folder("".to_string())); // empty returns false
-        assert!(!session.create_folder("bad\0name".to_string())); // invalid key returns false
+        assert!(session.create_folder("docs".to_string()).unwrap());
+        assert!(!session.create_folder("docs".to_string()).unwrap()); // duplicate returns Ok(false)
+        assert!(session.create_folder("".to_string()).is_err()); // empty returns Err
+        assert!(session.create_folder("bad\0name".to_string()).is_err()); // invalid key returns Err
 
         session.add_object(meta_file);
         session.add_object(ObjectMetadata {
@@ -3660,8 +3696,8 @@ mod tests {
         assert_eq!(sub_listing.files[0].key, "docs/subfolder/archive.tar.gz");
 
         // Test delete folder
-        assert_eq!(session.delete_folder("".to_string()), 0);
-        let deleted = session.delete_folder("docs".to_string());
+        assert_eq!(session.delete_folder("".to_string()).unwrap(), 0);
+        let deleted = session.delete_folder("docs".to_string()).unwrap();
         assert_eq!(deleted, 2); // docs/ marker and docs/subfolder/archive.tar.gz
         let after_delete = session.list_folders_and_files("".to_string());
         assert!(!after_delete.subfolders.contains(&"docs/".to_string()));
@@ -3763,11 +3799,11 @@ mod tests {
         assert!(session.list_buckets().contains(&"remote-b".to_string()));
 
         // remove_object with live delete
-        assert!(session.remove_object(0));
+        assert!(session.remove_object(0).unwrap());
 
         // add_bucket and delete_bucket with live S3
-        assert!(session.add_bucket("network-b".to_string()));
-        assert!(session.delete_bucket("network-b".to_string()));
+        assert!(session.add_bucket("network-b".to_string()).unwrap());
+        assert!(session.delete_bucket("network-b".to_string()).unwrap());
 
         // delete_folder with live S3
         let folder_item = ObjectMetadata {
@@ -3779,7 +3815,7 @@ mod tests {
             file_length: 100,
         };
         session.add_object(folder_item);
-        let del_cnt = session.delete_folder("net_folder".to_string());
+        let del_cnt = session.delete_folder("net_folder".to_string()).unwrap();
         assert_eq!(del_cnt, 1);
     }
 
@@ -4061,11 +4097,11 @@ mod tests {
         assert!(session.download_object_to_downloads_folder("".into()).is_err());
 
         // remove_object in-bounds calls gateway delete and removes from list
-        assert!(session.remove_object(0));
+        assert!(session.remove_object(0).unwrap());
         assert_eq!(session.list_objects().len(), 0);
 
         // remove_object out-of-bounds returns false
-        assert!(!session.remove_object(999));
+        assert!(!session.remove_object(999).unwrap());
     }
 
     #[test]
@@ -4135,12 +4171,12 @@ mod tests {
             ..ConnectionConfig::default_config()
         });
 
-        // Gateway error: no phantom folder in the local cache.
-        assert!(!session.create_folder("docs".into()));
+        // Gateway error: returns Err and leaves no phantom folder in the local cache.
+        assert!(session.create_folder("docs".into()).is_err());
         assert!(session.list_objects().is_empty());
 
         // Gateway success: folder is recorded.
-        assert!(session.create_folder("docs".into()));
+        assert!(session.create_folder("docs".into()).unwrap());
         assert_eq!(session.list_objects().len(), 1);
         assert_eq!(session.list_objects()[0].key, "docs/");
     }
@@ -4179,9 +4215,9 @@ mod tests {
         assert_eq!(session.finish_object_sync(true), 2);
 
         // Switching buckets mid-sync must isolate per-bucket state, ignore incoming pages from the old bucket, and skip pruning.
-        session.add_bucket("first-bucket".into());
+        session.add_bucket("first-bucket".into()).unwrap();
         assert!(session.list_objects().is_empty());
-        session.add_bucket("second-bucket".into());
+        session.add_bucket("second-bucket".into()).unwrap();
         session.add_object(obj("b2-keep-1", 10));
         session.add_object(obj("b2-keep-2", 20));
         assert_eq!(session.list_objects().len(), 2);
@@ -4212,13 +4248,13 @@ mod tests {
             ..ConnectionConfig::default_config()
         });
         session.add_object(obj("alpha_doc.txt", 100));
-        session.create_folder("alpha_dir".into());
+        session.create_folder("alpha_dir".into()).unwrap();
         assert_eq!(session.list_objects().len(), 2);
         assert_eq!(session.get_quota_info().used_bytes, 100);
         assert_eq!(session.list_folders_and_files("".into()).subfolders, vec!["alpha_dir/"]);
 
         // 1. Adding a new bucket switches to it with an empty object list while preserving multi-bucket tenant quota.
-        assert!(session.add_bucket("bucket-beta".into()));
+        assert!(session.add_bucket("bucket-beta".into()).unwrap());
         assert_eq!(session.current_bucket(), "bucket-beta");
         assert!(session.list_objects().is_empty());
         assert_eq!(session.get_quota_info().used_bytes, 100);
@@ -4248,18 +4284,18 @@ mod tests {
         assert_eq!(session.get_quota_info().used_bytes, 400);
 
         // 4. Deleting an inactive bucket (bucket-beta) purges its cached objects and subtracts its bytes from tenant quota.
-        assert!(session.delete_bucket("bucket-beta".into()));
+        assert!(session.delete_bucket("bucket-beta".into()).unwrap());
         assert_eq!(session.current_bucket(), "bucket-gamma");
         assert_eq!(session.list_objects().len(), 1);
         assert_eq!(session.get_quota_info().used_bytes, 150);
         // Re-adding bucket-beta starts fresh with 0 objects.
-        assert!(session.add_bucket("bucket-beta".into()));
+        assert!(session.add_bucket("bucket-beta".into()).unwrap());
         assert!(session.list_objects().is_empty());
 
         // 5. Deleting the active bucket (bucket-beta) purges its objects and restores the first remaining bucket (bucket-alpha).
         session.add_object(obj("beta_temp.bin", 999));
         assert_eq!(session.get_quota_info().used_bytes, 1149);
-        assert!(session.delete_bucket("bucket-beta".into()));
+        assert!(session.delete_bucket("bucket-beta".into()).unwrap());
         assert_eq!(session.current_bucket(), "bucket-alpha");
         assert_eq!(session.list_objects().len(), 2);
         assert_eq!(session.get_quota_info().used_bytes, 150);
@@ -4376,11 +4412,11 @@ mod tests {
         assert!(session.put_object_sync("bad\0key".into(), 10, "hash".into()).is_err());
 
         // Bucket mutations keep config.bucket synchronized with current_bucket
-        assert!(session.add_bucket("  alpha-vault  ".into()));
+        assert!(session.add_bucket("  alpha-vault  ".into()).unwrap());
         assert_eq!(session.current_bucket(), "alpha-vault");
         assert_eq!(session.get_config().bucket, "alpha-vault");
 
-        assert!(session.add_bucket("beta-vault".into()));
+        assert!(session.add_bucket("beta-vault".into()).unwrap());
         assert_eq!(session.current_bucket(), "beta-vault");
         assert_eq!(session.get_config().bucket, "beta-vault");
 
@@ -4388,7 +4424,7 @@ mod tests {
         assert_eq!(session.current_bucket(), "alpha-vault");
         assert_eq!(session.get_config().bucket, "alpha-vault");
 
-        assert!(session.delete_bucket("alpha-vault".into()));
+        assert!(session.delete_bucket("alpha-vault".into()).unwrap());
         assert_eq!(session.current_bucket(), "beta-vault");
         assert_eq!(session.current_bucket(), session.get_config().bucket);
 
@@ -4994,7 +5030,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         });
 
         // 1. add_bucket must be purely lazy and make 0 HTTP calls (never PUT /{bucket}).
-        assert!(session.add_bucket("unmaterialized-bucket".into()));
+        assert!(session.add_bucket("unmaterialized-bucket".into()).unwrap());
         assert_eq!(session.current_bucket(), "unmaterialized-bucket");
         assert!(request_log.lock().unwrap().is_empty());
 
@@ -5015,7 +5051,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         assert!(session.list_objects().is_empty());
 
         // 3. Deleting an unmaterialized bucket succeeds after checking ListObjectsV2 (404 -> 0 objects).
-        assert!(session.delete_bucket("unmaterialized-bucket".into()));
+        assert!(session.delete_bucket("unmaterialized-bucket".into()).unwrap());
         assert!(!session.list_buckets().contains(&"unmaterialized-bucket".to_string()));
 
         // 4. Switch to lazy-bucket and add a local object; simulate gateway failure during delete_bucket.
@@ -5029,13 +5065,13 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             file_length: 64,
         });
         *fail_delete.lock().unwrap() = true;
-        assert!(!session.delete_bucket("lazy-bucket".into()));
+        assert!(session.delete_bucket("lazy-bucket".into()).is_err());
         assert_eq!(session.current_bucket(), "lazy-bucket");
         assert_eq!(session.list_objects().len(), 1);
 
         // 5. Now allow delete_object to succeed: delete_bucket purges both remote_only.bin and local_cached.bin.
         *fail_delete.lock().unwrap() = false;
-        assert!(session.delete_bucket("lazy-bucket".into()));
+        assert!(session.delete_bucket("lazy-bucket".into()).unwrap());
         assert_eq!(session.current_bucket(), "primary-bucket");
         assert!(!session.list_buckets().contains(&"lazy-bucket".to_string()));
 
@@ -5047,7 +5083,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         });
         assert!(!session.list_buckets().contains(&"lazy-bucket".to_string()));
 
-        assert!(session.add_bucket("lazy-bucket".into()));
+        assert!(session.add_bucket("lazy-bucket".into()).unwrap());
         assert!(session.list_buckets().contains(&"lazy-bucket".to_string()));
 
         let logged = request_log.lock().unwrap().clone();
@@ -5501,7 +5537,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         });
 
         // 1. create_folder and upload_object record "spooled" (never synthetic autonomi://folder-marker/...)
-        assert!(session.create_folder("folder-a".into()));
+        assert!(session.create_folder("folder-a".into()).unwrap());
         let folder_obj = session
             .list_objects()
             .into_iter()
@@ -5538,6 +5574,109 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         assert_eq!(doc1_after.batch_offset, 64);
         assert_eq!(doc1_after.file_length, 512);
         assert_eq!(doc2_after.data_map, "spooled");
+    }
+
+    #[test]
+    fn test_gateway_error_propagation_and_state_consistency() {
+        let access_denied_xml = r#"<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code><Message>Access Denied by s3nomi gateway</Message></Error>"#;
+        let internal_err_xml = r#"<?xml version="1.0" encoding="UTF-8"?><Error><Code>InternalError</Code><Message>Spool database failure</Message></Error>"#;
+
+        let (ep, _tx) = crate::s3_client::tests::spawn_mock_s3_server(vec![
+            // 1. remove_object -> 403 AccessDenied -> must return Err and keep object in session
+            (403, vec![], access_denied_xml.as_bytes().to_vec()),
+            // 2. remove_object -> 204 No Content -> succeeds and decrements pending_uploads
+            (204, vec![], Vec::new()),
+            // 3. delete_folder -> 500 InternalError -> must return Err and keep folder objects in session
+            (500, vec![], internal_err_xml.as_bytes().to_vec()),
+            // 4. delete_objects_batch -> 403 AccessDenied -> must return Err and keep objects in session
+            (403, vec![], access_denied_xml.as_bytes().to_vec()),
+            // 5. delete_folder -> 204 No Content -> succeeds and removes local folder
+            (204, vec![], Vec::new()),
+            // 6. fetch_gateway_metadata -> 403 AccessDenied on ListBuckets -> must return Err
+            (403, vec![], access_denied_xml.as_bytes().to_vec()),
+            // 7. sync_from_gateway -> 500 InternalError on ListBuckets -> must return Err
+            (500, vec![], internal_err_xml.as_bytes().to_vec()),
+        ]);
+
+        let mut session = S3nomiSession::new(ConnectionConfig {
+            endpoint: ep,
+            tenant: "t-err".into(),
+            bucket: "b-err".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: "MasterVaultPassphrase!2026".into(),
+        });
+        session.apply_gateway_snapshot(GatewaySnapshot {
+            pending_uploads: Some(2),
+            ..GatewaySnapshot::default()
+        });
+
+        session.add_object(ObjectMetadata {
+            key: "spooled_keep.bin".into(),
+            size_bytes: 256,
+            last_modified_epoch_ms: 100,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 256,
+        });
+        session.add_object(ObjectMetadata {
+            key: "folder1/nested.bin".into(),
+            size_bytes: 512,
+            last_modified_epoch_ms: 200,
+            data_map: "autonomi://datamap/nested".into(),
+            batch_offset: 0,
+            file_length: 512,
+        });
+
+        // 1. remove_object propagates gateway error and preserves local object & quota
+        let rm_err = session.remove_object(0).unwrap_err();
+        assert!(rm_err.contains("AccessDenied"), "unexpected error: {rm_err}");
+        assert_eq!(session.list_objects().len(), 2);
+        assert_eq!(session.get_quota_info().used_bytes, 768);
+        assert_eq!(session.get_quota_info().pending_uploads, 2);
+
+        // 2. remove_object on 204 No Content removes object and decrements pending_uploads for spooled object
+        assert!(session.remove_object(0).unwrap());
+        assert_eq!(session.list_objects().len(), 1);
+        assert_eq!(session.get_quota_info().used_bytes, 512);
+        assert_eq!(session.get_quota_info().pending_uploads, 1);
+
+        // 3. delete_folder propagates gateway error and preserves local folder objects
+        let folder_err = session.delete_folder("folder1".into()).unwrap_err();
+        assert!(
+            folder_err.contains("InternalError"),
+            "unexpected error: {folder_err}"
+        );
+        assert_eq!(session.list_objects().len(), 1);
+        assert_eq!(session.list_objects()[0].key, "folder1/nested.bin");
+
+        // 4. delete_objects_batch propagates gateway error and preserves local objects
+        let batch_err = session
+            .delete_objects_batch(vec!["folder1/nested.bin".into()])
+            .unwrap_err();
+        assert!(
+            batch_err.contains("AccessDenied"),
+            "unexpected error: {batch_err}"
+        );
+        assert_eq!(session.list_objects().len(), 1);
+
+        // 5. delete_folder on 204 No Content succeeds and removes local folder objects
+        assert_eq!(session.delete_folder("folder1".into()).unwrap(), 1);
+        assert!(session.list_objects().is_empty());
+
+        // 6. fetch_gateway_metadata propagates ListBuckets error instead of swallowing with unwrap_or_default()
+        let meta_err = session.fetch_gateway_metadata().unwrap_err();
+        assert!(
+            meta_err.contains("AccessDenied"),
+            "unexpected error: {meta_err}"
+        );
+
+        // 7. sync_from_gateway propagates ListBuckets error
+        let sync_err = session.sync_from_gateway().unwrap_err();
+        assert!(
+            sync_err.contains("InternalError"),
+            "unexpected error: {sync_err}"
+        );
     }
 }
 
