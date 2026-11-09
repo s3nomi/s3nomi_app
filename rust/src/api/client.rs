@@ -1464,6 +1464,171 @@ fn stream_gateway_objects_inner(
     })
 }
 
+fn verify_no_symlink_components(file_path: &std::path::Path, overwrite: bool) -> Result<(), String> {
+    use std::path::{Component, PathBuf};
+
+    let _ = file_path
+        .file_name()
+        .filter(|n| !n.is_empty() && *n != "." && *n != "..")
+        .ok_or_else(|| "Target path must specify a valid file name".to_string())?;
+
+    let mut cur = PathBuf::new();
+    let mut components = file_path.components().peekable();
+    while let Some(comp) = components.next() {
+        let is_last = components.peek().is_none();
+        match comp {
+            Component::Prefix(p) => cur.push(p.as_os_str()),
+            Component::RootDir => cur.push(comp.as_os_str()),
+            Component::CurDir => {
+                if cur.as_os_str().is_empty() {
+                    cur.push(".");
+                }
+            }
+            Component::ParentDir => {
+                return Err(
+                    "Path traversal error: target path cannot contain '..' segments".to_string(),
+                );
+            }
+            Component::Normal(part) => {
+                cur.push(part);
+                match std::fs::symlink_metadata(&cur) {
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink() {
+                            return Err(format!(
+                                "Path traversal error: refusing to follow symlink at '{}'",
+                                cur.display()
+                            ));
+                        }
+                        if is_last {
+                            if meta.file_type().is_dir() {
+                                return Err(format!(
+                                    "Target path '{}' is a directory",
+                                    file_path.display()
+                                ));
+                            }
+                            if !overwrite {
+                                return Err(format!(
+                                    "Refusing to overwrite existing file: {}",
+                                    file_path.display()
+                                ));
+                            }
+                        } else if !meta.file_type().is_dir() {
+                            return Err(format!(
+                                "Failed to create parent directory '{}': path component is not a directory",
+                                cur.display()
+                            ));
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(format!(
+                            "Failed to inspect path component '{}': {e}",
+                            cur.display()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn prepare_and_canonicalize_download_target(
+    file_path: &std::path::Path,
+    overwrite: bool,
+) -> Result<std::path::PathBuf, String> {
+    use std::path::{Component, Path, PathBuf};
+
+    let file_name = file_path
+        .file_name()
+        .filter(|n| !n.is_empty() && *n != "." && *n != "..")
+        .ok_or_else(|| "Target path must specify a valid file name".to_string())?;
+
+    let parent = file_path.parent().unwrap_or_else(|| Path::new(""));
+    let mut cur = PathBuf::new();
+    for comp in parent.components() {
+        match comp {
+            Component::Prefix(p) => cur.push(p.as_os_str()),
+            Component::RootDir => cur.push(comp.as_os_str()),
+            Component::CurDir => {
+                if cur.as_os_str().is_empty() {
+                    cur.push(".");
+                }
+            }
+            Component::ParentDir => {
+                return Err(
+                    "Path traversal error: target path cannot contain '..' segments".to_string(),
+                );
+            }
+            Component::Normal(part) => {
+                cur.push(part);
+                match std::fs::symlink_metadata(&cur) {
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink() {
+                            return Err(format!(
+                                "Path traversal error: refusing to follow symlink at '{}'",
+                                cur.display()
+                            ));
+                        }
+                        if !meta.file_type().is_dir() {
+                            return Err(format!(
+                                "Failed to create parent directory '{}': path component is not a directory",
+                                cur.display()
+                            ));
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        if let Err(create_err) = std::fs::create_dir(&cur) {
+                            if create_err.kind() != std::io::ErrorKind::AlreadyExists {
+                                return Err(format!(
+                                    "Failed to create parent directory: {create_err}"
+                                ));
+                            }
+                        }
+                        let meta = std::fs::symlink_metadata(&cur).map_err(|e| {
+                            format!("Failed to verify parent directory '{}': {e}", cur.display())
+                        })?;
+                        if meta.file_type().is_symlink() {
+                            return Err(format!(
+                                "Path traversal error: refusing to follow symlink at '{}'",
+                                cur.display()
+                            ));
+                        }
+                        if !meta.file_type().is_dir() {
+                            return Err(format!(
+                                "Failed to create parent directory '{}': path component is not a directory",
+                                cur.display()
+                            ));
+                        }
+                    }
+                    Err(e) => {
+                        return Err(format!("Failed to create parent directory: {e}"));
+                    }
+                }
+            }
+        }
+    }
+
+    let effective_parent = if cur.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        cur.as_path()
+    };
+
+    let canonical_parent = std::fs::canonicalize(effective_parent).map_err(|e| {
+        format!(
+            "Failed to canonicalize parent directory '{}': {e}",
+            effective_parent.display()
+        )
+    })?;
+
+    let resolved_target = canonical_parent.join(file_name);
+    verify_no_symlink_components(&resolved_target, overwrite)?;
+    verify_no_symlink_components(file_path, overwrite)?;
+
+    Ok(resolved_target)
+}
+
 impl S3nomiSession {
     #[flutter_rust_bridge::frb(sync)]
     pub fn new(mut config: ConnectionConfig) -> Self {
@@ -2357,6 +2522,9 @@ impl S3nomiSession {
         if trimmed_target.contains('\0') {
             return Err("Path traversal error: target path cannot contain null bytes".to_string());
         }
+        if trimmed_target.ends_with(['/', '\\']) {
+            return Err("Target path cannot be a directory".to_string());
+        }
 
         let _ = self
             .objects
@@ -2365,39 +2533,92 @@ impl S3nomiSession {
             .ok_or_else(|| format!("Object '{trimmed_key}' not found in bucket '{}'", self.current_bucket))?;
 
         let file_path = std::path::Path::new(trimmed_target);
-        if let Some(parent) = file_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("Failed to create parent directory: {e}"))?;
-            }
-        }
-
-        if !overwrite && file_path.exists() {
-            return Err(format!(
-                "Refusing to overwrite existing file: {}",
-                file_path.display()
-            ));
-        }
+        verify_no_symlink_components(file_path, overwrite)?;
 
         let payload = self.download_object_to_payload(trimmed_key.to_string())?;
+        let resolved_target = prepare_and_canonicalize_download_target(file_path, overwrite)?;
         {
-            use std::io::Write;
+            use std::io::{Seek, SeekFrom, Write};
             let mut opts = std::fs::OpenOptions::new();
             opts.write(true);
             if overwrite {
-                opts.create(true).truncate(true);
+                opts.create(true);
             } else {
                 // create_new closes the check-then-write race on the exists() check above.
                 opts.create_new(true);
             }
-            let mut f = opts
-                .open(file_path)
-                .map_err(|e| format!("Failed to write to {}: {e}", file_path.display()))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.custom_flags(libc::O_NOFOLLOW);
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                opts.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+            }
+            let mut f = opts.open(&resolved_target).map_err(|e| {
+                #[cfg(unix)]
+                if e.raw_os_error() == Some(libc::ELOOP) {
+                    return format!(
+                        "Path traversal error: refusing to follow symlink at '{}': {e}",
+                        file_path.display()
+                    );
+                }
+                if !overwrite && e.kind() == std::io::ErrorKind::AlreadyExists {
+                    return format!(
+                        "Refusing to overwrite existing file: {}",
+                        file_path.display()
+                    );
+                }
+                format!("Failed to write to {}: {e}", file_path.display())
+            })?;
+
+            let fd_meta = f
+                .metadata()
+                .map_err(|e| format!("Failed to inspect opened file {}: {e}", file_path.display()))?;
+            if fd_meta.file_type().is_symlink() || !fd_meta.file_type().is_file() {
+                return Err(format!(
+                    "Path traversal error: target '{}' is not a regular file",
+                    file_path.display()
+                ));
+            }
+            let path_meta = std::fs::symlink_metadata(&resolved_target).map_err(|e| {
+                format!(
+                    "Failed to verify opened target '{}': {e}",
+                    file_path.display()
+                )
+            })?;
+            if path_meta.file_type().is_symlink() {
+                return Err(format!(
+                    "Path traversal error: refusing to follow symlink at '{}'",
+                    file_path.display()
+                ));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if fd_meta.dev() != path_meta.dev() || fd_meta.ino() != path_meta.ino() {
+                    return Err(format!(
+                        "Path traversal error: TOCTOU race detected on '{}'",
+                        file_path.display()
+                    ));
+                }
+            }
+            verify_no_symlink_components(&resolved_target, true)?;
+            verify_no_symlink_components(file_path, true)?;
+
+            if overwrite {
+                f.set_len(0)
+                    .map_err(|e| format!("Failed to truncate {}: {e}", file_path.display()))?;
+                f.seek(SeekFrom::Start(0))
+                    .map_err(|e| format!("Failed to seek {}: {e}", file_path.display()))?;
+            }
             f.write_all(payload.get_data())
                 .map_err(|e| format!("Failed to write to {}: {e}", file_path.display()))?;
         }
 
-        Ok(file_path.to_string_lossy().to_string())
+        Ok(resolved_target.to_string_lossy().to_string())
     }
 
     pub fn download_object_to_payload(&self, key: String) -> Result<crate::api::payload::S3nomiPayload, String> {
@@ -2445,7 +2666,7 @@ impl S3nomiSession {
         let sanitized = safe_filename.replace(['/', '\\'], "_");
         let dir = std::path::Path::new(&dl_dir);
         let mut target = dir.join(&sanitized);
-        if target.exists() {
+        if target.exists() || target.symlink_metadata().is_ok() {
             let base = std::path::Path::new(&sanitized);
             let stem = base.file_stem().and_then(|s| s.to_str()).unwrap_or(&sanitized);
             let ext = base.extension().and_then(|e| e.to_str());
@@ -2456,7 +2677,7 @@ impl S3nomiSession {
                     None => format!("{} ({})", stem, n),
                 };
                 let candidate = dir.join(name);
-                if !candidate.exists() {
+                if !candidate.exists() && candidate.symlink_metadata().is_err() {
                     target = candidate;
                     break;
                 }
@@ -6771,5 +6992,254 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             .expect_err("verify_and_connect must reject IPv4-mapped metadata endpoint");
         assert!(err.contains("Forbidden") || err.contains("169.254.169.254"));
     }
+
+    #[test]
+    fn test_download_object_to_path_symlink_and_toctou_protection() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "s3nomi_symlink_toctou_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let work_dir = base_dir.join("workspace");
+        let outside_dir = base_dir.join("outside_secret");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let victim_file = outside_dir.join("host_passwd.txt");
+        let victim_initial = b"DO_NOT_OVERWRITE_HOST_FILE_2026";
+        std::fs::write(&victim_file, victim_initial).unwrap();
+
+        let raw_payload = b"Decrypted S3nomi object payload bytes";
+        let mut enc_payload = crate::api::payload::S3nomiPayload::new(raw_payload.to_vec());
+        enc_payload
+            .encrypt_envelope("UnitVaultPassphrase!2026")
+            .unwrap();
+        let enc_bytes = enc_payload.into_bytes();
+
+        // Spawn a mock S3 server that also simulates mid-flight TOCTOU symlink swaps on specific paths
+        let raced_file_target = work_dir.join("toctou_raced_file.bin");
+        let raced_dir_parent = work_dir.join("toctou_raced_dir");
+        std::fs::create_dir_all(&raced_dir_parent).unwrap();
+        let raced_dir_target = raced_dir_parent.join("inside.bin");
+
+        let victim_for_server = victim_file.clone();
+        let outside_for_server = outside_dir.clone();
+        let raced_file_for_server = raced_file_target.clone();
+        let raced_dir_for_server = raced_dir_parent.clone();
+        let enc_for_server = enc_bytes.clone();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for req_idx in 0..8 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut req_buf = [0u8; 2048];
+                let n = stream.read(&mut req_buf).unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&req_buf[..n]);
+
+                #[cfg(unix)]
+                {
+                    if req_str.contains("/race_file.bin") {
+                        // Simulate TOCTOU: after pre-flight validation succeeded and while HTTP GET is in flight,
+                        // an attacker places a symlink at the target file path pointing to victim_file.
+                        let _ = std::fs::remove_file(&raced_file_for_server);
+                        let _ = std::os::unix::fs::symlink(&victim_for_server, &raced_file_for_server);
+                    } else if req_str.contains("/race_dir.bin") {
+                        // Simulate TOCTOU: while HTTP GET is in flight, an attacker swaps the parent directory
+                        // with a symlink pointing to outside_dir.
+                        let _ = std::fs::remove_dir_all(&raced_dir_for_server);
+                        let _ = std::os::unix::fs::symlink(&outside_for_server, &raced_dir_for_server);
+                    }
+                }
+                let _ = req_idx;
+
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n",
+                    enc_for_server.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&enc_for_server);
+                let _ = stream.flush();
+            }
+        });
+
+        let mut cfg = sample_valid_config();
+        cfg.endpoint = format!("http://127.0.0.1:{port}");
+        cfg.bucket = "sec-bucket".into();
+        cfg.passphrase = "UnitVaultPassphrase!2026".into();
+        let mut session = S3nomiSession::new(cfg);
+
+        for key in ["item.bin", "race_file.bin", "race_dir.bin"] {
+            session.add_object(ObjectMetadata {
+                key: key.into(),
+                size_bytes: raw_payload.len() as u64,
+                last_modified_epoch_ms: 1700000000000,
+                data_map: "autonomi://{\"chunks\":[\"sec\"]}".into(),
+                batch_offset: 0,
+                file_length: raw_payload.len() as u64,
+            });
+        }
+
+        // 1. Directory target paths (trailing slash or existing directory) must be rejected
+        let trailing_slash_err = session
+            .download_object_to_path(
+                "item.bin".into(),
+                format!("{}/", work_dir.display()),
+                true,
+            )
+            .unwrap_err();
+        assert!(trailing_slash_err.contains("directory"));
+
+        let existing_dir_err = session
+            .download_object_to_path(
+                "item.bin".into(),
+                work_dir.to_string_lossy().to_string(),
+                true,
+            )
+            .unwrap_err();
+        assert!(existing_dir_err.contains("directory"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            // 2. Symlink at target file path pointing to existing victim file (both overwrite=false and overwrite=true)
+            let file_symlink = work_dir.join("evil_file_link.bin");
+            symlink(&victim_file, &file_symlink).unwrap();
+
+            for overwrite in [false, true] {
+                let err = session
+                    .download_object_to_path(
+                        "item.bin".into(),
+                        file_symlink.to_string_lossy().to_string(),
+                        overwrite,
+                    )
+                    .expect_err("symlink at target file path must be rejected");
+                assert!(
+                    err.contains("symlink"),
+                    "Expected symlink error for overwrite={overwrite}, got: {err}"
+                );
+                assert_eq!(
+                    std::fs::read(&victim_file).unwrap(),
+                    victim_initial,
+                    "Victim file must never be modified or truncated"
+                );
+            }
+
+            // 3. Dangling symlink at target file path pointing to non-existent file
+            let nonexistent_victim = outside_dir.join("dangling_created.txt");
+            let dangling_file_symlink = work_dir.join("dangling_file_link.bin");
+            symlink(&nonexistent_victim, &dangling_file_symlink).unwrap();
+
+            for overwrite in [false, true] {
+                let err = session
+                    .download_object_to_path(
+                        "item.bin".into(),
+                        dangling_file_symlink.to_string_lossy().to_string(),
+                        overwrite,
+                    )
+                    .expect_err("dangling symlink at target file path must be rejected");
+                assert!(err.contains("symlink"), "Expected symlink error, got: {err}");
+                assert!(
+                    !nonexistent_victim.exists(),
+                    "Dangling symlink target must never be created"
+                );
+            }
+
+            // 4. Symlink in parent directory component (direct and nested non-existent child)
+            let dir_symlink = work_dir.join("linked_outside_dir");
+            symlink(&outside_dir, &dir_symlink).unwrap();
+
+            for target in [
+                dir_symlink.join("host_passwd.txt"),
+                dir_symlink.join("nested_sub").join("escaped.bin"),
+            ] {
+                for overwrite in [false, true] {
+                    let err = session
+                        .download_object_to_path(
+                            "item.bin".into(),
+                            target.to_string_lossy().to_string(),
+                            overwrite,
+                        )
+                        .expect_err("symlink in parent directory component must be rejected");
+                    assert!(err.contains("symlink"), "Expected symlink error, got: {err}");
+                    assert_eq!(std::fs::read(&victim_file).unwrap(), victim_initial);
+                    assert!(!outside_dir.join("nested_sub").exists());
+                }
+            }
+
+            // 5. Dangling symlink in parent directory component
+            let dangling_dir_symlink = work_dir.join("dangling_parent_link");
+            symlink(outside_dir.join("missing_dir_target"), &dangling_dir_symlink).unwrap();
+            let err_dangling_parent = session
+                .download_object_to_path(
+                    "item.bin".into(),
+                    dangling_dir_symlink
+                        .join("child.bin")
+                        .to_string_lossy()
+                        .to_string(),
+                    true,
+                )
+                .expect_err("dangling parent directory symlink must be rejected");
+            assert!(err_dangling_parent.contains("symlink"));
+            assert!(!outside_dir.join("missing_dir_target").exists());
+
+            // 6. Mid-download TOCTOU race: target file replaced with symlink during HTTP GET
+            let toctou_file_err = session
+                .download_object_to_path(
+                    "race_file.bin".into(),
+                    raced_file_target.to_string_lossy().to_string(),
+                    true,
+                )
+                .expect_err("TOCTOU raced file symlink must be rejected before open/write");
+            assert!(
+                toctou_file_err.contains("symlink"),
+                "Expected symlink error on TOCTOU file race, got: {toctou_file_err}"
+            );
+            assert_eq!(std::fs::read(&victim_file).unwrap(), victim_initial);
+
+            // 7. Mid-download TOCTOU race: parent directory replaced with symlink during HTTP GET
+            let toctou_dir_err = session
+                .download_object_to_path(
+                    "race_dir.bin".into(),
+                    raced_dir_target.to_string_lossy().to_string(),
+                    true,
+                )
+                .expect_err("TOCTOU raced parent directory symlink must be rejected");
+            assert!(
+                toctou_dir_err.contains("symlink"),
+                "Expected symlink error on TOCTOU dir race, got: {toctou_dir_err}"
+            );
+            assert_eq!(std::fs::read(&victim_file).unwrap(), victim_initial);
+            assert!(!outside_dir.join("inside.bin").exists());
+        }
+
+        // 8. Legitimate download and legitimate overwrite (truncating larger file to smaller payload) succeed
+        let clean_target = work_dir.join("clean_subdir").join("legit.bin");
+        std::fs::create_dir_all(clean_target.parent().unwrap()).unwrap();
+        std::fs::write(&clean_target, vec![b'X'; 512]).unwrap();
+
+        let saved = session
+            .download_object_to_path(
+                "item.bin".into(),
+                clean_target.to_string_lossy().to_string(),
+                true,
+            )
+            .expect("legitimate overwrite of regular file in symlink-free directory should succeed");
+        assert_eq!(
+            std::path::Path::new(&saved),
+            std::fs::canonicalize(&clean_target).unwrap()
+        );
+        assert_eq!(std::fs::read(&saved).unwrap(), raw_payload);
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
 }
+
 
