@@ -171,10 +171,50 @@ impl S3nomiPayload {
         blake3::hash(&self.data).to_hex().to_string()
     }
 
-    /// Derives a cryptographically secure 256-bit AEAD key from a passphrase using BLAKE3 KDF.
+    #[frb(ignore)]
+    pub fn derive_argon2id_key(key_material: &[u8], salt: &[u8; 16]) -> [u8; 32] {
+        const ARGON2ID_PARAMS: argon2::Params = match argon2::Params::new(4096, 2, 1, Some(32)) {
+            Ok(params) => params,
+            Err(_) => panic!("Invalid compile-time Argon2id parameters"),
+        };
+        let argon2 = argon2::Argon2::new(
+            argon2::Algorithm::Argon2id,
+            argon2::Version::V0x13,
+            ARGON2ID_PARAMS,
+        );
+        let mut derived = [0u8; 32];
+        argon2
+            .hash_password_into(key_material, salt, &mut derived)
+            .expect("Argon2id key derivation with 16-byte salt and 32-byte output is infallible");
+        derived
+    }
+
+    /// Generates a cryptographically secure 128-bit (16-byte) Argon2id salt using CSPRNG.
+    #[frb(ignore)]
+    pub fn generate_salt() -> Result<[u8; 16], String> {
+        let mut salt = [0u8; 16];
+        getrandom::getrandom(&mut salt)
+            .map_err(|e| format!("Failed to generate CSPRNG salt: {e}"))?;
+        Ok(salt)
+    }
+
+    /// Derives a per-payload 256-bit AEAD key from a passphrase and 16-byte salt using Argon2id.
+    #[frb(ignore)]
+    pub fn derive_key_with_salt(passphrase: &str, salt: [u8; 16]) -> Result<[u8; 32], String> {
+        if passphrase.trim().is_empty() {
+            return Err(
+                "Vault passphrase is required for zero-knowledge encryption/decryption".to_string(),
+            );
+        }
+        let master_key = Zeroizing::new(Self::derive_key_from_passphrase(passphrase));
+        Ok(Self::derive_argon2id_key(&*master_key, &salt))
+    }
+
+    /// Derives a cryptographically secure 256-bit vault key from a passphrase using Argon2id.
     #[frb(sync)]
     pub fn derive_key_from_passphrase(passphrase: &str) -> [u8; 32] {
-        blake3::derive_key("s3nomi-v1-client-vault-key", passphrase.as_bytes())
+        const MASTER_SALT: &[u8; 16] = b"s3nomi-v2-master";
+        Self::derive_argon2id_key(passphrase.as_bytes(), MASTER_SALT)
     }
 
     /// Generates a cryptographically secure 96-bit (12-byte) nonce using CSPRNG.
@@ -265,14 +305,22 @@ impl S3nomiPayload {
         })
     }
 
-    /// Performs zero-knowledge ChaCha20-Poly1305 encryption using a pre-derived 256-bit key
-    /// and prepending a fresh 12-byte CSPRNG nonce.
+    /// Performs zero-knowledge ChaCha20-Poly1305 envelope encryption using Argon2id with a fresh
+    /// 16-byte CSPRNG salt and 12-byte CSPRNG nonce prepended to the ciphertext:
+    /// `[16-byte salt || 12-byte nonce || ciphertext || 16-byte Poly1305 tag]` (44-byte overhead).
     #[frb(sync)]
     pub fn encrypt_envelope_with_key(&mut self, mut key: [u8; 32]) -> Result<(), String> {
         if self.envelope_encrypted {
             key.zeroize();
             return Ok(());
         }
+        let salt = match Self::generate_salt() {
+            Ok(s) => s,
+            Err(e) => {
+                key.zeroize();
+                return Err(e);
+            }
+        };
         let nonce = match Self::generate_nonce() {
             Ok(n) => n,
             Err(e) => {
@@ -280,10 +328,11 @@ impl S3nomiPayload {
                 return Err(e);
             }
         };
-        let res = self.encrypt_chacha20(key, nonce);
+        let payload_key = Zeroizing::new(Self::derive_argon2id_key(&key, &salt));
         key.zeroize();
-        res?;
-        let mut full = Vec::with_capacity(12 + self.data.len());
+        self.encrypt_chacha20(*payload_key, nonce)?;
+        let mut full = Vec::with_capacity(16 + 12 + self.data.len());
+        full.extend_from_slice(&salt);
         full.extend_from_slice(&nonce);
         full.append(&mut self.data);
         self.data = Zeroizing::new(full);
@@ -292,21 +341,28 @@ impl S3nomiPayload {
         Ok(())
     }
 
-    /// Performs zero-knowledge ChaCha20-Poly1305 decryption using a pre-derived 256-bit key,
-    /// extracting the prepended 12-byte nonce.
+    /// Performs zero-knowledge ChaCha20-Poly1305 envelope decryption using Argon2id,
+    /// extracting the prepended 16-byte salt and 12-byte nonce from
+    /// `[16-byte salt || 12-byte nonce || ciphertext || 16-byte Poly1305 tag]`.
     #[frb(sync)]
     pub fn decrypt_envelope_with_key(&mut self, mut key: [u8; 32]) -> Result<(), String> {
-        if self.data.len() < 12 + 16 {
+        if self.data.len() < 16 + 12 + 16 {
             key.zeroize();
             return Err("Payload too short for ChaCha20-Poly1305 envelope".to_string());
         }
+        let mut salt = [0u8; 16];
+        salt.copy_from_slice(&self.data[..16]);
         let mut nonce = [0u8; 12];
-        nonce.copy_from_slice(&self.data[..12]);
-        self.data.drain(..12);
-        let res = self.decrypt_chacha20(key, nonce);
+        nonce.copy_from_slice(&self.data[16..28]);
+        let payload_key = Zeroizing::new(Self::derive_argon2id_key(&key, &salt));
         key.zeroize();
+        self.data.drain(..28);
+        let res = self.decrypt_chacha20(*payload_key, nonce);
         if let Err(e) = res {
-            self.data.splice(0..0, nonce);
+            let mut header = [0u8; 28];
+            header[..16].copy_from_slice(&salt);
+            header[16..28].copy_from_slice(&nonce);
+            self.data.splice(0..0, header);
             return Err(e);
         }
         self.encrypted = false;
@@ -314,7 +370,8 @@ impl S3nomiPayload {
         Ok(())
     }
 
-    /// Performs zero-knowledge ChaCha20-Poly1305 encryption prepending the 12-byte nonce
+    /// Performs zero-knowledge ChaCha20-Poly1305 encryption using Argon2id key derivation,
+    /// prepending a 16-byte CSPRNG salt and 12-byte CSPRNG nonce (`[16B salt || 12B nonce || ciphertext || 16B tag]`).
     #[frb(sync)]
     pub fn encrypt_envelope(&mut self, passphrase: &str) -> Result<(), String> {
         if passphrase.trim().is_empty() {
@@ -329,13 +386,17 @@ impl S3nomiPayload {
         self.encrypt_envelope_with_key(*key)
     }
 
-    /// Performs zero-knowledge ChaCha20-Poly1305 decryption extracting the prepended 12-byte nonce
+    /// Performs zero-knowledge ChaCha20-Poly1305 decryption using Argon2id key derivation,
+    /// extracting the prepended 16-byte salt and 12-byte nonce (`[16B salt || 12B nonce || ciphertext || 16B tag]`).
     #[frb(sync)]
     pub fn decrypt_envelope(&mut self, passphrase: &str) -> Result<(), String> {
         if passphrase.trim().is_empty() {
             return Err(
                 "Vault passphrase is required for zero-knowledge encryption/decryption".to_string(),
             );
+        }
+        if self.data.len() < 16 + 12 + 16 {
+            return Err("Payload too short for ChaCha20-Poly1305 envelope".to_string());
         }
         let key = Zeroizing::new(Self::derive_key_from_passphrase(passphrase));
         self.decrypt_envelope_with_key(*key)
@@ -571,6 +632,20 @@ mod tests {
         assert_eq!(key1, key2);
         assert_ne!(key1, key3);
 
+        let salt1 = S3nomiPayload::generate_salt().expect("salt 1");
+        let salt2 = S3nomiPayload::generate_salt().expect("salt 2");
+        assert_ne!(salt1, salt2, "CSPRNG salts must be uniquely generated");
+
+        // Same passphrase with different 16-byte salts must produce distinct 32-byte keys via Argon2id
+        let salted_key_1a = S3nomiPayload::derive_key_with_salt("VaultPassword", salt1).expect("k1a");
+        let salted_key_1b = S3nomiPayload::derive_key_with_salt("VaultPassword", salt1).expect("k1b");
+        let salted_key_2 = S3nomiPayload::derive_key_with_salt("VaultPassword", salt2).expect("k2");
+        let salted_key_3 = S3nomiPayload::derive_key_with_salt("DifferentPassword", salt1).expect("k3");
+        assert_eq!(salted_key_1a, salted_key_1b);
+        assert_ne!(salted_key_1a, salted_key_2, "Per-payload random salt must diversify derived keys");
+        assert_ne!(salted_key_1a, salted_key_3);
+        assert!(S3nomiPayload::derive_key_with_salt("   ", salt1).is_err());
+
         let nonce1 = S3nomiPayload::generate_nonce().expect("nonce 1");
         let nonce2 = S3nomiPayload::generate_nonce().expect("nonce 2");
         assert_ne!(nonce1, nonce2, "CSPRNG nonces must be uniquely generated");
@@ -589,12 +664,38 @@ mod tests {
             payload.compute_entropy()
         );
         let encrypted = payload.into_bytes();
-        assert_eq!(encrypted.len(), 12 + plaintext.len() + 16);
+        // [16-byte salt || 12-byte nonce || ciphertext || 16-byte Poly1305 tag] = plaintext + 44 bytes
+        assert_eq!(encrypted.len(), 16 + 12 + plaintext.len() + 16);
+
+        // Verify envelope wire layout: [16B salt || 12B nonce || ciphertext || 16B tag]
+        let salt: [u8; 16] = encrypted[..16].try_into().unwrap();
+        let nonce: [u8; 12] = encrypted[16..28].try_into().unwrap();
+        let derived_per_payload_key = S3nomiPayload::derive_key_with_salt(pass, salt).unwrap();
+        let mut manual_ct = S3nomiPayload::new(encrypted[28..].to_vec());
+        manual_ct
+            .decrypt_chacha20(derived_per_payload_key, nonce)
+            .expect("manual ChaCha20-Poly1305 decrypt with Argon2id salted key must succeed");
+        assert_eq!(manual_ct.into_bytes(), plaintext);
+
+        // Encrypting identical plaintext with identical passphrase a second time must produce a
+        // distinct 16-byte random salt, distinct 12-byte nonce, distinct Argon2id key, and distinct ciphertext
+        let mut second_payload = S3nomiPayload::new(plaintext.to_vec());
+        second_payload.encrypt_envelope(pass).expect("second envelope encryption");
+        let encrypted2 = second_payload.into_bytes();
+        let salt2: [u8; 16] = encrypted2[..16].try_into().unwrap();
+        let nonce2: [u8; 12] = encrypted2[16..28].try_into().unwrap();
+        assert_ne!(salt, salt2, "Each envelope must have a fresh 16-byte CSPRNG salt");
+        assert_ne!(nonce, nonce2, "Each envelope must have a fresh 12-byte CSPRNG nonce");
+        assert_ne!(
+            derived_per_payload_key,
+            S3nomiPayload::derive_key_with_salt(pass, salt2).unwrap()
+        );
+        assert_ne!(&encrypted[28..], &encrypted2[28..]);
 
         // 0-byte payload envelope encryption and decryption roundtrip
         let mut empty_payload = S3nomiPayload::new(vec![]);
         empty_payload.encrypt_envelope(pass).expect("empty envelope encryption");
-        assert_eq!(empty_payload.len(), 28);
+        assert_eq!(empty_payload.len(), 44);
         assert!(empty_payload.is_entropy_valid());
         empty_payload.decrypt_envelope(pass).expect("empty envelope decryption");
         assert!(empty_payload.is_empty());
@@ -602,7 +703,7 @@ mod tests {
         // >= 4096-byte payload envelope encryption exercises the direct buffer branch
         let mut large_payload = S3nomiPayload::new(vec![b'X'; 4096]);
         large_payload.encrypt_envelope(pass).expect("large envelope encryption");
-        assert_eq!(large_payload.len(), 4096 + 28);
+        assert_eq!(large_payload.len(), 4096 + 44);
         assert!(large_payload.is_entropy_valid());
         large_payload.decrypt_envelope(pass).expect("large envelope decryption");
         assert_eq!(large_payload.len(), 4096);
@@ -614,14 +715,19 @@ mod tests {
         // Wrong passphrase must not corrupt the envelope so a retry with the right passphrase succeeds
         let mut bad_pass_payload = S3nomiPayload::new(encrypted.clone());
         assert!(bad_pass_payload.decrypt_envelope("WrongPassphrase").is_err());
+        assert_eq!(bad_pass_payload.get_data(), encrypted.as_slice());
         bad_pass_payload
             .decrypt_envelope(pass)
             .expect("retry envelope decryption after wrong passphrase");
         assert_eq!(bad_pass_payload.into_bytes(), plaintext);
 
-        // Payload too short
-        let mut too_short = S3nomiPayload::new(vec![1, 2, 3]);
-        assert!(too_short.decrypt_envelope(pass).is_err());
+        // Payload too short (< 44 bytes, including legacy 28-byte v1 envelope size) must be rejected
+        // with zero legacy v1 fallback
+        for short_len in [0usize, 3, 28, 43] {
+            let mut too_short = S3nomiPayload::new(vec![0xAAu8; short_len]);
+            let err = too_short.decrypt_envelope(pass).unwrap_err();
+            assert_eq!(err, "Payload too short for ChaCha20-Poly1305 envelope");
+        }
 
         // Empty or whitespace-only passphrases must be rejected across all passphrase crypto methods
         let mut unenc = S3nomiPayload::new(plaintext.to_vec());
@@ -697,10 +803,11 @@ mod tests {
     #[test]
     fn test_small_encrypted_envelopes_vs_unencrypted_ascii_plaintexts() {
         let pass = "VaultPassphrase!2026";
+        let master_key = S3nomiPayload::derive_key_from_passphrase(pass);
 
-        // 1. 1..=35 byte plaintexts encrypted via encrypt_envelope (29..=63 bytes)
-        //    and with a 16-byte Argon2id salt prefix (45..=79 bytes) must compute real
-        //    Shannon entropy (> 0.0 and < 7.9, without synthetic BLAKE3 XOF inflation)
+        // 1. 1..=35 byte plaintexts encrypted via encrypt_envelope_with_key / encrypt_envelope
+        //    (45..=79 bytes with 16-byte Argon2id salt + 12-byte nonce + 16-byte tag) must compute
+        //    real Shannon entropy (> 0.0 and < 7.9, without synthetic BLAKE3 XOF inflation)
         //    and pass is_entropy_valid().
         for pt_len in 1..=35usize {
             let plaintext: Vec<u8> = (0..pt_len)
@@ -710,10 +817,11 @@ mod tests {
             assert!(!payload.is_encrypted());
             assert!(!payload.is_entropy_valid(), "Unencrypted {pt_len}B plaintext must be rejected");
 
-            payload.encrypt_envelope(pass).expect("encrypt_envelope");
+            payload.encrypt_envelope_with_key(master_key).expect("encrypt_envelope_with_key");
             assert!(payload.is_encrypted());
             assert!(payload.is_envelope_encrypted());
-            assert_eq!(payload.len(), pt_len + 28);
+            assert_eq!(payload.len(), pt_len + 44);
+            assert!((45..=79).contains(&payload.len()));
             let entropy = payload.compute_entropy();
             let threshold = S3nomiPayload::effective_entropy_threshold(payload.len());
             assert!(
@@ -726,18 +834,6 @@ mod tests {
                 "Encrypted {pt_len}B envelope (len {}) must pass is_entropy_valid()",
                 payload.len()
             );
-
-            // Also verify 45..=79 byte salted envelope size range
-            let mut salted_buf = vec![0xA5u8; 16];
-            getrandom::getrandom(&mut salted_buf).expect("salt");
-            salted_buf.extend_from_slice(payload.get_data());
-            let mut salted_payload = S3nomiPayload::random_bytes(salted_buf.len()).expect("salted");
-            assert!((45..=79).contains(&salted_payload.len()));
-            assert!(salted_payload.compute_entropy() > 0.0);
-            assert!(salted_payload.is_entropy_valid());
-            salted_payload
-                .decrypt_chacha20([0u8; 32], [0u8; 12])
-                .unwrap_err();
         }
 
         // 2. 70..=500 byte (and up to 4095 byte) unencrypted ASCII plaintexts with 19+ distinct
@@ -809,6 +905,7 @@ mod tests {
 
         // 3. Unencrypted magic headers followed by high-entropy bytes must be rejected until encrypted
         let high_entropy_tail: Vec<u8> = (0..1024usize).map(|i| (i & 0xFF) as u8).collect();
+        let magic_key = S3nomiPayload::derive_key_from_passphrase("MagicEncryptPass!2026");
         let magic_prefixes: &[&[u8]] = &[
             b"%PDF-1.7\n",
             b"\xEF\xBB\xBF\n%PDF-1.7\n",
@@ -837,7 +934,7 @@ mod tests {
                 &prefix[..prefix.len().min(8)]
             );
             magic_payload
-                .encrypt_envelope("MagicEncryptPass!2026")
+                .encrypt_envelope_with_key(magic_key)
                 .expect("encrypt magic payload");
             assert!(
                 magic_payload.is_entropy_valid(),
@@ -856,7 +953,7 @@ mod tests {
             .encrypt_envelope_with_key(key)
             .expect("encrypt_envelope_with_key should succeed");
         assert!(payload.is_envelope_encrypted());
-        assert_eq!(payload.len(), plaintext.len() + 28);
+        assert_eq!(payload.len(), plaintext.len() + 44);
 
         // Idempotent when already envelope-encrypted
         let encrypted_snapshot = payload.data.clone();
@@ -865,7 +962,7 @@ mod tests {
             .expect("idempotent encrypt_envelope_with_key");
         assert_eq!(payload.data, encrypted_snapshot);
 
-        // Wrong key fails authentication and preserves envelope nonce prefix
+        // Wrong key fails authentication and preserves 16-byte salt + 12-byte nonce prefix
         let wrong_key = S3nomiPayload::derive_key_from_passphrase("WrongVaultKey!2026");
         assert!(payload.decrypt_envelope_with_key(wrong_key).is_err());
         assert_eq!(payload.data, encrypted_snapshot);
@@ -876,9 +973,11 @@ mod tests {
             .expect("decrypt_envelope_with_key should succeed");
         assert_eq!(payload.into_bytes(), plaintext);
 
-        // Short buffer without S3NM magic fails cleanly
-        let mut short = S3nomiPayload::new(vec![1, 2, 3]);
-        assert!(short.decrypt_envelope_with_key(key).is_err());
+        // Short buffers (< 44 bytes, including 28-byte legacy v1 size) fail cleanly
+        for short_len in [3usize, 28, 43] {
+            let mut short = S3nomiPayload::new(vec![1u8; short_len]);
+            assert!(short.decrypt_envelope_with_key(key).is_err());
+        }
     }
 }
 

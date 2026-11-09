@@ -4821,7 +4821,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             .upload_payload("archive.zip".into(), &high_entropy_raw)
             .expect("upload high-entropy payload");
         assert_eq!(uploaded.key, "archive.zip");
-        assert_eq!(uploaded.size_bytes, (expected_bytes.len() + 28) as u64);
+        assert_eq!(uploaded.size_bytes, (expected_bytes.len() + 44) as u64);
 
         let downloaded = session
             .download_object_to_payload("archive.zip".into())
@@ -4989,13 +4989,13 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         cfg.passphrase = "ZeroByteFileVaultKey!2026".to_string();
         let mut session = S3nomiSession::new(cfg);
 
-        // 1. upload_payload_mode with 0-byte S3nomiPayload on a regular file key must encrypt a 28-byte envelope
+        // 1. upload_payload_mode with 0-byte S3nomiPayload on a regular file key must encrypt a 44-byte envelope
         let empty_payload = crate::api::payload::S3nomiPayload::new(Vec::new());
         let sync_meta = session
             .upload_payload_mode("empty_sync.txt".into(), &empty_payload, true)
             .unwrap();
         assert_eq!(sync_meta.key, "empty_sync.txt");
-        assert_eq!(sync_meta.size_bytes, 28);
+        assert_eq!(sync_meta.size_bytes, 44);
         assert!(!sync_meta.data_map.starts_with("autonomi://folder-marker/"));
 
         let dec_sync = session.download_object_to_payload("empty_sync.txt".into()).unwrap();
@@ -5016,7 +5016,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
                 true,
             )
             .unwrap();
-        assert_eq!(file_meta.size_bytes, 28);
+        assert_eq!(file_meta.size_bytes, 44);
 
         let saved_path = session
             .download_object_to_path(

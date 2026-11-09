@@ -9,6 +9,7 @@ crate-type = ["cdylib", "staticlib"]
 [dependencies]
 flutter_rust_bridge = "=2.13.0"
 chacha20poly1305 = "0.10.1"
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 blake3 = "1.8.5"
 zeroize = { version = "1.8", features = ["derive"] }
 getrandom = { version = "0.2", features = ["js"] }
@@ -30,6 +31,12 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
 [build-dependencies]
 blake3 = "1.8.5"
 chacha20poly1305 = "0.10.1"
+
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.release]
 strip = "symbols"
