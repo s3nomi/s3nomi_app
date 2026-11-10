@@ -839,5 +839,110 @@ void main() {
       );
       expect(finalObjects.every((o) => o.dataMap.startsWith('autonomi://')), isTrue);
     });
+
+    test('setSpawnedServer stops previously tracked server on PID or port change without leaving orphans', () async {
+      final s1 = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final port1 = s1.port;
+      await s1.close();
+      final s2 = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final port2 = s2.port;
+      await s2.close();
+
+      final dir1 = Directory('${Directory.systemTemp.path}/s3nomi_srv_$port1')
+        ..createSync(recursive: true);
+      final dir2 = Directory('${Directory.systemTemp.path}/s3nomi_srv_$port2')
+        ..createSync(recursive: true);
+      File('${dir1.path}/s3nomi.db').writeAsStringSync('db1');
+      File('${dir2.path}/s3nomi.db').writeAsStringSync('db2');
+
+      final spawnedProcesses = <Process>[];
+      addTearDown(() {
+        for (final p in spawnedProcesses) {
+          p.kill(ProcessSignal.sigkill);
+        }
+        if (dir1.existsSync()) dir1.deleteSync(recursive: true);
+        if (dir2.existsSync()) dir2.deleteSync(recursive: true);
+      });
+
+      Future<int> spawnDummyDaemon(String tagPath) async {
+        final proc = await Process.start('sh', ['-c', 'sleep 60 # --db $tagPath']);
+        spawnedProcesses.add(proc);
+        return proc.pid;
+      }
+
+      bool isPidAlive(int pid) {
+        final res = Process.runSync('kill', ['-0', '$pid']);
+        return res.exitCode == 0;
+      }
+
+      final pid1 = await spawnDummyDaemon(dir1.path);
+      expect(isPidAlive(pid1), isTrue);
+
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final info1 = LocalServerInfo(
+        pid: pid1,
+        port: port1,
+        endpoint: 'http://127.0.0.1:$port1',
+        tenant: 't1',
+        bucket: 'b1',
+        accessKey: 'ak1',
+        secretKey: 'sk1',
+        isRunning: true,
+        message: 'srv1',
+      );
+      session.setSpawnedServer(server: info1);
+      expect(session.getSpawnedServer(), equals(info1));
+      expect(isPidAlive(pid1), isTrue);
+
+      // 1. Setting identical (port1, pid1) keeps pid1 alive and dir1 intact
+      session.setSpawnedServer(server: info1);
+      expect(isPidAlive(pid1), isTrue);
+      expect(dir1.existsSync(), isTrue);
+
+      // 2. Setting a new PID on the same port1 stops pid1 while keeping pid2 alive and dir1 intact
+      final pid2 = await spawnDummyDaemon(dir1.path);
+      expect(isPidAlive(pid2), isTrue);
+      final info1Respawned = LocalServerInfo(
+        pid: pid2,
+        port: port1,
+        endpoint: 'http://127.0.0.1:$port1',
+        tenant: 't1',
+        bucket: 'b1',
+        accessKey: 'ak1',
+        secretKey: 'sk1',
+        isRunning: true,
+        message: 'srv1-respawned',
+      );
+      session.setSpawnedServer(server: info1Respawned);
+      expect(isPidAlive(pid1), isFalse);
+      expect(isPidAlive(pid2), isTrue);
+      expect(dir1.existsSync(), isTrue);
+
+      // 3. Setting a server on a different port2 shuts down pid2 and cleans up dir1
+      final pid3 = await spawnDummyDaemon(dir2.path);
+      expect(isPidAlive(pid3), isTrue);
+      final info2 = LocalServerInfo(
+        pid: pid3,
+        port: port2,
+        endpoint: 'http://127.0.0.1:$port2',
+        tenant: 't2',
+        bucket: 'b2',
+        accessKey: 'ak2',
+        secretKey: 'sk2',
+        isRunning: true,
+        message: 'srv2',
+      );
+      session.setSpawnedServer(server: info2);
+      expect(isPidAlive(pid2), isFalse);
+      expect(dir1.existsSync(), isFalse);
+      expect(isPidAlive(pid3), isTrue);
+      expect(dir2.existsSync(), isTrue);
+
+      // 4. Clearing spawned server (null) shuts down pid3 and cleans up dir2
+      session.setSpawnedServer(server: null);
+      expect(isPidAlive(pid3), isFalse);
+      expect(dir2.existsSync(), isFalse);
+      expect(session.getSpawnedServer(), isNull);
+    });
   });
 }

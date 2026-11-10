@@ -353,6 +353,34 @@ void main() {
       }
       session.finishObjectSync(complete: true);
 
+      // 5d. Verify setSpawnedServer terminates any previously tracked server process
+      //     when re-spawned with a new PID or port and cleans up on null reset.
+      final dummySock = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final dummyPort = dummySock.port;
+      await dummySock.close();
+      final dummyRunDir = Directory('${Directory.systemTemp.path}/s3nomi_srv_$dummyPort')
+        ..createSync(recursive: true);
+      File('${dummyRunDir.path}/s3nomi.db').writeAsStringSync('driver_db');
+      final dummyProc = await Process.start('sh', ['-c', 'sleep 60 # --db ${dummyRunDir.path}']);
+      expect(Process.runSync('kill', ['-0', '${dummyProc.pid}']).exitCode, equals(0));
+      session.setSpawnedServer(
+        server: LocalServerInfo(
+          pid: dummyProc.pid,
+          port: dummyPort,
+          endpoint: 'http://127.0.0.1:$dummyPort',
+          tenant: 'driver-tenant',
+          bucket: 'driver-bucket',
+          accessKey: 'AK_DRV',
+          secretKey: 'SK_DRV',
+          isRunning: true,
+          message: 'driver-spawned',
+        ),
+      );
+      session.setSpawnedServer(server: null);
+      expect(Process.runSync('kill', ['-0', '${dummyProc.pid}']).exitCode, isNot(equals(0)));
+      expect(dummyRunDir.existsSync(), isFalse);
+      expect(session.getSpawnedServer(), isNull);
+
       // 6. Gateway Sync & Delete Error Propagation: configure session with unreachable endpoint
       //    and verify refresh surfaces banner_gateway_sync_error + snackbar_gateway_sync_error,
       //    and file delete failure surfaces snackbar_file_delete_error while keeping local object intact.

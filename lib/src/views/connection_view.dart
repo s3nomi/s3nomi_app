@@ -88,6 +88,18 @@ class _ConnectionViewState extends State<ConnectionView> {
       final tenant = _tenantCtrl.text.trim().isNotEmpty ? _tenantCtrl.text.trim() : 's3nomi-admin';
       final bucket = _bucketCtrl.text.trim().isNotEmpty ? _bucketCtrl.text.trim() : 'vault-primary';
 
+      validateBucketName(name: bucket);
+
+      final prevServer = widget.session.getSpawnedServer();
+      if (prevServer != null) {
+        if (prevServer.port != port) {
+          widget.session.shutdownAndCleanupServer();
+        } else if ((prevServer.tenant != tenant || prevServer.bucket != bucket) &&
+            prevServer.pid > 0) {
+          stopLocalS3NomiGateway(pid: prevServer.pid);
+        }
+      }
+
       final info = await startLocalS3NomiGateway(
         port: port,
         tenant: tenant,
@@ -96,27 +108,31 @@ class _ConnectionViewState extends State<ConnectionView> {
 
       widget.session.setSpawnedServer(server: info);
 
-      if (mounted) {
-        setState(() {
-          _isStartingServer = false;
-          _endpointCtrl.text = info.endpoint;
-          _tenantCtrl.text = info.tenant;
-          _bucketCtrl.text = info.bucket;
-          _accessKeyCtrl.text = info.accessKey;
-          _secretKeyCtrl.text = info.secretKey;
-          if (_passphraseCtrl.text.trim().isEmpty) {
-            _passphraseCtrl.text = 'S3nomi#LiveVault2026!';
-          }
-          _statusMessage = '${info.message}. User "${info.tenant}" and vault "${info.bucket}" setup complete. Live details prepopulated.';
-          _isSuccess = true;
-        });
-        AppAccessibility.announce(
-          context,
-          'User ${info.tenant} and vault ${info.bucket} set up on ${info.endpoint}. Form details prepopulated.',
-        );
-      }
+      if (!mounted) return;
+
+      setState(() {
+        _isStartingServer = false;
+        _endpointCtrl.text = info.endpoint;
+        _tenantCtrl.text = info.tenant;
+        _bucketCtrl.text = info.bucket;
+        _accessKeyCtrl.text = info.accessKey;
+        _secretKeyCtrl.text = info.secretKey;
+        if (_passphraseCtrl.text.trim().isEmpty) {
+          _passphraseCtrl.text = 'S3nomi#LiveVault2026!';
+        }
+        _statusMessage = '${info.message}. User "${info.tenant}" and vault "${info.bucket}" setup complete. Live details prepopulated.';
+        _isSuccess = true;
+      });
+      AppAccessibility.announce(
+        context,
+        'User ${info.tenant} and vault ${info.bucket} set up on ${info.endpoint}. Form details prepopulated.',
+      );
       await _verifyConnection();
     } catch (e) {
+      final tracked = widget.session.getSpawnedServer();
+      if (tracked != null && !isLocalS3NomiRunning(port: tracked.port)) {
+        widget.session.setSpawnedServer(server: null);
+      }
       if (mounted) {
         setState(() {
           _isStartingServer = false;
