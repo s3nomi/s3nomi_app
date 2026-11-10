@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
 
@@ -78,7 +79,10 @@ class _ConnectionViewState extends State<ConnectionView> {
       _statusMessage = null;
     });
     if (mounted) {
-      AppAccessibility.announce(context, 'Starting local S3nomi daemon, setting up user and vault...');
+      AppAccessibility.announce(
+        context,
+        context.l10n.startingLocalServerAnnouncement,
+      );
     }
 
     try {
@@ -109,6 +113,7 @@ class _ConnectionViewState extends State<ConnectionView> {
       widget.session.setSpawnedServer(server: info);
 
       if (!mounted) return;
+      final l10n = context.l10n;
 
       setState(() {
         _isStartingServer = false;
@@ -120,12 +125,20 @@ class _ConnectionViewState extends State<ConnectionView> {
         if (_passphraseCtrl.text.trim().isEmpty) {
           _passphraseCtrl.text = 'S3nomi#LiveVault2026!';
         }
-        _statusMessage = '${info.message}. User "${info.tenant}" and vault "${info.bucket}" setup complete. Live details prepopulated.';
+        _statusMessage = l10n.localServerSetupSuccessStatus(
+          info.message,
+          info.tenant,
+          info.bucket,
+        );
         _isSuccess = true;
       });
       AppAccessibility.announce(
         context,
-        'User ${info.tenant} and vault ${info.bucket} set up on ${info.endpoint}. Form details prepopulated.',
+        l10n.localServerSetupSuccessAnnouncement(
+          info.tenant,
+          info.bucket,
+          info.endpoint,
+        ),
       );
       await _verifyConnection();
     } catch (e) {
@@ -134,12 +147,13 @@ class _ConnectionViewState extends State<ConnectionView> {
         widget.session.setSpawnedServer(server: null);
       }
       if (mounted) {
+        final err = context.l10n.startLocalServerFailed('$e');
         setState(() {
           _isStartingServer = false;
           _isSuccess = false;
-          _statusMessage = 'Failed to start local S3nomi server: $e';
+          _statusMessage = err;
         });
-        AppAccessibility.announce(context, 'Failed to start local S3nomi server: $e');
+        AppAccessibility.announce(context, err);
       }
     }
   }
@@ -161,6 +175,7 @@ class _ConnectionViewState extends State<ConnectionView> {
 
   Future<void> _verifyConnection() async {
     if (_isConnecting || _isStartingServer) return;
+    final l10n = context.l10n;
     final cfg = _buildConfig(persistToSession: false);
     setState(() {
       _isConnecting = true;
@@ -170,7 +185,7 @@ class _ConnectionViewState extends State<ConnectionView> {
     try {
       validateEndpoint(endpoint: cfg.endpoint);
     } catch (e) {
-      final err = 'Invalid endpoint configuration: $e';
+      final err = l10n.invalidEndpointConfig('$e');
       setState(() {
         _isConnecting = false;
         _isSuccess = false;
@@ -186,7 +201,7 @@ class _ConnectionViewState extends State<ConnectionView> {
       try {
         validateBucketName(name: cfg.bucket);
       } catch (e) {
-        final err = 'Invalid bucket configuration: $e';
+        final err = l10n.invalidBucketConfig('$e');
         setState(() {
           _isConnecting = false;
           _isSuccess = false;
@@ -202,7 +217,7 @@ class _ConnectionViewState extends State<ConnectionView> {
     widget.session.updateConfig(config: cfg);
 
     if (cfg.accessKey.isEmpty || cfg.secretKey.isEmpty) {
-      const err = 'Connection failed: AWS Access Key ID and Secret Access Key are required.';
+      final err = l10n.missingAwsCredentialsError;
       setState(() {
         _isConnecting = false;
         _isSuccess = false;
@@ -215,7 +230,10 @@ class _ConnectionViewState extends State<ConnectionView> {
     }
 
     if (mounted) {
-      AppAccessibility.announce(context, 'Connecting to S3nomi gateway at ${cfg.endpoint}...');
+      AppAccessibility.announce(
+        context,
+        l10n.connectingToGatewayAnnouncement(cfg.endpoint),
+      );
     }
 
     try {
@@ -235,8 +253,8 @@ class _ConnectionViewState extends State<ConnectionView> {
         }
         widget.onConnected();
       } else {
-        final errMsg = 'Gateway error: ${status.message}';
         if (mounted) {
+          final errMsg = context.l10n.gatewayErrorStatus(status.message);
           setState(() {
             _isSuccess = false;
             _statusMessage = errMsg;
@@ -245,8 +263,8 @@ class _ConnectionViewState extends State<ConnectionView> {
         }
       }
     } catch (e) {
-      final errMsg = 'Connection failed: $e';
       if (mounted) {
+        final errMsg = context.l10n.connectionFailedStatus('$e');
         setState(() {
           _isSuccess = false;
           _statusMessage = errMsg;
@@ -264,6 +282,7 @@ class _ConnectionViewState extends State<ConnectionView> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     return SingleChildScrollView(
       key: const Key('view_connection'),
       padding: const EdgeInsets.fromLTRB(24, 24, 24, 100),
@@ -275,41 +294,41 @@ class _ConnectionViewState extends State<ConnectionView> {
             children: [
               Semantics(
                 header: true,
-                child: const Column(
+                child: Column(
                   children: [
                     Icon(
                       Icons.shield_outlined,
                       size: 64,
                       color: Colors.blueAccent,
-                      semanticLabel: 'Zero-knowledge shield icon',
+                      semanticLabel: l10n.zeroKnowledgeShieldIconSemantic,
                     ),
-                    SizedBox(height: 12),
+                    const SizedBox(height: 12),
                     Text(
-                      'S3nomi Zero-Knowledge Vault',
+                      l10n.connectionHeaderTitle,
                       textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+                      style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
                     ),
-                    SizedBox(height: 8),
+                    const SizedBox(height: 8),
                     Text(
-                      'Decentralized Autonomi Gateway Client & Client-Side Encryption',
+                      l10n.connectionHeaderSubtitle,
                       textAlign: TextAlign.center,
-                      style: TextStyle(color: Colors.grey),
+                      style: const TextStyle(color: Colors.grey),
                     ),
                   ],
                 ),
               ),
               const SizedBox(height: 24),
               Semantics(
-                label: 'S3nomi Gateway Endpoint URL input',
+                label: l10n.endpointUrlSemantic,
                 textField: true,
                 child: TextField(
                   key: const Key('input_endpoint'),
                   controller: _endpointCtrl,
                   textInputAction: TextInputAction.next,
-                  decoration: const InputDecoration(
-                    labelText: 'S3nomi Gateway Endpoint URL',
-                    border: OutlineInputBorder(),
-                    prefixIcon: Icon(Icons.link),
+                  decoration: InputDecoration(
+                    labelText: l10n.endpointUrlLabel,
+                    border: const OutlineInputBorder(),
+                    prefixIcon: const Icon(Icons.link),
                   ),
                 ),
               ),
@@ -329,7 +348,7 @@ class _ConnectionViewState extends State<ConnectionView> {
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          'Remote cleartext HTTP endpoint detected. Use HTTPS in production to prevent credential exposure.',
+                          l10n.insecureEndpointWarning,
                           style: TextStyle(fontSize: 12, color: Colors.amber.shade900, fontWeight: FontWeight.w500),
                         ),
                       ),
@@ -342,16 +361,16 @@ class _ConnectionViewState extends State<ConnectionView> {
                 children: [
                   Expanded(
                     child: Semantics(
-                      label: 'Tenant identifier input',
+                      label: l10n.tenantIdSemantic,
                       textField: true,
                       child: TextField(
                         key: const Key('input_tenant'),
                         controller: _tenantCtrl,
                         textInputAction: TextInputAction.next,
-                        decoration: const InputDecoration(
-                          labelText: 'Tenant ID',
-                          border: OutlineInputBorder(),
-                          prefixIcon: Icon(Icons.person_outline),
+                        decoration: InputDecoration(
+                          labelText: l10n.tenantIdLabel,
+                          border: const OutlineInputBorder(),
+                          prefixIcon: const Icon(Icons.person_outline),
                         ),
                       ),
                     ),
@@ -359,16 +378,16 @@ class _ConnectionViewState extends State<ConnectionView> {
                   const SizedBox(width: 16),
                   Expanded(
                     child: Semantics(
-                      label: 'Default bucket name input',
+                      label: l10n.defaultBucketSemantic,
                       textField: true,
                       child: TextField(
                         key: const Key('input_bucket'),
                         controller: _bucketCtrl,
                         textInputAction: TextInputAction.next,
-                        decoration: const InputDecoration(
-                          labelText: 'Default Bucket',
-                          border: OutlineInputBorder(),
-                          prefixIcon: Icon(Icons.folder_outlined),
+                        decoration: InputDecoration(
+                          labelText: l10n.defaultBucketLabel,
+                          border: const OutlineInputBorder(),
+                          prefixIcon: const Icon(Icons.folder_outlined),
                         ),
                       ),
                     ),
@@ -377,22 +396,22 @@ class _ConnectionViewState extends State<ConnectionView> {
               ),
               const SizedBox(height: 16),
               Semantics(
-                label: 'AWS Access Key ID input',
+                label: l10n.awsAccessKeySemantic,
                 textField: true,
                 child: TextField(
                   key: const Key('input_access_key'),
                   controller: _accessKeyCtrl,
                   textInputAction: TextInputAction.next,
-                  decoration: const InputDecoration(
-                    labelText: 'AWS Access Key ID',
-                    border: OutlineInputBorder(),
-                    prefixIcon: Icon(Icons.key),
+                  decoration: InputDecoration(
+                    labelText: l10n.awsAccessKeyLabel,
+                    border: const OutlineInputBorder(),
+                    prefixIcon: const Icon(Icons.key),
                   ),
                 ),
               ),
               const SizedBox(height: 16),
               Semantics(
-                label: 'AWS Secret Access Key input',
+                label: l10n.awsSecretKeySemantic,
                 textField: true,
                 obscured: true,
                 child: TextField(
@@ -400,16 +419,16 @@ class _ConnectionViewState extends State<ConnectionView> {
                   controller: _secretKeyCtrl,
                   obscureText: true,
                   textInputAction: TextInputAction.next,
-                  decoration: const InputDecoration(
-                    labelText: 'AWS Secret Access Key',
-                    border: OutlineInputBorder(),
-                    prefixIcon: Icon(Icons.lock_outline),
+                  decoration: InputDecoration(
+                    labelText: l10n.awsSecretKeyLabel,
+                    border: const OutlineInputBorder(),
+                    prefixIcon: const Icon(Icons.lock_outline),
                   ),
                 ),
               ),
               const SizedBox(height: 16),
               Semantics(
-                label: 'Client-Side Master Passphrase input for zero-knowledge encryption',
+                label: l10n.masterPassphraseSemantic,
                 textField: true,
                 obscured: true,
                 child: TextField(
@@ -418,11 +437,11 @@ class _ConnectionViewState extends State<ConnectionView> {
                   obscureText: true,
                   textInputAction: TextInputAction.done,
                   onSubmitted: (_) => _verifyConnection(),
-                  decoration: const InputDecoration(
-                    labelText: 'Client-Side Master Passphrase (Zero-Knowledge)',
-                    border: OutlineInputBorder(),
-                    prefixIcon: Icon(Icons.security),
-                    helperText: 'Used for in-memory ChaCha20-Poly1305 encryption before upload',
+                  decoration: InputDecoration(
+                    labelText: l10n.masterPassphraseLabel,
+                    border: const OutlineInputBorder(),
+                    prefixIcon: const Icon(Icons.security),
+                    helperText: l10n.masterPassphraseHelper,
                   ),
                 ),
               ),
@@ -435,19 +454,19 @@ class _ConnectionViewState extends State<ConnectionView> {
                   switch (strength.rating) {
                     case PassphraseRating.weak:
                       color = Colors.red;
-                      label = 'Weak Passphrase';
+                      label = l10n.passphraseStrengthWeak;
                       break;
                     case PassphraseRating.fair:
                       color = Colors.amber.shade800;
-                      label = 'Fair Protection';
+                      label = l10n.passphraseStrengthFair;
                       break;
                     case PassphraseRating.good:
                       color = Colors.blue.shade700;
-                      label = 'Good Protection';
+                      label = l10n.passphraseStrengthGood;
                       break;
                     case PassphraseRating.strong:
                       color = Colors.green.shade700;
-                      label = 'Strong Zero-Knowledge Vault';
+                      label = l10n.passphraseStrengthStrong;
                       break;
                   }
                   return Column(
@@ -479,7 +498,7 @@ class _ConnectionViewState extends State<ConnectionView> {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        'Zero-Knowledge Notice: If lost, your vault passphrase cannot be recovered by anyone.',
+                        l10n.zeroKnowledgeNotice,
                         style: TextStyle(fontSize: 11, fontStyle: FontStyle.italic, color: Colors.grey.shade600),
                       ),
                     ],
@@ -491,8 +510,8 @@ class _ConnectionViewState extends State<ConnectionView> {
                 key: const Key('btn_start_local_server'),
                 button: true,
                 label: _isStartingServer
-                    ? 'Starting local S3nomi server and setting up user in progress'
-                    : 'Start Local S3nomi Server, setup user and vault, and prepopulate form',
+                    ? l10n.startingLocalServerSemantic
+                    : l10n.startLocalServerSemantic,
                 child: FilledButton.icon(
                   style: FilledButton.styleFrom(
                     backgroundColor: Colors.teal.shade700,
@@ -510,8 +529,8 @@ class _ConnectionViewState extends State<ConnectionView> {
                       : const Icon(Icons.rocket_launch_outlined),
                   label: Text(
                     _isStartingServer
-                        ? 'Setting Up User & Starting Server...'
-                        : 'Start Local S3nomi Server (Setup User & Vault)',
+                        ? l10n.startingLocalServerButton
+                        : l10n.startLocalServerButton,
                     style: const TextStyle(fontWeight: FontWeight.bold),
                   ),
                 ),
@@ -520,7 +539,9 @@ class _ConnectionViewState extends State<ConnectionView> {
               Semantics(
                 key: const Key('btn_connect'),
                 button: true,
-                label: _isConnecting ? 'Connecting to gateway in progress' : 'Connect to S3nomi Gateway',
+                label: _isConnecting
+                    ? l10n.connectingToGatewaySemantic
+                    : l10n.connectToGatewaySemantic,
                 child: ElevatedButton.icon(
                   style: ElevatedButton.styleFrom(
                     minimumSize: const Size(double.infinity, 48),
@@ -534,14 +555,14 @@ class _ConnectionViewState extends State<ConnectionView> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.login),
-                  label: const Text('Connect to Gateway'),
+                  label: Text(l10n.connectToGatewayButton),
                 ),
               ),
               if (_statusMessage != null) ...[
                 const SizedBox(height: 20),
                 Semantics(
                   liveRegion: true,
-                  label: 'Gateway connection status: $_statusMessage',
+                  label: l10n.gatewayConnectionStatusSemantic(_statusMessage!),
                   child: Container(
                     key: const Key('status_banner'),
                     padding: const EdgeInsets.all(12),

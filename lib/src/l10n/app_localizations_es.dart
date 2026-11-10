@@ -1,0 +1,1275 @@
+// ignore: unused_import
+import 'package:intl/intl.dart' as intl;
+
+import 'app_localizations.dart';
+
+// ignore_for_file: type=lint
+
+/// The translations for Spanish Castilian (`es`).
+class AppLocalizationsEs extends AppLocalizations {
+  AppLocalizationsEs([String locale = 'es']) : super(locale);
+
+  @override
+  String get appTitle => 'Cliente S3nomi de Conocimiento Cero';
+
+  @override
+  String get appBarTitle => 'Cliente S3nomi';
+
+  @override
+  String get componentDisplayNoticeTitle =>
+      'Aviso de visualización del componente';
+
+  @override
+  String get componentErrorSemanticLabel =>
+      'Se encontró un error en la aplicación. El componente se recuperó de forma segura.';
+
+  @override
+  String get devnetStatusSemantic => 'Estado de Autonomi Devnet: Activo';
+
+  @override
+  String get devnetActiveBadge => 'Autonomi Devnet Activo';
+
+  @override
+  String get devnetActiveShortBadge => 'Devnet Activo';
+
+  @override
+  String get settingsTooltip => 'Configuración y apariencia';
+
+  @override
+  String get desktopNavRailSemantic =>
+      'Barra lateral de navegación de escritorio';
+
+  @override
+  String get navConnectionShort => 'Conexión';
+
+  @override
+  String get navConnectionVault => 'Conexión y bóveda';
+
+  @override
+  String get navVaultShort => 'Bóveda';
+
+  @override
+  String get navBucketsShort => 'Buckets';
+
+  @override
+  String get navStorageShort => 'Almacenamiento';
+
+  @override
+  String get navStorageExplorer => 'Explorador de almacenamiento';
+
+  @override
+  String get navCodeVault => 'Bóveda de código';
+
+  @override
+  String navigatedToAnnouncement(String destination) {
+    return 'Navegado a $destination';
+  }
+
+  @override
+  String switchedToBucketAnnouncement(String bucket) {
+    return 'Cambiado al bucket $bucket';
+  }
+
+  @override
+  String get addNewBucketTooltip => 'Añadir nuevo bucket';
+
+  @override
+  String deleteBucketTooltip(String bucket) {
+    return 'Eliminar bucket $bucket';
+  }
+
+  @override
+  String get addStorageBucketTitle => 'Añadir bucket de almacenamiento';
+
+  @override
+  String get lazyBucketProvisioningHint =>
+      'Los buckets se aprovisionan de forma diferida en s3nomi al subir el primer objeto.';
+
+  @override
+  String get bucketNameLabel => 'Nombre del bucket';
+
+  @override
+  String get bucketNameHint => 'p. ej. archive-vault';
+
+  @override
+  String get cancelUpper => 'CANCELAR';
+
+  @override
+  String get addUpper => 'AÑADIR';
+
+  @override
+  String get deleteUpper => 'ELIMINAR';
+
+  @override
+  String bucketAlreadyExistsError(String bucket) {
+    return 'El bucket \"$bucket\" ya existe';
+  }
+
+  @override
+  String bucketAddedSnackbar(String bucket) {
+    return 'Bucket \"$bucket\" añadido';
+  }
+
+  @override
+  String bucketAddedAnnouncement(String bucket) {
+    return 'Bucket $bucket añadido';
+  }
+
+  @override
+  String deleteBucketTitle(String bucket) {
+    return '¿Eliminar bucket $bucket?';
+  }
+
+  @override
+  String deleteBucketConfirmMessage(String bucket) {
+    return '¿Está seguro de que desea eliminar el bucket \"$bucket\" y todos sus objetos?';
+  }
+
+  @override
+  String bucketDeletedSnackbar(String bucket) {
+    return 'Bucket \"$bucket\" eliminado';
+  }
+
+  @override
+  String bucketDeletedAnnouncement(String bucket) {
+    return 'Bucket $bucket eliminado';
+  }
+
+  @override
+  String bucketDeleteGatewayFailedSnackbar(String bucket) {
+    return 'Error al eliminar el bucket \"$bucket\" en la pasarela';
+  }
+
+  @override
+  String bucketDeleteGatewayFailedAnnouncement(String bucket) {
+    return 'Error al eliminar el bucket $bucket en la pasarela';
+  }
+
+  @override
+  String bucketDeleteFailedWithReasonSnackbar(String bucket, String error) {
+    return 'Error al eliminar el bucket \"$bucket\": $error';
+  }
+
+  @override
+  String bucketDeleteFailedWithReasonAnnouncement(String bucket, String error) {
+    return 'Error al eliminar el bucket $bucket: $error';
+  }
+
+  @override
+  String get dismissSettingsBarrierLabel => 'Cerrar configuración';
+
+  @override
+  String get settingsAndAppearanceTitle => 'Configuración y apariencia';
+
+  @override
+  String get doneButton => 'Listo';
+
+  @override
+  String get startingLocalServerAnnouncement =>
+      'Iniciando el demonio local S3nomi, configurando usuario y bóveda...';
+
+  @override
+  String localServerSetupSuccessStatus(
+    String message,
+    String tenant,
+    String bucket,
+  ) {
+    return '$message. Configuración de usuario \"$tenant\" y bóveda \"$bucket\" completada. Detalles en vivo autocompletados.';
+  }
+
+  @override
+  String localServerSetupSuccessAnnouncement(
+    String tenant,
+    String bucket,
+    String endpoint,
+  ) {
+    return 'Usuario $tenant y bóveda $bucket configurados en $endpoint. Detalles del formulario autocompletados.';
+  }
+
+  @override
+  String startLocalServerFailed(String error) {
+    return 'Error al iniciar el servidor local S3nomi: $error';
+  }
+
+  @override
+  String invalidEndpointConfig(String error) {
+    return 'Configuración de endpoint no válida: $error';
+  }
+
+  @override
+  String invalidBucketConfig(String error) {
+    return 'Configuración de bucket no válida: $error';
+  }
+
+  @override
+  String get missingAwsCredentialsError =>
+      'Error de conexión: Se requieren AWS Access Key ID y Secret Access Key.';
+
+  @override
+  String connectingToGatewayAnnouncement(String endpoint) {
+    return 'Conectando a la pasarela S3nomi en $endpoint...';
+  }
+
+  @override
+  String gatewayErrorStatus(String message) {
+    return 'Error de pasarela: $message';
+  }
+
+  @override
+  String connectionFailedStatus(String error) {
+    return 'Error de conexión: $error';
+  }
+
+  @override
+  String get zeroKnowledgeShieldIconSemantic =>
+      'Icono de escudo de conocimiento cero';
+
+  @override
+  String get connectionHeaderTitle => 'Bóveda de Conocimiento Cero S3nomi';
+
+  @override
+  String get connectionHeaderSubtitle =>
+      'Cliente de Pasarela Descentralizada Autonomi y Cifrado del Lado del Cliente';
+
+  @override
+  String get endpointUrlSemantic =>
+      'Entrada de URL de endpoint de pasarela S3nomi';
+
+  @override
+  String get endpointUrlLabel => 'URL de Endpoint de Pasarela S3nomi';
+
+  @override
+  String get insecureEndpointWarning =>
+      'Se detectó un endpoint HTTP remoto sin cifrar. Use HTTPS en producción para evitar la exposición de credenciales.';
+
+  @override
+  String get tenantIdSemantic => 'Entrada de identificador de inquilino';
+
+  @override
+  String get tenantIdLabel => 'ID de Inquilino';
+
+  @override
+  String get defaultBucketSemantic =>
+      'Entrada de nombre de bucket predeterminado';
+
+  @override
+  String get defaultBucketLabel => 'Bucket Predeterminado';
+
+  @override
+  String get awsAccessKeySemantic => 'Entrada de AWS Access Key ID';
+
+  @override
+  String get awsAccessKeyLabel => 'AWS Access Key ID';
+
+  @override
+  String get awsSecretKeySemantic => 'Entrada de AWS Secret Access Key';
+
+  @override
+  String get awsSecretKeyLabel => 'AWS Secret Access Key';
+
+  @override
+  String get masterPassphraseSemantic =>
+      'Entrada de frase de contraseña maestra del lado del cliente para cifrado de conocimiento cero';
+
+  @override
+  String get masterPassphraseLabel =>
+      'Frase de Contraseña Maestra (Conocimiento Cero)';
+
+  @override
+  String get masterPassphraseHelper =>
+      'Se utiliza para el cifrado ChaCha20-Poly1305 en memoria antes de subir';
+
+  @override
+  String get passphraseStrengthWeak => 'Frase débil';
+
+  @override
+  String get passphraseStrengthFair => 'Protección aceptable';
+
+  @override
+  String get passphraseStrengthGood => 'Buena protección';
+
+  @override
+  String get passphraseStrengthStrong => 'Bóveda fuerte de conocimiento cero';
+
+  @override
+  String get zeroKnowledgeNotice =>
+      'Aviso de conocimiento cero: Si se pierde, nadie podrá recuperar la frase de contraseña de su bóveda.';
+
+  @override
+  String get startingLocalServerSemantic =>
+      'Iniciando servidor local S3nomi y configurando usuario en progreso';
+
+  @override
+  String get startLocalServerSemantic =>
+      'Iniciar servidor local S3nomi, configurar usuario y bóveda, y autocompletar formulario';
+
+  @override
+  String get startingLocalServerButton =>
+      'Configurando usuario e iniciando servidor...';
+
+  @override
+  String get startLocalServerButton =>
+      'Iniciar Servidor Local S3nomi (Configurar Usuario y Bóveda)';
+
+  @override
+  String get connectingToGatewaySemantic =>
+      'Conexión a la pasarela en progreso';
+
+  @override
+  String get connectToGatewaySemantic => 'Conectar a la pasarela S3nomi';
+
+  @override
+  String get connectToGatewayButton => 'Conectar a la Pasarela';
+
+  @override
+  String gatewayConnectionStatusSemantic(String message) {
+    return 'Estado de conexión de la pasarela: $message';
+  }
+
+  @override
+  String switchedDesignSystemAnnouncement(String system, String activeShell) {
+    return 'Sistema de diseño cambiado a $system (interfaz activa: $activeShell)';
+  }
+
+  @override
+  String themeModeChangedAnnouncement(String mode) {
+    return 'Modo de tema cambiado a $mode';
+  }
+
+  @override
+  String appliedPresetThemeAnnouncement(String name, String wcagRating) {
+    return 'Tema preestablecido $name aplicado. Cumplimiento: $wcagRating';
+  }
+
+  @override
+  String screenLayoutUpdatedAnnouncement(String pref) {
+    return 'Preferencia de diseño de pantalla actualizada a $pref';
+  }
+
+  @override
+  String get closeSettingsSemantic => 'Cerrar configuración';
+
+  @override
+  String get settingsSubtitle =>
+      'Personalice los sistemas de diseño, temas de accesibilidad, modo oscuro y comportamiento adaptable.';
+
+  @override
+  String detectedPlatformBanner(String platform, String activeShell) {
+    return 'Plataforma detectada: $platform | Interfaz activa: $activeShell';
+  }
+
+  @override
+  String get themeBrightnessModeTitle => 'Modo de Brillo del Tema';
+
+  @override
+  String get themeModeSystem => 'Sistema (Auto)';
+
+  @override
+  String get themeModeLight => 'Modo Claro';
+
+  @override
+  String get themeModeDark => 'Modo Oscuro';
+
+  @override
+  String get accessibleColorPresetsTitle =>
+      'Temas de Color Accesibles (WCAG AAA)';
+
+  @override
+  String get screenLayoutModeTitle => 'Modo de Diseño de Pantalla';
+
+  @override
+  String get layoutPrefAutoTitle =>
+      'Adaptable Automático (Punto de corte 800 dp)';
+
+  @override
+  String get layoutPrefAutoSubtitle =>
+      'Cambia entre barra lateral y navegación compacta automáticamente';
+
+  @override
+  String get layoutPrefDesktopTitle => 'Modo Dedicado de Escritorio / Tableta';
+
+  @override
+  String get layoutPrefDesktopSubtitle =>
+      'Barra de navegación lateral amplia y vistas divididas';
+
+  @override
+  String get layoutPrefCompactTitle =>
+      'Modo Compacto de Pantalla Pequeña (Ventana / Móvil)';
+
+  @override
+  String get layoutPrefCompactSubtitle =>
+      'Barra de navegación inferior cómoda y tarjetas en una sola columna';
+
+  @override
+  String get designSystemShellTitle => 'Sistema de Diseño de Interfaz';
+
+  @override
+  String get designSystemAutoTitle => 'Predeterminado del Sistema (Auto)';
+
+  @override
+  String designSystemAutoSubtitle(String osName, String resolvedName) {
+    return 'Coincide con el SO anfitrión ($osName -> $resolvedName)';
+  }
+
+  @override
+  String get designSystemMaterialTitle => 'Material 3 (Android / Linux / BSD)';
+
+  @override
+  String get designSystemMaterialSubtitle =>
+      'Sistema de diseño Google Material Design 3 con componentes adaptables';
+
+  @override
+  String get designSystemCupertinoTitle => 'Cupertino (macOS / iOS)';
+
+  @override
+  String get designSystemCupertinoSubtitle =>
+      'Estilo y navegación según las directrices de interfaz humana de Apple';
+
+  @override
+  String get designSystemFluentTitle => 'Fluent UI (Windows)';
+
+  @override
+  String get designSystemFluentSubtitle =>
+      'Sistema de diseño Microsoft Windows 11 Fluent y efectos mica';
+
+  @override
+  String get selectedState => 'Seleccionado';
+
+  @override
+  String get notSelectedState => 'No seleccionado';
+
+  @override
+  String themeModeOptionSemantic(String label, String selectionState) {
+    return 'Modo de tema $label. $selectionState';
+  }
+
+  @override
+  String presetOptionSemantic(
+    String name,
+    String description,
+    String wcagRating,
+    String selectionState,
+  ) {
+    return '$name. $description. Cumplimiento: $wcagRating. $selectionState';
+  }
+
+  @override
+  String optionWithSubtitleSemantic(
+    String title,
+    String subtitle,
+    String selectionState,
+  ) {
+    return '$title. $subtitle. $selectionState';
+  }
+
+  @override
+  String get defaultTenantName => 'Inquilino predeterminado';
+
+  @override
+  String monthlyQuotaSemanticsPart(String used, String total) {
+    return ', cuota mensual $used usados de $total';
+  }
+
+  @override
+  String pendingUploadsSemanticsPart(String count) {
+    return ', $count subidas en cola pendientes';
+  }
+
+  @override
+  String tenantQuotaFullSemantics(
+    String tenantName,
+    String used,
+    String total,
+    String percent,
+    String monthlyPart,
+    String pendingPart,
+  ) {
+    return 'Cuota de almacenamiento del inquilino para $tenantName: $used usados de $total ($percent por ciento)$monthlyPart$pendingPart';
+  }
+
+  @override
+  String tenantStorageQuotaTitle(String tenantName) {
+    return 'Cuota de Almacenamiento del Inquilino ($tenantName)';
+  }
+
+  @override
+  String get storageQuotaProgressBarSemantic =>
+      'Barra de progreso de uso de cuota de almacenamiento';
+
+  @override
+  String monthlyQuotaLabel(String used, String total) {
+    return 'Mensual: $used / $total';
+  }
+
+  @override
+  String pendingSpoolUploadsLabel(String count) {
+    return 'Subidas en Cola Pendientes: $count';
+  }
+
+  @override
+  String get returningToBucketExplorerAnnouncement =>
+      'Volviendo al explorador de buckets';
+
+  @override
+  String get backToBucketExplorerSemantic =>
+      'Volver a la vista del explorador de buckets';
+
+  @override
+  String get backToBucketExplorerTooltip => 'Volver al explorador de buckets';
+
+  @override
+  String get durabilityInspectorTitle => 'Inspector de Durabilidad';
+
+  @override
+  String get noObjectSelectedCardSemantic =>
+      'Tarjeta de ningún objeto seleccionado para inspección de durabilidad';
+
+  @override
+  String get noObjectSelectedTitle => 'Ningún Objeto Seleccionado';
+
+  @override
+  String get noObjectSelectedDescription =>
+      'Seleccione un objeto cifrado del Explorador de almacenamiento para inspeccionar sus coordenadas descentralizadas Autonomi en vivo, dirección de datamap y desplazamientos de fragmentos.';
+
+  @override
+  String get returnToStorageExplorerButton =>
+      'Volver al Explorador de Almacenamiento';
+
+  @override
+  String get datamapPendingSpooled =>
+      'Pendiente (En cola en la pasarela local)';
+
+  @override
+  String get datamapPendingIngestion => 'Ingestión de fragmentos pendiente';
+
+  @override
+  String durabilityInspectorObjectTitle(String key) {
+    return 'Inspector de Durabilidad: $key';
+  }
+
+  @override
+  String durabilityCoordinatesCardSemantic(String key) {
+    return 'Tarjeta de coordenadas descentralizadas Autonomi y verificación de durabilidad para el objeto $key';
+  }
+
+  @override
+  String get autonomiCoordinatesHeader =>
+      'Coordenadas Descentralizadas Autonomi';
+
+  @override
+  String get datamapRootHashLabel =>
+      'Hash Raíz de DataMap (x-amz-meta-datamap):';
+
+  @override
+  String get spoolBatchOffsetLabel =>
+      'Desplazamiento de Lote en Cola (x-amz-meta-batch-offset):';
+
+  @override
+  String get constituentFileLengthLabel =>
+      'Longitud de Archivo Constituyente (x-amz-meta-file-length):';
+
+  @override
+  String bytesCountValue(String count) {
+    return '$count bytes';
+  }
+
+  @override
+  String get swarmVerifiedSemantic =>
+      'Estado de verificación: Fragmentos del objeto dispersos en el enjambre P2P Autonomi con 25 nodos verificados.';
+
+  @override
+  String get swarmVerifiedBanner =>
+      'Fragmentos del objeto dispersos en el enjambre P2P Autonomi (25 nodos verificados).';
+
+  @override
+  String get swarmPendingSemantic =>
+      'Estado de verificación: Objeto en cola en la caché de la pasarela local esperando confirmación del enjambre P2P Autonomi.';
+
+  @override
+  String get swarmPendingBanner =>
+      'Objeto en cola en la caché de la pasarela local — esperando confirmación del enjambre P2P Autonomi.';
+
+  @override
+  String get randomPayloadPlaceholder =>
+      '[Flujo binario pseudoaleatorio CSPRNG de 4096 bytes]';
+
+  @override
+  String generatedRandomPayloadAnnouncement(String entropy) {
+    return 'Generado flujo binario pseudoaleatorio CSPRNG de 4096 bytes. La entropía de Shannon es de $entropy bits por byte. La carga útil cumple con la política de S3nomi.';
+  }
+
+  @override
+  String failedGenerateRandomBytesError(String error) {
+    return 'Error al generar bytes aleatorios: $error';
+  }
+
+  @override
+  String fileNotFoundError(String filePath) {
+    return 'Archivo no encontrado: $filePath';
+  }
+
+  @override
+  String zeroCopyFileLoadedPlaceholder(int len, String fileName) {
+    return '[Archivo de copia cero cargado: $len bytes desde $fileName]';
+  }
+
+  @override
+  String loadedFileAnnouncement(String fileName, int len, String hashPrefix) {
+    return 'Archivo $fileName cargado con $len bytes. BLAKE3: $hashPrefix';
+  }
+
+  @override
+  String loadedFileSnackbar(String fileName, int len) {
+    return 'Cargado $fileName ($len bytes) mediante manejador de copia cero';
+  }
+
+  @override
+  String errorReadingFile(String error) {
+    return 'Error al leer el archivo: $error';
+  }
+
+  @override
+  String payloadEncryptedAnnouncement(String entropy) {
+    return 'Carga útil cifrada con ChaCha20-Poly1305 usando nonce CSPRNG nuevo. Entropía de Shannon actualizada a $entropy bits por byte. Requisitos de conocimiento cero satisfechos.';
+  }
+
+  @override
+  String encryptionErrorSnackbar(String error) {
+    return 'Error de cifrado: $error';
+  }
+
+  @override
+  String createdOpaqueChunkInfo(String prefix) {
+    return 'Fragmento opaco de 256B creado (BLAKE3: $prefix...)';
+  }
+
+  @override
+  String chunkSlicingError(String error) {
+    return 'Error al dividir fragmento: $error';
+  }
+
+  @override
+  String get cannotUploadLowEntropySnackbar =>
+      '¡No se puede subir: la política de S3nomi exige una entropía de Shannon >= 7.9!';
+
+  @override
+  String invalidObjectKeySnackbar(String error) {
+    return 'Clave de objeto no válida: $error';
+  }
+
+  @override
+  String uploadPreparationFailedSnackbar(String error) {
+    return 'Error en la preparación de la subida: $error';
+  }
+
+  @override
+  String uploadObjectToBucketTitle(String bucket) {
+    return 'Subir Objeto a $bucket';
+  }
+
+  @override
+  String get closeUploadDialogSemantic => 'Cerrar diálogo de subida';
+
+  @override
+  String get closeDialogTooltip => 'Cerrar diálogo';
+
+  @override
+  String get objectKeyNameSemantic => 'Entrada de nombre de clave de objeto S3';
+
+  @override
+  String get objectKeyNameLabel => 'Nombre de Clave de Objeto S3';
+
+  @override
+  String get payloadDataSemantic => 'Entrada de datos y texto de carga útil';
+
+  @override
+  String get payloadDataLabel => 'Datos / Texto de Carga Útil';
+
+  @override
+  String get clearExternalPayloadTooltip =>
+      'Borrar carga útil cargada y editar texto';
+
+  @override
+  String get loadLocalFileSemantic =>
+      'Cargar archivo local desde ruta en disco';
+
+  @override
+  String get localFilePathLabel => 'Ruta de Archivo Local (opcional)';
+
+  @override
+  String get localFilePathHint => '/ruta/al/archivo/local.bin';
+
+  @override
+  String get loadFileButton => 'Cargar Archivo';
+
+  @override
+  String get entropyCompliantSemanticSuffix =>
+      'La carga útil cumple con la política de conocimiento cero de S3nomi';
+
+  @override
+  String get entropyWarningSemanticSuffix =>
+      'Advertencia: La entropía es inferior a 7.9. S3nomi rechazará esta carga útil con HTTP 403 AccessDenied';
+
+  @override
+  String entropyInspectionSemantic(String entropy, String statusSuffix) {
+    return 'Inspección de entropía de Shannon: $entropy de 8.0 bits por byte. $statusSuffix';
+  }
+
+  @override
+  String get shannonEntropyInspectionLabel =>
+      'Inspección de Entropía de Shannon:';
+
+  @override
+  String entropyBitsPerByteValue(String entropy) {
+    return '$entropy / 8.0000 bits/byte';
+  }
+
+  @override
+  String get entropyProgressMeterSemantic =>
+      'Medidor de progreso de entropía de Shannon';
+
+  @override
+  String get entropyBelowThresholdWarning =>
+      '¡La entropía es inferior a 7.9! S3nomi rechazará esta carga útil con HTTP 403 AccessDenied.';
+
+  @override
+  String get entropyCompliantSuccess =>
+      '¡Cumple! Entropía de Shannon >= 7.9 bits/byte. Requisitos de conocimiento cero satisfechos.';
+
+  @override
+  String get encryptInRustSemantic =>
+      'Cifrar carga útil en Rust usando ChaCha20-Poly1305';
+
+  @override
+  String get encryptInRustButton => 'Cifrar en Rust (ChaCha20-Poly1305)';
+
+  @override
+  String get generateRandomBinarySemantic =>
+      'Generar flujo binario pseudoaleatorio CSPRNG de 4096 bytes';
+
+  @override
+  String get generateRandomBinaryButton => 'Generar Binario 4KB';
+
+  @override
+  String get sliceOpaqueChunkSemantic =>
+      'Dividir fragmento opaco de 256 bytes en memoria lineal de Rust';
+
+  @override
+  String get sliceOpaqueChunkButton => 'Dividir Fragmento Opaco';
+
+  @override
+  String payloadBlake3HashSemantic(String hash) {
+    return 'Hash BLAKE3 de la carga útil: $hash';
+  }
+
+  @override
+  String blake3HashLabel(String hash) {
+    return 'Hash BLAKE3: $hash';
+  }
+
+  @override
+  String get cancelUploadSemantic => 'Cancelar subida';
+
+  @override
+  String get cancelButton => 'Cancelar';
+
+  @override
+  String get commitUploadSemantic => 'Confirmar subida a la pasarela S3nomi';
+
+  @override
+  String get cannotUploadEntropyBelowThresholdSemantic =>
+      'No se puede subir: entropía de Shannon inferior a 7.9';
+
+  @override
+  String get commitUploadButton => 'Confirmar Subida a S3nomi';
+
+  @override
+  String failedToLoadVaultFilesError(String error) {
+    return 'Error al cargar archivos de la bóveda: $error';
+  }
+
+  @override
+  String drmRenderingError(String error) {
+    return 'Error de renderizado DRM: $error';
+  }
+
+  @override
+  String switchedToVaultedFileAnnouncement(String path) {
+    return 'Cambiado al archivo de bóveda $path';
+  }
+
+  @override
+  String get backButton => 'Atrás';
+
+  @override
+  String get retryRenderButton => 'Reintentar Renderizado';
+
+  @override
+  String get sourceVaultLabel => 'Bóveda de Código:';
+
+  @override
+  String drmLinePosition(int currentLine, String totalLines) {
+    return 'Línea $currentLine de $totalLines';
+  }
+
+  @override
+  String get upToParentFolderTooltip => 'Subir a la carpeta superior';
+
+  @override
+  String get navigateToParentFolderSemantic => 'Navegar a la carpeta superior';
+
+  @override
+  String get newFolderButton => 'Nueva Carpeta';
+
+  @override
+  String get createNewFolderSemantic =>
+      'Crear nueva carpeta dentro del prefijo actual';
+
+  @override
+  String get rootCrumbLabel => 'raíz';
+
+  @override
+  String get deleteButton => 'Eliminar';
+
+  @override
+  String get deleteFolderTitle => 'Eliminar Carpeta';
+
+  @override
+  String deleteFolderConfirmMessage(String folder) {
+    return '¿Está seguro de que desea eliminar la carpeta \"$folder\" y todo su contenido? Esta acción no se puede deshacer.';
+  }
+
+  @override
+  String get deleteFileTitle => 'Eliminar Archivo';
+
+  @override
+  String deleteFileConfirmMessage(String fileKey) {
+    return '¿Está seguro de que desea eliminar el archivo \"$fileKey\"? Esta acción no se puede deshacer.';
+  }
+
+  @override
+  String invalidFolderNameSnackbar(String error) {
+    return 'Nombre de carpeta no válido: $error';
+  }
+
+  @override
+  String get createNewS3FolderTitle => 'Crear Nueva Carpeta S3';
+
+  @override
+  String get folderNamePlaceholder => 'Nombre de carpeta (p. ej. documentos)';
+
+  @override
+  String get folderNameInputSemantic => 'Entrada de nombre de carpeta';
+
+  @override
+  String get folderNameLabel => 'Nombre de Carpeta';
+
+  @override
+  String get folderNameHint => 'p. ej. documentos o archivos';
+
+  @override
+  String get createFolderButton => 'Crear Carpeta';
+
+  @override
+  String scanningFolderSemantic(String folderName) {
+    return 'Escaneando y preparando la carpeta $folderName para subir';
+  }
+
+  @override
+  String get scanningDirectorySubtitle =>
+      'Escaneando estructura de directorios fuera del hilo de interfaz...';
+
+  @override
+  String get scanningBadge => 'Escaneando...';
+
+  @override
+  String filesConfirmedProgress(int completed, int total, int percent) {
+    return '$completed de $total archivos confirmados ($percent%)';
+  }
+
+  @override
+  String syncingFolderSemantic(String displayName, String statusText) {
+    return 'Sincronizando carpeta $displayName con la red Autonomi. $statusText. Toque para explorar la carpeta.';
+  }
+
+  @override
+  String datamapLabel(String datamap) {
+    return 'Datamap: $datamap';
+  }
+
+  @override
+  String uploadingFileLabel(String fileName) {
+    return 'Subiendo: $fileName';
+  }
+
+  @override
+  String filesDownloadedProgress(int completed, int total, int percent) {
+    return '$completed de $total archivos descargados ($percent%)';
+  }
+
+  @override
+  String downloadingFolderSemantic(
+    String displayName,
+    String destination,
+    String statusText,
+  ) {
+    return 'Descargando carpeta $displayName en $destination. $statusText.';
+  }
+
+  @override
+  String downloadingFileLabel(String fileName) {
+    return 'Descargando: $fileName';
+  }
+
+  @override
+  String itemsDeletedProgress(int deleted, int total, int percent) {
+    return '$deleted de $total elementos eliminados ($percent%)';
+  }
+
+  @override
+  String deletingFolderSemantic(String displayName, String statusText) {
+    return 'Eliminando carpeta $displayName. $statusText.';
+  }
+
+  @override
+  String deletingFileLabel(String fileName) {
+    return 'Eliminando: $fileName';
+  }
+
+  @override
+  String autonomiConfirmedDatamapsSnackbar(int count) {
+    return 'Autonomi confirmado: $count datamap(s) actualizado(s)';
+  }
+
+  @override
+  String updatedDatamapsAnnouncement(int count) {
+    return 'Actualizados $count datamaps desde la red Autonomi';
+  }
+
+  @override
+  String gatewaySyncFailedMessage(String error) {
+    return 'Error de sincronización de pasarela: $error';
+  }
+
+  @override
+  String navigatedIntoFolderAnnouncement(String folder) {
+    return 'Navegado a la carpeta $folder';
+  }
+
+  @override
+  String get navigatedUpToRootAnnouncement => 'Navegado arriba a la raíz';
+
+  @override
+  String navigatedUpToPrefixAnnouncement(String prefix) {
+    return 'Navegado arriba a $prefix';
+  }
+
+  @override
+  String get navigatedToBucketRootAnnouncement =>
+      'Navegado a la raíz del bucket';
+
+  @override
+  String navigatedToPrefixAnnouncement(String prefix) {
+    return 'Navegado a $prefix';
+  }
+
+  @override
+  String drmSecurePreviewTitle(String key) {
+    return 'Vista Previa Segura DRM: $key';
+  }
+
+  @override
+  String get folderAlreadyExistsSnackbar =>
+      'La carpeta ya existe o se está sincronizando.';
+
+  @override
+  String get folderSpooledStatus =>
+      'Carpeta en cola en disco (Autonomi confirmando en segundo plano)';
+
+  @override
+  String datamapConfirmedStatus(String dataMap) {
+    return 'Datamap confirmado: $dataMap';
+  }
+
+  @override
+  String folderSpooledAnnouncement(String path) {
+    return 'Carpeta $path en cola en la pasarela y confirmando en Autonomi en segundo plano';
+  }
+
+  @override
+  String folderCreatedWithDatamapAnnouncement(String path, String dataMap) {
+    return 'Carpeta $path creada con datamap confirmado $dataMap';
+  }
+
+  @override
+  String failedToSyncFolderMessage(String error) {
+    return 'Error al sincronizar carpeta: $error';
+  }
+
+  @override
+  String folderAndItemsDeletedAnnouncement(String folderPrefix, int count) {
+    return 'Carpeta $folderPrefix y $count elementos eliminados';
+  }
+
+  @override
+  String folderDeletedSnackbar(String folderPrefix, int count) {
+    return 'Carpeta $folderPrefix eliminada ($count elementos eliminados)';
+  }
+
+  @override
+  String deleteFolderFailedMessage(String error) {
+    return 'Error al eliminar carpeta: $error';
+  }
+
+  @override
+  String objectUploadedToBucketAnnouncement(String key, String bucket) {
+    return 'Objeto $key subido al bucket $bucket';
+  }
+
+  @override
+  String errorAddingObjectSnackbar(String error) {
+    return 'Error al añadir objeto: $error';
+  }
+
+  @override
+  String scanningAndIndexingFolderAnnouncement(String baseDirName) {
+    return 'Escaneando e indexando carpeta $baseDirName';
+  }
+
+  @override
+  String get dismissUpper => 'DESCARTAR';
+
+  @override
+  String get retryUpper => 'REINTENTAR';
+
+  @override
+  String uploadPickerTitle(String target) {
+    return 'Subir a $target';
+  }
+
+  @override
+  String get uploadPickerMessage =>
+      'Seleccione elementos para subir o inicie el Estudio de Carga Útil Criptográfica';
+
+  @override
+  String get uploadFilesOptionTitle => 'Subir Archivo(s)';
+
+  @override
+  String get uploadFilesOptionSubtitle =>
+      'Seleccione uno o más archivos de su dispositivo para subir';
+
+  @override
+  String get uploadFolderOptionTitle => 'Subir Carpeta';
+
+  @override
+  String get uploadFolderOptionSubtitle =>
+      'Seleccione un directorio completo para subir de forma recursiva';
+
+  @override
+  String get payloadStudioOptionTitle => 'Estudio de Carga Útil Criptográfica';
+
+  @override
+  String get payloadStudioOptionSubtitle =>
+      'Medidor de entropía de Shannon en vivo, cifrado ChaCha20 y división';
+
+  @override
+  String downloadedObjectSnackbar(String key, String savedPath) {
+    return 'Descargado $key en $savedPath';
+  }
+
+  @override
+  String downloadedObjectAnnouncement(String key, String savedPath) {
+    return 'Descargado exitosamente $key en el directorio de descargas de la plataforma en $savedPath';
+  }
+
+  @override
+  String downloadFailedSnackbar(String error) {
+    return 'Error en la descarga: $error';
+  }
+
+  @override
+  String downloadFailedForObjectAnnouncement(String key, String error) {
+    return 'Error en la descarga de $key: $error';
+  }
+
+  @override
+  String get overwriteExistingFilesTitle =>
+      '¿Sobrescribir archivos existentes?';
+
+  @override
+  String overwriteExistingFilesMessage(int count, String path) {
+    return '$count archivo(s) ya existen en $path y serán reemplazados. ¿Está seguro?';
+  }
+
+  @override
+  String get overwriteButton => 'Sobrescribir';
+
+  @override
+  String get openFolderMenu => 'Abrir Carpeta';
+
+  @override
+  String get downloadFolderMenu => 'Descargar Carpeta';
+
+  @override
+  String get deleteFolderMenu => 'Eliminar Carpeta';
+
+  @override
+  String get downloadFileMenu => 'Descargar Archivo';
+
+  @override
+  String get secureDrmPreviewMenu => 'Vista Previa Segura DRM';
+
+  @override
+  String get inspectCoordinatesMenu => 'Inspeccionar Coordenadas';
+
+  @override
+  String get deleteObjectMenu => 'Eliminar Objeto';
+
+  @override
+  String get storageObjectsRefreshedAnnouncement =>
+      'Objetos de almacenamiento actualizados';
+
+  @override
+  String objectRemovedFromBucketAnnouncement(String key, String bucket) {
+    return 'Objeto $key eliminado del bucket $bucket';
+  }
+
+  @override
+  String get objectRemovedFromBucketSnackbar => 'Objeto eliminado del bucket.';
+
+  @override
+  String failedToRemoveObjectAnnouncement(String key) {
+    return 'Error al eliminar el objeto $key';
+  }
+
+  @override
+  String failedToRemoveObjectKeySnackbar(String key) {
+    return 'Error al eliminar el objeto \"$key\".';
+  }
+
+  @override
+  String failedToRemoveObjectError(String error) {
+    return 'Error al eliminar el objeto: $error';
+  }
+
+  @override
+  String get folderOptionsTooltip => 'Opciones de carpeta';
+
+  @override
+  String folderTileSemantic(String displayName) {
+    return 'Carpeta $displayName. Toque para abrir carpeta. Clic derecho para opciones.';
+  }
+
+  @override
+  String folderTileSubtitle(String folder) {
+    return 'Carpeta • Prefijo estilo ruta S3 ($folder)';
+  }
+
+  @override
+  String optionsForFolderSemantic(String displayName) {
+    return 'Opciones para la carpeta $displayName';
+  }
+
+  @override
+  String get optionsTooltip => 'Opciones';
+
+  @override
+  String objectTileSemantic(String displayName, String key, String kbSize) {
+    return 'Objeto $displayName, clave $key, tamaño $kbSize kilobytes, cifrado de conocimiento cero. Clic derecho para opciones.';
+  }
+
+  @override
+  String objectTileSubtitle(String kbSize, String key) {
+    return '$kbSize KB • Cifrado en Autonomi • $key';
+  }
+
+  @override
+  String get spooledBadgeTooltip =>
+      'En disco (En cola) • Esperando confirmación de Autonomi';
+
+  @override
+  String get spooledBadgeLabel => 'En Disco (En Cola)';
+
+  @override
+  String confirmedOnAutonomiTooltip(String dataMap) {
+    return 'Confirmado en Autonomi: $dataMap';
+  }
+
+  @override
+  String optionsForObjectSemantic(String displayName) {
+    return 'Opciones para $displayName';
+  }
+
+  @override
+  String get fastModeActiveSemantic =>
+      'Modo Rápido activo. Toque para cambiar a Modo Síncrono';
+
+  @override
+  String get syncModeActiveSemantic =>
+      'Modo Síncrono activo. Toque para cambiar a Modo Rápido';
+
+  @override
+  String get fastModeTooltip =>
+      'Modo Rápido: Las subidas se guardan en cola en disco inmediatamente (1-2ms) y se confirman en Autonomi en segundo plano.';
+
+  @override
+  String get syncModeTooltip =>
+      'Modo Síncrono: Las subidas esperan la confirmación descentralizada de Autonomi antes de retornar.';
+
+  @override
+  String get fastModeEnabledAnnouncement =>
+      'Modo rápido activado: las subidas se guardan en disco al instante y se confirman de forma asíncrona';
+
+  @override
+  String get syncModeEnabledAnnouncement =>
+      'Modo síncrono activado: las subidas esperan la confirmación descentralizada de Autonomi';
+
+  @override
+  String get fastModeLabel => 'Modo Rápido';
+
+  @override
+  String get syncModeLabel => 'Modo Síncrono';
+
+  @override
+  String get refreshObjectsSemantic =>
+      'Actualizar lista de objetos de almacenamiento';
+
+  @override
+  String get refreshObjectsTooltip => 'Actualizar lista de objetos';
+
+  @override
+  String get uploadButton => 'Subir';
+
+  @override
+  String uploadToBucketTooltip(String bucket) {
+    return 'Subir al bucket $bucket';
+  }
+
+  @override
+  String dropToUploadBanner(String target) {
+    return 'Suelte para subir en $target';
+  }
+
+  @override
+  String rootContentsHeader(String bucket, int folderCount, int fileCount) {
+    return 'Contenido Raíz en $bucket ($folderCount carpetas, $fileCount archivos)';
+  }
+
+  @override
+  String prefixContentsHeader(
+    String bucket,
+    String prefix,
+    int folderCount,
+    int fileCount,
+  ) {
+    return 'Contenido en $bucket/$prefix ($folderCount carpetas, $fileCount archivos)';
+  }
+
+  @override
+  String get dismissGatewaySyncErrorTooltip =>
+      'Descartar error de sincronización de pasarela';
+
+  @override
+  String get emptyFolderMessage =>
+      'Esta carpeta está vacía. Arrastre y suelte archivos/carpetas aquí o use el botón Subir abajo.';
+}

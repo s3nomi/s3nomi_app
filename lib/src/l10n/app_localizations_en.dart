@@ -1,0 +1,1257 @@
+// ignore: unused_import
+import 'package:intl/intl.dart' as intl;
+
+import 'app_localizations.dart';
+
+// ignore_for_file: type=lint
+
+/// The translations for English (`en`).
+class AppLocalizationsEn extends AppLocalizations {
+  AppLocalizationsEn([String locale = 'en']) : super(locale);
+
+  @override
+  String get appTitle => 'S3nomi Zero-Knowledge Client';
+
+  @override
+  String get appBarTitle => 'S3nomi Client';
+
+  @override
+  String get componentDisplayNoticeTitle => 'Component Display Notice';
+
+  @override
+  String get componentErrorSemanticLabel =>
+      'Application error encountered. The component recovered safely.';
+
+  @override
+  String get devnetStatusSemantic => 'Autonomi Devnet status: Active';
+
+  @override
+  String get devnetActiveBadge => 'Autonomi Devnet Active';
+
+  @override
+  String get devnetActiveShortBadge => 'Devnet Active';
+
+  @override
+  String get settingsTooltip => 'Settings & Appearance';
+
+  @override
+  String get desktopNavRailSemantic => 'Desktop navigation rail';
+
+  @override
+  String get navConnectionShort => 'Connection';
+
+  @override
+  String get navConnectionVault => 'Connection & Vault';
+
+  @override
+  String get navVaultShort => 'Vault';
+
+  @override
+  String get navBucketsShort => 'Buckets';
+
+  @override
+  String get navStorageShort => 'Storage';
+
+  @override
+  String get navStorageExplorer => 'Storage Explorer';
+
+  @override
+  String get navCodeVault => 'Code Vault';
+
+  @override
+  String navigatedToAnnouncement(String destination) {
+    return 'Navigated to $destination';
+  }
+
+  @override
+  String switchedToBucketAnnouncement(String bucket) {
+    return 'Switched to bucket $bucket';
+  }
+
+  @override
+  String get addNewBucketTooltip => 'Add new bucket';
+
+  @override
+  String deleteBucketTooltip(String bucket) {
+    return 'Delete bucket $bucket';
+  }
+
+  @override
+  String get addStorageBucketTitle => 'Add Storage Bucket';
+
+  @override
+  String get lazyBucketProvisioningHint =>
+      'Buckets are provisioned lazily on s3nomi upon the first object upload.';
+
+  @override
+  String get bucketNameLabel => 'Bucket Name';
+
+  @override
+  String get bucketNameHint => 'e.g. archive-vault';
+
+  @override
+  String get cancelUpper => 'CANCEL';
+
+  @override
+  String get addUpper => 'ADD';
+
+  @override
+  String get deleteUpper => 'DELETE';
+
+  @override
+  String bucketAlreadyExistsError(String bucket) {
+    return 'Bucket \"$bucket\" already exists';
+  }
+
+  @override
+  String bucketAddedSnackbar(String bucket) {
+    return 'Bucket \"$bucket\" added';
+  }
+
+  @override
+  String bucketAddedAnnouncement(String bucket) {
+    return 'Bucket $bucket added';
+  }
+
+  @override
+  String deleteBucketTitle(String bucket) {
+    return 'Delete Bucket $bucket?';
+  }
+
+  @override
+  String deleteBucketConfirmMessage(String bucket) {
+    return 'Are you sure you want to delete bucket \"$bucket\" and all its objects?';
+  }
+
+  @override
+  String bucketDeletedSnackbar(String bucket) {
+    return 'Bucket \"$bucket\" deleted';
+  }
+
+  @override
+  String bucketDeletedAnnouncement(String bucket) {
+    return 'Bucket $bucket deleted';
+  }
+
+  @override
+  String bucketDeleteGatewayFailedSnackbar(String bucket) {
+    return 'Failed to delete bucket \"$bucket\" on gateway';
+  }
+
+  @override
+  String bucketDeleteGatewayFailedAnnouncement(String bucket) {
+    return 'Failed to delete bucket $bucket on gateway';
+  }
+
+  @override
+  String bucketDeleteFailedWithReasonSnackbar(String bucket, String error) {
+    return 'Failed to delete bucket \"$bucket\": $error';
+  }
+
+  @override
+  String bucketDeleteFailedWithReasonAnnouncement(String bucket, String error) {
+    return 'Failed to delete bucket $bucket: $error';
+  }
+
+  @override
+  String get dismissSettingsBarrierLabel => 'Dismiss Settings';
+
+  @override
+  String get settingsAndAppearanceTitle => 'Settings & Appearance';
+
+  @override
+  String get doneButton => 'Done';
+
+  @override
+  String get startingLocalServerAnnouncement =>
+      'Starting local S3nomi daemon, setting up user and vault...';
+
+  @override
+  String localServerSetupSuccessStatus(
+    String message,
+    String tenant,
+    String bucket,
+  ) {
+    return '$message. User \"$tenant\" and vault \"$bucket\" setup complete. Live details prepopulated.';
+  }
+
+  @override
+  String localServerSetupSuccessAnnouncement(
+    String tenant,
+    String bucket,
+    String endpoint,
+  ) {
+    return 'User $tenant and vault $bucket set up on $endpoint. Form details prepopulated.';
+  }
+
+  @override
+  String startLocalServerFailed(String error) {
+    return 'Failed to start local S3nomi server: $error';
+  }
+
+  @override
+  String invalidEndpointConfig(String error) {
+    return 'Invalid endpoint configuration: $error';
+  }
+
+  @override
+  String invalidBucketConfig(String error) {
+    return 'Invalid bucket configuration: $error';
+  }
+
+  @override
+  String get missingAwsCredentialsError =>
+      'Connection failed: AWS Access Key ID and Secret Access Key are required.';
+
+  @override
+  String connectingToGatewayAnnouncement(String endpoint) {
+    return 'Connecting to S3nomi gateway at $endpoint...';
+  }
+
+  @override
+  String gatewayErrorStatus(String message) {
+    return 'Gateway error: $message';
+  }
+
+  @override
+  String connectionFailedStatus(String error) {
+    return 'Connection failed: $error';
+  }
+
+  @override
+  String get zeroKnowledgeShieldIconSemantic => 'Zero-knowledge shield icon';
+
+  @override
+  String get connectionHeaderTitle => 'S3nomi Zero-Knowledge Vault';
+
+  @override
+  String get connectionHeaderSubtitle =>
+      'Decentralized Autonomi Gateway Client & Client-Side Encryption';
+
+  @override
+  String get endpointUrlSemantic => 'S3nomi Gateway Endpoint URL input';
+
+  @override
+  String get endpointUrlLabel => 'S3nomi Gateway Endpoint URL';
+
+  @override
+  String get insecureEndpointWarning =>
+      'Remote cleartext HTTP endpoint detected. Use HTTPS in production to prevent credential exposure.';
+
+  @override
+  String get tenantIdSemantic => 'Tenant identifier input';
+
+  @override
+  String get tenantIdLabel => 'Tenant ID';
+
+  @override
+  String get defaultBucketSemantic => 'Default bucket name input';
+
+  @override
+  String get defaultBucketLabel => 'Default Bucket';
+
+  @override
+  String get awsAccessKeySemantic => 'AWS Access Key ID input';
+
+  @override
+  String get awsAccessKeyLabel => 'AWS Access Key ID';
+
+  @override
+  String get awsSecretKeySemantic => 'AWS Secret Access Key input';
+
+  @override
+  String get awsSecretKeyLabel => 'AWS Secret Access Key';
+
+  @override
+  String get masterPassphraseSemantic =>
+      'Client-Side Master Passphrase input for zero-knowledge encryption';
+
+  @override
+  String get masterPassphraseLabel =>
+      'Client-Side Master Passphrase (Zero-Knowledge)';
+
+  @override
+  String get masterPassphraseHelper =>
+      'Used for in-memory ChaCha20-Poly1305 encryption before upload';
+
+  @override
+  String get passphraseStrengthWeak => 'Weak Passphrase';
+
+  @override
+  String get passphraseStrengthFair => 'Fair Protection';
+
+  @override
+  String get passphraseStrengthGood => 'Good Protection';
+
+  @override
+  String get passphraseStrengthStrong => 'Strong Zero-Knowledge Vault';
+
+  @override
+  String get zeroKnowledgeNotice =>
+      'Zero-Knowledge Notice: If lost, your vault passphrase cannot be recovered by anyone.';
+
+  @override
+  String get startingLocalServerSemantic =>
+      'Starting local S3nomi server and setting up user in progress';
+
+  @override
+  String get startLocalServerSemantic =>
+      'Start Local S3nomi Server, setup user and vault, and prepopulate form';
+
+  @override
+  String get startingLocalServerButton =>
+      'Setting Up User & Starting Server...';
+
+  @override
+  String get startLocalServerButton =>
+      'Start Local S3nomi Server (Setup User & Vault)';
+
+  @override
+  String get connectingToGatewaySemantic => 'Connecting to gateway in progress';
+
+  @override
+  String get connectToGatewaySemantic => 'Connect to S3nomi Gateway';
+
+  @override
+  String get connectToGatewayButton => 'Connect to Gateway';
+
+  @override
+  String gatewayConnectionStatusSemantic(String message) {
+    return 'Gateway connection status: $message';
+  }
+
+  @override
+  String switchedDesignSystemAnnouncement(String system, String activeShell) {
+    return 'Switched design system to $system (active shell: $activeShell)';
+  }
+
+  @override
+  String themeModeChangedAnnouncement(String mode) {
+    return 'Theme mode changed to $mode';
+  }
+
+  @override
+  String appliedPresetThemeAnnouncement(String name, String wcagRating) {
+    return 'Applied preset theme $name. Compliance: $wcagRating';
+  }
+
+  @override
+  String screenLayoutUpdatedAnnouncement(String pref) {
+    return 'Screen layout preference updated to $pref';
+  }
+
+  @override
+  String get closeSettingsSemantic => 'Close settings';
+
+  @override
+  String get settingsSubtitle =>
+      'Customize design systems, accessibility preset themes, dark mode, and responsive layout behavior.';
+
+  @override
+  String detectedPlatformBanner(String platform, String activeShell) {
+    return 'Detected Platform: $platform | Active Shell: $activeShell';
+  }
+
+  @override
+  String get themeBrightnessModeTitle => 'Theme Brightness Mode';
+
+  @override
+  String get themeModeSystem => 'System (Auto)';
+
+  @override
+  String get themeModeLight => 'Light Mode';
+
+  @override
+  String get themeModeDark => 'Dark Mode';
+
+  @override
+  String get accessibleColorPresetsTitle =>
+      'Accessible Color Presets (WCAG AAA)';
+
+  @override
+  String get screenLayoutModeTitle => 'Screen Layout Mode';
+
+  @override
+  String get layoutPrefAutoTitle =>
+      'Auto Responsive (Adaptive Breakpoint 800 dp)';
+
+  @override
+  String get layoutPrefAutoSubtitle =>
+      'Switches between navigation rail and compact navigation automatically';
+
+  @override
+  String get layoutPrefDesktopTitle =>
+      'Dedicated Fullscreen Desktop / Tablet Mode';
+
+  @override
+  String get layoutPrefDesktopSubtitle =>
+      'Spacious side navigation rail and split data views';
+
+  @override
+  String get layoutPrefCompactTitle =>
+      'Compact Small Screen (Window / Phone) Mode';
+
+  @override
+  String get layoutPrefCompactSubtitle =>
+      'Thumb-friendly bottom navigation bar and single column cards';
+
+  @override
+  String get designSystemShellTitle => 'Design System Shell';
+
+  @override
+  String get designSystemAutoTitle => 'System Default (Auto)';
+
+  @override
+  String designSystemAutoSubtitle(String osName, String resolvedName) {
+    return 'Matches host OS ($osName -> $resolvedName)';
+  }
+
+  @override
+  String get designSystemMaterialTitle => 'Material 3 (Android / Linux / BSD)';
+
+  @override
+  String get designSystemMaterialSubtitle =>
+      'Google Material Design 3 design system with adaptive components';
+
+  @override
+  String get designSystemCupertinoTitle => 'Cupertino (macOS / iOS)';
+
+  @override
+  String get designSystemCupertinoSubtitle =>
+      'Apple human interface guidelines styling and navigation';
+
+  @override
+  String get designSystemFluentTitle => 'Fluent UI (Windows)';
+
+  @override
+  String get designSystemFluentSubtitle =>
+      'Microsoft Windows 11 Fluent Design System styling and mica effects';
+
+  @override
+  String get selectedState => 'Selected';
+
+  @override
+  String get notSelectedState => 'Not selected';
+
+  @override
+  String themeModeOptionSemantic(String label, String selectionState) {
+    return '$label theme mode. $selectionState';
+  }
+
+  @override
+  String presetOptionSemantic(
+    String name,
+    String description,
+    String wcagRating,
+    String selectionState,
+  ) {
+    return '$name. $description. Compliance: $wcagRating. $selectionState';
+  }
+
+  @override
+  String optionWithSubtitleSemantic(
+    String title,
+    String subtitle,
+    String selectionState,
+  ) {
+    return '$title. $subtitle. $selectionState';
+  }
+
+  @override
+  String get defaultTenantName => 'Default Tenant';
+
+  @override
+  String monthlyQuotaSemanticsPart(String used, String total) {
+    return ', monthly quota $used used out of $total';
+  }
+
+  @override
+  String pendingUploadsSemanticsPart(String count) {
+    return ', $count pending spool uploads';
+  }
+
+  @override
+  String tenantQuotaFullSemantics(
+    String tenantName,
+    String used,
+    String total,
+    String percent,
+    String monthlyPart,
+    String pendingPart,
+  ) {
+    return 'Tenant storage quota for $tenantName: $used used out of $total ($percent percent)$monthlyPart$pendingPart';
+  }
+
+  @override
+  String tenantStorageQuotaTitle(String tenantName) {
+    return 'Tenant Storage Quota ($tenantName)';
+  }
+
+  @override
+  String get storageQuotaProgressBarSemantic =>
+      'Storage quota usage progress bar';
+
+  @override
+  String monthlyQuotaLabel(String used, String total) {
+    return 'Monthly: $used / $total';
+  }
+
+  @override
+  String pendingSpoolUploadsLabel(String count) {
+    return 'Pending Spool Uploads: $count';
+  }
+
+  @override
+  String get returningToBucketExplorerAnnouncement =>
+      'Returning to bucket explorer';
+
+  @override
+  String get backToBucketExplorerSemantic => 'Back to bucket explorer view';
+
+  @override
+  String get backToBucketExplorerTooltip => 'Back to bucket explorer';
+
+  @override
+  String get durabilityInspectorTitle => 'Durability Inspector';
+
+  @override
+  String get noObjectSelectedCardSemantic =>
+      'No object selected for durability inspection card';
+
+  @override
+  String get noObjectSelectedTitle => 'No Object Selected';
+
+  @override
+  String get noObjectSelectedDescription =>
+      'Select an encrypted object from the Storage Explorer to inspect its live Autonomi decentralized coordinates, datamap address, and chunk offsets.';
+
+  @override
+  String get returnToStorageExplorerButton => 'Return to Storage Explorer';
+
+  @override
+  String get datamapPendingSpooled => 'Pending (Spooled in Local Gateway)';
+
+  @override
+  String get datamapPendingIngestion => 'Pending chunk ingestion';
+
+  @override
+  String durabilityInspectorObjectTitle(String key) {
+    return 'Durability Inspector: $key';
+  }
+
+  @override
+  String durabilityCoordinatesCardSemantic(String key) {
+    return 'Autonomi decentralized coordinates and durability verification card for object $key';
+  }
+
+  @override
+  String get autonomiCoordinatesHeader => 'Autonomi Decentralized Coordinates';
+
+  @override
+  String get datamapRootHashLabel => 'DataMap Root Hash (x-amz-meta-datamap):';
+
+  @override
+  String get spoolBatchOffsetLabel =>
+      'Spool Batch Offset (x-amz-meta-batch-offset):';
+
+  @override
+  String get constituentFileLengthLabel =>
+      'Constituent File Length (x-amz-meta-file-length):';
+
+  @override
+  String bytesCountValue(String count) {
+    return '$count bytes';
+  }
+
+  @override
+  String get swarmVerifiedSemantic =>
+      'Verification status: Object chunks dispersed across Autonomi P2P Swarm with 25 nodes verified.';
+
+  @override
+  String get swarmVerifiedBanner =>
+      'Object chunks dispersed across Autonomi P2P Swarm (25 nodes verified).';
+
+  @override
+  String get swarmPendingSemantic =>
+      'Verification status: Object spooled in local gateway cache awaiting Autonomi P2P Swarm commit.';
+
+  @override
+  String get swarmPendingBanner =>
+      'Object spooled in local gateway cache — awaiting Autonomi P2P Swarm commit.';
+
+  @override
+  String get randomPayloadPlaceholder =>
+      '[4096 bytes pseudo-random CSPRNG binary stream]';
+
+  @override
+  String generatedRandomPayloadAnnouncement(String entropy) {
+    return 'Generated 4096 bytes pseudo-random CSPRNG binary stream. Shannon entropy is $entropy bits per byte. Payload is compliant with S3nomi policy.';
+  }
+
+  @override
+  String failedGenerateRandomBytesError(String error) {
+    return 'Failed to generate random bytes: $error';
+  }
+
+  @override
+  String fileNotFoundError(String filePath) {
+    return 'File not found: $filePath';
+  }
+
+  @override
+  String zeroCopyFileLoadedPlaceholder(int len, String fileName) {
+    return '[Zero-Copy File loaded: $len bytes from $fileName]';
+  }
+
+  @override
+  String loadedFileAnnouncement(String fileName, int len, String hashPrefix) {
+    return 'Loaded file $fileName with $len bytes. BLAKE3: $hashPrefix';
+  }
+
+  @override
+  String loadedFileSnackbar(String fileName, int len) {
+    return 'Loaded $fileName ($len bytes) via Zero-Copy Handle';
+  }
+
+  @override
+  String errorReadingFile(String error) {
+    return 'Error reading file: $error';
+  }
+
+  @override
+  String payloadEncryptedAnnouncement(String entropy) {
+    return 'Payload encrypted with ChaCha20-Poly1305 using fresh CSPRNG nonce. Shannon entropy updated to $entropy bits per byte. Zero-knowledge requirements satisfied.';
+  }
+
+  @override
+  String encryptionErrorSnackbar(String error) {
+    return 'Encryption error: $error';
+  }
+
+  @override
+  String createdOpaqueChunkInfo(String prefix) {
+    return 'Created 256B opaque chunk (BLAKE3: $prefix...)';
+  }
+
+  @override
+  String chunkSlicingError(String error) {
+    return 'Chunk slicing error: $error';
+  }
+
+  @override
+  String get cannotUploadLowEntropySnackbar =>
+      'Cannot upload: S3nomi policy mandates Shannon entropy >= 7.9!';
+
+  @override
+  String invalidObjectKeySnackbar(String error) {
+    return 'Invalid object key: $error';
+  }
+
+  @override
+  String uploadPreparationFailedSnackbar(String error) {
+    return 'Upload preparation failed: $error';
+  }
+
+  @override
+  String uploadObjectToBucketTitle(String bucket) {
+    return 'Upload Object to $bucket';
+  }
+
+  @override
+  String get closeUploadDialogSemantic => 'Close upload dialog';
+
+  @override
+  String get closeDialogTooltip => 'Close dialog';
+
+  @override
+  String get objectKeyNameSemantic => 'S3 object key name input';
+
+  @override
+  String get objectKeyNameLabel => 'S3 Object Key Name';
+
+  @override
+  String get payloadDataSemantic => 'Payload data and text input';
+
+  @override
+  String get payloadDataLabel => 'Payload Data / Text';
+
+  @override
+  String get clearExternalPayloadTooltip =>
+      'Clear loaded payload and edit text';
+
+  @override
+  String get loadLocalFileSemantic => 'Load local file from disk path';
+
+  @override
+  String get localFilePathLabel => 'Local File Path (optional)';
+
+  @override
+  String get localFilePathHint => '/path/to/local/file.bin';
+
+  @override
+  String get loadFileButton => 'Load File';
+
+  @override
+  String get entropyCompliantSemanticSuffix =>
+      'Payload is compliant with S3nomi zero-knowledge policy';
+
+  @override
+  String get entropyWarningSemanticSuffix =>
+      'Warning: Entropy is below 7.9. S3nomi will reject this payload with HTTP 403 AccessDenied';
+
+  @override
+  String entropyInspectionSemantic(String entropy, String statusSuffix) {
+    return 'Shannon entropy inspection: $entropy out of 8.0 bits per byte. $statusSuffix';
+  }
+
+  @override
+  String get shannonEntropyInspectionLabel => 'Shannon Entropy Inspection:';
+
+  @override
+  String entropyBitsPerByteValue(String entropy) {
+    return '$entropy / 8.0000 bits/byte';
+  }
+
+  @override
+  String get entropyProgressMeterSemantic => 'Shannon entropy progress meter';
+
+  @override
+  String get entropyBelowThresholdWarning =>
+      'Entropy is below 7.9! S3nomi will reject this payload with HTTP 403 AccessDenied.';
+
+  @override
+  String get entropyCompliantSuccess =>
+      'Compliant! Shannon entropy >= 7.9 bits/byte. Zero-knowledge requirements satisfied.';
+
+  @override
+  String get encryptInRustSemantic =>
+      'Encrypt payload in Rust using ChaCha20-Poly1305';
+
+  @override
+  String get encryptInRustButton => 'Encrypt in Rust (ChaCha20-Poly1305)';
+
+  @override
+  String get generateRandomBinarySemantic =>
+      'Generate 4096 bytes pseudo-random CSPRNG binary stream';
+
+  @override
+  String get generateRandomBinaryButton => 'Generate 4KB Binary';
+
+  @override
+  String get sliceOpaqueChunkSemantic =>
+      'Slice 256-byte opaque chunk in Rust linear memory';
+
+  @override
+  String get sliceOpaqueChunkButton => 'Slice Opaque Chunk';
+
+  @override
+  String payloadBlake3HashSemantic(String hash) {
+    return 'Payload BLAKE3 hash: $hash';
+  }
+
+  @override
+  String blake3HashLabel(String hash) {
+    return 'BLAKE3 Hash: $hash';
+  }
+
+  @override
+  String get cancelUploadSemantic => 'Cancel upload';
+
+  @override
+  String get cancelButton => 'Cancel';
+
+  @override
+  String get commitUploadSemantic => 'Commit upload to S3nomi gateway';
+
+  @override
+  String get cannotUploadEntropyBelowThresholdSemantic =>
+      'Cannot upload: Shannon entropy below 7.9';
+
+  @override
+  String get commitUploadButton => 'Commit Upload to S3nomi';
+
+  @override
+  String failedToLoadVaultFilesError(String error) {
+    return 'Failed to load vault files: $error';
+  }
+
+  @override
+  String drmRenderingError(String error) {
+    return 'DRM Rendering Error: $error';
+  }
+
+  @override
+  String switchedToVaultedFileAnnouncement(String path) {
+    return 'Switched to vaulted file $path';
+  }
+
+  @override
+  String get backButton => 'Back';
+
+  @override
+  String get retryRenderButton => 'Retry Render';
+
+  @override
+  String get sourceVaultLabel => 'Source Vault:';
+
+  @override
+  String drmLinePosition(int currentLine, String totalLines) {
+    return 'Line $currentLine of $totalLines';
+  }
+
+  @override
+  String get upToParentFolderTooltip => 'Up to parent folder';
+
+  @override
+  String get navigateToParentFolderSemantic => 'Navigate to parent folder';
+
+  @override
+  String get newFolderButton => 'New Folder';
+
+  @override
+  String get createNewFolderSemantic =>
+      'Create new folder inside current prefix';
+
+  @override
+  String get rootCrumbLabel => 'root';
+
+  @override
+  String get deleteButton => 'Delete';
+
+  @override
+  String get deleteFolderTitle => 'Delete Folder';
+
+  @override
+  String deleteFolderConfirmMessage(String folder) {
+    return 'Are you sure you want to delete folder \"$folder\" and all its contents? This action cannot be undone.';
+  }
+
+  @override
+  String get deleteFileTitle => 'Delete File';
+
+  @override
+  String deleteFileConfirmMessage(String fileKey) {
+    return 'Are you sure you want to delete file \"$fileKey\"? This action cannot be undone.';
+  }
+
+  @override
+  String invalidFolderNameSnackbar(String error) {
+    return 'Invalid folder name: $error';
+  }
+
+  @override
+  String get createNewS3FolderTitle => 'Create New S3 Folder';
+
+  @override
+  String get folderNamePlaceholder => 'Folder Name (e.g. documents)';
+
+  @override
+  String get folderNameInputSemantic => 'Folder name input';
+
+  @override
+  String get folderNameLabel => 'Folder Name';
+
+  @override
+  String get folderNameHint => 'e.g. documents or archives';
+
+  @override
+  String get createFolderButton => 'Create Folder';
+
+  @override
+  String scanningFolderSemantic(String folderName) {
+    return 'Scanning and preparing folder $folderName for upload';
+  }
+
+  @override
+  String get scanningDirectorySubtitle =>
+      'Scanning directory structure off UI thread...';
+
+  @override
+  String get scanningBadge => 'Scanning...';
+
+  @override
+  String filesConfirmedProgress(int completed, int total, int percent) {
+    return '$completed of $total files confirmed ($percent%)';
+  }
+
+  @override
+  String syncingFolderSemantic(String displayName, String statusText) {
+    return 'Syncing folder $displayName with Autonomi network. $statusText. Tap to explore folder.';
+  }
+
+  @override
+  String datamapLabel(String datamap) {
+    return 'Datamap: $datamap';
+  }
+
+  @override
+  String uploadingFileLabel(String fileName) {
+    return 'Uploading: $fileName';
+  }
+
+  @override
+  String filesDownloadedProgress(int completed, int total, int percent) {
+    return '$completed of $total files downloaded ($percent%)';
+  }
+
+  @override
+  String downloadingFolderSemantic(
+    String displayName,
+    String destination,
+    String statusText,
+  ) {
+    return 'Downloading folder $displayName to $destination. $statusText.';
+  }
+
+  @override
+  String downloadingFileLabel(String fileName) {
+    return 'Downloading: $fileName';
+  }
+
+  @override
+  String itemsDeletedProgress(int deleted, int total, int percent) {
+    return '$deleted of $total items deleted ($percent%)';
+  }
+
+  @override
+  String deletingFolderSemantic(String displayName, String statusText) {
+    return 'Deleting folder $displayName. $statusText.';
+  }
+
+  @override
+  String deletingFileLabel(String fileName) {
+    return 'Deleting: $fileName';
+  }
+
+  @override
+  String autonomiConfirmedDatamapsSnackbar(int count) {
+    return 'Autonomi confirmed: updated $count datamap(s)';
+  }
+
+  @override
+  String updatedDatamapsAnnouncement(int count) {
+    return 'Updated $count datamaps from Autonomi network';
+  }
+
+  @override
+  String gatewaySyncFailedMessage(String error) {
+    return 'Gateway sync failed: $error';
+  }
+
+  @override
+  String navigatedIntoFolderAnnouncement(String folder) {
+    return 'Navigated into folder $folder';
+  }
+
+  @override
+  String get navigatedUpToRootAnnouncement => 'Navigated up to root';
+
+  @override
+  String navigatedUpToPrefixAnnouncement(String prefix) {
+    return 'Navigated up to $prefix';
+  }
+
+  @override
+  String get navigatedToBucketRootAnnouncement => 'Navigated to bucket root';
+
+  @override
+  String navigatedToPrefixAnnouncement(String prefix) {
+    return 'Navigated to $prefix';
+  }
+
+  @override
+  String drmSecurePreviewTitle(String key) {
+    return 'DRM Secure Preview: $key';
+  }
+
+  @override
+  String get folderAlreadyExistsSnackbar =>
+      'Folder already exists or is syncing.';
+
+  @override
+  String get folderSpooledStatus =>
+      'Folder spooled on disk (Autonomi committing in background)';
+
+  @override
+  String datamapConfirmedStatus(String dataMap) {
+    return 'Datamap confirmed: $dataMap';
+  }
+
+  @override
+  String folderSpooledAnnouncement(String path) {
+    return 'Folder $path spooled to gateway and committing to Autonomi in background';
+  }
+
+  @override
+  String folderCreatedWithDatamapAnnouncement(String path, String dataMap) {
+    return 'Folder $path created with confirmed datamap $dataMap';
+  }
+
+  @override
+  String failedToSyncFolderMessage(String error) {
+    return 'Failed to sync folder: $error';
+  }
+
+  @override
+  String folderAndItemsDeletedAnnouncement(String folderPrefix, int count) {
+    return 'Folder $folderPrefix and $count items deleted';
+  }
+
+  @override
+  String folderDeletedSnackbar(String folderPrefix, int count) {
+    return 'Folder $folderPrefix deleted ($count items removed)';
+  }
+
+  @override
+  String deleteFolderFailedMessage(String error) {
+    return 'Delete folder failed: $error';
+  }
+
+  @override
+  String objectUploadedToBucketAnnouncement(String key, String bucket) {
+    return 'Object $key uploaded to bucket $bucket';
+  }
+
+  @override
+  String errorAddingObjectSnackbar(String error) {
+    return 'Error adding object: $error';
+  }
+
+  @override
+  String scanningAndIndexingFolderAnnouncement(String baseDirName) {
+    return 'Scanning and indexing folder $baseDirName';
+  }
+
+  @override
+  String get dismissUpper => 'DISMISS';
+
+  @override
+  String get retryUpper => 'RETRY';
+
+  @override
+  String uploadPickerTitle(String target) {
+    return 'Upload to $target';
+  }
+
+  @override
+  String get uploadPickerMessage =>
+      'Select items to upload or launch Cryptographic Payload Studio';
+
+  @override
+  String get uploadFilesOptionTitle => 'Upload File(s)';
+
+  @override
+  String get uploadFilesOptionSubtitle =>
+      'Pick one or more files from your device to upload';
+
+  @override
+  String get uploadFolderOptionTitle => 'Upload Folder';
+
+  @override
+  String get uploadFolderOptionSubtitle =>
+      'Pick an entire directory to upload recursively';
+
+  @override
+  String get payloadStudioOptionTitle => 'Cryptographic Payload Studio';
+
+  @override
+  String get payloadStudioOptionSubtitle =>
+      'Live Shannon entropy gauge, ChaCha20 encryption & slicing';
+
+  @override
+  String downloadedObjectSnackbar(String key, String savedPath) {
+    return 'Downloaded $key to $savedPath';
+  }
+
+  @override
+  String downloadedObjectAnnouncement(String key, String savedPath) {
+    return 'Successfully downloaded $key to platform downloads directory at $savedPath';
+  }
+
+  @override
+  String downloadFailedSnackbar(String error) {
+    return 'Download failed: $error';
+  }
+
+  @override
+  String downloadFailedForObjectAnnouncement(String key, String error) {
+    return 'Download failed for $key: $error';
+  }
+
+  @override
+  String get overwriteExistingFilesTitle => 'Overwrite existing files?';
+
+  @override
+  String overwriteExistingFilesMessage(int count, String path) {
+    return '$count file(s) already exist in $path and will be replaced. Are you sure?';
+  }
+
+  @override
+  String get overwriteButton => 'Overwrite';
+
+  @override
+  String get openFolderMenu => 'Open Folder';
+
+  @override
+  String get downloadFolderMenu => 'Download Folder';
+
+  @override
+  String get deleteFolderMenu => 'Delete Folder';
+
+  @override
+  String get downloadFileMenu => 'Download File';
+
+  @override
+  String get secureDrmPreviewMenu => 'Secure DRM Preview';
+
+  @override
+  String get inspectCoordinatesMenu => 'Inspect Coordinates';
+
+  @override
+  String get deleteObjectMenu => 'Delete Object';
+
+  @override
+  String get storageObjectsRefreshedAnnouncement => 'Storage objects refreshed';
+
+  @override
+  String objectRemovedFromBucketAnnouncement(String key, String bucket) {
+    return 'Object $key removed from bucket $bucket';
+  }
+
+  @override
+  String get objectRemovedFromBucketSnackbar => 'Object removed from bucket.';
+
+  @override
+  String failedToRemoveObjectAnnouncement(String key) {
+    return 'Failed to remove object $key';
+  }
+
+  @override
+  String failedToRemoveObjectKeySnackbar(String key) {
+    return 'Failed to remove object \"$key\".';
+  }
+
+  @override
+  String failedToRemoveObjectError(String error) {
+    return 'Failed to remove object: $error';
+  }
+
+  @override
+  String get folderOptionsTooltip => 'Folder options';
+
+  @override
+  String folderTileSemantic(String displayName) {
+    return 'Folder $displayName. Tap to open folder. Right click for options.';
+  }
+
+  @override
+  String folderTileSubtitle(String folder) {
+    return 'Folder • S3 Path-style prefix ($folder)';
+  }
+
+  @override
+  String optionsForFolderSemantic(String displayName) {
+    return 'Options for folder $displayName';
+  }
+
+  @override
+  String get optionsTooltip => 'Options';
+
+  @override
+  String objectTileSemantic(String displayName, String key, String kbSize) {
+    return 'Object $displayName, key $key, size $kbSize kilobytes, zero-knowledge encrypted. Right click for options.';
+  }
+
+  @override
+  String objectTileSubtitle(String kbSize, String key) {
+    return '$kbSize KB • Autonomi Encrypted • $key';
+  }
+
+  @override
+  String get spooledBadgeTooltip =>
+      'On Disk (Spooled) • Awaiting Autonomi commit';
+
+  @override
+  String get spooledBadgeLabel => 'On Disk (Spooled)';
+
+  @override
+  String confirmedOnAutonomiTooltip(String dataMap) {
+    return 'Confirmed on Autonomi: $dataMap';
+  }
+
+  @override
+  String optionsForObjectSemantic(String displayName) {
+    return 'Options for $displayName';
+  }
+
+  @override
+  String get fastModeActiveSemantic =>
+      'Fast Mode is active. Tap to switch to Sync Mode';
+
+  @override
+  String get syncModeActiveSemantic =>
+      'Sync Mode is active. Tap to switch to Fast Mode';
+
+  @override
+  String get fastModeTooltip =>
+      'Fast Mode: Uploads spool to disk immediately (1-2ms) and commit to Autonomi in the background.';
+
+  @override
+  String get syncModeTooltip =>
+      'Sync Mode: Uploads wait for decentralized Autonomi commit before returning.';
+
+  @override
+  String get fastModeEnabledAnnouncement =>
+      'Fast mode enabled: uploads spool to disk instantly and commit asynchronously';
+
+  @override
+  String get syncModeEnabledAnnouncement =>
+      'Sync mode enabled: uploads wait for decentralized Autonomi commit';
+
+  @override
+  String get fastModeLabel => 'Fast Mode';
+
+  @override
+  String get syncModeLabel => 'Sync Mode';
+
+  @override
+  String get refreshObjectsSemantic => 'Refresh storage objects list';
+
+  @override
+  String get refreshObjectsTooltip => 'Refresh objects list';
+
+  @override
+  String get uploadButton => 'Upload';
+
+  @override
+  String uploadToBucketTooltip(String bucket) {
+    return 'Upload to bucket $bucket';
+  }
+
+  @override
+  String dropToUploadBanner(String target) {
+    return 'Drop to upload into $target';
+  }
+
+  @override
+  String rootContentsHeader(String bucket, int folderCount, int fileCount) {
+    return 'Root Contents in $bucket ($folderCount folders, $fileCount files)';
+  }
+
+  @override
+  String prefixContentsHeader(
+    String bucket,
+    String prefix,
+    int folderCount,
+    int fileCount,
+  ) {
+    return 'Contents in $bucket/$prefix ($folderCount folders, $fileCount files)';
+  }
+
+  @override
+  String get dismissGatewaySyncErrorTooltip => 'Dismiss gateway sync error';
+
+  @override
+  String get emptyFolderMessage =>
+      'This folder is empty. Drag and drop files/folders here or use the Upload button below.';
+}

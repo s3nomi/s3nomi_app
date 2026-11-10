@@ -1,6 +1,7 @@
 import 'package:flutter/cupertino.dart' as cupertino;
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/material.dart';
+import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
 import '../../utils/accessibility.dart';
 
@@ -14,10 +15,14 @@ Future<bool> showAdaptiveConfirmDialog({
   required Key confirmKey,
   required String title,
   required String message,
-  String confirmLabel = 'Delete',
-  String cancelLabel = 'Cancel',
+  String? confirmLabel,
+  String? cancelLabel,
   bool isDestructive = true,
 }) async {
+  final l10n = context.l10n;
+  final resolvedConfirmLabel = confirmLabel ?? l10n.deleteButton;
+  final resolvedCancelLabel = cancelLabel ?? l10n.cancelButton;
+
   if (isCupertino) {
     final res = await cupertino.showCupertinoDialog<bool>(
       context: context,
@@ -32,13 +37,13 @@ Future<bool> showAdaptiveConfirmDialog({
           cupertino.CupertinoDialogAction(
             key: cancelKey,
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: Text(cancelLabel),
+            child: Text(resolvedCancelLabel),
           ),
           cupertino.CupertinoDialogAction(
             key: confirmKey,
             isDestructiveAction: isDestructive,
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: Text(confirmLabel),
+            child: Text(resolvedConfirmLabel),
           ),
         ],
       ),
@@ -57,7 +62,7 @@ Future<bool> showAdaptiveConfirmDialog({
           fluent.Button(
             key: cancelKey,
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: Text(cancelLabel),
+            child: Text(resolvedCancelLabel),
           ),
           fluent.FilledButton(
             key: confirmKey,
@@ -67,7 +72,7 @@ Future<bool> showAdaptiveConfirmDialog({
                   )
                 : null,
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: Text(confirmLabel),
+            child: Text(resolvedConfirmLabel),
           ),
         ],
       ),
@@ -85,7 +90,7 @@ Future<bool> showAdaptiveConfirmDialog({
         TextButton(
           key: cancelKey,
           onPressed: () => Navigator.of(ctx).pop(false),
-          child: Text(cancelLabel),
+          child: Text(resolvedCancelLabel),
         ),
         ElevatedButton(
           key: confirmKey,
@@ -96,7 +101,7 @@ Future<bool> showAdaptiveConfirmDialog({
                 )
               : null,
           onPressed: () => Navigator.of(ctx).pop(true),
-          child: Text(confirmLabel),
+          child: Text(resolvedConfirmLabel),
         ),
       ],
     ),
@@ -111,6 +116,7 @@ Future<bool> confirmDeleteFolderDialog({
   required bool isFluent,
   required String folder,
 }) {
+  final l10n = context.l10n;
   final cleanFolder = folder.endsWith('/') ? folder : '$folder/';
   return showAdaptiveConfirmDialog(
     context: context,
@@ -119,10 +125,10 @@ Future<bool> confirmDeleteFolderDialog({
     dialogKey: const Key('dialog_confirm_delete_folder'),
     cancelKey: const Key('btn_cancel_delete_folder'),
     confirmKey: const Key('btn_confirm_delete_folder'),
-    title: 'Delete Folder',
-    message: 'Are you sure you want to delete folder "$cleanFolder" and all its contents? This action cannot be undone.',
-    confirmLabel: 'Delete',
-    cancelLabel: 'Cancel',
+    title: l10n.deleteFolderTitle,
+    message: l10n.deleteFolderConfirmMessage(cleanFolder),
+    confirmLabel: l10n.deleteButton,
+    cancelLabel: l10n.cancelButton,
     isDestructive: true,
   );
 }
@@ -134,6 +140,7 @@ Future<bool> confirmDeleteFileDialog({
   required bool isFluent,
   required String fileKey,
 }) {
+  final l10n = context.l10n;
   return showAdaptiveConfirmDialog(
     context: context,
     isCupertino: isCupertino,
@@ -141,10 +148,10 @@ Future<bool> confirmDeleteFileDialog({
     dialogKey: const Key('dialog_confirm_delete_file'),
     cancelKey: const Key('btn_cancel_delete_file'),
     confirmKey: const Key('btn_confirm_delete_file'),
-    title: 'Delete File',
-    message: 'Are you sure you want to delete file "$fileKey"? This action cannot be undone.',
-    confirmLabel: 'Delete',
-    cancelLabel: 'Cancel',
+    title: l10n.deleteFileTitle,
+    message: l10n.deleteFileConfirmMessage(fileKey),
+    confirmLabel: l10n.deleteButton,
+    cancelLabel: l10n.cancelButton,
     isDestructive: true,
   );
 }
@@ -158,6 +165,7 @@ Future<void> showExplorerNewFolderDialog({
   required void Function(String fullPath) onFolderConfirmed,
   FocusNode? returnFocusNode,
 }) async {
+  final l10n = context.l10n;
   final previousFocus = returnFocusNode ?? FocusManager.instance.primaryFocus;
   final nameCtrl = TextEditingController();
   final inputFocusNode = FocusNode();
@@ -179,7 +187,7 @@ Future<void> showExplorerNewFolderDialog({
           ScaffoldMessenger.maybeOf(dialogCtx)?.showSnackBar(
             SnackBar(
               key: const Key('snackbar_invalid_folder_name'),
-              content: Text('Invalid folder name: $e'),
+              content: Text(l10n.invalidFolderNameSnackbar('$e')),
               backgroundColor: Colors.red,
             ),
           );
@@ -197,7 +205,7 @@ Future<void> showExplorerNewFolderDialog({
       await cupertino.showCupertinoDialog<void>(
         context: context,
         builder: (ctx) => cupertino.CupertinoAlertDialog(
-          title: const Text('Create New S3 Folder'),
+          title: Text(l10n.createNewS3FolderTitle),
           content: Padding(
             padding: const EdgeInsets.only(top: 12.0),
             child: cupertino.CupertinoTextField(
@@ -206,7 +214,7 @@ Future<void> showExplorerNewFolderDialog({
               focusNode: inputFocusNode,
               autofocus: true,
               onSubmitted: (_) => submit(ctx),
-              placeholder: 'Folder Name (e.g. documents)',
+              placeholder: l10n.folderNamePlaceholder,
               prefix: currentPrefix.isNotEmpty
                   ? Padding(
                       padding: const EdgeInsets.only(left: 6.0),
@@ -222,13 +230,13 @@ Future<void> showExplorerNewFolderDialog({
             cupertino.CupertinoDialogAction(
               key: const Key('btn_cancel_new_folder'),
               onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Cancel'),
+              child: Text(l10n.cancelButton),
             ),
             cupertino.CupertinoDialogAction(
               key: const Key('btn_confirm_create_folder'),
               isDefaultAction: true,
               onPressed: () => submit(ctx),
-              child: const Text('Create Folder'),
+              child: Text(l10n.createFolderButton),
             ),
           ],
         ),
@@ -240,7 +248,7 @@ Future<void> showExplorerNewFolderDialog({
       await fluent.showDialog<void>(
         context: context,
         builder: (ctx) => fluent.ContentDialog(
-          title: const Text('Create New S3 Folder'),
+          title: Text(l10n.createNewS3FolderTitle),
           content: Padding(
             padding: const EdgeInsets.only(top: 12.0),
             child: fluent.TextBox(
@@ -249,7 +257,7 @@ Future<void> showExplorerNewFolderDialog({
               focusNode: inputFocusNode,
               autofocus: true,
               onSubmitted: (_) => submit(ctx),
-              placeholder: 'Folder Name (e.g. documents)',
+              placeholder: l10n.folderNamePlaceholder,
               prefix: currentPrefix.isNotEmpty
                   ? Padding(
                       padding: const EdgeInsets.only(left: 8.0),
@@ -262,12 +270,12 @@ Future<void> showExplorerNewFolderDialog({
             fluent.Button(
               key: const Key('btn_cancel_new_folder'),
               onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Cancel'),
+              child: Text(l10n.cancelButton),
             ),
             fluent.FilledButton(
               key: const Key('btn_confirm_create_folder'),
               onPressed: () => submit(ctx),
-              child: const Text('Create Folder'),
+              child: Text(l10n.createFolderButton),
             ),
           ],
         ),
@@ -280,10 +288,10 @@ Future<void> showExplorerNewFolderDialog({
       builder: (ctx) => AlertDialog(
         title: Semantics(
           header: true,
-          child: const Text('Create New S3 Folder'),
+          child: Text(l10n.createNewS3FolderTitle),
         ),
         content: Semantics(
-          label: 'Folder name input',
+          label: l10n.folderNameInputSemantic,
           textField: true,
           child: TextField(
             key: const Key('input_new_folder_name'),
@@ -293,8 +301,8 @@ Future<void> showExplorerNewFolderDialog({
             textInputAction: TextInputAction.done,
             onSubmitted: (_) => submit(ctx),
             decoration: InputDecoration(
-              labelText: 'Folder Name',
-              hintText: 'e.g. documents or archives',
+              labelText: l10n.folderNameLabel,
+              hintText: l10n.folderNameHint,
               prefixText: currentPrefix.isNotEmpty ? currentPrefix : null,
               border: const OutlineInputBorder(),
             ),
@@ -305,13 +313,13 @@ Future<void> showExplorerNewFolderDialog({
             key: const Key('btn_cancel_new_folder'),
             style: TextButton.styleFrom(minimumSize: const Size(64, 48)),
             onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
+            child: Text(l10n.cancelButton),
           ),
           ElevatedButton(
             key: const Key('btn_confirm_create_folder'),
             style: ElevatedButton.styleFrom(minimumSize: const Size(120, 48)),
             onPressed: () => submit(ctx),
-            child: const Text('Create Folder'),
+            child: Text(l10n.createFolderButton),
           ),
         ],
       ),

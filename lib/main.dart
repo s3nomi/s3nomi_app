@@ -2,6 +2,7 @@ import 'dart:io' show ProcessSignal, exit;
 import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'src/l10n/l10n.dart';
 import 'src/rust/api/client.dart';
 import 'src/rust/frb_generated.dart';
 import 'src/shells/cupertino_shell.dart';
@@ -24,40 +25,45 @@ Future<void> main() async {
 
   // Accessible fallback widget if a component fails to render
   ErrorWidget.builder = (FlutterErrorDetails errorDetails) {
-    return Material(
-      color: const Color(0xFF1E1E1E),
-      child: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24.0),
-          child: Semantics(
-            container: true,
-            label: 'Application error encountered. The component recovered safely.',
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.warning_amber_rounded, color: Colors.amber, size: 48),
-                const SizedBox(height: 12),
-                const Text(
-                  'Component Display Notice',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.white,
-                  ),
+    return Builder(
+      builder: (context) {
+        final l10n = context.l10n;
+        return Material(
+          color: const Color(0xFF1E1E1E),
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24.0),
+              child: Semantics(
+                container: true,
+                label: l10n.componentErrorSemanticLabel,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.warning_amber_rounded, color: Colors.amber, size: 48),
+                    const SizedBox(height: 12),
+                    Text(
+                      l10n.componentDisplayNoticeTitle,
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      errorDetails.exceptionAsString(),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.white70, fontSize: 13),
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  errorDetails.exceptionAsString(),
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.white70, fontSize: 13),
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
+              ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   };
 
@@ -85,8 +91,9 @@ Future<void> main() async {
 
 class S3nomiApp extends StatefulWidget {
   final S3NomiSession session;
+  final Locale? locale;
 
-  const S3nomiApp({super.key, required this.session});
+  const S3nomiApp({super.key, required this.session, this.locale});
 
   @override
   State<S3nomiApp> createState() => _S3nomiAppState();
@@ -127,12 +134,14 @@ class _S3nomiAppState extends State<S3nomiApp> {
           key: const ValueKey('fluent_shell'),
           session: widget.session,
           onThemeChanged: _onThemeChanged,
+          locale: widget.locale,
         );
       case AppDesignSystem.cupertino:
         return CupertinoShell(
           key: const ValueKey('cupertino_shell'),
           session: widget.session,
           onThemeChanged: _onThemeChanged,
+          locale: widget.locale,
         );
       case AppDesignSystem.material:
       case AppDesignSystem.auto:
@@ -140,6 +149,7 @@ class _S3nomiAppState extends State<S3nomiApp> {
           key: const ValueKey('material_shell'),
           session: widget.session,
           onThemeChanged: _onThemeChanged,
+          locale: widget.locale,
         );
     }
   }

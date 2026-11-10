@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
 
@@ -37,7 +38,7 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
 
   void _handleBack({bool announce = false}) {
     if (announce && mounted) {
-      AppAccessibility.announce(context, 'Returning to bucket explorer');
+      AppAccessibility.announce(context, context.l10n.returningToBucketExplorerAnnouncement);
     }
     widget.onBack();
     AppAccessibility.restoreFocus(widget.returnFocusNode, _previousFocusNode);
@@ -54,6 +55,7 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final item = widget.item;
     if (item == null) {
       return SingleChildScrollView(
@@ -72,11 +74,11 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                       child: Semantics(
                         key: const Key('btn_back_durability'),
                         button: true,
-                        label: 'Back to bucket explorer view',
+                        label: l10n.backToBucketExplorerSemantic,
                         child: IconButton(
                           focusNode: _backButtonFocusNode,
                           icon: const Icon(Icons.arrow_back),
-                          tooltip: 'Back to bucket explorer',
+                          tooltip: l10n.backToBucketExplorerTooltip,
                           constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                           onPressed: () => _handleBack(announce: true),
                         ),
@@ -87,8 +89,8 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                       child: Semantics(
                         header: true,
                         child: Text(
-                          'Durability Inspector',
-                          style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                          l10n.durabilityInspectorTitle,
+                          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
                         ),
                       ),
                     ),
@@ -97,7 +99,7 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                 const SizedBox(height: 32),
                 Semantics(
                   container: true,
-                  label: 'No object selected for durability inspection card',
+                  label: l10n.noObjectSelectedCardSemantic,
                   child: Card(
                     elevation: 1,
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -108,13 +110,13 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                         children: [
                           const Icon(Icons.analytics_outlined, size: 64, color: Colors.teal),
                           const SizedBox(height: 16),
-                          const Text(
-                            'No Object Selected',
-                            style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                          Text(
+                            l10n.noObjectSelectedTitle,
+                            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
                           ),
                           const SizedBox(height: 8),
                           Text(
-                            'Select an encrypted object from the Storage Explorer to inspect its live Autonomi decentralized coordinates, datamap address, and chunk offsets.',
+                            l10n.noObjectSelectedDescription,
                             textAlign: TextAlign.center,
                             style: TextStyle(color: Colors.grey.shade600, fontSize: 14),
                           ),
@@ -128,7 +130,7 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                             ),
                             onPressed: _handleBack,
                             icon: const Icon(Icons.folder_open),
-                            label: const Text('Return to Storage Explorer'),
+                            label: Text(l10n.returnToStorageExplorerButton),
                           ),
                         ],
                       ),
@@ -152,9 +154,9 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
     if (isCommitted) {
       dataMapDisplay = trimmedDataMap;
     } else if (trimmedDataMap == 'spooled') {
-      dataMapDisplay = 'Pending (Spooled in Local Gateway)';
+      dataMapDisplay = l10n.datamapPendingSpooled;
     } else {
-      dataMapDisplay = 'Pending chunk ingestion';
+      dataMapDisplay = l10n.datamapPendingIngestion;
     }
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final pendingFg = isDark ? Colors.amber.shade300 : const Color(0xFF78350F);
@@ -176,11 +178,11 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                     child: Semantics(
                       key: const Key('btn_back_durability'),
                       button: true,
-                      label: 'Back to bucket explorer view',
+                      label: l10n.backToBucketExplorerSemantic,
                       child: IconButton(
                         focusNode: _backButtonFocusNode,
                         icon: const Icon(Icons.arrow_back),
-                        tooltip: 'Back to bucket explorer',
+                        tooltip: l10n.backToBucketExplorerTooltip,
                         constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                         onPressed: () => _handleBack(announce: true),
                       ),
@@ -191,7 +193,7 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                     child: Semantics(
                       header: true,
                       child: Text(
-                        'Durability Inspector: ${currentItem.key}',
+                        l10n.durabilityInspectorObjectTitle(currentItem.key),
                         style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -202,7 +204,7 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
               const SizedBox(height: 16),
               Semantics(
                 container: true,
-                label: 'Autonomi decentralized coordinates and durability verification card for object ${currentItem.key}',
+                label: l10n.durabilityCoordinatesCardSemantic(currentItem.key),
                 child: Card(
                   elevation: 2,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -213,14 +215,14 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                       children: [
                         Semantics(
                           header: true,
-                          child: const Row(
+                          child: Row(
                             children: [
-                              Icon(Icons.hub_outlined, color: Colors.teal),
-                              SizedBox(width: 10),
+                              const Icon(Icons.hub_outlined, color: Colors.teal),
+                              const SizedBox(width: 10),
                               Expanded(
                                 child: Text(
-                                  'Autonomi Decentralized Coordinates',
-                                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                                  l10n.autonomiCoordinatesHeader,
+                                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                                 ),
                               ),
                             ],
@@ -228,27 +230,27 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                         ),
                         const Divider(height: 24),
                         _buildCoordinateRow(
-                          'DataMap Root Hash (x-amz-meta-datamap):',
+                          l10n.datamapRootHashLabel,
                           dataMapDisplay,
                           const Key('text_coord_datamap'),
                         ),
                         const SizedBox(height: 12),
                         _buildCoordinateRow(
-                          'Spool Batch Offset (x-amz-meta-batch-offset):',
-                          '${currentItem.batchOffset} bytes',
+                          l10n.spoolBatchOffsetLabel,
+                          l10n.bytesCountValue('${currentItem.batchOffset}'),
                           const Key('text_coord_offset'),
                         ),
                         const SizedBox(height: 12),
                         _buildCoordinateRow(
-                          'Constituent File Length (x-amz-meta-file-length):',
-                          '${currentItem.fileLength > BigInt.zero ? currentItem.fileLength : currentItem.sizeBytes} bytes',
+                          l10n.constituentFileLengthLabel,
+                          l10n.bytesCountValue('${currentItem.fileLength > BigInt.zero ? currentItem.fileLength : currentItem.sizeBytes}'),
                           const Key('text_coord_length'),
                         ),
                         const SizedBox(height: 20),
                         if (isCommitted)
                           Semantics(
                             key: const Key('banner_swarm_verified'),
-                            label: 'Verification status: Object chunks dispersed across Autonomi P2P Swarm with 25 nodes verified.',
+                            label: l10n.swarmVerifiedSemantic,
                             child: Container(
                               padding: const EdgeInsets.all(12),
                               decoration: BoxDecoration(
@@ -256,14 +258,14 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                                 borderRadius: BorderRadius.circular(8),
                                 border: Border.all(color: Colors.teal),
                               ),
-                              child: const Row(
+                              child: Row(
                                 children: [
-                                  Icon(Icons.verified, color: Colors.teal),
-                                  SizedBox(width: 10),
+                                  const Icon(Icons.verified, color: Colors.teal),
+                                  const SizedBox(width: 10),
                                   Expanded(
                                     child: Text(
-                                      'Object chunks dispersed across Autonomi P2P Swarm (25 nodes verified).',
-                                      style: TextStyle(
+                                      l10n.swarmVerifiedBanner,
+                                      style: const TextStyle(
                                         color: Colors.teal,
                                         fontWeight: FontWeight.w600,
                                       ),
@@ -276,7 +278,7 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                         else
                           Semantics(
                             key: const Key('banner_swarm_pending'),
-                            label: 'Verification status: Object spooled in local gateway cache awaiting Autonomi P2P Swarm commit.',
+                            label: l10n.swarmPendingSemantic,
                             child: Container(
                               padding: const EdgeInsets.all(12),
                               decoration: BoxDecoration(
@@ -290,7 +292,7 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                                   const SizedBox(width: 10),
                                   Expanded(
                                     child: Text(
-                                      'Object spooled in local gateway cache — awaiting Autonomi P2P Swarm commit.',
+                                      l10n.swarmPendingBanner,
                                       style: TextStyle(
                                         color: pendingFg,
                                         fontWeight: FontWeight.w600,

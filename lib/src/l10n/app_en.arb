@@ -1,0 +1,1283 @@
+{
+  "@@locale": "en",
+  "appTitle": "S3nomi Zero-Knowledge Client",
+  "appBarTitle": "S3nomi Client",
+  "componentDisplayNoticeTitle": "Component Display Notice",
+  "componentErrorSemanticLabel": "Application error encountered. The component recovered safely.",
+  "devnetStatusSemantic": "Autonomi Devnet status: Active",
+  "devnetActiveBadge": "Autonomi Devnet Active",
+  "devnetActiveShortBadge": "Devnet Active",
+  "settingsTooltip": "Settings & Appearance",
+  "desktopNavRailSemantic": "Desktop navigation rail",
+  "navConnectionShort": "Connection",
+  "navConnectionVault": "Connection & Vault",
+  "navVaultShort": "Vault",
+  "navBucketsShort": "Buckets",
+  "navStorageShort": "Storage",
+  "navStorageExplorer": "Storage Explorer",
+  "navCodeVault": "Code Vault",
+  "navigatedToAnnouncement": "Navigated to {destination}",
+  "@navigatedToAnnouncement": {
+    "placeholders": {
+      "destination": {
+        "type": "String"
+      }
+    }
+  },
+  "switchedToBucketAnnouncement": "Switched to bucket {bucket}",
+  "@switchedToBucketAnnouncement": {
+    "placeholders": {
+      "bucket": {
+        "type": "String"
+      }
+    }
+  },
+  "addNewBucketTooltip": "Add new bucket",
+  "deleteBucketTooltip": "Delete bucket {bucket}",
+  "@deleteBucketTooltip": {
+    "placeholders": {
+      "bucket": {
+        "type": "String"
+      }
+    }
+  },
+  "addStorageBucketTitle": "Add Storage Bucket",
+  "lazyBucketProvisioningHint": "Buckets are provisioned lazily on s3nomi upon the first object upload.",
+  "bucketNameLabel": "Bucket Name",
+  "bucketNameHint": "e.g. archive-vault",
+  "cancelUpper": "CANCEL",
+  "addUpper": "ADD",
+  "deleteUpper": "DELETE",
+  "bucketAlreadyExistsError": "Bucket \"{bucket}\" already exists",
+  "@bucketAlreadyExistsError": {
+    "placeholders": {
+      "bucket": {
+        "type": "String"
+      }
+    }
+  },
+  "bucketAddedSnackbar": "Bucket \"{bucket}\" added",
+  "@bucketAddedSnackbar": {
+    "placeholders": {
+      "bucket": {
+        "type": "String"
+      }
+    }
+  },
+  "bucketAddedAnnouncement": "Bucket {bucket} added",
+  "@bucketAddedAnnouncement": {
+    "placeholders": {
+      "bucket": {
+        "type": "String"
+      }
+    }
+  },
+  "deleteBucketTitle": "Delete Bucket {bucket}?",
+  "@deleteBucketTitle": {
+    "placeholders": {
+      "bucket": {
+        "type": "String"
+      }
+    }
+  },
+  "deleteBucketConfirmMessage": "Are you sure you want to delete bucket \"{bucket}\" and all its objects?",
+  "@deleteBucketConfirmMessage": {
+    "placeholders": {
+      "bucket": {
+        "type": "String"
+      }
+    }
+  },
+  "bucketDeletedSnackbar": "Bucket \"{bucket}\" deleted",
+  "@bucketDeletedSnackbar": {
+    "placeholders": {
+      "bucket": {
+        "type": "String"
+      }
+    }
+  },
+  "bucketDeletedAnnouncement": "Bucket {bucket} deleted",
+  "@bucketDeletedAnnouncement": {
+    "placeholders": {
+      "bucket": {
+        "type": "String"
+      }
+    }
+  },
+  "bucketDeleteGatewayFailedSnackbar": "Failed to delete bucket \"{bucket}\" on gateway",
+  "@bucketDeleteGatewayFailedSnackbar": {
+    "placeholders": {
+      "bucket": {
+        "type": "String"
+      }
+    }
+  },
+  "bucketDeleteGatewayFailedAnnouncement": "Failed to delete bucket {bucket} on gateway",
+  "@bucketDeleteGatewayFailedAnnouncement": {
+    "placeholders": {
+      "bucket": {
+        "type": "String"
+      }
+    }
+  },
+  "bucketDeleteFailedWithReasonSnackbar": "Failed to delete bucket \"{bucket}\": {error}",
+  "@bucketDeleteFailedWithReasonSnackbar": {
+    "placeholders": {
+      "bucket": {
+        "type": "String"
+      },
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "bucketDeleteFailedWithReasonAnnouncement": "Failed to delete bucket {bucket}: {error}",
+  "@bucketDeleteFailedWithReasonAnnouncement": {
+    "placeholders": {
+      "bucket": {
+        "type": "String"
+      },
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "dismissSettingsBarrierLabel": "Dismiss Settings",
+  "settingsAndAppearanceTitle": "Settings & Appearance",
+  "doneButton": "Done",
+  "startingLocalServerAnnouncement": "Starting local S3nomi daemon, setting up user and vault...",
+  "localServerSetupSuccessStatus": "{message}. User \"{tenant}\" and vault \"{bucket}\" setup complete. Live details prepopulated.",
+  "@localServerSetupSuccessStatus": {
+    "placeholders": {
+      "message": {
+        "type": "String"
+      },
+      "tenant": {
+        "type": "String"
+      },
+      "bucket": {
+        "type": "String"
+      }
+    }
+  },
+  "localServerSetupSuccessAnnouncement": "User {tenant} and vault {bucket} set up on {endpoint}. Form details prepopulated.",
+  "@localServerSetupSuccessAnnouncement": {
+    "placeholders": {
+      "tenant": {
+        "type": "String"
+      },
+      "bucket": {
+        "type": "String"
+      },
+      "endpoint": {
+        "type": "String"
+      }
+    }
+  },
+  "startLocalServerFailed": "Failed to start local S3nomi server: {error}",
+  "@startLocalServerFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "invalidEndpointConfig": "Invalid endpoint configuration: {error}",
+  "@invalidEndpointConfig": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "invalidBucketConfig": "Invalid bucket configuration: {error}",
+  "@invalidBucketConfig": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "missingAwsCredentialsError": "Connection failed: AWS Access Key ID and Secret Access Key are required.",
+  "connectingToGatewayAnnouncement": "Connecting to S3nomi gateway at {endpoint}...",
+  "@connectingToGatewayAnnouncement": {
+    "placeholders": {
+      "endpoint": {
+        "type": "String"
+      }
+    }
+  },
+  "gatewayErrorStatus": "Gateway error: {message}",
+  "@gatewayErrorStatus": {
+    "placeholders": {
+      "message": {
+        "type": "String"
+      }
+    }
+  },
+  "connectionFailedStatus": "Connection failed: {error}",
+  "@connectionFailedStatus": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "zeroKnowledgeShieldIconSemantic": "Zero-knowledge shield icon",
+  "connectionHeaderTitle": "S3nomi Zero-Knowledge Vault",
+  "connectionHeaderSubtitle": "Decentralized Autonomi Gateway Client & Client-Side Encryption",
+  "endpointUrlSemantic": "S3nomi Gateway Endpoint URL input",
+  "endpointUrlLabel": "S3nomi Gateway Endpoint URL",
+  "insecureEndpointWarning": "Remote cleartext HTTP endpoint detected. Use HTTPS in production to prevent credential exposure.",
+  "tenantIdSemantic": "Tenant identifier input",
+  "tenantIdLabel": "Tenant ID",
+  "defaultBucketSemantic": "Default bucket name input",
+  "defaultBucketLabel": "Default Bucket",
+  "awsAccessKeySemantic": "AWS Access Key ID input",
+  "awsAccessKeyLabel": "AWS Access Key ID",
+  "awsSecretKeySemantic": "AWS Secret Access Key input",
+  "awsSecretKeyLabel": "AWS Secret Access Key",
+  "masterPassphraseSemantic": "Client-Side Master Passphrase input for zero-knowledge encryption",
+  "masterPassphraseLabel": "Client-Side Master Passphrase (Zero-Knowledge)",
+  "masterPassphraseHelper": "Used for in-memory ChaCha20-Poly1305 encryption before upload",
+  "passphraseStrengthWeak": "Weak Passphrase",
+  "passphraseStrengthFair": "Fair Protection",
+  "passphraseStrengthGood": "Good Protection",
+  "passphraseStrengthStrong": "Strong Zero-Knowledge Vault",
+  "zeroKnowledgeNotice": "Zero-Knowledge Notice: If lost, your vault passphrase cannot be recovered by anyone.",
+  "startingLocalServerSemantic": "Starting local S3nomi server and setting up user in progress",
+  "startLocalServerSemantic": "Start Local S3nomi Server, setup user and vault, and prepopulate form",
+  "startingLocalServerButton": "Setting Up User & Starting Server...",
+  "startLocalServerButton": "Start Local S3nomi Server (Setup User & Vault)",
+  "connectingToGatewaySemantic": "Connecting to gateway in progress",
+  "connectToGatewaySemantic": "Connect to S3nomi Gateway",
+  "connectToGatewayButton": "Connect to Gateway",
+  "gatewayConnectionStatusSemantic": "Gateway connection status: {message}",
+  "@gatewayConnectionStatusSemantic": {
+    "placeholders": {
+      "message": {
+        "type": "String"
+      }
+    }
+  },
+  "switchedDesignSystemAnnouncement": "Switched design system to {system} (active shell: {activeShell})",
+  "@switchedDesignSystemAnnouncement": {
+    "placeholders": {
+      "system": {
+        "type": "String"
+      },
+      "activeShell": {
+        "type": "String"
+      }
+    }
+  },
+  "themeModeChangedAnnouncement": "Theme mode changed to {mode}",
+  "@themeModeChangedAnnouncement": {
+    "placeholders": {
+      "mode": {
+        "type": "String"
+      }
+    }
+  },
+  "appliedPresetThemeAnnouncement": "Applied preset theme {name}. Compliance: {wcagRating}",
+  "@appliedPresetThemeAnnouncement": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "wcagRating": {
+        "type": "String"
+      }
+    }
+  },
+  "screenLayoutUpdatedAnnouncement": "Screen layout preference updated to {pref}",
+  "@screenLayoutUpdatedAnnouncement": {
+    "placeholders": {
+      "pref": {
+        "type": "String"
+      }
+    }
+  },
+  "closeSettingsSemantic": "Close settings",
+  "settingsSubtitle": "Customize design systems, accessibility preset themes, dark mode, and responsive layout behavior.",
+  "detectedPlatformBanner": "Detected Platform: {platform} | Active Shell: {activeShell}",
+  "@detectedPlatformBanner": {
+    "placeholders": {
+      "platform": {
+        "type": "String"
+      },
+      "activeShell": {
+        "type": "String"
+      }
+    }
+  },
+  "themeBrightnessModeTitle": "Theme Brightness Mode",
+  "themeModeSystem": "System (Auto)",
+  "themeModeLight": "Light Mode",
+  "themeModeDark": "Dark Mode",
+  "accessibleColorPresetsTitle": "Accessible Color Presets (WCAG AAA)",
+  "screenLayoutModeTitle": "Screen Layout Mode",
+  "layoutPrefAutoTitle": "Auto Responsive (Adaptive Breakpoint 800 dp)",
+  "layoutPrefAutoSubtitle": "Switches between navigation rail and compact navigation automatically",
+  "layoutPrefDesktopTitle": "Dedicated Fullscreen Desktop / Tablet Mode",
+  "layoutPrefDesktopSubtitle": "Spacious side navigation rail and split data views",
+  "layoutPrefCompactTitle": "Compact Small Screen (Window / Phone) Mode",
+  "layoutPrefCompactSubtitle": "Thumb-friendly bottom navigation bar and single column cards",
+  "designSystemShellTitle": "Design System Shell",
+  "designSystemAutoTitle": "System Default (Auto)",
+  "designSystemAutoSubtitle": "Matches host OS ({osName} -> {resolvedName})",
+  "@designSystemAutoSubtitle": {
+    "placeholders": {
+      "osName": {
+        "type": "String"
+      },
+      "resolvedName": {
+        "type": "String"
+      }
+    }
+  },
+  "designSystemMaterialTitle": "Material 3 (Android / Linux / BSD)",
+  "designSystemMaterialSubtitle": "Google Material Design 3 design system with adaptive components",
+  "designSystemCupertinoTitle": "Cupertino (macOS / iOS)",
+  "designSystemCupertinoSubtitle": "Apple human interface guidelines styling and navigation",
+  "designSystemFluentTitle": "Fluent UI (Windows)",
+  "designSystemFluentSubtitle": "Microsoft Windows 11 Fluent Design System styling and mica effects",
+  "selectedState": "Selected",
+  "notSelectedState": "Not selected",
+  "themeModeOptionSemantic": "{label} theme mode. {selectionState}",
+  "@themeModeOptionSemantic": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      },
+      "selectionState": {
+        "type": "String"
+      }
+    }
+  },
+  "presetOptionSemantic": "{name}. {description}. Compliance: {wcagRating}. {selectionState}",
+  "@presetOptionSemantic": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "description": {
+        "type": "String"
+      },
+      "wcagRating": {
+        "type": "String"
+      },
+      "selectionState": {
+        "type": "String"
+      }
+    }
+  },
+  "optionWithSubtitleSemantic": "{title}. {subtitle}. {selectionState}",
+  "@optionWithSubtitleSemantic": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      },
+      "subtitle": {
+        "type": "String"
+      },
+      "selectionState": {
+        "type": "String"
+      }
+    }
+  },
+  "defaultTenantName": "Default Tenant",
+  "monthlyQuotaSemanticsPart": ", monthly quota {used} used out of {total}",
+  "@monthlyQuotaSemanticsPart": {
+    "placeholders": {
+      "used": {
+        "type": "String"
+      },
+      "total": {
+        "type": "String"
+      }
+    }
+  },
+  "pendingUploadsSemanticsPart": ", {count} pending spool uploads",
+  "@pendingUploadsSemanticsPart": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "tenantQuotaFullSemantics": "Tenant storage quota for {tenantName}: {used} used out of {total} ({percent} percent){monthlyPart}{pendingPart}",
+  "@tenantQuotaFullSemantics": {
+    "placeholders": {
+      "tenantName": {
+        "type": "String"
+      },
+      "used": {
+        "type": "String"
+      },
+      "total": {
+        "type": "String"
+      },
+      "percent": {
+        "type": "String"
+      },
+      "monthlyPart": {
+        "type": "String"
+      },
+      "pendingPart": {
+        "type": "String"
+      }
+    }
+  },
+  "tenantStorageQuotaTitle": "Tenant Storage Quota ({tenantName})",
+  "@tenantStorageQuotaTitle": {
+    "placeholders": {
+      "tenantName": {
+        "type": "String"
+      }
+    }
+  },
+  "storageQuotaProgressBarSemantic": "Storage quota usage progress bar",
+  "monthlyQuotaLabel": "Monthly: {used} / {total}",
+  "@monthlyQuotaLabel": {
+    "placeholders": {
+      "used": {
+        "type": "String"
+      },
+      "total": {
+        "type": "String"
+      }
+    }
+  },
+  "pendingSpoolUploadsLabel": "Pending Spool Uploads: {count}",
+  "@pendingSpoolUploadsLabel": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "returningToBucketExplorerAnnouncement": "Returning to bucket explorer",
+  "backToBucketExplorerSemantic": "Back to bucket explorer view",
+  "backToBucketExplorerTooltip": "Back to bucket explorer",
+  "durabilityInspectorTitle": "Durability Inspector",
+  "noObjectSelectedCardSemantic": "No object selected for durability inspection card",
+  "noObjectSelectedTitle": "No Object Selected",
+  "noObjectSelectedDescription": "Select an encrypted object from the Storage Explorer to inspect its live Autonomi decentralized coordinates, datamap address, and chunk offsets.",
+  "returnToStorageExplorerButton": "Return to Storage Explorer",
+  "datamapPendingSpooled": "Pending (Spooled in Local Gateway)",
+  "datamapPendingIngestion": "Pending chunk ingestion",
+  "durabilityInspectorObjectTitle": "Durability Inspector: {key}",
+  "@durabilityInspectorObjectTitle": {
+    "placeholders": {
+      "key": {
+        "type": "String"
+      }
+    }
+  },
+  "durabilityCoordinatesCardSemantic": "Autonomi decentralized coordinates and durability verification card for object {key}",
+  "@durabilityCoordinatesCardSemantic": {
+    "placeholders": {
+      "key": {
+        "type": "String"
+      }
+    }
+  },
+  "autonomiCoordinatesHeader": "Autonomi Decentralized Coordinates",
+  "datamapRootHashLabel": "DataMap Root Hash (x-amz-meta-datamap):",
+  "spoolBatchOffsetLabel": "Spool Batch Offset (x-amz-meta-batch-offset):",
+  "constituentFileLengthLabel": "Constituent File Length (x-amz-meta-file-length):",
+  "bytesCountValue": "{count} bytes",
+  "@bytesCountValue": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "swarmVerifiedSemantic": "Verification status: Object chunks dispersed across Autonomi P2P Swarm with 25 nodes verified.",
+  "swarmVerifiedBanner": "Object chunks dispersed across Autonomi P2P Swarm (25 nodes verified).",
+  "swarmPendingSemantic": "Verification status: Object spooled in local gateway cache awaiting Autonomi P2P Swarm commit.",
+  "swarmPendingBanner": "Object spooled in local gateway cache — awaiting Autonomi P2P Swarm commit.",
+  "randomPayloadPlaceholder": "[4096 bytes pseudo-random CSPRNG binary stream]",
+  "generatedRandomPayloadAnnouncement": "Generated 4096 bytes pseudo-random CSPRNG binary stream. Shannon entropy is {entropy} bits per byte. Payload is compliant with S3nomi policy.",
+  "@generatedRandomPayloadAnnouncement": {
+    "placeholders": {
+      "entropy": {
+        "type": "String"
+      }
+    }
+  },
+  "failedGenerateRandomBytesError": "Failed to generate random bytes: {error}",
+  "@failedGenerateRandomBytesError": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "fileNotFoundError": "File not found: {filePath}",
+  "@fileNotFoundError": {
+    "placeholders": {
+      "filePath": {
+        "type": "String"
+      }
+    }
+  },
+  "zeroCopyFileLoadedPlaceholder": "[Zero-Copy File loaded: {len} bytes from {fileName}]",
+  "@zeroCopyFileLoadedPlaceholder": {
+    "placeholders": {
+      "len": {
+        "type": "int"
+      },
+      "fileName": {
+        "type": "String"
+      }
+    }
+  },
+  "loadedFileAnnouncement": "Loaded file {fileName} with {len} bytes. BLAKE3: {hashPrefix}",
+  "@loadedFileAnnouncement": {
+    "placeholders": {
+      "fileName": {
+        "type": "String"
+      },
+      "len": {
+        "type": "int"
+      },
+      "hashPrefix": {
+        "type": "String"
+      }
+    }
+  },
+  "loadedFileSnackbar": "Loaded {fileName} ({len} bytes) via Zero-Copy Handle",
+  "@loadedFileSnackbar": {
+    "placeholders": {
+      "fileName": {
+        "type": "String"
+      },
+      "len": {
+        "type": "int"
+      }
+    }
+  },
+  "errorReadingFile": "Error reading file: {error}",
+  "@errorReadingFile": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "payloadEncryptedAnnouncement": "Payload encrypted with ChaCha20-Poly1305 using fresh CSPRNG nonce. Shannon entropy updated to {entropy} bits per byte. Zero-knowledge requirements satisfied.",
+  "@payloadEncryptedAnnouncement": {
+    "placeholders": {
+      "entropy": {
+        "type": "String"
+      }
+    }
+  },
+  "encryptionErrorSnackbar": "Encryption error: {error}",
+  "@encryptionErrorSnackbar": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "createdOpaqueChunkInfo": "Created 256B opaque chunk (BLAKE3: {prefix}...)",
+  "@createdOpaqueChunkInfo": {
+    "placeholders": {
+      "prefix": {
+        "type": "String"
+      }
+    }
+  },
+  "chunkSlicingError": "Chunk slicing error: {error}",
+  "@chunkSlicingError": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "cannotUploadLowEntropySnackbar": "Cannot upload: S3nomi policy mandates Shannon entropy >= 7.9!",
+  "invalidObjectKeySnackbar": "Invalid object key: {error}",
+  "@invalidObjectKeySnackbar": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "uploadPreparationFailedSnackbar": "Upload preparation failed: {error}",
+  "@uploadPreparationFailedSnackbar": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "uploadObjectToBucketTitle": "Upload Object to {bucket}",
+  "@uploadObjectToBucketTitle": {
+    "placeholders": {
+      "bucket": {
+        "type": "String"
+      }
+    }
+  },
+  "closeUploadDialogSemantic": "Close upload dialog",
+  "closeDialogTooltip": "Close dialog",
+  "objectKeyNameSemantic": "S3 object key name input",
+  "objectKeyNameLabel": "S3 Object Key Name",
+  "payloadDataSemantic": "Payload data and text input",
+  "payloadDataLabel": "Payload Data / Text",
+  "clearExternalPayloadTooltip": "Clear loaded payload and edit text",
+  "loadLocalFileSemantic": "Load local file from disk path",
+  "localFilePathLabel": "Local File Path (optional)",
+  "localFilePathHint": "/path/to/local/file.bin",
+  "loadFileButton": "Load File",
+  "entropyCompliantSemanticSuffix": "Payload is compliant with S3nomi zero-knowledge policy",
+  "entropyWarningSemanticSuffix": "Warning: Entropy is below 7.9. S3nomi will reject this payload with HTTP 403 AccessDenied",
+  "entropyInspectionSemantic": "Shannon entropy inspection: {entropy} out of 8.0 bits per byte. {statusSuffix}",
+  "@entropyInspectionSemantic": {
+    "placeholders": {
+      "entropy": {
+        "type": "String"
+      },
+      "statusSuffix": {
+        "type": "String"
+      }
+    }
+  },
+  "shannonEntropyInspectionLabel": "Shannon Entropy Inspection:",
+  "entropyBitsPerByteValue": "{entropy} / 8.0000 bits/byte",
+  "@entropyBitsPerByteValue": {
+    "placeholders": {
+      "entropy": {
+        "type": "String"
+      }
+    }
+  },
+  "entropyProgressMeterSemantic": "Shannon entropy progress meter",
+  "entropyBelowThresholdWarning": "Entropy is below 7.9! S3nomi will reject this payload with HTTP 403 AccessDenied.",
+  "entropyCompliantSuccess": "Compliant! Shannon entropy >= 7.9 bits/byte. Zero-knowledge requirements satisfied.",
+  "encryptInRustSemantic": "Encrypt payload in Rust using ChaCha20-Poly1305",
+  "encryptInRustButton": "Encrypt in Rust (ChaCha20-Poly1305)",
+  "generateRandomBinarySemantic": "Generate 4096 bytes pseudo-random CSPRNG binary stream",
+  "generateRandomBinaryButton": "Generate 4KB Binary",
+  "sliceOpaqueChunkSemantic": "Slice 256-byte opaque chunk in Rust linear memory",
+  "sliceOpaqueChunkButton": "Slice Opaque Chunk",
+  "payloadBlake3HashSemantic": "Payload BLAKE3 hash: {hash}",
+  "@payloadBlake3HashSemantic": {
+    "placeholders": {
+      "hash": {
+        "type": "String"
+      }
+    }
+  },
+  "blake3HashLabel": "BLAKE3 Hash: {hash}",
+  "@blake3HashLabel": {
+    "placeholders": {
+      "hash": {
+        "type": "String"
+      }
+    }
+  },
+  "cancelUploadSemantic": "Cancel upload",
+  "cancelButton": "Cancel",
+  "commitUploadSemantic": "Commit upload to S3nomi gateway",
+  "cannotUploadEntropyBelowThresholdSemantic": "Cannot upload: Shannon entropy below 7.9",
+  "commitUploadButton": "Commit Upload to S3nomi",
+  "failedToLoadVaultFilesError": "Failed to load vault files: {error}",
+  "@failedToLoadVaultFilesError": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "drmRenderingError": "DRM Rendering Error: {error}",
+  "@drmRenderingError": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "switchedToVaultedFileAnnouncement": "Switched to vaulted file {path}",
+  "@switchedToVaultedFileAnnouncement": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "backButton": "Back",
+  "retryRenderButton": "Retry Render",
+  "sourceVaultLabel": "Source Vault:",
+  "drmLinePosition": "Line {currentLine} of {totalLines}",
+  "@drmLinePosition": {
+    "placeholders": {
+      "currentLine": {
+        "type": "int"
+      },
+      "totalLines": {
+        "type": "String"
+      }
+    }
+  },
+  "upToParentFolderTooltip": "Up to parent folder",
+  "navigateToParentFolderSemantic": "Navigate to parent folder",
+  "newFolderButton": "New Folder",
+  "createNewFolderSemantic": "Create new folder inside current prefix",
+  "rootCrumbLabel": "root",
+  "deleteButton": "Delete",
+  "deleteFolderTitle": "Delete Folder",
+  "deleteFolderConfirmMessage": "Are you sure you want to delete folder \"{folder}\" and all its contents? This action cannot be undone.",
+  "@deleteFolderConfirmMessage": {
+    "placeholders": {
+      "folder": {
+        "type": "String"
+      }
+    }
+  },
+  "deleteFileTitle": "Delete File",
+  "deleteFileConfirmMessage": "Are you sure you want to delete file \"{fileKey}\"? This action cannot be undone.",
+  "@deleteFileConfirmMessage": {
+    "placeholders": {
+      "fileKey": {
+        "type": "String"
+      }
+    }
+  },
+  "invalidFolderNameSnackbar": "Invalid folder name: {error}",
+  "@invalidFolderNameSnackbar": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "createNewS3FolderTitle": "Create New S3 Folder",
+  "folderNamePlaceholder": "Folder Name (e.g. documents)",
+  "folderNameInputSemantic": "Folder name input",
+  "folderNameLabel": "Folder Name",
+  "folderNameHint": "e.g. documents or archives",
+  "createFolderButton": "Create Folder",
+  "scanningFolderSemantic": "Scanning and preparing folder {folderName} for upload",
+  "@scanningFolderSemantic": {
+    "placeholders": {
+      "folderName": {
+        "type": "String"
+      }
+    }
+  },
+  "scanningDirectorySubtitle": "Scanning directory structure off UI thread...",
+  "scanningBadge": "Scanning...",
+  "filesConfirmedProgress": "{completed} of {total} files confirmed ({percent}%)",
+  "@filesConfirmedProgress": {
+    "placeholders": {
+      "completed": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      },
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "syncingFolderSemantic": "Syncing folder {displayName} with Autonomi network. {statusText}. Tap to explore folder.",
+  "@syncingFolderSemantic": {
+    "placeholders": {
+      "displayName": {
+        "type": "String"
+      },
+      "statusText": {
+        "type": "String"
+      }
+    }
+  },
+  "datamapLabel": "Datamap: {datamap}",
+  "@datamapLabel": {
+    "placeholders": {
+      "datamap": {
+        "type": "String"
+      }
+    }
+  },
+  "uploadingFileLabel": "Uploading: {fileName}",
+  "@uploadingFileLabel": {
+    "placeholders": {
+      "fileName": {
+        "type": "String"
+      }
+    }
+  },
+  "filesDownloadedProgress": "{completed} of {total} files downloaded ({percent}%)",
+  "@filesDownloadedProgress": {
+    "placeholders": {
+      "completed": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      },
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "downloadingFolderSemantic": "Downloading folder {displayName} to {destination}. {statusText}.",
+  "@downloadingFolderSemantic": {
+    "placeholders": {
+      "displayName": {
+        "type": "String"
+      },
+      "destination": {
+        "type": "String"
+      },
+      "statusText": {
+        "type": "String"
+      }
+    }
+  },
+  "downloadingFileLabel": "Downloading: {fileName}",
+  "@downloadingFileLabel": {
+    "placeholders": {
+      "fileName": {
+        "type": "String"
+      }
+    }
+  },
+  "itemsDeletedProgress": "{deleted} of {total} items deleted ({percent}%)",
+  "@itemsDeletedProgress": {
+    "placeholders": {
+      "deleted": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      },
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "deletingFolderSemantic": "Deleting folder {displayName}. {statusText}.",
+  "@deletingFolderSemantic": {
+    "placeholders": {
+      "displayName": {
+        "type": "String"
+      },
+      "statusText": {
+        "type": "String"
+      }
+    }
+  },
+  "deletingFileLabel": "Deleting: {fileName}",
+  "@deletingFileLabel": {
+    "placeholders": {
+      "fileName": {
+        "type": "String"
+      }
+    }
+  },
+  "autonomiConfirmedDatamapsSnackbar": "Autonomi confirmed: updated {count} datamap(s)",
+  "@autonomiConfirmedDatamapsSnackbar": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "updatedDatamapsAnnouncement": "Updated {count} datamaps from Autonomi network",
+  "@updatedDatamapsAnnouncement": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "gatewaySyncFailedMessage": "Gateway sync failed: {error}",
+  "@gatewaySyncFailedMessage": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "navigatedIntoFolderAnnouncement": "Navigated into folder {folder}",
+  "@navigatedIntoFolderAnnouncement": {
+    "placeholders": {
+      "folder": {
+        "type": "String"
+      }
+    }
+  },
+  "navigatedUpToRootAnnouncement": "Navigated up to root",
+  "navigatedUpToPrefixAnnouncement": "Navigated up to {prefix}",
+  "@navigatedUpToPrefixAnnouncement": {
+    "placeholders": {
+      "prefix": {
+        "type": "String"
+      }
+    }
+  },
+  "navigatedToBucketRootAnnouncement": "Navigated to bucket root",
+  "navigatedToPrefixAnnouncement": "Navigated to {prefix}",
+  "@navigatedToPrefixAnnouncement": {
+    "placeholders": {
+      "prefix": {
+        "type": "String"
+      }
+    }
+  },
+  "drmSecurePreviewTitle": "DRM Secure Preview: {key}",
+  "@drmSecurePreviewTitle": {
+    "placeholders": {
+      "key": {
+        "type": "String"
+      }
+    }
+  },
+  "folderAlreadyExistsSnackbar": "Folder already exists or is syncing.",
+  "folderSpooledStatus": "Folder spooled on disk (Autonomi committing in background)",
+  "datamapConfirmedStatus": "Datamap confirmed: {dataMap}",
+  "@datamapConfirmedStatus": {
+    "placeholders": {
+      "dataMap": {
+        "type": "String"
+      }
+    }
+  },
+  "folderSpooledAnnouncement": "Folder {path} spooled to gateway and committing to Autonomi in background",
+  "@folderSpooledAnnouncement": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "folderCreatedWithDatamapAnnouncement": "Folder {path} created with confirmed datamap {dataMap}",
+  "@folderCreatedWithDatamapAnnouncement": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      },
+      "dataMap": {
+        "type": "String"
+      }
+    }
+  },
+  "failedToSyncFolderMessage": "Failed to sync folder: {error}",
+  "@failedToSyncFolderMessage": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "folderAndItemsDeletedAnnouncement": "Folder {folderPrefix} and {count} items deleted",
+  "@folderAndItemsDeletedAnnouncement": {
+    "placeholders": {
+      "folderPrefix": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "folderDeletedSnackbar": "Folder {folderPrefix} deleted ({count} items removed)",
+  "@folderDeletedSnackbar": {
+    "placeholders": {
+      "folderPrefix": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "deleteFolderFailedMessage": "Delete folder failed: {error}",
+  "@deleteFolderFailedMessage": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "objectUploadedToBucketAnnouncement": "Object {key} uploaded to bucket {bucket}",
+  "@objectUploadedToBucketAnnouncement": {
+    "placeholders": {
+      "key": {
+        "type": "String"
+      },
+      "bucket": {
+        "type": "String"
+      }
+    }
+  },
+  "errorAddingObjectSnackbar": "Error adding object: {error}",
+  "@errorAddingObjectSnackbar": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "scanningAndIndexingFolderAnnouncement": "Scanning and indexing folder {baseDirName}",
+  "@scanningAndIndexingFolderAnnouncement": {
+    "placeholders": {
+      "baseDirName": {
+        "type": "String"
+      }
+    }
+  },
+  "dismissUpper": "DISMISS",
+  "retryUpper": "RETRY",
+  "uploadPickerTitle": "Upload to {target}",
+  "@uploadPickerTitle": {
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "uploadPickerMessage": "Select items to upload or launch Cryptographic Payload Studio",
+  "uploadFilesOptionTitle": "Upload File(s)",
+  "uploadFilesOptionSubtitle": "Pick one or more files from your device to upload",
+  "uploadFolderOptionTitle": "Upload Folder",
+  "uploadFolderOptionSubtitle": "Pick an entire directory to upload recursively",
+  "payloadStudioOptionTitle": "Cryptographic Payload Studio",
+  "payloadStudioOptionSubtitle": "Live Shannon entropy gauge, ChaCha20 encryption & slicing",
+  "downloadedObjectSnackbar": "Downloaded {key} to {savedPath}",
+  "@downloadedObjectSnackbar": {
+    "placeholders": {
+      "key": {
+        "type": "String"
+      },
+      "savedPath": {
+        "type": "String"
+      }
+    }
+  },
+  "downloadedObjectAnnouncement": "Successfully downloaded {key} to platform downloads directory at {savedPath}",
+  "@downloadedObjectAnnouncement": {
+    "placeholders": {
+      "key": {
+        "type": "String"
+      },
+      "savedPath": {
+        "type": "String"
+      }
+    }
+  },
+  "downloadFailedSnackbar": "Download failed: {error}",
+  "@downloadFailedSnackbar": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "downloadFailedForObjectAnnouncement": "Download failed for {key}: {error}",
+  "@downloadFailedForObjectAnnouncement": {
+    "placeholders": {
+      "key": {
+        "type": "String"
+      },
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "overwriteExistingFilesTitle": "Overwrite existing files?",
+  "overwriteExistingFilesMessage": "{count} file(s) already exist in {path} and will be replaced. Are you sure?",
+  "@overwriteExistingFilesMessage": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "overwriteButton": "Overwrite",
+  "openFolderMenu": "Open Folder",
+  "downloadFolderMenu": "Download Folder",
+  "deleteFolderMenu": "Delete Folder",
+  "downloadFileMenu": "Download File",
+  "secureDrmPreviewMenu": "Secure DRM Preview",
+  "inspectCoordinatesMenu": "Inspect Coordinates",
+  "deleteObjectMenu": "Delete Object",
+  "storageObjectsRefreshedAnnouncement": "Storage objects refreshed",
+  "objectRemovedFromBucketAnnouncement": "Object {key} removed from bucket {bucket}",
+  "@objectRemovedFromBucketAnnouncement": {
+    "placeholders": {
+      "key": {
+        "type": "String"
+      },
+      "bucket": {
+        "type": "String"
+      }
+    }
+  },
+  "objectRemovedFromBucketSnackbar": "Object removed from bucket.",
+  "failedToRemoveObjectAnnouncement": "Failed to remove object {key}",
+  "@failedToRemoveObjectAnnouncement": {
+    "placeholders": {
+      "key": {
+        "type": "String"
+      }
+    }
+  },
+  "failedToRemoveObjectKeySnackbar": "Failed to remove object \"{key}\".",
+  "@failedToRemoveObjectKeySnackbar": {
+    "placeholders": {
+      "key": {
+        "type": "String"
+      }
+    }
+  },
+  "failedToRemoveObjectError": "Failed to remove object: {error}",
+  "@failedToRemoveObjectError": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "folderOptionsTooltip": "Folder options",
+  "folderTileSemantic": "Folder {displayName}. Tap to open folder. Right click for options.",
+  "@folderTileSemantic": {
+    "placeholders": {
+      "displayName": {
+        "type": "String"
+      }
+    }
+  },
+  "folderTileSubtitle": "Folder • S3 Path-style prefix ({folder})",
+  "@folderTileSubtitle": {
+    "placeholders": {
+      "folder": {
+        "type": "String"
+      }
+    }
+  },
+  "optionsForFolderSemantic": "Options for folder {displayName}",
+  "@optionsForFolderSemantic": {
+    "placeholders": {
+      "displayName": {
+        "type": "String"
+      }
+    }
+  },
+  "optionsTooltip": "Options",
+  "objectTileSemantic": "Object {displayName}, key {key}, size {kbSize} kilobytes, zero-knowledge encrypted. Right click for options.",
+  "@objectTileSemantic": {
+    "placeholders": {
+      "displayName": {
+        "type": "String"
+      },
+      "key": {
+        "type": "String"
+      },
+      "kbSize": {
+        "type": "String"
+      }
+    }
+  },
+  "objectTileSubtitle": "{kbSize} KB • Autonomi Encrypted • {key}",
+  "@objectTileSubtitle": {
+    "placeholders": {
+      "kbSize": {
+        "type": "String"
+      },
+      "key": {
+        "type": "String"
+      }
+    }
+  },
+  "spooledBadgeTooltip": "On Disk (Spooled) • Awaiting Autonomi commit",
+  "spooledBadgeLabel": "On Disk (Spooled)",
+  "confirmedOnAutonomiTooltip": "Confirmed on Autonomi: {dataMap}",
+  "@confirmedOnAutonomiTooltip": {
+    "placeholders": {
+      "dataMap": {
+        "type": "String"
+      }
+    }
+  },
+  "optionsForObjectSemantic": "Options for {displayName}",
+  "@optionsForObjectSemantic": {
+    "placeholders": {
+      "displayName": {
+        "type": "String"
+      }
+    }
+  },
+  "fastModeActiveSemantic": "Fast Mode is active. Tap to switch to Sync Mode",
+  "syncModeActiveSemantic": "Sync Mode is active. Tap to switch to Fast Mode",
+  "fastModeTooltip": "Fast Mode: Uploads spool to disk immediately (1-2ms) and commit to Autonomi in the background.",
+  "syncModeTooltip": "Sync Mode: Uploads wait for decentralized Autonomi commit before returning.",
+  "fastModeEnabledAnnouncement": "Fast mode enabled: uploads spool to disk instantly and commit asynchronously",
+  "syncModeEnabledAnnouncement": "Sync mode enabled: uploads wait for decentralized Autonomi commit",
+  "fastModeLabel": "Fast Mode",
+  "syncModeLabel": "Sync Mode",
+  "refreshObjectsSemantic": "Refresh storage objects list",
+  "refreshObjectsTooltip": "Refresh objects list",
+  "uploadButton": "Upload",
+  "uploadToBucketTooltip": "Upload to bucket {bucket}",
+  "@uploadToBucketTooltip": {
+    "placeholders": {
+      "bucket": {
+        "type": "String"
+      }
+    }
+  },
+  "dropToUploadBanner": "Drop to upload into {target}",
+  "@dropToUploadBanner": {
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "rootContentsHeader": "Root Contents in {bucket} ({folderCount} folders, {fileCount} files)",
+  "@rootContentsHeader": {
+    "placeholders": {
+      "bucket": {
+        "type": "String"
+      },
+      "folderCount": {
+        "type": "int"
+      },
+      "fileCount": {
+        "type": "int"
+      }
+    }
+  },
+  "prefixContentsHeader": "Contents in {bucket}/{prefix} ({folderCount} folders, {fileCount} files)",
+  "@prefixContentsHeader": {
+    "placeholders": {
+      "bucket": {
+        "type": "String"
+      },
+      "prefix": {
+        "type": "String"
+      },
+      "folderCount": {
+        "type": "int"
+      },
+      "fileCount": {
+        "type": "int"
+      }
+    }
+  },
+  "dismissGatewaySyncErrorTooltip": "Dismiss gateway sync error",
+  "emptyFolderMessage": "This folder is empty. Drag and drop files/folders here or use the Upload button below."
+}

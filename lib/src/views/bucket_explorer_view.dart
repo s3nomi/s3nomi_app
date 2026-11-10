@@ -8,6 +8,7 @@ import 'package:flutter/cupertino.dart' as cupertino;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../l10n/l10n.dart';
 import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
@@ -309,18 +310,19 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       }
       final updated = (widget.session.applyDatamapUpdates(updates: pending)).toInt();
       if (updated > 0 && mounted) {
+        final l10n = context.l10n;
         setState(() {});
         _loadStateFromRust(syncGateway: false);
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
-            content: Text('Autonomi confirmed: updated $updated datamap(s)'),
+            content: Text(l10n.autonomiConfirmedDatamapsSnackbar(updated)),
             backgroundColor: Colors.teal,
             duration: const Duration(seconds: 3),
           ),
         );
-        AppAccessibility.announce(context, 'Updated $updated datamaps from Autonomi network');
+        AppAccessibility.announce(context, l10n.updatedDatamapsAnnouncement(updated));
       }
     } catch (e) {
       debugPrint('Datamap polling error: $e');
@@ -426,7 +428,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             if (changed || showSyncErrorSnackBar) {
               AppAccessibility.announce(
                 context,
-                'Gateway sync failed: $cleanErr',
+                context.l10n.gatewaySyncFailedMessage(cleanErr),
               );
             }
             if (showSyncErrorSnackBar) {
@@ -435,7 +437,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
               messenger?.showSnackBar(
                 SnackBar(
                   key: const Key('snackbar_gateway_sync_error'),
-                  content: Text('Gateway sync failed: $cleanErr'),
+                  content: Text(context.l10n.gatewaySyncFailedMessage(cleanErr)),
                   backgroundColor: Colors.red.shade800,
                 ),
               );
@@ -458,7 +460,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     });
     _loadStateFromRust(syncGateway: false);
     if (mounted) {
-      AppAccessibility.announce(context, 'Navigated into folder $folder');
+      AppAccessibility.announce(context, context.l10n.navigatedIntoFolderAnnouncement(folder));
       if (widget.isActive) {
         AppAccessibility.restoreFocus(_explorerFocusNode);
       }
@@ -479,9 +481,12 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     });
     _loadStateFromRust(syncGateway: false);
     if (mounted) {
+      final l10n = context.l10n;
       AppAccessibility.announce(
         context,
-        parentPrefix.isEmpty ? 'Navigated up to root' : 'Navigated up to $parentPrefix',
+        parentPrefix.isEmpty
+            ? l10n.navigatedUpToRootAnnouncement
+            : l10n.navigatedUpToPrefixAnnouncement(parentPrefix),
       );
       if (widget.isActive) {
         AppAccessibility.restoreFocus(_explorerFocusNode);
@@ -497,9 +502,12 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     });
     _loadStateFromRust(syncGateway: false);
     if (mounted) {
+      final l10n = context.l10n;
       AppAccessibility.announce(
         context,
-        prefix.isEmpty ? 'Navigated to bucket root' : 'Navigated to $prefix',
+        prefix.isEmpty
+            ? l10n.navigatedToBucketRootAnnouncement
+            : l10n.navigatedToPrefixAnnouncement(prefix),
       );
       if (widget.isActive) {
         AppAccessibility.restoreFocus(_explorerFocusNode);
@@ -533,7 +541,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   void _previewObjectSecureDrm(ObjectMetadata item) {
     _openSecureCodeVault(
       filePath: item.key,
-      title: 'DRM Secure Preview: ${item.key}',
+      title: context.l10n.drmSecurePreviewTitle(item.key),
     );
   }
 
@@ -558,7 +566,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         _uploadingFolders.any((u) => u.key == cleanPath)) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Folder already exists or is syncing.')),
+          SnackBar(content: Text(context.l10n.folderAlreadyExistsSnackbar)),
         );
       }
       return;
@@ -614,11 +622,12 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       item.timer = null;
 
       if (mounted && widget.session.currentBucket() == initialBucket) {
+        final l10n = context.l10n;
         setState(() {
           item.progress = 1.0;
           item.status = meta.dataMap == 'spooled'
-              ? 'Folder spooled on disk (Autonomi committing in background)'
-              : 'Datamap confirmed: ${meta.dataMap}';
+              ? l10n.folderSpooledStatus
+              : l10n.datamapConfirmedStatus(meta.dataMap);
           item.resultMeta = meta;
         });
       }
@@ -626,6 +635,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       await Future.delayed(const Duration(milliseconds: 180));
 
       if (mounted) {
+        final l10n = context.l10n;
         setState(() {
           _uploadingFolders.remove(item);
         });
@@ -634,8 +644,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           AppAccessibility.announce(
             context,
             meta.dataMap == 'spooled'
-                ? 'Folder $cleanPath spooled to gateway and committing to Autonomi in background'
-                : 'Folder $cleanPath created with confirmed datamap ${meta.dataMap}',
+                ? l10n.folderSpooledAnnouncement(cleanPath)
+                : l10n.folderCreatedWithDatamapAnnouncement(cleanPath, meta.dataMap),
           );
         }
       }
@@ -643,6 +653,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       item.timer?.cancel();
       item.timer = null;
       if (mounted) {
+        final l10n = context.l10n;
         setState(() {
           _uploadingFolders.remove(item);
         });
@@ -652,11 +663,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         messenger?.showSnackBar(
           SnackBar(
             key: const Key('snackbar_folder_create_error'),
-            content: Text('Failed to sync folder: $e'),
+            content: Text(l10n.failedToSyncFolderMessage('$e')),
             backgroundColor: Colors.red,
           ),
         );
-        AppAccessibility.announce(context, 'Failed to sync folder: $e');
+        AppAccessibility.announce(context, l10n.failedToSyncFolderMessage('$e'));
       }
     }
   }
@@ -773,25 +784,27 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       await Future<void>.delayed(const Duration(milliseconds: 60));
 
       if (mounted) {
+        final l10n = context.l10n;
         setState(() {
           _deletingFolders.remove(deleteItem);
         });
         _loadStateFromRust();
 
         final itemsCount = totalRemoved > 0 ? totalRemoved : totalCount;
-        AppAccessibility.announce(context, 'Folder $folderPrefix and $itemsCount items deleted');
+        AppAccessibility.announce(context, l10n.folderAndItemsDeletedAnnouncement(folderPrefix, itemsCount));
         final messenger = ScaffoldMessenger.maybeOf(context);
         messenger?.hideCurrentSnackBar();
         messenger?.showSnackBar(
           SnackBar(
             key: const Key('snackbar_folder_deleted'),
-            content: Text('Folder $folderPrefix deleted ($itemsCount items removed)'),
+            content: Text(l10n.folderDeletedSnackbar(folderPrefix, itemsCount)),
             backgroundColor: Colors.orange,
           ),
         );
       }
     } catch (e) {
       if (mounted) {
+        final l10n = context.l10n;
         setState(() {
           _deletingFolders.remove(deleteItem);
         });
@@ -801,11 +814,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         messenger?.showSnackBar(
           SnackBar(
             key: const Key('snackbar_folder_delete_error'),
-            content: Text('Delete folder failed: $e'),
+            content: Text(l10n.deleteFolderFailedMessage('$e')),
             backgroundColor: Colors.red,
           ),
         );
-        AppAccessibility.announce(context, 'Delete folder failed: $e');
+        AppAccessibility.announce(context, l10n.deleteFolderFailedMessage('$e'));
       }
     }
   }
@@ -823,12 +836,18 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           try {
             _loadStateFromRust();
             if (mounted) {
-              AppAccessibility.announce(context, 'Object ${newItem.key} uploaded to bucket $_selectedBucket');
+              AppAccessibility.announce(
+                context,
+                context.l10n.objectUploadedToBucketAnnouncement(newItem.key, _selectedBucket),
+              );
             }
           } catch (e) {
             if (mounted) {
               ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('Error adding object: $e'), backgroundColor: Colors.red),
+                SnackBar(
+                  content: Text(context.l10n.errorAddingObjectSnackbar('$e')),
+                  backgroundColor: Colors.red,
+                ),
               );
             }
           }
@@ -888,7 +907,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       _scanningFolders.add(rootFolderKey);
     });
     if (mounted) {
-      AppAccessibility.announce(context, 'Scanning and indexing folder $baseDirName');
+      AppAccessibility.announce(context, context.l10n.scanningAndIndexingFolderAnnouncement(baseDirName));
     }
     // Yield execution to allow the UI to immediately render the loading circle
     await Future<void>.delayed(const Duration(milliseconds: 60));
@@ -1464,8 +1483,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   void _openUploadPickerMenu() {
+    final l10n = context.l10n;
     _lastTriggerFocusNode = _fabUploadFocusNode;
-    final title = 'Upload to ${_currentPrefix.isEmpty ? _selectedBucket : "$_selectedBucket/$_currentPrefix"}';
+    final title = l10n.uploadPickerTitle(_currentPrefix.isEmpty ? _selectedBucket : '$_selectedBucket/$_currentPrefix');
     bool openingSubDialog = false;
 
     if (_isCupertino) {
@@ -1475,7 +1495,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             builder: (ctx) => cupertino.CupertinoActionSheet(
               key: const Key('sheet_upload_picker'),
               title: Text(title, style: const TextStyle(fontFamily: '.SF Pro Text', fontWeight: FontWeight.bold)),
-              message: const Text('Select items to upload or launch Cryptographic Payload Studio'),
+              message: Text(l10n.uploadPickerMessage),
               actions: [
                 cupertino.CupertinoActionSheetAction(
                   key: const Key('btn_pick_files'),
@@ -1485,10 +1505,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                   },
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
-                    children: const [
-                      Icon(cupertino.CupertinoIcons.doc, size: 20, color: cupertino.CupertinoColors.activeBlue),
-                      SizedBox(width: 8),
-                      Text('Upload File(s)'),
+                    children: [
+                      const Icon(cupertino.CupertinoIcons.doc, size: 20, color: cupertino.CupertinoColors.activeBlue),
+                      const SizedBox(width: 8),
+                      Text(l10n.uploadFilesOptionTitle),
                     ],
                   ),
                 ),
@@ -1500,10 +1520,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                   },
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
-                    children: const [
-                      Icon(cupertino.CupertinoIcons.folder, size: 20, color: cupertino.CupertinoColors.systemYellow),
-                      SizedBox(width: 8),
-                      Text('Upload Folder'),
+                    children: [
+                      const Icon(cupertino.CupertinoIcons.folder, size: 20, color: cupertino.CupertinoColors.systemYellow),
+                      const SizedBox(width: 8),
+                      Text(l10n.uploadFolderOptionTitle),
                     ],
                   ),
                 ),
@@ -1516,10 +1536,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                   },
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
-                    children: const [
-                      Icon(cupertino.CupertinoIcons.shield, size: 20, color: cupertino.CupertinoColors.systemTeal),
-                      SizedBox(width: 8),
-                      Text('Cryptographic Payload Studio'),
+                    children: [
+                      const Icon(cupertino.CupertinoIcons.shield, size: 20, color: cupertino.CupertinoColors.systemTeal),
+                      const SizedBox(width: 8),
+                      Text(l10n.payloadStudioOptionTitle),
                     ],
                   ),
                 ),
@@ -1527,7 +1547,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
               cancelButton: cupertino.CupertinoActionSheetAction(
                 isDestructiveAction: true,
                 onPressed: () => Navigator.of(ctx).pop(),
-                child: const Text('Cancel'),
+                child: Text(l10n.cancelButton),
               ),
             ),
           )
@@ -1552,8 +1572,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                   fluent.ListTile(
                     key: const Key('btn_pick_files'),
                     leading: const Icon(fluent.FluentIcons.page, color: Colors.blueAccent),
-                    title: const Text('Upload File(s)'),
-                    subtitle: const Text('Pick one or more files from your device to upload'),
+                    title: Text(l10n.uploadFilesOptionTitle),
+                    subtitle: Text(l10n.uploadFilesOptionSubtitle),
                     onPressed: () {
                       Navigator.of(ctx).pop();
                       _pickFiles();
@@ -1562,8 +1582,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                   fluent.ListTile(
                     key: const Key('btn_pick_folder'),
                     leading: const Icon(fluent.FluentIcons.folder, color: Colors.amber),
-                    title: const Text('Upload Folder'),
-                    subtitle: const Text('Pick an entire directory to upload recursively'),
+                    title: Text(l10n.uploadFolderOptionTitle),
+                    subtitle: Text(l10n.uploadFolderOptionSubtitle),
                     onPressed: () {
                       Navigator.of(ctx).pop();
                       _pickFolder();
@@ -1572,8 +1592,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                   fluent.ListTile(
                     key: const Key('btn_open_custom_payload'),
                     leading: const Icon(fluent.FluentIcons.security_group, color: Colors.teal),
-                    title: const Text('Cryptographic Payload Studio'),
-                    subtitle: const Text('Live Shannon entropy gauge, ChaCha20 encryption & slicing'),
+                    title: Text(l10n.payloadStudioOptionTitle),
+                    subtitle: Text(l10n.payloadStudioOptionSubtitle),
                     onPressed: () {
                       openingSubDialog = true;
                       Navigator.of(ctx).pop();
@@ -1585,7 +1605,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
               actions: [
                 fluent.Button(
                   onPressed: () => Navigator.of(ctx).pop(),
-                  child: const Text('Cancel'),
+                  child: Text(l10n.cancelButton),
                 ),
               ],
             ),
@@ -1618,8 +1638,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             ListTile(
               key: const Key('btn_pick_files'),
               leading: const Icon(Icons.upload_file, color: Colors.blueAccent),
-              title: const Text('Upload File(s)'),
-              subtitle: const Text('Pick one or more files from your device to upload'),
+              title: Text(l10n.uploadFilesOptionTitle),
+              subtitle: Text(l10n.uploadFilesOptionSubtitle),
               onTap: () {
                 Navigator.of(ctx).pop();
                 _pickFiles();
@@ -1628,8 +1648,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             ListTile(
               key: const Key('btn_pick_folder'),
               leading: const Icon(Icons.drive_folder_upload, color: Colors.amber),
-              title: const Text('Upload Folder'),
-              subtitle: const Text('Pick an entire directory to upload recursively'),
+              title: Text(l10n.uploadFolderOptionTitle),
+              subtitle: Text(l10n.uploadFolderOptionSubtitle),
               onTap: () {
                 Navigator.of(ctx).pop();
                 _pickFolder();
@@ -1638,8 +1658,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             ListTile(
               key: const Key('btn_open_custom_payload'),
               leading: const Icon(Icons.security, color: Colors.teal),
-              title: const Text('Cryptographic Payload Studio'),
-              subtitle: const Text('Live Shannon entropy gauge, ChaCha20 encryption & slicing'),
+              title: Text(l10n.payloadStudioOptionTitle),
+              subtitle: Text(l10n.payloadStudioOptionSubtitle),
               onTap: () {
                 openingSubDialog = true;
                 Navigator.of(ctx).pop();
@@ -1660,30 +1680,32 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     try {
       final savedPath = await widget.session.downloadObjectToDownloadsFolder(key: key);
       if (mounted) {
+        final l10n = context.l10n;
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
             key: const Key('snackbar_download_success'),
-            content: Text('Downloaded $key to $savedPath'),
+            content: Text(l10n.downloadedObjectSnackbar(key, savedPath)),
             backgroundColor: Colors.teal,
             duration: const Duration(seconds: 4),
           ),
         );
-        AppAccessibility.announce(context, 'Successfully downloaded $key to platform downloads directory at $savedPath');
+        AppAccessibility.announce(context, l10n.downloadedObjectAnnouncement(key, savedPath));
       }
     } catch (e) {
       if (mounted) {
+        final l10n = context.l10n;
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
             key: const Key('snackbar_download_failed'),
-            content: Text('Download failed: $e'),
+            content: Text(l10n.downloadFailedSnackbar('$e')),
             backgroundColor: Colors.red,
           ),
         );
-        AppAccessibility.announce(context, 'Download failed for $key: $e');
+        AppAccessibility.announce(context, l10n.downloadFailedForObjectAnnouncement(key, '$e'));
       }
     }
   }
@@ -1743,25 +1765,25 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       var overwriteExisting = false;
       if (conflicts.isNotEmpty) {
         if (!mounted) return;
+        final l10n = context.l10n;
         final confirmed = await showDialog<bool>(
           context: context,
           builder: (ctx) => AlertDialog(
             key: const Key('dialog_confirm_overwrite'),
-            title: const Text('Overwrite existing files?'),
+            title: Text(l10n.overwriteExistingFilesTitle),
             content: Text(
-              '${conflicts.length} file(s) already exist in ${targetBaseDir.path} '
-              'and will be replaced. Are you sure?',
+              l10n.overwriteExistingFilesMessage(conflicts.length, targetBaseDir.path),
             ),
             actions: [
               TextButton(
                 key: const Key('btn_overwrite_cancel'),
                 onPressed: () => Navigator.of(ctx).pop(false),
-                child: const Text('Cancel'),
+                child: Text(l10n.cancelButton),
               ),
               TextButton(
                 key: const Key('btn_overwrite_confirm'),
                 onPressed: () => Navigator.of(ctx).pop(true),
-                child: const Text('Overwrite'),
+                child: Text(l10n.overwriteButton),
               ),
             ],
           ),
@@ -1991,6 +2013,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             ? const Icon(fluent.FluentIcons.delete, size: 18, color: Colors.redAccent)
             : const Icon(Icons.delete_outline, size: 20, color: Colors.redAccent));
 
+    final l10n = context.l10n;
     final selectedValue = await showMenu<String>(
       context: context,
       position: position,
@@ -2002,7 +2025,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             children: [
               openIcon,
               const SizedBox(width: 12),
-              const Expanded(child: Text('Open Folder')),
+              Expanded(child: Text(l10n.openFolderMenu)),
             ],
           ),
         ),
@@ -2013,7 +2036,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             children: [
               downloadFolderIcon,
               const SizedBox(width: 12),
-              const Expanded(child: Text('Download Folder')),
+              Expanded(child: Text(l10n.downloadFolderMenu)),
             ],
           ),
         ),
@@ -2024,7 +2047,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             children: [
               deleteFolderIcon,
               const SizedBox(width: 12),
-              const Expanded(child: Text('Delete Folder')),
+              Expanded(child: Text(l10n.deleteFolderMenu)),
             ],
           ),
         ),
@@ -2096,6 +2119,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             ? const Icon(fluent.FluentIcons.delete, size: 18, color: Colors.redAccent)
             : const Icon(Icons.delete_outline, size: 20, color: Colors.redAccent));
 
+    final l10n = context.l10n;
     final selectedValue = await showMenu<String>(
       context: context,
       position: position,
@@ -2107,7 +2131,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             children: [
               downloadFileIcon,
               const SizedBox(width: 12),
-              const Expanded(child: Text('Download File')),
+              Expanded(child: Text(l10n.downloadFileMenu)),
             ],
           ),
         ),
@@ -2118,7 +2142,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             children: [
               previewFileIcon,
               const SizedBox(width: 12),
-              const Expanded(child: Text('Secure DRM Preview')),
+              Expanded(child: Text(l10n.secureDrmPreviewMenu)),
             ],
           ),
         ),
@@ -2129,7 +2153,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             children: [
               inspectFileIcon,
               const SizedBox(width: 12),
-              const Expanded(child: Text('Inspect Coordinates', overflow: TextOverflow.ellipsis)),
+              Expanded(child: Text(l10n.inspectCoordinatesMenu, overflow: TextOverflow.ellipsis)),
             ],
           ),
         ),
@@ -2140,7 +2164,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             children: [
               deleteFileIcon,
               const SizedBox(width: 12),
-              const Expanded(child: Text('Delete Object')),
+              Expanded(child: Text(l10n.deleteObjectMenu)),
             ],
           ),
         ),
@@ -2228,7 +2252,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     _pollDatamapsFromGateway();
     _loadStateFromRust(syncGateway: true, showSyncErrorSnackBar: true);
     if (mounted) {
-      AppAccessibility.announce(context, 'Storage objects refreshed');
+      AppAccessibility.announce(context, context.l10n.storageObjectsRefreshedAnnouncement);
     }
   }
 
@@ -2285,25 +2309,30 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           if (deleted) {
             _loadStateFromRust();
             if (mounted) {
-              AppAccessibility.announce(context, 'Object ${item.key} removed from bucket $_selectedBucket');
+              final l10n = context.l10n;
+              AppAccessibility.announce(
+                context,
+                l10n.objectRemovedFromBucketAnnouncement(item.key, _selectedBucket),
+              );
               final messenger = ScaffoldMessenger.maybeOf(context);
               messenger?.hideCurrentSnackBar();
               messenger?.showSnackBar(
-                const SnackBar(
-                  key: Key('snackbar_file_deleted'),
-                  content: Text('Object removed from bucket.'),
+                SnackBar(
+                  key: const Key('snackbar_file_deleted'),
+                  content: Text(l10n.objectRemovedFromBucketSnackbar),
                 ),
               );
             }
           } else if (mounted) {
+            final l10n = context.l10n;
             _loadStateFromRust(syncGateway: false);
-            AppAccessibility.announce(context, 'Failed to remove object ${item.key}');
+            AppAccessibility.announce(context, l10n.failedToRemoveObjectAnnouncement(item.key));
             final messenger = ScaffoldMessenger.maybeOf(context);
             messenger?.clearSnackBars();
             messenger?.showSnackBar(
               SnackBar(
                 key: const Key('snackbar_file_delete_error'),
-                content: Text('Failed to remove object "${item.key}".'),
+                content: Text(l10n.failedToRemoveObjectKeySnackbar(item.key)),
                 backgroundColor: Colors.red,
               ),
             );
@@ -2312,14 +2341,15 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       }
     } catch (e) {
       if (mounted) {
+        final l10n = context.l10n;
         _loadStateFromRust(syncGateway: false);
-        AppAccessibility.announce(context, 'Failed to remove object: $e');
+        AppAccessibility.announce(context, l10n.failedToRemoveObjectError('$e'));
         final messenger = ScaffoldMessenger.maybeOf(context);
         messenger?.clearSnackBars();
         messenger?.showSnackBar(
           SnackBar(
             key: const Key('snackbar_file_delete_error'),
-            content: Text('Failed to remove object: $e'),
+            content: Text(l10n.failedToRemoveObjectError('$e')),
             backgroundColor: Colors.red,
           ),
         );
@@ -2423,6 +2453,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   Widget _buildFolderTile(int idx, String folder) {
+    final l10n = context.l10n;
     final displayName = folder.startsWith(_currentPrefix)
         ? folder.substring(_currentPrefix.length)
         : folder;
@@ -2494,7 +2525,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             key: Key('btn_folder_options_$idx'),
             focusNode: folderOptionsNode,
             icon: const Icon(Icons.more_vert, color: Colors.grey),
-            tooltip: 'Folder options',
+            tooltip: l10n.folderOptionsTooltip,
             constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
             onPressed: () {
               final box = btnContext.findRenderObject() as RenderBox?;
@@ -2516,7 +2547,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     return Semantics(
       container: true,
       button: true,
-      label: 'Folder $displayName. Tap to open folder. Right click for options.',
+      label: l10n.folderTileSemantic(displayName),
       child: Focus(
         focusNode: folderScopeNode,
         skipTraversal: true,
@@ -2554,7 +2585,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
               ),
             ),
             subtitle: Text(
-              'Folder • S3 Path-style prefix ($folder)',
+              l10n.folderTileSubtitle(folder),
               style: TextStyle(
                 fontSize: 12,
                 fontFamily: _isCupertino ? '.SF Pro Text' : (_isFluent ? 'Segoe UI' : null),
@@ -2568,7 +2599,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                   builder: (btnContext) {
                     return Semantics(
                       button: true,
-                      label: 'Options for folder $displayName',
+                      label: l10n.optionsForFolderSemantic(displayName),
                       child: buildOptionsButton(btnContext),
                     );
                   },
@@ -2583,6 +2614,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   Widget _buildObjectTile(int idx) {
+    final l10n = context.l10n;
     final item = _files[idx];
     final displayName = item.getDisplayName(prefix: _currentPrefix);
     final kbSize = (item.sizeBytes.toInt() / 1024).toStringAsFixed(2);
@@ -2670,7 +2702,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             key: Key('btn_object_options_$idx'),
             focusNode: objectOptionsNode,
             icon: const Icon(Icons.more_vert, color: Colors.grey),
-            tooltip: 'Options',
+            tooltip: l10n.optionsTooltip,
             constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
             onPressed: () {
               final box = btnContext.findRenderObject() as RenderBox?;
@@ -2692,7 +2724,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
     return Semantics(
       container: true,
-      label: 'Object $displayName, key ${item.key}, size $kbSize kilobytes, zero-knowledge encrypted. Right click for options.',
+      label: l10n.objectTileSemantic(displayName, item.key, kbSize),
       child: Focus(
         focusNode: objectScopeNode,
         skipTraversal: true,
@@ -2739,7 +2771,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '$kbSize KB • Autonomi Encrypted • ${item.key}',
+                  l10n.objectTileSubtitle(kbSize, item.key),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontFamily: _isCupertino ? '.SF Pro Text' : (_isFluent ? 'Segoe UI' : null)),
@@ -2749,7 +2781,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                   Wrap(
                     children: [
                       Tooltip(
-                        message: 'On Disk (Spooled) • Awaiting Autonomi commit',
+                        message: l10n.spooledBadgeTooltip,
                         child: Container(
                           key: Key('badge_spooled_$idx'),
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -2764,7 +2796,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                               spooledIcon,
                               const SizedBox(width: 4),
                               Text(
-                                'On Disk (Spooled)',
+                                l10n.spooledBadgeLabel,
                                 style: TextStyle(fontSize: 11, color: spooledFg, fontWeight: FontWeight.w600),
                               ),
                             ],
@@ -2778,7 +2810,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                     !item.dataMap.startsWith('autonomi://datamap/') &&
                     !item.dataMap.startsWith('autonomi://folder-marker/'))
                   Tooltip(
-                    message: 'Confirmed on Autonomi: ${item.dataMap}',
+                    message: l10n.confirmedOnAutonomiTooltip(item.dataMap),
                     child: Padding(
                       padding: const EdgeInsets.only(top: 2.0),
                       child: datamapCheckIcon,
@@ -2790,7 +2822,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
               builder: (btnContext) {
                 return Semantics(
                   button: true,
-                  label: 'Options for $displayName',
+                  label: l10n.optionsForObjectSemantic(displayName),
                   child: buildOptionsButton(btnContext),
                 );
               },
@@ -2802,12 +2834,13 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   Widget _buildFastModeToggle() {
+    final l10n = context.l10n;
     final semanticLabel = _fastMode
-        ? 'Fast Mode is active. Tap to switch to Sync Mode'
-        : 'Sync Mode is active. Tap to switch to Fast Mode';
+        ? l10n.fastModeActiveSemantic
+        : l10n.syncModeActiveSemantic;
     final tooltipMsg = _fastMode
-        ? 'Fast Mode: Uploads spool to disk immediately (1-2ms) and commit to Autonomi in the background.'
-        : 'Sync Mode: Uploads wait for decentralized Autonomi commit before returning.';
+        ? l10n.fastModeTooltip
+        : l10n.syncModeTooltip;
 
     void toggle() {
       setState(() => _fastMode = !_fastMode);
@@ -2816,8 +2849,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         AppAccessibility.announce(
           context,
           _fastMode
-              ? 'Fast mode enabled: uploads spool to disk instantly and commit asynchronously'
-              : 'Sync mode enabled: uploads wait for decentralized Autonomi commit',
+              ? context.l10n.fastModeEnabledAnnouncement
+              : context.l10n.syncModeEnabledAnnouncement,
         );
       }
     }
@@ -2850,7 +2883,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                   ),
                   const SizedBox(width: 5),
                   Text(
-                    _fastMode ? 'Fast Mode' : 'Sync Mode',
+                    _fastMode ? l10n.fastModeLabel : l10n.syncModeLabel,
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
@@ -2886,7 +2919,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                   ),
                   const SizedBox(width: 6),
                   Text(
-                    _fastMode ? 'Fast Mode' : 'Sync Mode',
+                    _fastMode ? l10n.fastModeLabel : l10n.syncModeLabel,
                     style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, fontFamily: 'Segoe UI'),
                   ),
                 ],
@@ -2912,7 +2945,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                 size: 18,
                 color: _fastMode ? Colors.amber.shade800 : Colors.teal,
               ),
-              label: Text(_fastMode ? 'Fast Mode' : 'Sync Mode'),
+              label: Text(_fastMode ? l10n.fastModeLabel : l10n.syncModeLabel),
               onSelected: (val) {
                 setState(() {
                   _fastMode = val;
@@ -2922,8 +2955,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                   AppAccessibility.announce(
                     context,
                     _fastMode
-                        ? 'Fast mode enabled: uploads spool to disk instantly and commit asynchronously'
-                        : 'Sync mode enabled: uploads wait for decentralized Autonomi commit',
+                        ? context.l10n.fastModeEnabledAnnouncement
+                        : context.l10n.syncModeEnabledAnnouncement,
                   );
                 }
               },
@@ -2935,10 +2968,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   Widget _buildRefreshButton() {
+    final l10n = context.l10n;
     if (_isCupertino) {
       return Semantics(
         button: true,
-        label: 'Refresh storage objects list',
+        label: l10n.refreshObjectsSemantic,
         child: Focus(
           skipTraversal: true,
           child: cupertino.CupertinoButton(
@@ -2954,7 +2988,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     } else if (_isFluent) {
       return Semantics(
         button: true,
-        label: 'Refresh storage objects list',
+        label: l10n.refreshObjectsSemantic,
         child: Focus(
           skipTraversal: true,
           child: fluent.IconButton(
@@ -2968,14 +3002,14 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     } else {
       return Semantics(
         button: true,
-        label: 'Refresh storage objects list',
+        label: l10n.refreshObjectsSemantic,
         child: Focus(
           skipTraversal: true,
           child: IconButton(
             key: const Key('btn_refresh_objects'),
             focusNode: _refreshButtonFocusNode,
             icon: const Icon(Icons.refresh),
-            tooltip: 'Refresh objects list',
+            tooltip: l10n.refreshObjectsTooltip,
             onPressed: _handleRefresh,
           ),
         ),
@@ -2984,6 +3018,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   Widget _buildFabUpload() {
+    final l10n = context.l10n;
     if (_isCupertino) {
       return Focus(
         skipTraversal: true,
@@ -2993,14 +3028,14 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           borderRadius: BorderRadius.circular(24),
           onPressed: _openUploadPickerMenu,
-          child: const Row(
+          child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(cupertino.CupertinoIcons.cloud_upload, size: 20, color: cupertino.CupertinoColors.white),
-              SizedBox(width: 8),
+              const Icon(cupertino.CupertinoIcons.cloud_upload, size: 20, color: cupertino.CupertinoColors.white),
+              const SizedBox(width: 8),
               Text(
-                'Upload',
-                style: TextStyle(fontWeight: FontWeight.w600, color: cupertino.CupertinoColors.white, fontFamily: '.SF Pro Text'),
+                l10n.uploadButton,
+                style: const TextStyle(fontWeight: FontWeight.w600, color: cupertino.CupertinoColors.white, fontFamily: '.SF Pro Text'),
               ),
             ],
           ),
@@ -3013,14 +3048,14 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           key: const Key('fab_upload'),
           focusNode: _fabUploadFocusNode,
           onPressed: _openUploadPickerMenu,
-          child: const Row(
+          child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(fluent.FluentIcons.upload, size: 16, color: Colors.white),
-              SizedBox(width: 8),
+              const Icon(fluent.FluentIcons.upload, size: 16, color: Colors.white),
+              const SizedBox(width: 8),
               Text(
-                'Upload',
-                style: TextStyle(fontWeight: FontWeight.w600, color: Colors.white, fontFamily: 'Segoe UI'),
+                l10n.uploadButton,
+                style: const TextStyle(fontWeight: FontWeight.w600, color: Colors.white, fontFamily: 'Segoe UI'),
               ),
             ],
           ),
@@ -3032,10 +3067,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         child: FloatingActionButton.extended(
           key: const Key('fab_upload'),
           focusNode: _fabUploadFocusNode,
-          tooltip: 'Upload to bucket $_selectedBucket',
+          tooltip: l10n.uploadToBucketTooltip(_selectedBucket),
           onPressed: _openUploadPickerMenu,
           icon: const Icon(Icons.file_upload),
-          label: const Text('Upload'),
+          label: Text(l10n.uploadButton),
         ),
       );
     }
@@ -3208,7 +3243,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                 Icon(Icons.file_download, color: Theme.of(context).colorScheme.primary),
                                 const SizedBox(width: 8),
                                 Text(
-                                  'Drop to upload into ${_currentPrefix.isEmpty ? "root" : _currentPrefix}',
+                                  context.l10n.dropToUploadBanner(
+                                    _currentPrefix.isEmpty ? context.l10n.rootCrumbLabel : _currentPrefix,
+                                  ),
                                   style: TextStyle(
                                     fontWeight: FontWeight.bold,
                                     color: Theme.of(context).colorScheme.primary,
@@ -3240,6 +3277,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                           ),
                           child: Builder(
                           builder: (context) {
+                              final l10n = context.l10n;
                               final uploadingKeySet = _uploadingFolders.map((u) => u.key).toSet();
                               final deletingKeySet = _deletingFolders.map((d) => d.key).toSet();
                               final visibleScanningFolders = _scanningFolders
@@ -3274,8 +3312,17 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                         Expanded(
                                           child: Text(
                                             _currentPrefix.isEmpty
-                                                ? 'Root Contents in $_selectedBucket ($totalFolderCount folders, ${_files.length} files)'
-                                                : 'Contents in $_selectedBucket/$_currentPrefix ($totalFolderCount folders, ${_files.length} files)',
+                                                ? l10n.rootContentsHeader(
+                                                    _selectedBucket,
+                                                    totalFolderCount,
+                                                    _files.length,
+                                                  )
+                                                : l10n.prefixContentsHeader(
+                                                    _selectedBucket,
+                                                    _currentPrefix,
+                                                    totalFolderCount,
+                                                    _files.length,
+                                                  ),
                                             style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                                           ),
                                         ),
@@ -3294,7 +3341,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                   if (_gatewaySyncError != null)
                                     Semantics(
                                       liveRegion: true,
-                                      label: 'Gateway sync failed: $_gatewaySyncError',
+                                      label: l10n.gatewaySyncFailedMessage(_gatewaySyncError!),
                                       child: Container(
                                         key: const Key('banner_gateway_sync_error'),
                                         margin: const EdgeInsets.only(bottom: 12),
@@ -3310,7 +3357,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                             const SizedBox(width: 10),
                                             Expanded(
                                               child: Text(
-                                                'Gateway sync failed: $_gatewaySyncError',
+                                                l10n.gatewaySyncFailedMessage(_gatewaySyncError!),
                                                 key: const Key('text_gateway_sync_error'),
                                                 style: const TextStyle(color: Colors.redAccent, fontSize: 13),
                                               ),
@@ -3321,12 +3368,12 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                                 syncGateway: true,
                                                 showSyncErrorSnackBar: true,
                                               ),
-                                              child: const Text('RETRY'),
+                                              child: Text(l10n.retryUpper),
                                             ),
                                             IconButton(
                                               key: const Key('btn_dismiss_gateway_sync_error'),
                                               icon: const Icon(Icons.close, size: 18, color: Colors.redAccent),
-                                              tooltip: 'Dismiss gateway sync error',
+                                              tooltip: l10n.dismissGatewaySyncErrorTooltip,
                                               onPressed: () {
                                                 setState(() {
                                                   _gatewaySyncError = null;
@@ -3344,10 +3391,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                       visibleDownloadingFolders.isEmpty &&
                                       visibleDeletingFolders.isEmpty &&
                                       visibleScanningFolders.isEmpty)
-                                    const Padding(
-                                      padding: EdgeInsets.all(32.0),
+                                    Padding(
+                                      padding: const EdgeInsets.all(32.0),
                                       child: Center(
-                                        child: Text('This folder is empty. Drag and drop files/folders here or use the Upload button below.'),
+                                        child: Text(l10n.emptyFolderMessage),
                                       ),
                                     )
                                   else

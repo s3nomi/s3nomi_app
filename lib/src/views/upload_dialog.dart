@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
 import '../rust/api/payload.dart';
 import '../utils/accessibility.dart';
@@ -109,6 +110,7 @@ class _UploadDialogState extends State<UploadDialog> {
   }
 
   void _generateRandomPayload() {
+    final l10n = context.l10n;
     try {
       final payload = S3NomiPayload.randomBytes(len: BigInt.from(4096));
       _encryptPayloadEnvelope(payload);
@@ -119,7 +121,7 @@ class _UploadDialogState extends State<UploadDialog> {
       setState(() {
         _payload = payload;
         _isExternalPayloadLoaded = true;
-        _contentCtrl.text = '[4096 bytes pseudo-random CSPRNG binary stream]';
+        _contentCtrl.text = l10n.randomPayloadPlaceholder;
         _entropy = entropy;
         _isEntropyValid = valid;
         _isEncrypted = true;
@@ -128,7 +130,7 @@ class _UploadDialogState extends State<UploadDialog> {
       if (mounted) {
         AppAccessibility.announce(
           context,
-          'Generated 4096 bytes pseudo-random CSPRNG binary stream. Shannon entropy is ${entropy.toStringAsFixed(4)} bits per byte. Payload is compliant with S3nomi policy.',
+          l10n.generatedRandomPayloadAnnouncement(entropy.toStringAsFixed(4)),
         );
       }
     } catch (e) {
@@ -138,7 +140,7 @@ class _UploadDialogState extends State<UploadDialog> {
           ..showSnackBar(
             SnackBar(
               key: const Key('snackbar_encryption_error'),
-              content: Text('Failed to generate random bytes: $e'),
+              content: Text(l10n.failedGenerateRandomBytesError('$e')),
               backgroundColor: Colors.red,
             ),
           );
@@ -147,6 +149,7 @@ class _UploadDialogState extends State<UploadDialog> {
   }
 
   void _loadLocalFile() {
+    final l10n = context.l10n;
     final filePath = _localFileCtrl.text.trim();
     if (filePath.isEmpty) return;
     try {
@@ -158,7 +161,7 @@ class _UploadDialogState extends State<UploadDialog> {
             ..showSnackBar(
               SnackBar(
                 key: const Key('snackbar_local_file_error'),
-                content: Text('File not found: $filePath'),
+                content: Text(l10n.fileNotFoundError(filePath)),
                 backgroundColor: Colors.red,
               ),
             );
@@ -182,7 +185,7 @@ class _UploadDialogState extends State<UploadDialog> {
         _payload = payload;
         _isExternalPayloadLoaded = true;
         _keyCtrl.text = fullKey;
-        _contentCtrl.text = '[Zero-Copy File loaded: $len bytes from $fileName]';
+        _contentCtrl.text = l10n.zeroCopyFileLoadedPlaceholder(len, fileName);
         _entropy = entropy;
         _isEntropyValid = valid;
         _isEncrypted = false;
@@ -191,14 +194,18 @@ class _UploadDialogState extends State<UploadDialog> {
       if (mounted) {
         AppAccessibility.announce(
           context,
-          'Loaded file $fileName with $len bytes. BLAKE3: ${hash.length > 12 ? hash.substring(0, 12) : hash}',
+          l10n.loadedFileAnnouncement(
+            fileName,
+            len,
+            hash.length > 12 ? hash.substring(0, 12) : hash,
+          ),
         );
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
           ..showSnackBar(
             SnackBar(
               key: const Key('snackbar_local_file_loaded'),
-              content: Text('Loaded $fileName ($len bytes) via Zero-Copy Handle'),
+              content: Text(l10n.loadedFileSnackbar(fileName, len)),
               backgroundColor: Colors.teal,
             ),
           );
@@ -210,7 +217,7 @@ class _UploadDialogState extends State<UploadDialog> {
           ..showSnackBar(
             SnackBar(
               key: const Key('snackbar_local_file_error'),
-              content: Text('Error reading file: $e'),
+              content: Text(l10n.errorReadingFile('$e')),
               backgroundColor: Colors.red,
             ),
           );
@@ -220,6 +227,7 @@ class _UploadDialogState extends State<UploadDialog> {
 
   void _encryptInPlace() {
     if (_payload == null || _isEncrypted) return;
+    final l10n = context.l10n;
 
     try {
       _encryptPayloadEnvelope(_payload!);
@@ -236,7 +244,7 @@ class _UploadDialogState extends State<UploadDialog> {
       if (mounted) {
         AppAccessibility.announce(
           context,
-          'Payload encrypted with ChaCha20-Poly1305 using fresh CSPRNG nonce. Shannon entropy updated to ${entropy.toStringAsFixed(4)} bits per byte. Zero-knowledge requirements satisfied.',
+          l10n.payloadEncryptedAnnouncement(entropy.toStringAsFixed(4)),
         );
       }
     } catch (e) {
@@ -246,7 +254,7 @@ class _UploadDialogState extends State<UploadDialog> {
           ..showSnackBar(
             SnackBar(
               key: const Key('snackbar_encryption_error'),
-              content: Text('Encryption error: $e'),
+              content: Text(l10n.encryptionErrorSnackbar('$e')),
               backgroundColor: Colors.red,
             ),
           );
@@ -256,6 +264,7 @@ class _UploadDialogState extends State<UploadDialog> {
 
   void _sliceChunkTest() {
     if (_payload == null) return;
+    final l10n = context.l10n;
     try {
       final chunk = _payload!.sliceChunk(
         offset: BigInt.from(0),
@@ -263,7 +272,7 @@ class _UploadDialogState extends State<UploadDialog> {
       );
       final chunkHash = chunk.blake3Digest();
       final prefix = chunkHash.length > 12 ? chunkHash.substring(0, 12) : chunkHash;
-      final info = 'Created 256B opaque chunk (BLAKE3: $prefix...)';
+      final info = l10n.createdOpaqueChunkInfo(prefix);
       setState(() {
         _sliceInfo = info;
       });
@@ -276,7 +285,7 @@ class _UploadDialogState extends State<UploadDialog> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Chunk slicing error: $e'), backgroundColor: Colors.red),
+          SnackBar(content: Text(l10n.chunkSlicingError('$e')), backgroundColor: Colors.red),
         );
       }
     }
@@ -284,13 +293,14 @@ class _UploadDialogState extends State<UploadDialog> {
 
   Future<void> _submitUpload() async {
     if (_isUploading) return;
+    final l10n = context.l10n;
     if (!_isEntropyValid || _payload == null) {
       final messenger = ScaffoldMessenger.of(context);
       messenger.hideCurrentSnackBar();
       messenger.showSnackBar(
-        const SnackBar(
-          key: Key('snackbar_entropy_warning'),
-          content: Text('Cannot upload: S3nomi policy mandates Shannon entropy >= 7.9!'),
+        SnackBar(
+          key: const Key('snackbar_entropy_warning'),
+          content: Text(l10n.cannotUploadLowEntropySnackbar),
           backgroundColor: Colors.red,
         ),
       );
@@ -308,7 +318,7 @@ class _UploadDialogState extends State<UploadDialog> {
       messenger.showSnackBar(
         SnackBar(
           key: const Key('snackbar_invalid_object_key'),
-          content: Text('Invalid object key: $e'),
+          content: Text(l10n.invalidObjectKeySnackbar('$e')),
           backgroundColor: Colors.red,
         ),
       );
@@ -343,7 +353,7 @@ class _UploadDialogState extends State<UploadDialog> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             key: const Key('snackbar_upload_error'),
-            content: Text('Upload preparation failed: $e'),
+            content: Text(context.l10n.uploadPreparationFailedSnackbar('$e')),
             backgroundColor: Colors.red,
           ),
         );
@@ -353,6 +363,7 @@ class _UploadDialogState extends State<UploadDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     return Dialog(
       key: const Key('dialog_upload'),
       backgroundColor: Colors.transparent,
@@ -385,18 +396,18 @@ class _UploadDialogState extends State<UploadDialog> {
                       child: Semantics(
                         header: true,
                         child: Text(
-                          'Upload Object to ${widget.bucket}',
+                          l10n.uploadObjectToBucketTitle(widget.bucket),
                           style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
                         ),
                       ),
                     ),
                     Semantics(
                       button: true,
-                      label: 'Close upload dialog',
+                      label: l10n.closeUploadDialogSemantic,
                       child: IconButton(
                         key: const Key('btn_close_upload_dialog'),
                         icon: const Icon(Icons.close),
-                        tooltip: 'Close dialog',
+                        tooltip: l10n.closeDialogTooltip,
                         constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                         onPressed: _closeDialog,
                       ),
@@ -406,23 +417,23 @@ class _UploadDialogState extends State<UploadDialog> {
                 const Divider(),
                 const SizedBox(height: 12),
                 Semantics(
-                  label: 'S3 object key name input',
+                  label: l10n.objectKeyNameSemantic,
                   textField: true,
                   child: TextField(
                     key: const Key('input_object_name'),
                     controller: _keyCtrl,
                     focusNode: _keyFocusNode,
                     textInputAction: TextInputAction.next,
-                    decoration: const InputDecoration(
-                      labelText: 'S3 Object Key Name',
-                      border: OutlineInputBorder(),
-                      prefixIcon: Icon(Icons.insert_drive_file_outlined),
+                    decoration: InputDecoration(
+                      labelText: l10n.objectKeyNameLabel,
+                      border: const OutlineInputBorder(),
+                      prefixIcon: const Icon(Icons.insert_drive_file_outlined),
                     ),
                   ),
                 ),
                 const SizedBox(height: 16),
                 Semantics(
-                  label: 'Payload data and text input',
+                  label: l10n.payloadDataSemantic,
                   textField: true,
                   child: TextField(
                     key: const Key('input_payload_content'),
@@ -432,12 +443,12 @@ class _UploadDialogState extends State<UploadDialog> {
                     textInputAction: TextInputAction.done,
                     onChanged: (_) => _recomputePayload(),
                     decoration: InputDecoration(
-                      labelText: 'Payload Data / Text',
+                      labelText: l10n.payloadDataLabel,
                       border: const OutlineInputBorder(),
                       suffixIcon: _isExternalPayloadLoaded
                           ? IconButton(
                               key: const Key('btn_clear_external_payload'),
-                              tooltip: 'Clear loaded payload and edit text',
+                              tooltip: l10n.clearExternalPayloadTooltip,
                               constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                               icon: const Icon(Icons.clear),
                               onPressed: _clearExternalPayload,
@@ -450,18 +461,18 @@ class _UploadDialogState extends State<UploadDialog> {
 
                 // Local File Loader (handles arbitrary files and paths)
                 Semantics(
-                  label: 'Load local file from disk path',
+                  label: l10n.loadLocalFileSemantic,
                   child: Row(
                     children: [
                       Expanded(
                         child: TextField(
                           key: const Key('input_local_file_path'),
                           controller: _localFileCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'Local File Path (optional)',
-                            hintText: '/path/to/local/file.bin',
-                            border: OutlineInputBorder(),
-                            prefixIcon: Icon(Icons.folder_open),
+                          decoration: InputDecoration(
+                            labelText: l10n.localFilePathLabel,
+                            hintText: l10n.localFilePathHint,
+                            border: const OutlineInputBorder(),
+                            prefixIcon: const Icon(Icons.folder_open),
                           ),
                         ),
                       ),
@@ -471,7 +482,7 @@ class _UploadDialogState extends State<UploadDialog> {
                         style: ElevatedButton.styleFrom(minimumSize: const Size(120, 56)),
                         onPressed: _loadLocalFile,
                         icon: const Icon(Icons.file_open),
-                        label: const Text('Load File'),
+                        label: Text(l10n.loadFileButton),
                       ),
                     ],
                   ),
@@ -482,7 +493,12 @@ class _UploadDialogState extends State<UploadDialog> {
                 Semantics(
                   container: true,
                   liveRegion: true,
-                  label: 'Shannon entropy inspection: ${_entropy.toStringAsFixed(4)} out of 8.0 bits per byte. ${_isEntropyValid ? 'Payload is compliant with S3nomi zero-knowledge policy' : 'Warning: Entropy is below 7.9. S3nomi will reject this payload with HTTP 403 AccessDenied'}',
+                  label: l10n.entropyInspectionSemantic(
+                    _entropy.toStringAsFixed(4),
+                    _isEntropyValid
+                        ? l10n.entropyCompliantSemanticSuffix
+                        : l10n.entropyWarningSemanticSuffix,
+                  ),
                   child: Container(
                     key: const Key('entropy_gauge'),
                     padding: const EdgeInsets.all(16),
@@ -503,12 +519,12 @@ class _UploadDialogState extends State<UploadDialog> {
                           crossAxisAlignment: WrapCrossAlignment.center,
                           runSpacing: 4,
                           children: [
-                            const Text(
-                              'Shannon Entropy Inspection:',
-                              style: TextStyle(fontWeight: FontWeight.bold),
+                            Text(
+                              l10n.shannonEntropyInspectionLabel,
+                              style: const TextStyle(fontWeight: FontWeight.bold),
                             ),
                             Text(
-                              '${_entropy.toStringAsFixed(4)} / 8.0000 bits/byte',
+                              l10n.entropyBitsPerByteValue(_entropy.toStringAsFixed(4)),
                               key: const Key('entropy_value_text'),
                               style: TextStyle(
                                 fontWeight: FontWeight.bold,
@@ -519,7 +535,7 @@ class _UploadDialogState extends State<UploadDialog> {
                         ),
                         const SizedBox(height: 8),
                         Semantics(
-                          label: 'Shannon entropy progress meter',
+                          label: l10n.entropyProgressMeterSemantic,
                           value: '${((_entropy / 8.0) * 100).toStringAsFixed(0)}%',
                           child: LinearProgressIndicator(
                             key: const Key('entropy_progress_bar'),
@@ -531,29 +547,29 @@ class _UploadDialogState extends State<UploadDialog> {
                         ),
                         const SizedBox(height: 12),
                         if (!_isEntropyValid)
-                          const Row(
-                            key: Key('entropy_warning_badge'),
+                          Row(
+                            key: const Key('entropy_warning_badge'),
                             children: [
-                              Icon(Icons.warning_amber_rounded, color: Colors.deepOrange),
-                              SizedBox(width: 8),
+                              const Icon(Icons.warning_amber_rounded, color: Colors.deepOrange),
+                              const SizedBox(width: 8),
                               Expanded(
                                 child: Text(
-                                  'Entropy is below 7.9! S3nomi will reject this payload with HTTP 403 AccessDenied.',
-                                  style: TextStyle(color: Colors.deepOrange, fontSize: 12),
+                                  l10n.entropyBelowThresholdWarning,
+                                  style: const TextStyle(color: Colors.deepOrange, fontSize: 12),
                                 ),
                               ),
                             ],
                           )
                         else
-                          const Row(
-                            key: Key('entropy_success_badge'),
+                          Row(
+                            key: const Key('entropy_success_badge'),
                             children: [
-                              Icon(Icons.check_circle, color: Colors.green),
-                              SizedBox(width: 8),
+                              const Icon(Icons.check_circle, color: Colors.green),
+                              const SizedBox(width: 8),
                               Expanded(
                                 child: Text(
-                                  'Compliant! Shannon entropy >= 7.9 bits/byte. Zero-knowledge requirements satisfied.',
-                                  style: TextStyle(color: Colors.green, fontSize: 12),
+                                  l10n.entropyCompliantSuccess,
+                                  style: const TextStyle(color: Colors.green, fontSize: 12),
                                 ),
                               ),
                             ],
@@ -571,7 +587,7 @@ class _UploadDialogState extends State<UploadDialog> {
                   children: [
                     Semantics(
                       button: true,
-                      label: 'Encrypt payload in Rust using ChaCha20-Poly1305',
+                      label: l10n.encryptInRustSemantic,
                       child: ElevatedButton.icon(
                         key: const Key('btn_encrypt'),
                         style: ElevatedButton.styleFrom(
@@ -579,12 +595,12 @@ class _UploadDialogState extends State<UploadDialog> {
                         ),
                         onPressed: _encryptInPlace,
                         icon: const Icon(Icons.enhanced_encryption),
-                        label: const Text('Encrypt in Rust (ChaCha20-Poly1305)'),
+                        label: Text(l10n.encryptInRustButton),
                       ),
                     ),
                     Semantics(
                       button: true,
-                      label: 'Generate 4096 bytes pseudo-random CSPRNG binary stream',
+                      label: l10n.generateRandomBinarySemantic,
                       child: OutlinedButton.icon(
                         key: const Key('btn_generate_random'),
                         style: OutlinedButton.styleFrom(
@@ -592,12 +608,12 @@ class _UploadDialogState extends State<UploadDialog> {
                         ),
                         onPressed: _generateRandomPayload,
                         icon: const Icon(Icons.casino_outlined),
-                        label: const Text('Generate 4KB Binary'),
+                        label: Text(l10n.generateRandomBinaryButton),
                       ),
                     ),
                     Semantics(
                       button: true,
-                      label: 'Slice 256-byte opaque chunk in Rust linear memory',
+                      label: l10n.sliceOpaqueChunkSemantic,
                       child: OutlinedButton.icon(
                         key: const Key('btn_slice_chunk'),
                         style: OutlinedButton.styleFrom(
@@ -605,7 +621,7 @@ class _UploadDialogState extends State<UploadDialog> {
                         ),
                         onPressed: _sliceChunkTest,
                         icon: const Icon(Icons.content_cut),
-                        label: const Text('Slice Opaque Chunk'),
+                        label: Text(l10n.sliceOpaqueChunkButton),
                       ),
                     ),
                   ],
@@ -624,9 +640,9 @@ class _UploadDialogState extends State<UploadDialog> {
                 const SizedBox(height: 20),
                 if (_blake3Hash != null)
                   Semantics(
-                    label: 'Payload BLAKE3 hash: $_blake3Hash',
+                    label: l10n.payloadBlake3HashSemantic(_blake3Hash!),
                     child: Text(
-                      'BLAKE3 Hash: $_blake3Hash',
+                      l10n.blake3HashLabel(_blake3Hash!),
                       key: const Key('text_blake3_hash'),
                       style: const TextStyle(fontSize: 11, fontFamily: 'monospace', color: Colors.grey),
                     ),
@@ -640,19 +656,19 @@ class _UploadDialogState extends State<UploadDialog> {
                   children: [
                     Semantics(
                       button: true,
-                      label: 'Cancel upload',
+                      label: l10n.cancelUploadSemantic,
                       child: TextButton(
                         key: const Key('btn_cancel_upload'),
                         style: TextButton.styleFrom(minimumSize: const Size(80, 48)),
                         onPressed: _closeDialog,
-                        child: const Text('Cancel'),
+                        child: Text(l10n.cancelButton),
                       ),
                     ),
                     Semantics(
                       button: true,
                       label: _isEntropyValid
-                          ? 'Commit upload to S3nomi gateway'
-                          : 'Cannot upload: Shannon entropy below 7.9',
+                          ? l10n.commitUploadSemantic
+                          : l10n.cannotUploadEntropyBelowThresholdSemantic,
                       child: ElevatedButton.icon(
                         key: const Key('btn_submit_upload'),
                         onPressed: (_isEntropyValid && !_isUploading) ? _submitUpload : null,
@@ -662,7 +678,7 @@ class _UploadDialogState extends State<UploadDialog> {
                           foregroundColor: Colors.white,
                         ),
                         icon: const Icon(Icons.cloud_upload),
-                        label: const Text('Commit Upload to S3nomi'),
+                        label: Text(l10n.commitUploadButton),
                       ),
                     ),
                   ],

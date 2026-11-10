@@ -2,6 +2,7 @@ import 'package:flutter/cupertino.dart' as cupertino;
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
 import '../utils/theme_colors.dart';
@@ -57,6 +58,7 @@ class _SettingsViewState extends State<SettingsView> {
   }
 
   void _selectSystem(AppDesignSystem system) {
+    final l10n = context.l10n;
     setState(() {
       _currentPref = system;
     });
@@ -64,22 +66,24 @@ class _SettingsViewState extends State<SettingsView> {
     final active = widget.session.activeDesignSystem(osName: defaultTargetPlatform.name);
     AppAccessibility.announce(
       context,
-      'Switched design system to ${system.name} (active shell: ${active.name})',
+      l10n.switchedDesignSystemAnnouncement(system.name, active.name),
     );
     widget.onThemeChanged?.call();
     _handleClose();
   }
 
   void _selectThemeMode(AppThemeMode mode) {
+    final l10n = context.l10n;
     setState(() {
       _currentThemeMode = mode;
     });
     widget.session.setThemeMode(mode: mode);
-    AppAccessibility.announce(context, 'Theme mode changed to ${mode.name}');
+    AppAccessibility.announce(context, l10n.themeModeChangedAnnouncement(mode.name));
     widget.onThemeChanged?.call();
   }
 
   void _selectColorPreset(AppColorPreset preset) {
+    final l10n = context.l10n;
     setState(() {
       _currentColorPreset = preset;
     });
@@ -87,22 +91,24 @@ class _SettingsViewState extends State<SettingsView> {
     final details = getPresetDetails(preset: preset);
     AppAccessibility.announce(
       context,
-      'Applied preset theme ${details.name}. Compliance: ${details.wcagRating}',
+      l10n.appliedPresetThemeAnnouncement(details.name, details.wcagRating),
     );
     widget.onThemeChanged?.call();
   }
 
   void _selectLayoutPref(AppScreenLayoutPreference pref) {
+    final l10n = context.l10n;
     setState(() {
       _currentLayoutPref = pref;
     });
     widget.session.setScreenLayoutPreference(pref: pref);
-    AppAccessibility.announce(context, 'Screen layout preference updated to ${pref.name}');
+    AppAccessibility.announce(context, l10n.screenLayoutUpdatedAnnouncement(pref.name));
     widget.onThemeChanged?.call();
   }
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final active = widget.session.activeDesignSystem(osName: defaultTargetPlatform.name);
     final theme = Theme.of(context);
     final allPresets = getAllPresetDetails();
@@ -123,7 +129,7 @@ class _SettingsViewState extends State<SettingsView> {
                       child: Semantics(
                         header: true,
                         child: Text(
-                          'Settings & Appearance',
+                          l10n.settingsAndAppearanceTitle,
                           style: theme.textTheme.headlineSmall?.copyWith(
                             fontWeight: FontWeight.bold,
                           ),
@@ -132,7 +138,7 @@ class _SettingsViewState extends State<SettingsView> {
                     ),
                     if (widget.onClose != null)
                       Semantics(
-                        label: 'Close settings',
+                        label: l10n.closeSettingsSemantic,
                         button: true,
                         child: IconButton(
                           key: const Key('close_settings_button'),
@@ -147,7 +153,7 @@ class _SettingsViewState extends State<SettingsView> {
                 Align(
                   alignment: Alignment.centerRight,
                   child: Semantics(
-                    label: 'Close settings',
+                    label: l10n.closeSettingsSemantic,
                     button: true,
                     child: IconButton(
                       key: const Key('close_settings_button'),
@@ -158,7 +164,7 @@ class _SettingsViewState extends State<SettingsView> {
                 ),
               ],
               Text(
-                'Customize design systems, accessibility preset themes, dark mode, and responsive layout behavior.',
+                l10n.settingsSubtitle,
                 style: theme.textTheme.bodyMedium?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
@@ -172,7 +178,7 @@ class _SettingsViewState extends State<SettingsView> {
                   border: Border.all(color: theme.colorScheme.primary),
                 ),
                 child: Text(
-                  'Detected Platform: ${defaultTargetPlatform.name} | Active Shell: ${active.name.toUpperCase()}',
+                  l10n.detectedPlatformBanner(defaultTargetPlatform.name, active.name.toUpperCase()),
                   style: theme.textTheme.bodySmall?.copyWith(
                     fontWeight: FontWeight.bold,
                     color: theme.colorScheme.primary,
@@ -189,7 +195,7 @@ class _SettingsViewState extends State<SettingsView> {
               Semantics(
                 header: true,
                 child: Text(
-                  'Theme Brightness Mode',
+                  l10n.themeBrightnessModeTitle,
                   style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
                 ),
               ),
@@ -200,7 +206,7 @@ class _SettingsViewState extends State<SettingsView> {
                     child: _buildThemeModeOption(
                       key: const Key('theme_mode_system'),
                       mode: AppThemeMode.system,
-                      label: 'System (Auto)',
+                      label: l10n.themeModeSystem,
                       icon: Icons.brightness_auto,
                     ),
                   ),
@@ -209,7 +215,7 @@ class _SettingsViewState extends State<SettingsView> {
                     child: _buildThemeModeOption(
                       key: const Key('theme_mode_light'),
                       mode: AppThemeMode.light,
-                      label: 'Light Mode',
+                      label: l10n.themeModeLight,
                       icon: Icons.light_mode,
                     ),
                   ),
@@ -218,7 +224,7 @@ class _SettingsViewState extends State<SettingsView> {
                     child: _buildThemeModeOption(
                       key: const Key('theme_mode_dark'),
                       mode: AppThemeMode.dark,
-                      label: 'Dark Mode',
+                      label: l10n.themeModeDark,
                       icon: Icons.dark_mode,
                     ),
                   ),
@@ -230,7 +236,7 @@ class _SettingsViewState extends State<SettingsView> {
               Semantics(
                 header: true,
                 child: Text(
-                  'Accessible Color Presets (WCAG AAA)',
+                  l10n.accessibleColorPresetsTitle,
                   style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
                 ),
               ),
@@ -250,7 +256,7 @@ class _SettingsViewState extends State<SettingsView> {
               Semantics(
                 header: true,
                 child: Text(
-                  'Screen Layout Mode',
+                  l10n.screenLayoutModeTitle,
                   style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
                 ),
               ),
@@ -265,22 +271,22 @@ class _SettingsViewState extends State<SettingsView> {
                     _buildLayoutPrefOption(
                       key: const Key('layout_pref_auto'),
                       pref: AppScreenLayoutPreference.auto,
-                      title: 'Auto Responsive (Adaptive Breakpoint 800 dp)',
-                      subtitle: 'Switches between navigation rail and compact navigation automatically',
+                      title: l10n.layoutPrefAutoTitle,
+                      subtitle: l10n.layoutPrefAutoSubtitle,
                       icon: Icons.auto_awesome,
                     ),
                     _buildLayoutPrefOption(
                       key: const Key('layout_pref_desktop'),
                       pref: AppScreenLayoutPreference.desktopTablet,
-                      title: 'Dedicated Fullscreen Desktop / Tablet Mode',
-                      subtitle: 'Spacious side navigation rail and split data views',
+                      title: l10n.layoutPrefDesktopTitle,
+                      subtitle: l10n.layoutPrefDesktopSubtitle,
                       icon: Icons.desktop_windows,
                     ),
                     _buildLayoutPrefOption(
                       key: const Key('layout_pref_compact'),
                       pref: AppScreenLayoutPreference.compactMobile,
-                      title: 'Compact Small Screen (Window / Phone) Mode',
-                      subtitle: 'Thumb-friendly bottom navigation bar and single column cards',
+                      title: l10n.layoutPrefCompactTitle,
+                      subtitle: l10n.layoutPrefCompactSubtitle,
                       icon: Icons.phone_android,
                     ),
                   ],
@@ -292,7 +298,7 @@ class _SettingsViewState extends State<SettingsView> {
               Semantics(
                 header: true,
                 child: Text(
-                  'Design System Shell',
+                  l10n.designSystemShellTitle,
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.bold,
                   ),
@@ -309,29 +315,32 @@ class _SettingsViewState extends State<SettingsView> {
                     _buildOption(
                       key: const Key('design_system_auto'),
                       system: AppDesignSystem.auto,
-                      title: 'System Default (Auto)',
-                      subtitle: 'Matches host OS (${defaultTargetPlatform.name} -> ${resolveDesignSystem(preference: AppDesignSystem.auto, osName: defaultTargetPlatform.name).name})',
+                      title: l10n.designSystemAutoTitle,
+                      subtitle: l10n.designSystemAutoSubtitle(
+                        defaultTargetPlatform.name,
+                        resolveDesignSystem(preference: AppDesignSystem.auto, osName: defaultTargetPlatform.name).name,
+                      ),
                       icon: Icons.brightness_auto,
                     ),
                     _buildOption(
                       key: const Key('design_system_material'),
                       system: AppDesignSystem.material,
-                      title: 'Material 3 (Android / Linux / BSD)',
-                      subtitle: 'Google Material Design 3 design system with adaptive components',
+                      title: l10n.designSystemMaterialTitle,
+                      subtitle: l10n.designSystemMaterialSubtitle,
                       icon: Icons.android,
                     ),
                     _buildOption(
                       key: const Key('design_system_cupertino'),
                       system: AppDesignSystem.cupertino,
-                      title: 'Cupertino (macOS / iOS)',
-                      subtitle: 'Apple human interface guidelines styling and navigation',
+                      title: l10n.designSystemCupertinoTitle,
+                      subtitle: l10n.designSystemCupertinoSubtitle,
                       icon: Icons.apple,
                     ),
                     _buildOption(
                       key: const Key('design_system_fluent'),
                       system: AppDesignSystem.fluent,
-                      title: 'Fluent UI (Windows)',
-                      subtitle: 'Microsoft Windows 11 Fluent Design System styling and mica effects',
+                      title: l10n.designSystemFluentTitle,
+                      subtitle: l10n.designSystemFluentSubtitle,
                       icon: Icons.window,
                     ),
                   ],
@@ -350,6 +359,7 @@ class _SettingsViewState extends State<SettingsView> {
     required String label,
     required IconData icon,
   }) {
+    final l10n = context.l10n;
     final isSelected = _currentThemeMode == mode;
     final theme = Theme.of(context);
 
@@ -357,7 +367,10 @@ class _SettingsViewState extends State<SettingsView> {
       key: key,
       button: true,
       selected: isSelected,
-      label: '$label theme mode. ${isSelected ? 'Selected' : 'Not selected'}',
+      label: l10n.themeModeOptionSemantic(
+        label,
+        isSelected ? l10n.selectedState : l10n.notSelectedState,
+      ),
       child: OutlinedButton(
         style: OutlinedButton.styleFrom(
           minimumSize: const Size(48, 54),
@@ -392,6 +405,7 @@ class _SettingsViewState extends State<SettingsView> {
   }
 
   Widget _buildPresetTile(ColorPresetDetails preset, ThemeData theme) {
+    final l10n = context.l10n;
     final isSelected = _currentColorPreset == preset.preset;
     final primaryColor = ThemeColors.parseHex(preset.primaryHexLight);
 
@@ -399,7 +413,12 @@ class _SettingsViewState extends State<SettingsView> {
       key: Key('preset_${preset.preset.name}'),
       button: true,
       selected: isSelected,
-      label: '${preset.name}. ${preset.description}. Compliance: ${preset.wcagRating}. ${isSelected ? 'Selected' : 'Not selected'}',
+      label: l10n.presetOptionSemantic(
+        preset.name,
+        preset.description,
+        preset.wcagRating,
+        isSelected ? l10n.selectedState : l10n.notSelectedState,
+      ),
       child: Card(
         elevation: isSelected ? 2 : 0,
         color: isSelected ? theme.colorScheme.primaryContainer : theme.colorScheme.surface,
@@ -493,6 +512,7 @@ class _SettingsViewState extends State<SettingsView> {
     required String subtitle,
     required IconData icon,
   }) {
+    final l10n = context.l10n;
     final isSelected = _currentLayoutPref == pref;
     final theme = Theme.of(context);
 
@@ -500,7 +520,11 @@ class _SettingsViewState extends State<SettingsView> {
       key: key,
       button: true,
       selected: isSelected,
-      label: '$title. $subtitle. ${isSelected ? 'Selected' : 'Not selected'}',
+      label: l10n.optionWithSubtitleSemantic(
+        title,
+        subtitle,
+        isSelected ? l10n.selectedState : l10n.notSelectedState,
+      ),
       child: Card(
         elevation: isSelected ? 2 : 0,
         color: isSelected ? theme.colorScheme.primaryContainer : theme.colorScheme.surface,
@@ -568,6 +592,7 @@ class _SettingsViewState extends State<SettingsView> {
     required String subtitle,
     required IconData icon,
   }) {
+    final l10n = context.l10n;
     final isSelected = _currentPref == system;
     final theme = Theme.of(context);
 
@@ -576,7 +601,11 @@ class _SettingsViewState extends State<SettingsView> {
       selected: isSelected,
       button: true,
       onTap: () => _selectSystem(system),
-      label: '$title. $subtitle. ${isSelected ? 'Selected' : 'Not selected'}',
+      label: l10n.optionWithSubtitleSemantic(
+        title,
+        subtitle,
+        isSelected ? l10n.selectedState : l10n.notSelectedState,
+      ),
       child: Card(
         elevation: isSelected ? 2 : 0,
         color: isSelected
@@ -644,22 +673,29 @@ class _SettingsViewState extends State<SettingsView> {
   }
 
   Widget _buildQuotaCard(ThemeData theme, AppDesignSystem active) {
+    final l10n = context.l10n;
     final quota = widget.session.getQuotaInfo();
     final tenantName = widget.session.getConfig().tenant.isNotEmpty
         ? widget.session.getConfig().tenant
-        : 'Default Tenant';
+        : l10n.defaultTenantName;
     final isCupertino = active == AppDesignSystem.cupertino;
     final isFluent = active == AppDesignSystem.fluent;
     final hasMonthlyQuota = quota.monthlyTotalBytes > BigInt.zero;
     final hasPendingUploads = quota.pendingUploads > BigInt.zero;
     final monthlySemantics = hasMonthlyQuota
-        ? ', monthly quota ${quota.monthlyUsedDisplay} used out of ${quota.monthlyTotalDisplay}'
+        ? l10n.monthlyQuotaSemanticsPart(quota.monthlyUsedDisplay, quota.monthlyTotalDisplay)
         : '';
     final pendingSemantics = hasPendingUploads
-        ? ', ${quota.pendingUploads} pending spool uploads'
+        ? l10n.pendingUploadsSemanticsPart('${quota.pendingUploads}')
         : '';
-    final fullSemanticsLabel =
-        'Tenant storage quota for $tenantName: ${quota.usedDisplay} used out of ${quota.totalDisplay} (${(quota.ratio * 100).toStringAsFixed(1)} percent)$monthlySemantics$pendingSemantics';
+    final fullSemanticsLabel = l10n.tenantQuotaFullSemantics(
+      tenantName,
+      quota.usedDisplay,
+      quota.totalDisplay,
+      (quota.ratio * 100).toStringAsFixed(1),
+      monthlySemantics,
+      pendingSemantics,
+    );
 
     if (isCupertino) {
       final isDark = theme.brightness == Brightness.dark;
@@ -690,7 +726,7 @@ class _SettingsViewState extends State<SettingsView> {
                 runSpacing: 6,
                 children: [
                   Text(
-                    'Tenant Storage Quota ($tenantName)',
+                    l10n.tenantStorageQuotaTitle(tenantName),
                     style: const TextStyle(fontWeight: FontWeight.w600, fontFamily: '.SF Pro Text'),
                   ),
                   const SizedBox(width: 12),
@@ -707,7 +743,7 @@ class _SettingsViewState extends State<SettingsView> {
               ),
               const SizedBox(height: 10),
               Semantics(
-                label: 'Storage quota usage progress bar',
+                label: l10n.storageQuotaProgressBarSemantic,
                 value: '${(quota.ratio * 100).toStringAsFixed(0)}%',
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(4),
@@ -729,7 +765,7 @@ class _SettingsViewState extends State<SettingsView> {
                   children: [
                     if (hasMonthlyQuota)
                       Text(
-                        'Monthly: ${quota.monthlyUsedDisplay} / ${quota.monthlyTotalDisplay}',
+                        l10n.monthlyQuotaLabel(quota.monthlyUsedDisplay, quota.monthlyTotalDisplay),
                         key: const Key('text_monthly_quota_stats'),
                         style: TextStyle(
                           color: secondaryColor,
@@ -739,7 +775,7 @@ class _SettingsViewState extends State<SettingsView> {
                       ),
                     if (hasPendingUploads)
                       Text(
-                        'Pending Spool Uploads: ${quota.pendingUploads}',
+                        l10n.pendingSpoolUploadsLabel('${quota.pendingUploads}'),
                         key: const Key('text_pending_uploads'),
                         style: TextStyle(
                           color: secondaryColor,
@@ -770,7 +806,7 @@ class _SettingsViewState extends State<SettingsView> {
                 runSpacing: 6,
                 children: [
                   Text(
-                    'Tenant Storage Quota ($tenantName)',
+                    l10n.tenantStorageQuotaTitle(tenantName),
                     style: const TextStyle(fontWeight: FontWeight.w600, fontFamily: 'Segoe UI'),
                   ),
                   const SizedBox(width: 12),
@@ -783,7 +819,7 @@ class _SettingsViewState extends State<SettingsView> {
               ),
               const SizedBox(height: 10),
               Semantics(
-                label: 'Storage quota usage progress bar',
+                label: l10n.storageQuotaProgressBarSemantic,
                 value: '${(quota.ratio * 100).toStringAsFixed(0)}%',
                 child: fluent.ProgressBar(
                   value: (quota.ratio * 100).clamp(0, 100),
@@ -797,7 +833,7 @@ class _SettingsViewState extends State<SettingsView> {
                   children: [
                     if (hasMonthlyQuota)
                       Text(
-                        'Monthly: ${quota.monthlyUsedDisplay} / ${quota.monthlyTotalDisplay}',
+                        l10n.monthlyQuotaLabel(quota.monthlyUsedDisplay, quota.monthlyTotalDisplay),
                         key: const Key('text_monthly_quota_stats'),
                         style: const TextStyle(
                           color: Colors.grey,
@@ -807,7 +843,7 @@ class _SettingsViewState extends State<SettingsView> {
                       ),
                     if (hasPendingUploads)
                       Text(
-                        'Pending Spool Uploads: ${quota.pendingUploads}',
+                        l10n.pendingSpoolUploadsLabel('${quota.pendingUploads}'),
                         key: const Key('text_pending_uploads'),
                         style: const TextStyle(
                           color: Colors.grey,
@@ -841,7 +877,7 @@ class _SettingsViewState extends State<SettingsView> {
                   runSpacing: 6,
                   children: [
                     Text(
-                      'Tenant Storage Quota ($tenantName)',
+                      l10n.tenantStorageQuotaTitle(tenantName),
                       style: const TextStyle(fontWeight: FontWeight.bold),
                     ),
                     const SizedBox(width: 12),
@@ -854,7 +890,7 @@ class _SettingsViewState extends State<SettingsView> {
                 ),
                 const SizedBox(height: 10),
                 Semantics(
-                  label: 'Storage quota usage progress bar',
+                  label: l10n.storageQuotaProgressBarSemantic,
                   value: '${(quota.ratio * 100).toStringAsFixed(0)}%',
                   child: LinearProgressIndicator(
                     value: quota.ratio,
@@ -871,13 +907,13 @@ class _SettingsViewState extends State<SettingsView> {
                     children: [
                       if (hasMonthlyQuota)
                         Text(
-                          'Monthly: ${quota.monthlyUsedDisplay} / ${quota.monthlyTotalDisplay}',
+                          l10n.monthlyQuotaLabel(quota.monthlyUsedDisplay, quota.monthlyTotalDisplay),
                           key: const Key('text_monthly_quota_stats'),
                           style: const TextStyle(color: Colors.grey, fontSize: 11),
                         ),
                       if (hasPendingUploads)
                         Text(
-                          'Pending Spool Uploads: ${quota.pendingUploads}',
+                          l10n.pendingSpoolUploadsLabel('${quota.pendingUploads}'),
                           key: const Key('text_pending_uploads'),
                           style: const TextStyle(color: Colors.grey, fontSize: 11),
                         ),

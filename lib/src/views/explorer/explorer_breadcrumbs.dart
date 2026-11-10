@@ -1,6 +1,7 @@
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/cupertino.dart' as cupertino;
 import 'package:flutter/material.dart';
+import '../../l10n/l10n.dart';
 
 /// Renders the breadcrumb navigation bar and "New Folder" action
 /// tailored to Cupertino, Fluent, and Material shells.
@@ -30,6 +31,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final segments = <MapEntry<String, String>>[];
     if (currentPrefix.isNotEmpty) {
@@ -87,7 +89,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
         key: const Key('btn_navigate_up'),
         focusNode: upButtonFocusNode,
         icon: const Icon(Icons.arrow_upward, size: 20),
-        tooltip: 'Up to parent folder',
+        tooltip: l10n.upToParentFolderTooltip,
         constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
         onPressed: onNavigateUp,
       );
@@ -128,7 +130,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
             ),
             const SizedBox(width: 6),
             Text(
-              'New Folder',
+              l10n.newFolderButton,
               style: TextStyle(
                 fontFamily: '.SF Pro Text',
                 fontSize: 13,
@@ -146,10 +148,10 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
         onPressed: onNewFolder,
         child: Row(
           mainAxisSize: MainAxisSize.min,
-          children: const [
-            Icon(fluent.FluentIcons.new_folder, size: 14),
-            SizedBox(width: 6),
-            Text('New Folder', style: TextStyle(fontFamily: 'Segoe UI', fontSize: 13)),
+          children: [
+            const Icon(fluent.FluentIcons.new_folder, size: 14),
+            const SizedBox(width: 6),
+            Text(l10n.newFolderButton, style: const TextStyle(fontFamily: 'Segoe UI', fontSize: 13)),
           ],
         ),
       );
@@ -163,7 +165,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
         ),
         onPressed: onNewFolder,
         icon: const Icon(Icons.create_new_folder_outlined, size: 16),
-        label: const Text('New Folder'),
+        label: Text(l10n.newFolderButton),
       );
     }
     newFolderButton = Focus(
@@ -181,7 +183,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
           if (currentPrefix.isNotEmpty)
             Semantics(
               button: true,
-              label: 'Navigate to parent folder',
+              label: l10n.navigateToParentFolderSemantic,
               child: upButton,
             ),
           Expanded(
@@ -202,7 +204,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
                           rootIcon,
                           const SizedBox(width: 4),
                           Text(
-                            selectedBucket.isNotEmpty ? selectedBucket : 'root',
+                            selectedBucket.isNotEmpty ? selectedBucket : l10n.rootCrumbLabel,
                             style: TextStyle(
                               fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
                               fontWeight: currentPrefix.isEmpty ? FontWeight.bold : FontWeight.normal,
@@ -243,7 +245,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
           const SizedBox(width: 8),
           Semantics(
             button: true,
-            label: 'Create new folder inside current prefix',
+            label: l10n.createNewFolderSemantic,
             child: newFolderButton,
           ),
         ],

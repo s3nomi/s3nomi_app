@@ -1,6 +1,7 @@
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
 import '../utils/theme_colors.dart';
@@ -17,6 +18,7 @@ Future<void> showAdaptiveSettingsSheet({
   FocusNode? returnFocusNode,
 }) async {
   final previousFocus = returnFocusNode ?? FocusManager.instance.primaryFocus;
+  final l10n = context.l10n;
   final width = MediaQuery.of(context).size.width;
   final isLarge = width >= 720;
 
@@ -31,7 +33,7 @@ Future<void> showAdaptiveSettingsSheet({
       await showGeneralDialog<void>(
         context: context,
         barrierDismissible: true,
-        barrierLabel: 'Dismiss Settings',
+        barrierLabel: l10n.dismissSettingsBarrierLabel,
         barrierColor: isCupertino ? CupertinoColors.black.withAlpha(120) : Colors.black54,
         transitionDuration: const Duration(milliseconds: 250),
         pageBuilder: (dialogCtx, anim1, anim2) {
@@ -100,10 +102,11 @@ Future<void> showAdaptiveSettingsSheet({
         context: context,
         builder: (dialogCtx) {
           final dialogTheme = resolveDialogTheme(dialogCtx);
+          final dialogL10n = dialogCtx.l10n;
           return Theme(
             data: dialogTheme,
             child: fluent.ContentDialog(
-              title: const Text('Settings & Appearance'),
+              title: Text(dialogL10n.settingsAndAppearanceTitle),
               content: SizedBox(
                 width: 540,
                 height: 520,
@@ -120,7 +123,7 @@ Future<void> showAdaptiveSettingsSheet({
               ),
               actions: [
                 fluent.Button(
-                  child: const Text('Done'),
+                  child: Text(dialogL10n.doneButton),
                   onPressed: () => Navigator.of(dialogCtx).pop(),
                 ),
               ],

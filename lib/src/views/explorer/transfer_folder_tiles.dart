@@ -1,6 +1,7 @@
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/cupertino.dart' as cupertino;
 import 'package:flutter/material.dart';
+import '../../l10n/l10n.dart';
 import '../../models/folder_transfer_models.dart';
 import '../../widgets/pulsing_progress_bar.dart';
 
@@ -19,6 +20,7 @@ class ScanningFolderTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final folderIcon = isCupertino
         ? const Icon(cupertino.CupertinoIcons.folder_open, color: cupertino.CupertinoColors.systemYellow, size: 26)
@@ -52,7 +54,7 @@ class ScanningFolderTile extends StatelessWidget {
 
     return Semantics(
       container: true,
-      label: 'Scanning and preparing folder $folderName for upload',
+      label: l10n.scanningFolderSemantic(folderName),
       child: Card(
         key: Key('card_scanning_$folderName'),
         margin: const EdgeInsets.symmetric(vertical: 4),
@@ -93,7 +95,7 @@ class ScanningFolderTile extends StatelessWidget {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'Scanning directory structure off UI thread...',
+                          l10n.scanningDirectorySubtitle,
                           style: TextStyle(
                             fontSize: 11,
                             fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
@@ -115,7 +117,7 @@ class ScanningFolderTile extends StatelessWidget {
                         scanningSpinner,
                         const SizedBox(width: 8),
                         Text(
-                          'Scanning...',
+                          l10n.scanningBadge,
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.bold,
@@ -164,12 +166,13 @@ class UploadingFolderTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final displayName = item.key.startsWith(currentPrefix)
         ? item.key.substring(currentPrefix.length)
         : item.key;
     final percent = (item.progress * 100).clamp(0, 100).toInt();
     final statusText = item.totalFiles > 0
-        ? '${item.completedFiles} of ${item.totalFiles} files confirmed ($percent%)'
+        ? l10n.filesConfirmedProgress(item.completedFiles, item.totalFiles, percent)
         : item.status;
 
     final folderZipIcon = isCupertino
@@ -193,7 +196,7 @@ class UploadingFolderTile extends StatelessWidget {
     return Semantics(
       container: true,
       button: true,
-      label: 'Syncing folder $displayName with Autonomi network. $statusText. Tap to explore folder.',
+      label: l10n.syncingFolderSemantic(displayName, statusText),
       child: InkWell(
         key: Key('tile_uploading_folder_${item.key}'),
         borderRadius: BorderRadius.circular(8),
@@ -247,7 +250,11 @@ class UploadingFolderTile extends StatelessWidget {
                           Padding(
                             padding: const EdgeInsets.only(top: 2.0),
                             child: Text(
-                              'Datamap: ${item.latestDatamap!.length > 28 ? "${item.latestDatamap!.substring(0, 28)}..." : item.latestDatamap}',
+                              l10n.datamapLabel(
+                                item.latestDatamap!.length > 28
+                                    ? '${item.latestDatamap!.substring(0, 28)}...'
+                                    : item.latestDatamap!,
+                              ),
                               style: TextStyle(
                                 fontSize: 11,
                                 fontFamily: 'monospace',
@@ -259,7 +266,7 @@ class UploadingFolderTile extends StatelessWidget {
                           Padding(
                             padding: const EdgeInsets.only(top: 2.0),
                             child: Text(
-                              'Uploading: ${item.currentFileName}',
+                              l10n.uploadingFileLabel(item.currentFileName!),
                               style: TextStyle(
                                 fontSize: 11,
                                 fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
@@ -326,12 +333,13 @@ class DownloadingFolderTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final displayName = item.key.startsWith(currentPrefix)
         ? item.key.substring(currentPrefix.length)
         : item.key;
     final percent = (item.progress * 100).clamp(0, 100).toInt();
     final statusText = item.totalFiles > 0
-        ? '${item.completedFiles} of ${item.totalFiles} files downloaded ($percent%)'
+        ? l10n.filesDownloadedProgress(item.completedFiles, item.totalFiles, percent)
         : item.status;
 
     final downloadIcon = isCupertino
@@ -361,7 +369,11 @@ class DownloadingFolderTile extends StatelessWidget {
 
     return Semantics(
       container: true,
-      label: 'Downloading folder $displayName to ${item.destinationPath ?? "disk"}. $statusText.',
+      label: l10n.downloadingFolderSemantic(
+        displayName,
+        item.destinationPath ?? 'disk',
+        statusText,
+      ),
       child: Container(
         key: Key('tile_downloading_folder_${item.key}'),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -424,7 +436,7 @@ class DownloadingFolderTile extends StatelessWidget {
                         Padding(
                           padding: const EdgeInsets.only(top: 2.0),
                           child: Text(
-                            'Downloading: ${item.currentFileName}',
+                            l10n.downloadingFileLabel(item.currentFileName!),
                             style: TextStyle(
                               fontSize: 11,
                               fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
@@ -500,12 +512,13 @@ class DeletingFolderTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final displayName = item.key.startsWith(currentPrefix)
         ? item.key.substring(currentPrefix.length)
         : item.key;
     final percent = (item.progress * 100).clamp(0, 100).toInt();
     final statusText = item.totalFiles > 0
-        ? '${item.deletedFiles} of ${item.totalFiles} items deleted ($percent%)'
+        ? l10n.itemsDeletedProgress(item.deletedFiles, item.totalFiles, percent)
         : item.status;
 
     final deleteIcon = isCupertino
@@ -529,7 +542,7 @@ class DeletingFolderTile extends StatelessWidget {
 
     return Semantics(
       container: true,
-      label: 'Deleting folder $displayName. $statusText.',
+      label: l10n.deletingFolderSemantic(displayName, statusText),
       child: Container(
         key: Key('tile_deleting_folder_${item.key}'),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -574,7 +587,7 @@ class DeletingFolderTile extends StatelessWidget {
                         Padding(
                           padding: const EdgeInsets.only(top: 2.0),
                           child: Text(
-                            'Deleting: ${item.currentFileName}',
+                            l10n.deletingFileLabel(item.currentFileName!),
                             style: TextStyle(
                               fontSize: 11,
                               fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),

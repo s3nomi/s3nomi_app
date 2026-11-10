@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
 import '../utils/theme_colors.dart';
@@ -12,11 +13,13 @@ import 'adaptive_settings_dialog.dart';
 class MaterialShell extends StatefulWidget {
   final S3NomiSession session;
   final VoidCallback onThemeChanged;
+  final Locale? locale;
 
   const MaterialShell({
     super.key,
     required this.session,
     required this.onThemeChanged,
+    this.locale,
   });
 
   @override
@@ -67,6 +70,7 @@ class _MaterialShellState extends State<MaterialShell> {
   }
 
   void _onNavigationSelect(BuildContext context, int index) {
+    final l10n = context.l10n;
     setState(() {
       _inspectingItem = null;
       _drmFilePath = null;
@@ -74,9 +78,16 @@ class _MaterialShellState extends State<MaterialShell> {
       _selectedBucket = widget.session.currentBucket();
       _currentIndex = index;
     });
-    final names = ['Connection & Vault', 'Storage Explorer', 'Code Vault'];
+    final names = [
+      l10n.navConnectionVault,
+      l10n.navStorageExplorer,
+      l10n.navCodeVault,
+    ];
     if (index < names.length && mounted) {
-      AppAccessibility.announce(context, 'Navigated to ${names[index]}');
+      AppAccessibility.announce(
+        context,
+        l10n.navigatedToAnnouncement(names[index]),
+      );
     }
   }
 
@@ -87,13 +98,17 @@ class _MaterialShellState extends State<MaterialShell> {
     final flutterThemeMode = _resolveFlutterThemeMode(themeMode);
 
     return MaterialApp(
-      title: 'S3nomi Zero-Knowledge Client',
+      onGenerateTitle: (ctx) => ctx.l10n.appTitle,
+      locale: widget.locale,
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
       debugShowCheckedModeBanner: false,
       themeMode: flutterThemeMode,
       theme: ThemeColors.buildMaterialTheme(presetDetails, Brightness.light),
       darkTheme: ThemeColors.buildMaterialTheme(presetDetails, Brightness.dark),
       home: Builder(
         builder: (homeContext) {
+          final l10n = homeContext.l10n;
           final screenWidth = MediaQuery.of(homeContext).size.width;
           final screenMode = widget.session.resolveScreenLayout(widthDp: screenWidth);
           final isDesktop = screenMode == AppScreenMode.desktopTablet;
@@ -171,7 +186,7 @@ class _MaterialShellState extends State<MaterialShell> {
                   children: [
                     const S3nomiSnakeIcon(key: Key('appbar_snake_icon')),
                     const SizedBox(width: 10),
-                    const Text('S3nomi Client', style: TextStyle(fontWeight: FontWeight.bold)),
+                    Text(l10n.appBarTitle, style: const TextStyle(fontWeight: FontWeight.bold)),
                     const SizedBox(width: 14),
                     _buildBucketDropdown(homeContext),
                   ],
@@ -182,7 +197,7 @@ class _MaterialShellState extends State<MaterialShell> {
                   padding: const EdgeInsets.symmetric(horizontal: 4.0),
                   child: Center(
                     child: Semantics(
-                      label: 'Autonomi Devnet status: Active',
+                      label: l10n.devnetStatusSemantic,
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                         decoration: BoxDecoration(
@@ -190,9 +205,9 @@ class _MaterialShellState extends State<MaterialShell> {
                           borderRadius: BorderRadius.circular(12),
                           border: Border.all(color: Colors.green),
                         ),
-                        child: const Text(
-                          'Autonomi Devnet Active',
-                          style: TextStyle(color: Colors.green, fontSize: 12, fontWeight: FontWeight.bold),
+                        child: Text(
+                          l10n.devnetActiveBadge,
+                          style: const TextStyle(color: Colors.green, fontSize: 12, fontWeight: FontWeight.bold),
                         ),
                       ),
                     ),
@@ -203,7 +218,7 @@ class _MaterialShellState extends State<MaterialShell> {
                   child: IconButton(
                     key: const Key('open_settings_button'),
                     focusNode: _settingsButtonFocusNode,
-                    tooltip: 'Settings & Appearance',
+                    tooltip: l10n.settingsTooltip,
                     icon: const Icon(Icons.settings),
                     onPressed: () => _openSettings(homeContext),
                   ),
@@ -216,28 +231,28 @@ class _MaterialShellState extends State<MaterialShell> {
                     children: [
                       Semantics(
                         container: true,
-                        label: 'Desktop navigation rail',
+                        label: l10n.desktopNavRailSemantic,
                         child: NavigationRail(
                           key: const Key('app_navigation_rail'),
                           selectedIndex: activeNavIndex,
                           onDestinationSelected: (index) => _onNavigationSelect(homeContext, index),
                           labelType: NavigationRailLabelType.all,
                           minWidth: 80,
-                          destinations: const [
+                          destinations: [
                             NavigationRailDestination(
-                              icon: Icon(Icons.vpn_key_outlined, key: Key('nav_connection')),
-                              selectedIcon: Icon(Icons.vpn_key, key: Key('nav_connection')),
-                              label: Text('Connection'),
+                              icon: const Icon(Icons.vpn_key_outlined, key: Key('nav_connection')),
+                              selectedIcon: const Icon(Icons.vpn_key, key: Key('nav_connection')),
+                              label: Text(l10n.navConnectionShort),
                             ),
                             NavigationRailDestination(
-                              icon: Icon(Icons.folder_outlined, key: Key('nav_explorer')),
-                              selectedIcon: Icon(Icons.folder, key: Key('nav_explorer')),
-                              label: Text('Buckets'),
+                              icon: const Icon(Icons.folder_outlined, key: Key('nav_explorer')),
+                              selectedIcon: const Icon(Icons.folder, key: Key('nav_explorer')),
+                              label: Text(l10n.navBucketsShort),
                             ),
                             NavigationRailDestination(
-                              icon: Icon(Icons.shield_outlined, key: Key('nav_code_vault')),
-                              selectedIcon: Icon(Icons.shield, key: Key('nav_code_vault')),
-                              label: Text('Code Vault'),
+                              icon: const Icon(Icons.shield_outlined, key: Key('nav_code_vault')),
+                              selectedIcon: const Icon(Icons.shield, key: Key('nav_code_vault')),
+                              label: Text(l10n.navCodeVault),
                             ),
                           ],
                         ),
@@ -253,24 +268,24 @@ class _MaterialShellState extends State<MaterialShell> {
                     key: const Key('app_navigation_bar'),
                     selectedIndex: activeNavIndex,
                     onDestinationSelected: (index) => _onNavigationSelect(homeContext, index),
-                    destinations: const [
+                    destinations: [
                       NavigationDestination(
-                        key: Key('nav_connection'),
-                        icon: Icon(Icons.vpn_key_outlined),
-                        selectedIcon: Icon(Icons.vpn_key),
-                        label: 'Connection & Vault',
+                        key: const Key('nav_connection'),
+                        icon: const Icon(Icons.vpn_key_outlined),
+                        selectedIcon: const Icon(Icons.vpn_key),
+                        label: l10n.navConnectionVault,
                       ),
                       NavigationDestination(
-                        key: Key('nav_explorer'),
-                        icon: Icon(Icons.folder_outlined),
-                        selectedIcon: Icon(Icons.folder),
-                        label: 'Storage Explorer',
+                        key: const Key('nav_explorer'),
+                        icon: const Icon(Icons.folder_outlined),
+                        selectedIcon: const Icon(Icons.folder),
+                        label: l10n.navStorageExplorer,
                       ),
                       NavigationDestination(
-                        key: Key('nav_code_vault'),
-                        icon: Icon(Icons.shield_outlined),
-                        selectedIcon: Icon(Icons.shield),
-                        label: 'Code Vault',
+                        key: const Key('nav_code_vault'),
+                        icon: const Icon(Icons.shield_outlined),
+                        selectedIcon: const Icon(Icons.shield),
+                        label: l10n.navCodeVault,
                       ),
                     ],
                   ),
@@ -281,6 +296,7 @@ class _MaterialShellState extends State<MaterialShell> {
   }
 
   Widget _buildBucketDropdown(BuildContext homeContext) {
+    final l10n = homeContext.l10n;
     final buckets = widget.session.listBuckets();
     if (buckets.isEmpty) return const SizedBox.shrink();
 
@@ -328,7 +344,10 @@ class _MaterialShellState extends State<MaterialShell> {
                     _inspectingItem = null;
                     _selectedBucket = widget.session.currentBucket();
                   });
-                  AppAccessibility.announce(homeContext, 'Switched to bucket $val');
+                  AppAccessibility.announce(
+                    homeContext,
+                    l10n.switchedToBucketAnnouncement(val),
+                  );
                 }
               },
             ),
@@ -338,7 +357,7 @@ class _MaterialShellState extends State<MaterialShell> {
         IconButton(
           key: const Key('btn_add_bucket'),
           icon: const Icon(Icons.add_circle_outline, size: 20),
-          tooltip: 'Add new bucket',
+          tooltip: l10n.addNewBucketTooltip,
           onPressed: () => _showAddBucketDialog(homeContext),
         ),
         if (buckets.length > 1) ...[
@@ -346,7 +365,7 @@ class _MaterialShellState extends State<MaterialShell> {
           IconButton(
             key: const Key('btn_delete_bucket'),
             icon: const Icon(Icons.delete_sweep_outlined, color: Colors.redAccent, size: 20),
-            tooltip: 'Delete bucket $selected',
+            tooltip: l10n.deleteBucketTooltip(selected),
             onPressed: () => _deleteSelectedBucket(homeContext, selected),
           ),
         ],
@@ -361,113 +380,118 @@ class _MaterialShellState extends State<MaterialShell> {
     showDialog(
       context: homeContext,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          key: const Key('dialog_add_bucket'),
-          title: const Text('Add Storage Bucket'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Buckets are provisioned lazily on s3nomi upon the first object upload.',
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                key: const Key('input_new_bucket_name'),
-                controller: controller,
-                focusNode: inputFocusNode,
-                autofocus: true,
-                decoration: const InputDecoration(
-                  labelText: 'Bucket Name',
-                  hintText: 'e.g. archive-vault',
-                  border: OutlineInputBorder(),
+        builder: (ctx, setDialogState) {
+          final l10n = ctx.l10n;
+          return AlertDialog(
+            key: const Key('dialog_add_bucket'),
+            title: Text(l10n.addStorageBucketTitle),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(l10n.lazyBucketProvisioningHint),
+                const SizedBox(height: 12),
+                TextField(
+                  key: const Key('input_new_bucket_name'),
+                  controller: controller,
+                  focusNode: inputFocusNode,
+                  autofocus: true,
+                  decoration: InputDecoration(
+                    labelText: l10n.bucketNameLabel,
+                    hintText: l10n.bucketNameHint,
+                    border: const OutlineInputBorder(),
+                  ),
+                  onChanged: (_) {
+                    if (errorMessage != null) {
+                      setDialogState(() => errorMessage = null);
+                    }
+                  },
                 ),
-                onChanged: (_) {
-                  if (errorMessage != null) {
-                    setDialogState(() => errorMessage = null);
-                  }
-                },
-              ),
-              if (errorMessage != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  errorMessage!,
-                  key: const Key('text_add_bucket_error'),
-                  style: TextStyle(color: Theme.of(ctx).colorScheme.error, fontSize: 12),
-                ),
+                if (errorMessage != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    errorMessage!,
+                    key: const Key('text_add_bucket_error'),
+                    style: TextStyle(color: Theme.of(ctx).colorScheme.error, fontSize: 12),
+                  ),
+                ],
               ],
-            ],
-          ),
-          actions: [
-            TextButton(
-              key: const Key('btn_cancel_add_bucket'),
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('CANCEL'),
             ),
-            ElevatedButton(
-              key: const Key('btn_confirm_add_bucket'),
-              onPressed: () async {
-                final candidate = controller.text.trim();
-                try {
-                  validateBucketName(name: candidate);
-                } catch (e) {
-                  setDialogState(() {
-                    errorMessage = e.toString().replaceAll('AnyhowException(', '').replaceAll(')', '');
-                  });
-                  inputFocusNode.requestFocus();
-                  return;
-                }
-                if (widget.session.listBuckets().contains(candidate)) {
-                  setDialogState(() {
-                    errorMessage = 'Bucket "$candidate" already exists';
-                  });
-                  inputFocusNode.requestFocus();
-                  return;
-                }
-                try {
-                  final added = await widget.session.addBucket(name: candidate);
-                  if (!added) {
+            actions: [
+              TextButton(
+                key: const Key('btn_cancel_add_bucket'),
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: Text(l10n.cancelUpper),
+              ),
+              ElevatedButton(
+                key: const Key('btn_confirm_add_bucket'),
+                onPressed: () async {
+                  final candidate = controller.text.trim();
+                  try {
+                    validateBucketName(name: candidate);
+                  } catch (e) {
+                    setDialogState(() {
+                      errorMessage = e.toString().replaceAll('AnyhowException(', '').replaceAll(')', '');
+                    });
+                    inputFocusNode.requestFocus();
+                    return;
+                  }
+                  if (widget.session.listBuckets().contains(candidate)) {
+                    setDialogState(() {
+                      errorMessage = l10n.bucketAlreadyExistsError(candidate);
+                    });
+                    inputFocusNode.requestFocus();
+                    return;
+                  }
+                  try {
+                    final added = await widget.session.addBucket(name: candidate);
+                    if (!added) {
+                      if (ctx.mounted) {
+                        setDialogState(() {
+                          errorMessage = l10n.bucketAlreadyExistsError(candidate);
+                        });
+                        inputFocusNode.requestFocus();
+                      }
+                      return;
+                    }
+                  } catch (e) {
                     if (ctx.mounted) {
                       setDialogState(() {
-                        errorMessage = 'Bucket "$candidate" already exists';
+                        errorMessage = e.toString().replaceAll('AnyhowException(', '').replaceAll(')', '');
                       });
                       inputFocusNode.requestFocus();
                     }
                     return;
                   }
-                } catch (e) {
                   if (ctx.mounted) {
-                    setDialogState(() {
-                      errorMessage = e.toString().replaceAll('AnyhowException(', '').replaceAll(')', '');
-                    });
-                    inputFocusNode.requestFocus();
+                    Navigator.of(ctx).pop();
                   }
-                  return;
-                }
-                if (ctx.mounted) {
-                  Navigator.of(ctx).pop();
-                }
-                if (!mounted) return;
-                setState(() {
-                  _inspectingItem = null;
-                  _selectedBucket = widget.session.currentBucket();
-                });
-                if (homeContext.mounted) {
-                  ScaffoldMessenger.of(homeContext)
-                    ..removeCurrentSnackBar()
-                    ..showSnackBar(
-                      SnackBar(
-                        key: const Key('snackbar_bucket_added'),
-                        content: Text('Bucket "$candidate" added'),
-                      ),
+                  if (!mounted) return;
+                  setState(() {
+                    _inspectingItem = null;
+                    _selectedBucket = widget.session.currentBucket();
+                  });
+                  if (homeContext.mounted) {
+                    final homeL10n = homeContext.l10n;
+                    ScaffoldMessenger.of(homeContext)
+                      ..removeCurrentSnackBar()
+                      ..showSnackBar(
+                        SnackBar(
+                          key: const Key('snackbar_bucket_added'),
+                          content: Text(homeL10n.bucketAddedSnackbar(candidate)),
+                        ),
+                      );
+                    AppAccessibility.announce(
+                      homeContext,
+                      homeL10n.bucketAddedAnnouncement(candidate),
                     );
-                  AppAccessibility.announce(homeContext, 'Bucket $candidate added');
-                }
-              },
-              child: const Text('ADD'),
-            ),
-          ],
-        ),
+                  }
+                },
+                child: Text(l10n.addUpper),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -475,80 +499,91 @@ class _MaterialShellState extends State<MaterialShell> {
   void _deleteSelectedBucket(BuildContext homeContext, String bucketName) {
     showDialog(
       context: homeContext,
-      builder: (ctx) => AlertDialog(
-        key: const Key('dialog_delete_bucket'),
-        title: Text('Delete Bucket $bucketName?'),
-        content: Text('Are you sure you want to delete bucket "$bucketName" and all its objects?'),
-        actions: [
-          TextButton(
-            key: const Key('btn_cancel_delete_bucket'),
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('CANCEL'),
-          ),
-          ElevatedButton(
-            key: const Key('btn_confirm_delete_bucket'),
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
-            onPressed: () async {
-              Navigator.of(ctx).pop();
-              try {
-                final deleted = await widget.session.deleteBucket(name: bucketName);
-                if (!mounted) return;
-                if (deleted) {
-                  final nextBucket = widget.session.currentBucket();
-                  setState(() {
-                    _inspectingItem = null;
-                    _selectedBucket = nextBucket;
-                  });
-                  if (homeContext.mounted) {
+      builder: (ctx) {
+        final l10n = ctx.l10n;
+        return AlertDialog(
+          key: const Key('dialog_delete_bucket'),
+          title: Text(l10n.deleteBucketTitle(bucketName)),
+          content: Text(l10n.deleteBucketConfirmMessage(bucketName)),
+          actions: [
+            TextButton(
+              key: const Key('btn_cancel_delete_bucket'),
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text(l10n.cancelUpper),
+            ),
+            ElevatedButton(
+              key: const Key('btn_confirm_delete_bucket'),
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
+              onPressed: () async {
+                Navigator.of(ctx).pop();
+                try {
+                  final deleted = await widget.session.deleteBucket(name: bucketName);
+                  if (!mounted) return;
+                  if (deleted) {
+                    final nextBucket = widget.session.currentBucket();
+                    setState(() {
+                      _inspectingItem = null;
+                      _selectedBucket = nextBucket;
+                    });
+                    if (homeContext.mounted) {
+                      final homeL10n = homeContext.l10n;
+                      ScaffoldMessenger.of(homeContext)
+                        ..removeCurrentSnackBar()
+                        ..showSnackBar(
+                          SnackBar(
+                            key: const Key('snackbar_bucket_deleted'),
+                            content: Text(homeL10n.bucketDeletedSnackbar(bucketName)),
+                          ),
+                        );
+                      AppAccessibility.announce(
+                        homeContext,
+                        homeL10n.bucketDeletedAnnouncement(bucketName),
+                      );
+                    }
+                  } else if (homeContext.mounted) {
+                    final homeL10n = homeContext.l10n;
                     ScaffoldMessenger.of(homeContext)
                       ..removeCurrentSnackBar()
                       ..showSnackBar(
                         SnackBar(
-                          key: const Key('snackbar_bucket_deleted'),
-                          content: Text('Bucket "$bucketName" deleted'),
+                          key: const Key('snackbar_bucket_delete_error'),
+                          content: Text(homeL10n.bucketDeleteGatewayFailedSnackbar(bucketName)),
                         ),
                       );
-                    AppAccessibility.announce(homeContext, 'Bucket $bucketName deleted');
+                    AppAccessibility.announce(
+                      homeContext,
+                      homeL10n.bucketDeleteGatewayFailedAnnouncement(bucketName),
+                    );
                   }
-                } else if (homeContext.mounted) {
-                  ScaffoldMessenger.of(homeContext)
-                    ..removeCurrentSnackBar()
-                    ..showSnackBar(
-                      SnackBar(
-                        key: const Key('snackbar_bucket_delete_error'),
-                        content: Text('Failed to delete bucket "$bucketName" on gateway'),
-                      ),
+                } catch (e) {
+                  if (mounted && homeContext.mounted) {
+                    final homeL10n = homeContext.l10n;
+                    final cleanErr = e
+                        .toString()
+                        .replaceAll('AnyhowException(', '')
+                        .replaceAll(')', '');
+                    ScaffoldMessenger.of(homeContext)
+                      ..removeCurrentSnackBar()
+                      ..showSnackBar(
+                        SnackBar(
+                          key: const Key('snackbar_bucket_delete_error'),
+                          content: Text(
+                            homeL10n.bucketDeleteFailedWithReasonSnackbar(bucketName, cleanErr),
+                          ),
+                        ),
+                      );
+                    AppAccessibility.announce(
+                      homeContext,
+                      homeL10n.bucketDeleteFailedWithReasonAnnouncement(bucketName, cleanErr),
                     );
-                  AppAccessibility.announce(
-                    homeContext,
-                    'Failed to delete bucket $bucketName on gateway',
-                  );
+                  }
                 }
-              } catch (e) {
-                if (mounted && homeContext.mounted) {
-                  final cleanErr = e
-                      .toString()
-                      .replaceAll('AnyhowException(', '')
-                      .replaceAll(')', '');
-                  ScaffoldMessenger.of(homeContext)
-                    ..removeCurrentSnackBar()
-                    ..showSnackBar(
-                      SnackBar(
-                        key: const Key('snackbar_bucket_delete_error'),
-                        content: Text('Failed to delete bucket "$bucketName": $cleanErr'),
-                      ),
-                    );
-                  AppAccessibility.announce(
-                    homeContext,
-                    'Failed to delete bucket $bucketName: $cleanErr',
-                  );
-                }
-              }
-            },
-            child: const Text('DELETE', style: TextStyle(color: Colors.white)),
-          ),
-        ],
-      ),
+              },
+              child: Text(l10n.deleteUpper, style: const TextStyle(color: Colors.white)),
+            ),
+          ],
+        );
+      },
     );
   }
 }

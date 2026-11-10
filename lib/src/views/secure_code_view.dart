@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
 import '../rust/api/drm.dart';
 import '../utils/accessibility.dart';
@@ -286,7 +287,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       if (mounted) {
         setState(() {
           _isLoading = false;
-          _errorMessage = 'DRM Rendering Error: $e';
+          _errorMessage = context.l10n.drmRenderingError('$e');
         });
       }
     }
@@ -323,11 +324,12 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       _isLoading = true;
     });
     _renderCurrentViewport(newOffset: restoredOffset);
-    AppAccessibility.announce(context, 'Switched to vaulted file $path');
+    AppAccessibility.announce(context, context.l10n.switchedToVaultedFileAnnouncement(path));
   }
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final preset = widget.session.getColorPreset();
@@ -418,7 +420,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
             ? IconButton(
                 key: const Key('btn_drm_back'),
                 icon: Icon(Icons.arrow_back, color: textColor),
-                tooltip: 'Back',
+                tooltip: l10n.backButton,
                 onPressed: widget.onBack,
               )
             : Icon(Icons.shield_outlined, color: theme.colorScheme.primary),
@@ -456,6 +458,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     required Color textColor,
     required ThemeData theme,
   }) {
+    final l10n = context.l10n;
     return Container(
       height: 48,
       padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -479,7 +482,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                     Icon(cupertino.CupertinoIcons.chevron_left, size: 20, color: textColor),
                     const SizedBox(width: 4),
                     Text(
-                      'Back',
+                      l10n.backButton,
                       style: TextStyle(
                         color: textColor,
                         fontSize: 15,
@@ -646,17 +649,17 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                           cupertino.CupertinoButton.filled(
                             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
                             onPressed: () => _renderCurrentViewport(size: viewportSize),
-                            child: const Text('Retry Render', style: TextStyle(fontFamily: '.SF Pro Text')),
+                            child: Text(context.l10n.retryRenderButton, style: const TextStyle(fontFamily: '.SF Pro Text')),
                           )
                         else if (isFluent)
                           fluent.FilledButton(
                             onPressed: () => _renderCurrentViewport(size: viewportSize),
-                            child: const Text('Retry Render', style: TextStyle(fontFamily: 'Segoe UI')),
+                            child: Text(context.l10n.retryRenderButton, style: const TextStyle(fontFamily: 'Segoe UI')),
                           )
                         else
                           ElevatedButton(
                             onPressed: () => _renderCurrentViewport(size: viewportSize),
-                            child: const Text('Retry Render'),
+                            child: Text(context.l10n.retryRenderButton),
                           ),
                       ],
                     ),
@@ -830,7 +833,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
           ),
           const SizedBox(width: 8),
           Text(
-            'Source Vault:',
+            context.l10n.sourceVaultLabel,
             style: TextStyle(
               color: textColor,
               fontSize: 13,
@@ -905,7 +908,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         mainAxisAlignment: MainAxisAlignment.end,
         children: [
           Text(
-            'Line $displayLine of ${_currentFrame!.totalLines}',
+            context.l10n.drmLinePosition(displayLine, '${_currentFrame!.totalLines}'),
             style: TextStyle(
               color: secondaryTextColor,
               fontSize: isCupertino || isFluent ? 11 : 12,
