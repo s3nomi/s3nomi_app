@@ -115,11 +115,45 @@ void main() {
         rawBytes: tenant2Bytes,
       );
       expect(uploaded.key, equals('tenant2/secret_record.bin'));
+      expect(uploaded.dataMap, anyOf(equals('spooled'), startsWith('autonomi://')));
+      expect(uploaded.dataMap, isNot(startsWith('enc:')));
+      expect(uploaded.dataMap, isNot(startsWith('raw:')));
+
+      // Verify ListBuckets and ListObjectsV2 for the dynamically onboarded tenant against the running s3nomi server
+      final tenant2Meta = await secondSession.fetchGatewayMetadata();
+      expect(tenant2Meta.buckets, contains('dynamic-bucket-2'));
+      secondSession.applyGatewaySnapshot(snapshot: tenant2Meta);
+
+      secondSession.beginObjectSync();
+      await for (final page in streamGatewayObjects(source: secondSession.objectStreamSource())) {
+        secondSession.applyObjectPage(page: page);
+      }
+      secondSession.finishObjectSync(complete: true);
+      expect(
+        secondSession.listObjects().map((o) => o.key).toList(),
+        contains('tenant2/secret_record.bin'),
+      );
 
       final downloaded = await secondSession.downloadObjectToPayload(
         key: 'tenant2/secret_record.bin',
       );
       expect(downloaded.intoBytes(), equals(tenant2Bytes));
+
+      // Verify cross-tenant isolation on live s3nomi: primary tenant cannot access dynamic-bucket-2
+      final crossTenantSession = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: fixture.credentials.endpoint,
+          tenant: fixture.credentials.tenant,
+          bucket: 'dynamic-bucket-2',
+          accessKey: fixture.credentials.accessKey,
+          secretKey: fixture.credentials.secretKey,
+          passphrase: 'MasterVaultPassphrase!2026',
+        ),
+      );
+      await expectLater(
+        crossTenantSession.verifyAndConnect(),
+        throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('AccessDenied'))),
+      );
     });
 
     test('pure-rust S3 upload genuinely persists to disk_info and object_index in s3nomi.db', () async {

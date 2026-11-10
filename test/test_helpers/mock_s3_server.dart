@@ -66,13 +66,42 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
       final segments = req.uri.pathSegments.where((s) => s.isNotEmpty).toList();
 
       if (req.method == 'GET' && path == '/metrics') {
-        const body =
-            's3nomi_spool_used_bytes 4096\n'
+        int totalUsedBytes = 0;
+        int spooledCount = 0;
+        for (final bucketMap in buckets.values) {
+          for (final obj in bucketMap.values) {
+            totalUsedBytes += obj.size;
+            if (obj.dataMap.isEmpty || obj.dataMap == 'spooled') {
+              spooledCount++;
+            }
+          }
+        }
+        final spoolUsed = totalUsedBytes > 0 ? totalUsedBytes : 4096;
+        final body =
+            's3nomi_spool_used_bytes $spoolUsed\n'
             's3nomi_spool_max_bytes 21474836480\n'
-            's3nomi_pending_uploads 0\n';
+            's3nomi_pending_uploads $spooledCount\n'
+            's3nomi_tenant_used_bytes{tenant_id="test-tenant"} $totalUsedBytes\n'
+            's3nomi_tenant_quota_bytes{tenant_id="test-tenant"} 107374182400\n'
+            's3nomi_tenant_monthly_used_bytes{tenant_id="test-tenant"} $totalUsedBytes\n'
+            's3nomi_tenant_monthly_quota_bytes{tenant_id="test-tenant"} 107374182400\n';
         req.response.statusCode = 200;
         req.response.headers.contentType = ContentType.text;
         req.response.write(body);
+        await req.response.close();
+        return;
+      }
+
+      final authHeader = req.headers.value('authorization') ?? '';
+      if (!authHeader.startsWith('AWS4-HMAC-SHA256 Credential=') ||
+          authHeader.contains('INVALID') ||
+          authHeader.contains('REVOKED')) {
+        req.response.statusCode = 403;
+        req.response.headers.contentType = ContentType('application', 'xml');
+        req.response.write(
+          '<Error><Code>InvalidAccessKeyId</Code>'
+          '<Message>The AWS Access Key Id you provided does not exist in our records.</Message></Error>',
+        );
         await req.response.close();
         return;
       }
@@ -95,16 +124,33 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
           segments[0] == '_s3nomi' &&
           segments[1] == 'manifest') {
         final bucket = Uri.decodeComponent(segments[2]);
-        final objs = buckets[bucket]?.values ?? const <_MockStoredObject>[];
-        final list = objs
-            .map((o) => {
-                  'key': o.key,
-                  'size': o.size,
-                  'etag': '"etag-${o.key.hashCode.abs()}"',
-                  'datamap': o.dataMap == 'spooled' ? '' : o.dataMap,
-                  'batch_offset': 0,
-                  'file_length': o.size,
-                })
+        final bucketMap = buckets[bucket];
+        if (bucketMap == null) {
+          req.response.statusCode = 404;
+          req.response.headers.contentType = ContentType('application', 'xml');
+          req.response.write(
+            '<Error><Code>NoSuchBucket</Code>'
+            '<Message>The specified bucket does not exist</Message></Error>',
+          );
+          await req.response.close();
+          return;
+        }
+        final list = bucketMap.values
+            .map((o) {
+              final rawDm = (o.dataMap.isEmpty || o.dataMap == 'spooled')
+                  ? ''
+                  : (o.dataMap.startsWith('autonomi://')
+                      ? o.dataMap.substring('autonomi://'.length)
+                      : o.dataMap);
+              return {
+                'key': o.key,
+                'size': o.size,
+                'etag': '"etag-${o.key.hashCode.abs()}"',
+                'datamap': rawDm,
+                'batch_offset': 0,
+                'file_length': o.size,
+              };
+            })
             .toList();
         req.response.statusCode = 200;
         req.response.headers.contentType = ContentType.json;
@@ -125,9 +171,32 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
           ? '$rawKey/'
           : rawKey;
 
+      // s3nomi does not implement CreateBucket (PUT /{bucket}) or DeleteBucket (DELETE /{bucket})
+      if ((req.method == 'PUT' || req.method == 'DELETE') && key.isEmpty) {
+        req.response.statusCode = 501;
+        req.response.headers.contentType = ContentType('application', 'xml');
+        req.response.write(
+          '<Error><Code>NotImplemented</Code>'
+          '<Message>Bucket operations are not implemented; buckets are provisioned lazily on PutObject</Message></Error>',
+        );
+        await req.response.close();
+        return;
+      }
+
       if (req.method == 'GET' && segments.length == 1) {
+        final bucketMap = buckets[bucket];
+        if (bucketMap == null) {
+          req.response.statusCode = 404;
+          req.response.headers.contentType = ContentType('application', 'xml');
+          req.response.write(
+            '<Error><Code>NoSuchBucket</Code>'
+            '<Message>The specified bucket does not exist</Message></Error>',
+          );
+          await req.response.close();
+          return;
+        }
         final prefix = req.uri.queryParameters['prefix'] ?? '';
-        final objs = buckets[bucket]?.values ?? const <_MockStoredObject>[];
+        final objs = bucketMap.values;
         final sb = StringBuffer(
           '<ListBucketResult><Name>${_xmlEscape(bucket)}</Name><IsTruncated>false</IsTruncated>',
         );
@@ -216,10 +285,12 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
       }
 
       if (req.method == 'DELETE') {
-        if (key.isEmpty) {
-          buckets.remove(bucket);
-        } else {
-          buckets[bucket]?.remove(key);
+        final bucketMap = buckets[bucket];
+        if (bucketMap != null) {
+          bucketMap.remove(key);
+          if (bucketMap.isEmpty) {
+            buckets.remove(bucket);
+          }
         }
         req.response.statusCode = 204;
         await req.response.close();

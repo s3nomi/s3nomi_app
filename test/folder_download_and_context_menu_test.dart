@@ -196,13 +196,14 @@ void main() {
     });
 
     testWidgets('File right-click displays Download, Secure DRM Preview, Inspect Durability, and Delete options', (tester) async {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
-      session.addObject(
-        item: ObjectMetadata(
+      final session = S3NomiSession(config: mockServer.config());
+      mockServer.seedObject(
+        session,
+        ObjectMetadata(
           key: 'report_2026.pdf',
           sizeBytes: BigInt.from(2048),
           lastModifiedEpochMs: 1700000000000,
-          dataMap: 'autonomi://test_coord_123',
+          dataMap: 'autonomi://{"chunks":["test_coord_123"]}',
           batchOffset: BigInt.zero,
           fileLength: BigInt.from(2048),
         ),
@@ -297,9 +298,10 @@ void main() {
     });
 
     testWidgets('File deletion confirmation dialog Cancel keeps file intact', (tester) async {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
-      session.addObject(
-        item: ObjectMetadata(
+      final session = S3NomiSession(config: mockServer.config());
+      mockServer.seedObject(
+        session,
+        ObjectMetadata(
           key: 'important_file.txt',
           sizeBytes: BigInt.from(512),
           lastModifiedEpochMs: 1700000000000,
@@ -496,9 +498,10 @@ void main() {
     });
 
     testWidgets('File 3-dots options button opens file context menu', (tester) async {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
-      session.addObject(
-        item: ObjectMetadata(
+      final session = S3NomiSession(config: mockServer.config());
+      mockServer.seedObject(
+        session,
+        ObjectMetadata(
           key: 'data.csv',
           sizeBytes: BigInt.from(128),
           lastModifiedEpochMs: 1700000000000,

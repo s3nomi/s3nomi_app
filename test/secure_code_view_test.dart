@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'test_helpers/async_pump.dart';
+import 'test_helpers/mock_s3_server.dart';
 import 'package:s3nomi_app/main.dart';
 import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
@@ -21,8 +22,15 @@ import 'package:s3nomi_app/src/views/secure_code_view.dart';
 import 'package:s3nomi_app/src/views/upload_dialog.dart';
 
 void main() {
+  late MockS3Server mockServer;
+
   setUpAll(() async {
     await RustLib.init();
+    mockServer = await MockS3Server.start();
+  });
+
+  tearDownAll(() async {
+    await mockServer.stop();
   });
 
   group('DRM Engine Rust-to-Dart FFI Tests', () {
@@ -159,20 +167,22 @@ void main() {
       expect(secureViewSource, isNot(contains('_directCode')));
       expect(secureViewSource, isNot(contains('_decodePayloadBytes')));
       expect(secureViewSource, isNot(contains('_s3ObjectCodeCache')));
+
+      final clientFfiSource = File('lib/src/rust/api/client.dart').readAsStringSync();
+      expect(clientFfiSource, isNot(contains('putObjectSync')));
+      expect(clientFfiSource, isNot(contains('createObjectFromPayload')));
+      expect(clientFfiSource, isNot(contains('autofillTestCredentials')));
+
+      final connectionViewSource = File('lib/src/views/connection_view.dart').readAsStringSync();
+      expect(connectionViewSource, isNot(contains('_enterOfflineSandbox')));
+      expect(connectionViewSource, isNot(contains('btn_offline_demo')));
     });
   });
 
   group('SecureCodeView Dumb Canvas Widget Tests', () {
     testWidgets('renders SecureCodeView with zero text nodes in code viewport', (tester) async {
       final session = S3NomiSession(
-        config: ConnectionConfig(
-          endpoint: 'http://127.0.0.1:9000',
-          accessKey: 'test-key',
-          secretKey: 'test-secret',
-          bucket: 'test-bucket',
-          passphrase: 'test-passphrase-secure-1234',
-          tenant: 'test-tenant-drm',
-        ),
+        config: mockServer.config(tenant: 'test-tenant-drm'),
       );
 
       tester.view.physicalSize = const Size(1280, 800);
@@ -247,7 +257,7 @@ void main() {
 
     testWidgets('keyboard navigation triggers line offset scroll', (tester) async {
       final session = S3NomiSession(
-        config: ConnectionConfig.defaultConfig(),
+        config: mockServer.config(),
       );
 
       tester.view.physicalSize = const Size(1280, 800);
@@ -289,7 +299,7 @@ void main() {
     });
 
     testWidgets('SecureCodeView harmonizes with light theme mode', (WidgetTester tester) async {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final session = S3NomiSession(config: mockServer.config());
       session.setColorPreset(preset: AppColorPreset.oceanBlue);
 
       tester.view.physicalSize = const Size(1280, 800);
@@ -320,7 +330,7 @@ void main() {
     });
 
     testWidgets('SecureCodeView dynamically updates when color preset changes', (WidgetTester tester) async {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final session = S3NomiSession(config: mockServer.config());
       session.setColorPreset(preset: AppColorPreset.forestEmerald);
 
       tester.view.physicalSize = const Size(1280, 800);
@@ -380,7 +390,7 @@ void main() {
     });
 
     testWidgets('remembers selected file and scroll position across view remounts', (tester) async {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final session = S3NomiSession(config: mockServer.config());
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
@@ -592,8 +602,8 @@ void main() {
     });
 
     testWidgets('isolates remembered file and scroll state per S3NomiSession and supports ArrowUp, PageUp, and mouse wheel', (tester) async {
-      final session1 = S3NomiSession(config: ConnectionConfig.defaultConfig());
-      final session2 = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final session1 = S3NomiSession(config: mockServer.config());
+      final session2 = S3NomiSession(config: mockServer.config());
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
@@ -844,7 +854,7 @@ void main() {
     });
 
     testWidgets('CupertinoShell and FluentShell propagate Material Theme brightness to child views in Dark and Light modes', (tester) async {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final session = S3NomiSession(config: mockServer.config());
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
@@ -975,7 +985,7 @@ void main() {
     });
 
     testWidgets('S3nomiApp and standalone views render localized Spanish and English strings across Material, Cupertino, and Fluent shells', (tester) async {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final session = S3NomiSession(config: mockServer.config());
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {

@@ -37,7 +37,7 @@ void main() {
 
   group('Fast Mode and Datamap Polling Tests', () {
     test('Session default is Fast Mode enabled and can be toggled', () {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final session = S3NomiSession(config: mockServer.config());
       expect(session.isFastMode(), isTrue);
 
       session.setFastMode(enabled: false);
@@ -47,15 +47,44 @@ void main() {
       expect(session.isFastMode(), isTrue);
     });
 
-    test('updatePendingDatamaps executes cleanly on mock/offline session', () async {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+    test('fetchPendingDatamaps and applyDatamapUpdates resolve spooled objects via /_s3nomi/manifest/{bucket}', () async {
+      final session = S3NomiSession(
+        config: mockServer.config(bucket: 'fast-manifest-bucket'),
+      );
+      mockServer.seedObject(
+        session,
+        ObjectMetadata(
+          key: 'pending_item.bin',
+          sizeBytes: BigInt.from(512),
+          lastModifiedEpochMs: 1700000000000,
+          dataMap: 'autonomi://{"chunks":["resolved_chunk_1"]}',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(512),
+        ),
+      );
+      // Local entry starts as 'spooled' while server manifest holds committed DataMap
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'pending_item.bin',
+          sizeBytes: BigInt.from(512),
+          lastModifiedEpochMs: 1700000000000,
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(512),
+        ),
+      );
       final pending = await session.fetchPendingDatamaps();
+      expect(pending.length, equals(1));
       final updated = session.applyDatamapUpdates(updates: pending);
-      expect(updated, isA<BigInt>());
+      expect(updated, equals(BigInt.one));
+      expect(
+        session.listObjects().single.dataMap,
+        equals('autonomi://{"chunks":["resolved_chunk_1"]}'),
+      );
     });
 
     testWidgets('Bucket Explorer renders Fast Mode FilterChip and toggles state', (tester) async {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final session = S3NomiSession(config: mockServer.config());
       expect(session.isFastMode(), isTrue);
 
       await tester.pumpWidget(
@@ -519,17 +548,11 @@ void main() {
       });
 
       final session = S3NomiSession(
-        config: ConnectionConfig(
-          endpoint: '',
-          tenant: 'test-tenant',
-          bucket: 'test-bucket',
-          accessKey: '',
-          secretKey: '',
-          passphrase: '',
-        ),
+        config: mockServer.config(bucket: 'preserve-state-bucket'),
       );
-      session.addObject(
-        item: ObjectMetadata(
+      mockServer.seedObject(
+        session,
+        ObjectMetadata(
           key: 'nested/spooled_doc.txt',
           sizeBytes: BigInt.from(256),
           lastModifiedEpochMs: 1700000000000,

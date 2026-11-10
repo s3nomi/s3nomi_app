@@ -255,6 +255,17 @@ void main() {
       expect(find.textContaining('AWS Access Key ID and Secret Access Key are required'), findsOneWidget);
       expect(find.byKey(const Key('btn_offline_demo')), findsNothing);
       expect(connectedCount, equals(0));
+
+      // Enter valid mock S3nomi server endpoint & credentials -> verifyAndConnect succeeds and invokes onConnected
+      await tester.enterText(find.byKey(const Key('input_endpoint')), mockServer.endpoint);
+      await tester.enterText(find.byKey(const Key('input_tenant')), 'test-tenant');
+      await tester.enterText(find.byKey(const Key('input_access_key')), 'AKIA_MOCK_TEST');
+      await tester.enterText(find.byKey(const Key('input_secret_key')), 'SECRET_MOCK_TEST_KEY');
+      await tester.enterText(find.byKey(const Key('input_passphrase')), 'ValidPassphrase!2026');
+      await tester.ensureVisible(find.byKey(const Key('btn_connect')));
+      await tester.tap(find.byKey(const Key('btn_connect')));
+      await tester.pumpAndSettleAsync();
+      expect(connectedCount, equals(1));
     });
 
     testWidgets('showExplorerNewFolderDialog collapses duplicate slashes and enforces s3nomi key rules', (tester) async {

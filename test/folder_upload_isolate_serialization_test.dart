@@ -72,6 +72,7 @@ void main() {
       });
 
       final cfg = mockServer.config(passphrase: 'WorkerVaultPass!2026');
+      final session = S3NomiSession(config: cfg);
       final workerArgs = DirectoryUploadWorkerArgs(
         sendPort: receivePort.sendPort,
         endpoint: cfg.endpoint,
@@ -79,7 +80,7 @@ void main() {
         bucket: cfg.bucket,
         accessKey: cfg.accessKey,
         secretKey: cfg.secretKey,
-        passphrase: 'WorkerVaultPass!2026',
+        derivedKey: Uint8List.fromList(session.deriveVaultKey()),
         filePaths: [testFile.path],
         fileKeys: ['test_folder/item.txt'],
         isFastMode: true,
@@ -134,6 +135,7 @@ void main() {
       });
 
       final cfg = mockServer.config(passphrase: 'WorkerVaultPass!2026');
+      final session = S3NomiSession(config: cfg);
       // 3 missing/unreadable files followed by 1 valid file
       final workerArgs = DirectoryUploadWorkerArgs(
         sendPort: receivePort.sendPort,
@@ -142,7 +144,7 @@ void main() {
         bucket: cfg.bucket,
         accessKey: cfg.accessKey,
         secretKey: cfg.secretKey,
-        passphrase: 'WorkerVaultPass!2026',
+        derivedKey: Uint8List.fromList(session.deriveVaultKey()),
         filePaths: [
           '${tempDir.path}/non_existent_1.txt',
           '${tempDir.path}/non_existent_2.txt',
@@ -213,6 +215,7 @@ void main() {
       });
 
       final cfg = mockServer.config(passphrase: 'WorkerVaultPass!2026');
+      final session = S3NomiSession(config: cfg);
       final workerArgs = DirectoryUploadWorkerArgs(
         sendPort: receivePort.sendPort,
         endpoint: cfg.endpoint,
@@ -220,7 +223,7 @@ void main() {
         bucket: cfg.bucket,
         accessKey: cfg.accessKey,
         secretKey: cfg.secretKey,
-        passphrase: 'WorkerVaultPass!2026',
+        derivedKey: Uint8List.fromList(session.deriveVaultKey()),
         filePaths: paths,
         fileKeys: keys,
         emptyFolderKeys: ['batch_folder/empty_sub/'],
@@ -656,7 +659,7 @@ void main() {
     });
 
     test('S3NomiSession.addObject deduplicates re-uploaded keys and updates quota accurately', () {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final session = S3NomiSession(config: mockServer.config());
       session.addObject(
         item: ObjectMetadata(
           key: 'folder/report.txt',
@@ -724,7 +727,9 @@ void main() {
     });
 
     testWidgets('UploadDialog rejects encryption and random generation when vault passphrase is empty', (tester) async {
-      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      final session = S3NomiSession(
+        config: mockServer.config(passphrase: '   '),
+      );
       ObjectMetadata? uploadedItem;
 
       await tester.pumpWidget(
@@ -733,7 +738,6 @@ void main() {
             body: UploadDialog(
               bucket: 'test-bucket',
               session: session,
-              passphrase: '   ',
               onUploaded: (item) => uploadedItem = item,
             ),
           ),
@@ -772,7 +776,7 @@ void main() {
       expect(uploadedItem, isNull);
     });
 
-    test('DirectoryUploadWorkerArgs strips cleartext passphrase and worker isolate encrypts with pre-derived 32-byte key', () async {
+    test('DirectoryUploadWorkerArgs carries only pre-derived 32-byte key with zero cleartext passphrase field', () async {
       final tempDir = Directory.systemTemp.createTempSync('s3nomi_derived_key_worker_');
       addTearDown(() {
         if (tempDir.existsSync()) {
@@ -812,26 +816,14 @@ void main() {
         isFastMode: false,
       );
 
-      // Cleartext passphrase must NEVER be retained on DirectoryUploadWorkerArgs
-      expect(workerArgs.passphrase, isEmpty);
       expect(workerArgs.derivedKey, isNotNull);
       expect(workerArgs.derivedKey!.length, equals(32));
+      expect(workerArgs.derivedKey, equals(derivedVaultKey));
 
-      // Also verify legacy constructor fallback derives 32-byte key and clears passphrase
-      final fallbackArgs = DirectoryUploadWorkerArgs(
-        sendPort: receivePort.sendPort,
-        endpoint: cfg.endpoint,
-        tenant: cfg.tenant,
-        bucket: cfg.bucket,
-        accessKey: cfg.accessKey,
-        secretKey: cfg.secretKey,
-        passphrase: 'ParentMasterPassphrase!2026',
-        filePaths: const [],
-        fileKeys: const [],
-        isFastMode: true,
-      );
-      expect(fallbackArgs.passphrase, isEmpty);
-      expect(fallbackArgs.derivedKey, equals(derivedVaultKey));
+      final modelsSource = File('lib/src/models/folder_transfer_models.dart').readAsStringSync();
+      expect(modelsSource, isNot(contains('final String passphrase')));
+      final dialogSource = File('lib/src/views/upload_dialog.dart').readAsStringSync();
+      expect(dialogSource, isNot(contains('final String? passphrase')));
 
       final isolate = await Isolate.spawn(
         directoryUploadWorkerEntryPoint,
