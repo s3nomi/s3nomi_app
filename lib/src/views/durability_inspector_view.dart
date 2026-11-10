@@ -2,18 +2,59 @@ import 'package:flutter/material.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
 
-class DurabilityInspectorView extends StatelessWidget {
+class DurabilityInspectorView extends StatefulWidget {
   final ObjectMetadata? item;
   final VoidCallback onBack;
+  final FocusNode? returnFocusNode;
 
   const DurabilityInspectorView({
     super.key,
     required this.item,
     required this.onBack,
+    this.returnFocusNode,
   });
 
   @override
+  State<DurabilityInspectorView> createState() => _DurabilityInspectorViewState();
+}
+
+class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
+  final FocusNode _backButtonFocusNode = FocusNode(debugLabel: 'btn_back_durability');
+  FocusNode? _previousFocusNode;
+
+  @override
+  void initState() {
+    super.initState();
+    _previousFocusNode = widget.returnFocusNode ??
+        AppAccessibility.consumeTriggerFocus() ??
+        FocusManager.instance.primaryFocus;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _backButtonFocusNode.canRequestFocus) {
+        _backButtonFocusNode.requestFocus();
+      }
+    });
+  }
+
+  void _handleBack({bool announce = false}) {
+    if (announce && mounted) {
+      AppAccessibility.announce(context, 'Returning to bucket explorer');
+    }
+    widget.onBack();
+    AppAccessibility.restoreFocus(widget.returnFocusNode, _previousFocusNode);
+  }
+
+  @override
+  void dispose() {
+    final returnNode = widget.returnFocusNode;
+    final prevNode = _previousFocusNode;
+    _backButtonFocusNode.dispose();
+    super.dispose();
+    AppAccessibility.restoreFocus(returnNode, prevNode);
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final item = widget.item;
     if (item == null) {
       return SingleChildScrollView(
         key: const Key('view_durability_inspector'),
@@ -26,18 +67,19 @@ class DurabilityInspectorView extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    Semantics(
-                      key: const Key('btn_back_durability'),
-                      button: true,
-                      label: 'Back to bucket explorer view',
-                      child: IconButton(
-                        icon: const Icon(Icons.arrow_back),
-                        tooltip: 'Back to bucket explorer',
-                        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                        onPressed: () {
-                          AppAccessibility.announce(context, 'Returning to bucket explorer');
-                          onBack();
-                        },
+                    Focus(
+                      skipTraversal: true,
+                      child: Semantics(
+                        key: const Key('btn_back_durability'),
+                        button: true,
+                        label: 'Back to bucket explorer view',
+                        child: IconButton(
+                          focusNode: _backButtonFocusNode,
+                          icon: const Icon(Icons.arrow_back),
+                          tooltip: 'Back to bucket explorer',
+                          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                          onPressed: () => _handleBack(announce: true),
+                        ),
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -84,7 +126,7 @@ class DurabilityInspectorView extends StatelessWidget {
                               tapTargetSize: MaterialTapTargetSize.padded,
                               minimumSize: const Size(48, 48),
                             ),
-                            onPressed: onBack,
+                            onPressed: _handleBack,
                             icon: const Icon(Icons.folder_open),
                             label: const Text('Return to Storage Explorer'),
                           ),
@@ -100,7 +142,7 @@ class DurabilityInspectorView extends StatelessWidget {
       );
     }
 
-    final currentItem = item!;
+    final currentItem = item;
     final trimmedDataMap = currentItem.dataMap.trim();
     final isCommitted = trimmedDataMap.startsWith('autonomi://') &&
         trimmedDataMap.length > 'autonomi://'.length &&
@@ -129,18 +171,19 @@ class DurabilityInspectorView extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  Semantics(
-                    key: const Key('btn_back_durability'),
-                    button: true,
-                    label: 'Back to bucket explorer view',
-                    child: IconButton(
-                      icon: const Icon(Icons.arrow_back),
-                      tooltip: 'Back to bucket explorer',
-                      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                      onPressed: () {
-                        AppAccessibility.announce(context, 'Returning to bucket explorer');
-                        onBack();
-                      },
+                  Focus(
+                    skipTraversal: true,
+                    child: Semantics(
+                      key: const Key('btn_back_durability'),
+                      button: true,
+                      label: 'Back to bucket explorer view',
+                      child: IconButton(
+                        focusNode: _backButtonFocusNode,
+                        icon: const Icon(Icons.arrow_back),
+                        tooltip: 'Back to bucket explorer',
+                        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                        onPressed: () => _handleBack(announce: true),
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),

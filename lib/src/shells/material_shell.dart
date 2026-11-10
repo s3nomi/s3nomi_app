@@ -28,6 +28,7 @@ class _MaterialShellState extends State<MaterialShell> {
   ObjectMetadata? _inspectingItem;
   String? _drmFilePath;
   String? _drmTitle;
+  final FocusNode _settingsButtonFocusNode = FocusNode(debugLabel: 'open_settings_button');
 
   void _openSettings(BuildContext context) {
     showAdaptiveSettingsSheet(
@@ -35,6 +36,7 @@ class _MaterialShellState extends State<MaterialShell> {
       session: widget.session,
       onThemeChanged: widget.onThemeChanged,
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      returnFocusNode: _settingsButtonFocusNode,
     );
   }
 
@@ -56,6 +58,12 @@ class _MaterialShellState extends State<MaterialShell> {
   void initState() {
     super.initState();
     _selectedBucket = widget.session.currentBucket();
+  }
+
+  @override
+  void dispose() {
+    _settingsButtonFocusNode.dispose();
+    super.dispose();
   }
 
   void _onNavigationSelect(BuildContext context, int index) {
@@ -107,6 +115,7 @@ class _MaterialShellState extends State<MaterialShell> {
               BucketExplorerView(
                 key: ValueKey('explorer_${_selectedBucket}_$_connectionRevision'),
                 session: widget.session,
+                isActive: _inspectingItem == null && _currentIndex == 1,
                 selectedBucket: _selectedBucket.isNotEmpty ? _selectedBucket : null,
                 onBucketsUpdated: () {
                   if (mounted) {
@@ -189,11 +198,15 @@ class _MaterialShellState extends State<MaterialShell> {
                     ),
                   ),
                 ),
-                IconButton(
-                  key: const Key('open_settings_button'),
-                  tooltip: 'Settings & Appearance',
-                  icon: const Icon(Icons.settings),
-                  onPressed: () => _openSettings(homeContext),
+                Focus(
+                  skipTraversal: true,
+                  child: IconButton(
+                    key: const Key('open_settings_button'),
+                    focusNode: _settingsButtonFocusNode,
+                    tooltip: 'Settings & Appearance',
+                    icon: const Icon(Icons.settings),
+                    onPressed: () => _openSettings(homeContext),
+                  ),
                 ),
                 const SizedBox(width: 8),
               ],

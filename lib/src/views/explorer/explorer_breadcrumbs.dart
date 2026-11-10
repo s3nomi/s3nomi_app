@@ -12,6 +12,8 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
   final VoidCallback onNavigateUp;
   final ValueChanged<String> onNavigateToPrefix;
   final VoidCallback onNewFolder;
+  final FocusNode? upButtonFocusNode;
+  final FocusNode? newFolderFocusNode;
 
   const ExplorerBreadcrumbBar({
     super.key,
@@ -22,6 +24,8 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
     required this.onNavigateUp,
     required this.onNavigateToPrefix,
     required this.onNewFolder,
+    this.upButtonFocusNode,
+    this.newFolderFocusNode,
   });
 
   @override
@@ -65,6 +69,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
     if (isCupertino) {
       upButton = cupertino.CupertinoButton(
         key: const Key('btn_navigate_up'),
+        focusNode: upButtonFocusNode,
         padding: EdgeInsets.zero,
         minimumSize: const Size(36, 36),
         onPressed: onNavigateUp,
@@ -73,18 +78,24 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
     } else if (isFluent) {
       upButton = fluent.IconButton(
         key: const Key('btn_navigate_up'),
+        focusNode: upButtonFocusNode,
         icon: const Icon(fluent.FluentIcons.up, size: 14),
         onPressed: onNavigateUp,
       );
     } else {
       upButton = IconButton(
         key: const Key('btn_navigate_up'),
+        focusNode: upButtonFocusNode,
         icon: const Icon(Icons.arrow_upward, size: 20),
         tooltip: 'Up to parent folder',
         constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
         onPressed: onNavigateUp,
       );
     }
+    upButton = Focus(
+      skipTraversal: true,
+      child: upButton,
+    );
 
     final rootIcon = isCupertino
         ? Icon(cupertino.CupertinoIcons.archivebox, size: 18, color: cupertino.CupertinoColors.activeBlue)
@@ -102,6 +113,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
     if (isCupertino) {
       newFolderButton = cupertino.CupertinoButton(
         key: const Key('btn_new_folder'),
+        focusNode: newFolderFocusNode,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         color: isDark ? const Color(0xFF2C2C2E) : const Color(0xFFD1D1D6),
         borderRadius: BorderRadius.circular(8),
@@ -130,6 +142,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
     } else if (isFluent) {
       newFolderButton = fluent.Button(
         key: const Key('btn_new_folder'),
+        focusNode: newFolderFocusNode,
         onPressed: onNewFolder,
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -143,6 +156,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
     } else {
       newFolderButton = OutlinedButton.icon(
         key: const Key('btn_new_folder'),
+        focusNode: newFolderFocusNode,
         style: OutlinedButton.styleFrom(
           minimumSize: const Size(120, 36),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -152,6 +166,10 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
         label: const Text('New Folder'),
       );
     }
+    newFolderButton = Focus(
+      skipTraversal: true,
+      child: newFolderButton,
+    );
 
     final seenSegmentNames = <String>{};
 

@@ -42,11 +42,18 @@ class _FluentShellState extends State<FluentShell> {
   ObjectMetadata? _inspectingItem;
   String? _drmFilePath;
   String? _drmTitle;
+  final FocusNode _settingsButtonFocusNode = FocusNode(debugLabel: 'open_settings_button');
 
   @override
   void initState() {
     super.initState();
     _selectedBucket = widget.session.currentBucket();
+  }
+
+  @override
+  void dispose() {
+    _settingsButtonFocusNode.dispose();
+    super.dispose();
   }
 
   void _openSettings(BuildContext context) {
@@ -56,6 +63,7 @@ class _FluentShellState extends State<FluentShell> {
       onThemeChanged: widget.onThemeChanged,
       backgroundColor: FluentTheme.of(context).scaffoldBackgroundColor,
       isFluent: true,
+      returnFocusNode: _settingsButtonFocusNode,
     );
   }
 
@@ -122,10 +130,14 @@ class _FluentShellState extends State<FluentShell> {
                         ),
                       ),
                       const SizedBox(width: 8),
-                      IconButton(
-                        key: const Key('open_settings_button'),
-                        icon: const Icon(FluentIcons.settings, size: 18),
-                        onPressed: () => _openSettings(homeContext),
+                      Focus(
+                        skipTraversal: true,
+                        child: IconButton(
+                          key: const Key('open_settings_button'),
+                          focusNode: _settingsButtonFocusNode,
+                          icon: const Icon(FluentIcons.settings, size: 18),
+                          onPressed: () => _openSettings(homeContext),
+                        ),
                       ),
                     ],
                   ),
@@ -177,6 +189,7 @@ class _FluentShellState extends State<FluentShell> {
                             BucketExplorerView(
                               key: ValueKey('explorer_${_selectedBucket}_$_connectionRevision'),
                               session: widget.session,
+                              isActive: _inspectingItem == null && _currentIndex == 1,
                               selectedBucket: _selectedBucket.isNotEmpty ? _selectedBucket : null,
                               onBucketsUpdated: () {
                                 if (mounted) {

@@ -39,6 +39,7 @@ class _CupertinoShellState extends State<CupertinoShell> {
   ObjectMetadata? _inspectingItem;
   String? _drmFilePath;
   String? _drmTitle;
+  final FocusNode _settingsButtonFocusNode = FocusNode(debugLabel: 'open_settings_button');
 
   void _openSettings(BuildContext context) {
     showAdaptiveSettingsSheet(
@@ -47,6 +48,7 @@ class _CupertinoShellState extends State<CupertinoShell> {
       onThemeChanged: widget.onThemeChanged,
       backgroundColor: CupertinoTheme.of(context).scaffoldBackgroundColor,
       isCupertino: true,
+      returnFocusNode: _settingsButtonFocusNode,
     );
   }
 
@@ -57,6 +59,12 @@ class _CupertinoShellState extends State<CupertinoShell> {
   void initState() {
     super.initState();
     _selectedBucket = widget.session.currentBucket();
+  }
+
+  @override
+  void dispose() {
+    _settingsButtonFocusNode.dispose();
+    super.dispose();
   }
 
   void _onNavigationSelect(BuildContext context, int index) {
@@ -123,6 +131,7 @@ class _CupertinoShellState extends State<CupertinoShell> {
                     BucketExplorerView(
                       key: ValueKey('explorer_${_selectedBucket}_$_connectionRevision'),
                       session: widget.session,
+                      isActive: _inspectingItem == null && _currentIndex == 1,
                       selectedBucket: _selectedBucket.isNotEmpty ? _selectedBucket : null,
                       onBucketsUpdated: () {
                         if (mounted) {
@@ -202,11 +211,15 @@ class _CupertinoShellState extends State<CupertinoShell> {
                         ),
                       ),
                       const SizedBox(width: 6),
-                      CupertinoButton(
-                        key: const Key('open_settings_button'),
-                        padding: EdgeInsets.zero,
-                        onPressed: () => _openSettings(homeContext),
-                        child: const Icon(CupertinoIcons.settings, size: 22),
+                      Focus(
+                        skipTraversal: true,
+                        child: CupertinoButton(
+                          key: const Key('open_settings_button'),
+                          focusNode: _settingsButtonFocusNode,
+                          padding: EdgeInsets.zero,
+                          onPressed: () => _openSettings(homeContext),
+                          child: const Icon(CupertinoIcons.settings, size: 22),
+                        ),
                       ),
                     ],
                   ),

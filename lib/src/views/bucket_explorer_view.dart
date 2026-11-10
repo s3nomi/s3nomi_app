@@ -7,6 +7,7 @@ import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/cupertino.dart' as cupertino;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
@@ -26,6 +27,17 @@ export 'explorer/transfer_folder_tiles.dart';
 
 typedef BucketExplorerView = StorageExplorerView;
 
+class ExplorerNavigateUpIntent extends Intent {
+  const ExplorerNavigateUpIntent();
+}
+
+class ExplorerDeleteFocusedIntent extends Intent {
+  const ExplorerDeleteFocusedIntent();
+}
+
+class ExplorerRefreshIntent extends Intent {
+  const ExplorerRefreshIntent();
+}
 
 class StorageExplorerView extends StatefulWidget {
   final S3NomiSession session;
@@ -34,6 +46,7 @@ class StorageExplorerView extends StatefulWidget {
   final Future<String?> Function()? onPickDirectory;
   final String? selectedBucket;
   final VoidCallback? onBucketsUpdated;
+  final bool isActive;
 
   const StorageExplorerView({
     super.key,
@@ -43,6 +56,7 @@ class StorageExplorerView extends StatefulWidget {
     this.onPickDirectory,
     this.selectedBucket,
     this.onBucketsUpdated,
+    this.isActive = true,
   });
 
   @override
@@ -50,6 +64,8 @@ class StorageExplorerView extends StatefulWidget {
 }
 
 class _StorageExplorerViewState extends State<StorageExplorerView> {
+  static final Map<int, String> _pendingRestoreObjectKeyBySession = {};
+
   List<String> _buckets = [];
   List<String> _subfolders = [];
   List<ObjectMetadata> _files = [];
@@ -69,14 +85,132 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   int _syncGeneration = 0;
   String? _gatewaySyncError;
 
+  final FocusNode _explorerFocusNode = FocusNode(debugLabel: 'storage_explorer');
+  final FocusNode _fabUploadFocusNode = FocusNode(debugLabel: 'fab_upload');
+  final FocusNode _newFolderFocusNode = FocusNode(debugLabel: 'btn_new_folder');
+  final FocusNode _upButtonFocusNode = FocusNode(debugLabel: 'btn_navigate_up');
+  final FocusNode _refreshButtonFocusNode = FocusNode(debugLabel: 'btn_refresh_objects');
+  final FocusNode _fastModeFocusNode = FocusNode(debugLabel: 'btn_toggle_fast_mode');
+  final Map<String, FocusNode> _folderScopeFocusNodes = {};
+  final Map<String, FocusNode> _folderTileFocusNodes = {};
+  final Map<String, FocusNode> _folderOptionsFocusNodes = {};
+  final Map<String, FocusNode> _objectScopeFocusNodes = {};
+  final Map<String, FocusNode> _objectTileFocusNodes = {};
+  final Map<String, FocusNode> _objectOptionsFocusNodes = {};
+  FocusNode? _lastTriggerFocusNode;
+  String? _focusedFolderPrefix;
+  String? _focusedObjectKey;
+
   AppDesignSystem get _activeDesignSystem =>
       widget.session.activeDesignSystem(osName: defaultTargetPlatform.name);
   bool get _isCupertino => _activeDesignSystem == AppDesignSystem.cupertino;
   bool get _isFluent => _activeDesignSystem == AppDesignSystem.fluent;
 
+  FocusNode _getFolderScopeFocusNode(String folder) {
+    return _folderScopeFocusNodes.putIfAbsent(folder, () {
+      final node = FocusNode(debugLabel: 'scope_folder_$folder');
+      node.addListener(() {
+        if (node.hasFocus) {
+          _focusedFolderPrefix = folder;
+          _focusedObjectKey = null;
+        }
+      });
+      return node;
+    });
+  }
+
+  FocusNode _getFolderTileFocusNode(String folder) {
+    return _folderTileFocusNodes.putIfAbsent(folder, () {
+      final node = FocusNode(debugLabel: 'tile_folder_$folder');
+      node.addListener(() {
+        if (node.hasFocus) {
+          _focusedFolderPrefix = folder;
+          _focusedObjectKey = null;
+        }
+      });
+      return node;
+    });
+  }
+
+  FocusNode _getFolderOptionsFocusNode(String folder) {
+    return _folderOptionsFocusNodes.putIfAbsent(folder, () {
+      final node = FocusNode(debugLabel: 'btn_folder_options_$folder');
+      node.addListener(() {
+        if (node.hasFocus) {
+          _focusedFolderPrefix = folder;
+          _focusedObjectKey = null;
+        }
+      });
+      return node;
+    });
+  }
+
+  FocusNode _getObjectScopeFocusNode(String key) {
+    return _objectScopeFocusNodes.putIfAbsent(key, () {
+      final node = FocusNode(debugLabel: 'scope_object_$key');
+      node.addListener(() {
+        if (node.hasFocus) {
+          _focusedObjectKey = key;
+          _focusedFolderPrefix = null;
+        }
+      });
+      return node;
+    });
+  }
+
+  FocusNode _getObjectTileFocusNode(String key) {
+    return _objectTileFocusNodes.putIfAbsent(key, () {
+      final node = FocusNode(debugLabel: 'tile_object_$key');
+      node.addListener(() {
+        if (node.hasFocus) {
+          _focusedObjectKey = key;
+          _focusedFolderPrefix = null;
+        }
+      });
+      return node;
+    });
+  }
+
+  FocusNode _getObjectOptionsFocusNode(String key) {
+    return _objectOptionsFocusNodes.putIfAbsent(key, () {
+      final node = FocusNode(debugLabel: 'btn_object_options_$key');
+      node.addListener(() {
+        if (node.hasFocus) {
+          _focusedObjectKey = key;
+          _focusedFolderPrefix = null;
+        }
+      });
+      return node;
+    });
+  }
+
+  void _restorePendingTriggerFocus() {
+    if (!widget.isActive) return;
+    final sessionId = identityHashCode(widget.session);
+    final pendingKey = _pendingRestoreObjectKeyBySession.remove(sessionId);
+    FocusNode? target = _lastTriggerFocusNode;
+    if (pendingKey != null) {
+      target = _objectOptionsFocusNodes[pendingKey] ??
+          _objectTileFocusNodes[pendingKey] ??
+          target;
+    }
+    _lastTriggerFocusNode = null;
+    AppAccessibility.restoreFocus(target, _explorerFocusNode);
+  }
+
+  void _disposeMapFocusNodes(Map<String, FocusNode> map) {
+    for (final node in map.values) {
+      node.dispose();
+    }
+    map.clear();
+  }
+
   @override
   void didUpdateWidget(StorageExplorerView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!oldWidget.isActive && widget.isActive) {
+      _restorePendingTriggerFocus();
+    }
     if (widget.selectedBucket != null && widget.selectedBucket != _selectedBucket) {
       for (final cancel in List<VoidCallback>.from(_activeTransferCancels)) {
         cancel();
@@ -99,6 +233,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       }
       _selectedBucket = widget.selectedBucket!;
       _currentPrefix = '';
+      _focusedFolderPrefix = null;
+      _focusedObjectKey = null;
       _gatewaySyncError = null;
       _loadStateFromRust();
     }
@@ -116,6 +252,16 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     _loadStateFromRust();
     _datamapPollingTimer = Timer.periodic(const Duration(minutes: 1), (_) {
       _pollDatamapsFromGateway();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !widget.isActive) return;
+      final sessionId = identityHashCode(widget.session);
+      if (_pendingRestoreObjectKeyBySession.containsKey(sessionId) ||
+          _lastTriggerFocusNode != null) {
+        _restorePendingTriggerFocus();
+      } else if (!_explorerFocusNode.hasFocus) {
+        AppAccessibility.restoreFocus(_explorerFocusNode);
+      }
     });
   }
 
@@ -138,6 +284,18 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     _deletingFolders.clear();
     _scanningFolders.clear();
     _inFlightDownloadKeys.clear();
+    _explorerFocusNode.dispose();
+    _fabUploadFocusNode.dispose();
+    _newFolderFocusNode.dispose();
+    _upButtonFocusNode.dispose();
+    _refreshButtonFocusNode.dispose();
+    _fastModeFocusNode.dispose();
+    _disposeMapFocusNodes(_folderScopeFocusNodes);
+    _disposeMapFocusNodes(_folderTileFocusNodes);
+    _disposeMapFocusNodes(_folderOptionsFocusNodes);
+    _disposeMapFocusNodes(_objectScopeFocusNodes);
+    _disposeMapFocusNodes(_objectTileFocusNodes);
+    _disposeMapFocusNodes(_objectOptionsFocusNodes);
     super.dispose();
   }
 
@@ -293,17 +451,24 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   void _navigateIntoFolder(String folder) {
+    _focusedFolderPrefix = null;
+    _focusedObjectKey = null;
     setState(() {
       _currentPrefix = folder;
     });
     _loadStateFromRust(syncGateway: false);
     if (mounted) {
       AppAccessibility.announce(context, 'Navigated into folder $folder');
+      if (widget.isActive) {
+        AppAccessibility.restoreFocus(_explorerFocusNode);
+      }
     }
   }
 
   void _navigateUp() {
     if (_currentPrefix.isEmpty) return;
+    _focusedFolderPrefix = null;
+    _focusedObjectKey = null;
     String stripped = _currentPrefix.endsWith('/')
         ? _currentPrefix.substring(0, _currentPrefix.length - 1)
         : _currentPrefix;
@@ -318,10 +483,15 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         context,
         parentPrefix.isEmpty ? 'Navigated up to root' : 'Navigated up to $parentPrefix',
       );
+      if (widget.isActive) {
+        AppAccessibility.restoreFocus(_explorerFocusNode);
+      }
     }
   }
 
   void _navigateToPrefix(String prefix) {
+    _focusedFolderPrefix = null;
+    _focusedObjectKey = null;
     setState(() {
       _currentPrefix = prefix;
     });
@@ -331,6 +501,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         context,
         prefix.isEmpty ? 'Navigated to bucket root' : 'Navigated to $prefix',
       );
+      if (widget.isActive) {
+        AppAccessibility.restoreFocus(_explorerFocusNode);
+      }
     }
   }
 
@@ -339,16 +512,22 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       widget.onOpenCodeVault!(filePath: filePath, title: title);
       return;
     }
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (ctx) => SecureCodeView(
-          session: widget.session,
-          initialFilePath: filePath,
-          customTitle: title,
-          onBack: () => Navigator.of(ctx).pop(),
-        ),
-      ),
-    );
+    Navigator.of(context)
+        .push(
+          MaterialPageRoute(
+            builder: (ctx) => SecureCodeView(
+              session: widget.session,
+              initialFilePath: filePath,
+              customTitle: title,
+              onBack: () => Navigator.of(ctx).pop(),
+            ),
+          ),
+        )
+        .whenComplete(() {
+          if (mounted) {
+            _restorePendingTriggerFocus();
+          }
+        });
   }
 
   void _previewObjectSecureDrm(ObjectMetadata item) {
@@ -359,11 +538,13 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   void _showNewFolderDialog() {
+    _lastTriggerFocusNode = _newFolderFocusNode;
     showExplorerNewFolderDialog(
       context: context,
       isCupertino: _isCupertino,
       isFluent: _isFluent,
       currentPrefix: _currentPrefix,
+      returnFocusNode: _newFolderFocusNode,
       onFolderConfirmed: (fullPath) => _startSyncFolderUpload(fullPath),
     );
   }
@@ -630,12 +811,14 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   void _showUploadDialog() {
+    _lastTriggerFocusNode = _fabUploadFocusNode;
     showDialog(
       context: context,
       builder: (ctx) => UploadDialog(
         session: widget.session,
         bucket: _selectedBucket,
         prefix: _currentPrefix,
+        returnFocusNode: _fabUploadFocusNode,
         onUploaded: (newItem) {
           try {
             _loadStateFromRust();
@@ -651,7 +834,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           }
         },
       ),
-    );
+    ).whenComplete(() {
+      if (mounted) {
+        AppAccessibility.restoreFocus(_fabUploadFocusNode, _explorerFocusNode);
+      }
+    });
   }
 
   Future<ObjectMetadata> _uploadBytes(String targetKey, Uint8List rawBytes, {bool? isSync}) async {
@@ -1277,121 +1464,137 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   void _openUploadPickerMenu() {
+    _lastTriggerFocusNode = _fabUploadFocusNode;
     final title = 'Upload to ${_currentPrefix.isEmpty ? _selectedBucket : "$_selectedBucket/$_currentPrefix"}';
+    bool openingSubDialog = false;
 
     if (_isCupertino) {
-      cupertino.showCupertinoModalPopup(
-        context: context,
-        builder: (ctx) => cupertino.CupertinoActionSheet(
-          key: const Key('sheet_upload_picker'),
-          title: Text(title, style: const TextStyle(fontFamily: '.SF Pro Text', fontWeight: FontWeight.bold)),
-          message: const Text('Select items to upload or launch Cryptographic Payload Studio'),
-          actions: [
-            cupertino.CupertinoActionSheetAction(
-              key: const Key('btn_pick_files'),
-              onPressed: () {
-                Navigator.of(ctx).pop();
-                _pickFiles();
-              },
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: const [
-                  Icon(cupertino.CupertinoIcons.doc, size: 20, color: cupertino.CupertinoColors.activeBlue),
-                  SizedBox(width: 8),
-                  Text('Upload File(s)'),
-                ],
+      cupertino
+          .showCupertinoModalPopup(
+            context: context,
+            builder: (ctx) => cupertino.CupertinoActionSheet(
+              key: const Key('sheet_upload_picker'),
+              title: Text(title, style: const TextStyle(fontFamily: '.SF Pro Text', fontWeight: FontWeight.bold)),
+              message: const Text('Select items to upload or launch Cryptographic Payload Studio'),
+              actions: [
+                cupertino.CupertinoActionSheetAction(
+                  key: const Key('btn_pick_files'),
+                  onPressed: () {
+                    Navigator.of(ctx).pop();
+                    _pickFiles();
+                  },
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: const [
+                      Icon(cupertino.CupertinoIcons.doc, size: 20, color: cupertino.CupertinoColors.activeBlue),
+                      SizedBox(width: 8),
+                      Text('Upload File(s)'),
+                    ],
+                  ),
+                ),
+                cupertino.CupertinoActionSheetAction(
+                  key: const Key('btn_pick_folder'),
+                  onPressed: () {
+                    Navigator.of(ctx).pop();
+                    _pickFolder();
+                  },
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: const [
+                      Icon(cupertino.CupertinoIcons.folder, size: 20, color: cupertino.CupertinoColors.systemYellow),
+                      SizedBox(width: 8),
+                      Text('Upload Folder'),
+                    ],
+                  ),
+                ),
+                cupertino.CupertinoActionSheetAction(
+                  key: const Key('btn_open_custom_payload'),
+                  onPressed: () {
+                    openingSubDialog = true;
+                    Navigator.of(ctx).pop();
+                    _showUploadDialog();
+                  },
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: const [
+                      Icon(cupertino.CupertinoIcons.shield, size: 20, color: cupertino.CupertinoColors.systemTeal),
+                      SizedBox(width: 8),
+                      Text('Cryptographic Payload Studio'),
+                    ],
+                  ),
+                ),
+              ],
+              cancelButton: cupertino.CupertinoActionSheetAction(
+                isDestructiveAction: true,
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('Cancel'),
               ),
             ),
-            cupertino.CupertinoActionSheetAction(
-              key: const Key('btn_pick_folder'),
-              onPressed: () {
-                Navigator.of(ctx).pop();
-                _pickFolder();
-              },
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: const [
-                  Icon(cupertino.CupertinoIcons.folder, size: 20, color: cupertino.CupertinoColors.systemYellow),
-                  SizedBox(width: 8),
-                  Text('Upload Folder'),
-                ],
-              ),
-            ),
-            cupertino.CupertinoActionSheetAction(
-              key: const Key('btn_open_custom_payload'),
-              onPressed: () {
-                Navigator.of(ctx).pop();
-                _showUploadDialog();
-              },
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: const [
-                  Icon(cupertino.CupertinoIcons.shield, size: 20, color: cupertino.CupertinoColors.systemTeal),
-                  SizedBox(width: 8),
-                  Text('Cryptographic Payload Studio'),
-                ],
-              ),
-            ),
-          ],
-          cancelButton: cupertino.CupertinoActionSheetAction(
-            isDestructiveAction: true,
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
-          ),
-        ),
-      );
+          )
+          .whenComplete(() {
+            if (!openingSubDialog && mounted) {
+              AppAccessibility.restoreFocus(_fabUploadFocusNode, _explorerFocusNode);
+            }
+          });
       return;
     }
 
     if (_isFluent) {
-      fluent.showDialog(
-        context: context,
-        builder: (ctx) => fluent.ContentDialog(
-          key: const Key('sheet_upload_picker'),
-          title: Text(title, style: const TextStyle(fontFamily: 'Segoe UI', fontWeight: FontWeight.bold)),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              fluent.ListTile(
-                key: const Key('btn_pick_files'),
-                leading: const Icon(fluent.FluentIcons.page, color: Colors.blueAccent),
-                title: const Text('Upload File(s)'),
-                subtitle: const Text('Pick one or more files from your device to upload'),
-                onPressed: () {
-                  Navigator.of(ctx).pop();
-                  _pickFiles();
-                },
+      fluent
+          .showDialog(
+            context: context,
+            builder: (ctx) => fluent.ContentDialog(
+              key: const Key('sheet_upload_picker'),
+              title: Text(title, style: const TextStyle(fontFamily: 'Segoe UI', fontWeight: FontWeight.bold)),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  fluent.ListTile(
+                    key: const Key('btn_pick_files'),
+                    leading: const Icon(fluent.FluentIcons.page, color: Colors.blueAccent),
+                    title: const Text('Upload File(s)'),
+                    subtitle: const Text('Pick one or more files from your device to upload'),
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      _pickFiles();
+                    },
+                  ),
+                  fluent.ListTile(
+                    key: const Key('btn_pick_folder'),
+                    leading: const Icon(fluent.FluentIcons.folder, color: Colors.amber),
+                    title: const Text('Upload Folder'),
+                    subtitle: const Text('Pick an entire directory to upload recursively'),
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      _pickFolder();
+                    },
+                  ),
+                  fluent.ListTile(
+                    key: const Key('btn_open_custom_payload'),
+                    leading: const Icon(fluent.FluentIcons.security_group, color: Colors.teal),
+                    title: const Text('Cryptographic Payload Studio'),
+                    subtitle: const Text('Live Shannon entropy gauge, ChaCha20 encryption & slicing'),
+                    onPressed: () {
+                      openingSubDialog = true;
+                      Navigator.of(ctx).pop();
+                      _showUploadDialog();
+                    },
+                  ),
+                ],
               ),
-              fluent.ListTile(
-                key: const Key('btn_pick_folder'),
-                leading: const Icon(fluent.FluentIcons.folder, color: Colors.amber),
-                title: const Text('Upload Folder'),
-                subtitle: const Text('Pick an entire directory to upload recursively'),
-                onPressed: () {
-                  Navigator.of(ctx).pop();
-                  _pickFolder();
-                },
-              ),
-              fluent.ListTile(
-                key: const Key('btn_open_custom_payload'),
-                leading: const Icon(fluent.FluentIcons.security_group, color: Colors.teal),
-                title: const Text('Cryptographic Payload Studio'),
-                subtitle: const Text('Live Shannon entropy gauge, ChaCha20 encryption & slicing'),
-                onPressed: () {
-                  Navigator.of(ctx).pop();
-                  _showUploadDialog();
-                },
-              ),
-            ],
-          ),
-          actions: [
-            fluent.Button(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Cancel'),
+              actions: [
+                fluent.Button(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: const Text('Cancel'),
+                ),
+              ],
             ),
-          ],
-        ),
-      );
+          )
+          .whenComplete(() {
+            if (!openingSubDialog && mounted) {
+              AppAccessibility.restoreFocus(_fabUploadFocusNode, _explorerFocusNode);
+            }
+          });
       return;
     }
 
@@ -1438,6 +1641,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
               title: const Text('Cryptographic Payload Studio'),
               subtitle: const Text('Live Shannon entropy gauge, ChaCha20 encryption & slicing'),
               onTap: () {
+                openingSubDialog = true;
                 Navigator.of(ctx).pop();
                 _showUploadDialog();
               },
@@ -1445,7 +1649,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           ],
         ),
       ),
-    );
+    ).whenComplete(() {
+      if (!openingSubDialog && mounted) {
+        AppAccessibility.restoreFocus(_fabUploadFocusNode, _explorerFocusNode);
+      }
+    });
   }
 
   Future<void> _downloadObject(String key) async {
@@ -1749,8 +1957,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   Future<void> _showFolderContextMenu(
     BuildContext context,
     Offset globalPosition,
-    String folder,
-  ) async {
+    String folder, {
+    FocusNode? returnFocusNode,
+  }) async {
+    final triggerNode = returnFocusNode ?? _getFolderOptionsFocusNode(folder);
+    _lastTriggerFocusNode = triggerNode;
     final overlay = Overlay.maybeOf(context)?.context.findRenderObject() as RenderBox?;
     final position = overlay != null
         ? RelativeRect.fromRect(
@@ -1820,7 +2031,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       ],
     );
 
-    if (!mounted || selectedValue == null) return;
+    if (!mounted) return;
+    if (selectedValue == null) {
+      AppAccessibility.restoreFocus(triggerNode, _explorerFocusNode);
+      return;
+    }
 
     switch (selectedValue) {
       case 'open':
@@ -1828,12 +2043,12 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         break;
       case 'download':
         await _downloadFolder(folder);
+        if (mounted) {
+          AppAccessibility.restoreFocus(triggerNode, _explorerFocusNode);
+        }
         break;
       case 'delete':
-        final confirmed = await _confirmDeleteFolderDialog(folder);
-        if (confirmed) {
-          await _deleteFolder(folder);
-        }
+        await _promptAndDeleteFolder(folder, returnFocusNode: triggerNode);
         break;
     }
   }
@@ -1842,8 +2057,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     BuildContext context,
     Offset globalPosition,
     int idx,
-    ObjectMetadata item,
-  ) async {
+    ObjectMetadata item, {
+    FocusNode? returnFocusNode,
+  }) async {
+    final triggerNode = returnFocusNode ?? _getObjectOptionsFocusNode(item.key);
+    _lastTriggerFocusNode = triggerNode;
     final overlay = Overlay.maybeOf(context)?.context.findRenderObject() as RenderBox?;
     final position = overlay != null
         ? RelativeRect.fromRect(
@@ -1929,24 +2147,130 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       ],
     );
 
-    if (!mounted || selectedValue == null) return;
+    if (!mounted) return;
+    if (selectedValue == null) {
+      AppAccessibility.restoreFocus(triggerNode, _explorerFocusNode);
+      return;
+    }
 
     switch (selectedValue) {
       case 'download':
-        _downloadObject(item.key);
+        await _downloadObject(item.key);
+        if (mounted) {
+          AppAccessibility.restoreFocus(triggerNode, _explorerFocusNode);
+        }
         break;
       case 'preview':
+        AppAccessibility.recordTriggerFocus(triggerNode);
+        _pendingRestoreObjectKeyBySession[identityHashCode(widget.session)] = item.key;
         _previewObjectSecureDrm(item);
         break;
       case 'inspect':
+        AppAccessibility.recordTriggerFocus(triggerNode);
+        _pendingRestoreObjectKeyBySession[identityHashCode(widget.session)] = item.key;
         widget.onInspectDurability(item);
         break;
       case 'delete':
-        final confirmed = await _confirmDeleteFileDialog(item.key);
-        if (confirmed) {
-          await _deleteObject(idx);
-        }
+        await _promptAndDeleteObject(idx, item, returnFocusNode: triggerNode);
         break;
+    }
+  }
+
+  Future<void> _promptAndDeleteFolder(
+    String folder, {
+    FocusNode? returnFocusNode,
+  }) async {
+    final confirmed = await _confirmDeleteFolderDialog(folder);
+    if (!mounted) return;
+    if (confirmed) {
+      if (_focusedFolderPrefix == folder) {
+        _focusedFolderPrefix = null;
+      }
+      await _deleteFolder(folder);
+      if (mounted) {
+        AppAccessibility.restoreFocus(_explorerFocusNode);
+      }
+    } else {
+      AppAccessibility.restoreFocus(returnFocusNode, _explorerFocusNode);
+    }
+  }
+
+  Future<void> _promptAndDeleteObject(
+    int idx,
+    ObjectMetadata item, {
+    FocusNode? returnFocusNode,
+  }) async {
+    final confirmed = await _confirmDeleteFileDialog(item.key);
+    if (!mounted) return;
+    if (confirmed) {
+      if (_focusedObjectKey == item.key) {
+        _focusedObjectKey = null;
+      }
+      final currentIdx = _files.indexWhere((f) => f.key == item.key);
+      await _deleteObject(currentIdx >= 0 ? currentIdx : idx);
+      if (mounted) {
+        AppAccessibility.restoreFocus(_explorerFocusNode);
+      }
+    } else {
+      AppAccessibility.restoreFocus(returnFocusNode, _explorerFocusNode);
+    }
+  }
+
+  bool _isEditingText() {
+    final primary = FocusManager.instance.primaryFocus;
+    final ctx = primary?.context;
+    if (ctx == null) return false;
+    if (ctx.widget is EditableText) return true;
+    return ctx.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
+  void _handleRefresh() {
+    _pollDatamapsFromGateway();
+    _loadStateFromRust(syncGateway: true, showSyncErrorSnackBar: true);
+    if (mounted) {
+      AppAccessibility.announce(context, 'Storage objects refreshed');
+    }
+  }
+
+  void _handleDeleteShortcut() {
+    if (_isEditingText()) return;
+
+    String? targetFolder;
+    for (final entry in _folderScopeFocusNodes.entries) {
+      if (entry.value.hasFocus) {
+        targetFolder = entry.key;
+        break;
+      }
+    }
+    targetFolder ??= _focusedFolderPrefix;
+
+    String? targetObjectKey;
+    for (final entry in _objectScopeFocusNodes.entries) {
+      if (entry.value.hasFocus) {
+        targetObjectKey = entry.key;
+        break;
+      }
+    }
+    targetObjectKey ??= _focusedObjectKey;
+
+    if (targetObjectKey != null) {
+      final idx = _files.indexWhere((f) => f.key == targetObjectKey);
+      if (idx >= 0) {
+        final item = _files[idx];
+        _promptAndDeleteObject(
+          idx,
+          item,
+          returnFocusNode: _objectTileFocusNodes[item.key] ?? _explorerFocusNode,
+        );
+        return;
+      }
+    }
+
+    if (targetFolder != null && _subfolders.contains(targetFolder)) {
+      _promptAndDeleteFolder(
+        targetFolder,
+        returnFocusNode: _folderTileFocusNodes[targetFolder] ?? _explorerFocusNode,
+      );
     }
   }
 
@@ -2057,6 +2381,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       onNavigateUp: _navigateUp,
       onNavigateToPrefix: _navigateToPrefix,
       onNewFolder: _showNewFolderDialog,
+      upButtonFocusNode: _upButtonFocusNode,
+      newFolderFocusNode: _newFolderFocusNode,
     );
   }
 
@@ -2100,6 +2426,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     final displayName = folder.startsWith(_currentPrefix)
         ? folder.substring(_currentPrefix.length)
         : folder;
+    final folderScopeNode = _getFolderScopeFocusNode(folder);
+    final folderTileNode = _getFolderTileFocusNode(folder);
+    final folderOptionsNode = _getFolderOptionsFocusNode(folder);
 
     final folderIcon = _isCupertino
         ? const Icon(cupertino.CupertinoIcons.folder_fill, color: cupertino.CupertinoColors.systemYellow, size: 28)
@@ -2115,44 +2444,71 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
     Widget buildOptionsButton(BuildContext btnContext) {
       if (_isCupertino) {
-        return cupertino.CupertinoButton(
-          key: Key('btn_folder_options_$idx'),
-          padding: EdgeInsets.zero,
-          minimumSize: const Size(36, 36),
-          onPressed: () {
-            final box = btnContext.findRenderObject() as RenderBox?;
-            final pos = box != null
-                ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
-                : Offset.zero;
-            _showFolderContextMenu(btnContext, pos, folder);
-          },
-          child: const Icon(cupertino.CupertinoIcons.ellipsis, color: cupertino.CupertinoColors.systemGrey, size: 20),
+        return Focus(
+          skipTraversal: true,
+          child: cupertino.CupertinoButton(
+            key: Key('btn_folder_options_$idx'),
+            focusNode: folderOptionsNode,
+            padding: EdgeInsets.zero,
+            minimumSize: const Size(36, 36),
+            onPressed: () {
+              final box = btnContext.findRenderObject() as RenderBox?;
+              final pos = box != null
+                  ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
+                  : Offset.zero;
+              _showFolderContextMenu(
+                btnContext,
+                pos,
+                folder,
+                returnFocusNode: folderOptionsNode,
+              );
+            },
+            child: const Icon(cupertino.CupertinoIcons.ellipsis, color: cupertino.CupertinoColors.systemGrey, size: 20),
+          ),
         );
       } else if (_isFluent) {
-        return fluent.IconButton(
-          key: Key('btn_folder_options_$idx'),
-          icon: const Icon(fluent.FluentIcons.more, color: Colors.grey, size: 16),
-          onPressed: () {
-            final box = btnContext.findRenderObject() as RenderBox?;
-            final pos = box != null
-                ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
-                : Offset.zero;
-            _showFolderContextMenu(btnContext, pos, folder);
-          },
+        return Focus(
+          skipTraversal: true,
+          child: fluent.IconButton(
+            key: Key('btn_folder_options_$idx'),
+            focusNode: folderOptionsNode,
+            icon: const Icon(fluent.FluentIcons.more, color: Colors.grey, size: 16),
+            onPressed: () {
+              final box = btnContext.findRenderObject() as RenderBox?;
+              final pos = box != null
+                  ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
+                  : Offset.zero;
+              _showFolderContextMenu(
+                btnContext,
+                pos,
+                folder,
+                returnFocusNode: folderOptionsNode,
+              );
+            },
+          ),
         );
       } else {
-        return IconButton(
-          key: Key('btn_folder_options_$idx'),
-          icon: const Icon(Icons.more_vert, color: Colors.grey),
-          tooltip: 'Folder options',
-          constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
-          onPressed: () {
-            final box = btnContext.findRenderObject() as RenderBox?;
-            final pos = box != null
-                ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
-                : Offset.zero;
-            _showFolderContextMenu(btnContext, pos, folder);
-          },
+        return Focus(
+          skipTraversal: true,
+          child: IconButton(
+            key: Key('btn_folder_options_$idx'),
+            focusNode: folderOptionsNode,
+            icon: const Icon(Icons.more_vert, color: Colors.grey),
+            tooltip: 'Folder options',
+            constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+            onPressed: () {
+              final box = btnContext.findRenderObject() as RenderBox?;
+              final pos = box != null
+                  ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
+                  : Offset.zero;
+              _showFolderContextMenu(
+                btnContext,
+                pos,
+                folder,
+                returnFocusNode: folderOptionsNode,
+              );
+            },
+          ),
         );
       }
     }
@@ -2161,44 +2517,65 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       container: true,
       button: true,
       label: 'Folder $displayName. Tap to open folder. Right click for options.',
-      child: GestureDetector(
-        key: Key('gesture_folder_$idx'),
-        behavior: HitTestBehavior.opaque,
-        onSecondaryTapDown: (details) => _showFolderContextMenu(context, details.globalPosition, folder),
-        onLongPressStart: (details) => _showFolderContextMenu(context, details.globalPosition, folder),
-        child: ListTile(
-          key: Key('tile_folder_$idx'),
-          leading: folderIcon,
-          title: Text(
-            displayName,
-            style: TextStyle(
-              fontWeight: FontWeight.bold,
-              fontSize: 15,
-              fontFamily: _isCupertino ? '.SF Pro Text' : (_isFluent ? 'Segoe UI' : null),
-            ),
+      child: Focus(
+        focusNode: folderScopeNode,
+        skipTraversal: true,
+        onFocusChange: (hasFocus) {
+          if (hasFocus) {
+            _focusedFolderPrefix = folder;
+            _focusedObjectKey = null;
+          }
+        },
+        child: GestureDetector(
+          key: Key('gesture_folder_$idx'),
+          behavior: HitTestBehavior.opaque,
+          onSecondaryTapDown: (details) => _showFolderContextMenu(
+            context,
+            details.globalPosition,
+            folder,
+            returnFocusNode: folderTileNode,
           ),
-          subtitle: Text(
-            'Folder • S3 Path-style prefix ($folder)',
-            style: TextStyle(
-              fontSize: 12,
-              fontFamily: _isCupertino ? '.SF Pro Text' : (_isFluent ? 'Segoe UI' : null),
-            ),
+          onLongPressStart: (details) => _showFolderContextMenu(
+            context,
+            details.globalPosition,
+            folder,
+            returnFocusNode: folderTileNode,
           ),
-          onTap: () => _navigateIntoFolder(folder),
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Builder(
-                builder: (btnContext) {
-                  return Semantics(
-                    button: true,
-                    label: 'Options for folder $displayName',
-                    child: buildOptionsButton(btnContext),
-                  );
-                },
+          child: ListTile(
+            key: Key('tile_folder_$idx'),
+            focusNode: folderTileNode,
+            leading: folderIcon,
+            title: Text(
+              displayName,
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                fontSize: 15,
+                fontFamily: _isCupertino ? '.SF Pro Text' : (_isFluent ? 'Segoe UI' : null),
               ),
-              chevronIcon,
-            ],
+            ),
+            subtitle: Text(
+              'Folder • S3 Path-style prefix ($folder)',
+              style: TextStyle(
+                fontSize: 12,
+                fontFamily: _isCupertino ? '.SF Pro Text' : (_isFluent ? 'Segoe UI' : null),
+              ),
+            ),
+            onTap: () => _navigateIntoFolder(folder),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Builder(
+                  builder: (btnContext) {
+                    return Semantics(
+                      button: true,
+                      label: 'Options for folder $displayName',
+                      child: buildOptionsButton(btnContext),
+                    );
+                  },
+                ),
+                chevronIcon,
+              ],
+            ),
           ),
         ),
       ),
@@ -2209,6 +2586,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     final item = _files[idx];
     final displayName = item.getDisplayName(prefix: _currentPrefix);
     final kbSize = (item.sizeBytes.toInt() / 1024).toStringAsFixed(2);
+    final objectScopeNode = _getObjectScopeFocusNode(item.key);
+    final objectTileNode = _getObjectTileFocusNode(item.key);
+    final objectOptionsNode = _getObjectOptionsFocusNode(item.key);
     final isDark = Theme.of(context).brightness == Brightness.dark ||
         (_isCupertino &&
             cupertino.CupertinoTheme.of(context).brightness == Brightness.dark) ||
@@ -2238,44 +2618,74 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
     Widget buildOptionsButton(BuildContext btnContext) {
       if (_isCupertino) {
-        return cupertino.CupertinoButton(
-          key: Key('btn_object_options_$idx'),
-          padding: EdgeInsets.zero,
-          minimumSize: const Size(36, 36),
-          onPressed: () {
-            final box = btnContext.findRenderObject() as RenderBox?;
-            final pos = box != null
-                ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
-                : Offset.zero;
-            _showFileContextMenu(btnContext, pos, idx, item);
-          },
-          child: const Icon(cupertino.CupertinoIcons.ellipsis, color: cupertino.CupertinoColors.systemGrey, size: 20),
+        return Focus(
+          skipTraversal: true,
+          child: cupertino.CupertinoButton(
+            key: Key('btn_object_options_$idx'),
+            focusNode: objectOptionsNode,
+            padding: EdgeInsets.zero,
+            minimumSize: const Size(36, 36),
+            onPressed: () {
+              final box = btnContext.findRenderObject() as RenderBox?;
+              final pos = box != null
+                  ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
+                  : Offset.zero;
+              _showFileContextMenu(
+                btnContext,
+                pos,
+                idx,
+                item,
+                returnFocusNode: objectOptionsNode,
+              );
+            },
+            child: const Icon(cupertino.CupertinoIcons.ellipsis, color: cupertino.CupertinoColors.systemGrey, size: 20),
+          ),
         );
       } else if (_isFluent) {
-        return fluent.IconButton(
-          key: Key('btn_object_options_$idx'),
-          icon: const Icon(fluent.FluentIcons.more, color: Colors.grey, size: 16),
-          onPressed: () {
-            final box = btnContext.findRenderObject() as RenderBox?;
-            final pos = box != null
-                ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
-                : Offset.zero;
-            _showFileContextMenu(btnContext, pos, idx, item);
-          },
+        return Focus(
+          skipTraversal: true,
+          child: fluent.IconButton(
+            key: Key('btn_object_options_$idx'),
+            focusNode: objectOptionsNode,
+            icon: const Icon(fluent.FluentIcons.more, color: Colors.grey, size: 16),
+            onPressed: () {
+              final box = btnContext.findRenderObject() as RenderBox?;
+              final pos = box != null
+                  ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
+                  : Offset.zero;
+              _showFileContextMenu(
+                btnContext,
+                pos,
+                idx,
+                item,
+                returnFocusNode: objectOptionsNode,
+              );
+            },
+          ),
         );
       } else {
-        return IconButton(
-          key: Key('btn_object_options_$idx'),
-          icon: const Icon(Icons.more_vert, color: Colors.grey),
-          tooltip: 'Options',
-          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-          onPressed: () {
-            final box = btnContext.findRenderObject() as RenderBox?;
-            final pos = box != null
-                ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
-                : Offset.zero;
-            _showFileContextMenu(btnContext, pos, idx, item);
-          },
+        return Focus(
+          skipTraversal: true,
+          child: IconButton(
+            key: Key('btn_object_options_$idx'),
+            focusNode: objectOptionsNode,
+            icon: const Icon(Icons.more_vert, color: Colors.grey),
+            tooltip: 'Options',
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            onPressed: () {
+              final box = btnContext.findRenderObject() as RenderBox?;
+              final pos = box != null
+                  ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
+                  : Offset.zero;
+              _showFileContextMenu(
+                btnContext,
+                pos,
+                idx,
+                item,
+                returnFocusNode: objectOptionsNode,
+              );
+            },
+          ),
         );
       }
     }
@@ -2283,80 +2693,108 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     return Semantics(
       container: true,
       label: 'Object $displayName, key ${item.key}, size $kbSize kilobytes, zero-knowledge encrypted. Right click for options.',
-      child: GestureDetector(
-        key: Key('gesture_object_$idx'),
-        behavior: HitTestBehavior.opaque,
-        onSecondaryTapDown: (details) => _showFileContextMenu(context, details.globalPosition, idx, item),
-        onLongPressStart: (details) => _showFileContextMenu(context, details.globalPosition, idx, item),
-        child: ListTile(
-          key: Key('tile_object_$idx'),
-          leading: fileIcon,
-          title: Text(
-            displayName,
-            style: TextStyle(
-              fontWeight: FontWeight.w600,
-              fontFamily: _isCupertino ? '.SF Pro Text' : (_isFluent ? 'Segoe UI' : null),
-            ),
+      child: Focus(
+        focusNode: objectScopeNode,
+        skipTraversal: true,
+        onFocusChange: (hasFocus) {
+          if (hasFocus) {
+            _focusedObjectKey = item.key;
+            _focusedFolderPrefix = null;
+          }
+        },
+        child: GestureDetector(
+          key: Key('gesture_object_$idx'),
+          behavior: HitTestBehavior.opaque,
+          onSecondaryTapDown: (details) => _showFileContextMenu(
+            context,
+            details.globalPosition,
+            idx,
+            item,
+            returnFocusNode: objectTileNode,
           ),
-          subtitle: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '$kbSize KB • Autonomi Encrypted • ${item.key}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontFamily: _isCupertino ? '.SF Pro Text' : (_isFluent ? 'Segoe UI' : null)),
+          onLongPressStart: (details) => _showFileContextMenu(
+            context,
+            details.globalPosition,
+            idx,
+            item,
+            returnFocusNode: objectTileNode,
+          ),
+          child: ListTile(
+            key: Key('tile_object_$idx'),
+            focusNode: objectTileNode,
+            onTap: () {
+              _focusedObjectKey = item.key;
+              _focusedFolderPrefix = null;
+              objectTileNode.requestFocus();
+            },
+            leading: fileIcon,
+            title: Text(
+              displayName,
+              style: TextStyle(
+                fontWeight: FontWeight.w600,
+                fontFamily: _isCupertino ? '.SF Pro Text' : (_isFluent ? 'Segoe UI' : null),
               ),
-              const SizedBox(height: 3),
-              if (item.dataMap == 'spooled' || item.dataMap.isEmpty)
-                Wrap(
-                  children: [
-                    Tooltip(
-                      message: 'On Disk (Spooled) • Awaiting Autonomi commit',
-                      child: Container(
-                        key: Key('badge_spooled_$idx'),
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: Colors.amber.withAlpha(40),
-                          borderRadius: BorderRadius.circular(4),
-                          border: Border.all(color: spooledBorder),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            spooledIcon,
-                            const SizedBox(width: 4),
-                            Text(
-                              'On Disk (Spooled)',
-                              style: TextStyle(fontSize: 11, color: spooledFg, fontWeight: FontWeight.w600),
-                            ),
-                          ],
+            ),
+            subtitle: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '$kbSize KB • Autonomi Encrypted • ${item.key}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontFamily: _isCupertino ? '.SF Pro Text' : (_isFluent ? 'Segoe UI' : null)),
+                ),
+                const SizedBox(height: 3),
+                if (item.dataMap == 'spooled' || item.dataMap.isEmpty)
+                  Wrap(
+                    children: [
+                      Tooltip(
+                        message: 'On Disk (Spooled) • Awaiting Autonomi commit',
+                        child: Container(
+                          key: Key('badge_spooled_$idx'),
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: Colors.amber.withAlpha(40),
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(color: spooledBorder),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              spooledIcon,
+                              const SizedBox(width: 4),
+                              Text(
+                                'On Disk (Spooled)',
+                                style: TextStyle(fontSize: 11, color: spooledFg, fontWeight: FontWeight.w600),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
+                    ],
+                  )
+                else if (item.dataMap.startsWith('autonomi://') &&
+                    item.dataMap.length > 'autonomi://'.length &&
+                    !item.dataMap.startsWith('autonomi://datamap/') &&
+                    !item.dataMap.startsWith('autonomi://folder-marker/'))
+                  Tooltip(
+                    message: 'Confirmed on Autonomi: ${item.dataMap}',
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 2.0),
+                      child: datamapCheckIcon,
                     ),
-                  ],
-                )
-              else if (item.dataMap.startsWith('autonomi://') &&
-                  item.dataMap.length > 'autonomi://'.length &&
-                  !item.dataMap.startsWith('autonomi://datamap/') &&
-                  !item.dataMap.startsWith('autonomi://folder-marker/'))
-                Tooltip(
-                  message: 'Confirmed on Autonomi: ${item.dataMap}',
-                  child: Padding(
-                    padding: const EdgeInsets.only(top: 2.0),
-                    child: datamapCheckIcon,
                   ),
-                ),
-            ],
-          ),
-          trailing: Builder(
-            builder: (btnContext) {
-              return Semantics(
-                button: true,
-                label: 'Options for $displayName',
-                child: buildOptionsButton(btnContext),
-              );
-            },
+              ],
+            ),
+            trailing: Builder(
+              builder: (btnContext) {
+                return Semantics(
+                  button: true,
+                  label: 'Options for $displayName',
+                  child: buildOptionsButton(btnContext),
+                );
+              },
+            ),
           ),
         ),
       ),
@@ -2390,34 +2828,38 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         child: Semantics(
           button: true,
           label: semanticLabel,
-          child: cupertino.CupertinoButton(
-            key: const Key('btn_toggle_fast_mode'),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            minimumSize: Size.zero,
-            color: _fastMode
-                ? cupertino.CupertinoColors.systemYellow.withAlpha(45)
-                : cupertino.CupertinoColors.systemTeal.withAlpha(45),
-            borderRadius: BorderRadius.circular(16),
-            onPressed: toggle,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  _fastMode ? cupertino.CupertinoIcons.bolt_fill : cupertino.CupertinoIcons.cloud_fill,
-                  size: 14,
-                  color: _fastMode ? cupertino.CupertinoColors.systemYellow : cupertino.CupertinoColors.systemTeal,
-                ),
-                const SizedBox(width: 5),
-                Text(
-                  _fastMode ? 'Fast Mode' : 'Sync Mode',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
+          child: Focus(
+            skipTraversal: true,
+            child: cupertino.CupertinoButton(
+              key: const Key('btn_toggle_fast_mode'),
+              focusNode: _fastModeFocusNode,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              minimumSize: Size.zero,
+              color: _fastMode
+                  ? cupertino.CupertinoColors.systemYellow.withAlpha(45)
+                  : cupertino.CupertinoColors.systemTeal.withAlpha(45),
+              borderRadius: BorderRadius.circular(16),
+              onPressed: toggle,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    _fastMode ? cupertino.CupertinoIcons.bolt_fill : cupertino.CupertinoIcons.cloud_fill,
+                    size: 14,
                     color: _fastMode ? cupertino.CupertinoColors.systemYellow : cupertino.CupertinoColors.systemTeal,
-                    fontFamily: '.SF Pro Text',
                   ),
-                ),
-              ],
+                  const SizedBox(width: 5),
+                  Text(
+                    _fastMode ? 'Fast Mode' : 'Sync Mode',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: _fastMode ? cupertino.CupertinoColors.systemYellow : cupertino.CupertinoColors.systemTeal,
+                      fontFamily: '.SF Pro Text',
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -2428,23 +2870,27 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         child: Semantics(
           button: true,
           label: semanticLabel,
-          child: fluent.Button(
-            key: const Key('btn_toggle_fast_mode'),
-            onPressed: toggle,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  _fastMode ? fluent.FluentIcons.lightning_bolt : fluent.FluentIcons.cloud,
-                  size: 14,
-                  color: _fastMode ? Colors.amber.shade800 : Colors.teal,
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  _fastMode ? 'Fast Mode' : 'Sync Mode',
-                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, fontFamily: 'Segoe UI'),
-                ),
-              ],
+          child: Focus(
+            skipTraversal: true,
+            child: fluent.Button(
+              key: const Key('btn_toggle_fast_mode'),
+              focusNode: _fastModeFocusNode,
+              onPressed: toggle,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    _fastMode ? fluent.FluentIcons.lightning_bolt : fluent.FluentIcons.cloud,
+                    size: 14,
+                    color: _fastMode ? Colors.amber.shade800 : Colors.teal,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    _fastMode ? 'Fast Mode' : 'Sync Mode',
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, fontFamily: 'Segoe UI'),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -2455,29 +2901,33 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         child: Semantics(
           button: true,
           label: semanticLabel,
-          child: FilterChip(
-            key: const Key('btn_toggle_fast_mode'),
-            selected: _fastMode,
-            avatar: Icon(
-              _fastMode ? Icons.bolt : Icons.cloud_done,
-              size: 18,
-              color: _fastMode ? Colors.amber.shade800 : Colors.teal,
+          child: Focus(
+            skipTraversal: true,
+            child: FilterChip(
+              key: const Key('btn_toggle_fast_mode'),
+              focusNode: _fastModeFocusNode,
+              selected: _fastMode,
+              avatar: Icon(
+                _fastMode ? Icons.bolt : Icons.cloud_done,
+                size: 18,
+                color: _fastMode ? Colors.amber.shade800 : Colors.teal,
+              ),
+              label: Text(_fastMode ? 'Fast Mode' : 'Sync Mode'),
+              onSelected: (val) {
+                setState(() {
+                  _fastMode = val;
+                });
+                widget.session.setFastMode(enabled: _fastMode);
+                if (mounted) {
+                  AppAccessibility.announce(
+                    context,
+                    _fastMode
+                        ? 'Fast mode enabled: uploads spool to disk instantly and commit asynchronously'
+                        : 'Sync mode enabled: uploads wait for decentralized Autonomi commit',
+                  );
+                }
+              },
             ),
-            label: Text(_fastMode ? 'Fast Mode' : 'Sync Mode'),
-            onSelected: (val) {
-              setState(() {
-                _fastMode = val;
-              });
-              widget.session.setFastMode(enabled: _fastMode);
-              if (mounted) {
-                AppAccessibility.announce(
-                  context,
-                  _fastMode
-                      ? 'Fast mode enabled: uploads spool to disk instantly and commit asynchronously'
-                      : 'Sync mode enabled: uploads wait for decentralized Autonomi commit',
-                );
-              }
-            },
           ),
         ),
       );
@@ -2485,45 +2935,49 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   Widget _buildRefreshButton() {
-    void handleRefresh() {
-      _pollDatamapsFromGateway();
-      _loadStateFromRust(syncGateway: true, showSyncErrorSnackBar: true);
-      if (mounted) {
-        AppAccessibility.announce(context, 'Storage objects refreshed');
-      }
-    }
-
     if (_isCupertino) {
       return Semantics(
         button: true,
         label: 'Refresh storage objects list',
-        child: cupertino.CupertinoButton(
-          key: const Key('btn_refresh_objects'),
-          padding: EdgeInsets.zero,
-          minimumSize: const Size(36, 36),
-          onPressed: handleRefresh,
-          child: const Icon(cupertino.CupertinoIcons.arrow_clockwise, size: 20),
+        child: Focus(
+          skipTraversal: true,
+          child: cupertino.CupertinoButton(
+            key: const Key('btn_refresh_objects'),
+            focusNode: _refreshButtonFocusNode,
+            padding: EdgeInsets.zero,
+            minimumSize: const Size(36, 36),
+            onPressed: _handleRefresh,
+            child: const Icon(cupertino.CupertinoIcons.arrow_clockwise, size: 20),
+          ),
         ),
       );
     } else if (_isFluent) {
       return Semantics(
         button: true,
         label: 'Refresh storage objects list',
-        child: fluent.IconButton(
-          key: const Key('btn_refresh_objects'),
-          icon: const Icon(fluent.FluentIcons.refresh, size: 16),
-          onPressed: handleRefresh,
+        child: Focus(
+          skipTraversal: true,
+          child: fluent.IconButton(
+            key: const Key('btn_refresh_objects'),
+            focusNode: _refreshButtonFocusNode,
+            icon: const Icon(fluent.FluentIcons.refresh, size: 16),
+            onPressed: _handleRefresh,
+          ),
         ),
       );
     } else {
       return Semantics(
         button: true,
         label: 'Refresh storage objects list',
-        child: IconButton(
-          key: const Key('btn_refresh_objects'),
-          icon: const Icon(Icons.refresh),
-          tooltip: 'Refresh objects list',
-          onPressed: handleRefresh,
+        child: Focus(
+          skipTraversal: true,
+          child: IconButton(
+            key: const Key('btn_refresh_objects'),
+            focusNode: _refreshButtonFocusNode,
+            icon: const Icon(Icons.refresh),
+            tooltip: 'Refresh objects list',
+            onPressed: _handleRefresh,
+          ),
         ),
       );
     }
@@ -2531,46 +2985,58 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
   Widget _buildFabUpload() {
     if (_isCupertino) {
-      return cupertino.CupertinoButton.filled(
-        key: const Key('fab_upload'),
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-        borderRadius: BorderRadius.circular(24),
-        onPressed: _openUploadPickerMenu,
-        child: const Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(cupertino.CupertinoIcons.cloud_upload, size: 20, color: cupertino.CupertinoColors.white),
-            SizedBox(width: 8),
-            Text(
-              'Upload',
-              style: TextStyle(fontWeight: FontWeight.w600, color: cupertino.CupertinoColors.white, fontFamily: '.SF Pro Text'),
-            ),
-          ],
+      return Focus(
+        skipTraversal: true,
+        child: cupertino.CupertinoButton.filled(
+          key: const Key('fab_upload'),
+          focusNode: _fabUploadFocusNode,
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          borderRadius: BorderRadius.circular(24),
+          onPressed: _openUploadPickerMenu,
+          child: const Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(cupertino.CupertinoIcons.cloud_upload, size: 20, color: cupertino.CupertinoColors.white),
+              SizedBox(width: 8),
+              Text(
+                'Upload',
+                style: TextStyle(fontWeight: FontWeight.w600, color: cupertino.CupertinoColors.white, fontFamily: '.SF Pro Text'),
+              ),
+            ],
+          ),
         ),
       );
     } else if (_isFluent) {
-      return fluent.FilledButton(
-        key: const Key('fab_upload'),
-        onPressed: _openUploadPickerMenu,
-        child: const Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(fluent.FluentIcons.upload, size: 16, color: Colors.white),
-            SizedBox(width: 8),
-            Text(
-              'Upload',
-              style: TextStyle(fontWeight: FontWeight.w600, color: Colors.white, fontFamily: 'Segoe UI'),
-            ),
-          ],
+      return Focus(
+        skipTraversal: true,
+        child: fluent.FilledButton(
+          key: const Key('fab_upload'),
+          focusNode: _fabUploadFocusNode,
+          onPressed: _openUploadPickerMenu,
+          child: const Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(fluent.FluentIcons.upload, size: 16, color: Colors.white),
+              SizedBox(width: 8),
+              Text(
+                'Upload',
+                style: TextStyle(fontWeight: FontWeight.w600, color: Colors.white, fontFamily: 'Segoe UI'),
+              ),
+            ],
+          ),
         ),
       );
     } else {
-      return FloatingActionButton.extended(
-        key: const Key('fab_upload'),
-        tooltip: 'Upload to bucket $_selectedBucket',
-        onPressed: _openUploadPickerMenu,
-        icon: const Icon(Icons.file_upload),
-        label: const Text('Upload'),
+      return Focus(
+        skipTraversal: true,
+        child: FloatingActionButton.extended(
+          key: const Key('fab_upload'),
+          focusNode: _fabUploadFocusNode,
+          tooltip: 'Upload to bucket $_selectedBucket',
+          onPressed: _openUploadPickerMenu,
+          icon: const Icon(Icons.file_upload),
+          label: const Text('Upload'),
+        ),
       );
     }
   }
@@ -2581,15 +3047,54 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     final screenMode = widget.session.resolveScreenLayout(widthDp: screenWidth);
     final isDesktop = screenMode == AppScreenMode.desktopTablet;
 
-    return Scaffold(
-      key: const Key('view_storage_explorer'),
-      backgroundColor: _isCupertino
-          ? cupertino.CupertinoColors.systemGroupedBackground.resolveFrom(context)
-          : (_isFluent
-              ? fluent.FluentTheme.maybeOf(context)?.scaffoldBackgroundColor
-              : null),
-      floatingActionButton: _buildFabUpload(),
-      body: DropTarget(
+    return ExcludeFocus(
+      excluding: !widget.isActive,
+      child: Shortcuts(
+        shortcuts: <ShortcutActivator, Intent>{
+          const SingleActivator(LogicalKeyboardKey.backspace): const ExplorerNavigateUpIntent(),
+          const SingleActivator(LogicalKeyboardKey.arrowUp, alt: true): const ExplorerNavigateUpIntent(),
+          const SingleActivator(LogicalKeyboardKey.delete): const ExplorerDeleteFocusedIntent(),
+          const SingleActivator(LogicalKeyboardKey.f5): const ExplorerRefreshIntent(),
+          const SingleActivator(LogicalKeyboardKey.keyR, control: true): const ExplorerRefreshIntent(),
+        },
+        child: Actions(
+          actions: <Type, Action<Intent>>{
+            ExplorerNavigateUpIntent: CallbackAction<ExplorerNavigateUpIntent>(
+              onInvoke: (_) {
+                if (!_isEditingText()) {
+                  _navigateUp();
+                }
+                return null;
+              },
+            ),
+            ExplorerDeleteFocusedIntent: CallbackAction<ExplorerDeleteFocusedIntent>(
+              onInvoke: (_) {
+                _handleDeleteShortcut();
+                return null;
+              },
+            ),
+            ExplorerRefreshIntent: CallbackAction<ExplorerRefreshIntent>(
+              onInvoke: (_) {
+                if (!_isEditingText()) {
+                  _handleRefresh();
+                }
+                return null;
+              },
+            ),
+          },
+          child: Focus(
+            key: const Key('focus_storage_explorer'),
+            focusNode: _explorerFocusNode,
+            autofocus: widget.isActive,
+            child: Scaffold(
+              key: const Key('view_storage_explorer'),
+              backgroundColor: _isCupertino
+                  ? cupertino.CupertinoColors.systemGroupedBackground.resolveFrom(context)
+                  : (_isFluent
+                      ? fluent.FluentTheme.maybeOf(context)?.scaffoldBackgroundColor
+                      : null),
+              floatingActionButton: _buildFabUpload(),
+              body: DropTarget(
         onDragEntered: (detail) => setState(() => _isDragging = true),
                   onDragExited: (detail) => setState(() => _isDragging = false),
                   onDragDone: (detail) async {
@@ -2887,6 +3392,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+            ),
           ),
         ),
       ),

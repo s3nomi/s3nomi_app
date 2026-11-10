@@ -11,6 +11,7 @@ class SettingsView extends StatefulWidget {
   final bool showHeader;
   final VoidCallback? onThemeChanged;
   final VoidCallback? onClose;
+  final FocusNode? returnFocusNode;
 
   const SettingsView({
     super.key,
@@ -18,6 +19,7 @@ class SettingsView extends StatefulWidget {
     this.showHeader = true,
     this.onThemeChanged,
     this.onClose,
+    this.returnFocusNode,
   });
 
   @override
@@ -29,14 +31,29 @@ class _SettingsViewState extends State<SettingsView> {
   late AppThemeMode _currentThemeMode;
   late AppColorPreset _currentColorPreset;
   late AppScreenLayoutPreference _currentLayoutPref;
+  FocusNode? _previousFocusNode;
 
   @override
   void initState() {
     super.initState();
+    _previousFocusNode = widget.returnFocusNode ?? FocusManager.instance.primaryFocus;
     _currentPref = widget.session.getDesignSystem();
     _currentThemeMode = widget.session.getThemeMode();
     _currentColorPreset = widget.session.getColorPreset();
     _currentLayoutPref = widget.session.getScreenLayoutPreference();
+  }
+
+  void _handleClose() {
+    widget.onClose?.call();
+    AppAccessibility.restoreFocus(widget.returnFocusNode, _previousFocusNode);
+  }
+
+  @override
+  void dispose() {
+    final returnNode = widget.returnFocusNode;
+    final prevNode = _previousFocusNode;
+    super.dispose();
+    AppAccessibility.restoreFocus(returnNode, prevNode);
   }
 
   void _selectSystem(AppDesignSystem system) {
@@ -50,7 +67,7 @@ class _SettingsViewState extends State<SettingsView> {
       'Switched design system to ${system.name} (active shell: ${active.name})',
     );
     widget.onThemeChanged?.call();
-    widget.onClose?.call();
+    _handleClose();
   }
 
   void _selectThemeMode(AppThemeMode mode) {
@@ -120,7 +137,7 @@ class _SettingsViewState extends State<SettingsView> {
                         child: IconButton(
                           key: const Key('close_settings_button'),
                           icon: const Icon(Icons.close),
-                          onPressed: widget.onClose,
+                          onPressed: _handleClose,
                         ),
                       ),
                   ],
@@ -135,7 +152,7 @@ class _SettingsViewState extends State<SettingsView> {
                     child: IconButton(
                       key: const Key('close_settings_button'),
                       icon: const Icon(Icons.close),
-                      onPressed: widget.onClose,
+                      onPressed: _handleClose,
                     ),
                   ),
                 ),

@@ -12,6 +12,7 @@ class UploadDialog extends StatefulWidget {
   final String? passphrase;
   final S3NomiSession session;
   final Function(ObjectMetadata item) onUploaded;
+  final FocusNode? returnFocusNode;
 
   const UploadDialog({
     super.key,
@@ -20,6 +21,7 @@ class UploadDialog extends StatefulWidget {
     this.passphrase,
     required this.session,
     required this.onUploaded,
+    this.returnFocusNode,
   });
 
   @override
@@ -29,6 +31,7 @@ class UploadDialog extends StatefulWidget {
 class _UploadDialogState extends State<UploadDialog> {
   late final TextEditingController _keyCtrl;
   final _keyFocusNode = FocusNode();
+  FocusNode? _previousFocusNode;
   final _contentCtrl = TextEditingController(
     text: 'This is plaintext company data that must never be sent in the clear.',
   );
@@ -46,6 +49,7 @@ class _UploadDialogState extends State<UploadDialog> {
   @override
   void initState() {
     super.initState();
+    _previousFocusNode = widget.returnFocusNode ?? FocusManager.instance.primaryFocus;
     final defaultKey = widget.prefix.isNotEmpty
         ? (widget.prefix.endsWith('/') ? '${widget.prefix}confidential_document.txt' : '${widget.prefix}/confidential_document.txt')
         : 'confidential_document.txt';
@@ -53,13 +57,21 @@ class _UploadDialogState extends State<UploadDialog> {
     _recomputePayload();
   }
 
+  void _closeDialog() {
+    Navigator.of(context).pop();
+    AppAccessibility.restoreFocus(widget.returnFocusNode, _previousFocusNode);
+  }
+
   @override
   void dispose() {
+    final returnNode = widget.returnFocusNode;
+    final prevNode = _previousFocusNode;
     _keyCtrl.dispose();
     _keyFocusNode.dispose();
     _contentCtrl.dispose();
     _localFileCtrl.dispose();
     super.dispose();
+    AppAccessibility.restoreFocus(returnNode, prevNode);
   }
 
   void _encryptPayloadEnvelope(S3NomiPayload payload) {
@@ -321,7 +333,7 @@ class _UploadDialogState extends State<UploadDialog> {
 
       widget.onUploaded(item);
       if (mounted) {
-        Navigator.of(context).pop();
+        _closeDialog();
       }
     } catch (e) {
       if (mounted) {
@@ -386,7 +398,7 @@ class _UploadDialogState extends State<UploadDialog> {
                         icon: const Icon(Icons.close),
                         tooltip: 'Close dialog',
                         constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                        onPressed: () => Navigator.of(context).pop(),
+                        onPressed: _closeDialog,
                       ),
                     ),
                   ],
@@ -632,7 +644,7 @@ class _UploadDialogState extends State<UploadDialog> {
                       child: TextButton(
                         key: const Key('btn_cancel_upload'),
                         style: TextButton.styleFrom(minimumSize: const Size(80, 48)),
-                        onPressed: () => Navigator.of(context).pop(),
+                        onPressed: _closeDialog,
                         child: const Text('Cancel'),
                       ),
                     ),
