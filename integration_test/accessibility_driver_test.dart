@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:s3nomi_app/main.dart';
@@ -398,6 +399,136 @@ void main() {
         _wcagContrastRatio(Colors.amber.shade300, darkCompositedBg),
         greaterThanOrEqualTo(7.0),
       );
+    });
+
+    testWidgets('6. Focus Restoration & Keyboard Shortcuts in StorageExplorerView', (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final focusSession = S3NomiSession(
+        config: mockServer.config(bucket: 'driver-focus-bucket'),
+      );
+      mockServer.seedObject(
+        focusSession,
+        ObjectMetadata(
+          key: 'docs/manual.pdf',
+          sizeBytes: BigInt.from(1024),
+          lastModifiedEpochMs: 1775800000000,
+          dataMap: 'autonomi://{"chunks":["doc1"]}',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(1024),
+        ),
+      );
+      mockServer.seedObject(
+        focusSession,
+        ObjectMetadata(
+          key: 'audit_root.enc',
+          sizeBytes: BigInt.from(2048),
+          lastModifiedEpochMs: 1775800000000,
+          dataMap: 'autonomi://{"chunks":["aud1"]}',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(2048),
+        ),
+      );
+
+      await tester.pumpWidget(
+        S3nomiApp(
+          key: const ValueKey('driver_focus_app'),
+          session: focusSession,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('nav_explorer')));
+      await tester.pumpAndSettle();
+
+      // SettingsView focus restoration
+      final settingsBtn = find.byKey(const Key('open_settings_button'));
+      await tester.tap(settingsBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('close_settings_button')));
+      await tester.pumpAndSettle();
+      expect(Focus.of(tester.element(settingsBtn)).hasFocus, isTrue);
+
+      // UploadDialog focus restoration
+      final fabUpload = find.byKey(const Key('fab_upload'));
+      await tester.tap(fabUpload);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('btn_open_custom_payload')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('btn_cancel_upload')));
+      await tester.pumpAndSettle();
+      expect(Focus.of(tester.element(fabUpload)).hasFocus, isTrue);
+
+      // DurabilityInspectorView focus restoration
+      final objectOptionsBtn = find.byKey(const Key('btn_object_options_0'));
+      await tester.tap(objectOptionsBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('menu_item_inspect_file')));
+      await tester.pumpAndSettle();
+      final backDurabilityBtn = find.byKey(const Key('btn_back_durability'));
+      expect(Focus.of(tester.element(backDurabilityBtn)).hasFocus, isTrue);
+      await tester.tap(backDurabilityBtn);
+      await tester.pumpAndSettle();
+      expect(
+        Focus.of(tester.element(find.byKey(const Key('btn_object_options_0')))).hasFocus,
+        isTrue,
+      );
+
+      // Keyboard shortcuts: Backspace & Alt+Up
+      await tester.tap(find.text('docs/'));
+      await tester.pumpAndSettle();
+      expect(find.text('manual.pdf'), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+      await tester.pumpAndSettle();
+      expect(find.text('docs/'), findsOneWidget);
+
+      await tester.tap(find.text('docs/'));
+      await tester.pumpAndSettle();
+      expect(find.text('manual.pdf'), findsOneWidget);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+      await tester.pumpAndSettle();
+      expect(find.text('docs/'), findsOneWidget);
+
+      // Keyboard shortcuts: F5 & Ctrl+R refresh
+      mockServer.seedObject(
+        focusSession,
+        ObjectMetadata(
+          key: 'f5_driver.txt',
+          sizeBytes: BigInt.from(128),
+          lastModifiedEpochMs: 1775800000000,
+          dataMap: 'autonomi://{"chunks":["f5d"]}',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(128),
+        ),
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.f5);
+      await tester.pumpAndSettle();
+      expect(find.text('f5_driver.txt'), findsOneWidget);
+
+      // Keyboard shortcut: Delete on focused file tile
+      final fileTile = find.ancestor(
+        of: find.text('f5_driver.txt'),
+        matching: find.byType(ListTile),
+      );
+      await tester.tap(fileTile);
+      await tester.pumpAndSettle();
+      expect(Focus.of(tester.element(fileTile)).hasFocus, isTrue);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('dialog_confirm_delete_file')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('btn_confirm_delete_file')));
+      await tester.pumpAndSettle();
+      expect(find.text('f5_driver.txt'), findsNothing);
     });
   });
 }

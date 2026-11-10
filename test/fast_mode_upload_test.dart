@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/cupertino.dart' as cupertino;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/main.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
@@ -740,6 +741,284 @@ void main() {
             expect(obj.fileLength, equals(BigInt.from(512)));
           }
         }
+      },
+    );
+
+    testWidgets(
+      'Focus restoration returns keyboard focus to triggering buttons across UploadDialog, SettingsView, NewFolderDialog, and DurabilityInspectorView',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        for (final designSystem in [
+          AppDesignSystem.material,
+          AppDesignSystem.cupertino,
+          AppDesignSystem.fluent,
+        ]) {
+          final bucketName = 'focus-restore-${designSystem.name}';
+          final session = S3NomiSession(
+            config: mockServer.config(bucket: bucketName),
+          );
+          session.setDesignSystem(system: designSystem);
+          mockServer.seedObject(
+            session,
+            ObjectMetadata(
+              key: 'audit_doc.enc',
+              sizeBytes: BigInt.from(1024),
+              lastModifiedEpochMs: 1775800000000,
+              dataMap: 'autonomi://{"chunks":["c1"]}',
+              batchOffset: BigInt.from(0),
+              fileLength: BigInt.from(1024),
+            ),
+          );
+
+          await tester.pumpWidget(
+            S3nomiApp(
+              key: ValueKey('focus_app_${designSystem.name}'),
+              session: session,
+            ),
+          );
+          await tester.pumpAndSettleAsync();
+
+          // Navigate to Storage Explorer
+          await tester.tap(find.byKey(const Key('nav_explorer')));
+          await tester.pumpAndSettleAsync();
+          expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
+
+          // 1. SettingsView focus restoration to open_settings_button
+          final settingsBtn = find.byKey(const Key('open_settings_button'));
+          expect(settingsBtn, findsOneWidget);
+          await tester.tap(settingsBtn);
+          await tester.pumpAndSettleAsync();
+          expect(find.byKey(const Key('close_settings_button')), findsOneWidget);
+
+          await tester.tap(find.byKey(const Key('close_settings_button')));
+          await tester.pumpAndSettleAsync();
+          expect(
+            Focus.of(tester.element(settingsBtn)).hasFocus,
+            isTrue,
+            reason:
+                'Closing SettingsView should restore focus to open_settings_button in ${designSystem.name}',
+          );
+
+          // 2. UploadDialog focus restoration to fab_upload
+          final fabUpload = find.byKey(const Key('fab_upload'));
+          expect(fabUpload, findsOneWidget);
+          await tester.tap(fabUpload);
+          await tester.pumpAndSettleAsync();
+          expect(find.byKey(const Key('btn_open_custom_payload')), findsOneWidget);
+
+          await tester.tap(find.byKey(const Key('btn_open_custom_payload')));
+          await tester.pumpAndSettleAsync();
+          expect(find.byKey(const Key('btn_cancel_upload')), findsOneWidget);
+
+          await tester.tap(find.byKey(const Key('btn_cancel_upload')));
+          await tester.pumpAndSettleAsync();
+          expect(
+            Focus.of(tester.element(fabUpload)).hasFocus,
+            isTrue,
+            reason:
+                'Closing UploadDialog should restore focus to fab_upload in ${designSystem.name}',
+          );
+
+          // 3. NewFolderDialog focus restoration to btn_new_folder
+          final newFolderBtn = find.byKey(const Key('btn_new_folder'));
+          expect(newFolderBtn, findsOneWidget);
+          await tester.tap(newFolderBtn);
+          await tester.pumpAndSettleAsync();
+          expect(find.byKey(const Key('btn_cancel_new_folder')), findsOneWidget);
+
+          await tester.tap(find.byKey(const Key('btn_cancel_new_folder')));
+          await tester.pumpAndSettleAsync();
+          expect(
+            Focus.of(tester.element(newFolderBtn)).hasFocus,
+            isTrue,
+            reason:
+                'Closing NewFolderDialog should restore focus to btn_new_folder in ${designSystem.name}',
+          );
+
+          // 4. DurabilityInspectorView focus restoration to btn_object_options_0
+          final objectOptionsBtn = find.byKey(const Key('btn_object_options_0'));
+          expect(objectOptionsBtn, findsOneWidget);
+          await tester.tap(objectOptionsBtn);
+          await tester.pumpAndSettleAsync();
+          await tester.tap(find.byKey(const Key('menu_item_inspect_file')));
+          await tester.pumpAndSettleAsync();
+
+          final backDurabilityBtn = find.byKey(const Key('btn_back_durability'));
+          expect(backDurabilityBtn, findsOneWidget);
+          expect(
+            Focus.of(tester.element(backDurabilityBtn)).hasFocus,
+            isTrue,
+            reason:
+                'DurabilityInspectorView should autofocus btn_back_durability in ${designSystem.name}',
+          );
+
+          await tester.tap(backDurabilityBtn);
+          await tester.pumpAndSettleAsync();
+          expect(
+            Focus.of(tester.element(find.byKey(const Key('btn_object_options_0')))).hasFocus,
+            isTrue,
+            reason:
+                'Closing DurabilityInspectorView should restore focus to btn_object_options_0 in ${designSystem.name}',
+          );
+        }
+      },
+    );
+
+    testWidgets(
+      'StorageExplorerView supports Backspace, Alt+Up, Delete, F5, and Ctrl+R keyboard shortcuts',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final session = S3NomiSession(
+          config: mockServer.config(bucket: 'shortcuts-bucket'),
+        );
+        mockServer.seedObject(
+          session,
+          ObjectMetadata(
+            key: 'reports/2026/q1.pdf',
+            sizeBytes: BigInt.from(2048),
+            lastModifiedEpochMs: 1775800000000,
+            dataMap: 'autonomi://{"chunks":["c1"]}',
+            batchOffset: BigInt.from(0),
+            fileLength: BigInt.from(2048),
+          ),
+        );
+        mockServer.seedObject(
+          session,
+          ObjectMetadata(
+            key: 'archive/',
+            sizeBytes: BigInt.zero,
+            lastModifiedEpochMs: 1775800000000,
+            dataMap: 'autonomi://{"chunks":["c2"]}',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.zero,
+          ),
+        );
+        mockServer.seedObject(
+          session,
+          ObjectMetadata(
+            key: 'top_secret.txt',
+            sizeBytes: BigInt.from(512),
+            lastModifiedEpochMs: 1775800000000,
+            dataMap: 'autonomi://{"chunks":["c3"]}',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(512),
+          ),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: BucketExplorerView(
+              session: session,
+              onInspectDurability: (_) {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        // Navigate into reports/ -> 2026/
+        await tester.tap(find.text('reports/'));
+        await tester.pumpAndSettleAsync();
+        expect(find.text('2026/'), findsOneWidget);
+
+        await tester.tap(find.text('2026/'));
+        await tester.pumpAndSettleAsync();
+        expect(find.text('q1.pdf'), findsOneWidget);
+
+        // 1. Backspace navigates up from reports/2026/ to reports/
+        await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+        await tester.pumpAndSettleAsync();
+        expect(find.text('2026/'), findsOneWidget);
+        expect(find.text('q1.pdf'), findsNothing);
+
+        // 2. Alt+Up navigates up from reports/ to bucket root
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+        await tester.pumpAndSettleAsync();
+        expect(find.text('reports/'), findsOneWidget);
+        expect(find.text('top_secret.txt'), findsOneWidget);
+
+        // 3. F5 refreshes objects from gateway (picks up newly seeded remote object)
+        mockServer.seedObject(
+          session,
+          ObjectMetadata(
+            key: 'f5_synced.log',
+            sizeBytes: BigInt.from(256),
+            lastModifiedEpochMs: 1775800000000,
+            dataMap: 'autonomi://{"chunks":["f5"]}',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(256),
+          ),
+        );
+        expect(find.text('f5_synced.log'), findsNothing);
+        await tester.sendKeyEvent(LogicalKeyboardKey.f5);
+        await tester.pumpAndSettleAsync();
+        expect(find.text('f5_synced.log'), findsOneWidget);
+
+        // 4. Ctrl+R refreshes objects from gateway
+        mockServer.seedObject(
+          session,
+          ObjectMetadata(
+            key: 'ctrl_r_synced.log',
+            sizeBytes: BigInt.from(256),
+            lastModifiedEpochMs: 1775800000000,
+            dataMap: 'autonomi://{"chunks":["ctrlr"]}',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(256),
+          ),
+        );
+        expect(find.text('ctrl_r_synced.log'), findsNothing);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyR);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pumpAndSettleAsync();
+        expect(find.text('ctrl_r_synced.log'), findsOneWidget);
+
+        // 5. Delete on a focused file tile prompts confirmation and deletes the file
+        final fileTile = find.ancestor(
+          of: find.text('top_secret.txt'),
+          matching: find.byType(ListTile),
+        );
+        await tester.tap(fileTile);
+        await tester.pumpAndSettleAsync();
+        expect(Focus.of(tester.element(fileTile)).hasFocus, isTrue);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(const Key('dialog_confirm_delete_file')), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('btn_confirm_delete_file')));
+        await tester.pumpAndSettleAsync();
+        expect(find.text('top_secret.txt'), findsNothing);
+
+        // 6. Delete on a focused folder tile prompts confirmation and deletes the folder
+        final archiveFolderTile = find.ancestor(
+          of: find.text('archive/'),
+          matching: find.byType(ListTile),
+        );
+        Focus.of(tester.element(archiveFolderTile)).requestFocus();
+        await tester.pumpAndSettleAsync();
+        expect(Focus.of(tester.element(archiveFolderTile)).hasFocus, isTrue);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(const Key('dialog_confirm_delete_folder')), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('btn_confirm_delete_folder')));
+        await tester.pumpAndSettleAsync();
+        expect(find.text('archive/'), findsNothing);
       },
     );
   });
