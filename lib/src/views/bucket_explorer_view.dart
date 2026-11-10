@@ -2209,6 +2209,14 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     final item = _files[idx];
     final displayName = item.getDisplayName(prefix: _currentPrefix);
     final kbSize = (item.sizeBytes.toInt() / 1024).toStringAsFixed(2);
+    final isDark = Theme.of(context).brightness == Brightness.dark ||
+        (_isCupertino &&
+            cupertino.CupertinoTheme.of(context).brightness == Brightness.dark) ||
+        (_isFluent &&
+            fluent.FluentTheme.maybeOf(context)?.brightness ==
+                fluent.Brightness.dark);
+    final spooledFg = isDark ? Colors.amber.shade300 : const Color(0xFF78350F);
+    final spooledBorder = isDark ? Colors.amber.shade400 : Colors.amber.shade700;
 
     final fileIcon = _isCupertino
         ? Icon(_getCupertinoFileIcon(item.key), color: cupertino.CupertinoColors.activeBlue, size: 26)
@@ -2223,10 +2231,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             : const Icon(Icons.check_circle, size: 16, color: Colors.green));
 
     final spooledIcon = _isCupertino
-        ? const Icon(cupertino.CupertinoIcons.clock, size: 12, color: Colors.amber)
+        ? Icon(cupertino.CupertinoIcons.clock, size: 12, color: spooledFg)
         : (_isFluent
-            ? const Icon(fluent.FluentIcons.clock, size: 12, color: Colors.amber)
-            : const Icon(Icons.hourglass_top, size: 12, color: Colors.amber));
+            ? Icon(fluent.FluentIcons.clock, size: 12, color: spooledFg)
+            : Icon(Icons.hourglass_top, size: 12, color: spooledFg));
 
     Widget buildOptionsButton(BuildContext btnContext) {
       if (_isCupertino) {
@@ -2306,20 +2314,21 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                     Tooltip(
                       message: 'On Disk (Spooled) • Awaiting Autonomi commit',
                       child: Container(
+                        key: Key('badge_spooled_$idx'),
                         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                         decoration: BoxDecoration(
                           color: Colors.amber.withAlpha(40),
                           borderRadius: BorderRadius.circular(4),
-                          border: Border.all(color: Colors.amber.withAlpha(120)),
+                          border: Border.all(color: spooledBorder),
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             spooledIcon,
                             const SizedBox(width: 4),
-                            const Text(
+                            Text(
                               'On Disk (Spooled)',
-                              style: TextStyle(fontSize: 11, color: Colors.amber, fontWeight: FontWeight.w600),
+                              style: TextStyle(fontSize: 11, color: spooledFg, fontWeight: FontWeight.w600),
                             ),
                           ],
                         ),
