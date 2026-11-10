@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'test_helpers/async_pump.dart';
+import 'package:s3nomi_app/main.dart';
+import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/api/drm.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
@@ -14,7 +16,9 @@ import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/shells/cupertino_shell.dart';
 import 'package:s3nomi_app/src/shells/fluent_shell.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
+import 'package:s3nomi_app/src/views/durability_inspector_view.dart';
 import 'package:s3nomi_app/src/views/secure_code_view.dart';
+import 'package:s3nomi_app/src/views/upload_dialog.dart';
 
 void main() {
   setUpAll(() async {
@@ -941,6 +945,161 @@ void main() {
         expect(darkInfo.bgHex, isNot(equals(lightInfo.bgHex)));
         expect(darkInfo.gutterBgHex, isNot(equals(lightInfo.gutterBgHex)));
       }
+    });
+  });
+
+  group('AppLocalizations & Multi-Shell i18n Regression Tests', () {
+    test('lookupAppLocalizations resolves English and Spanish ARB catalogs with parameterized strings', () {
+      expect(
+        AppLocalizations.supportedLocales,
+        containsAll(const [Locale('en'), Locale('es')]),
+      );
+
+      final en = lookupAppLocalizations(const Locale('en'));
+      final es = lookupAppLocalizations(const Locale('es'));
+
+      expect(en.appTitle, equals('S3nomi Zero-Knowledge Client'));
+      expect(es.appTitle, equals('Cliente S3nomi de Conocimiento Cero'));
+
+      expect(en.connectionHeaderTitle, equals('S3nomi Zero-Knowledge Vault'));
+      expect(es.connectionHeaderTitle, equals('Bóveda de Conocimiento Cero S3nomi'));
+
+      expect(en.drmLinePosition(1, '500'), equals('Line 1 of 500'));
+      expect(es.drmLinePosition(1, '500'), equals('Línea 1 de 500'));
+
+      expect(en.switchedToBucketAnnouncement('vault-bucket'), equals('Switched to bucket vault-bucket'));
+      expect(es.switchedToBucketAnnouncement('vault-bucket'), equals('Cambiado al bucket vault-bucket'));
+
+      expect(en.uploadObjectToBucketTitle('vault-bucket'), equals('Upload Object to vault-bucket'));
+      expect(es.uploadObjectToBucketTitle('vault-bucket'), equals('Subir Objeto a vault-bucket'));
+    });
+
+    testWidgets('S3nomiApp and standalone views render localized Spanish and English strings across Material, Cupertino, and Fluent shells', (tester) async {
+      final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      // 1. MaterialShell in Spanish
+      session.setDesignSystem(system: AppDesignSystem.material);
+      await tester.pumpWidget(
+        S3nomiApp(
+          key: const ValueKey('app_es_material'),
+          session: session,
+          locale: const Locale('es'),
+        ),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 150));
+      });
+      await tester.pumpAndSettleAsync();
+
+      expect(find.text('Bóveda de Conocimiento Cero S3nomi'), findsOneWidget);
+      expect(find.text('Conectar a la Pasarela'), findsOneWidget);
+
+      // Navigate to Code Vault in Spanish
+      await tester.tap(find.byKey(const Key('nav_code_vault')));
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettleAsync();
+
+      expect(find.text('Bóveda de código'), findsWidgets);
+      expect(find.textContaining('Línea 1 de'), findsOneWidget);
+
+      // Open Settings in Spanish
+      await tester.tap(find.byKey(const Key('open_settings_button')));
+      await tester.pumpAndSettleAsync();
+      expect(find.text('Configuración y apariencia'), findsOneWidget);
+      expect(find.text('Sistema de Diseño de Interfaz'), findsOneWidget);
+
+      // 2. Switch to CupertinoShell in Spanish
+      session.setDesignSystem(system: AppDesignSystem.cupertino);
+      await tester.pumpWidget(
+        S3nomiApp(
+          key: const ValueKey('app_es_cupertino'),
+          session: session,
+          locale: const Locale('es'),
+        ),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 150));
+      });
+      await tester.pumpAndSettleAsync();
+
+      expect(find.byKey(const ValueKey('cupertino_shell')), findsOneWidget);
+      expect(find.text('Bóveda de Conocimiento Cero S3nomi'), findsOneWidget);
+
+      // 3. Switch to FluentShell in Spanish
+      session.setDesignSystem(system: AppDesignSystem.fluent);
+      await tester.pumpWidget(
+        S3nomiApp(
+          key: const ValueKey('app_es_fluent'),
+          session: session,
+          locale: const Locale('es'),
+        ),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 150));
+      });
+      await tester.pumpAndSettleAsync();
+
+      expect(find.byKey(const ValueKey('fluent_shell')), findsOneWidget);
+      expect(find.text('Bóveda de Conocimiento Cero S3nomi'), findsOneWidget);
+
+      // 4. Verify DurabilityInspectorView and UploadDialog in Spanish
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('es'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: DurabilityInspectorView(
+              item: null,
+              onBack: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettleAsync();
+      expect(find.text('Ningún Objeto Seleccionado'), findsOneWidget);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('es'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: UploadDialog(
+              bucket: 'vault-bucket',
+              session: session,
+              onUploaded: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettleAsync();
+      expect(find.text('Subir Objeto a vault-bucket'), findsOneWidget);
+
+      // 5. Switch back to English in S3nomiApp
+      session.setDesignSystem(system: AppDesignSystem.material);
+      await tester.pumpWidget(
+        S3nomiApp(
+          key: const ValueKey('app_en_material'),
+          session: session,
+          locale: const Locale('en'),
+        ),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 150));
+      });
+      await tester.pumpAndSettleAsync();
+
+      expect(find.text('S3nomi Zero-Knowledge Vault'), findsOneWidget);
+      expect(find.text('Connect to Gateway'), findsOneWidget);
     });
   });
 }

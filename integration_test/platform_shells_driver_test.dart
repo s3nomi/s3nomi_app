@@ -578,6 +578,65 @@ void main() {
 
       expect(session.getDesignSystem(), equals(AppDesignSystem.material));
       expect(find.byKey(const ValueKey('material_shell')), findsOneWidget);
+
+      // =======================================================================
+      // PHASE 4: AppLocalizations (es / en) Across All Shells
+      // =======================================================================
+      await tester.pumpWidget(
+        S3nomiApp(
+          session: session,
+          locale: const Locale('es'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // MaterialShell in Spanish
+      await tester.tap(find.byKey(const Key('nav_connection')));
+      await tester.pumpAndSettle();
+      expect(find.text('Bóveda de Conocimiento Cero S3nomi'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('nav_explorer')));
+      await tester.pumpAndSettle();
+      expect(find.text('Nueva Carpeta'), findsOneWidget);
+      expect(find.text('Modo Rápido'), findsOneWidget);
+
+      // Open Settings in MaterialShell (Spanish) and switch to CupertinoShell
+      await tester.tap(find.byKey(const Key('open_settings_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Configuración y apariencia'), findsOneWidget);
+      await tester.ensureVisible(find.byKey(const Key('design_system_cupertino')));
+      await tester.tap(find.byKey(const Key('design_system_cupertino')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('cupertino_shell')), findsOneWidget);
+
+      // Open Settings in CupertinoShell (Spanish) and switch to FluentShell
+      await tester.tap(find.byKey(const Key('open_settings_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Configuración y apariencia'), findsOneWidget);
+      await tester.ensureVisible(find.byKey(const Key('design_system_fluent')));
+      await tester.tap(find.byKey(const Key('design_system_fluent')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('fluent_shell')), findsOneWidget);
+
+      // Open Settings in FluentShell (Spanish) and switch back to MaterialShell
+      await tester.tap(find.byKey(const Key('open_settings_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Configuración y apariencia'), findsOneWidget);
+      await tester.ensureVisible(find.byKey(const Key('design_system_material')));
+      await tester.tap(find.byKey(const Key('design_system_material')));
+      await tester.pumpAndSettle();
+
+      // Switch back to English and verify Settings title in English
+      await tester.pumpWidget(
+        S3nomiApp(
+          session: session,
+          locale: const Locale('en'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('open_settings_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Settings & Appearance'), findsOneWidget);
     });
   });
 }
