@@ -421,6 +421,36 @@ void main() {
       expect(dummyRunDir.existsSync(), isFalse);
       expect(session.getSpawnedServer(), isNull);
 
+      // 5e. Verify shared s3_utils key, folder, prefix, and datamap normalization across session operations in live driver
+      expect(await session.createFolder(folderPath: '  ///driver_norm_dir/sub  '), isTrue);
+      final normUploaded = await session.uploadPayloadMode(
+        key: '  ///driver_norm_dir/sub/item name.bin  ',
+        payload: S3NomiPayload(data: Uint8List.fromList([1, 3, 5, 7])),
+        isSync: false,
+      );
+      expect(normUploaded.key, equals('driver_norm_dir/sub/item name.bin'));
+      final normListing = session.listFoldersAndFiles(prefix: '///driver_norm_dir/sub/');
+      expect(normListing.currentPrefix, equals('driver_norm_dir/sub/'));
+      expect(
+        normListing.files.map((f) => f.key).toList(),
+        equals(['driver_norm_dir/sub/item name.bin']),
+      );
+      final appliedNorm = session.applyDatamapUpdates(
+        updates: [
+          ObjectMetadata(
+            key: '  ///driver_norm_dir/sub/item name.bin  ',
+            sizeBytes: normUploaded.sizeBytes,
+            lastModifiedEpochMs: normUploaded.lastModifiedEpochMs,
+            dataMap: 'autonomi://{"chunks":["driver_norm_chunk"]}',
+            batchOffset: BigInt.from(16),
+            fileLength: normUploaded.sizeBytes,
+          ),
+        ],
+      );
+      expect(appliedNorm, equals(BigInt.one));
+      final deletedNorm = await session.deleteFolder(folderPrefix: '  ///driver_norm_dir  ');
+      expect(deletedNorm, equals(BigInt.from(2)));
+
       // 6. Gateway Sync & Delete Error Propagation: configure session with unreachable endpoint
       //    and verify refresh surfaces banner_gateway_sync_error + snackbar_gateway_sync_error,
       //    and file delete failure surfaces snackbar_file_delete_error while keeping local object intact.

@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
+import 'package:s3nomi_app/src/rust/api/drm.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'test_helpers/mock_s3_server.dart';
@@ -1034,6 +1035,124 @@ void main() {
       expect(swKill.elapsedMilliseconds, greaterThanOrEqualTo(3000));
       expect(isPidAlive(stubbornProc.pid), isFalse);
       expect(isPidAlive(stubbornChildPid), isFalse);
+    });
+
+    test('shared s3_utils hex, URI path, key/folder normalization, and datamap helpers operate consistently end-to-end', () async {
+      final recordedRequests = <String>[];
+      final stored = <String, Uint8List>{};
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async => server.close(force: true));
+
+      server.listen((HttpRequest req) async {
+        recordedRequests.add('${req.method} ${req.uri.path}');
+        final key = req.uri.pathSegments.skip(1).join('/');
+        if (req.method == 'PUT') {
+          final builder = BytesBuilder(copy: false);
+          await for (final chunk in req) {
+            builder.add(chunk);
+          }
+          stored[key] = builder.takeBytes();
+          req.response.statusCode = 200;
+          req.response.headers.set('etag', '  "etag-shared-utils"  ');
+          await req.response.close();
+        } else if (req.method == 'GET' && req.uri.path.startsWith('/_s3nomi/manifest/')) {
+          req.response.statusCode = 200;
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(
+            '[{"key":"  ///shared_dir/sub/file name.bin  ","size":48,"etag":"\\"etag-m\\"","datamap":"{\\"chunks\\":[\\"c_shared\\"]}","batch_offset":32,"file_length":48}]',
+          );
+          await req.response.close();
+        } else if (req.method == 'GET') {
+          final bytes = stored[key];
+          if (bytes == null) {
+            req.response.statusCode = 404;
+          } else {
+            req.response.statusCode = 200;
+            req.response.add(bytes);
+          }
+          await req.response.close();
+        } else if (req.method == 'DELETE') {
+          stored.remove(key);
+          req.response.statusCode = 204;
+          await req.response.close();
+        } else {
+          req.response.statusCode = 200;
+          await req.response.close();
+        }
+      });
+
+      final session = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: 'http://127.0.0.1:${server.port}',
+          tenant: 'shared-utils-tenant',
+          bucket: '  vault_shared  ',
+          accessKey: 'AKIA_SHARED_UTILS',
+          secretKey: 'SECRET_SHARED_UTILS',
+          passphrase: 'SharedUtilsVaultPass!2026',
+        ),
+      );
+      expect(session.currentBucket(), equals('vault_shared'));
+
+      // 1. Folder creation normalizes surrounding whitespace, leading slashes, and trailing slash
+      expect(await session.createFolder(folderPath: '  ///shared_dir/sub  '), isTrue);
+      expect(recordedRequests.last, equals('PUT /vault_shared/shared_dir/sub/'));
+      expect(
+        session.listObjects().any((o) => o.key == 'shared_dir/sub/' && o.dataMap == 'spooled'),
+        isTrue,
+      );
+
+      // 2. Upload normalizes leading slashes/whitespace and RFC 3986 URI-encodes spaces in request path
+      final pt = Uint8List.fromList([10, 20, 30, 40]);
+      final uploaded = await session.uploadPayloadMode(
+        key: '  ///shared_dir/sub/file name.bin  ',
+        payload: S3NomiPayload(data: pt),
+        isSync: false,
+      );
+      expect(uploaded.key, equals('shared_dir/sub/file name.bin'));
+      expect(uploaded.dataMap, equals('spooled'));
+      expect(
+        recordedRequests.last,
+        equals('PUT /vault_shared/shared_dir/sub/file%20name.bin'),
+      );
+
+      // 3. Listing prefix normalization treats "/" as root and strips leading slashes on nested prefixes
+      final rootListing = session.listFoldersAndFiles(prefix: '/');
+      expect(rootListing.currentPrefix, isEmpty);
+      expect(rootListing.subfolders, equals(['shared_dir/']));
+
+      final subListing = session.listFoldersAndFiles(prefix: '///shared_dir/sub/');
+      expect(subListing.currentPrefix, equals('shared_dir/sub/'));
+      expect(subListing.files.map((f) => f.key).toList(), equals(['shared_dir/sub/file name.bin']));
+
+      // 4. Manifest polling normalizes raw JSON datamap to canonical autonomi:// URI and matches normalized keys
+      final updates = await session.fetchPendingDatamaps();
+      expect(updates.length, equals(1));
+      expect(updates.first.key, equals('shared_dir/sub/file name.bin'));
+      expect(updates.first.dataMap, equals('autonomi://{"chunks":["c_shared"]}'));
+      expect(session.applyDatamapUpdates(updates: updates), equals(BigInt.one));
+
+      // 5. Download normalizes leading slashes/whitespace on requested key and decrypts roundtrip
+      final downloaded = await session.downloadObjectToPayload(
+        key: '  ///shared_dir/sub/file name.bin  ',
+      );
+      expect(downloaded.intoBytes(), equals(pt));
+
+      // 6. Folder deletion normalizes prefix and deletes all matching remote objects
+      final deletedCount = await session.deleteFolder(folderPrefix: '  ///shared_dir  ');
+      expect(deletedCount, equals(BigInt.from(2)));
+      expect(session.listObjects(), isEmpty);
+
+      // 7. DRM palette hex formatting via s3_utils::format_rgb_hex produces lowercase #rrggbb strings
+      final hexRegex = RegExp(r'^#[0-9a-f]{6}$');
+      for (final preset in AppColorPreset.values) {
+        for (final dark in [true, false]) {
+          final info = getDrmPaletteInfo(preset: preset, isDark: dark);
+          expect(hexRegex.hasMatch(info.bgHex), isTrue);
+          expect(hexRegex.hasMatch(info.gutterBgHex), isTrue);
+          expect(hexRegex.hasMatch(info.gutterBorderHex), isTrue);
+          expect(hexRegex.hasMatch(info.gutterTextHex), isTrue);
+        }
+      }
     });
   });
 }
