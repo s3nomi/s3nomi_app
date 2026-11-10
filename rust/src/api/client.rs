@@ -2000,7 +2000,17 @@ impl S3nomiSession {
     ) -> Result<ObjectMetadata, String> {
         validate_object_key(&key)?;
         let clean_key = key.trim().trim_start_matches('/').to_string();
-        self.upload_payload_internal(clean_key, payload.clone(), is_sync)
+        let encrypted_bytes = if clean_key.ends_with('/') {
+            bytes::Bytes::new()
+        } else if payload.is_envelope_encrypted() {
+            bytes::Bytes::copy_from_slice(payload.get_data())
+        } else {
+            let derived_key = self.derived_key.as_ref().ok_or_else(|| {
+                "Vault passphrase is required for zero-knowledge encryption/decryption".to_string()
+            })?;
+            payload.to_envelope_bytes_with_key(**derived_key)?
+        };
+        self.upload_payload_internal(clean_key, encrypted_bytes, is_sync)
     }
 
     pub fn upload_file_from_path(
@@ -2020,7 +2030,15 @@ impl S3nomiSession {
         validate_object_key(&key)?;
         let clean_key = key.trim().trim_start_matches('/').to_string();
         let payload = crate::api::payload::S3nomiPayload::from_file(&file_path)?;
-        self.upload_payload_internal(clean_key, payload, is_sync)
+        let encrypted_bytes = if clean_key.ends_with('/') {
+            bytes::Bytes::new()
+        } else {
+            let derived_key = self.derived_key.as_ref().ok_or_else(|| {
+                "Vault passphrase is required for zero-knowledge encryption/decryption".to_string()
+            })?;
+            payload.into_envelope_bytes_with_key(**derived_key)?
+        };
+        self.upload_payload_internal(clean_key, encrypted_bytes, is_sync)
     }
 
     pub fn upload_object(
@@ -2028,10 +2046,7 @@ impl S3nomiSession {
         key: String,
         raw_bytes: Vec<u8>,
     ) -> Result<ObjectMetadata, String> {
-        validate_object_key(&key)?;
-        let clean_key = key.trim().trim_start_matches('/').to_string();
-        let payload = crate::api::payload::S3nomiPayload::new(raw_bytes);
-        self.upload_payload_internal(clean_key, payload, !self.fast_mode)
+        self.upload_object_mode(key, raw_bytes, !self.fast_mode)
     }
 
     pub fn upload_object_mode(
@@ -2042,8 +2057,16 @@ impl S3nomiSession {
     ) -> Result<ObjectMetadata, String> {
         validate_object_key(&key)?;
         let clean_key = key.trim().trim_start_matches('/').to_string();
-        let payload = crate::api::payload::S3nomiPayload::new(raw_bytes);
-        self.upload_payload_internal(clean_key, payload, is_sync)
+        let encrypted_bytes = if clean_key.ends_with('/') {
+            bytes::Bytes::new()
+        } else {
+            let derived_key = self.derived_key.as_ref().ok_or_else(|| {
+                "Vault passphrase is required for zero-knowledge encryption/decryption".to_string()
+            })?;
+            let payload = crate::api::payload::S3nomiPayload::new(raw_bytes);
+            payload.into_envelope_bytes_with_key(**derived_key)?
+        };
+        self.upload_payload_internal(clean_key, encrypted_bytes, is_sync)
     }
 
     pub fn upload_object_sync(
@@ -2051,10 +2074,7 @@ impl S3nomiSession {
         key: String,
         raw_bytes: Vec<u8>,
     ) -> Result<ObjectMetadata, String> {
-        validate_object_key(&key)?;
-        let clean_key = key.trim().trim_start_matches('/').to_string();
-        let payload = crate::api::payload::S3nomiPayload::new(raw_bytes);
-        self.upload_payload_internal(clean_key, payload, true)
+        self.upload_object_mode(key, raw_bytes, true)
     }
 
     /// Convenience wrapper (not exposed over FFI) running fetch + apply back to back.
@@ -2257,26 +2277,11 @@ impl S3nomiSession {
     fn upload_payload_internal(
         &mut self,
         clean_key: String,
-        mut payload: crate::api::payload::S3nomiPayload,
+        encrypted_bytes: bytes::Bytes,
         is_sync: bool,
     ) -> Result<ObjectMetadata, String> {
-        let is_folder = clean_key.ends_with('/');
-        let (encrypted_bytes, payload_len) = if is_folder {
-            (Vec::new(), 0u64)
-        } else {
-            if !payload.is_envelope_encrypted() {
-                let key = self.derived_key.as_ref().ok_or_else(|| {
-                    "Vault passphrase is required for zero-knowledge encryption/decryption"
-                        .to_string()
-                })?;
-                payload.encrypt_envelope_with_key(**key)?;
-            }
-            let enc = payload.into_bytes();
-            let len = enc.len() as u64;
-            (enc, len)
-        };
-
-        let res = self.require_http_client()?.put_object(
+        let payload_len = encrypted_bytes.len() as u64;
+        let res = self.require_http_client()?.put_object_advanced(
             &self.current_bucket,
             &clean_key,
             encrypted_bytes,
@@ -3030,7 +3035,8 @@ impl S3nomiSession {
             return Ok(false);
         }
 
-        let res = http_client.put_object(&self.current_bucket, &clean, Vec::new(), false)?;
+        let res =
+            http_client.put_object_advanced(&self.current_bucket, &clean, bytes::Bytes::new(), false)?;
         let data_map = if res.data_map.is_empty() {
             "spooled".to_string()
         } else {
@@ -7283,6 +7289,104 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         assert!(client_dart.contains("Future<bool> removeObject({required BigInt index});"));
         assert!(client_dart.contains("Future<bool> createFolder({required String folderPath});"));
         assert!(client_dart.contains("Future<BigInt> deleteFolder({required String folderPrefix});"));
+    }
+
+    #[test]
+    fn test_zero_copy_upload_pipeline_branches_and_envelope_roundtrip() {
+        let pass = "PipelineZeroCopyPass!2026";
+        let derived_key = crate::api::payload::S3nomiPayload::derive_key_from_passphrase(pass);
+        let pt1 = b"Borrowed S3nomiPayload uploaded without intermediate S3nomiPayload::clone".to_vec();
+        let pt2 = b"File read directly into pre-reserved Vec<u8> and encrypted in-place".to_vec();
+        let pt3 = b"Raw Vec<u8> with pre-reserved 44-byte envelope capacity encrypted in-place".to_vec();
+
+        // Pre-compute encrypted envelopes so mock GET responses can return real decryptable envelopes
+        let mut mock_get1 = crate::api::payload::S3nomiPayload::new(pt1.clone());
+        mock_get1.encrypt_envelope_with_key(derived_key).unwrap();
+        let mut mock_get2 = crate::api::payload::S3nomiPayload::new(pt2.clone());
+        mock_get2.encrypt_envelope_with_key(derived_key).unwrap();
+        let mut mock_get3 = crate::api::payload::S3nomiPayload::new(pt3.clone());
+        mock_get3.encrypt_envelope_with_key(derived_key).unwrap();
+
+        let (ep, _tx) = crate::s3_client::tests::spawn_mock_s3_server(vec![
+            // 1. upload_payload_mode (unencrypted borrowed payload)
+            (200, vec![("etag", "\"e1\""), ("x-amz-meta-datamap", "autonomi://{\"chunks\":[\"1\"]}")], vec![]),
+            // 2. upload_file_from_path_mode (regular file)
+            (200, vec![("etag", "\"e2\""), ("x-amz-meta-datamap", "autonomi://{\"chunks\":[\"2\"]}")], vec![]),
+            // 3. upload_file_from_path_mode (folder marker key ending with '/')
+            (200, vec![("etag", "\"ef1\"")], vec![]),
+            // 4. upload_object_mode (pre-reserved capacity Vec<u8>)
+            (200, vec![("etag", "\"e3\""), ("x-amz-meta-datamap", "autonomi://{\"chunks\":[\"3\"]}")], vec![]),
+            // 5. upload_object_mode (folder marker key ending with '/')
+            (200, vec![("etag", "\"ef2\"")], vec![]),
+            // 6. GET responses for download_object_to_payload verification
+            (200, vec![("content-type", "application/octet-stream")], mock_get1.into_bytes()),
+            (200, vec![("content-type", "application/octet-stream")], mock_get2.into_bytes()),
+            (200, vec![("content-type", "application/octet-stream")], mock_get3.into_bytes()),
+        ]);
+
+        let cfg = ConnectionConfig {
+            endpoint: ep,
+            tenant: "t".to_string(),
+            bucket: "b1".to_string(),
+            access_key: "ak".to_string(),
+            secret_key: "sk".to_string(),
+            passphrase: String::new(),
+        };
+        let mut session = S3nomiSession::with_derived_key(cfg, derived_key);
+
+        // 1. Borrowed unencrypted S3nomiPayload uploaded via upload_payload_mode
+        let payload1 = crate::api::payload::S3nomiPayload::new(pt1.clone());
+        let m1 = session
+            .upload_payload_mode("borrowed.bin".into(), &payload1, true)
+            .expect("upload_payload_mode should succeed");
+        assert_eq!(m1.size_bytes, (pt1.len() + 44) as u64);
+        assert!(!payload1.is_envelope_encrypted());
+
+        // 2 & 3. File upload (regular file key + folder marker key)
+        let tmp_file = std::env::temp_dir().join(format!(
+            "s3nomi_pipeline_file_{}.bin",
+            std::process::id()
+        ));
+        std::fs::write(&tmp_file, &pt2).unwrap();
+        let m2 = session
+            .upload_file_from_path_mode(
+                "from_disk.bin".into(),
+                tmp_file.to_string_lossy().to_string(),
+                false,
+            )
+            .expect("upload_file_from_path_mode should succeed");
+        assert_eq!(m2.size_bytes, (pt2.len() + 44) as u64);
+
+        let mf1 = session
+            .upload_file_from_path_mode(
+                "disk_folder/".into(),
+                tmp_file.to_string_lossy().to_string(),
+                false,
+            )
+            .expect("upload_file_from_path_mode with folder key");
+        assert_eq!(mf1.size_bytes, 0);
+        let _ = std::fs::remove_file(&tmp_file);
+
+        // 4 & 5. Raw Vec<u8> with pre-reserved +44 capacity and folder marker key
+        let mut reserved_vec = Vec::with_capacity(pt3.len() + 44);
+        reserved_vec.extend_from_slice(&pt3);
+        let m3 = session
+            .upload_object_mode("reserved.bin".into(), reserved_vec, true)
+            .expect("upload_object_mode should succeed");
+        assert_eq!(m3.size_bytes, (pt3.len() + 44) as u64);
+
+        let mf2 = session
+            .upload_object_mode("obj_folder/".into(), b"ignored".to_vec(), false)
+            .expect("upload_object_mode with folder key");
+        assert_eq!(mf2.size_bytes, 0);
+
+        // 6. Verify round-trip decryption via download_object_to_payload
+        let dl1 = session.download_object_to_payload("borrowed.bin".into()).unwrap();
+        assert_eq!(dl1.into_bytes(), pt1);
+        let dl2 = session.download_object_to_payload("from_disk.bin".into()).unwrap();
+        assert_eq!(dl2.into_bytes(), pt2);
+        let dl3 = session.download_object_to_payload("reserved.bin".into()).unwrap();
+        assert_eq!(dl3.into_bytes(), pt3);
     }
 }
 

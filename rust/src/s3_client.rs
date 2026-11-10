@@ -160,6 +160,26 @@ impl S3HttpClient {
         payload: &[u8],
         date_time: Option<DateTime<Utc>>,
     ) -> HeaderMap {
+        let payload_hash = sha256_hex(payload);
+        self.sign_request_with_payload_hash(
+            method,
+            path,
+            query,
+            extra_headers,
+            &payload_hash,
+            date_time,
+        )
+    }
+
+    fn sign_request_with_payload_hash(
+        &self,
+        method: &str,
+        path: &str,
+        query: &str,
+        extra_headers: &[(&str, &str)],
+        payload_hash: &str,
+        date_time: Option<DateTime<Utc>>,
+    ) -> HeaderMap {
         let now = date_time.unwrap_or_else(Utc::now);
         let date_iso = now.format("%Y%m%dT%H%M%SZ").to_string();
         let date_stamp = now.format("%Y%m%d").to_string();
@@ -176,12 +196,10 @@ impl S3HttpClient {
             .unwrap_or("")
             .to_string();
 
-        let payload_hash = sha256_hex(payload);
-
         let mut headers_map: BTreeMap<String, String> = BTreeMap::new();
         headers_map.insert("host".to_string(), host);
         headers_map.insert("x-amz-date".to_string(), date_iso.clone());
-        headers_map.insert("x-amz-content-sha256".to_string(), payload_hash.clone());
+        headers_map.insert("x-amz-content-sha256".to_string(), payload_hash.to_string());
 
         for (k, v) in extra_headers {
             headers_map.insert(k.to_lowercase(), v.trim().to_string());
@@ -252,11 +270,21 @@ impl S3HttpClient {
         &self,
         bucket: &str,
         key: &str,
-        payload: Vec<u8>,
+        payload: impl Into<bytes::Bytes>,
+        is_sync: bool,
+    ) -> Result<PutObjectResult, String> {
+        self.put_object_advanced(bucket, key, payload.into(), is_sync)
+    }
+
+    pub fn put_object_advanced(
+        &self,
+        bucket: &str,
+        key: &str,
+        payload_bytes: bytes::Bytes,
         is_sync: bool,
     ) -> Result<PutObjectResult, String> {
         let clean_key = key.trim().trim_start_matches('/');
-        let payload_len = payload.len() as u64;
+        let payload_len = payload_bytes.len() as u64;
         let path = object_path(bucket, clean_key);
         let url = format!("{}{}", self.endpoint, path);
 
@@ -274,12 +302,19 @@ impl S3HttpClient {
             extra_headers.push(("x-amz-meta-x-amz-key-v2", "chacha20-poly1305"));
         }
 
-        let payload_bytes = bytes::Bytes::from(payload);
+        let payload_hash = sha256_hex(&payload_bytes);
         let max_retries = 6;
         let mut attempt = 0;
         let resp = loop {
             attempt += 1;
-            let headers = self.sign_request("PUT", &path, "", &extra_headers, &payload_bytes, None);
+            let headers = self.sign_request_with_payload_hash(
+                "PUT",
+                &path,
+                "",
+                &extra_headers,
+                &payload_hash,
+                None,
+            );
 
             let mut req = self
                 .client
@@ -2044,6 +2079,55 @@ pub(crate) mod tests {
         // 6. Unreachable port -> Err
         let bad_client = S3HttpClient::new("http://127.0.0.1:1".to_string(), "ak".to_string(), "sk".to_string());
         assert!(bad_client.get_bucket_manifest("b1").is_err());
+    }
+
+    #[test]
+    fn test_s3_client_put_object_advanced_bytes_zero_copy_and_retry() {
+        let (ep, _tx) = spawn_mock_s3_server(vec![
+            (503, vec![], b"SlowDown".to_vec()),
+            (
+                200,
+                vec![
+                    ("etag", "\"etag-bytes-1\""),
+                    ("x-amz-meta-datamap", "autonomi://{\"chunks\":[\"c1\"]}"),
+                    ("x-amz-meta-batch-offset", "64"),
+                    ("x-amz-meta-file-length", "1068"),
+                ],
+                vec![],
+            ),
+            (
+                200,
+                vec![("etag", "\"etag-folder-bytes\"")],
+                vec![],
+            ),
+        ]);
+
+        let client = S3HttpClient::new(ep, "ak".to_string(), "sk".to_string());
+
+        let vec = vec![0x5Au8; 1068];
+        let raw_ptr = vec.as_ptr();
+        let payload_bytes = bytes::Bytes::from(vec);
+        let cloned_bytes = payload_bytes.clone();
+        assert_eq!(payload_bytes.as_ptr(), raw_ptr);
+        assert_eq!(cloned_bytes.as_ptr(), raw_ptr);
+
+        let res = client
+            .put_object_advanced("b1", "/zero_copy/item.bin", payload_bytes, true)
+            .expect("put_object_advanced should succeed after SlowDown retry");
+        assert_eq!(res.key, "zero_copy/item.bin");
+        assert_eq!(res.etag, "etag-bytes-1");
+        assert_eq!(res.data_map, "autonomi://{\"chunks\":[\"c1\"]}");
+        assert_eq!(res.batch_offset, 64);
+        assert_eq!(res.file_length, 1068);
+        assert_eq!(cloned_bytes.as_ptr(), raw_ptr);
+
+        let folder_res = client
+            .put_object_advanced("b1", "zero_copy/", bytes::Bytes::new(), false)
+            .expect("put_object_advanced folder marker");
+        assert_eq!(folder_res.key, "zero_copy/");
+        assert_eq!(folder_res.etag, "etag-folder-bytes");
+        assert_eq!(folder_res.data_map, "spooled");
+        assert_eq!(folder_res.file_length, 0);
     }
 }
 

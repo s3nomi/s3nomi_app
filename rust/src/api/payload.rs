@@ -3,6 +3,13 @@ use chacha20poly1305::ChaCha20Poly1305;
 use flutter_rust_bridge::frb;
 use zeroize::{Zeroize, Zeroizing};
 
+/// Envelope header and authentication tag constants for `[16B salt || 12B nonce || ciphertext || 16B tag]`.
+pub const ENVELOPE_SALT_LEN: usize = 16;
+pub const ENVELOPE_NONCE_LEN: usize = 12;
+pub const ENVELOPE_HEADER_LEN: usize = ENVELOPE_SALT_LEN + ENVELOPE_NONCE_LEN;
+pub const ENVELOPE_TAG_LEN: usize = 16;
+pub const ENVELOPE_OVERHEAD_LEN: usize = ENVELOPE_HEADER_LEN + ENVELOPE_TAG_LEN;
+
 /// In-memory payload buffer held entirely on the Rust heap (or WASM linear memory).
 /// Wrapped as RustAutoOpaque so that large file chunks, ciphertexts, and buffers
 /// never get duplicated or moved across the Web/WASM FFI boundary by value.
@@ -263,9 +270,11 @@ impl S3nomiPayload {
         key.zeroize();
         let nonce = chacha20poly1305::Nonce::from_slice(&nonce);
 
-        cipher
-            .encrypt_in_place(nonce, b"", &mut *self.data)
+        self.data.reserve_exact(ENVELOPE_TAG_LEN);
+        let tag = cipher
+            .encrypt_in_place_detached(nonce, b"", &mut *self.data)
             .map_err(|e| format!("Encryption failure: {e}"))?;
+        self.data.extend_from_slice(tag.as_slice());
 
         self.encrypted = true;
         Ok(())
@@ -274,13 +283,21 @@ impl S3nomiPayload {
     /// Performs in-place ChaCha20-Poly1305 decryption on the buffer.
     #[frb(sync)]
     pub fn decrypt_chacha20(&mut self, mut key: [u8; 32], nonce: [u8; 12]) -> Result<(), String> {
+        if self.data.len() < ENVELOPE_TAG_LEN {
+            key.zeroize();
+            return Err("Decryption failure: ciphertext too short".to_string());
+        }
         let cipher = ChaCha20Poly1305::new((&key).into());
         key.zeroize();
         let nonce = chacha20poly1305::Nonce::from_slice(&nonce);
 
+        let tag_offset = self.data.len() - ENVELOPE_TAG_LEN;
+        let tag = chacha20poly1305::Tag::clone_from_slice(&self.data[tag_offset..]);
         cipher
-            .decrypt_in_place(nonce, b"", &mut *self.data)
+            .decrypt_in_place_detached(nonce, b"", &mut self.data[..tag_offset], &tag)
             .map_err(|e| format!("Decryption failure: {e}"))?;
+        self.data[tag_offset..].zeroize();
+        self.data.truncate(tag_offset);
 
         self.encrypted = false;
         self.envelope_encrypted = false;
@@ -305,15 +322,21 @@ impl S3nomiPayload {
         })
     }
 
-    /// Performs zero-knowledge ChaCha20-Poly1305 envelope encryption using Argon2id with a fresh
-    /// 16-byte CSPRNG salt and 12-byte CSPRNG nonce prepended to the ciphertext:
-    /// `[16-byte salt || 12-byte nonce || ciphertext || 16-byte Poly1305 tag]` (44-byte overhead).
-    #[frb(sync)]
-    pub fn encrypt_envelope_with_key(&mut self, mut key: [u8; 32]) -> Result<(), String> {
-        if self.envelope_encrypted {
-            key.zeroize();
-            return Ok(());
-        }
+    /// Encrypts a plaintext slice into a single pre-sized envelope `Vec<u8>`
+    /// (`[16-byte salt || 12-byte nonce || ciphertext || 16-byte Poly1305 tag]`)
+    /// using `AeadInPlace::encrypt_in_place_detached` with zero intermediate heap allocations.
+    #[frb(ignore)]
+    pub fn encrypt_slice_to_envelope_with_key(
+        plaintext: &[u8],
+        mut key: [u8; 32],
+    ) -> Result<Zeroizing<Vec<u8>>, String> {
+        let total_len = plaintext
+            .len()
+            .checked_add(ENVELOPE_OVERHEAD_LEN)
+            .ok_or_else(|| {
+                key.zeroize();
+                "Payload size overflow".to_string()
+            })?;
         let salt = match Self::generate_salt() {
             Ok(s) => s,
             Err(e) => {
@@ -330,15 +353,107 @@ impl S3nomiPayload {
         };
         let payload_key = Zeroizing::new(Self::derive_argon2id_key(&key, &salt));
         key.zeroize();
-        self.encrypt_chacha20(*payload_key, nonce)?;
-        let mut full = Vec::with_capacity(16 + 12 + self.data.len());
-        full.extend_from_slice(&salt);
-        full.extend_from_slice(&nonce);
-        full.append(&mut self.data);
-        self.data = Zeroizing::new(full);
+
+        let mut envelope = Zeroizing::new(Vec::with_capacity(total_len));
+        envelope.extend_from_slice(&salt);
+        envelope.extend_from_slice(&nonce);
+        envelope.extend_from_slice(plaintext);
+
+        let cipher = ChaCha20Poly1305::new((&*payload_key).into());
+        let nonce_ref = chacha20poly1305::Nonce::from_slice(&nonce);
+        let tag = cipher
+            .encrypt_in_place_detached(nonce_ref, b"", &mut envelope[ENVELOPE_HEADER_LEN..])
+            .map_err(|e| format!("Encryption failure: {e}"))?;
+        envelope.extend_from_slice(tag.as_slice());
+        Ok(envelope)
+    }
+
+    /// Performs zero-knowledge ChaCha20-Poly1305 envelope encryption using Argon2id with a fresh
+    /// 16-byte CSPRNG salt and 12-byte CSPRNG nonce prepended to the ciphertext:
+    /// `[16-byte salt || 12-byte nonce || ciphertext || 16-byte Poly1305 tag]` (44-byte overhead).
+    ///
+    /// If `self.data` already has reserved capacity for the 44-byte envelope overhead (e.g. from
+    /// `S3nomiPayload::from_file`), encrypts and shifts the buffer completely in-place with zero
+    /// additional heap allocations. Otherwise, allocates a single pre-sized `Vec<u8>` and encrypts
+    /// in-place via `AeadInPlace::encrypt_in_place_detached`.
+    #[frb(sync)]
+    pub fn encrypt_envelope_with_key(&mut self, mut key: [u8; 32]) -> Result<(), String> {
+        if self.envelope_encrypted {
+            key.zeroize();
+            return Ok(());
+        }
+        let plaintext_len = self.data.len();
+        let total_len = plaintext_len
+            .checked_add(ENVELOPE_OVERHEAD_LEN)
+            .ok_or_else(|| {
+                key.zeroize();
+                "Payload size overflow".to_string()
+            })?;
+
+        if self.data.capacity() >= total_len {
+            let salt = match Self::generate_salt() {
+                Ok(s) => s,
+                Err(e) => {
+                    key.zeroize();
+                    return Err(e);
+                }
+            };
+            let nonce = match Self::generate_nonce() {
+                Ok(n) => n,
+                Err(e) => {
+                    key.zeroize();
+                    return Err(e);
+                }
+            };
+            let payload_key = Zeroizing::new(Self::derive_argon2id_key(&key, &salt));
+            key.zeroize();
+
+            let cipher = ChaCha20Poly1305::new((&*payload_key).into());
+            let nonce_ref = chacha20poly1305::Nonce::from_slice(&nonce);
+            let tag = cipher
+                .encrypt_in_place_detached(nonce_ref, b"", &mut self.data[..plaintext_len])
+                .map_err(|e| format!("Encryption failure: {e}"))?;
+
+            self.data.resize(total_len, 0);
+            self.data.copy_within(0..plaintext_len, ENVELOPE_HEADER_LEN);
+            self.data[..ENVELOPE_SALT_LEN].copy_from_slice(&salt);
+            self.data[ENVELOPE_SALT_LEN..ENVELOPE_HEADER_LEN].copy_from_slice(&nonce);
+            self.data[ENVELOPE_HEADER_LEN + plaintext_len..].copy_from_slice(tag.as_slice());
+        } else {
+            self.data = Self::encrypt_slice_to_envelope_with_key(&self.data, key)?;
+        }
+
         self.encrypted = true;
         self.envelope_encrypted = true;
         Ok(())
+    }
+
+    /// Produces an envelope-encrypted `bytes::Bytes` buffer from a borrowed `&S3nomiPayload`
+    /// in a single pre-sized allocation without cloning `self` first.
+    #[frb(ignore)]
+    pub fn to_envelope_bytes_with_key(&self, mut key: [u8; 32]) -> Result<bytes::Bytes, String> {
+        if self.envelope_encrypted {
+            key.zeroize();
+            return Ok(bytes::Bytes::copy_from_slice(&self.data));
+        }
+        let mut envelope = Self::encrypt_slice_to_envelope_with_key(&self.data, key)?;
+        let vec = std::mem::take(&mut *envelope);
+        Ok(bytes::Bytes::from(vec))
+    }
+
+    /// Consumes `self`, encrypting in-place if not already envelope-encrypted, and converts
+    /// the inner `Vec<u8>` directly into `bytes::Bytes` with zero extra copies.
+    #[frb(ignore)]
+    pub fn into_envelope_bytes_with_key(
+        mut self,
+        mut key: [u8; 32],
+    ) -> Result<bytes::Bytes, String> {
+        if self.envelope_encrypted {
+            key.zeroize();
+        } else {
+            self.encrypt_envelope_with_key(key)?;
+        }
+        Ok(bytes::Bytes::from(self.into_bytes()))
     }
 
     /// Performs zero-knowledge ChaCha20-Poly1305 envelope decryption using Argon2id,
@@ -346,25 +461,35 @@ impl S3nomiPayload {
     /// `[16-byte salt || 12-byte nonce || ciphertext || 16-byte Poly1305 tag]`.
     #[frb(sync)]
     pub fn decrypt_envelope_with_key(&mut self, mut key: [u8; 32]) -> Result<(), String> {
-        if self.data.len() < 16 + 12 + 16 {
+        if self.data.len() < ENVELOPE_OVERHEAD_LEN {
             key.zeroize();
             return Err("Payload too short for ChaCha20-Poly1305 envelope".to_string());
         }
-        let mut salt = [0u8; 16];
-        salt.copy_from_slice(&self.data[..16]);
-        let mut nonce = [0u8; 12];
-        nonce.copy_from_slice(&self.data[16..28]);
+        let mut salt = [0u8; ENVELOPE_SALT_LEN];
+        salt.copy_from_slice(&self.data[..ENVELOPE_SALT_LEN]);
+        let mut nonce = [0u8; ENVELOPE_NONCE_LEN];
+        nonce.copy_from_slice(&self.data[ENVELOPE_SALT_LEN..ENVELOPE_HEADER_LEN]);
         let payload_key = Zeroizing::new(Self::derive_argon2id_key(&key, &salt));
         key.zeroize();
-        self.data.drain(..28);
-        let res = self.decrypt_chacha20(*payload_key, nonce);
-        if let Err(e) = res {
-            let mut header = [0u8; 28];
-            header[..16].copy_from_slice(&salt);
-            header[16..28].copy_from_slice(&nonce);
-            self.data.splice(0..0, header);
-            return Err(e);
-        }
+
+        let tag_offset = self.data.len() - ENVELOPE_TAG_LEN;
+        let tag = chacha20poly1305::Tag::clone_from_slice(&self.data[tag_offset..]);
+        let cipher = ChaCha20Poly1305::new((&*payload_key).into());
+        let nonce_ref = chacha20poly1305::Nonce::from_slice(&nonce);
+        cipher
+            .decrypt_in_place_detached(
+                nonce_ref,
+                b"",
+                &mut self.data[ENVELOPE_HEADER_LEN..tag_offset],
+                &tag,
+            )
+            .map_err(|e| format!("Decryption failure: {e}"))?;
+
+        let plaintext_len = tag_offset - ENVELOPE_HEADER_LEN;
+        self.data
+            .copy_within(ENVELOPE_HEADER_LEN..tag_offset, 0);
+        self.data[plaintext_len..].zeroize();
+        self.data.truncate(plaintext_len);
         self.encrypted = false;
         self.envelope_encrypted = false;
         Ok(())
@@ -395,7 +520,7 @@ impl S3nomiPayload {
                 "Vault passphrase is required for zero-knowledge encryption/decryption".to_string(),
             );
         }
-        if self.data.len() < 16 + 12 + 16 {
+        if self.data.len() < ENVELOPE_OVERHEAD_LEN {
             return Err("Payload too short for ChaCha20-Poly1305 envelope".to_string());
         }
         let key = Zeroizing::new(Self::derive_key_from_passphrase(passphrase));
@@ -414,8 +539,11 @@ impl S3nomiPayload {
 
     /// Create a new payload by reading a file directly from the filesystem on the Rust side,
     /// avoiding moving any bytes across the Dart/FFI bridge.
+    /// Pre-allocates `file_len + 44` bytes so subsequent in-place envelope encryption
+    /// (`[16B salt || 12B nonce || ciphertext || 16B tag]`) requires zero additional allocations.
     #[frb(sync)]
     pub fn from_file(file_path: &str) -> Result<Self, String> {
+        use std::io::Read;
         let trimmed = file_path.trim();
         if trimmed.is_empty() {
             return Err("File path cannot be empty".to_string());
@@ -441,7 +569,11 @@ impl S3nomiPayload {
                 metadata.len() / (1024 * 1024)
             ));
         }
-        let data = std::fs::read(path)
+        let file_len = metadata.len() as usize;
+        let mut file = std::fs::File::open(path)
+            .map_err(|e| format!("Failed to read file {trimmed}: {e}"))?;
+        let mut data = Vec::with_capacity(file_len.saturating_add(ENVELOPE_OVERHEAD_LEN));
+        file.read_to_end(&mut data)
             .map_err(|e| format!("Failed to read file {trimmed}: {e}"))?;
         Ok(Self {
             data: Zeroizing::new(data),
@@ -978,6 +1110,118 @@ mod tests {
             let mut short = S3nomiPayload::new(vec![1u8; short_len]);
             assert!(short.decrypt_envelope_with_key(key).is_err());
         }
+    }
+
+    #[test]
+    fn test_single_allocation_in_place_envelope_and_zero_copy_bytes_pipeline() {
+        let key = S3nomiPayload::derive_key_from_passphrase("ZeroCopyPipelineKey!2026");
+        let plaintext: Vec<u8> = (0..8192usize)
+            .map(|i| ((i.wrapping_mul(37).wrapping_add(13)) & 0xFF) as u8)
+            .collect();
+
+        // 1. S3nomiPayload::from_file pre-allocates file_len + ENVELOPE_OVERHEAD_LEN (44) bytes.
+        //    In-place envelope encryption + into_envelope_bytes_with_key preserves the exact
+        //    heap buffer pointer from disk read all the way into `bytes::Bytes`.
+        let temp_file = std::env::temp_dir().join(format!(
+            "s3nomi_zero_copy_alloc_{}.bin",
+            std::process::id()
+        ));
+        std::fs::write(&temp_file, &plaintext).expect("write temp file");
+
+        let file_payload = S3nomiPayload::from_file(&temp_file.to_string_lossy())
+            .expect("from_file should succeed");
+        assert_eq!(file_payload.len(), plaintext.len());
+        assert_eq!(
+            file_payload.data.capacity(),
+            plaintext.len() + ENVELOPE_OVERHEAD_LEN
+        );
+        let initial_ptr = file_payload.get_data().as_ptr();
+
+        let bytes_out = file_payload
+            .into_envelope_bytes_with_key(key)
+            .expect("into_envelope_bytes_with_key should succeed");
+        assert_eq!(bytes_out.len(), plaintext.len() + ENVELOPE_OVERHEAD_LEN);
+        assert_eq!(
+            bytes_out.as_ptr(),
+            initial_ptr,
+            "In-place envelope encryption and Bytes conversion must preserve the exact heap allocation pointer"
+        );
+
+        let mut verify_file_env = S3nomiPayload::new(bytes_out.to_vec());
+        verify_file_env
+            .decrypt_envelope_with_key(key)
+            .expect("decrypt in-place file envelope");
+        assert_eq!(verify_file_env.get_data(), plaintext.as_slice());
+
+        // 2. Also verify `encrypt_envelope_with_key` directly on a `from_file` payload preserves pointer
+        let mut file_payload2 = S3nomiPayload::from_file(&temp_file.to_string_lossy())
+            .expect("from_file 2");
+        let ptr2 = file_payload2.get_data().as_ptr();
+        file_payload2
+            .encrypt_envelope_with_key(key)
+            .expect("in-place encrypt_envelope_with_key");
+        assert_eq!(file_payload2.get_data().as_ptr(), ptr2);
+        // Calling into_envelope_bytes_with_key on an already-envelope-encrypted payload preserves pointer
+        let bytes_out2 = file_payload2
+            .into_envelope_bytes_with_key(key)
+            .expect("into_envelope_bytes_with_key on already-encrypted payload");
+        assert_eq!(bytes_out2.as_ptr(), ptr2);
+        let _ = std::fs::remove_file(&temp_file);
+
+        // 3. `encrypt_slice_to_envelope_with_key` and `to_envelope_bytes_with_key` allocate a single
+        //    pre-sized Vec<u8> of exact capacity `plaintext.len() + 44` without cloning S3nomiPayload.
+        let slice_env = S3nomiPayload::encrypt_slice_to_envelope_with_key(&plaintext, key)
+            .expect("encrypt_slice_to_envelope_with_key");
+        assert_eq!(slice_env.len(), plaintext.len() + ENVELOPE_OVERHEAD_LEN);
+        assert_eq!(
+            slice_env.capacity(),
+            plaintext.len() + ENVELOPE_OVERHEAD_LEN
+        );
+
+        let borrowed_payload = S3nomiPayload::new(plaintext.clone());
+        let borrowed_bytes = borrowed_payload
+            .to_envelope_bytes_with_key(key)
+            .expect("to_envelope_bytes_with_key on unencrypted payload");
+        assert_eq!(borrowed_bytes.len(), plaintext.len() + ENVELOPE_OVERHEAD_LEN);
+        assert!(!borrowed_payload.is_envelope_encrypted());
+
+        let mut verify_borrowed = S3nomiPayload::new(borrowed_bytes.to_vec());
+        let decrypt_ptr = verify_borrowed.get_data().as_ptr();
+        // Wrong key fails authentication in-place without reallocating or mutating the buffer
+        let wrong_key = S3nomiPayload::derive_key_from_passphrase("WrongKey!2026");
+        assert!(verify_borrowed.decrypt_envelope_with_key(wrong_key).is_err());
+        assert_eq!(verify_borrowed.get_data().as_ptr(), decrypt_ptr);
+        assert_eq!(verify_borrowed.get_data(), &borrowed_bytes[..]);
+
+        verify_borrowed
+            .decrypt_envelope_with_key(key)
+            .expect("decrypt borrowed envelope");
+        assert_eq!(verify_borrowed.get_data().as_ptr(), decrypt_ptr);
+        assert_eq!(verify_borrowed.get_data(), plaintext.as_slice());
+
+        // `to_envelope_bytes_with_key` on an already-encrypted payload returns exact bytes without double-encrypting
+        let mut pre_enc = S3nomiPayload::new(plaintext.clone());
+        pre_enc.encrypt_envelope_with_key(key).unwrap();
+        let pre_enc_bytes = pre_enc.to_envelope_bytes_with_key(key).unwrap();
+        assert_eq!(&pre_enc_bytes[..], pre_enc.get_data());
+
+        // 4. `encrypt_chacha20` reserves exact 16-byte tag capacity (no 2x exponential growth)
+        //    and `decrypt_chacha20` rejects ciphertexts shorter than 16 bytes.
+        let mut exact_vec = Vec::with_capacity(1024);
+        exact_vec.extend_from_slice(&plaintext[..1024]);
+        assert_eq!(exact_vec.capacity(), 1024);
+        let mut chacha_payload = S3nomiPayload::new(exact_vec);
+        chacha_payload
+            .encrypt_chacha20(key, [0x11u8; 12])
+            .expect("encrypt_chacha20");
+        assert_eq!(chacha_payload.len(), 1024 + ENVELOPE_TAG_LEN);
+        assert_eq!(chacha_payload.data.capacity(), 1024 + ENVELOPE_TAG_LEN);
+
+        let mut short_ct = S3nomiPayload::new(vec![0xAAu8; 15]);
+        let short_err = short_ct
+            .decrypt_chacha20(key, [0x11u8; 12])
+            .unwrap_err();
+        assert!(short_err.contains("ciphertext too short"));
     }
 }
 
