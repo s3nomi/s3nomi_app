@@ -944,5 +944,96 @@ void main() {
       expect(dir2.existsSync(), isFalse);
       expect(session.getSpawnedServer(), isNull);
     });
+
+    test('stopLocalS3NomiGateway polls kill -0 every 50ms up to 3s grace period before SIGKILL', () async {
+      final tempDir = Directory.systemTemp.createTempSync('s3nomi_stop_grace_test_');
+      final spawnedProcesses = <Process>[];
+      addTearDown(() {
+        for (final p in spawnedProcesses) {
+          p.kill(ProcessSignal.sigkill);
+        }
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      bool isPidAlive(int pid) {
+        final res = Process.runSync('kill', ['-0', '$pid']);
+        return res.exitCode == 0;
+      }
+
+      // 1. Daemon taking >250ms (400ms) to flush Fjall journal & spool directory on SIGTERM
+      //    must finish flushing and exit cleanly without being SIGKILLed mid-flush.
+      final flushReadyFile = File('${tempDir.path}/fjall_flush_ready.pid');
+      final flushMarker = File('${tempDir.path}/fjall_flush_marker.txt');
+      final flushScript = File('${tempDir.path}/graceful_flush_daemon.sh')
+        ..writeAsStringSync(
+          '#!/bin/sh\n'
+          'trap \'sleep 0.4 && printf "FJALL_JOURNAL_AND_SPOOL_FLUSHED" > "${flushMarker.path}"; exit 0\' TERM\n'
+          'sleep 60 &\n'
+          'CHILD_PID=\$!\n'
+          'echo \$CHILD_PID > "${flushReadyFile.path}"\n'
+          'wait \$CHILD_PID\n',
+        );
+      Process.runSync('chmod', ['+x', flushScript.path]);
+
+      final flushProc = await Process.start(flushScript.path, []);
+      spawnedProcesses.add(flushProc);
+      for (var i = 0; i < 50; i++) {
+        if (flushReadyFile.existsSync() &&
+            int.tryParse(flushReadyFile.readAsStringSync().trim()) != null) {
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(isPidAlive(flushProc.pid), isTrue);
+
+      final swFlush = Stopwatch()..start();
+      final stoppedGracefully = stopLocalS3NomiGateway(pid: flushProc.pid);
+      swFlush.stop();
+      await flushProc.exitCode.timeout(const Duration(seconds: 1));
+
+      expect(stoppedGracefully, isTrue);
+      expect(isPidAlive(flushProc.pid), isFalse);
+      expect(swFlush.elapsedMilliseconds, greaterThanOrEqualTo(350));
+      expect(swFlush.elapsedMilliseconds, lessThan(2500));
+      expect(flushMarker.existsSync(), isTrue);
+      expect(flushMarker.readAsStringSync(), equals('FJALL_JOURNAL_AND_SPOOL_FLUSHED'));
+
+      // 2. Stubborn daemon ignoring SIGTERM is polled for the full 3s grace period before SIGKILL.
+      final childPidFile = File('${tempDir.path}/stubborn_child.pid');
+      final stubbornScript = File('${tempDir.path}/stubborn_daemon.sh')
+        ..writeAsStringSync(
+          '#!/bin/sh\n'
+          'trap \'\' TERM\n'
+          'sh -c "trap \'\' TERM; sleep 60" &\n'
+          'echo \$! > "${childPidFile.path}"\n'
+          'while :; do sleep 1; done\n',
+        );
+      Process.runSync('chmod', ['+x', stubbornScript.path]);
+
+      final stubbornProc = await Process.start(stubbornScript.path, []);
+      spawnedProcesses.add(stubbornProc);
+      for (var i = 0; i < 50; i++) {
+        if (childPidFile.existsSync() &&
+            int.tryParse(childPidFile.readAsStringSync().trim()) != null) {
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      final stubbornChildPid = int.parse(childPidFile.readAsStringSync().trim());
+      expect(isPidAlive(stubbornProc.pid), isTrue);
+      expect(isPidAlive(stubbornChildPid), isTrue);
+
+      final swKill = Stopwatch()..start();
+      final stoppedForced = stopLocalS3NomiGateway(pid: stubbornProc.pid);
+      swKill.stop();
+      await stubbornProc.exitCode.timeout(const Duration(seconds: 1));
+
+      expect(stoppedForced, isTrue);
+      expect(swKill.elapsedMilliseconds, greaterThanOrEqualTo(3000));
+      expect(isPidAlive(stubbornProc.pid), isFalse);
+      expect(isPidAlive(stubbornChildPid), isFalse);
+    });
   });
 }
