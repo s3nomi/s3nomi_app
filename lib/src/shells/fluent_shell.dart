@@ -107,15 +107,26 @@ class _FluentShellState extends State<FluentShell> {
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Row(
                     children: [
-                      const S3nomiSnakeIcon(key: Key('appbar_snake_icon'), size: 24),
-                      const SizedBox(width: 8),
-                      Text(
-                        l10n.appBarTitle,
-                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      Expanded(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const S3nomiSnakeIcon(key: Key('appbar_snake_icon'), size: 24),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                l10n.appBarTitle,
+                                style: const TextStyle(fontWeight: FontWeight.bold),
+                                overflow: TextOverflow.ellipsis,
+                                maxLines: 1,
+                              ),
+                            ),
+                            const SizedBox(width: 14),
+                            _buildBucketDropdown(homeContext),
+                          ],
+                        ),
                       ),
-                      const SizedBox(width: 14),
-                      _buildBucketDropdown(homeContext),
-                      const Spacer(),
+                      const SizedBox(width: 8),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                         decoration: BoxDecoration(

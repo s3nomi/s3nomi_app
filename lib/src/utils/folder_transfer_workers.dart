@@ -77,10 +77,6 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
     if (incomingKey != null && incomingKey.length == 32) {
       workerKeyBytes = Uint8List.fromList(incomingKey);
       incomingKey.fillRange(0, incomingKey.length, 0);
-    } else if (args.passphrase.trim().isNotEmpty) {
-      workerKeyBytes = Uint8List.fromList(
-        S3NomiPayload.deriveKeyFromPassphrase(passphrase: args.passphrase),
-      );
     }
     final config = ConnectionConfig(
       endpoint: args.endpoint,

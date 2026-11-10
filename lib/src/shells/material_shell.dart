@@ -186,7 +186,14 @@ class _MaterialShellState extends State<MaterialShell> {
                   children: [
                     const S3nomiSnakeIcon(key: Key('appbar_snake_icon')),
                     const SizedBox(width: 10),
-                    Text(l10n.appBarTitle, style: const TextStyle(fontWeight: FontWeight.bold)),
+                    Flexible(
+                      child: Text(
+                        l10n.appBarTitle,
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                        overflow: TextOverflow.ellipsis,
+                        maxLines: 1,
+                      ),
+                    ),
                     const SizedBox(width: 14),
                     _buildBucketDropdown(homeContext),
                   ],

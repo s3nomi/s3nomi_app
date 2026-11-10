@@ -2,8 +2,6 @@ import 'dart:async';
 import 'dart:isolate';
 import 'dart:typed_data';
 import '../rust/api/client.dart';
-import '../rust/api/payload.dart';
-import '../rust/frb_generated.dart';
 
 class DirectoryScanArgs {
   final String dirPath;
@@ -38,7 +36,6 @@ class DirectoryUploadWorkerArgs {
   final String bucket;
   final String accessKey;
   final String secretKey;
-  final String passphrase;
   final Uint8List? derivedKey;
   final List<String> filePaths;
   final List<String> fileKeys;
@@ -52,20 +49,12 @@ class DirectoryUploadWorkerArgs {
     required this.bucket,
     required this.accessKey,
     required this.secretKey,
-    String passphrase = '',
-    Uint8List? derivedKey,
+    required Uint8List? derivedKey,
     required this.filePaths,
     required this.fileKeys,
     this.emptyFolderKeys = const [],
     required this.isFastMode,
-  })  : derivedKey = derivedKey != null
-            ? Uint8List.fromList(derivedKey)
-            : (passphrase.trim().isNotEmpty && RustLib.instance.initialized
-                ? Uint8List.fromList(
-                    S3NomiPayload.deriveKeyFromPassphrase(passphrase: passphrase),
-                  )
-                : null),
-        passphrase = '';
+  }) : derivedKey = derivedKey != null ? Uint8List.fromList(derivedKey) : null;
 }
 
 class UploadingFolderItem {

@@ -195,7 +195,13 @@ class _CupertinoShellState extends State<CupertinoShell> {
                     children: [
                       const S3nomiSnakeIcon(key: Key('appbar_snake_icon'), size: 24),
                       const SizedBox(width: 8),
-                      Text(l10n.appBarTitle),
+                      Flexible(
+                        child: Text(
+                          l10n.appBarTitle,
+                          overflow: TextOverflow.ellipsis,
+                          maxLines: 1,
+                        ),
+                      ),
                       const SizedBox(width: 12),
                       _buildBucketDropdown(homeContext),
                     ],

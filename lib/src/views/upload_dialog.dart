@@ -10,7 +10,6 @@ import '../utils/accessibility.dart';
 class UploadDialog extends StatefulWidget {
   final String bucket;
   final String prefix;
-  final String? passphrase;
   final S3NomiSession session;
   final Function(ObjectMetadata item) onUploaded;
   final FocusNode? returnFocusNode;
@@ -19,7 +18,6 @@ class UploadDialog extends StatefulWidget {
     super.key,
     required this.bucket,
     this.prefix = '',
-    this.passphrase,
     required this.session,
     required this.onUploaded,
     this.returnFocusNode,
@@ -76,10 +74,6 @@ class _UploadDialogState extends State<UploadDialog> {
   }
 
   void _encryptPayloadEnvelope(S3NomiPayload payload) {
-    if (widget.passphrase != null && widget.passphrase!.trim().isNotEmpty) {
-      payload.encryptEnvelope(passphrase: widget.passphrase!);
-      return;
-    }
     widget.session.encryptPayloadEnvelope(payload: payload);
   }
 
