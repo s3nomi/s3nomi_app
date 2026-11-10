@@ -58,7 +58,7 @@ fn decrypt_vault_entry_bytes(path: &str, ciphertext: &[u8]) -> Result<Zeroizing<
 }
 
 pub fn decrypt_vault_file(path: &str) -> Result<Zeroizing<String>, String> {
-    let normalized = path.trim().trim_start_matches('/');
+    let normalized = crate::s3_utils::normalize_object_key(path);
     let entry = VAULT_FILES
         .iter()
         .find(|f| f.path == normalized)

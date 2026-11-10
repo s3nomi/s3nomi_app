@@ -5,8 +5,13 @@ use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use reqwest::blocking::Client as ReqwestClient;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+pub use crate::s3_utils::{
+    bucket_list_path, bucket_manifest_path, hex_encode, normalize_bucket_name, normalize_etag,
+    normalize_object_key, object_path, resolve_put_response_datamap, sha256_hex, uri_encode,
+    validate_bucket_name, validate_object_key, SPOOLED_DATAMAP,
+};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -17,12 +22,6 @@ fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
     let mut mac = HmacSha256::new_from_slice(key).expect("HMAC can take key of any size");
     mac.update(data);
     mac.finalize().into_bytes().to_vec()
-}
-
-pub fn sha256_hex(data: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(data);
-    hex::encode(hasher.finalize())
 }
 
 #[derive(Debug, Clone, Default)]
@@ -243,7 +242,7 @@ impl S3HttpClient {
 
         let signing_key = self.derive_signing_key(&date_stamp);
         let sig_bytes = Zeroizing::new(hmac_sha256(&signing_key, string_to_sign.as_bytes()));
-        let signature = hex::encode(&*sig_bytes);
+        let signature = hex_encode(&*sig_bytes);
 
         let auth_value = format!(
             "AWS4-HMAC-SHA256 Credential={}/{}, SignedHeaders={}, Signature={}",
@@ -283,7 +282,7 @@ impl S3HttpClient {
         payload_bytes: bytes::Bytes,
         is_sync: bool,
     ) -> Result<PutObjectResult, String> {
-        let clean_key = key.trim().trim_start_matches('/');
+        let clean_key = normalize_object_key(key);
         let payload_len = payload_bytes.len() as u64;
         let path = object_path(bucket, clean_key);
         let url = format!("{}{}", self.endpoint, path);
@@ -335,13 +334,12 @@ impl S3HttpClient {
                         break resp;
                     }
 
-                    let etag = resp
-                        .headers()
-                        .get("etag")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("")
-                        .trim_matches('"')
-                        .to_string();
+                    let etag = normalize_etag(
+                        resp.headers()
+                            .get("etag")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or(""),
+                    );
                     let err_text = resp.text().unwrap_or_default();
                     let is_sync_commit_timeout = is_sync
                         && (status.as_u16() == 400 || status.as_u16() == 408)
@@ -352,7 +350,7 @@ impl S3HttpClient {
                         return Ok(PutObjectResult {
                             key: clean_key.to_string(),
                             etag,
-                            data_map: "spooled".to_string(),
+                            data_map: SPOOLED_DATAMAP.to_string(),
                             batch_offset: 0,
                             file_length: payload_len,
                         });
@@ -395,24 +393,20 @@ impl S3HttpClient {
 
         let resp_headers = resp.headers();
 
-        let etag = resp_headers
-            .get("etag")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .trim_matches('"')
-            .to_string();
+        let etag = normalize_etag(
+            resp_headers
+                .get("etag")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or(""),
+        );
 
-        let data_map = resp_headers
-            .get("x-amz-meta-datamap")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| {
-                if clean_key.ends_with('/') || !is_sync {
-                    "spooled".to_string()
-                } else {
-                    String::new()
-                }
-            });
+        let data_map = resolve_put_response_datamap(
+            resp_headers
+                .get("x-amz-meta-datamap")
+                .and_then(|v| v.to_str().ok()),
+            clean_key,
+            is_sync,
+        );
 
         let batch_offset = resp_headers
             .get("x-amz-meta-batch-offset")
@@ -436,7 +430,7 @@ impl S3HttpClient {
     }
 
     pub fn head_object(&self, bucket: &str, key: &str) -> Result<HeadObjectResult, String> {
-        let clean_key = key.trim().trim_start_matches('/');
+        let clean_key = normalize_object_key(key);
         let path = object_path(bucket, clean_key);
         let url = format!("{}{}", self.endpoint, path);
 
@@ -477,12 +471,12 @@ impl S3HttpClient {
 
         let resp_headers = resp.headers();
 
-        let etag = resp_headers
-            .get("etag")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .trim_matches('"')
-            .to_string();
+        let etag = normalize_etag(
+            resp_headers
+                .get("etag")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or(""),
+        );
 
         let data_map = resp_headers
             .get("x-amz-meta-datamap")
@@ -513,7 +507,7 @@ impl S3HttpClient {
 
     pub fn get_object(&self, bucket: &str, key: &str) -> Result<Vec<u8>, String> {
         use std::io::Read;
-        let clean_key = key.trim().trim_start_matches('/');
+        let clean_key = normalize_object_key(key);
         let path = object_path(bucket, clean_key);
         let url = format!("{}{}", self.endpoint, path);
 
@@ -584,7 +578,7 @@ impl S3HttpClient {
     }
 
     pub fn delete_object(&self, bucket: &str, key: &str) -> Result<(), String> {
-        let clean_key = key.trim().trim_start_matches('/');
+        let clean_key = normalize_object_key(key);
         let path = object_path(bucket, clean_key);
         let url = format!("{}{}", self.endpoint, path);
 
@@ -672,7 +666,7 @@ impl S3HttpClient {
         continuation_token: Option<&str>,
         max_keys: u32,
     ) -> Result<Option<S3ObjectPage>, String> {
-        let path = format!("/{}", uri_encode(bucket, false));
+        let path = bucket_list_path(bucket);
         let mut parts: Vec<String> = Vec::new();
         if let Some(token) = continuation_token.filter(|t| !t.is_empty()) {
             parts.push(format!("continuation-token={}", uri_encode(token, false)));
@@ -717,7 +711,7 @@ impl S3HttpClient {
                     || err_text.contains("NoSuchBucket")
                     || (status.as_u16() == 400
                         && err_text.contains("InvalidBucketName")
-                        && crate::api::client::validate_bucket_name(bucket).is_ok())
+                        && validate_bucket_name(bucket).is_ok())
                 {
                     // s3nomi provisions buckets lazily on first PutObject; an unmaterialized
                     // bucket returns 404 NoSuchBucket on ListObjectsV2 and has no objects.
@@ -855,11 +849,11 @@ impl S3HttpClient {
     /// returning metadata and committed `DataMap` coordinates for all objects in a single request.
     /// Treats `404 NoSuchBucket` / unmaterialized lazy buckets as `Ok(Vec::new())`.
     pub fn get_bucket_manifest(&self, bucket: &str) -> Result<Vec<ManifestEntry>, String> {
-        let clean_bucket = bucket.trim().trim_matches('/');
+        let clean_bucket = normalize_bucket_name(bucket);
         if clean_bucket.is_empty() {
             return Ok(Vec::new());
         }
-        let path = format!("/_s3nomi/manifest/{}", uri_encode(clean_bucket, false));
+        let path = bucket_manifest_path(clean_bucket);
         let url = format!("{}{}", self.endpoint, path);
 
         let max_retries = 4;
@@ -919,9 +913,9 @@ impl S3HttpClient {
         let mut sanitized = Vec::with_capacity(entries.len());
         for mut entry in entries {
             let raw_key = entry.key.clone();
-            entry.key = raw_key.trim().trim_start_matches('/').to_string();
-            entry.etag = entry.etag.trim_matches('"').to_string();
-            if crate::api::client::validate_object_key(&raw_key).is_ok() {
+            entry.key = normalize_object_key(&raw_key).to_string();
+            entry.etag = normalize_etag(&entry.etag);
+            if validate_object_key(&raw_key).is_ok() {
                 sanitized.push(entry);
             }
         }
@@ -939,7 +933,7 @@ impl S3HttpClient {
         let mut key_set = std::collections::BTreeSet::new();
         self.list_objects_paged(bucket, "", |page| {
             for rec in page {
-                let k = rec.key.trim().trim_start_matches('/').to_string();
+                let k = normalize_object_key(&rec.key).to_string();
                 if !k.is_empty() {
                     key_set.insert(k);
                 }
@@ -947,7 +941,7 @@ impl S3HttpClient {
             Ok(())
         })?;
         for k in extra_keys {
-            let clean = k.trim().trim_start_matches('/').to_string();
+            let clean = normalize_object_key(k).to_string();
             if !clean.is_empty() {
                 key_set.insert(clean);
             }
@@ -1004,21 +998,18 @@ pub fn parse_list_objects_xml(xml: &str, _bucket: &str) -> Result<Vec<S3ObjectRe
         pos = end_idx;
 
         let raw_key = extract_tag_value(chunk, "Key").unwrap_or_default();
-        let key = raw_key.trim().trim_start_matches('/');
+        let key = normalize_object_key(&raw_key);
         let size_str = extract_tag_value(chunk, "Size").unwrap_or_default();
         let size_bytes = size_str.parse::<u64>().unwrap_or(0);
-        let etag = extract_tag_value(chunk, "ETag")
-            .unwrap_or_default()
-            .trim_matches('"')
-            .to_string();
+        let etag = normalize_etag(&extract_tag_value(chunk, "ETag").unwrap_or_default());
         let last_modified = extract_tag_value(chunk, "LastModified")
             .and_then(|s| DateTime::parse_from_rfc3339(s.trim()).ok())
             .map(|dt| dt.with_timezone(&Utc).timestamp_millis())
             .unwrap_or_else(|| Utc::now().timestamp_millis());
 
-        let data_map = "spooled".to_string();
+        let data_map = SPOOLED_DATAMAP.to_string();
 
-        if crate::api::client::validate_object_key(&raw_key).is_ok() {
+        if validate_object_key(&raw_key).is_ok() {
             records.push(S3ObjectRecord {
                 key: key.to_string(),
                 size_bytes,
@@ -1138,23 +1129,6 @@ fn extract_tag_value<'a>(xml: &'a str, tag: &str) -> Option<Cow<'a, str>> {
     let (_, start) = find_tag_marker(xml, tag, false)?;
     let (end, _) = find_tag_marker(&xml[start..], tag, true)?;
     Some(unescape_xml(&xml[start..start + end]))
-}
-
-/// RFC 3986 percent-encoding as required by AWS SigV4 (unreserved chars kept).
-fn uri_encode(s: &str, keep_slash: bool) -> String {
-    let mut out = String::with_capacity(s.len());
-    for &b in s.as_bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
-            b'/' if keep_slash => out.push('/'),
-            _ => out.push_str(&format!("%{:02X}", b)),
-        }
-    }
-    out
-}
-
-fn object_path(bucket: &str, key: &str) -> String {
-    format!("/{}/{}", uri_encode(bucket, false), uri_encode(key, true))
 }
 
 #[cfg(test)]

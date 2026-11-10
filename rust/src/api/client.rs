@@ -1,6 +1,13 @@
 use std::cmp::Ordering;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 use crate::s3_client::S3HttpClient;
+use crate::s3_utils::{
+    committed_or_spooled_datamap, is_committed_datamap as s3_is_committed_datamap,
+    normalize_folder_prefix as s3_normalize_folder_prefix, normalize_listing_prefix,
+    normalize_manifest_datamap as s3_normalize_manifest_datamap, normalize_object_key,
+    sanitize_download_filename, validate_and_normalize_folder_key,
+    validate_and_normalize_object_key, SPOOLED_DATAMAP,
+};
 
 #[flutter_rust_bridge::frb(init)]
 pub fn init_app() {
@@ -210,53 +217,12 @@ pub fn is_endpoint_secure(endpoint: &str) -> bool {
 
 #[flutter_rust_bridge::frb(sync)]
 pub fn validate_bucket_name(name: &str) -> Result<(), String> {
-    let trimmed = name.trim();
-    if trimmed.is_empty() || name.len() > 63 {
-        return Err("Bucket name must be between 1 and 63 bytes long".to_string());
-    }
-    if trimmed == "__batch__" || trimmed == "__system__" {
-        return Err(format!("Bucket name '{trimmed}' is reserved by S3nomi"));
-    }
-    if trimmed == "." || name.contains("..") {
-        return Err("Bucket name cannot be '.' or contain '..'".to_string());
-    }
-    if name.contains('\0') || name.contains('/') || name.contains('\\') {
-        return Err("Bucket name cannot contain path separators or null bytes".to_string());
-    }
-    if name.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err("Bucket name cannot contain whitespace or control characters".to_string());
-    }
-    Ok(())
+    crate::s3_utils::validate_bucket_name(name)
 }
 
 #[flutter_rust_bridge::frb(sync)]
 pub fn validate_object_key(key: &str) -> Result<(), String> {
-    if key.contains('\0') {
-        return Err("Object key cannot contain null bytes".to_string());
-    }
-    if key.chars().any(|c| c.is_ascii_control()) {
-        return Err("Object key cannot contain control characters".to_string());
-    }
-    let trimmed = key.trim().trim_start_matches('/');
-    if trimmed.is_empty() {
-        return Err("Object key cannot be empty".to_string());
-    }
-    if trimmed.len() > 1024 {
-        return Err("Object key cannot exceed 1024 bytes".to_string());
-    }
-    if trimmed.trim_matches('.').is_empty() {
-        return Err("Object key cannot consist solely of dots".to_string());
-    }
-    if trimmed
-        .split(['/', '\\'])
-        .any(|seg| seg == "." || seg == "..")
-        || trimmed.contains("..")
-    {
-        return Err(
-            "Object key cannot contain '.' or '..' path traversal sequences".to_string(),
-        );
-    }
-    Ok(())
+    crate::s3_utils::validate_object_key(key)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -736,7 +702,7 @@ pub fn is_local_s3nomi_running(port: u16) -> bool {
 
 #[cfg(unix)]
 fn is_pid_alive(pid: u32) -> bool {
-    if pid == 0 {
+    if pid == 0 || pid > i32::MAX as u32 {
         return false;
     }
     if let Ok(status_str) = std::fs::read_to_string(format!("/proc/{}/status", pid)) {
@@ -748,14 +714,15 @@ fn is_pid_alive(pid: u32) -> bool {
             }
         }
     }
-    std::process::Command::new("kill")
-        .arg("-0")
-        .arg(pid.to_string())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+}
+
+#[cfg(unix)]
+fn send_unix_signal(pid: u32, sig: libc::c_int) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    unsafe { libc::kill(pid as libc::pid_t, sig) == 0 }
 }
 
 #[cfg(unix)]
@@ -769,6 +736,56 @@ fn collect_descendant_pids(parent_pid: u32) -> Vec<u32> {
     let mut visited = std::collections::HashSet::new();
     queue.push_back(parent_pid);
     visited.insert(parent_pid);
+
+    if let Ok(proc_entries) = std::fs::read_dir("/proc") {
+        let mut procs: Vec<(u32, u32, u32)> = Vec::new();
+        for entry in proc_entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(pid) = file_name.to_str().and_then(|s| s.parse::<u32>().ok()) else {
+                continue;
+            };
+            if pid == 0 {
+                continue;
+            }
+            if let Ok(stat_str) = std::fs::read_to_string(entry.path().join("stat")) {
+                if let Some(end_comm) = stat_str.rfind(')') {
+                    let fields: Vec<&str> = stat_str[end_comm + 1..].split_whitespace().collect();
+                    if fields.len() >= 3 {
+                        let ppid = fields[1].parse::<u32>().unwrap_or(0);
+                        let pgrp = fields[2].parse::<u32>().unwrap_or(0);
+                        procs.push((pid, ppid, pgrp));
+                    }
+                }
+            }
+        }
+
+        let group_pids: Vec<u32> = procs
+            .iter()
+            .filter_map(|&(pid, _, pgrp)| (pgrp == parent_pid && pid > 0).then_some(pid))
+            .collect();
+        if !group_pids.contains(&self_pid) {
+            for gpid in group_pids {
+                if visited.insert(gpid) {
+                    descendants.push(gpid);
+                    queue.push_back(gpid);
+                }
+            }
+        }
+
+        while let Some(ppid) = queue.pop_front() {
+            for &(child_pid, proc_ppid, _) in &procs {
+                if proc_ppid == ppid
+                    && child_pid > 0
+                    && child_pid != self_pid
+                    && visited.insert(child_pid)
+                {
+                    descendants.push(child_pid);
+                    queue.push_back(child_pid);
+                }
+            }
+        }
+        return descendants;
+    }
 
     if let Ok(out) = std::process::Command::new("pgrep")
         .arg("-g")
@@ -903,74 +920,45 @@ pub fn stop_local_s3nomi_gateway(pid: u32) -> Result<bool, String> {
     #[cfg(unix)]
     {
         let descendants = collect_descendant_pids(pid);
-        let status = std::process::Command::new("kill")
-            .arg("-TERM")
-            .arg(pid.to_string())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-        match status {
-            Ok(s) => {
-                if !s.success() && descendants.is_empty() {
-                    return Ok(false);
-                }
-                let mut signaled_descendants = false;
-                for poll_idx in 0..=STOP_SERVER_MAX_POLLS {
-                    if !is_pid_alive(pid) {
-                        if !signaled_descendants {
-                            signaled_descendants = true;
-                            for &cpid in &descendants {
-                                if is_pid_alive(cpid) {
-                                    let _ = std::process::Command::new("kill")
-                                        .arg("-TERM")
-                                        .arg(cpid.to_string())
-                                        .stdout(std::process::Stdio::null())
-                                        .stderr(std::process::Stdio::null())
-                                        .status();
-                                }
-                            }
-                        }
-                        if descendants.iter().all(|&cpid| !is_pid_alive(cpid)) {
-                            return Ok(true);
-                        }
-                    }
-                    if poll_idx < STOP_SERVER_MAX_POLLS {
-                        std::thread::sleep(std::time::Duration::from_millis(
-                            STOP_SERVER_POLL_INTERVAL_MS,
-                        ));
-                    }
-                }
-                let _ = std::process::Command::new("pkill")
-                    .arg("-KILL")
-                    .arg("-P")
-                    .arg(pid.to_string())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status();
-                for &cpid in &descendants {
-                    let _ = std::process::Command::new("kill")
-                        .arg("-KILL")
-                        .arg(cpid.to_string())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .status();
-                }
-                let _ = std::process::Command::new("kill")
-                    .arg("-KILL")
-                    .arg(pid.to_string())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status();
-                for _ in 0..20 {
-                    if !is_pid_alive(pid) && descendants.iter().all(|&cpid| !is_pid_alive(cpid)) {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(25));
-                }
-                Ok(true)
-            }
-            Err(e) => Err(format!("Failed to stop PID {}: {}", pid, e)),
+        let signaled_parent = send_unix_signal(pid, libc::SIGTERM);
+        if !signaled_parent && descendants.is_empty() {
+            return Ok(false);
         }
+        let mut signaled_descendants = false;
+        for poll_idx in 0..=STOP_SERVER_MAX_POLLS {
+            if !is_pid_alive(pid) {
+                if !signaled_descendants {
+                    signaled_descendants = true;
+                    for &cpid in &descendants {
+                        if is_pid_alive(cpid) {
+                            let _ = send_unix_signal(cpid, libc::SIGTERM);
+                        }
+                    }
+                }
+                if descendants.iter().all(|&cpid| !is_pid_alive(cpid)) {
+                    return Ok(true);
+                }
+            }
+            if poll_idx < STOP_SERVER_MAX_POLLS {
+                std::thread::sleep(std::time::Duration::from_millis(
+                    STOP_SERVER_POLL_INTERVAL_MS,
+                ));
+            }
+        }
+        for cpid in collect_descendant_pids(pid) {
+            let _ = send_unix_signal(cpid, libc::SIGKILL);
+        }
+        for &cpid in &descendants {
+            let _ = send_unix_signal(cpid, libc::SIGKILL);
+        }
+        let _ = send_unix_signal(pid, libc::SIGKILL);
+        for _ in 0..20 {
+            if !is_pid_alive(pid) && descendants.iter().all(|&cpid| !is_pid_alive(cpid)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        Ok(true)
     }
     #[cfg(not(unix))]
     {
@@ -2131,8 +2119,7 @@ impl S3nomiSession {
         payload: &crate::api::payload::S3nomiPayload,
         is_sync: bool,
     ) -> Result<ObjectMetadata, String> {
-        validate_object_key(&key)?;
-        let clean_key = key.trim().trim_start_matches('/').to_string();
+        let clean_key = validate_and_normalize_object_key(&key)?;
         let encrypted_bytes = if clean_key.ends_with('/') {
             bytes::Bytes::new()
         } else if payload.is_envelope_encrypted() {
@@ -2160,8 +2147,7 @@ impl S3nomiSession {
         file_path: String,
         is_sync: bool,
     ) -> Result<ObjectMetadata, String> {
-        validate_object_key(&key)?;
-        let clean_key = key.trim().trim_start_matches('/').to_string();
+        let clean_key = validate_and_normalize_object_key(&key)?;
         let payload = crate::api::payload::S3nomiPayload::from_file(&file_path)?;
         let encrypted_bytes = if clean_key.ends_with('/') {
             bytes::Bytes::new()
@@ -2188,8 +2174,7 @@ impl S3nomiSession {
         raw_bytes: Vec<u8>,
         is_sync: bool,
     ) -> Result<ObjectMetadata, String> {
-        validate_object_key(&key)?;
-        let clean_key = key.trim().trim_start_matches('/').to_string();
+        let clean_key = validate_and_normalize_object_key(&key)?;
         let encrypted_bytes = if clean_key.ends_with('/') {
             bytes::Bytes::new()
         } else {
@@ -2225,40 +2210,12 @@ impl S3nomiSession {
 
     #[flutter_rust_bridge::frb(ignore)]
     fn is_committed_datamap(data_map: &str) -> bool {
-        let trimmed = data_map.trim();
-        !trimmed.is_empty()
-            && trimmed != "spooled"
-            && trimmed.starts_with("autonomi://")
-            && trimmed.len() > "autonomi://".len()
-            && !trimmed.starts_with("autonomi://datamap/")
-            && !trimmed.starts_with("autonomi://folder-marker/")
+        s3_is_committed_datamap(data_map)
     }
 
     #[flutter_rust_bridge::frb(ignore)]
     fn normalize_manifest_datamap(raw: &str) -> String {
-        let trimmed = raw.trim();
-        if trimmed.is_empty()
-            || trimmed == "spooled"
-            || trimmed.starts_with("enc:")
-            || trimmed.starts_with("raw:")
-            || trimmed.starts_with("autonomi://datamap/")
-            || trimmed.starts_with("autonomi://folder-marker/")
-        {
-            "spooled".to_string()
-        } else if trimmed.starts_with("autonomi://") {
-            if Self::is_committed_datamap(trimmed) {
-                trimmed.to_string()
-            } else {
-                "spooled".to_string()
-            }
-        } else {
-            let candidate = format!("autonomi://{}", trimmed);
-            if Self::is_committed_datamap(&candidate) {
-                candidate
-            } else {
-                "spooled".to_string()
-            }
-        }
+        s3_normalize_manifest_datamap(raw)
     }
 
     #[flutter_rust_bridge::frb(ignore)]
@@ -2364,7 +2321,7 @@ impl S3nomiSession {
     pub fn apply_datamap_updates(&mut self, updates: Vec<ObjectMetadata>) -> usize {
         let mut updated_count = 0;
         for upd in updates {
-            let clean_key = upd.key.trim().trim_start_matches('/');
+            let clean_key = normalize_object_key(&upd.key);
             if let Some(obj) = self.objects.iter_mut().find(|o| o.key == clean_key) {
                 let was_pending = !Self::is_committed_datamap(&obj.data_map);
                 obj.data_map = upd.data_map;
@@ -2420,11 +2377,7 @@ impl S3nomiSession {
             encrypted_bytes,
             is_sync,
         )?;
-        let data_map = if Self::is_committed_datamap(&res.data_map) {
-            res.data_map
-        } else {
-            "spooled".to_string()
-        };
+        let data_map = committed_or_spooled_datamap(&res.data_map);
         let batch_offset = res.batch_offset;
         let file_length = res.file_length;
 
@@ -2449,7 +2402,7 @@ impl S3nomiSession {
         self.objects.push(meta.clone());
         let after_local = self.local_multi_bucket_used_bytes();
         self.adjust_local_quota_delta(before_local, after_local);
-        if meta.data_map == "spooled" && !was_spooled {
+        if meta.data_map == SPOOLED_DATAMAP && !was_spooled {
             if let Some(pending) = self.pending_uploads {
                 self.pending_uploads = Some(pending.saturating_add(1));
             }
@@ -2640,7 +2593,7 @@ impl S3nomiSession {
         target_path: String,
         overwrite: bool,
     ) -> Result<String, String> {
-        let trimmed_key = key.trim().trim_start_matches('/');
+        let trimmed_key = normalize_object_key(&key);
         if trimmed_key.is_empty() {
             return Err("Object key cannot be empty".to_string());
         }
@@ -2758,7 +2711,7 @@ impl S3nomiSession {
     }
 
     pub fn download_object_to_payload(&self, key: String) -> Result<crate::api::payload::S3nomiPayload, String> {
-        let trimmed_key = key.trim().trim_start_matches('/');
+        let trimmed_key = normalize_object_key(&key);
         if trimmed_key.is_empty() {
             return Err("Object key cannot be empty".to_string());
         }
@@ -2786,7 +2739,7 @@ impl S3nomiSession {
     }
 
     pub fn download_object_to_downloads_folder(&self, key: String) -> Result<String, String> {
-        let trimmed_key = key.trim().trim_start_matches('/');
+        let trimmed_key = normalize_object_key(&key);
         if trimmed_key.is_empty() {
             return Err("Object key cannot be empty".to_string());
         }
@@ -2794,12 +2747,7 @@ impl S3nomiSession {
             return Err("Cannot download a folder marker as a single file".to_string());
         }
         let dl_dir = get_platform_downloads_dir();
-        let safe_filename = std::path::Path::new(trimmed_key)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .filter(|n| !n.is_empty() && *n != "." && *n != "..")
-            .unwrap_or("downloaded_object");
-        let sanitized = safe_filename.replace(['/', '\\'], "_");
+        let sanitized = sanitize_download_filename(trimmed_key);
         let dir = std::path::Path::new(&dl_dir);
         let mut target = dir.join(&sanitized);
         if target.exists() || target.symlink_metadata().is_ok() {
@@ -2830,7 +2778,7 @@ impl S3nomiSession {
 
     #[flutter_rust_bridge::frb(sync)]
     pub fn add_object(&mut self, mut item: ObjectMetadata) {
-        item.key = item.key.trim().trim_start_matches('/').to_string();
+        item.key = normalize_object_key(&item.key).to_string();
         if item.key.is_empty() {
             return;
         }
@@ -2934,12 +2882,8 @@ impl S3nomiSession {
             .objects
             .into_iter()
             .filter_map(|mut rec| {
-                rec.key = rec.key.trim().trim_start_matches('/').to_string();
-                if validate_object_key(&rec.key).is_err() {
-                    None
-                } else {
-                    Some(rec)
-                }
+                rec.key = validate_and_normalize_object_key(&rec.key).ok()?;
+                Some(rec)
             })
             .collect();
 
@@ -2968,7 +2912,7 @@ impl S3nomiSession {
                 existing.last_modified_epoch_ms = rec.last_modified_epoch_ms;
             } else {
                 if rec.data_map.is_empty() {
-                    rec.data_map = "spooled".to_string();
+                    rec.data_map = SPOOLED_DATAMAP.to_string();
                 }
                 self.objects.push(rec);
             }
@@ -3027,10 +2971,10 @@ impl S3nomiSession {
             .map(|(i, o)| (o.key.clone(), i))
             .collect();
         for mut rec in page {
-            rec.key = rec.key.trim().trim_start_matches('/').to_string();
-            if validate_object_key(&rec.key).is_err() {
+            let Ok(clean_key) = validate_and_normalize_object_key(&rec.key) else {
                 continue;
-            }
+            };
+            rec.key = clean_key;
             if let Some(seen) = self.sync_seen_keys.as_mut() {
                 seen.insert(rec.key.clone());
             }
@@ -3051,7 +2995,7 @@ impl S3nomiSession {
                 existing.last_modified_epoch_ms = rec.last_modified_epoch_ms;
             } else {
                 if rec.data_map.is_empty() {
-                    rec.data_map = "spooled".to_string();
+                    rec.data_map = SPOOLED_DATAMAP.to_string();
                 }
                 index.insert(rec.key.clone(), self.objects.len());
                 self.objects.push(rec);
@@ -3092,11 +3036,7 @@ impl S3nomiSession {
 
     #[flutter_rust_bridge::frb(sync)]
     pub fn list_folders_and_files(&self, prefix: String) -> S3FolderListing {
-        let clean_prefix = if prefix == "/" {
-            String::new()
-        } else {
-            prefix.trim_start_matches('/').to_string()
-        };
+        let clean_prefix = normalize_listing_prefix(&prefix);
 
         let mut subfolders_set = std::collections::BTreeSet::new();
         let mut files = Vec::new();
@@ -3129,14 +3069,7 @@ impl S3nomiSession {
     }
 
     pub fn create_folder(&mut self, folder_path: String) -> Result<bool, String> {
-        let mut clean = folder_path.trim().trim_start_matches('/').to_string();
-        if clean.is_empty() {
-            return Err("Folder path cannot be empty".to_string());
-        }
-        if !clean.ends_with('/') {
-            clean.push('/');
-        }
-        validate_object_key(&clean)?;
+        let clean = validate_and_normalize_folder_key(&folder_path)?;
         let http_client = self.require_http_client()?;
         if self.objects.iter().any(|o| o.key == clean) {
             return Ok(false);
@@ -3145,7 +3078,7 @@ impl S3nomiSession {
         let res =
             http_client.put_object_advanced(&self.current_bucket, &clean, bytes::Bytes::new(), false)?;
         let data_map = if res.data_map.is_empty() {
-            "spooled".to_string()
+            SPOOLED_DATAMAP.to_string()
         } else {
             res.data_map
         };
@@ -3202,7 +3135,7 @@ impl S3nomiSession {
                     let i = next.fetch_add(1, AtomicOrdering::Relaxed);
                     match keys_ref.get(i) {
                         Some(k) => {
-                            let clean_k = k.trim().trim_start_matches('/');
+                            let clean_k = normalize_object_key(k);
                             if !clean_k.is_empty() {
                                 if let Err(e) = client_ref.delete_object(bucket_ref, clean_k) {
                                     let mut guard = err_ref.lock().unwrap_or_else(|e| e.into_inner());
@@ -3230,7 +3163,7 @@ impl S3nomiSession {
     pub fn remove_local_objects(&mut self, keys: Vec<String>) -> usize {
         let key_set: std::collections::HashSet<String> = keys
             .into_iter()
-            .map(|k| k.trim().trim_start_matches('/').to_string())
+            .map(|k| normalize_object_key(&k).to_string())
             .filter(|k| !k.is_empty())
             .collect();
         let before_local = self.local_multi_bucket_used_bytes();
@@ -3243,14 +3176,7 @@ impl S3nomiSession {
 
     #[flutter_rust_bridge::frb(ignore)]
     fn normalize_folder_prefix(folder_prefix: &str) -> Option<String> {
-        let mut clean = folder_prefix.trim().trim_start_matches('/').to_string();
-        if clean.is_empty() {
-            return None;
-        }
-        if !clean.ends_with('/') {
-            clean.push('/');
-        }
-        Some(clean)
+        s3_normalize_folder_prefix(folder_prefix)
     }
 
     /// Convenience wrapper running both folder-delete phases back to back on a worker thread.
@@ -8060,6 +7986,92 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
             !is_pid_alive(stubborn_child_pid),
             "stubborn child PID {stubborn_child_pid} must be terminated via SIGKILL after 3s grace period"
         );
+    }
+
+    #[test]
+    fn test_shared_s3_utils_consolidation_across_client_and_s3_client() {
+        use crate::s3_utils;
+
+        // 1. Hex & SHA-256 helpers shared between s3_utils and s3_client
+        let sample = b"s3nomi-shared-utils-payload";
+        assert_eq!(
+            s3_utils::sha256_hex(sample),
+            crate::s3_client::sha256_hex(sample)
+        );
+        assert_eq!(
+            s3_utils::hex_encode([0xde, 0xad, 0xbe, 0xef]),
+            crate::s3_client::hex_encode([0xde, 0xad, 0xbe, 0xef])
+        );
+
+        // 2. Bucket & object key validation and normalization shared between s3_utils, s3_client, and api::client
+        for bucket in [
+            "vault_primary",
+            "b_test",
+            "__batch__",
+            "__system__",
+            ".",
+            "..",
+            "bad/bucket",
+            "",
+        ] {
+            assert_eq!(
+                validate_bucket_name(bucket),
+                s3_utils::validate_bucket_name(bucket)
+            );
+            assert_eq!(
+                validate_bucket_name(bucket),
+                crate::s3_client::validate_bucket_name(bucket)
+            );
+        }
+
+        for key in [
+            "  ///docs/report_v1.pdf  ",
+            "folder/sub/",
+            "../evil.txt",
+            "folder/report..v2.txt",
+            "folder/./dot.txt",
+            "...",
+            "bad\x7f.bin",
+            "///",
+        ] {
+            assert_eq!(
+                validate_object_key(key),
+                s3_utils::validate_object_key(key)
+            );
+            assert_eq!(
+                validate_object_key(key),
+                crate::s3_client::validate_object_key(key)
+            );
+        }
+
+        // 3. Folder prefix and datamap helpers shared between s3_utils and S3nomiSession
+        for prefix in ["", "   ///  ", "  /archive/2026 ", "archive/2026/"] {
+            assert_eq!(
+                S3nomiSession::normalize_folder_prefix(prefix),
+                s3_utils::normalize_folder_prefix(prefix)
+            );
+        }
+
+        for dm in [
+            "",
+            "spooled",
+            "autonomi://",
+            "autonomi://{\"chunks\":[\"c1\"]}",
+            "{\"chunks\":[\"c1\"]}",
+            "enc:legacy",
+            "raw:legacy",
+            "autonomi://datamap/legacy",
+            "autonomi://folder-marker/legacy",
+        ] {
+            assert_eq!(
+                S3nomiSession::is_committed_datamap(dm),
+                s3_utils::is_committed_datamap(dm)
+            );
+            assert_eq!(
+                S3nomiSession::normalize_manifest_datamap(dm),
+                s3_utils::normalize_manifest_datamap(dm)
+            );
+        }
     }
 }
 

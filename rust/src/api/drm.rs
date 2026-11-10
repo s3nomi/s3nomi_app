@@ -51,18 +51,21 @@ pub fn get_drm_palette_info(
     let is_dark_bool = is_dark.unwrap_or(true);
     let palette = crate::drm::syntax::DrmCodePalette::for_preset(preset, is_dark_bool);
     DrmPaletteInfo {
-        bg_hex: format!("#{:02x}{:02x}{:02x}", palette.bg.0, palette.bg.1, palette.bg.2),
-        gutter_bg_hex: format!(
-            "#{:02x}{:02x}{:02x}",
-            palette.gutter_bg.0, palette.gutter_bg.1, palette.gutter_bg.2
+        bg_hex: crate::s3_utils::format_rgb_hex(palette.bg.0, palette.bg.1, palette.bg.2),
+        gutter_bg_hex: crate::s3_utils::format_rgb_hex(
+            palette.gutter_bg.0,
+            palette.gutter_bg.1,
+            palette.gutter_bg.2,
         ),
-        gutter_border_hex: format!(
-            "#{:02x}{:02x}{:02x}",
-            palette.gutter_border.0, palette.gutter_border.1, palette.gutter_border.2
+        gutter_border_hex: crate::s3_utils::format_rgb_hex(
+            palette.gutter_border.0,
+            palette.gutter_border.1,
+            palette.gutter_border.2,
         ),
-        gutter_text_hex: format!(
-            "#{:02x}{:02x}{:02x}",
-            palette.gutter_text.0, palette.gutter_text.1, palette.gutter_text.2
+        gutter_text_hex: crate::s3_utils::format_rgb_hex(
+            palette.gutter_text.0,
+            palette.gutter_text.1,
+            palette.gutter_text.2,
         ),
         is_dark: is_dark_bool,
     }

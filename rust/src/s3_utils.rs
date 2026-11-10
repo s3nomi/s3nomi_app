@@ -1,0 +1,379 @@
+use sha2::{Digest, Sha256};
+
+/// Canonical datamap sentinel for objects spooled on the S3nomi gateway awaiting
+/// decentralized Autonomi P2P commit.
+pub const SPOOLED_DATAMAP: &str = "spooled";
+
+/// Canonical URI scheme prefix for committed Autonomi DataMap coordinates.
+pub const AUTONOMI_URI_PREFIX: &str = "autonomi://";
+
+/// Encodes arbitrary bytes as a lowercase hexadecimal string.
+pub fn hex_encode(bytes: impl AsRef<[u8]>) -> String {
+    hex::encode(bytes.as_ref())
+}
+
+/// Computes the SHA-256 digest of `data` and returns it as a lowercase hex string.
+pub fn sha256_hex(data: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    hex_encode(hasher.finalize())
+}
+
+/// Formats an RGB color triple as a `#rrggbb` lowercase hex string.
+pub fn format_rgb_hex(r: u8, g: u8, b: u8) -> String {
+    format!("#{}", hex_encode([r, g, b]))
+}
+
+/// RFC 3986 percent-encoding as required by AWS SigV4 (unreserved characters kept;
+/// `'/'` preserved when `keep_slash` is `true`).
+pub fn uri_encode(s: &str, keep_slash: bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            b'/' if keep_slash => out.push('/'),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+/// Normalizes a bucket name segment by trimming surrounding whitespace and slashes.
+pub fn normalize_bucket_name(name: &str) -> &str {
+    name.trim().trim_matches('/')
+}
+
+/// Normalizes an S3 object key by trimming surrounding whitespace and stripping leading `'/'`.
+pub fn normalize_object_key(key: &str) -> &str {
+    key.trim().trim_start_matches('/')
+}
+
+/// Normalizes an S3 folder prefix: trims whitespace and leading `'/'`, returns `None`
+/// if empty, and ensures a trailing `'/'`.
+pub fn normalize_folder_prefix(folder_prefix: &str) -> Option<String> {
+    let mut clean = normalize_object_key(folder_prefix).to_string();
+    if clean.is_empty() {
+        return None;
+    }
+    if !clean.ends_with('/') {
+        clean.push('/');
+    }
+    Some(clean)
+}
+
+/// Normalizes an explorer listing prefix (`"/"` becomes `""`, otherwise strips leading `'/'`).
+pub fn normalize_listing_prefix(prefix: &str) -> String {
+    if prefix == "/" {
+        String::new()
+    } else {
+        prefix.trim_start_matches('/').to_string()
+    }
+}
+
+/// Strips surrounding whitespace and double quotes from an S3 ETag header or XML value.
+pub fn normalize_etag(etag: &str) -> String {
+    etag.trim().trim_matches('"').to_string()
+}
+
+/// Extracts and sanitizes a safe local download filename from an S3 object key.
+pub fn sanitize_download_filename(key: &str) -> String {
+    let trimmed_key = normalize_object_key(key);
+    let safe_filename = std::path::Path::new(trimmed_key)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty() && *n != "." && *n != "..")
+        .unwrap_or("downloaded_object");
+    safe_filename.replace(['/', '\\'], "_")
+}
+
+/// Builds the canonical S3 object request path `/{bucket}/{key}` with RFC 3986 encoding.
+pub fn object_path(bucket: &str, key: &str) -> String {
+    format!(
+        "/{}/{}",
+        uri_encode(normalize_bucket_name(bucket), false),
+        uri_encode(normalize_object_key(key), true)
+    )
+}
+
+/// Builds the canonical S3 bucket listing path `/{bucket}` with RFC 3986 encoding.
+pub fn bucket_list_path(bucket: &str) -> String {
+    format!("/{}", uri_encode(normalize_bucket_name(bucket), false))
+}
+
+/// Builds the canonical S3nomi bucket manifest path `/_s3nomi/manifest/{bucket}`.
+pub fn bucket_manifest_path(bucket: &str) -> String {
+    format!(
+        "/_s3nomi/manifest/{}",
+        uri_encode(normalize_bucket_name(bucket), false)
+    )
+}
+
+/// Validates a bucket name against `s3nomi::gateway::S3Gateway::validate_s3_bucket_name`.
+pub fn validate_bucket_name(name: &str) -> Result<(), String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || name.len() > 63 {
+        return Err("Bucket name must be between 1 and 63 bytes long".to_string());
+    }
+    if trimmed == "__batch__" || trimmed == "__system__" {
+        return Err(format!("Bucket name '{trimmed}' is reserved by S3nomi"));
+    }
+    if trimmed == "." || name.contains("..") {
+        return Err("Bucket name cannot be '.' or contain '..'".to_string());
+    }
+    if name.contains('\0') || name.contains('/') || name.contains('\\') {
+        return Err("Bucket name cannot contain path separators or null bytes".to_string());
+    }
+    if name.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Bucket name cannot contain whitespace or control characters".to_string());
+    }
+    Ok(())
+}
+
+/// Validates an S3 object key against `s3nomi::gateway::validate_and_sanitize_s3_key`.
+pub fn validate_object_key(key: &str) -> Result<(), String> {
+    if key.contains('\0') {
+        return Err("Object key cannot contain null bytes".to_string());
+    }
+    if key.chars().any(|c| c.is_ascii_control()) {
+        return Err("Object key cannot contain control characters".to_string());
+    }
+    let trimmed = normalize_object_key(key);
+    if trimmed.is_empty() {
+        return Err("Object key cannot be empty".to_string());
+    }
+    if trimmed.len() > 1024 {
+        return Err("Object key cannot exceed 1024 bytes".to_string());
+    }
+    if trimmed.trim_matches('.').is_empty() {
+        return Err("Object key cannot consist solely of dots".to_string());
+    }
+    if trimmed
+        .split(['/', '\\'])
+        .any(|seg| seg == "." || seg == "..")
+        || trimmed.contains("..")
+    {
+        return Err(
+            "Object key cannot contain '.' or '..' path traversal sequences".to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// Validates `key` and returns the normalized key (trimmed, leading `'/'` removed).
+pub fn validate_and_normalize_object_key(key: &str) -> Result<String, String> {
+    validate_object_key(key)?;
+    Ok(normalize_object_key(key).to_string())
+}
+
+/// Normalizes `folder_path` to a trailing-slash folder marker key and validates it.
+pub fn validate_and_normalize_folder_key(folder_path: &str) -> Result<String, String> {
+    let clean = normalize_folder_prefix(folder_path)
+        .ok_or_else(|| "Folder path cannot be empty".to_string())?;
+    validate_object_key(&clean)?;
+    Ok(clean)
+}
+
+/// Returns `true` if and only if `data_map` is a committed `autonomi://` DataMap URI
+/// (excluding empty strings, `"spooled"`, and legacy synthetic prefixes).
+pub fn is_committed_datamap(data_map: &str) -> bool {
+    let trimmed = data_map.trim();
+    !trimmed.is_empty()
+        && trimmed != SPOOLED_DATAMAP
+        && trimmed.starts_with(AUTONOMI_URI_PREFIX)
+        && trimmed.len() > AUTONOMI_URI_PREFIX.len()
+        && !trimmed.starts_with("autonomi://datamap/")
+        && !trimmed.starts_with("autonomi://folder-marker/")
+}
+
+/// Normalizes a raw `datamap` field from `GET /_s3nomi/manifest/{bucket}` into either
+/// a canonical `autonomi://` URI or `"spooled"`.
+pub fn normalize_manifest_datamap(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed == SPOOLED_DATAMAP
+        || trimmed.starts_with("enc:")
+        || trimmed.starts_with("raw:")
+        || trimmed.starts_with("autonomi://datamap/")
+        || trimmed.starts_with("autonomi://folder-marker/")
+    {
+        SPOOLED_DATAMAP.to_string()
+    } else if trimmed.starts_with(AUTONOMI_URI_PREFIX) {
+        if is_committed_datamap(trimmed) {
+            trimmed.to_string()
+        } else {
+            SPOOLED_DATAMAP.to_string()
+        }
+    } else {
+        let candidate = format!("{AUTONOMI_URI_PREFIX}{trimmed}");
+        if is_committed_datamap(&candidate) {
+            candidate
+        } else {
+            SPOOLED_DATAMAP.to_string()
+        }
+    }
+}
+
+/// Returns the trimmed `data_map` if it is a committed `autonomi://` URI, or `"spooled"` otherwise.
+pub fn committed_or_spooled_datamap(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if is_committed_datamap(trimmed) {
+        trimmed.to_string()
+    } else {
+        SPOOLED_DATAMAP.to_string()
+    }
+}
+
+/// Resolves the `PutObjectResult.data_map` from an optional `x-amz-meta-datamap` header,
+/// defaulting to `"spooled"` for folder markers or fast-mode (`!is_sync`) uploads.
+pub fn resolve_put_response_datamap(
+    header_datamap: Option<&str>,
+    key: &str,
+    is_sync: bool,
+) -> String {
+    match header_datamap {
+        Some(dm) => dm.to_string(),
+        None if normalize_object_key(key).ends_with('/') || !is_sync => {
+            SPOOLED_DATAMAP.to_string()
+        }
+        None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_hex_and_sha256_and_rgb_encoding() {
+        assert_eq!(hex_encode(b""), "");
+        assert_eq!(hex_encode([0x00, 0x0f, 0xa5, 0xff]), "000fa5ff");
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(format_rgb_hex(0x0f, 0x17, 0x2a), "#0f172a");
+        assert_eq!(format_rgb_hex(0xff, 0x00, 0x80), "#ff0080");
+    }
+
+    #[test]
+    fn test_uri_encoding_and_s3_paths() {
+        assert_eq!(uri_encode("a b/c&d~.txt", true), "a%20b/c%26d~.txt");
+        assert_eq!(uri_encode("a b/c&d~.txt", false), "a%20b%2Fc%26d~.txt");
+        assert_eq!(object_path("b", "a b/c&d~.txt"), "/b/a%20b/c%26d~.txt");
+        assert_eq!(
+            object_path(" /my_bucket/ ", "  ///nested/file name.bin "),
+            "/my_bucket/nested/file%20name.bin"
+        );
+        assert_eq!(bucket_list_path(" /vault_1/ "), "/vault_1");
+        assert_eq!(
+            bucket_manifest_path(" /vault_1/ "),
+            "/_s3nomi/manifest/vault_1"
+        );
+    }
+
+    #[test]
+    fn test_key_folder_etag_and_filename_normalization() {
+        assert_eq!(normalize_bucket_name("  /my-bucket/  "), "my-bucket");
+        assert_eq!(normalize_object_key("  ///folder/item.txt  "), "folder/item.txt");
+        assert_eq!(normalize_object_key("///"), "");
+
+        assert_eq!(normalize_folder_prefix(""), None);
+        assert_eq!(normalize_folder_prefix("   ///   "), None);
+        assert_eq!(
+            normalize_folder_prefix("  /docs/reports  "),
+            Some("docs/reports/".to_string())
+        );
+        assert_eq!(
+            normalize_folder_prefix("docs/reports/"),
+            Some("docs/reports/".to_string())
+        );
+
+        assert_eq!(normalize_listing_prefix("/"), "");
+        assert_eq!(normalize_listing_prefix("///photos/2026/"), "photos/2026/");
+        assert_eq!(normalize_listing_prefix(""), "");
+
+        assert_eq!(normalize_etag("  \"abc123etag\" "), "abc123etag");
+        assert_eq!(normalize_etag("plain-etag"), "plain-etag");
+
+        assert_eq!(
+            sanitize_download_filename("  /folder/sub/report.pdf "),
+            "report.pdf"
+        );
+        assert_eq!(sanitize_download_filename(""), "downloaded_object");
+        assert_eq!(sanitize_download_filename("///"), "downloaded_object");
+        assert_eq!(sanitize_download_filename("."), "downloaded_object");
+        assert_eq!(sanitize_download_filename(".."), "downloaded_object");
+    }
+
+    #[test]
+    fn test_validate_and_normalize_key_and_folder_helpers() {
+        assert_eq!(
+            validate_and_normalize_object_key("  ///docs/notes.txt "),
+            Ok("docs/notes.txt".to_string())
+        );
+        assert!(validate_and_normalize_object_key("   ///  ").is_err());
+        assert!(validate_and_normalize_object_key("docs/../secret.txt").is_err());
+
+        assert_eq!(
+            validate_and_normalize_folder_key("  /team/archive  "),
+            Ok("team/archive/".to_string())
+        );
+        assert_eq!(
+            validate_and_normalize_folder_key("team/archive/"),
+            Ok("team/archive/".to_string())
+        );
+        assert_eq!(
+            validate_and_normalize_folder_key("   ///   "),
+            Err("Folder path cannot be empty".to_string())
+        );
+        assert!(validate_and_normalize_folder_key("team/../escape").is_err());
+    }
+
+    #[test]
+    fn test_datamap_helpers() {
+        assert!(is_committed_datamap("autonomi://{\"chunks\":[\"c1\"]}"));
+        assert!(!is_committed_datamap(""));
+        assert!(!is_committed_datamap("spooled"));
+        assert!(!is_committed_datamap("autonomi://"));
+        assert!(!is_committed_datamap("enc:deadbeef"));
+        assert!(!is_committed_datamap("raw:cafebabe"));
+        assert!(!is_committed_datamap("autonomi://datamap/legacy"));
+        assert!(!is_committed_datamap("autonomi://folder-marker/legacy"));
+
+        assert_eq!(
+            normalize_manifest_datamap("{\"chunks\":[\"c1\"]}"),
+            "autonomi://{\"chunks\":[\"c1\"]}"
+        );
+        assert_eq!(
+            normalize_manifest_datamap("autonomi://{\"chunks\":[\"c1\"]}"),
+            "autonomi://{\"chunks\":[\"c1\"]}"
+        );
+        assert_eq!(normalize_manifest_datamap(""), "spooled");
+        assert_eq!(normalize_manifest_datamap("spooled"), "spooled");
+        assert_eq!(normalize_manifest_datamap("autonomi://"), "spooled");
+        assert_eq!(normalize_manifest_datamap("enc:deadbeef"), "spooled");
+
+        assert_eq!(
+            committed_or_spooled_datamap("  autonomi://{\"chunks\":[\"c1\"]} "),
+            "autonomi://{\"chunks\":[\"c1\"]}"
+        );
+        assert_eq!(committed_or_spooled_datamap(""), "spooled");
+        assert_eq!(committed_or_spooled_datamap("spooled"), "spooled");
+
+        assert_eq!(
+            resolve_put_response_datamap(Some("autonomi://{\"c\":1}"), "file.bin", true),
+            "autonomi://{\"c\":1}"
+        );
+        assert_eq!(
+            resolve_put_response_datamap(None, "folder/", true),
+            "spooled"
+        );
+        assert_eq!(
+            resolve_put_response_datamap(None, "file.bin", false),
+            "spooled"
+        );
+        assert_eq!(resolve_put_response_datamap(None, "file.bin", true), "");
+    }
+}
