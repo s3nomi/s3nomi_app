@@ -291,6 +291,54 @@ void main() {
       expect(emptySyncMeta.sizeBytes, equals(BigInt.from(44)));
       session.removeLocalObjects(keys: ['driver_empty_sync.bin']);
 
+      // 5b. Single-allocation in-place envelope encryption & Bytes upload pipeline in live driver:
+      //     Verify borrowed unencrypted S3NomiPayload is not mutated by uploadPayloadMode,
+      //     already-encrypted S3NomiPayload is not double-encrypted, and uploadFileFromPathMode
+      //     reads and encrypts in-place with exact 44-byte envelope overhead.
+      final driverPt = Uint8List.fromList(List<int>.generate(4096, (i) => (i * 41 + 7) & 0xFF));
+      final driverBorrowedPayload = S3NomiPayload(data: driverPt);
+      final driverBorrowedHash = driverBorrowedPayload.blake3Digest();
+      final borrowedMeta = await session.uploadPayloadMode(
+        key: 'driver_borrowed_payload.bin',
+        payload: driverBorrowedPayload,
+        isSync: false,
+      );
+      expect(borrowedMeta.sizeBytes, equals(BigInt.from(driverPt.length + 44)));
+      expect(driverBorrowedPayload.len(), equals(BigInt.from(driverPt.length)));
+      expect(driverBorrowedPayload.blake3Digest(), equals(driverBorrowedHash));
+
+      final driverPreEncPayload = S3NomiPayload(data: driverPt);
+      session.encryptPayloadEnvelope(payload: driverPreEncPayload);
+      final preEncMeta = await session.uploadPayloadMode(
+        key: 'driver_pre_enc_payload.bin',
+        payload: driverPreEncPayload,
+        isSync: false,
+      );
+      expect(preEncMeta.sizeBytes, equals(BigInt.from(driverPt.length + 44)));
+
+      final driverUploadTemp = Directory.systemTemp.createTempSync('s3nomi_driver_in_place_');
+      try {
+        final driverDiskFile = File('${driverUploadTemp.path}/driver_source.bin')
+          ..writeAsBytesSync(driverPt);
+        final diskMeta = await session.uploadFileFromPathMode(
+          key: 'driver_disk_in_place.bin',
+          filePath: driverDiskFile.path,
+          isSync: false,
+        );
+        expect(diskMeta.sizeBytes, equals(BigInt.from(driverPt.length + 44)));
+      } finally {
+        if (driverUploadTemp.existsSync()) {
+          driverUploadTemp.deleteSync(recursive: true);
+        }
+      }
+      session.removeLocalObjects(
+        keys: [
+          'driver_borrowed_payload.bin',
+          'driver_pre_enc_payload.bin',
+          'driver_disk_in_place.bin',
+        ],
+      );
+
       // 6. Gateway Sync & Delete Error Propagation: configure session with unreachable endpoint
       //    and verify refresh surfaces banner_gateway_sync_error + snackbar_gateway_sync_error,
       //    and file delete failure surfaces snackbar_file_delete_error while keeping local object intact.

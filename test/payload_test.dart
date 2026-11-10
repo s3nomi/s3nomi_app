@@ -567,5 +567,117 @@ void main() {
         );
       }
     });
+
+    test('Single-allocation in-place envelope encryption and Bytes upload pipeline preserves borrowed handles and avoids double encryption', () async {
+      final storedBodies = <String, Uint8List>{};
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async => server.close(force: true));
+
+      server.listen((HttpRequest req) async {
+        final key = req.uri.pathSegments.skip(1).join('/');
+        if (req.method == 'PUT') {
+          final builder = BytesBuilder(copy: false);
+          await for (final chunk in req) {
+            builder.add(chunk);
+          }
+          final body = builder.takeBytes();
+          storedBodies[key] = body;
+          req.response.statusCode = 200;
+          req.response.headers.set('etag', '"etag-$key"');
+          req.response.headers.set('x-amz-meta-datamap', 'autonomi://{"key":"$key"}');
+          req.response.headers.set('x-amz-meta-file-length', '${body.length}');
+          await req.response.close();
+        } else if (req.method == 'GET') {
+          final body = storedBodies[key];
+          if (body == null) {
+            req.response.statusCode = 404;
+            await req.response.close();
+            return;
+          }
+          req.response.statusCode = 200;
+          req.response.contentLength = body.length;
+          req.response.add(body);
+          await req.response.close();
+        } else {
+          req.response.statusCode = 200;
+          await req.response.close();
+        }
+      });
+
+      const passphrase = 'SingleAllocPipelinePass!2026';
+      final session = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: 'http://127.0.0.1:${server.port}',
+          tenant: 'test-tenant',
+          bucket: 'test-bucket',
+          accessKey: 'AKIA_TEST',
+          secretKey: 'SECRET_TEST',
+          passphrase: passphrase,
+        ),
+      );
+
+      // 1. Borrowed unencrypted S3NomiPayload uploaded twice via uploadPayloadMode:
+      //    must not mutate the borrowed handle and must produce distinct 44-byte-overhead envelopes.
+      final plaintext = Uint8List.fromList(
+        List<int>.generate(65536, (i) => (i * 73 + 19) & 0xFF),
+      );
+      final borrowed = S3NomiPayload(data: plaintext);
+      final originalHash = borrowed.blake3Digest();
+
+      final m1 = await session.uploadPayloadMode(
+        key: 'borrowed_1.bin',
+        payload: borrowed,
+        isSync: false,
+      );
+      final m2 = await session.uploadPayloadMode(
+        key: 'borrowed_2.bin',
+        payload: borrowed,
+        isSync: true,
+      );
+      expect(borrowed.len(), equals(BigInt.from(plaintext.length)));
+      expect(borrowed.blake3Digest(), equals(originalHash));
+      expect(m1.sizeBytes, equals(BigInt.from(plaintext.length + 44)));
+      expect(m2.sizeBytes, equals(BigInt.from(plaintext.length + 44)));
+      expect(storedBodies['borrowed_1.bin']!.length, equals(plaintext.length + 44));
+      expect(storedBodies['borrowed_2.bin']!.length, equals(plaintext.length + 44));
+      expect(storedBodies['borrowed_1.bin'], isNot(equals(storedBodies['borrowed_2.bin'])));
+
+      // 2. Pre-encrypted S3NomiPayload uploaded via uploadPayloadMode:
+      //    must transmit exact envelope bytes without double-encrypting (+44, not +88).
+      final preEncrypted = S3NomiPayload(data: plaintext);
+      session.encryptPayloadEnvelope(payload: preEncrypted);
+      expect(preEncrypted.len(), equals(BigInt.from(plaintext.length + 44)));
+      final mPre = await session.uploadPayloadMode(
+        key: 'pre_encrypted.bin',
+        payload: preEncrypted,
+        isSync: false,
+      );
+      expect(mPre.sizeBytes, equals(BigInt.from(plaintext.length + 44)));
+      expect(storedBodies['pre_encrypted.bin']!.length, equals(plaintext.length + 44));
+
+      // 3. File upload via uploadFileFromPathMode (uses from_file pre-reserved +44 capacity):
+      final tempDir = Directory.systemTemp.createTempSync('s3nomi_single_alloc_');
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+      final diskFile = File('${tempDir.path}/large_chunk.bin');
+      diskFile.writeAsBytesSync(plaintext);
+
+      final mDisk = await session.uploadFileFromPathMode(
+        key: 'disk_in_place.bin',
+        filePath: diskFile.path,
+        isSync: false,
+      );
+      expect(mDisk.sizeBytes, equals(BigInt.from(plaintext.length + 44)));
+      expect(storedBodies['disk_in_place.bin']!.length, equals(plaintext.length + 44));
+
+      // All uploaded objects must decrypt back to exact plaintext
+      for (final key in ['borrowed_1.bin', 'borrowed_2.bin', 'pre_encrypted.bin', 'disk_in_place.bin']) {
+        final dl = await session.downloadObjectToPayload(key: key);
+        expect(dl.intoBytes(), equals(plaintext));
+      }
+    });
   });
 }
