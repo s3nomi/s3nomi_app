@@ -759,7 +759,60 @@ fn is_pid_alive(pid: u32) -> bool {
 }
 
 #[cfg(unix)]
-fn pid_uses_run_dir(pid: u32, run_dir: &str) -> bool {
+fn collect_descendant_pids(parent_pid: u32) -> Vec<u32> {
+    let self_pid = std::process::id();
+    if parent_pid == 0 || parent_pid == self_pid {
+        return Vec::new();
+    }
+    let mut descendants = Vec::new();
+    let mut queue = std::collections::VecDeque::new();
+    let mut visited = std::collections::HashSet::new();
+    queue.push_back(parent_pid);
+    visited.insert(parent_pid);
+
+    if let Ok(out) = std::process::Command::new("pgrep")
+        .arg("-g")
+        .arg(parent_pid.to_string())
+        .output()
+    {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let group_pids: Vec<u32> = stdout
+            .lines()
+            .filter_map(|l| l.trim().parse::<u32>().ok())
+            .filter(|&p| p > 0)
+            .collect();
+        if !group_pids.contains(&self_pid) {
+            for gpid in group_pids {
+                if visited.insert(gpid) {
+                    descendants.push(gpid);
+                    queue.push_back(gpid);
+                }
+            }
+        }
+    }
+
+    while let Some(ppid) = queue.pop_front() {
+        if let Ok(out) = std::process::Command::new("pgrep")
+            .arg("-P")
+            .arg(ppid.to_string())
+            .output()
+        {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            for line in stdout.lines() {
+                if let Ok(child_pid) = line.trim().parse::<u32>() {
+                    if child_pid > 0 && child_pid != self_pid && visited.insert(child_pid) {
+                        descendants.push(child_pid);
+                        queue.push_back(child_pid);
+                    }
+                }
+            }
+        }
+    }
+    descendants
+}
+
+#[cfg(unix)]
+fn single_pid_uses_run_dir(pid: u32, run_dir: &str) -> bool {
     if pid == 0 || pid == std::process::id() || run_dir.trim().is_empty() {
         return false;
     }
@@ -776,6 +829,19 @@ fn pid_uses_run_dir(pid: u32, run_dir: &str) -> bool {
                     return true;
                 }
             }
+        }
+    }
+    false
+}
+
+#[cfg(unix)]
+fn pid_uses_run_dir(pid: u32, run_dir: &str) -> bool {
+    if single_pid_uses_run_dir(pid, run_dir) {
+        return true;
+    }
+    for cpid in collect_descendant_pids(pid) {
+        if single_pid_uses_run_dir(cpid, run_dir) {
+            return true;
         }
     }
     false
@@ -828,19 +894,33 @@ pub fn stop_local_s3nomi_gateway(pid: u32) -> Result<bool, String> {
     }
     #[cfg(unix)]
     {
+        let mut descendants = collect_descendant_pids(pid);
         let status = std::process::Command::new("kill")
             .arg("-TERM")
             .arg(pid.to_string())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
+        for cpid in collect_descendant_pids(pid) {
+            if !descendants.contains(&cpid) {
+                descendants.push(cpid);
+            }
+        }
+        for &cpid in &descendants {
+            let _ = std::process::Command::new("kill")
+                .arg("-TERM")
+                .arg(cpid.to_string())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
         match status {
             Ok(s) => {
-                if !s.success() {
+                if !s.success() && descendants.is_empty() {
                     return Ok(false);
                 }
                 for i in 0..60 {
-                    if !is_pid_alive(pid) {
+                    if !is_pid_alive(pid) && descendants.iter().all(|&cpid| !is_pid_alive(cpid)) {
                         return Ok(true);
                     }
                     if i == 1 {
@@ -861,6 +941,14 @@ pub fn stop_local_s3nomi_gateway(pid: u32) -> Result<bool, String> {
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
                     .status();
+                for &cpid in &descendants {
+                    let _ = std::process::Command::new("kill")
+                        .arg("-KILL")
+                        .arg(cpid.to_string())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .status();
+                }
                 let _ = std::process::Command::new("kill")
                     .arg("-KILL")
                     .arg(pid.to_string())
@@ -868,7 +956,7 @@ pub fn stop_local_s3nomi_gateway(pid: u32) -> Result<bool, String> {
                     .stderr(std::process::Stdio::null())
                     .status();
                 for _ in 0..20 {
-                    if !is_pid_alive(pid) {
+                    if !is_pid_alive(pid) && descendants.iter().all(|&cpid| !is_pid_alive(cpid)) {
                         break;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(25));
@@ -1089,8 +1177,8 @@ pub fn start_local_s3nomi_gateway(
         .try_clone()
         .map_err(|e| format!("Failed to clone log file handle: {}", e))?;
 
-    let child = match std::process::Command::new(&s3nomi_bin)
-        .arg("--bind")
+    let mut cmd = std::process::Command::new(&s3nomi_bin);
+    cmd.arg("--bind")
         .arg(format!("127.0.0.1:{}", port))
         .arg("--db")
         .arg(&db_path)
@@ -1109,9 +1197,14 @@ pub fn start_local_s3nomi_gateway(
         .arg("--devnet")
         .stdin(std::process::Stdio::null())
         .stdout(log_file)
-        .stderr(log_file_err)
-        .spawn()
+        .stderr(log_file_err);
+    #[cfg(unix)]
     {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+
+    let child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => return Err(format!("Failed to spawn s3nomi process: {}", e)),
     };
@@ -1119,6 +1212,7 @@ pub fn start_local_s3nomi_gateway(
     let mut child = child;
     let pid = child.id();
     if let Err(e) = std::fs::write(&pid_path, pid.to_string()) {
+        let _ = stop_local_s3nomi_gateway(pid);
         let _ = child.kill();
         let _ = child.wait();
         return Err(format!("Failed to write PID file {}: {}", pid_path, e));
@@ -1139,9 +1233,12 @@ pub fn start_local_s3nomi_gateway(
     }
 
     if !healthy {
+        let _ = stop_local_s3nomi_gateway(pid);
+        #[cfg(unix)]
+        terminate_existing_server_for_dir(&run_dir, &pid_path);
         let _ = child.kill();
         let _ = child.wait();
-        let _ = stop_local_s3nomi_gateway(pid);
+        let _ = std::fs::remove_file(&pid_path);
         return Err(format!(
             "S3nomi server failed health check on port {} within 35 seconds. See log at {}",
             port, log_path
@@ -1985,6 +2082,20 @@ impl S3nomiSession {
 
     #[flutter_rust_bridge::frb(sync)]
     pub fn set_spawned_server(&mut self, server: Option<LocalServerInfo>) {
+        if let Some(prev) = self.spawned_server.take() {
+            match &server {
+                Some(next) => {
+                    if prev.port != next.port {
+                        let _ = shutdown_and_cleanup_local_server(prev.port, prev.pid);
+                    } else if prev.pid > 0 && prev.pid != next.pid {
+                        let _ = stop_local_s3nomi_gateway(prev.pid);
+                    }
+                }
+                None => {
+                    let _ = shutdown_and_cleanup_local_server(prev.port, prev.pid);
+                }
+            }
+        }
         if server.is_some() && !self.server_quota_synced {
             self.total_quota_bytes = 20 * 1024 * 1024 * 1024; // 20 GiB (--quota-gb 20 in start_local_s3nomi_gateway)
         }
@@ -7570,6 +7681,227 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
             .is_ok()
         );
         assert!(request_log.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_server_orphan_cleanup_on_health_failure_and_set_spawned_server_replacement() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        use std::net::TcpListener;
+        use std::os::unix::fs::PermissionsExt;
+
+        // 0. Guard branches in collect_descendant_pids and single_pid_uses_run_dir
+        assert!(collect_descendant_pids(0).is_empty());
+        assert!(collect_descendant_pids(std::process::id()).is_empty());
+        assert!(!pid_uses_run_dir(0, "/tmp/s3nomi_srv_test"));
+        assert!(!pid_uses_run_dir(std::process::id(), "/tmp/s3nomi_srv_test"));
+        assert!(!pid_uses_run_dir(1, "   "));
+
+        // Verify pid_uses_run_dir detects descendant process holding run_dir when parent cmdline does not
+        let wrapper_script = "/tmp/parent_wrapper_desc_test.sh";
+        let unique_run_dir = "/tmp/desc_only_run_dir_tag_991";
+        std::fs::write(
+            wrapper_script,
+            format!(
+                "#!/bin/sh\nsh -c 'sleep 30 # {tag}' &\nwait\n",
+                tag = unique_run_dir
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(wrapper_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut wrapper_child = std::process::Command::new(wrapper_script)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let wrapper_pid = wrapper_child.id();
+        std::thread::spawn(move || {
+            let _ = wrapper_child.wait();
+        });
+        for _ in 0..20 {
+            if !collect_descendant_pids(wrapper_pid).is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(!single_pid_uses_run_dir(wrapper_pid, unique_run_dir));
+        assert!(pid_uses_run_dir(wrapper_pid, unique_run_dir));
+        assert_eq!(stop_local_s3nomi_gateway(wrapper_pid), Ok(true));
+        assert!(!is_pid_alive(wrapper_pid));
+        let _ = std::fs::remove_file(wrapper_script);
+
+        // 1. Health-check failure must kill & reap both the spawned s3nomi child process
+        //    AND any child/descendant processes (e.g. anvil / antnode) it spawned.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port_fail = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let daemon_pid_file = format!("/tmp/s3nomi_orphan_daemon_{}.pid", port_fail);
+        let anvil_pid_file = format!("/tmp/s3nomi_orphan_anvil_{}.pid", port_fail);
+        let _ = std::fs::remove_file(&daemon_pid_file);
+        let _ = std::fs::remove_file(&anvil_pid_file);
+
+        let mock_onboard = format!("/tmp/mock_onboard_orphan_{}.sh", port_fail);
+        let mock_s3nomi_fail = format!("/tmp/mock_s3nomi_orphan_{}.sh", port_fail);
+
+        std::fs::write(
+            &mock_onboard,
+            "#!/bin/sh\necho 'export AWS_ACCESS_KEY_ID=\"AK_ORPHAN\"'\necho 'export AWS_SECRET_ACCESS_KEY=\"SK_ORPHAN\"'\nexit 0\n",
+        )
+        .unwrap();
+        // mock_s3nomi_fail spawns a child `sleep 60` process (simulating anvil/antnode)
+        // and blocks without ever binding the HTTP metrics port.
+        std::fs::write(
+            &mock_s3nomi_fail,
+            format!(
+                "#!/bin/sh\n\
+                 echo $$ > \"{daemon_pid}\"\n\
+                 sleep 60 &\n\
+                 ANVIL_PID=$!\n\
+                 echo $ANVIL_PID > \"{anvil_pid}\"\n\
+                 wait $ANVIL_PID\n",
+                daemon_pid = daemon_pid_file,
+                anvil_pid = anvil_pid_file,
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&mock_onboard, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&mock_s3nomi_fail, std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+
+        std::env::set_var("ONBOARD_BIN", &mock_onboard);
+        std::env::set_var("S3NOMI_BIN", &mock_s3nomi_fail);
+        std::env::set_var("S3NOMI_HEALTH_RETRIES", "2");
+
+        let res = start_local_s3nomi_gateway(port_fail, "orphan-tenant".into(), "orphan-bucket".into());
+
+        std::env::remove_var("ONBOARD_BIN");
+        std::env::remove_var("S3NOMI_BIN");
+        std::env::remove_var("S3NOMI_HEALTH_RETRIES");
+        let _ = std::fs::remove_file(&mock_onboard);
+        let _ = std::fs::remove_file(&mock_s3nomi_fail);
+
+        assert!(res.is_err());
+        assert!(res.unwrap_err().contains("failed health check"));
+
+        let daemon_pid: u32 = std::fs::read_to_string(&daemon_pid_file)
+            .expect("daemon pid file must be written")
+            .trim()
+            .parse()
+            .unwrap();
+        let anvil_pid: u32 = std::fs::read_to_string(&anvil_pid_file)
+            .expect("anvil child pid file must be written")
+            .trim()
+            .parse()
+            .unwrap();
+        let _ = std::fs::remove_file(&daemon_pid_file);
+        let _ = std::fs::remove_file(&anvil_pid_file);
+
+        assert!(
+            !is_pid_alive(daemon_pid),
+            "spawned s3nomi daemon PID {daemon_pid} must be killed and reaped on health-check failure"
+        );
+        assert!(
+            !is_pid_alive(anvil_pid),
+            "spawned child (anvil) PID {anvil_pid} must not be orphaned on health-check failure"
+        );
+        let fail_run_dir = std::env::temp_dir().join(format!("s3nomi_srv_{}", port_fail));
+        assert!(
+            !fail_run_dir.join("server.pid").exists(),
+            "stale server.pid must be removed on health-check failure"
+        );
+        let _ = std::fs::remove_dir_all(&fail_run_dir);
+
+        // 2. S3nomiSession::set_spawned_server must stop previously tracked server when PID or port differs
+        let l1 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port1 = l1.local_addr().unwrap().port();
+        drop(l1);
+        let l2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port2 = l2.local_addr().unwrap().port();
+        drop(l2);
+
+        let dir1 = std::env::temp_dir().join(format!("s3nomi_srv_{}", port1));
+        let dir2 = std::env::temp_dir().join(format!("s3nomi_srv_{}", port2));
+        std::fs::create_dir_all(&dir1).unwrap();
+        std::fs::create_dir_all(&dir2).unwrap();
+        std::fs::write(dir1.join("s3nomi.db"), b"db1").unwrap();
+        std::fs::write(dir2.join("s3nomi.db"), b"db2").unwrap();
+
+        let spawn_dummy_daemon = |tag_dir: &std::path::Path| -> u32 {
+            let mut child = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!("sleep 60 # --db {}", tag_dir.display()))
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let pid = child.id();
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            pid
+        };
+
+        let pid1 = spawn_dummy_daemon(&dir1);
+        assert!(is_pid_alive(pid1));
+
+        let mut session = S3nomiSession::new(ConnectionConfig::default_config());
+        let info1 = LocalServerInfo {
+            pid: pid1,
+            port: port1,
+            endpoint: format!("http://127.0.0.1:{}", port1),
+            tenant: "t1".into(),
+            bucket: "b1".into(),
+            access_key: "ak1".into(),
+            secret_key: "sk1".into(),
+            is_running: true,
+            message: "srv1".into(),
+        };
+        session.set_spawned_server(Some(info1.clone()));
+        assert!(is_pid_alive(pid1));
+
+        // 2a. Setting identical (port1, pid1) must keep pid1 alive and dir1 intact
+        session.set_spawned_server(Some(info1.clone()));
+        assert!(is_pid_alive(pid1));
+        assert!(dir1.exists());
+
+        // 2b. Setting a new PID on the SAME port (port1, pid2) must stop pid1 while keeping pid2 alive and dir1 intact
+        let pid2 = spawn_dummy_daemon(&dir1);
+        assert!(is_pid_alive(pid2));
+        let mut info1_respawned = info1.clone();
+        info1_respawned.pid = pid2;
+        session.set_spawned_server(Some(info1_respawned));
+        assert!(!is_pid_alive(pid1), "previous PID {pid1} on same port must be stopped");
+        assert!(is_pid_alive(pid2), "new PID {pid2} on same port must remain alive");
+        assert!(dir1.exists(), "dir1 must be preserved when re-spawning on the same port");
+
+        // 2c. Setting a server on a DIFFERENT port (port2, pid3) must shut down pid2 and clean up dir1
+        let pid3 = spawn_dummy_daemon(&dir2);
+        assert!(is_pid_alive(pid3));
+        let info2 = LocalServerInfo {
+            pid: pid3,
+            port: port2,
+            endpoint: format!("http://127.0.0.1:{}", port2),
+            tenant: "t2".into(),
+            bucket: "b2".into(),
+            access_key: "ak2".into(),
+            secret_key: "sk2".into(),
+            is_running: true,
+            message: "srv2".into(),
+        };
+        session.set_spawned_server(Some(info2));
+        assert!(!is_pid_alive(pid2), "previous PID {pid2} on old port1 must be stopped");
+        assert!(!dir1.exists(), "old port1 run directory must be cleaned up");
+        assert!(is_pid_alive(pid3), "new PID {pid3} on port2 must remain alive");
+        assert!(dir2.exists());
+
+        // 2d. Setting None must shut down pid3 and clean up dir2
+        session.set_spawned_server(None);
+        assert!(!is_pid_alive(pid3), "PID {pid3} must be stopped when set_spawned_server(None) is called");
+        assert!(!dir2.exists(), "port2 run directory must be cleaned up when set_spawned_server(None) is called");
+        assert!(session.get_spawned_server().is_none());
     }
 }
 
