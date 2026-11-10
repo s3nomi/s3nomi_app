@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -10,6 +11,14 @@ import 'package:s3nomi_app/src/utils/theme_colors.dart';
 import 'package:s3nomi_app/src/views/durability_inspector_view.dart';
 import 'package:s3nomi_app/src/views/settings_view.dart';
 import '../test/test_helpers/mock_s3_server.dart';
+
+double _wcagContrastRatio(Color fg, Color bg) {
+  final l1 = fg.computeLuminance();
+  final l2 = bg.computeLuminance();
+  final brightest = math.max(l1, l2);
+  final darkest = math.min(l1, l2);
+  return (brightest + 0.05) / (darkest + 0.05);
+}
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -287,6 +296,108 @@ void main() {
       await tester.tap(find.byKey(const Key('close_settings_button')));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('5. WCAG AAA Contrast: Spooled badge in StorageExplorerView matches DurabilityInspectorView in Light and Dark Mode', (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final spooledSession = S3NomiSession(
+        config: mockServer.config(bucket: 'driver-contrast-bucket'),
+      );
+      mockServer.seedObject(
+        spooledSession,
+        ObjectMetadata(
+          key: 'spooled_audit.enc',
+          sizeBytes: BigInt.from(4096),
+          lastModifiedEpochMs: 1775800000000,
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(4096),
+        ),
+      );
+
+      final preset = getPresetDetails(preset: AppColorPreset.oceanBlue);
+      final lightTheme = ThemeColors.buildMaterialTheme(preset, Brightness.light);
+      final darkTheme = ThemeColors.buildMaterialTheme(preset, Brightness.dark);
+
+      // Light Mode verification
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('driver_explorer_light'),
+          theme: lightTheme,
+          home: Scaffold(
+            body: BucketExplorerView(
+              session: spooledSession,
+              onInspectDurability: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final lightBadge = find.byKey(const Key('badge_spooled_0'));
+      expect(lightBadge, findsOneWidget);
+      final lightBadgeDec =
+          tester.widget<Container>(lightBadge).decoration as BoxDecoration;
+      expect((lightBadgeDec.border as Border).top.color, equals(Colors.amber.shade700));
+      final lightText = tester.widget<Text>(
+        find.descendant(of: lightBadge, matching: find.text('On Disk (Spooled)')),
+      );
+      expect(lightText.style?.color, equals(const Color(0xFF78350F)));
+      final lightIcon = tester.widget<Icon>(
+        find.descendant(of: lightBadge, matching: find.byIcon(Icons.hourglass_top)),
+      );
+      expect(lightIcon.color, equals(const Color(0xFF78350F)));
+      final lightCompositedBg = Color.alphaBlend(
+        Colors.amber.withAlpha(40),
+        lightTheme.scaffoldBackgroundColor,
+      );
+      expect(
+        _wcagContrastRatio(const Color(0xFF78350F), lightCompositedBg),
+        greaterThanOrEqualTo(7.0),
+      );
+
+      // Dark Mode verification
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('driver_explorer_dark'),
+          theme: darkTheme,
+          home: Scaffold(
+            body: BucketExplorerView(
+              session: spooledSession,
+              onInspectDurability: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final darkBadge = find.byKey(const Key('badge_spooled_0'));
+      expect(darkBadge, findsOneWidget);
+      final darkBadgeDec =
+          tester.widget<Container>(darkBadge).decoration as BoxDecoration;
+      expect((darkBadgeDec.border as Border).top.color, equals(Colors.amber.shade400));
+      final darkText = tester.widget<Text>(
+        find.descendant(of: darkBadge, matching: find.text('On Disk (Spooled)')),
+      );
+      expect(darkText.style?.color, equals(Colors.amber.shade300));
+      final darkIcon = tester.widget<Icon>(
+        find.descendant(of: darkBadge, matching: find.byIcon(Icons.hourglass_top)),
+      );
+      expect(darkIcon.color, equals(Colors.amber.shade300));
+      final darkCompositedBg = Color.alphaBlend(
+        Colors.amber.withAlpha(40),
+        darkTheme.scaffoldBackgroundColor,
+      );
+      expect(
+        _wcagContrastRatio(Colors.amber.shade300, darkCompositedBg),
+        greaterThanOrEqualTo(7.0),
+      );
     });
   });
 }

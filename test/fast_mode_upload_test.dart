@@ -1,14 +1,26 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
+import 'package:fluent_ui/fluent_ui.dart' as fluent;
+import 'package:flutter/cupertino.dart' as cupertino;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/main.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
+import 'package:s3nomi_app/src/utils/theme_colors.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/durability_inspector_view.dart';
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
+
+double _wcagContrastRatio(Color fg, Color bg) {
+  final l1 = fg.computeLuminance();
+  final l2 = bg.computeLuminance();
+  final brightest = math.max(l1, l2);
+  final darkest = math.min(l1, l2);
+  return (brightest + 0.05) / (darkest + 0.05);
+}
 
 void main() {
   late MockS3Server mockServer;
@@ -103,6 +115,181 @@ void main() {
       expect(find.text('On Disk (Spooled)'), findsOneWidget);
       expect(find.byIcon(Icons.hourglass_top), findsOneWidget);
     });
+
+    testWidgets(
+      'Spooled badge in StorageExplorerView uses WCAG AAA high-contrast colors in Light and Dark mode across Material, Cupertino, and Fluent shells',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final session = S3NomiSession(
+          config: mockServer.config(bucket: 'spooled-contrast-bucket'),
+        );
+        mockServer.seedObject(
+          session,
+          ObjectMetadata(
+            key: 'a_spooled.bin',
+            sizeBytes: BigInt.from(1024),
+            lastModifiedEpochMs: 1700000000000,
+            dataMap: 'spooled',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(1024),
+          ),
+        );
+        mockServer.seedObject(
+          session,
+          ObjectMetadata(
+            key: 'b_empty_datamap.bin',
+            sizeBytes: BigInt.from(512),
+            lastModifiedEpochMs: 1700000001000,
+            dataMap: '',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(512),
+          ),
+        );
+
+        final presetDetails = getPresetDetails(preset: AppColorPreset.oceanBlue);
+        final lightTheme = ThemeColors.buildMaterialTheme(presetDetails, Brightness.light);
+        final darkTheme = ThemeColors.buildMaterialTheme(presetDetails, Brightness.dark);
+        final lightFluentTheme = ThemeColors.buildFluentTheme(presetDetails, Brightness.light);
+        final darkFluentTheme = ThemeColors.buildFluentTheme(presetDetails, Brightness.dark);
+        final lightCupertinoTheme = ThemeColors.buildCupertinoTheme(presetDetails, Brightness.light);
+        final darkCupertinoTheme = ThemeColors.buildCupertinoTheme(presetDetails, Brightness.dark);
+
+        for (final designSystem in [
+          AppDesignSystem.material,
+          AppDesignSystem.cupertino,
+          AppDesignSystem.fluent,
+        ]) {
+          session.setDesignSystem(system: designSystem);
+          final expectedIconData = designSystem == AppDesignSystem.cupertino
+              ? cupertino.CupertinoIcons.clock
+              : (designSystem == AppDesignSystem.fluent
+                  ? fluent.FluentIcons.clock
+                  : Icons.hourglass_top);
+
+          // 1. Light Mode: foreground must be #78350F, border must be Colors.amber.shade700, contrast >= 7.0 (WCAG AAA)
+          await tester.pumpWidget(
+            MaterialApp(
+              key: ValueKey('light_${designSystem.name}'),
+              theme: lightTheme,
+              home: cupertino.CupertinoTheme(
+                data: lightCupertinoTheme,
+                child: fluent.FluentTheme(
+                  data: lightFluentTheme,
+                  child: Scaffold(
+                    body: StorageExplorerView(
+                      session: session,
+                      onInspectDurability: (_) {},
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettleAsync();
+
+          for (var idx = 0; idx < 2; idx++) {
+            final badgeFinder = find.byKey(Key('badge_spooled_$idx'));
+            expect(badgeFinder, findsOneWidget);
+
+            final badgeContainer = tester.widget<Container>(badgeFinder);
+            final boxDec = badgeContainer.decoration as BoxDecoration;
+            expect(boxDec.color, equals(Colors.amber.withAlpha(40)));
+            expect(
+              (boxDec.border as Border).top.color,
+              equals(Colors.amber.shade700),
+            );
+
+            final badgeText = tester.widget<Text>(
+              find.descendant(of: badgeFinder, matching: find.text('On Disk (Spooled)')),
+            );
+            expect(badgeText.style?.color, equals(const Color(0xFF78350F)));
+
+            final badgeIcon = tester.widget<Icon>(
+              find.descendant(of: badgeFinder, matching: find.byIcon(expectedIconData)),
+            );
+            expect(badgeIcon.color, equals(const Color(0xFF78350F)));
+
+            final compositedLightBg = Color.alphaBlend(
+              Colors.amber.withAlpha(40),
+              lightTheme.scaffoldBackgroundColor,
+            );
+            final lightContrast = _wcagContrastRatio(
+              const Color(0xFF78350F),
+              compositedLightBg,
+            );
+            expect(
+              lightContrast,
+              greaterThanOrEqualTo(7.0),
+              reason: 'Light mode spooled badge must meet WCAG AAA (>= 7.0:1) in ${designSystem.name}',
+            );
+          }
+
+          // 2. Dark Mode: foreground must be Colors.amber.shade300, border must be Colors.amber.shade400, contrast >= 7.0 (WCAG AAA)
+          await tester.pumpWidget(
+            MaterialApp(
+              key: ValueKey('dark_${designSystem.name}'),
+              theme: darkTheme,
+              home: cupertino.CupertinoTheme(
+                data: darkCupertinoTheme,
+                child: fluent.FluentTheme(
+                  data: darkFluentTheme,
+                  child: Scaffold(
+                    body: StorageExplorerView(
+                      session: session,
+                      onInspectDurability: (_) {},
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettleAsync();
+
+          for (var idx = 0; idx < 2; idx++) {
+            final badgeFinder = find.byKey(Key('badge_spooled_$idx'));
+            expect(badgeFinder, findsOneWidget);
+
+            final badgeContainer = tester.widget<Container>(badgeFinder);
+            final boxDec = badgeContainer.decoration as BoxDecoration;
+            expect(boxDec.color, equals(Colors.amber.withAlpha(40)));
+            expect(
+              (boxDec.border as Border).top.color,
+              equals(Colors.amber.shade400),
+            );
+
+            final badgeText = tester.widget<Text>(
+              find.descendant(of: badgeFinder, matching: find.text('On Disk (Spooled)')),
+            );
+            expect(badgeText.style?.color, equals(Colors.amber.shade300));
+
+            final badgeIcon = tester.widget<Icon>(
+              find.descendant(of: badgeFinder, matching: find.byIcon(expectedIconData)),
+            );
+            expect(badgeIcon.color, equals(Colors.amber.shade300));
+
+            final compositedDarkBg = Color.alphaBlend(
+              Colors.amber.withAlpha(40),
+              darkTheme.scaffoldBackgroundColor,
+            );
+            final darkContrast = _wcagContrastRatio(
+              Colors.amber.shade300,
+              compositedDarkBg,
+            );
+            expect(
+              darkContrast,
+              greaterThanOrEqualTo(7.0),
+              reason: 'Dark mode spooled badge must meet WCAG AAA (>= 7.0:1) in ${designSystem.name}',
+            );
+          }
+        }
+      },
+    );
 
     testWidgets('DurabilityInspectorView renders empty state, spooled pending banner, and verified swarm banner', (tester) async {
       var backCalled = 0;
