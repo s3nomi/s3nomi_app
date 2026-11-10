@@ -1433,10 +1433,13 @@ pub fn stream_gateway_objects(
     Ok(())
 }
 
-fn stream_gateway_objects_inner(
-    source: GatewayListSource,
-    sink: &crate::frb_generated::StreamSink<Vec<ObjectMetadata>>,
-) -> Result<(), String> {
+fn for_each_gateway_object_page<F>(
+    source: &GatewayListSource,
+    mut on_page: F,
+) -> Result<(), String>
+where
+    F: FnMut(Vec<ObjectMetadata>) -> Result<(), String>,
+{
     let http_client = S3HttpClient::new(
         source.endpoint.clone(),
         source.access_key.clone(),
@@ -1448,7 +1451,11 @@ fn stream_gateway_objects_inner(
     if !is_endpoint_secure(&source.endpoint) {
         return Err("Gateway endpoint is not secure (HTTPS or loopback required)".to_string());
     }
-    http_client.list_objects_paged(&source.bucket, "", |page| {
+    let bucket = source.bucket.trim();
+    if bucket.is_empty() {
+        return Ok(());
+    }
+    http_client.list_objects_paged(bucket, "", |page| {
         let metas: Vec<ObjectMetadata> = page
             .into_iter()
             .map(|rec| ObjectMetadata {
@@ -1460,6 +1467,15 @@ fn stream_gateway_objects_inner(
                 file_length: rec.file_length,
             })
             .collect();
+        on_page(metas)
+    })
+}
+
+fn stream_gateway_objects_inner(
+    source: GatewayListSource,
+    sink: &crate::frb_generated::StreamSink<Vec<ObjectMetadata>>,
+) -> Result<(), String> {
+    for_each_gateway_object_page(&source, |metas| {
         sink.add(metas).map_err(|e| format!("Stream closed: {}", e))
     })
 }
@@ -2731,51 +2747,24 @@ impl S3nomiSession {
         }
     }
 
-    /// Convenience wrapper (not exposed over FFI) running fetch + apply back to back.
+    /// Convenience wrapper (not exposed over FFI) running `fetch_gateway_metadata`,
+    /// `apply_gateway_snapshot`, and paged object streaming via `for_each_gateway_object_page`
+    /// without buffering the entire bucket catalog into a single `Vec`.
     #[flutter_rust_bridge::frb(ignore)]
     pub fn sync_from_gateway(&mut self) -> Result<usize, String> {
-        let snapshot = self.fetch_gateway_snapshot()?;
-        Ok(self.apply_gateway_snapshot(snapshot))
-    }
-
-    /// Network phase of a gateway sync that buffers the whole catalog; kept for
-    /// Rust-side callers only. FFI consumers should use `fetch_gateway_metadata` plus
-    /// `stream_gateway_objects` to avoid unbounded buffering.
-    #[flutter_rust_bridge::frb(ignore)]
-    pub fn fetch_gateway_snapshot(&self) -> Result<GatewaySnapshot, String> {
-        let http_client = self.require_http_client()?;
-
-        let buckets = http_client.list_buckets()?;
-        let (objects, objects_listed) = if self.current_bucket.trim().is_empty() {
-            (Vec::new(), false)
-        } else {
-            let records = http_client.list_objects(&self.current_bucket, "")?;
-            (
-                records
-                    .into_iter()
-                    .map(|rec| ObjectMetadata {
-                        key: rec.key,
-                        size_bytes: rec.size_bytes,
-                        last_modified_epoch_ms: rec.last_modified,
-                        data_map: rec.data_map,
-                        batch_offset: rec.batch_offset,
-                        file_length: rec.file_length,
-                    })
-                    .collect(),
-                true,
-            )
-        };
-        let datamap_updates = self.collect_datamap_updates(&http_client);
-
-        let mut snapshot = GatewaySnapshot {
-            buckets,
-            objects,
-            objects_listed,
-            datamap_updates,
-            ..GatewaySnapshot::default()
-        };
-        self.fetch_metrics_into_snapshot(&http_client, &mut snapshot);
-        Ok(snapshot)
+        let meta = self.fetch_gateway_metadata()?;
+        self.apply_gateway_snapshot(meta);
+        if !self.current_bucket.trim().is_empty() {
+            let source = self.object_stream_source();
+            self.begin_object_sync();
+            let res = for_each_gateway_object_page(&source, |page| {
+                self.apply_object_page(page);
+                Ok(())
+            });
+            self.finish_object_sync(res.is_ok());
+            res?;
+        }
+        Ok(self.objects.len())
     }
 
     /// Local-state phase of a gateway sync; fast, so the write lock is held briefly.
@@ -2873,15 +2862,16 @@ impl S3nomiSession {
         self.objects.len()
     }
 
-    /// Network phase for everything except the object catalog (buckets + pending
-    /// datamap updates). Pair with `stream_gateway_objects` for the listing.
+    /// Network phase for gateway metadata (`list_buckets` and `/metrics` only).
+    /// Pair with `stream_gateway_objects` for paginated object listing and
+    /// `fetch_pending_datamaps` for datamap resolution.
     pub fn fetch_gateway_metadata(&self) -> Result<GatewaySnapshot, String> {
         let http_client = self.require_http_client()?;
         let mut snapshot = GatewaySnapshot {
             buckets: http_client.list_buckets()?,
             objects: Vec::new(),
             objects_listed: false,
-            datamap_updates: self.collect_datamap_updates(&http_client),
+            datamap_updates: Vec::new(),
             ..GatewaySnapshot::default()
         };
         self.fetch_metrics_into_snapshot(&http_client, &mut snapshot);
@@ -5385,11 +5375,9 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             (200, vec![("etag", "\"etag-no-dm\"")], vec![]),
             // 2. sync_from_gateway: list_buckets
             (200, vec![], list_buckets_xml.as_bytes().to_vec()),
-            // 3. sync_from_gateway: list_objects
+            // 3. sync_from_gateway: list_objects_paged (fetch_gateway_metadata no longer triggers premature HEAD/manifest calls)
             (200, vec![], list_xml.as_bytes().to_vec()),
-            // 4. sync_from_gateway: collect_datamap_updates HEAD for still_spooled.dat (still no header)
-            (200, vec![("etag", "\"e-spool\"")], vec![]),
-            // 5. Subsequent update_pending_datamaps: HEAD for still_spooled.dat -> now committed with autonomi://
+            // 4. Subsequent update_pending_datamaps: HEAD for still_spooled.dat -> now committed with autonomi://
             (
                 200,
                 vec![
@@ -5586,7 +5574,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         assert!(request_log.lock().unwrap().is_empty());
 
         // 2. Syncing an unmaterialized lazy bucket (404 NoSuchBucket) succeeds with 0 objects
-        //    and marks objects_listed = true so stale local state is pruned cleanly.
+        //    and prunes stale local state cleanly via streamed sync.
         session.add_object(ObjectMetadata {
             key: "stale_ghost.bin".into(),
             size_bytes: 10,
@@ -5595,10 +5583,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             batch_offset: 0,
             file_length: 10,
         });
-        let snap = session.fetch_gateway_snapshot().unwrap();
-        assert!(snap.objects_listed);
-        assert!(snap.objects.is_empty());
-        assert_eq!(session.apply_gateway_snapshot(snap), 0);
+        assert_eq!(session.sync_from_gateway().unwrap(), 0);
         assert!(session.list_objects().is_empty());
 
         // 3. Deleting an unmaterialized bucket succeeds after checking ListObjectsV2 (404 -> 0 objects).
@@ -6653,10 +6638,6 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             "Not connected to an S3nomi gateway"
         );
         assert_eq!(
-            session.fetch_gateway_snapshot().unwrap_err(),
-            "Not connected to an S3nomi gateway"
-        );
-        assert_eq!(
             session.sync_from_gateway().unwrap_err(),
             "Not connected to an S3nomi gateway"
         );
@@ -7387,6 +7368,208 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         assert_eq!(dl2.into_bytes(), pt2);
         let dl3 = session.download_object_to_payload("reserved.bin".into()).unwrap();
         assert_eq!(dl3.into_bytes(), pt3);
+    }
+
+    #[test]
+    fn test_fetch_gateway_metadata_avoids_full_bucket_listing_and_streams_pages_once() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let request_log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let log_clone = Arc::clone(&request_log);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("").to_string();
+                if first_line.is_empty() {
+                    continue;
+                }
+                log_clone.lock().unwrap().push(first_line.clone());
+
+                let (status, headers, body): (&str, Vec<(&str, &str)>, Vec<u8>) =
+                    if first_line.starts_with("GET / HTTP") {
+                        (
+                            "200 OK",
+                            vec![("content-type", "application/xml")],
+                            b"<ListAllMyBucketsResult><Buckets><Bucket><Name>paged-bucket</Name></Bucket><Bucket><Name>second-bucket</Name></Bucket></Buckets></ListAllMyBucketsResult>".to_vec(),
+                        )
+                    } else if first_line.starts_with("GET /metrics ") {
+                        let metrics = "\
+s3nomi_spool_used_bytes 2048\n\
+s3nomi_spool_max_bytes 1048576\n\
+s3nomi_pending_uploads 2\n\
+s3nomi_tenant_used_bytes{tenant_id=\"t-paged\"} 4096\n\
+s3nomi_tenant_quota_bytes{tenant_id=\"t-paged\"} 10737418240\n\
+s3nomi_tenant_monthly_used_bytes{tenant_id=\"t-paged\"} 2048\n\
+s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
+                        ("200 OK", vec![("content-type", "text/plain")], metrics.as_bytes().to_vec())
+                    } else if first_line.starts_with("GET /paged-bucket?continuation-token=tok-page-2&list-type=2 ") {
+                        let page2 = "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>page2_obj.bin</Key><Size>2048</Size><ETag>\"e2\"</ETag></Contents></ListBucketResult>";
+                        ("200 OK", vec![("content-type", "application/xml")], page2.as_bytes().to_vec())
+                    } else if first_line.starts_with("GET /paged-bucket?list-type=2 ") {
+                        let page1 = "<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>tok-page-2</NextContinuationToken><Contents><Key>pending_obj.bin</Key><Size>1024</Size><ETag>\"e1\"</ETag></Contents><Contents><Key>page1_obj.bin</Key><Size>1024</Size><ETag>\"e1b\"</ETag></Contents></ListBucketResult>";
+                        ("200 OK", vec![("content-type", "application/xml")], page1.as_bytes().to_vec())
+                    } else if first_line.starts_with("GET /_s3nomi/manifest/paged-bucket ") {
+                        let manifest = r#"[
+                            {"key":"pending_obj.bin","size":1024,"etag":"\"e1\"","datamap":"{\"chunks\":[\"c-pend\"]}","batch_offset":16,"file_length":1024},
+                            {"key":"page1_obj.bin","size":1024,"etag":"\"e1b\"","datamap":"{\"chunks\":[\"c-p1\"]}","batch_offset":32,"file_length":1024},
+                            {"key":"page2_obj.bin","size":2048,"etag":"\"e2\"","datamap":"{\"chunks\":[\"c-p2\"]}","batch_offset":64,"file_length":2048}
+                        ]"#;
+                        ("200 OK", vec![("content-type", "application/json")], manifest.as_bytes().to_vec())
+                    } else {
+                        ("404 Not Found", Vec::new(), Vec::new())
+                    };
+
+                let mut h_str = String::new();
+                for (k, v) in headers {
+                    h_str.push_str(&format!("{k}: {v}\r\n"));
+                }
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{h_str}Connection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
+            }
+        });
+
+        let mut session = S3nomiSession::new(ConnectionConfig {
+            endpoint: format!("http://{addr}"),
+            tenant: "t-paged".into(),
+            bucket: "paged-bucket".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: "VaultPassphrase!2026".into(),
+        });
+
+        // Pre-populate a spooled object and a stale local object to verify:
+        // (a) fetch_gateway_metadata does NOT trigger ListObjectsV2 or manifest/HEAD calls,
+        // (b) streamed sync prunes the stale object and merges both pages exactly once.
+        session.add_object(ObjectMetadata {
+            key: "pending_obj.bin".into(),
+            size_bytes: 1024,
+            last_modified_epoch_ms: 10,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 1024,
+        });
+        session.add_object(ObjectMetadata {
+            key: "stale_removed.bin".into(),
+            size_bytes: 512,
+            last_modified_epoch_ms: 5,
+            data_map: "autonomi://{\"chunks\":[\"old\"]}".into(),
+            batch_offset: 0,
+            file_length: 512,
+        });
+
+        // 1. fetch_gateway_metadata must ONLY request ListBuckets (GET /) and GET /metrics
+        let meta = session.fetch_gateway_metadata().unwrap();
+        assert_eq!(
+            meta.buckets,
+            vec!["paged-bucket".to_string(), "second-bucket".to_string()]
+        );
+        assert!(meta.objects.is_empty());
+        assert!(!meta.objects_listed);
+        assert!(meta.datamap_updates.is_empty());
+        assert_eq!(meta.tenant_used_bytes, Some(4096));
+        assert_eq!(meta.tenant_quota_bytes, Some(10_737_418_240));
+        assert_eq!(meta.pending_uploads, Some(2));
+
+        let meta_reqs = request_log.lock().unwrap().clone();
+        assert_eq!(meta_reqs.len(), 2, "expected only GET / and GET /metrics, got: {meta_reqs:?}");
+        assert!(meta_reqs.iter().any(|r| r.starts_with("GET / HTTP")));
+        assert!(meta_reqs.iter().any(|r| r.starts_with("GET /metrics ")));
+        assert!(!meta_reqs.iter().any(|r| r.contains("list-type=2")));
+        assert!(!meta_reqs.iter().any(|r| r.contains("/_s3nomi/manifest/")));
+        assert!(!meta_reqs.iter().any(|r| r.starts_with("HEAD ")));
+
+        request_log.lock().unwrap().clear();
+
+        // 2. Apply metadata snapshot and stream pages via for_each_gateway_object_page
+        session.apply_gateway_snapshot(meta);
+        session.begin_object_sync();
+        let mut streamed_pages = 0usize;
+        for_each_gateway_object_page(&session.object_stream_source(), |page| {
+            streamed_pages += 1;
+            session.apply_object_page(page);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(session.finish_object_sync(true), 3);
+        assert_eq!(streamed_pages, 2);
+
+        let stream_reqs = request_log.lock().unwrap().clone();
+        assert_eq!(
+            stream_reqs.len(),
+            2,
+            "bucket must be paginated once across 2 pages, got: {stream_reqs:?}"
+        );
+        assert!(stream_reqs[0].starts_with("GET /paged-bucket?list-type=2 "));
+        assert!(stream_reqs[1].starts_with("GET /paged-bucket?continuation-token=tok-page-2&list-type=2 "));
+
+        // 3. Resolve pending datamaps once after streaming completes
+        request_log.lock().unwrap().clear();
+        let updates = session.fetch_pending_datamaps();
+        assert_eq!(updates.len(), 3);
+        assert_eq!(session.apply_datamap_updates(updates), 3);
+
+        let manifest_reqs = request_log.lock().unwrap().clone();
+        assert_eq!(manifest_reqs.len(), 1);
+        assert!(manifest_reqs[0].starts_with("GET /_s3nomi/manifest/paged-bucket "));
+
+        let final_objs = session.list_objects();
+        assert_eq!(final_objs.len(), 3);
+        assert!(final_objs.iter().all(|o| o.data_map.starts_with("autonomi://")));
+        assert!(!final_objs.iter().any(|o| o.key == "stale_removed.bin"));
+
+        // 4. Verify for_each_gateway_object_page validation & empty-bucket branches
+        assert_eq!(
+            for_each_gateway_object_page(
+                &GatewayListSource {
+                    endpoint: String::new(),
+                    access_key: String::new(),
+                    secret_key: String::new(),
+                    bucket: "b".into(),
+                },
+                |_| Ok(())
+            )
+            .unwrap_err(),
+            "Not connected to an S3nomi gateway"
+        );
+        assert!(
+            for_each_gateway_object_page(
+                &GatewayListSource {
+                    endpoint: "http://remote.insecure.example.com:8080".into(),
+                    access_key: "ak".into(),
+                    secret_key: "sk".into(),
+                    bucket: "b".into(),
+                },
+                |_| Ok(())
+            )
+            .unwrap_err()
+            .contains("not secure")
+        );
+        request_log.lock().unwrap().clear();
+        assert!(
+            for_each_gateway_object_page(
+                &GatewayListSource {
+                    endpoint: format!("http://{addr}"),
+                    access_key: "ak".into(),
+                    secret_key: "sk".into(),
+                    bucket: "   ".into(),
+                },
+                |_| panic!("empty bucket must not emit pages")
+            )
+            .is_ok()
+        );
+        assert!(request_log.lock().unwrap().is_empty());
     }
 }
 

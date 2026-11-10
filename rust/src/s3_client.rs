@@ -936,14 +936,16 @@ impl S3HttpClient {
         bucket: &str,
         extra_keys: &[String],
     ) -> Result<usize, String> {
-        let remote_records = self.list_objects(bucket, "")?;
         let mut key_set = std::collections::BTreeSet::new();
-        for rec in remote_records {
-            let k = rec.key.trim().trim_start_matches('/').to_string();
-            if !k.is_empty() {
-                key_set.insert(k);
+        self.list_objects_paged(bucket, "", |page| {
+            for rec in page {
+                let k = rec.key.trim().trim_start_matches('/').to_string();
+                if !k.is_empty() {
+                    key_set.insert(k);
+                }
             }
-        }
+            Ok(())
+        })?;
         for k in extra_keys {
             let clean = k.trim().trim_start_matches('/').to_string();
             if !clean.is_empty() {
