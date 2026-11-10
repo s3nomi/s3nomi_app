@@ -339,6 +339,20 @@ void main() {
         ],
       );
 
+      // 5c. Verify fetchGatewayMetadata returns only buckets + /metrics without buffering objects
+      //     or datamap updates, and streamGatewayObjects serves as the single paginated listing source.
+      final driverMeta = await session.fetchGatewayMetadata();
+      expect(driverMeta.buckets, isNotEmpty);
+      expect(driverMeta.objects, isEmpty);
+      expect(driverMeta.objectsListed, isFalse);
+      expect(driverMeta.datamapUpdates, isEmpty);
+      session.applyGatewaySnapshot(snapshot: driverMeta);
+      session.beginObjectSync();
+      await for (final page in streamGatewayObjects(source: session.objectStreamSource())) {
+        session.applyObjectPage(page: page);
+      }
+      session.finishObjectSync(complete: true);
+
       // 6. Gateway Sync & Delete Error Propagation: configure session with unreachable endpoint
       //    and verify refresh surfaces banner_gateway_sync_error + snackbar_gateway_sync_error,
       //    and file delete failure surfaces snackbar_file_delete_error while keeping local object intact.

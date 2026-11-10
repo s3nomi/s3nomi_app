@@ -679,5 +679,165 @@ void main() {
         expect(dl.intoBytes(), equals(plaintext));
       }
     });
+
+    test('fetchGatewayMetadata fetches only ListBuckets and /metrics while streamGatewayObjects paginates objects once', () async {
+      final requestLog = <String>[];
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async => server.close(force: true));
+
+      server.listen((HttpRequest req) async {
+        final fullPath = req.uri.hasQuery ? '${req.uri.path}?${req.uri.query}' : req.uri.path;
+        requestLog.add('${req.method} $fullPath');
+
+        if (req.method == 'GET' && req.uri.path == '/') {
+          const xml =
+              '<ListAllMyBucketsResult><Buckets>'
+              '<Bucket><Name>paged-vault</Name></Bucket>'
+              '<Bucket><Name>secondary-vault</Name></Bucket>'
+              '</Buckets></ListAllMyBucketsResult>';
+          req.response.statusCode = 200;
+          req.response.headers.contentType = ContentType('application', 'xml');
+          req.response.write(xml);
+          await req.response.close();
+        } else if (req.method == 'GET' && req.uri.path == '/metrics') {
+          const metrics =
+              's3nomi_spool_used_bytes 4096\n'
+              's3nomi_spool_max_bytes 2097152\n'
+              's3nomi_pending_uploads 2\n'
+              's3nomi_tenant_used_bytes{tenant_id="test-tenant"} 8192\n'
+              's3nomi_tenant_quota_bytes{tenant_id="test-tenant"} 21474836480\n'
+              's3nomi_tenant_monthly_used_bytes{tenant_id="test-tenant"} 4096\n'
+              's3nomi_tenant_monthly_quota_bytes{tenant_id="test-tenant"} 10737418240\n';
+          req.response.statusCode = 200;
+          req.response.headers.contentType = ContentType.text;
+          req.response.write(metrics);
+          await req.response.close();
+        } else if (req.method == 'GET' &&
+            req.uri.path == '/paged-vault' &&
+            req.uri.queryParameters['list-type'] == '2') {
+          final token = req.uri.queryParameters['continuation-token'];
+          if (token == 'tok-page-2') {
+            const page2 =
+                '<ListBucketResult><IsTruncated>false</IsTruncated>'
+                '<Contents><Key>page2_c.bin</Key><Size>3072</Size><ETag>"e3"</ETag></Contents>'
+                '</ListBucketResult>';
+            req.response.statusCode = 200;
+            req.response.headers.contentType = ContentType('application', 'xml');
+            req.response.write(page2);
+            await req.response.close();
+          } else {
+            const page1 =
+                '<ListBucketResult><IsTruncated>true</IsTruncated>'
+                '<NextContinuationToken>tok-page-2</NextContinuationToken>'
+                '<Contents><Key>page1_a.bin</Key><Size>1024</Size><ETag>"e1"</ETag></Contents>'
+                '<Contents><Key>page1_b.bin</Key><Size>2048</Size><ETag>"e2"</ETag></Contents>'
+                '</ListBucketResult>';
+            req.response.statusCode = 200;
+            req.response.headers.contentType = ContentType('application', 'xml');
+            req.response.write(page1);
+            await req.response.close();
+          }
+        } else if (req.method == 'GET' && req.uri.path == '/_s3nomi/manifest/paged-vault') {
+          const manifestJson =
+              '['
+              '{"key":"page1_a.bin","size":1024,"etag":"\\"e1\\"","datamap":"{\\"chunks\\":[\\"ca\\"]}","batch_offset":16,"file_length":1024},'
+              '{"key":"page1_b.bin","size":2048,"etag":"\\"e2\\"","datamap":"{\\"chunks\\":[\\"cb\\"]}","batch_offset":32,"file_length":2048},'
+              '{"key":"page2_c.bin","size":3072,"etag":"\\"e3\\"","datamap":"{\\"chunks\\":[\\"cc\\"]}","batch_offset":64,"file_length":3072}'
+              ']';
+          req.response.statusCode = 200;
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(manifestJson);
+          await req.response.close();
+        } else {
+          req.response.statusCode = 404;
+          await req.response.close();
+        }
+      });
+
+      final session = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: 'http://127.0.0.1:${server.port}',
+          tenant: 'test-tenant',
+          bucket: 'paged-vault',
+          accessKey: 'AKIA_PAGED',
+          secretKey: 'SECRET_PAGED',
+          passphrase: 'PagedSyncVaultPass!2026',
+        ),
+      );
+
+      // Pre-populate a spooled object and a stale local object
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'page1_a.bin',
+          sizeBytes: BigInt.from(1024),
+          lastModifiedEpochMs: 1000,
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(1024),
+        ),
+      );
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'stale_deleted.bin',
+          sizeBytes: BigInt.from(512),
+          lastModifiedEpochMs: 500,
+          dataMap: 'autonomi://{"chunks":["stale"]}',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(512),
+        ),
+      );
+
+      // 1. fetchGatewayMetadata must ONLY issue GET / and GET /metrics (never ListObjectsV2 or manifest/HEAD)
+      final meta = await session.fetchGatewayMetadata();
+      expect(meta.buckets, equals(['paged-vault', 'secondary-vault']));
+      expect(meta.objects, isEmpty);
+      expect(meta.objectsListed, isFalse);
+      expect(meta.datamapUpdates, isEmpty);
+      expect(meta.tenantUsedBytes, equals(BigInt.from(8192)));
+      expect(meta.tenantQuotaBytes, equals(BigInt.from(21474836480)));
+      expect(meta.pendingUploads, equals(BigInt.from(2)));
+
+      expect(requestLog, equals(['GET /', 'GET /metrics']));
+      requestLog.clear();
+
+      // 2. Apply metadata snapshot and paginate objects once via streamGatewayObjects
+      session.applyGatewaySnapshot(snapshot: meta);
+      session.beginObjectSync();
+      final pagesReceived = <List<String>>[];
+      await for (final page in streamGatewayObjects(source: session.objectStreamSource())) {
+        pagesReceived.add(page.map((o) => o.key).toList());
+        session.applyObjectPage(page: page);
+      }
+      session.finishObjectSync(complete: true);
+
+      expect(
+        pagesReceived,
+        equals([
+          ['page1_a.bin', 'page1_b.bin'],
+          ['page2_c.bin'],
+        ]),
+      );
+      expect(
+        requestLog,
+        equals([
+          'GET /paged-vault?list-type=2',
+          'GET /paged-vault?continuation-token=tok-page-2&list-type=2',
+        ]),
+      );
+
+      // 3. Resolve pending datamaps once after streaming completes
+      requestLog.clear();
+      final updates = await session.fetchPendingDatamaps();
+      expect(updates.length, equals(3));
+      expect(session.applyDatamapUpdates(updates: updates), equals(BigInt.from(3)));
+      expect(requestLog, equals(['GET /_s3nomi/manifest/paged-vault']));
+
+      final finalObjects = session.listObjects();
+      expect(
+        finalObjects.map((o) => o.key).toList(),
+        equals(['page1_a.bin', 'page1_b.bin', 'page2_c.bin']),
+      );
+      expect(finalObjects.every((o) => o.dataMap.startsWith('autonomi://')), isTrue);
+    });
   });
 }
