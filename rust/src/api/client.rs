@@ -887,6 +887,14 @@ fn terminate_existing_server_for_dir(run_dir: &str, pid_path: &str) -> bool {
     stopped_any
 }
 
+#[cfg(unix)]
+const STOP_SERVER_POLL_INTERVAL_MS: u64 = 50;
+#[cfg(unix)]
+const STOP_SERVER_GRACE_PERIOD_MS: u64 = 3_000;
+#[cfg(unix)]
+const STOP_SERVER_MAX_POLLS: usize =
+    (STOP_SERVER_GRACE_PERIOD_MS / STOP_SERVER_POLL_INTERVAL_MS) as usize;
+
 #[flutter_rust_bridge::frb(sync)]
 pub fn stop_local_s3nomi_gateway(pid: u32) -> Result<bool, String> {
     if pid == 0 {
@@ -894,45 +902,43 @@ pub fn stop_local_s3nomi_gateway(pid: u32) -> Result<bool, String> {
     }
     #[cfg(unix)]
     {
-        let mut descendants = collect_descendant_pids(pid);
+        let descendants = collect_descendant_pids(pid);
         let status = std::process::Command::new("kill")
             .arg("-TERM")
             .arg(pid.to_string())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
-        for cpid in collect_descendant_pids(pid) {
-            if !descendants.contains(&cpid) {
-                descendants.push(cpid);
-            }
-        }
-        for &cpid in &descendants {
-            let _ = std::process::Command::new("kill")
-                .arg("-TERM")
-                .arg(cpid.to_string())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-        }
         match status {
             Ok(s) => {
                 if !s.success() && descendants.is_empty() {
                     return Ok(false);
                 }
-                for i in 0..60 {
-                    if !is_pid_alive(pid) && descendants.iter().all(|&cpid| !is_pid_alive(cpid)) {
-                        return Ok(true);
+                let mut signaled_descendants = false;
+                for poll_idx in 0..=STOP_SERVER_MAX_POLLS {
+                    if !is_pid_alive(pid) {
+                        if !signaled_descendants {
+                            signaled_descendants = true;
+                            for &cpid in &descendants {
+                                if is_pid_alive(cpid) {
+                                    let _ = std::process::Command::new("kill")
+                                        .arg("-TERM")
+                                        .arg(cpid.to_string())
+                                        .stdout(std::process::Stdio::null())
+                                        .stderr(std::process::Stdio::null())
+                                        .status();
+                                }
+                            }
+                        }
+                        if descendants.iter().all(|&cpid| !is_pid_alive(cpid)) {
+                            return Ok(true);
+                        }
                     }
-                    if i == 1 {
-                        let _ = std::process::Command::new("pkill")
-                            .arg("-TERM")
-                            .arg("-P")
-                            .arg(pid.to_string())
-                            .stdout(std::process::Stdio::null())
-                            .stderr(std::process::Stdio::null())
-                            .status();
+                    if poll_idx < STOP_SERVER_MAX_POLLS {
+                        std::thread::sleep(std::time::Duration::from_millis(
+                            STOP_SERVER_POLL_INTERVAL_MS,
+                        ));
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(50));
                 }
                 let _ = std::process::Command::new("pkill")
                     .arg("-KILL")
@@ -7902,6 +7908,158 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         assert!(!is_pid_alive(pid3), "PID {pid3} must be stopped when set_spawned_server(None) is called");
         assert!(!dir2.exists(), "port2 run directory must be cleaned up when set_spawned_server(None) is called");
         assert!(session.get_spawned_server().is_none());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_stop_local_s3nomi_gateway_graceful_flush_polling_and_sigkill_escalation() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, Instant};
+
+        // 1. Graceful SIGTERM shutdown taking > 250ms (400ms Fjall journal & spool flush):
+        //    Verify stop_local_s3nomi_gateway polls kill -0 every 50ms without SIGKILLing mid-flush
+        //    or interrupting the SIGTERM handler's flush subprocess.
+        let flush_ready = format!("/tmp/s3nomi_fjall_flush_ready_{}.pid", std::process::id());
+        let flush_marker = format!("/tmp/s3nomi_fjall_flush_marker_{}.txt", std::process::id());
+        let flush_script = format!("/tmp/s3nomi_graceful_flush_{}.sh", std::process::id());
+        let _ = std::fs::remove_file(&flush_ready);
+        let _ = std::fs::remove_file(&flush_marker);
+        let _ = std::fs::remove_file(&flush_script);
+
+        std::fs::write(
+            &flush_script,
+            format!(
+                "#!/bin/sh\n\
+                 trap 'sleep 0.4 && printf \"FJALL_JOURNAL_AND_SPOOL_FLUSHED\" > \"{marker}\"; exit 0' TERM\n\
+                 sleep 60 &\n\
+                 CHILD_PID=$!\n\
+                 echo $CHILD_PID > \"{ready}\"\n\
+                 wait $CHILD_PID\n",
+                marker = flush_marker,
+                ready = flush_ready
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&flush_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut flush_child = std::process::Command::new(&flush_script)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let flush_pid = flush_child.id();
+        std::thread::spawn(move || {
+            let _ = flush_child.wait();
+        });
+
+        for _ in 0..50 {
+            if let Ok(s) = std::fs::read_to_string(&flush_ready) {
+                if s.trim().parse::<u32>().is_ok() {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = std::fs::remove_file(&flush_ready);
+        assert!(is_pid_alive(flush_pid));
+
+        let t_start = Instant::now();
+        let stop_res = stop_local_s3nomi_gateway(flush_pid);
+        let elapsed = t_start.elapsed();
+        let _ = std::fs::remove_file(&flush_script);
+
+        assert_eq!(stop_res, Ok(true));
+        assert!(
+            !is_pid_alive(flush_pid),
+            "gracefully flushing daemon PID {flush_pid} must have exited"
+        );
+        assert!(
+            elapsed >= Duration::from_millis(350),
+            "stop_local_s3nomi_gateway must wait for the >250ms SIGTERM flush (elapsed: {:?})",
+            elapsed
+        );
+        assert!(
+            elapsed < Duration::from_millis(2500),
+            "stop_local_s3nomi_gateway must return as soon as kill -0 polling detects exit without waiting full 3s (elapsed: {:?})",
+            elapsed
+        );
+        let marker_contents = std::fs::read_to_string(&flush_marker)
+            .expect("SIGTERM flush handler must complete writing Fjall journal marker without being SIGKILLed after 250ms");
+        let _ = std::fs::remove_file(&flush_marker);
+        assert_eq!(marker_contents, "FJALL_JOURNAL_AND_SPOOL_FLUSHED");
+
+        // 2. Unresponsive daemon (and child) ignoring SIGTERM:
+        //    Verify stop_local_s3nomi_gateway polls kill -0 every 50ms for the 3-second grace period
+        //    before escalating to SIGKILL and reaping both parent and descendant processes.
+        let stubborn_child_pid_file =
+            format!("/tmp/s3nomi_stubborn_child_{}.pid", std::process::id());
+        let stubborn_script = format!("/tmp/s3nomi_stubborn_{}.sh", std::process::id());
+        let _ = std::fs::remove_file(&stubborn_child_pid_file);
+        let _ = std::fs::remove_file(&stubborn_script);
+
+        std::fs::write(
+            &stubborn_script,
+            format!(
+                "#!/bin/sh\n\
+                 trap '' TERM\n\
+                 sh -c \"trap '' TERM; sleep 60\" &\n\
+                 CHILD_PID=$!\n\
+                 echo $CHILD_PID > \"{child_pid_file}\"\n\
+                 while :; do sleep 1; done\n",
+                child_pid_file = stubborn_child_pid_file
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&stubborn_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut stubborn_proc = std::process::Command::new(&stubborn_script)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let stubborn_pid = stubborn_proc.id();
+        std::thread::spawn(move || {
+            let _ = stubborn_proc.wait();
+        });
+
+        let mut stubborn_child_pid = 0u32;
+        for _ in 0..30 {
+            if let Ok(s) = std::fs::read_to_string(&stubborn_child_pid_file) {
+                if let Ok(p) = s.trim().parse::<u32>() {
+                    if p > 0 {
+                        stubborn_child_pid = p;
+                        break;
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(stubborn_child_pid > 0, "stubborn child PID must be recorded");
+        assert!(is_pid_alive(stubborn_pid));
+        assert!(is_pid_alive(stubborn_child_pid));
+
+        let t_kill_start = Instant::now();
+        let kill_res = stop_local_s3nomi_gateway(stubborn_pid);
+        let kill_elapsed = t_kill_start.elapsed();
+        let _ = std::fs::remove_file(&stubborn_script);
+        let _ = std::fs::remove_file(&stubborn_child_pid_file);
+
+        assert_eq!(kill_res, Ok(true));
+        assert!(
+            kill_elapsed >= Duration::from_millis(STOP_SERVER_GRACE_PERIOD_MS),
+            "stop_local_s3nomi_gateway must poll for the full 3-second grace period before SIGKILL (elapsed: {:?})",
+            kill_elapsed
+        );
+        assert!(
+            !is_pid_alive(stubborn_pid),
+            "stubborn daemon PID {stubborn_pid} must be terminated via SIGKILL after 3s grace period"
+        );
+        assert!(
+            !is_pid_alive(stubborn_child_pid),
+            "stubborn child PID {stubborn_child_pid} must be terminated via SIGKILL after 3s grace period"
+        );
     }
 }
 
