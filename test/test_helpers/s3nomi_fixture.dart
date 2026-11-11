@@ -22,6 +22,7 @@ class S3nomiTestFixture {
   final int port;
   final String tenant;
   final String bucket;
+  String? metricsToken;
   late final Directory runDir;
   Process? _serverProcess;
   S3nomiCredentials? _credentials;
@@ -33,6 +34,7 @@ class S3nomiTestFixture {
     required this.port,
     this.tenant = 'test-tenant',
     this.bucket = 'test-bucket',
+    this.metricsToken,
   }) {
     runDir = Directory('${Directory.systemTemp.path}/s3nomi_fixture_$port');
   }
@@ -138,6 +140,10 @@ class S3nomiTestFixture {
           '--commit-window-ms',
           '100',
           '--devnet',
+          if (metricsToken != null && metricsToken!.isNotEmpty) ...[
+            '--metrics-token',
+            metricsToken!,
+          ],
           '--log-level',
           's3nomi=debug,ant_core=info,s3s=info,warn',
         ],
@@ -150,6 +156,9 @@ class S3nomiTestFixture {
       while (DateTime.now().difference(start).inSeconds < 45 && !exitedEarly) {
         try {
           final req = await client.getUrl(Uri.parse('http://127.0.0.1:$port/metrics'));
+          if (metricsToken != null && metricsToken!.isNotEmpty) {
+            req.headers.set('Authorization', 'Bearer $metricsToken');
+          }
           final resp = await req.close();
           if (resp.statusCode == 200) {
             final body = await resp.transform(utf8.decoder).join();
@@ -186,7 +195,11 @@ class S3nomiTestFixture {
     String tenantName,
     String bucketName, {
     int quotaGb = 10,
+    String? metricsToken,
   }) async {
+    if (metricsToken != null) {
+      this.metricsToken = metricsToken.isEmpty ? null : metricsToken;
+    }
     final onboardBin = findBinary('onboard');
     if (onboardBin == null) {
       throw StateError('onboard binary not found');

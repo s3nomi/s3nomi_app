@@ -257,6 +257,11 @@ void main() {
 
       // 2. Streaming ListObjectsV2 against the unmaterialized bucket (which returns HTTP 404 NoSuchBucket
       //    on s3nomi before the first PutObject) must complete cleanly with 0 pages and 0 errors.
+      final initialPages = await streamGatewayObjects(
+        source: session.objectStreamSource(),
+      ).toList();
+      expect(initialPages, isEmpty);
+
       session.beginObjectSync();
       var streamedPages = 0;
       await for (final page in streamGatewayObjects(source: session.objectStreamSource())) {
@@ -274,6 +279,11 @@ void main() {
         rawBytes: secretBytes,
       );
       expect(uploaded.key, equals('nested/lazy_secret.txt'));
+      final secondUploaded = await session.uploadObject(
+        key: 'nested/lazy_second.txt',
+        rawBytes: utf8.encode('Second object in lazy bucket to verify full deleteBucket purge'),
+      );
+      expect(secondUploaded.key, equals('nested/lazy_second.txt'));
 
       // Verify ListBuckets on s3nomi now includes 'lazy-secondary-vault'
       final metaAfterUpload = await session.fetchGatewayMetadata();
@@ -384,8 +394,24 @@ void main() {
         'tenant_underscore',
         'vault_underscore_1',
         quotaGb: 10,
+        metricsToken: 'live-s3nomi-metrics-secret-2026',
       );
       expect(onboardedUnderscore.bucket, equals('vault_underscore_1'));
+
+      // 4b. Live s3nomi is now running with --metrics-token:
+      //     - Unauthenticated GET /metrics returns 401 Unauthorized on the live server.
+      //     - verifyAndConnect without a metrics token still succeeds after SigV4 S3 auth
+      //       and reports restricted metrics telemetry.
+      //     - verifyAndConnect with setMetricsToken('live-s3nomi-metrics-secret-2026')
+      //       populates full live spool + per-tenant quota metrics from /metrics.
+      final rawMetricsClient = HttpClient();
+      final unauthMetricsReq = await rawMetricsClient.getUrl(
+        Uri.parse('${fixture.credentials.endpoint}/metrics'),
+      );
+      final unauthMetricsResp = await unauthMetricsReq.close();
+      expect(unauthMetricsResp.statusCode, equals(401));
+      rawMetricsClient.close();
+
       final underscoreSession = S3NomiSession(
         config: ConnectionConfig(
           endpoint: onboardedUnderscore.endpoint,
@@ -396,8 +422,26 @@ void main() {
           passphrase: 'MasterVaultPassphrase!2026',
         ),
       );
+      final underscoreStatusRestricted = await underscoreSession.verifyAndConnect();
+      expect(underscoreStatusRestricted.isConnected, isTrue);
+      expect(underscoreStatusRestricted.message, contains('metrics telemetry restricted'));
+
+      underscoreSession.setMetricsToken(token: 'wrong-metrics-token');
+      final underscoreStatusWrongToken = await underscoreSession.verifyAndConnect();
+      expect(underscoreStatusWrongToken.isConnected, isTrue);
+      expect(underscoreStatusWrongToken.message, contains('metrics telemetry restricted'));
+
+      underscoreSession.setMetricsToken(token: 'live-s3nomi-metrics-secret-2026');
+      expect(underscoreSession.getMetricsToken(), equals('live-s3nomi-metrics-secret-2026'));
       final underscoreStatus = await underscoreSession.verifyAndConnect();
       expect(underscoreStatus.isConnected, isTrue);
+      expect(underscoreStatus.spoolMaxBytes, greaterThan(BigInt.zero));
+      expect(
+        underscoreSession.getQuotaInfo().totalBytes,
+        equals(BigInt.from(10 * 1024 * 1024 * 1024)),
+      );
+
+      validLazySession.setMetricsToken(token: 'live-s3nomi-metrics-secret-2026');
 
       // Connecting with an empty bucket discovers 'b_test' (provisioned via s3nomi-onboard) from
       // live s3nomi ListBuckets without dropping it in verifyAndConnect or applyGatewaySnapshot.
@@ -411,6 +455,7 @@ void main() {
           passphrase: 'MasterVaultPassphrase!2026',
         ),
       );
+      discoverySession.setMetricsToken(token: 'live-s3nomi-metrics-secret-2026');
       final discoveryStatus = await discoverySession.verifyAndConnect();
       expect(discoveryStatus.isConnected, isTrue);
       expect(discoverySession.listBuckets(), contains('b_test'));
@@ -576,6 +621,27 @@ void main() {
         isTrue,
         reason:
             'All spooled objects and folder markers must transition to real autonomi:// DataMaps via GET /_s3nomi/manifest/{bucket}',
+      );
+
+      // 3. Verify each resolved object carries valid autonomi://{DataMap JSON}, fileLength, and batchOffset
+      final resolvedObjects = session.listObjects();
+      for (final obj in resolvedObjects) {
+        expect(obj.dataMap, startsWith('autonomi://'));
+        final rawJson = obj.dataMap.substring('autonomi://'.length);
+        final decoded = jsonDecode(rawJson);
+        expect(decoded, isA<Map<String, dynamic>>());
+        expect(obj.batchOffset, greaterThanOrEqualTo(BigInt.zero));
+        if (obj.key == 'manifest_dir/') {
+          expect(obj.fileLength, equals(BigInt.zero));
+        } else {
+          expect(obj.fileLength, equals(obj.sizeBytes));
+          expect(obj.fileLength, greaterThan(BigInt.from(44)));
+        }
+      }
+      expect(
+        resolvedObjects.where((o) => !o.isFolder()).any((o) => o.batchOffset > BigInt.zero),
+        isTrue,
+        reason: 'Batched files in the same commit window must record their non-zero batch_offset from GET /_s3nomi/manifest/{bucket}',
       );
     });
 

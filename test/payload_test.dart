@@ -796,6 +796,8 @@ void main() {
       expect(meta.datamapUpdates, isEmpty);
       expect(meta.tenantUsedBytes, equals(BigInt.from(8192)));
       expect(meta.tenantQuotaBytes, equals(BigInt.from(21474836480)));
+      expect(meta.tenantMonthlyUsedBytes, equals(BigInt.from(4096)));
+      expect(meta.tenantMonthlyQuotaBytes, equals(BigInt.from(10737418240)));
       expect(meta.pendingUploads, equals(BigInt.from(2)));
 
       expect(requestLog, equals(['GET /', 'GET /metrics']));
@@ -839,6 +841,22 @@ void main() {
         equals(['page1_a.bin', 'page1_b.bin', 'page2_c.bin']),
       );
       expect(finalObjects.every((o) => o.dataMap.startsWith('autonomi://')), isTrue);
+      expect(
+        finalObjects.map((o) => o.dataMap).toList(),
+        equals([
+          'autonomi://{"chunks":["ca"]}',
+          'autonomi://{"chunks":["cb"]}',
+          'autonomi://{"chunks":["cc"]}',
+        ]),
+      );
+      expect(
+        finalObjects.map((o) => o.batchOffset).toList(),
+        equals([BigInt.from(16), BigInt.from(32), BigInt.from(64)]),
+      );
+      expect(
+        finalObjects.map((o) => o.fileLength).toList(),
+        equals([BigInt.from(1024), BigInt.from(2048), BigInt.from(3072)]),
+      );
     });
 
     test('setSpawnedServer stops previously tracked server on PID or port change without leaving orphans', () async {
@@ -1153,6 +1171,229 @@ void main() {
           expect(hexRegex.hasMatch(info.gutterTextHex), isTrue);
         }
       }
+    });
+
+    test('s3nomi server alignment: verifyAndConnect auth/metrics-token, lazy bucket lifecycle, bucket/key validation, and multi-tenant metrics', () async {
+      // 1. validateBucketName with underscored s3nomi bucket names and reserved name rejection
+      for (final validBucket in ['b_test', 'vault_1', 'primary-vault', 'vault.2026']) {
+        expect(() => validateBucketName(name: validBucket), returnsNormally);
+      }
+      for (final invalidBucket in ['__batch__', '__system__', '.', '..', 'a..b', 'bad/bucket', 'bad\\bucket', '']) {
+        expect(() => validateBucketName(name: invalidBucket), throwsA(anything));
+      }
+
+      // 2. validateObjectKey rejecting '..' substrings, '.' segments, dot-only keys, and 0x7F DEL
+      for (final invalidKey in [
+        'folder/report..v2.txt',
+        './evil.txt',
+        'folder/./evil.txt',
+        '...',
+        '.',
+        '..',
+        'bad\x7f.txt',
+      ]) {
+        expect(() => validateObjectKey(key: invalidKey), throwsA(anything));
+      }
+      expect(() => validateObjectKey(key: 'folder/report_v2.txt'), returnsNormally);
+
+      // 3. parseMetricsResponseForTenant selects matching tenant_id label and parses spool/pending gauges
+      const multiTenantProm =
+          's3nomi_spool_used_bytes 2048\n'
+          's3nomi_spool_max_bytes 21474836480\n'
+          's3nomi_pending_uploads 4\n'
+          's3nomi_tenant_used_bytes{tenant_id="other-tenant"} 999999\n'
+          's3nomi_tenant_quota_bytes{tenant_id="other-tenant"} 1073741824\n'
+          's3nomi_tenant_used_bytes{tenant_id="align-tenant"} 131072\n'
+          's3nomi_tenant_quota_bytes{tenant_id="align-tenant"} 32212254720\n'
+          's3nomi_tenant_monthly_used_bytes{tenant_id="align-tenant"} 65536\n'
+          's3nomi_tenant_monthly_quota_bytes{tenant_id="align-tenant"} 16106127360\n';
+      final parsedMetrics = parseMetricsResponseForTenant(
+        statusCode: 200,
+        body: multiTenantProm,
+        tenantId: 'align-tenant',
+      );
+      expect(parsedMetrics.isConnected, isTrue);
+      expect(parsedMetrics.spoolUsedBytes, equals(BigInt.from(2048)));
+      expect(parsedMetrics.spoolMaxBytes, equals(BigInt.from(21474836480)));
+      expect(parsedMetrics.pendingUploads, equals(BigInt.from(4)));
+      expect(parsedMetrics.tenantUsedBytes, equals(BigInt.from(131072)));
+      expect(parsedMetrics.tenantQuotaBytes, equals(BigInt.from(32212254720)));
+      expect(parsedMetrics.tenantMonthlyUsedBytes, equals(BigInt.from(65536)));
+      expect(parsedMetrics.tenantMonthlyQuotaBytes, equals(BigInt.from(16106127360)));
+
+      // 4. Stateful HTTP server emulating s3nomi auth (403 InvalidAccessKeyId / SignatureDoesNotMatch),
+      //    --metrics-token (401/403 vs 200 OK), lazy bucket 404 NoSuchBucket -> PutObject materialization -> deleteBucket cleanup
+      final remoteBuckets = <String, Map<String, Uint8List>>{
+        'b_test': <String, Uint8List>{},
+      };
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async => server.close(force: true));
+
+      server.listen((HttpRequest req) async {
+        final authHeader = req.headers.value('authorization') ?? '';
+        if (req.uri.path == '/metrics') {
+          if (authHeader == 'Bearer valid-metrics-secret') {
+            req.response.statusCode = 200;
+            req.response.headers.contentType = ContentType.text;
+            req.response.write(multiTenantProm);
+          } else if (authHeader == 'Bearer forbidden-metrics-secret') {
+            req.response.statusCode = 403;
+            req.response.write('Forbidden');
+          } else {
+            req.response.statusCode = 401;
+            req.response.write('Unauthorized');
+          }
+          await req.response.close();
+          return;
+        }
+
+        if (!authHeader.contains('Credential=AKIA_ALIGN/')) {
+          req.response.statusCode = 403;
+          req.response.headers.contentType = ContentType('application', 'xml');
+          if (authHeader.contains('Credential=AKIA_BAD_SIG/')) {
+            req.response.write('<Error><Code>SignatureDoesNotMatch</Code></Error>');
+          } else {
+            req.response.write('<Error><Code>InvalidAccessKeyId</Code></Error>');
+          }
+          await req.response.close();
+          return;
+        }
+
+        if (req.method == 'GET' && req.uri.path == '/') {
+          final bucketXml = remoteBuckets.keys
+              .map((b) => '<Bucket><Name>$b</Name></Bucket>')
+              .join();
+          req.response.statusCode = 200;
+          req.response.headers.contentType = ContentType('application', 'xml');
+          req.response.write(
+            '<ListAllMyBucketsResult><Buckets>$bucketXml<Bucket><Name>__batch__</Name></Bucket></Buckets></ListAllMyBucketsResult>',
+          );
+          await req.response.close();
+          return;
+        }
+
+        final segs = req.uri.pathSegments;
+        if (segs.length == 1) {
+          final b = segs.first;
+          if (req.method == 'GET' && req.uri.queryParameters['list-type'] == '2') {
+            final objs = remoteBuckets[b];
+            if (objs == null) {
+              req.response.statusCode = 404;
+              req.response.headers.contentType = ContentType('application', 'xml');
+              req.response.write('<Error><Code>NoSuchBucket</Code></Error>');
+            } else {
+              final contents = objs.entries
+                  .map((e) => '<Contents><Key>${e.key}</Key><Size>${e.value.length}</Size><ETag>"e"</ETag></Contents>')
+                  .join();
+              req.response.statusCode = 200;
+              req.response.headers.contentType = ContentType('application', 'xml');
+              req.response.write('<ListBucketResult><IsTruncated>false</IsTruncated>$contents</ListBucketResult>');
+            }
+          } else {
+            req.response.statusCode = 501;
+            req.response.write('<Error><Code>NotImplemented</Code></Error>');
+          }
+          await req.response.close();
+          return;
+        }
+
+        final b = segs.first;
+        final k = segs.skip(1).join('/');
+        if (req.method == 'PUT') {
+          final builder = BytesBuilder(copy: false);
+          await for (final chunk in req) {
+            builder.add(chunk);
+          }
+          remoteBuckets.putIfAbsent(b, () => <String, Uint8List>{})[k] = builder.takeBytes();
+          req.response.statusCode = 200;
+          req.response.headers.set('etag', '"etag-$k"');
+          await req.response.close();
+        } else if (req.method == 'DELETE') {
+          remoteBuckets[b]?.remove(k);
+          req.response.statusCode = 204;
+          await req.response.close();
+        } else {
+          req.response.statusCode = 404;
+          await req.response.close();
+        }
+      });
+
+      final endpoint = 'http://127.0.0.1:${server.port}';
+
+      // 4a. Reject 403 InvalidAccessKeyId and 403 SignatureDoesNotMatch
+      final badAkSession = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: endpoint,
+          tenant: 'align-tenant',
+          bucket: 'b_test',
+          accessKey: 'WRONG_AK',
+          secretKey: 'SK',
+          passphrase: 'AlignPass!2026',
+        ),
+      );
+      await expectLater(
+        badAkSession.verifyAndConnect(),
+        throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('InvalidAccessKeyId'))),
+      );
+
+      final badSigSession = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: endpoint,
+          tenant: 'align-tenant',
+          bucket: 'b_test',
+          accessKey: 'AKIA_BAD_SIG',
+          secretKey: 'WRONG_SK',
+          passphrase: 'AlignPass!2026',
+        ),
+      );
+      await expectLater(
+        badSigSession.verifyAndConnect(),
+        throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('SignatureDoesNotMatch'))),
+      );
+
+      // 4b. Succeed when /metrics returns 401 or 403, and populate full telemetry with Bearer token
+      final alignSession = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: endpoint,
+          tenant: 'align-tenant',
+          bucket: 'b_test',
+          accessKey: 'AKIA_ALIGN',
+          secretKey: 'SECRET_ALIGN',
+          passphrase: 'AlignPass!2026',
+        ),
+      );
+      final st401 = await alignSession.verifyAndConnect();
+      expect(st401.isConnected, isTrue);
+      expect(st401.message, contains('metrics telemetry restricted'));
+
+      alignSession.setMetricsToken(token: 'forbidden-metrics-secret');
+      final st403 = await alignSession.verifyAndConnect();
+      expect(st403.isConnected, isTrue);
+      expect(st403.message, contains('metrics telemetry restricted'));
+
+      alignSession.setMetricsToken(token: 'valid-metrics-secret');
+      final st200 = await alignSession.verifyAndConnect();
+      expect(st200.isConnected, isTrue);
+      expect(st200.spoolMaxBytes, equals(BigInt.from(21474836480)));
+      expect(alignSession.getQuotaInfo().totalBytes, equals(BigInt.from(32212254720)));
+
+      // 4c. Lazy bucket lifecycle: addBucket('vault_1') -> 404 NoSuchBucket handled as empty -> PutObject materializes -> deleteBucket purges objects
+      expect(await alignSession.addBucket(name: 'vault_1'), isTrue);
+      expect(alignSession.currentBucket(), equals('vault_1'));
+      expect(remoteBuckets.containsKey('vault_1'), isFalse);
+
+      final emptyPages = await streamGatewayObjects(
+        source: alignSession.objectStreamSource(),
+      ).toList();
+      expect(emptyPages, isEmpty);
+
+      await alignSession.uploadObject(key: 'obj1.bin', rawBytes: [1, 2, 3, 4]);
+      await alignSession.uploadObject(key: 'obj2.bin', rawBytes: [5, 6, 7, 8]);
+      expect(remoteBuckets['vault_1']?.keys.toSet(), equals({'obj1.bin', 'obj2.bin'}));
+
+      expect(await alignSession.deleteBucket(name: 'vault_1'), isTrue);
+      expect(alignSession.currentBucket(), equals('b_test'));
+      expect(remoteBuckets['vault_1'], isEmpty);
     });
   });
 }

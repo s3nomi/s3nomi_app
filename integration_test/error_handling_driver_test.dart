@@ -448,8 +448,36 @@ void main() {
         ],
       );
       expect(appliedNorm, equals(BigInt.one));
+      final updatedNormObj = session
+          .listObjects()
+          .firstWhere((o) => o.key == 'driver_norm_dir/sub/item name.bin');
+      expect(updatedNormObj.dataMap, equals('autonomi://{"chunks":["driver_norm_chunk"]}'));
+      expect(updatedNormObj.batchOffset, equals(BigInt.from(16)));
+      expect(updatedNormObj.fileLength, equals(normUploaded.sizeBytes));
       final deletedNorm = await session.deleteFolder(folderPrefix: '  ///driver_norm_dir  ');
       expect(deletedNorm, equals(BigInt.from(2)));
+
+      // 5f. Verify s3nomi bucket naming rules, metrics token handling, and per-tenant metrics parsing in driver
+      expect(() => validateBucketName(name: 'b_test'), returnsNormally);
+      expect(() => validateBucketName(name: 'vault_1'), returnsNormally);
+      expect(() => validateBucketName(name: '__batch__'), throwsA(anything));
+      expect(() => validateBucketName(name: '__system__'), throwsA(anything));
+      session.setMetricsToken(token: '  driver-metrics-token  ');
+      expect(session.getMetricsToken(), equals('driver-metrics-token'));
+      session.setMetricsToken(token: null);
+      expect(session.getMetricsToken(), isNull);
+      final driverTenantMetrics = parseMetricsResponseForTenant(
+        statusCode: 200,
+        body:
+            's3nomi_spool_used_bytes 1024\n'
+            's3nomi_spool_max_bytes 21474836480\n'
+            's3nomi_tenant_used_bytes{tenant_id="driver-tenant"} 4096\n'
+            's3nomi_tenant_quota_bytes{tenant_id="driver-tenant"} 10737418240\n',
+        tenantId: 'driver-tenant',
+      );
+      expect(driverTenantMetrics.isConnected, isTrue);
+      expect(driverTenantMetrics.tenantUsedBytes, equals(BigInt.from(4096)));
+      expect(driverTenantMetrics.tenantQuotaBytes, equals(BigInt.from(10737418240)));
 
       // 6. Gateway Sync & Delete Error Propagation: configure session with unreachable endpoint
       //    and verify refresh surfaces banner_gateway_sync_error + snackbar_gateway_sync_error,

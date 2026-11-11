@@ -5722,6 +5722,11 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
                     } else {
                         ("401 Unauthorized", "# Unauthorized: metrics token required\n".to_string())
                     }
+                } else if req_lower.contains("credential=valid_ak_bad_sig/") {
+                    (
+                        "403 Forbidden",
+                        "<Error><Code>SignatureDoesNotMatch</Code><Message>The request signature we calculated does not match the signature you provided.</Message></Error>".to_string(),
+                    )
                 } else if !req_lower.contains("credential=valid_ak/") {
                     (
                         "403 Forbidden",
@@ -5771,6 +5776,18 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         });
         let ak_err = wrong_ak.verify_and_connect().unwrap_err();
         assert!(ak_err.contains("403 Forbidden") && ak_err.contains("InvalidAccessKeyId"));
+
+        // 2a-bis. Wrong secret_key -> rejected with 403 SignatureDoesNotMatch
+        let mut wrong_sk = S3nomiSession::new(ConnectionConfig {
+            endpoint: endpoint.clone(),
+            tenant: "tenant-alpha".into(),
+            bucket: "alpha-vault".into(),
+            access_key: "VALID_AK_BAD_SIG".into(),
+            secret_key: "wrong_sk".into(),
+            passphrase: "Pass!2026".into(),
+        });
+        let sk_err = wrong_sk.verify_and_connect().unwrap_err();
+        assert!(sk_err.contains("403 Forbidden") && sk_err.contains("SignatureDoesNotMatch"));
 
         // 2b. Cross-tenant bucket -> rejected with 403 AccessDenied on ListObjectsV2
         let mut cross_tenant = S3nomiSession::new(ConnectionConfig {
@@ -8072,6 +8089,264 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
                 s3_utils::normalize_manifest_datamap(dm)
             );
         }
+    }
+
+    #[test]
+    fn test_s3nomi_server_alignment_full_lifecycle_and_validation_suite() {
+        use std::collections::BTreeMap;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        // 1. Bucket & object key validation alignment with s3nomi gateway
+        for valid_bucket in ["b_test", "vault_1", "primary-vault", "my.vault.2026"] {
+            assert!(
+                validate_bucket_name(valid_bucket).is_ok(),
+                "Expected bucket '{valid_bucket}' to be valid"
+            );
+        }
+        for invalid_bucket in ["__batch__", "__system__", ".", "..", "a..b", "bad/bucket", "bad\\bucket", ""] {
+            assert!(
+                validate_bucket_name(invalid_bucket).is_err(),
+                "Expected bucket '{invalid_bucket}' to be rejected"
+            );
+        }
+
+        for invalid_key in [
+            "folder/report..v2.txt",
+            "./dot_segment.txt",
+            "folder/./dot_segment.txt",
+            "...",
+            ".",
+            "..",
+            "bad\x7fdel.txt",
+            "bad\0null.txt",
+        ] {
+            assert!(
+                validate_object_key(invalid_key).is_err(),
+                "Expected object key '{invalid_key:?}' to be rejected"
+            );
+        }
+        assert!(validate_object_key("folder/report_v2.txt").is_ok());
+
+        // 2. Entropy alignment on 1..=35 byte Argon2id encrypted envelopes (len 45..=79) vs 70..=500 byte ASCII plaintexts
+        for pt_len in [1usize, 8, 17, 29, 35] {
+            let pt: Vec<u8> = (0..pt_len).map(|i| b'a' + (i % 26) as u8).collect();
+            let mut p = crate::api::payload::S3nomiPayload::new(pt);
+            assert!(!p.is_entropy_valid());
+            p.encrypt_envelope("AlignmentVaultPass!2026").unwrap();
+            assert_eq!(p.len(), pt_len + 44);
+            assert!((45..=79).contains(&p.len()));
+            let ent = p.compute_entropy();
+            assert!(ent > 0.0 && ent < 7.9, "unexpected short envelope entropy: {ent}");
+            assert!(p.is_entropy_valid());
+        }
+        let sample_ascii = b"The quick brown fox jumps over 13 lazy dogs! Confidential S3nomi record #2026-ALPHA.\n";
+        for ascii_len in [70usize, 140, 260, 500] {
+            let buf: Vec<u8> = sample_ascii.iter().copied().cycle().take(ascii_len).collect();
+            let p = crate::api::payload::S3nomiPayload::new(buf);
+            let ent = p.compute_entropy();
+            assert!(ent < 6.0, "ASCII plaintext entropy must be < 6.0, got {ent}");
+            assert!(!p.is_entropy_valid());
+        }
+
+        // 3. Stateful s3nomi-aligned mock gateway exercising lazy bucket materialization,
+        //    PutObject -> GET /_s3nomi/manifest/{bucket} batch datamap updates, delete_bucket cleanup,
+        //    verify_and_connect auth + --metrics-token, and per-tenant quota parsing.
+        let bucket_store: Arc<Mutex<BTreeMap<String, BTreeMap<String, Vec<u8>>>>> =
+            Arc::new(Mutex::new(BTreeMap::new()));
+        bucket_store
+            .lock()
+            .unwrap()
+            .insert("b_test".to_string(), BTreeMap::new());
+        let store_clone = Arc::clone(&bucket_store);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let req_lower = req.to_ascii_lowercase();
+                let parts: Vec<&str> = first_line.split_whitespace().collect();
+                if parts.len() < 2 {
+                    continue;
+                }
+                let method = parts[0];
+                let raw_target = parts[1];
+                let (path, query) = raw_target.split_once('?').unwrap_or((raw_target, ""));
+
+                let (status, content_type, body): (&str, &str, Vec<u8>) = if path == "/metrics" {
+                    if req_lower.contains("authorization: bearer secret-metrics-token") {
+                        let prom = concat!(
+                            "s3nomi_spool_used_bytes 1024\n",
+                            "s3nomi_spool_max_bytes 21474836480\n",
+                            "s3nomi_pending_uploads 0\n",
+                            "s3nomi_tenant_used_bytes{tenant_id=\"align-tenant\"} 65536\n",
+                            "s3nomi_tenant_quota_bytes{tenant_id=\"align-tenant\"} 10737418240\n",
+                            "s3nomi_tenant_monthly_used_bytes{tenant_id=\"align-tenant\"} 32768\n",
+                            "s3nomi_tenant_monthly_quota_bytes{tenant_id=\"align-tenant\"} 5368709120\n",
+                        );
+                        ("200 OK", "text/plain", prom.as_bytes().to_vec())
+                    } else {
+                        ("401 Unauthorized", "text/plain", b"Unauthorized".to_vec())
+                    }
+                } else if !req_lower.contains("credential=ak_align/") {
+                    (
+                        "403 Forbidden",
+                        "application/xml",
+                        b"<Error><Code>InvalidAccessKeyId</Code></Error>".to_vec(),
+                    )
+                } else if method == "GET" && path == "/" {
+                    let store = store_clone.lock().unwrap();
+                    let mut xml = String::from("<ListAllMyBucketsResult><Buckets>");
+                    for b in store.keys() {
+                        xml.push_str(&format!("<Bucket><Name>{b}</Name></Bucket>"));
+                    }
+                    xml.push_str("<Bucket><Name>__batch__</Name></Bucket></Buckets></ListAllMyBucketsResult>");
+                    ("200 OK", "application/xml", xml.into_bytes())
+                } else if method == "GET" && path.starts_with("/_s3nomi/manifest/") {
+                    let b = path.trim_start_matches("/_s3nomi/manifest/");
+                    let store = store_clone.lock().unwrap();
+                    let mut entries = Vec::new();
+                    if let Some(objs) = store.get(b) {
+                        for (idx, (k, v)) in objs.iter().enumerate() {
+                            let offset = (idx as u64 + 1) * 32;
+                            let flen = v.len() as u64;
+                            entries.push(format!(
+                                r#"{{"key":"{k}","size":{flen},"etag":"\"e-{idx}\"","datamap":"{{\"chunks\":[\"chunk_{idx}\"]}}","batch_offset":{offset},"file_length":{flen}}}"#
+                            ));
+                        }
+                    }
+                    let json = format!("[{}]", entries.join(","));
+                    ("200 OK", "application/json", json.into_bytes())
+                } else {
+                    let trimmed = path.trim_start_matches('/');
+                    if let Some((b, k)) = trimmed.split_once('/') {
+                        let mut store = store_clone.lock().unwrap();
+                        if method == "PUT" {
+                            let body_bytes = buf[..n]
+                                .windows(4)
+                                .position(|w| w == b"\r\n\r\n")
+                                .map(|pos| buf[pos + 4..n].to_vec())
+                                .unwrap_or_default();
+                            store
+                                .entry(b.to_string())
+                                .or_default()
+                                .insert(k.to_string(), body_bytes);
+                            ("200 OK", "application/xml", Vec::new())
+                        } else if method == "DELETE" {
+                            if let Some(objs) = store.get_mut(b) {
+                                objs.remove(k);
+                            }
+                            ("204 No Content", "application/xml", Vec::new())
+                        } else {
+                            ("404 Not Found", "application/xml", Vec::new())
+                        }
+                    } else {
+                        let b = trimmed;
+                        let store = store_clone.lock().unwrap();
+                        if method == "GET" && query.contains("list-type=2") {
+                            match store.get(b) {
+                                None => (
+                                    "404 Not Found",
+                                    "application/xml",
+                                    b"<Error><Code>NoSuchBucket</Code></Error>".to_vec(),
+                                ),
+                                Some(objs) => {
+                                    let mut xml = String::from("<ListBucketResult><IsTruncated>false</IsTruncated>");
+                                    for (k, v) in objs {
+                                        xml.push_str(&format!(
+                                            "<Contents><Key>{k}</Key><Size>{}</Size><ETag>\"etag\"</ETag></Contents>",
+                                            v.len()
+                                        ));
+                                    }
+                                    xml.push_str("</ListBucketResult>");
+                                    ("200 OK", "application/xml", xml.into_bytes())
+                                }
+                            }
+                        } else {
+                            (
+                                "501 Not Implemented",
+                                "application/xml",
+                                b"<Error><Code>NotImplemented</Code></Error>".to_vec(),
+                            )
+                        }
+                    }
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
+            }
+        });
+
+        let mut session = S3nomiSession::new(ConnectionConfig {
+            endpoint: format!("http://{addr}"),
+            tenant: "align-tenant".into(),
+            bucket: "b_test".into(),
+            access_key: "AK_ALIGN".into(),
+            secret_key: "SK_ALIGN".into(),
+            passphrase: "AlignmentVaultPass!2026".into(),
+        });
+
+        // verify_and_connect succeeds when /metrics returns 401 (protected by --metrics-token)
+        let st_unauth = session.verify_and_connect().unwrap();
+        assert!(st_unauth.is_connected);
+        assert!(st_unauth.message.contains("metrics telemetry restricted"));
+
+        // Setting the metrics token retrieves full spool & per-tenant quota metrics
+        session.set_metrics_token(Some("secret-metrics-token".into()));
+        let st_auth = session.verify_and_connect().unwrap();
+        assert!(st_auth.is_connected);
+        assert_eq!(st_auth.spool_max_bytes, Some(21_474_836_480));
+        assert_eq!(session.get_quota_info().total_bytes, 10_737_418_240);
+
+        // Lazy bucket lifecycle: add_bucket("vault_1") -> 404 NoSuchBucket handled as empty -> PutObject materializes -> manifest resolves -> delete_bucket purges all objects
+        assert!(session.add_bucket("vault_1".into()).unwrap());
+        assert_eq!(session.current_bucket(), "vault_1");
+        assert_eq!(session.sync_from_gateway().unwrap(), 0);
+        assert!(session.list_objects().is_empty());
+
+        let up1 = session
+            .upload_object("doc_a.bin".into(), b"hello lazy bucket 1".to_vec())
+            .unwrap();
+        let up2 = session
+            .upload_object("doc_b.bin".into(), b"hello lazy bucket 2222".to_vec())
+            .unwrap();
+        assert_eq!(up1.data_map, "spooled");
+        assert_eq!(up2.data_map, "spooled");
+
+        // Manifest poll updates both objects with autonomi://{DataMap JSON}, batch_offset, and file_length
+        assert_eq!(session.update_pending_datamaps().unwrap(), 2);
+        let objs = session.list_objects();
+        assert_eq!(objs.len(), 2);
+        for o in &objs {
+            assert!(o.data_map.starts_with("autonomi://{\"chunks\":"));
+            assert!(o.batch_offset > 0);
+            assert!(o.file_length >= 44);
+        }
+
+        // delete_bucket deletes all objects in vault_1 on the server and switches back to b_test
+        assert!(session.delete_bucket("vault_1".into()).unwrap());
+        assert_eq!(session.current_bucket(), "b_test");
+        assert!(
+            bucket_store
+                .lock()
+                .unwrap()
+                .get("vault_1")
+                .map(|m| m.is_empty())
+                .unwrap_or(true)
+        );
     }
 }
 
