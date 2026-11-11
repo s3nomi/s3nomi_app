@@ -6,8 +6,75 @@ use zeroize::Zeroizing;
 
 include!(concat!(env!("OUT_DIR"), "/vault_data.rs"));
 
+#[inline(never)]
 fn vault_master_key() -> Zeroizing<[u8; 32]> {
-    Zeroizing::new(*obfstr::obfbytes!(b"S3NOMI_DRM_PROTECTED_VAULT_KEY__"))
+    let s1 = Zeroizing::new(std::hint::black_box(vault_key_share_1()));
+    let s2 = Zeroizing::new(std::hint::black_box(vault_key_share_2()));
+    let s3 = Zeroizing::new(std::hint::black_box(vault_key_share_3()));
+    let s4 = Zeroizing::new(std::hint::black_box(vault_key_share_4()));
+    let mut key = Zeroizing::new([0u8; 32]);
+    for i in 0..32 {
+        key[i] = s1[i] ^ s2[i] ^ s3[i] ^ s4[i];
+    }
+    key
+}
+
+pub(crate) fn check_proc_status_tracer_pid(status_text: &str) -> Result<(), String> {
+    obfstr::obfstr!(let prefix = "TracerPid:";);
+    for line in status_text.lines() {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            let pid_str = rest.trim();
+            if let Ok(pid) = pid_str.parse::<i64>() {
+                if pid != 0 {
+                    return Err(
+                        "DRM vault access denied: active debugger detected (TracerPid != 0)"
+                            .to_string(),
+                    );
+                }
+            }
+            break;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_preload_env_vars(
+    ld_preload: Option<&str>,
+    dyld_insert: Option<&str>,
+) -> Result<(), String> {
+    if let Some(val) = ld_preload {
+        if !val.trim().is_empty() {
+            return Err(
+                "DRM vault access denied: dynamic library preload hook (LD_PRELOAD) detected"
+                    .to_string(),
+            );
+        }
+    }
+    if let Some(val) = dyld_insert {
+        if !val.trim().is_empty() {
+            return Err(
+                "DRM vault access denied: dynamic library injection hook (DYLD_INSERT_LIBRARIES) detected"
+                    .to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
+pub fn verify_runtime_integrity() -> Result<(), String> {
+    let ld_preload = std::env::var(obfstr::obfstr!("LD_PRELOAD")).ok();
+    let dyld_insert = std::env::var(obfstr::obfstr!("DYLD_INSERT_LIBRARIES")).ok();
+    check_preload_env_vars(ld_preload.as_deref(), dyld_insert.as_deref())?;
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(status) = std::fs::read_to_string(obfstr::obfstr!("/proc/self/status")) {
+            check_proc_status_tracer_pid(&status)?;
+        }
+    }
+
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,17 +99,21 @@ pub fn list_vault_files() -> Vec<VaultFileMetadata> {
         .collect()
 }
 
-fn decrypt_vault_entry_bytes(path: &str, ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
+fn decrypt_vault_entry_bytes(
+    path: &str,
+    nonce_bytes: &[u8; 12],
+    ciphertext: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, String> {
     let master_key = vault_master_key();
     let mut hasher = blake3::Hasher::new_keyed(&master_key);
-    hasher.update(b"s3nomi-drm-vault-aead-v1:");
+    hasher.update(obfstr::obfbytes!(b"s3nomi-drm-vault-aead-v2:"));
+    hasher.update(nonce_bytes);
     hasher.update(path.as_bytes());
-    let mut xof = hasher.finalize_xof();
-    let mut key_and_nonce = Zeroizing::new([0u8; 44]);
-    xof.fill(&mut *key_and_nonce);
+    let derived = hasher.finalize();
+    let file_key = Zeroizing::new(*derived.as_bytes());
 
-    let key = Key::from_slice(&key_and_nonce[..32]);
-    let nonce = Nonce::from_slice(&key_and_nonce[32..44]);
+    let key = Key::from_slice(&*file_key);
+    let nonce = Nonce::from_slice(nonce_bytes);
     let cipher = ChaCha20Poly1305::new(key);
     let decrypted = cipher
         .decrypt(
@@ -58,6 +129,8 @@ fn decrypt_vault_entry_bytes(path: &str, ciphertext: &[u8]) -> Result<Zeroizing<
 }
 
 pub fn decrypt_vault_file(path: &str) -> Result<Zeroizing<String>, String> {
+    verify_runtime_integrity()?;
+
     let normalized = crate::s3_utils::normalize_object_key(path);
     let entry = VAULT_FILES
         .iter()
@@ -77,7 +150,7 @@ pub fn decrypt_vault_file(path: &str) -> Result<Zeroizing<String>, String> {
         })
         .ok_or_else(|| format!("File not found in S3nomi DRM vault: {}", path))?;
 
-    let mut decrypted_bytes = decrypt_vault_entry_bytes(entry.path, entry.ciphertext)?;
+    let mut decrypted_bytes = decrypt_vault_entry_bytes(entry.path, &entry.nonce, entry.ciphertext)?;
 
     std::str::from_utf8(&decrypted_bytes)
         .map_err(|e| format!("Corrupt UTF-8 in decrypted vault file: {}", e))?;
@@ -91,6 +164,7 @@ pub fn decrypt_vault_file(path: &str) -> Result<Zeroizing<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     #[test]
     fn test_list_vault_files_contains_s3nomi_source_and_tests() {
@@ -147,11 +221,104 @@ mod tests {
         assert!(decrypt_vault_file("").is_err());
         assert!(decrypt_vault_file("completely_unknown_file.rs").is_err());
 
-        // Tampered ciphertext or mismatched AAD path fails ChaCha20-Poly1305 authentication
+        // Tampered ciphertext, tampered per-file nonce, or mismatched AAD path fails ChaCha20-Poly1305 authentication
         let first_entry = &VAULT_FILES[0];
         let mut tampered = first_entry.ciphertext.to_vec();
         tampered[0] ^= 0x01;
-        assert!(decrypt_vault_entry_bytes(first_entry.path, &tampered).is_err());
-        assert!(decrypt_vault_entry_bytes("wrong/aad/path.rs", first_entry.ciphertext).is_err());
+        assert!(
+            decrypt_vault_entry_bytes(first_entry.path, &first_entry.nonce, &tampered).is_err()
+        );
+        let mut wrong_nonce = first_entry.nonce;
+        wrong_nonce[0] ^= 0x01;
+        assert!(
+            decrypt_vault_entry_bytes(first_entry.path, &wrong_nonce, first_entry.ciphertext)
+                .is_err()
+        );
+        assert!(decrypt_vault_entry_bytes(
+            "wrong/aad/path.rs",
+            &first_entry.nonce,
+            first_entry.ciphertext
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn test_split_xor_key_shares_and_per_file_unique_nonces() {
+        let s1 = vault_key_share_1();
+        let s2 = vault_key_share_2();
+        let s3 = vault_key_share_3();
+        let s4 = vault_key_share_4();
+        let master = vault_master_key();
+
+        assert_ne!(s1, [0u8; 32], "Share 1 must be non-zero");
+        assert_ne!(s2, [0u8; 32], "Share 2 must be non-zero");
+        assert_ne!(s3, [0u8; 32], "Share 3 must be non-zero");
+        assert_ne!(s4, [0u8; 32], "Share 4 must be non-zero");
+        assert_ne!(&*master, &[0u8; 32], "Master key must be non-zero");
+
+        // Individual shares must be distinct from each other and from the reconstructed master key
+        assert_ne!(s1, s2);
+        assert_ne!(s2, s3);
+        assert_ne!(s3, s4);
+        assert_ne!(s1, *master);
+        assert_ne!(s2, *master);
+        assert_ne!(s3, *master);
+        assert_ne!(s4, *master);
+
+        // Partial 3-of-4 XOR must not reveal the master key
+        let mut partial_123 = [0u8; 32];
+        for i in 0..32 {
+            partial_123[i] = s1[i] ^ s2[i] ^ s3[i];
+        }
+        assert_ne!(partial_123, *master);
+
+        // Every vault file must have a unique, non-zero 12-byte random nonce and decrypt cleanly
+        let mut nonces = HashSet::new();
+        for entry in VAULT_FILES {
+            assert_ne!(
+                entry.nonce, [0u8; 12],
+                "Per-file nonce for {} must be non-zero",
+                entry.path
+            );
+            assert!(
+                nonces.insert(entry.nonce),
+                "Per-file nonce for {} must be unique across VAULT_FILES",
+                entry.path
+            );
+            let decrypted = decrypt_vault_file(entry.path)
+                .unwrap_or_else(|e| panic!("Failed to decrypt {}: {}", entry.path, e));
+            assert_eq!(decrypted.as_bytes().len(), entry.original_size);
+            assert_eq!(decrypted.lines().count(), entry.line_count);
+        }
+    }
+
+    #[test]
+    fn test_runtime_integrity_guards_detect_tracer_pid_and_preload_hooks() {
+        assert!(verify_runtime_integrity().is_ok());
+
+        // TracerPid checks
+        assert!(
+            check_proc_status_tracer_pid("Name:\ts3nomi_app\nState:\tR (running)\nTracerPid:\t0\n")
+                .is_ok()
+        );
+        assert!(check_proc_status_tracer_pid("Name:\ts3nomi_app\n").is_ok());
+
+        let traced_err = check_proc_status_tracer_pid(
+            "Name:\ts3nomi_app\nState:\tT (tracing stop)\nTracerPid:\t4192\n",
+        )
+        .expect_err("Non-zero TracerPid must be rejected");
+        assert!(traced_err.contains("TracerPid != 0"));
+
+        // LD_PRELOAD / DYLD_INSERT_LIBRARIES checks
+        assert!(check_preload_env_vars(None, None).is_ok());
+        assert!(check_preload_env_vars(Some(""), Some("   ")).is_ok());
+
+        let ld_err = check_preload_env_vars(Some("/tmp/libhook.so"), None)
+            .expect_err("Non-empty LD_PRELOAD must be rejected");
+        assert!(ld_err.contains("LD_PRELOAD"));
+
+        let dyld_err = check_preload_env_vars(None, Some("/tmp/libinject.dylib"))
+            .expect_err("Non-empty DYLD_INSERT_LIBRARIES must be rejected");
+        assert!(dyld_err.contains("DYLD_INSERT_LIBRARIES"));
     }
 }
