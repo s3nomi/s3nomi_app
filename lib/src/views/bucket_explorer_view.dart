@@ -2195,7 +2195,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         widget.onInspectDurability(item);
         break;
       case 'delete':
-        await _promptAndDeleteObject(idx, item, returnFocusNode: triggerNode);
+        await _promptAndDeleteObject(item, returnFocusNode: triggerNode);
         break;
     }
   }
@@ -2220,7 +2220,6 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   Future<void> _promptAndDeleteObject(
-    int idx,
     ObjectMetadata item, {
     FocusNode? returnFocusNode,
   }) async {
@@ -2230,8 +2229,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       if (_focusedObjectKey == item.key) {
         _focusedObjectKey = null;
       }
-      final currentIdx = _files.indexWhere((f) => f.key == item.key);
-      await _deleteObject(currentIdx >= 0 ? currentIdx : idx);
+      await _deleteObject(item.key);
       if (mounted) {
         AppAccessibility.restoreFocus(_explorerFocusNode);
       }
@@ -2282,7 +2280,6 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       if (idx >= 0) {
         final item = _files[idx];
         _promptAndDeleteObject(
-          idx,
           item,
           returnFocusNode: _objectTileFocusNodes[item.key] ?? _explorerFocusNode,
         );
@@ -2298,46 +2295,40 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     }
   }
 
-  Future<void> _deleteObject(int index) async {
+  Future<void> _deleteObject(String objectKey) async {
+    if (objectKey.trim().isEmpty) return;
     try {
-      if (index >= 0 && index < _files.length) {
-        final item = _files[index];
-        final all = widget.session.listObjects();
-        final globalIdx = all.indexWhere((o) => o.key == item.key);
-        if (globalIdx >= 0) {
-          final deleted = await widget.session.removeObject(index: BigInt.from(globalIdx));
-          if (deleted) {
-            _loadStateFromRust();
-            if (mounted) {
-              final l10n = context.l10n;
-              AppAccessibility.announce(
-                context,
-                l10n.objectRemovedFromBucketAnnouncement(item.key, _selectedBucket),
-              );
-              final messenger = ScaffoldMessenger.maybeOf(context);
-              messenger?.hideCurrentSnackBar();
-              messenger?.showSnackBar(
-                SnackBar(
-                  key: const Key('snackbar_file_deleted'),
-                  content: Text(l10n.objectRemovedFromBucketSnackbar),
-                ),
-              );
-            }
-          } else if (mounted) {
-            final l10n = context.l10n;
-            _loadStateFromRust(syncGateway: false);
-            AppAccessibility.announce(context, l10n.failedToRemoveObjectAnnouncement(item.key));
-            final messenger = ScaffoldMessenger.maybeOf(context);
-            messenger?.clearSnackBars();
-            messenger?.showSnackBar(
-              SnackBar(
-                key: const Key('snackbar_file_delete_error'),
-                content: Text(l10n.failedToRemoveObjectKeySnackbar(item.key)),
-                backgroundColor: Colors.red,
-              ),
-            );
-          }
+      final deleted = await widget.session.removeObject(key: objectKey);
+      if (deleted) {
+        _loadStateFromRust();
+        if (mounted) {
+          final l10n = context.l10n;
+          AppAccessibility.announce(
+            context,
+            l10n.objectRemovedFromBucketAnnouncement(objectKey, _selectedBucket),
+          );
+          final messenger = ScaffoldMessenger.maybeOf(context);
+          messenger?.hideCurrentSnackBar();
+          messenger?.showSnackBar(
+            SnackBar(
+              key: const Key('snackbar_file_deleted'),
+              content: Text(l10n.objectRemovedFromBucketSnackbar),
+            ),
+          );
         }
+      } else if (mounted) {
+        final l10n = context.l10n;
+        _loadStateFromRust(syncGateway: false);
+        AppAccessibility.announce(context, l10n.failedToRemoveObjectAnnouncement(objectKey));
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        messenger?.clearSnackBars();
+        messenger?.showSnackBar(
+          SnackBar(
+            key: const Key('snackbar_file_delete_error'),
+            content: Text(l10n.failedToRemoveObjectKeySnackbar(objectKey)),
+            backgroundColor: Colors.red,
+          ),
+        );
       }
     } catch (e) {
       if (mounted) {

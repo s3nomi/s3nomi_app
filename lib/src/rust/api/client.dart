@@ -11,7 +11,7 @@ import 'payload.dart';
 
 // These functions are ignored because they are not marked as `pub`: `adjust_local_quota_delta`, `apply_metrics_status`, `collect_datamap_updates_via_head`, `collect_datamap_updates`, `effective_metrics_token`, `extract_embedded_ipv4`, `extract_metric_val`, `extract_tenant_metric_bytes`, `extract_tenant_quota_bytes`, `fetch_metrics_into_snapshot`, `http_client`, `is_committed_datamap`, `is_pid_alive`, `local_multi_bucket_used_bytes`, `normalize_folder_prefix`, `normalize_manifest_datamap`, `parse_and_validate_endpoint`, `pid_uses_run_dir`, `prepare_and_canonicalize_download_target`, `require_http_client`, `stream_gateway_objects_inner`, `switch_active_bucket`, `terminate_existing_server_for_dir`, `upload_payload_internal`, `validate_endpoint_domain`, `validate_endpoint_ip`, `validate_endpoint_ipv4`, `validate_endpoint_ipv6`, `verify_no_symlink_components`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `drop`, `drop`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `zeroize`, `zeroize`, `zeroize`, `zeroize`
-// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `delete_objects_batch`, `fetch_gateway_snapshot`, `find_s3nomi_binary`, `sync_from_gateway`, `update_pending_datamaps`
+// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `delete_objects_batch`, `fetch_gateway_snapshot`, `find_s3nomi_binary`, `remove_object_by_key`, `sync_from_gateway`, `update_pending_datamaps`
 
 void validateEndpoint({required String endpoint}) =>
     RustLib.instance.api.crateApiClientValidateEndpoint(endpoint: endpoint);
@@ -234,7 +234,7 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// Local-state phase of a batch delete; fast, so the write lock is held briefly.
   BigInt removeLocalObjects({required List<String> keys});
 
-  Future<bool> removeObject({required BigInt index});
+  Future<bool> removeObject({required String key});
 
   AppScreenMode resolveScreenLayout({required double widthDp});
 

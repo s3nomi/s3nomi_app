@@ -182,7 +182,7 @@ void main() {
         ),
       );
       await expectLater(
-        () => unconfiguredSession.removeObject(index: BigInt.zero),
+        () => unconfiguredSession.removeObject(key: 'rejected.bin'),
         throwsA(predicate((e) => e.toString().contains('Not connected to an S3nomi gateway'))),
       );
       await expectLater(
@@ -210,7 +210,7 @@ void main() {
       expect(standaloneMeta.key, equals('standalone.bin'));
       final standaloneIdx = session.listObjects().indexWhere((o) => o.key == 'standalone.bin');
       expect(standaloneIdx, greaterThanOrEqualTo(0));
-      expect(await session.removeObject(index: BigInt.from(standaloneIdx)), isTrue);
+      expect(await session.removeObject(key: 'standalone.bin'), isTrue);
       expect(session.listObjects().any((o) => o.key == 'standalone.bin'), isFalse);
       final removedFromFolder = await session.deleteFolder(folderPrefix: 'async_dir/');
       expect(removedFromFolder, equals(BigInt.from(2)));

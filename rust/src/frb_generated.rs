@@ -2853,7 +2853,7 @@ fn wire__crate__api__client__S3NomiSession_remove_object_impl(
             let api_that = <RustOpaqueMoi<
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>,
             >>::sse_decode(&mut deserializer);
-            let api_index = <usize>::sse_decode(&mut deserializer);
+            let api_key = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
@@ -2873,7 +2873,7 @@ fn wire__crate__api__client__S3NomiSession_remove_object_impl(
                     let mut api_that_guard = api_that_guard.unwrap();
                     let output_ok = crate::api::client::S3nomiSession::remove_object(
                         &mut *api_that_guard,
-                        api_index,
+                        api_key,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())

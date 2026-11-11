@@ -338,7 +338,7 @@ abstract class RustLibApi extends BaseApi {
 
   Future<bool> crateApiClientS3NomiSessionRemoveObject({
     required S3NomiSession that,
-    required BigInt index,
+    required String key,
   });
 
   AppScreenMode crateApiClientS3NomiSessionResolveScreenLayout({
@@ -2520,7 +2520,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @override
   Future<bool> crateApiClientS3NomiSessionRemoveObject({
     required S3NomiSession that,
-    required BigInt index,
+    required String key,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -2530,7 +2530,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
-          sse_encode_usize(index, serializer);
+          sse_encode_String(key, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -2543,7 +2543,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiClientS3NomiSessionRemoveObjectConstMeta,
-        argValues: [that, index],
+        argValues: [that, key],
         apiImpl: this,
       ),
     );
@@ -2552,7 +2552,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiClientS3NomiSessionRemoveObjectConstMeta =>
       const TaskConstMeta(
         debugName: "S3NomiSession_remove_object",
-        argNames: ["that", "index"],
+        argNames: ["that", "key"],
       );
 
   @override
@@ -6728,8 +6728,8 @@ class S3NomiSessionImpl extends RustOpaque implements S3NomiSession {
       .api
       .crateApiClientS3NomiSessionRemoveLocalObjects(that: this, keys: keys);
 
-  Future<bool> removeObject({required BigInt index}) => RustLib.instance.api
-      .crateApiClientS3NomiSessionRemoveObject(that: this, index: index);
+  Future<bool> removeObject({required String key}) => RustLib.instance.api
+      .crateApiClientS3NomiSessionRemoveObject(that: this, key: key);
 
   AppScreenMode resolveScreenLayout({required double widthDp}) =>
       RustLib.instance.api.crateApiClientS3NomiSessionResolveScreenLayout(

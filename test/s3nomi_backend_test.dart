@@ -687,7 +687,7 @@ void main() {
 
       // 3. removeObject must propagate 403 InvalidAccessKeyId and keep the local object intact
       await expectLater(
-        failingSession.removeObject(index: BigInt.zero),
+        failingSession.removeObject(key: 'protected_dir/important.bin'),
         throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('InvalidAccessKeyId'))),
       );
       expect(failingSession.listObjects().length, equals(1));

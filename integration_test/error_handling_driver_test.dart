@@ -52,7 +52,7 @@ void main() {
         throwsA(predicate((e) => e.toString().contains('Not connected to an S3nomi gateway'))),
       );
       await expectLater(
-        () => unconfigured.removeObject(index: BigInt.zero),
+        () => unconfigured.removeObject(key: 'unconfigured.bin'),
         throwsA(predicate((e) => e.toString().contains('Not connected to an S3nomi gateway'))),
       );
       await expectLater(

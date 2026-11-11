@@ -2792,15 +2792,52 @@ impl S3nomiSession {
         self.adjust_local_quota_delta(before_local, after_local);
     }
 
-    pub fn remove_object(&mut self, index: usize) -> Result<bool, String> {
+    pub fn remove_object(&mut self, key: String) -> Result<bool, String> {
+        let clean_key = normalize_object_key(&key).to_string();
         let http_client = self.require_http_client()?;
-        if index < self.objects.len() {
-            let key = self.objects[index].key.clone();
-            http_client.delete_object(&self.current_bucket, &key)?;
+        if clean_key.is_empty() || !self.objects.iter().any(|o| o.key == clean_key) {
+            return Ok(false);
+        }
+        let target_bucket = self.current_bucket.clone();
+        http_client.delete_object(&target_bucket, &clean_key)?;
+        let removed_opt = if self.current_bucket == target_bucket {
+            if let Some(pos) = self.objects.iter().position(|o| o.key == clean_key) {
+                let before_local = self.local_multi_bucket_used_bytes();
+                let removed = self.objects.remove(pos);
+                if self.sync_bucket == target_bucket {
+                    if let Some(seen) = self.sync_seen_keys.as_mut() {
+                        seen.remove(&clean_key);
+                    }
+                }
+                let after_local = self.local_multi_bucket_used_bytes();
+                self.adjust_local_quota_delta(before_local, after_local);
+                Some(removed)
+            } else {
+                None
+            }
+        } else if let Some(pos) = self
+            .bucket_objects
+            .get(&target_bucket)
+            .and_then(|objs| objs.iter().position(|o| o.key == clean_key))
+        {
             let before_local = self.local_multi_bucket_used_bytes();
-            let removed = self.objects.remove(index);
+            let removed = self
+                .bucket_objects
+                .get_mut(&target_bucket)
+                .map(|objs| objs.remove(pos));
+            if self.sync_bucket == target_bucket {
+                if let Some(seen) = self.sync_seen_keys.as_mut() {
+                    seen.remove(&clean_key);
+                }
+            }
             let after_local = self.local_multi_bucket_used_bytes();
             self.adjust_local_quota_delta(before_local, after_local);
+            removed
+        } else {
+            None
+        };
+
+        if let Some(removed) = removed_opt {
             if !Self::is_committed_datamap(&removed.data_map) {
                 if let Some(pending) = self.pending_uploads {
                     self.pending_uploads = Some(pending.saturating_sub(1));
@@ -2810,6 +2847,11 @@ impl S3nomiSession {
         } else {
             Ok(false)
         }
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn remove_object_by_key(&mut self, key: String) -> Result<bool, String> {
+        self.remove_object(key)
     }
 
     /// Convenience wrapper (not exposed over FFI) running `fetch_gateway_metadata`,
@@ -3513,8 +3555,9 @@ mod tests {
         assert_eq!(quota.used_bytes, 1024);
 
         // Remove object branches
-        assert!(session.remove_object(0).unwrap());
-        assert!(!session.remove_object(999).unwrap());
+        assert!(session.remove_object("test.bin".into()).unwrap());
+        assert!(!session.remove_object("nonexistent.bin".into()).unwrap());
+        assert!(!session.remove_object("   ".into()).unwrap());
 
         // Quota info with empty objects
         let empty_quota = session.get_quota_info();
@@ -4425,7 +4468,7 @@ mod tests {
         assert!(session.list_buckets().contains(&"remote-b".to_string()));
 
         // remove_object with live delete
-        assert!(session.remove_object(0).unwrap());
+        assert!(session.remove_object("sync_doc.pdf".into()).unwrap());
 
         // add_bucket and delete_bucket with live S3
         assert!(session.add_bucket("network-b".to_string()).unwrap());
@@ -4668,12 +4711,12 @@ mod tests {
         // Empty key error
         assert!(session.download_object_to_downloads_folder("".into()).is_err());
 
-        // remove_object in-bounds calls gateway delete and removes from list
-        assert!(session.remove_object(0).unwrap());
+        // remove_object by key calls gateway delete and removes from list
+        assert!(session.remove_object("data.raw".into()).unwrap());
         assert_eq!(session.list_objects().len(), 0);
 
-        // remove_object out-of-bounds returns false
-        assert!(!session.remove_object(999).unwrap());
+        // remove_object for absent key returns false
+        assert!(!session.remove_object("data.raw".into()).unwrap());
     }
 
     #[test]
@@ -6235,14 +6278,14 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         });
 
         // 1. remove_object propagates gateway error and preserves local object & quota
-        let rm_err = session.remove_object(0).unwrap_err();
+        let rm_err = session.remove_object("spooled_keep.bin".into()).unwrap_err();
         assert!(rm_err.contains("AccessDenied"), "unexpected error: {rm_err}");
         assert_eq!(session.list_objects().len(), 2);
         assert_eq!(session.get_quota_info().used_bytes, 768);
         assert_eq!(session.get_quota_info().pending_uploads, 2);
 
         // 2. remove_object on 204 No Content removes object and decrements pending_uploads for spooled object
-        assert!(session.remove_object(0).unwrap());
+        assert!(session.remove_object("spooled_keep.bin".into()).unwrap());
         assert_eq!(session.list_objects().len(), 1);
         assert_eq!(session.get_quota_info().used_bytes, 512);
         assert_eq!(session.get_quota_info().pending_uploads, 1);
@@ -6654,7 +6697,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             "Not connected to an S3nomi gateway"
         );
         assert_eq!(
-            session.remove_object(0).unwrap_err(),
+            session.remove_object("docs/file.txt".into()).unwrap_err(),
             "Not connected to an S3nomi gateway"
         );
         assert_eq!(
@@ -6725,7 +6768,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             .unwrap_err()
             .contains("not secure"));
         assert!(session
-            .remove_object(0)
+            .remove_object("docs/file.txt".into())
             .unwrap_err()
             .contains("not secure"));
         assert!(session
@@ -7327,7 +7370,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
 
         assert!(client_dart.contains("Future<bool> addBucket({required String name});"));
         assert!(client_dart.contains("Future<bool> deleteBucket({required String name});"));
-        assert!(client_dart.contains("Future<bool> removeObject({required BigInt index});"));
+        assert!(client_dart.contains("Future<bool> removeObject({required String key});"));
         assert!(client_dart.contains("Future<bool> createFolder({required String folderPath});"));
         assert!(client_dart.contains("Future<BigInt> deleteFolder({required String folderPrefix});"));
     }
@@ -8346,6 +8389,128 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
                 .get("vault_1")
                 .map(|m| m.is_empty())
                 .unwrap_or(true)
+        );
+    }
+
+    #[test]
+    fn test_remove_object_key_based_deletion_resists_concurrent_index_shifts() {
+        let deleted_paths: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let deleted_clone = deleted_paths.clone();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let mut buf = vec![0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                if let Some(rest) = first_line.strip_prefix("DELETE ") {
+                    let path = rest.split_whitespace().next().unwrap_or("").to_string();
+                    deleted_clone.lock().unwrap().push(path);
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                } else {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+                let _ = stream.flush();
+            }
+        });
+
+        let mut session = S3nomiSession::new(ConnectionConfig {
+            endpoint: format!("http://{addr}"),
+            tenant: "race-tenant".into(),
+            bucket: "race-bucket".into(),
+            access_key: "AK_RACE".into(),
+            secret_key: "SK_RACE".into(),
+            passphrase: "RaceVaultPassphrase!2026".into(),
+        });
+
+        session.apply_gateway_snapshot(GatewaySnapshot {
+            pending_uploads: Some(3),
+            ..GatewaySnapshot::default()
+        });
+
+        for (key, size) in [("alpha.bin", 100u64), ("beta_target.bin", 200), ("gamma.bin", 300)] {
+            session.add_object(ObjectMetadata {
+                key: key.into(),
+                size_bytes: size,
+                last_modified_epoch_ms: 1000,
+                data_map: "spooled".into(),
+                batch_offset: 0,
+                file_length: size,
+            });
+        }
+
+        // Start a sync and mutate the object vector before remove_object executes:
+        // remove alpha.bin (shifting beta_target.bin from index 1 to 0 and gamma.bin to 1)
+        // and prepend a newly paged object.
+        session.begin_object_sync();
+        session.apply_object_page(vec![
+            ObjectMetadata {
+                key: "00_prepended.bin".into(),
+                size_bytes: 50,
+                last_modified_epoch_ms: 1001,
+                data_map: "autonomi://{\"chunks\":[\"00\"]}".into(),
+                batch_offset: 0,
+                file_length: 50,
+            },
+            ObjectMetadata {
+                key: "beta_target.bin".into(),
+                size_bytes: 200,
+                last_modified_epoch_ms: 1000,
+                data_map: "spooled".into(),
+                batch_offset: 0,
+                file_length: 200,
+            },
+            ObjectMetadata {
+                key: "gamma.bin".into(),
+                size_bytes: 300,
+                last_modified_epoch_ms: 1000,
+                data_map: "spooled".into(),
+                batch_offset: 0,
+                file_length: 300,
+            },
+        ]);
+        session.remove_local_objects(vec!["alpha.bin".into()]);
+
+        // Delete beta_target.bin by key (with leading slash normalization) and verify
+        // gamma.bin and 00_prepended.bin are never touched.
+        assert!(session.remove_object("/beta_target.bin".into()).unwrap());
+        let remaining: Vec<String> = session.list_objects().into_iter().map(|o| o.key).collect();
+        assert_eq!(remaining, vec!["gamma.bin", "00_prepended.bin"]);
+        assert_eq!(session.get_quota_info().used_bytes, 350);
+        assert_eq!(session.get_quota_info().pending_uploads, 2);
+
+        // Finishing the active sync must not resurrect beta_target.bin because remove_object
+        // also pruned it from sync_seen_keys.
+        session.finish_object_sync(true);
+        let after_sync: Vec<String> = session.list_objects().into_iter().map(|o| o.key).collect();
+        assert_eq!(after_sync, vec!["gamma.bin", "00_prepended.bin"]);
+
+        // remove_object_by_key alias works identically and returns false once already removed.
+        assert!(session.remove_object_by_key("gamma.bin".into()).unwrap());
+        assert!(!session.remove_object_by_key("gamma.bin".into()).unwrap());
+        assert_eq!(session.get_quota_info().used_bytes, 50);
+        assert_eq!(session.get_quota_info().pending_uploads, 1);
+
+        let paths = deleted_paths.lock().unwrap().clone();
+        assert_eq!(
+            paths,
+            vec![
+                "/race-bucket/beta_target.bin".to_string(),
+                "/race-bucket/gamma.bin".to_string(),
+            ]
         );
     }
 }

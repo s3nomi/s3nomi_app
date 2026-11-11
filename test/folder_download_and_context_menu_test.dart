@@ -757,5 +757,99 @@ void main() {
         expect(Directory('${outsideDir.path}/nested_dir').existsSync(), isFalse);
       }
     });
+
+    testWidgets(
+      'File deletion by key resists concurrent session.objects index shifts and never deletes neighboring files when target is already removed',
+      (tester) async {
+        final session = S3NomiSession(config: mockServer.config());
+        for (final key in ['b_target.txt', 'c_neighbor.txt']) {
+          mockServer.seedObject(
+            session,
+            ObjectMetadata(
+              key: key,
+              sizeBytes: BigInt.from(128),
+              lastModifiedEpochMs: 1700000000000,
+              dataMap: 'spooled',
+              batchOffset: BigInt.zero,
+              fileLength: BigInt.from(128),
+            ),
+          );
+        }
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: StorageExplorerView(
+                session: session,
+                onInspectDurability: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        // Open delete confirmation dialog for tile_object_0 ('b_target.txt')
+        await tester.tap(find.byKey(const Key('tile_object_0')), buttons: kSecondaryMouseButton);
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(const Key('menu_item_delete_file')));
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(const Key('dialog_confirm_delete_file')), findsOneWidget);
+
+        // Simulate a concurrent object page / upload arriving while the dialog is open,
+        // shifting indices in session.objects before confirmation is clicked.
+        mockServer.seedObject(
+          session,
+          ObjectMetadata(
+            key: 'a_prepended.txt',
+            sizeBytes: BigInt.from(64),
+            lastModifiedEpochMs: 1700000000001,
+            dataMap: 'spooled',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(64),
+          ),
+        );
+        session.removeLocalObjects(keys: const ['b_target.txt']);
+        mockServer.seedObject(
+          session,
+          ObjectMetadata(
+            key: 'b_target.txt',
+            sizeBytes: BigInt.from(128),
+            lastModifiedEpochMs: 1700000000000,
+            dataMap: 'spooled',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(128),
+          ),
+        );
+        // Now session.objects order is: ['c_neighbor.txt', 'a_prepended.txt', 'b_target.txt']
+        // (index 0 is now 'c_neighbor.txt' instead of 'b_target.txt'!).
+
+        await tester.tap(find.byKey(const Key('btn_confirm_delete_file')));
+        await tester.pumpAndSettleAsync();
+
+        expect(find.byKey(const Key('snackbar_file_deleted')), findsOneWidget);
+        final remainingKeys = session.listObjects().map((o) => o.key).toList();
+        expect(remainingKeys, containsAll(['a_prepended.txt', 'c_neighbor.txt']));
+        expect(remainingKeys, isNot(contains('b_target.txt')));
+
+        ScaffoldMessenger.of(tester.element(find.byType(StorageExplorerView))).clearSnackBars();
+        await tester.pumpAndSettleAsync();
+
+        // Now open delete confirmation for tile_object_0 ('a_prepended.txt'), but remove
+        // 'a_prepended.txt' from session before confirming. Confirming must surface
+        // snackbar_file_delete_error and MUST NOT fall back to index 0 ('c_neighbor.txt').
+        await tester.tap(find.byKey(const Key('tile_object_0')), buttons: kSecondaryMouseButton);
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(const Key('menu_item_delete_file')));
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(const Key('dialog_confirm_delete_file')), findsOneWidget);
+
+        session.removeLocalObjects(keys: const ['a_prepended.txt']);
+        await tester.tap(find.byKey(const Key('btn_confirm_delete_file')));
+        await tester.pumpAndSettleAsync();
+
+        expect(find.byKey(const Key('snackbar_file_delete_error')), findsOneWidget);
+        expect(session.listObjects().map((o) => o.key).toList(), equals(['c_neighbor.txt']));
+      },
+    );
   });
 }
