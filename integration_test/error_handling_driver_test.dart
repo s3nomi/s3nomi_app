@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:s3nomi_app/main.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
+import 'package:s3nomi_app/src/rust/api/drm.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import '../test/test_helpers/mock_s3_server.dart';
@@ -478,6 +479,44 @@ void main() {
       expect(driverTenantMetrics.isConnected, isTrue);
       expect(driverTenantMetrics.tenantUsedBytes, equals(BigInt.from(4096)));
       expect(driverTenantMetrics.tenantQuotaBytes, equals(BigInt.from(10737418240)));
+
+      // 5g. Verify DRM Code Vault split-XOR key shares, per-file nonces, and runtime integrity guards in live driver
+      final driverVaultFiles = listVaultFiles();
+      expect(driverVaultFiles, isNotEmpty);
+      final driverVaultFrame = await renderDrmViewportFromVault(
+        filePath: 'src/db.rs',
+        tenantId: 'driver-drm-tenant',
+        lineOffset: BigInt.zero,
+        viewportWidth: 640,
+        viewportHeight: 360,
+        fontSize: 14.0,
+      );
+      expect(driverVaultFrame.watermarkDetected, isTrue);
+      expect(driverVaultFrame.totalLines.toInt(), greaterThan(0));
+      final driverWatermark = verifyForensicWatermark(
+        frame: driverVaultFrame,
+        expectedTenantId: 'driver-drm-tenant',
+      );
+      expect(driverWatermark.verified, isTrue);
+      await expectLater(
+        () => renderDrmViewportFromVault(
+          filePath: 'nonexistent_driver_vault_file.rs',
+          tenantId: 'driver-drm-tenant',
+          lineOffset: BigInt.zero,
+          viewportWidth: 640,
+          viewportHeight: 360,
+          fontSize: 14.0,
+        ),
+        throwsA(predicate((e) => e.toString().contains('File not found in S3nomi DRM vault'))),
+      );
+      expect(
+        File('rust/build.rs').readAsStringSync(),
+        isNot(contains('S3NOMI_DRM_PROTECTED_VAULT_KEY__')),
+      );
+      expect(
+        File('rust/src/drm/vault.rs').readAsStringSync(),
+        isNot(contains('S3NOMI_DRM_PROTECTED_VAULT_KEY__')),
+      );
 
       // 6. Gateway Sync & Delete Error Propagation: configure session with unreachable endpoint
       //    and verify refresh surfaces banner_gateway_sync_error + snackbar_gateway_sync_error,

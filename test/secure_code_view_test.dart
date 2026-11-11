@@ -177,6 +177,44 @@ void main() {
       expect(connectionViewSource, isNot(contains('_enterOfflineSandbox')));
       expect(connectionViewSource, isNot(contains('btn_offline_demo')));
     });
+
+    test('DRM Code Vault enforces compile-time split-XOR key shares, per-file nonces, and runtime anti-debugging guards', () async {
+      final buildRsSource = File('rust/build.rs').readAsStringSync();
+      expect(buildRsSource, isNot(contains('S3NOMI_DRM_PROTECTED_VAULT_KEY__')));
+      expect(buildRsSource, isNot(contains('s3nomi-drm-vault-aead-v1:')));
+      expect(buildRsSource, contains('vault_key_share_1'));
+      expect(buildRsSource, contains('vault_key_share_2'));
+      expect(buildRsSource, contains('vault_key_share_3'));
+      expect(buildRsSource, contains('vault_key_share_4'));
+      expect(buildRsSource, contains('pub nonce: [u8; 12]'));
+      expect(buildRsSource, contains('#[inline(never)]'));
+      expect(buildRsSource, contains('std::hint::black_box'));
+
+      final vaultRsSource = File('rust/src/drm/vault.rs').readAsStringSync();
+      expect(vaultRsSource, isNot(contains('S3NOMI_DRM_PROTECTED_VAULT_KEY__')));
+      expect(vaultRsSource, isNot(contains('s3nomi-drm-vault-aead-v1:')));
+      expect(vaultRsSource, contains('verify_runtime_integrity'));
+      expect(vaultRsSource, contains('check_proc_status_tracer_pid'));
+      expect(vaultRsSource, contains('check_preload_env_vars'));
+
+      for (final vaultPath in ['src/db.rs', 'Cargo.toml']) {
+        final frame = await renderDrmViewportFromVault(
+          filePath: vaultPath,
+          tenantId: 'tenant-split-xor-check',
+          lineOffset: BigInt.zero,
+          viewportWidth: 640,
+          viewportHeight: 360,
+          fontSize: 14.0,
+        );
+        expect(frame.watermarkDetected, isTrue);
+        expect(frame.totalLines.toInt(), greaterThan(0));
+        final verified = verifyForensicWatermark(
+          frame: frame,
+          expectedTenantId: 'tenant-split-xor-check',
+        );
+        expect(verified.verified, isTrue);
+      }
+    });
   });
 
   group('SecureCodeView Dumb Canvas Widget Tests', () {
