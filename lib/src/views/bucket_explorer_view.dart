@@ -405,6 +405,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           } finally {
             if (generation == _syncGeneration) {
               widget.session.finishObjectSync(complete: complete);
+              if (mounted) _refreshFromSession();
             }
           }
           if (complete && mounted && generation == _syncGeneration) {

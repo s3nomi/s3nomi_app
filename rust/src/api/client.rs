@@ -2400,6 +2400,11 @@ impl S3nomiSession {
             .any(|o| o.key == meta.key && !Self::is_committed_datamap(&o.data_map));
         self.objects.retain(|o| o.key != meta.key);
         self.objects.push(meta.clone());
+        if self.sync_bucket == self.current_bucket {
+            if let Some(seen) = self.sync_seen_keys.as_mut() {
+                seen.insert(meta.key.clone());
+            }
+        }
         let after_local = self.local_multi_bucket_used_bytes();
         self.adjust_local_quota_delta(before_local, after_local);
         if meta.data_map == SPOOLED_DATAMAP && !was_spooled {
@@ -2782,11 +2787,17 @@ impl S3nomiSession {
         if item.key.is_empty() {
             return;
         }
+        let item_key = item.key.clone();
         let before_local = self.local_multi_bucket_used_bytes();
         if let Some(existing) = self.objects.iter_mut().find(|o| o.key == item.key) {
             *existing = item;
         } else {
             self.objects.push(item);
+        }
+        if self.sync_bucket == self.current_bucket {
+            if let Some(seen) = self.sync_seen_keys.as_mut() {
+                seen.insert(item_key);
+            }
         }
         let after_local = self.local_multi_bucket_used_bytes();
         self.adjust_local_quota_delta(before_local, after_local);
@@ -2932,9 +2943,12 @@ impl S3nomiSession {
         // Only prune when the remote listing was fully and successfully retrieved;
         // a failed/skipped listing must never wipe local state.
         if snapshot.objects_listed {
+            let before_local = self.local_multi_bucket_used_bytes();
             let remote_keys: std::collections::HashSet<&str> =
                 normalized_objects.iter().map(|o| o.key.as_str()).collect();
             self.objects.retain(|o| remote_keys.contains(o.key.as_str()));
+            let after_local = self.local_multi_bucket_used_bytes();
+            self.adjust_local_quota_delta(before_local, after_local);
         }
 
         for mut rec in normalized_objects {
@@ -3054,7 +3068,10 @@ impl S3nomiSession {
         if let Some(seen) = self.sync_seen_keys.take() {
             // Never prune if the active bucket changed mid-sync.
             if complete && sync_bucket == self.current_bucket {
+                let before_local = self.local_multi_bucket_used_bytes();
                 self.objects.retain(|o| seen.contains(&o.key));
+                let after_local = self.local_multi_bucket_used_bytes();
+                self.adjust_local_quota_delta(before_local, after_local);
             }
         }
         self.objects.len()
@@ -3126,7 +3143,7 @@ impl S3nomiSession {
         };
 
         let folder_marker = ObjectMetadata {
-            key: clean,
+            key: clean.clone(),
             size_bytes: 0,
             last_modified_epoch_ms: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -3137,6 +3154,11 @@ impl S3nomiSession {
             file_length: 0,
         };
         self.objects.push(folder_marker);
+        if self.sync_bucket == self.current_bucket {
+            if let Some(seen) = self.sync_seen_keys.as_mut() {
+                seen.insert(clean);
+            }
+        }
         Ok(true)
     }
 
@@ -8512,6 +8534,160 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
                 "/race-bucket/gamma.bin".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn test_finish_object_sync_preserves_concurrent_uploads_and_adjusts_quota_on_prune() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("PUT ") {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nETag: \"e-put\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                } else {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+                let _ = stream.flush();
+            }
+        });
+
+        let mut session = S3nomiSession::new(ConnectionConfig {
+            endpoint: format!("http://{addr}"),
+            tenant: "sync-tenant".into(),
+            bucket: "sync-bucket".into(),
+            access_key: "AK_SYNC".into(),
+            secret_key: "SK_SYNC".into(),
+            passphrase: "SyncVaultPassphrase!2026".into(),
+        });
+
+        // 1. Verify apply_gateway_snapshot with objects_listed: true adjusts quota when pruning stale objects
+        session.apply_gateway_snapshot(GatewaySnapshot {
+            tenant_used_bytes: Some(1_000),
+            tenant_monthly_used_bytes: Some(1_000),
+            tenant_quota_bytes: Some(10_000),
+            tenant_monthly_quota_bytes: Some(10_000),
+            ..GatewaySnapshot::default()
+        });
+        session.add_object(ObjectMetadata {
+            key: "kept_snap.bin".into(),
+            size_bytes: 400,
+            last_modified_epoch_ms: 1000,
+            data_map: "autonomi://{\"chunks\":[\"k1\"]}".into(),
+            batch_offset: 0,
+            file_length: 400,
+        });
+        session.add_object(ObjectMetadata {
+            key: "pruned_snap.bin".into(),
+            size_bytes: 250,
+            last_modified_epoch_ms: 1000,
+            data_map: "autonomi://{\"chunks\":[\"p1\"]}".into(),
+            batch_offset: 0,
+            file_length: 250,
+        });
+        assert_eq!(session.get_quota_info().used_bytes, 1_650);
+        assert_eq!(session.get_quota_info().monthly_used_bytes, 1_650);
+
+        session.apply_gateway_snapshot(GatewaySnapshot {
+            objects: vec![ObjectMetadata {
+                key: "kept_snap.bin".into(),
+                size_bytes: 400,
+                last_modified_epoch_ms: 1001,
+                data_map: "autonomi://{\"chunks\":[\"k1\"]}".into(),
+                batch_offset: 0,
+                file_length: 400,
+            }],
+            objects_listed: true,
+            ..GatewaySnapshot::default()
+        });
+        assert_eq!(session.get_quota_info().used_bytes, 1_400);
+        assert_eq!(session.get_quota_info().monthly_used_bytes, 1_400);
+
+        // 2. Add a stale local object before starting a streamed sync, then complete
+        //    upload_object, add_object, and create_folder while the sync is in flight.
+        session.add_object(ObjectMetadata {
+            key: "stale_before_sync.bin".into(),
+            size_bytes: 300,
+            last_modified_epoch_ms: 1002,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 300,
+        });
+        assert_eq!(session.get_quota_info().used_bytes, 1_700);
+        assert_eq!(session.get_quota_info().monthly_used_bytes, 1_700);
+
+        session.begin_object_sync();
+        session.apply_object_page(vec![ObjectMetadata {
+            key: "kept_snap.bin".into(),
+            size_bytes: 400,
+            last_modified_epoch_ms: 1003,
+            data_map: "autonomi://{\"chunks\":[\"k1\"]}".into(),
+            batch_offset: 0,
+            file_length: 400,
+        }]);
+
+        // Concurrent single-file upload during active stream
+        let uploaded = session
+            .upload_object("/concurrent_single.bin".into(), b"concurrent payload".to_vec())
+            .unwrap();
+        assert_eq!(uploaded.key, "concurrent_single.bin");
+
+        // Concurrent folder-worker object insertion during active stream
+        session.add_object(ObjectMetadata {
+            key: "/concurrent_folder/worker_part.bin".into(),
+            size_bytes: 500,
+            last_modified_epoch_ms: 1004,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 500,
+        });
+
+        // Concurrent folder creation during active stream
+        assert!(session.create_folder("concurrent_created_dir".into()).unwrap());
+
+        // Apply a second remote page and complete the streamed sync
+        session.apply_object_page(vec![ObjectMetadata {
+            key: "page2_remote.bin".into(),
+            size_bytes: 100,
+            last_modified_epoch_ms: 1005,
+            data_map: "autonomi://{\"chunks\":[\"p2\"]}".into(),
+            batch_offset: 0,
+            file_length: 100,
+        }]);
+
+        let final_len = session.finish_object_sync(true);
+        assert_eq!(final_len, 5);
+
+        let mut keys: Vec<String> = session.list_objects().into_iter().map(|o| o.key).collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec![
+                "concurrent_created_dir/".to_string(),
+                "concurrent_folder/worker_part.bin".to_string(),
+                "concurrent_single.bin".to_string(),
+                "kept_snap.bin".to_string(),
+                "page2_remote.bin".to_string(),
+            ]
+        );
+        assert!(!keys.contains(&"stale_before_sync.bin".to_string()));
+
+        // Quota must reflect the 300-byte reduction from pruning stale_before_sync.bin
+        let expected_used = 1_400 + uploaded.size_bytes + 500;
+        assert_eq!(session.get_quota_info().used_bytes, expected_used);
+        assert_eq!(session.get_quota_info().monthly_used_bytes, expected_used);
     }
 }
 

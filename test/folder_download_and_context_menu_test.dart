@@ -851,5 +851,89 @@ void main() {
         expect(session.listObjects().map((o) => o.key).toList(), equals(['c_neighbor.txt']));
       },
     );
+
+    test(
+      'finishObjectSync(complete: true) preserves objects uploaded or created during an active gateway stream and adjusts quota on prune',
+      () async {
+        final session = S3NomiSession(
+          config: mockServer.config(bucket: 'stream-sync-race-bucket'),
+        );
+        session.applyGatewaySnapshot(
+          snapshot: GatewaySnapshot(
+            buckets: const ['stream-sync-race-bucket'],
+            objects: const [],
+            objectsListed: false,
+            datamapUpdates: const [],
+            tenantUsedBytes: BigInt.from(2000),
+            tenantQuotaBytes: BigInt.from(100000),
+            tenantMonthlyUsedBytes: BigInt.from(2000),
+            tenantMonthlyQuotaBytes: BigInt.from(100000),
+          ),
+        );
+
+        // Pre-sync stale local object that no longer exists on the gateway
+        session.addObject(
+          item: ObjectMetadata(
+            key: 'stale_pre_sync.bin',
+            sizeBytes: BigInt.from(300),
+            lastModifiedEpochMs: 1700000000000,
+            dataMap: 'spooled',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(300),
+          ),
+        );
+        expect(session.getQuotaInfo().usedBytes, equals(BigInt.from(2300)));
+
+        session.beginObjectSync();
+        session.applyObjectPage(
+          page: [
+            ObjectMetadata(
+              key: 'remote_page1.txt',
+              sizeBytes: BigInt.from(100),
+              lastModifiedEpochMs: 1700000000001,
+              dataMap: 'autonomi://{"chunks":["p1"]}',
+              batchOffset: BigInt.zero,
+              fileLength: BigInt.from(100),
+            ),
+          ],
+        );
+
+        // Complete a single-file upload, a folder-worker addObject, and a createFolder while sync is in flight
+        final uploaded = await session.uploadObject(
+          key: 'in_flight_upload.bin',
+          rawBytes: utf8.encode('uploaded during active stream'),
+        );
+        session.addObject(
+          item: ObjectMetadata(
+            key: 'in_flight_dir/worker_item.bin',
+            sizeBytes: BigInt.from(400),
+            lastModifiedEpochMs: 1700000000002,
+            dataMap: 'spooled',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(400),
+          ),
+        );
+        expect(await session.createFolder(folderPath: 'in_flight_new_folder'), isTrue);
+
+        final finalCount = session.finishObjectSync(complete: true);
+        expect(finalCount, equals(BigInt.from(4)));
+
+        final keys = session.listObjects().map((o) => o.key).toList()..sort();
+        expect(
+          keys,
+          equals([
+            'in_flight_dir/worker_item.bin',
+            'in_flight_new_folder/',
+            'in_flight_upload.bin',
+            'remote_page1.txt',
+          ]),
+        );
+        expect(keys, isNot(contains('stale_pre_sync.bin')));
+        expect(
+          session.getQuotaInfo().usedBytes,
+          equals(BigInt.from(2000) + uploaded.sizeBytes + BigInt.from(400)),
+        );
+      },
+    );
   });
 }
