@@ -3399,18 +3399,32 @@ impl S3nomiSession {
             self.require_http_client()?;
             return Ok(());
         };
+        let http_client = self.require_http_client()?.clone();
 
-        let mut keys_to_delete: Vec<String> = self
+        let mut key_set: BTreeSet<String> = self
             .objects
             .iter()
             .filter(|o| o.key.starts_with(&clean))
             .map(|o| o.key.clone())
             .collect();
 
-        if keys_to_delete.is_empty() {
-            keys_to_delete.push(clean);
+        if !self.current_bucket.trim().is_empty() {
+            http_client.list_objects_paged(&self.current_bucket, &clean, |page| {
+                for entry in page {
+                    let k = Self::normalize_object_key(&entry.key);
+                    if !k.is_empty() && k.starts_with(&clean) {
+                        key_set.insert(k);
+                    }
+                }
+                true
+            })?;
         }
 
+        if key_set.is_empty() {
+            key_set.insert(clean);
+        }
+
+        let keys_to_delete: Vec<String> = key_set.into_iter().collect();
         self.delete_remote_objects(keys_to_delete)
     }
 
@@ -6410,7 +6424,13 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             (500, vec![], internal_err_xml.as_bytes().to_vec()),
             // 4. delete_objects_batch -> 403 AccessDenied -> must return Err and keep objects in session
             (403, vec![], access_denied_xml.as_bytes().to_vec()),
-            // 5. delete_folder -> 204 No Content -> succeeds and removes local folder
+            // 5. delete_folder -> 200 OK (ListObjectsV2 prefix check) + 204 No Content -> succeeds and removes local folder
+            (
+                200,
+                vec![("Content-Type", "application/xml")],
+                b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>"
+                    .to_vec(),
+            ),
             (204, vec![], Vec::new()),
             // 6. fetch_gateway_metadata -> 403 AccessDenied on ListBuckets -> must return Err
             (403, vec![], access_denied_xml.as_bytes().to_vec()),
@@ -9065,6 +9085,133 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         assert_eq!(fld_p2.batch_offset, 256);
         assert_eq!(fld_p2.file_length, 240);
         assert_eq!(session.get_quota_info().pending_uploads, 0);
+    }
+
+    #[test]
+    fn test_delete_folder_remote_lists_and_deletes_unpaged_remote_prefix_objects() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let list_queries: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let list_clone = Arc::clone(&list_queries);
+        let deleted_paths: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let deleted_clone = Arc::clone(&deleted_paths);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("").to_string();
+
+                if let Some(rest) = first_line.strip_prefix("GET ") {
+                    let target = rest.split_whitespace().next().unwrap_or("").to_string();
+                    list_clone.lock().unwrap().push(target.clone());
+                    let xml = if target.contains("continuation-token=page2-token") {
+                        r#"<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult>
+  <IsTruncated>false</IsTruncated>
+  <Contents>
+    <Key>project/sub/unpaged_page2.bin</Key>
+    <Size>300</Size>
+  </Contents>
+</ListBucketResult>"#
+                    } else {
+                        r#"<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult>
+  <IsTruncated>true</IsTruncated>
+  <NextContinuationToken>page2-token</NextContinuationToken>
+  <Contents>
+    <Key>project/paged.bin</Key>
+    <Size>100</Size>
+  </Contents>
+  <Contents>
+    <Key>project/unpaged_page1.bin</Key>
+    <Size>200</Size>
+  </Contents>
+  <Contents>
+    <Key>other/keep.bin</Key>
+    <Size>400</Size>
+  </Contents>
+</ListBucketResult>"#
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        xml.len(),
+                        xml
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else if let Some(rest) = first_line.strip_prefix("DELETE ") {
+                    let path = rest.split_whitespace().next().unwrap_or("").to_string();
+                    deleted_clone.lock().unwrap().push(path);
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                } else {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+                let _ = stream.flush();
+            }
+        });
+
+        let mut session = S3nomiSession::new(ConnectionConfig {
+            endpoint: format!("http://{addr}"),
+            tenant: "t-folder".into(),
+            bucket: "folder-bucket".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: "FolderDeleteVaultPass!2026".into(),
+        });
+
+        // Only project/paged.bin and other/keep.bin are in local session.objects;
+        // project/unpaged_page1.bin and project/sub/unpaged_page2.bin exist only on the remote gateway.
+        session.add_object(ObjectMetadata {
+            key: "project/paged.bin".into(),
+            size_bytes: 100,
+            last_modified_epoch_ms: 1_000,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 100,
+        });
+        session.add_object(ObjectMetadata {
+            key: "other/keep.bin".into(),
+            size_bytes: 400,
+            last_modified_epoch_ms: 1_000,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 400,
+        });
+
+        let removed_local = session.delete_folder("project".into()).unwrap();
+        assert_eq!(removed_local, 1);
+
+        let remaining: Vec<String> = session.list_objects().into_iter().map(|o| o.key).collect();
+        assert_eq!(remaining, vec!["other/keep.bin".to_string()]);
+
+        let queries = list_queries.lock().unwrap().clone();
+        assert_eq!(queries.len(), 2);
+        assert!(queries[0].contains("prefix=project%2F"));
+        assert!(queries[1].contains("prefix=project%2F"));
+        assert!(queries[1].contains("continuation-token=page2-token"));
+
+        let mut deleted = deleted_paths.lock().unwrap().clone();
+        deleted.sort();
+        assert_eq!(
+            deleted,
+            vec![
+                "/folder-bucket/project/paged.bin".to_string(),
+                "/folder-bucket/project/sub/unpaged_page2.bin".to_string(),
+                "/folder-bucket/project/unpaged_page1.bin".to_string(),
+            ]
+        );
     }
 }
 

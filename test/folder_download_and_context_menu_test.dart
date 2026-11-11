@@ -935,5 +935,95 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'Folder download and delete discover unpaged remote objects under the folder prefix instead of relying solely on cached session.objects',
+      (tester) async {
+        final cfg = mockServer.config(bucket: 'unpaged-prefix-bucket');
+        final session = S3NomiSession(config: cfg);
+        final remoteWriter = S3NomiSession(config: cfg);
+
+        // Create the folder marker in session so the folder tile is visible in the explorer
+        await tester.runAsync(() => session.createFolder(folderPath: 'remote_pkg/'));
+
+        final tempDestDir = Directory.systemTemp.createTempSync('s3nomi_unpaged_dl_test_');
+        addTearDown(() {
+          if (tempDestDir.existsSync()) {
+            tempDestDir.deleteSync(recursive: true);
+          }
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: StorageExplorerView(
+                session: session,
+                onInspectDurability: (_) {},
+                onPickDirectory: () async => tempDestDir.path,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        // Now upload files directly to the gateway via remoteWriter so they exist on the
+        // remote gateway under remote_pkg/, but are NOT yet cached in session.objects.
+        await tester.runAsync(() async {
+          await remoteWriter.uploadObject(
+            key: 'remote_pkg/unpaged_a.txt',
+            rawBytes: utf8.encode('Unpaged payload A'),
+          );
+          await remoteWriter.uploadObject(
+            key: 'remote_pkg/nested/unpaged_b.txt',
+            rawBytes: utf8.encode('Unpaged payload B'),
+          );
+          await remoteWriter.uploadObject(
+            key: 'other_dir/keep.txt',
+            rawBytes: utf8.encode('Keep untouched'),
+          );
+        });
+        expect(
+          session.listObjects().where((o) => o.key != 'remote_pkg/').isEmpty,
+          isTrue,
+        );
+
+        // 1. Download remote_pkg/ via context menu; _downloadFolder must query the remote
+        // prefix and download both unpaged files to disk.
+        await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(const Key('menu_item_download_folder')));
+        await tester.pumpAndSettleAsync();
+
+        final downloadedA = File('${tempDestDir.path}/remote_pkg/unpaged_a.txt');
+        final downloadedB = File('${tempDestDir.path}/remote_pkg/nested/unpaged_b.txt');
+        expect(downloadedA.existsSync(), isTrue);
+        expect(downloadedA.readAsStringSync(), equals('Unpaged payload A'));
+        expect(downloadedB.existsSync(), isTrue);
+        expect(downloadedB.readAsStringSync(), equals('Unpaged payload B'));
+
+        // 2. Evict remote_pkg/nested/unpaged_b.txt from local session.objects so only
+        // remote_pkg/unpaged_a.txt is known locally, then delete remote_pkg/.
+        // deleteFolderRemote must list the remote prefix and delete unpaged_b.txt on the gateway too.
+        session.removeLocalObjects(keys: const ['remote_pkg/nested/unpaged_b.txt']);
+        expect(
+          session.listObjects().any((o) => o.key == 'remote_pkg/nested/unpaged_b.txt'),
+          isFalse,
+        );
+
+        await tester.runAsync(() => session.deleteFolder(folderPrefix: 'remote_pkg/'));
+
+        final remainingRemoteKeys = <String>[];
+        await tester.runAsync(() async {
+          await for (final page in streamGatewayObjects(
+            source: remoteWriter.objectStreamSource(),
+          )) {
+            for (final obj in page) {
+              remainingRemoteKeys.add(obj.key);
+            }
+          }
+        });
+        expect(remainingRemoteKeys, equals(['other_dir/keep.txt']));
+      },
+    );
   });
 }

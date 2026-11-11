@@ -84,6 +84,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   final Set<String> _inFlightDownloadKeys = {};
   final List<VoidCallback> _activeTransferCancels = [];
   int _syncGeneration = 0;
+  bool _syncInProgress = false;
   String? _gatewaySyncError;
 
   final FocusNode _explorerFocusNode = FocusNode(debugLabel: 'storage_explorer');
@@ -236,6 +237,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       _currentPrefix = '';
       _focusedFolderPrefix = null;
       _focusedObjectKey = null;
+      _syncInProgress = false;
       _gatewaySyncError = null;
       _loadStateFromRust();
     }
@@ -385,6 +387,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           return;
         }
         final generation = ++_syncGeneration;
+        _syncInProgress = true;
         try {
           // A newer sync (e.g. bucket switch or disposal) supersedes this one; a stale
           // stream must not touch the shared session sync state.
@@ -404,6 +407,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             complete = mounted && generation == _syncGeneration;
           } finally {
             if (generation == _syncGeneration) {
+              _syncInProgress = false;
               widget.session.finishObjectSync(complete: complete);
               if (mounted) _refreshFromSession();
             }
@@ -444,12 +448,41 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
               );
             }
           }
+        } finally {
+          if (generation == _syncGeneration) {
+            _syncInProgress = false;
+          }
         }
         if (!mounted) return;
         _refreshFromSession();
       }
     } catch (e) {
       debugPrint('Error loading state from Rust: $e');
+    }
+  }
+
+  Future<void> _syncRemotePrefixIntoSession(
+    String normalizedPrefix,
+    String expectedBucket,
+  ) async {
+    final source = widget.session.objectStreamSource();
+    final isGatewayConfigured =
+        source.bucket.trim().isNotEmpty &&
+        source.endpoint.trim().isNotEmpty &&
+        source.accessKey.trim().isNotEmpty &&
+        source.secretKey.trim().isNotEmpty;
+    if (!isGatewayConfigured) return;
+
+    await for (final page in streamGatewayObjects(source: source)) {
+      if (!mounted || widget.session.currentBucket() != expectedBucket) {
+        return;
+      }
+      for (final item in page) {
+        if (item.key.startsWith(normalizedPrefix) ||
+            item.key == normalizedPrefix) {
+          widget.session.addObject(item: item);
+        }
+      }
     }
   }
 
@@ -707,7 +740,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         .map((o) => o.key)
         .toList();
 
-    final totalCount = keysToDelete.isEmpty ? 1 : keysToDelete.length;
+    var totalCount = keysToDelete.isEmpty ? 1 : keysToDelete.length;
 
     final deleteItem = DeletingFolderItem(
       key: normalizedPrefix,
@@ -723,6 +756,25 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
     try {
       int totalRemoved = 0;
+
+      if (_syncInProgress) {
+        try {
+          await _syncRemotePrefixIntoSession(normalizedPrefix, initialBucket);
+        } catch (_) {}
+        if (!mounted || widget.session.currentBucket() != initialBucket) return;
+        final knownKeys = keysToDelete.toSet();
+        for (final obj in widget.session.listObjects()) {
+          if ((obj.key.startsWith(normalizedPrefix) ||
+                  obj.key == normalizedPrefix) &&
+              knownKeys.add(obj.key)) {
+            keysToDelete.add(obj.key);
+          }
+        }
+        totalCount = keysToDelete.isEmpty ? 1 : keysToDelete.length;
+        deleteItem.totalFiles = totalCount;
+        deleteItem.status = '0 of $totalCount items deleted (0%)';
+        if (mounted) setState(() {});
+      }
 
       if (keysToDelete.isEmpty) {
         await widget.session.deleteFolderRemote(folderPrefix: normalizedPrefix);
@@ -1745,18 +1797,31 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         }
       }
 
-      final allObjects = widget.session.listObjects();
-      final folderObjects = allObjects.where((o) => o.key.startsWith(normalizedPrefix)).toList();
+      var allObjects = widget.session.listObjects();
+      var folderObjects = allObjects.where((o) => o.key.startsWith(normalizedPrefix)).toList();
 
       bool isSafeRelPath(String rel) {
         final norm = rel.replaceAll('\\', '/');
         return !norm.split('/').any((s) => s == '.' || s == '..');
       }
 
-      final filesToDownload = folderObjects.where((o) {
+      var filesToDownload = folderObjects.where((o) {
         final relPath = o.key.substring(normalizedPrefix.length);
         return relPath.isNotEmpty && !relPath.endsWith('/') && isSafeRelPath(relPath);
       }).toList();
+
+      if (_syncInProgress || filesToDownload.isEmpty) {
+        try {
+          await _syncRemotePrefixIntoSession(normalizedPrefix, initialBucket);
+        } catch (_) {}
+        if (!mounted || widget.session.currentBucket() != initialBucket) return;
+        allObjects = widget.session.listObjects();
+        folderObjects = allObjects.where((o) => o.key.startsWith(normalizedPrefix)).toList();
+        filesToDownload = folderObjects.where((o) {
+          final relPath = o.key.substring(normalizedPrefix.length);
+          return relPath.isNotEmpty && !relPath.endsWith('/') && isSafeRelPath(relPath);
+        }).toList();
+      }
 
       // Ask before replacing any files that already exist at the destination.
       final conflicts = filesToDownload.where((o) {
