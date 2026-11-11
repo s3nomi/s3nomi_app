@@ -845,8 +845,9 @@ impl S3HttpClient {
         parse_list_buckets_xml(&xml)
     }
 
-    /// Fetches the SigV4-authenticated bucket manifest (`GET /_s3nomi/manifest/{bucket}`)
-    /// returning metadata and committed `DataMap` coordinates for all objects in a single request.
+    /// Fetches the SigV4-authenticated bucket manifest (`GET /_s3nomi/manifest/{bucket}?versions=true`)
+    /// returning metadata, version/spool-shadow state (`is_latest`), and committed `DataMap`
+    /// coordinates for all objects in a single request.
     /// Treats `404 NoSuchBucket` / unmaterialized lazy buckets as `Ok(Vec::new())`.
     pub fn get_bucket_manifest(&self, bucket: &str) -> Result<Vec<ManifestEntry>, String> {
         let clean_bucket = normalize_bucket_name(bucket);
@@ -854,13 +855,14 @@ impl S3HttpClient {
             return Ok(Vec::new());
         }
         let path = bucket_manifest_path(clean_bucket);
-        let url = format!("{}{}", self.endpoint, path);
+        let canonical_query = "versions=true";
+        let url = format!("{}{}?{}", self.endpoint, path, canonical_query);
 
         let max_retries = 4;
         let mut attempt = 0;
         let json_body = loop {
             attempt += 1;
-            let headers = self.sign_request("GET", &path, "", &[], &[], None);
+            let headers = self.sign_request("GET", &path, canonical_query, &[], &[], None);
             match self.client.get(&url).headers(headers).send() {
                 Ok(resp) => {
                     let status = resp.status();

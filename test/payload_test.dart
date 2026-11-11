@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
@@ -833,7 +834,7 @@ void main() {
       final updates = await session.fetchPendingDatamaps();
       expect(updates.length, equals(3));
       expect(session.applyDatamapUpdates(updates: updates), equals(BigInt.from(3)));
-      expect(requestLog, equals(['GET /_s3nomi/manifest/paged-vault']));
+      expect(requestLog, equals(['GET /_s3nomi/manifest/paged-vault?versions=true']));
 
       final finalObjects = session.listObjects();
       expect(
@@ -1395,5 +1396,138 @@ void main() {
       expect(alignSession.currentBucket(), equals('b_test'));
       expect(remoteBuckets['vault_1'], isEmpty);
     });
+
+    test(
+      'overwriting a committed object with a spooled upload ignores stale manifest datamap until new version commits',
+      () async {
+        var v2Committed = false;
+        final manifestQueries = <String>[];
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+
+        server.listen((HttpRequest req) async {
+          if (req.method == 'PUT' && req.uri.path == '/overwrite-vault/doc.bin') {
+            await req.drain<void>();
+            req.response.statusCode = 200;
+            req.response.headers.set('etag', '"etag-v2-spooled"');
+            await req.response.close();
+            return;
+          }
+          if (req.method == 'GET' && req.uri.path == '/_s3nomi/manifest/overwrite-vault') {
+            manifestQueries.add(req.uri.query);
+            final body = v2Committed
+                ? jsonEncode([
+                    {
+                      'key': 'doc.bin',
+                      'version_id': 'v2',
+                      'is_latest': true,
+                      'size': 64,
+                      'etag': '"etag-v2"',
+                      'datamap': '{"chunks":["v2-chunk"]}',
+                      'batch_offset': 96,
+                      'file_length': 64,
+                      'created_at': '2026-11-11 00:01:00',
+                    },
+                    {
+                      'key': 'doc.bin',
+                      'version_id': 'v1',
+                      'is_latest': false,
+                      'size': 52,
+                      'etag': '"etag-v1"',
+                      'datamap': '{"chunks":["v1-chunk"]}',
+                      'batch_offset': 16,
+                      'file_length': 52,
+                      'created_at': '2026-11-11 00:00:00',
+                    },
+                  ])
+                : jsonEncode([
+                    {
+                      'key': 'doc.bin',
+                      'version_id': 'v1',
+                      'is_latest': false,
+                      'size': 52,
+                      'etag': '"etag-v1"',
+                      'datamap': '{"chunks":["v1-chunk"]}',
+                      'batch_offset': 16,
+                      'file_length': 52,
+                      'created_at': '2026-11-11 00:00:00',
+                    },
+                  ]);
+            req.response
+              ..statusCode = 200
+              ..headers.contentType = ContentType.json
+              ..write(body);
+            await req.response.close();
+            return;
+          }
+          req.response.statusCode = 404;
+          await req.response.close();
+        });
+
+        final session = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: 'http://127.0.0.1:${server.port}',
+            tenant: 'overwrite-tenant',
+            bucket: 'overwrite-vault',
+            accessKey: 'AKIA_OW',
+            secretKey: 'SECRET_OW',
+            passphrase: 'OverwritePass!2026',
+          ),
+        );
+
+        // Seed committed v1 object (size 52 = 8-byte plaintext + 44-byte envelope)
+        session.applyGatewaySnapshot(
+          snapshot: GatewaySnapshot(
+            buckets: const ['overwrite-vault'],
+            objects: const [],
+            objectsListed: false,
+            datamapUpdates: const [],
+            pendingUploads: BigInt.zero,
+          ),
+        );
+        session.addObject(
+          item: ObjectMetadata(
+            key: 'doc.bin',
+            sizeBytes: BigInt.from(52),
+            lastModifiedEpochMs: 1000,
+            dataMap: 'autonomi://{"chunks":["v1-chunk"]}',
+            batchOffset: BigInt.from(16),
+            fileLength: BigInt.from(52),
+          ),
+        );
+
+        // Overwrite with a new 20-byte plaintext -> 64-byte encrypted envelope (spooled)
+        final overwritten = await session.uploadObject(
+          key: 'doc.bin',
+          rawBytes: List<int>.generate(20, (i) => 65 + i),
+        );
+        expect(overwritten.sizeBytes, equals(BigInt.from(64)));
+        expect(overwritten.dataMap, equals('spooled'));
+        expect(session.getQuotaInfo().pendingUploads, equals(BigInt.one));
+
+        // Poll while v2 is still spooled: stale v1 manifest entry must NOT overwrite "spooled"
+        final staleUpdates = await session.fetchPendingDatamaps();
+        expect(staleUpdates, isEmpty);
+        expect(manifestQueries, equals(['versions=true']));
+        final stillSpooled = session.listObjects().single;
+        expect(stillSpooled.dataMap, equals('spooled'));
+        expect(stillSpooled.sizeBytes, equals(BigInt.from(64)));
+        expect(session.getQuotaInfo().pendingUploads, equals(BigInt.one));
+
+        // Once v2 commits, manifest poll resolves to v2's autonomi:// datamap and offset
+        v2Committed = true;
+        final committedUpdates = await session.fetchPendingDatamaps();
+        expect(committedUpdates.length, equals(1));
+        expect(
+          session.applyDatamapUpdates(updates: committedUpdates),
+          equals(BigInt.from(1)),
+        );
+        final resolved = session.listObjects().single;
+        expect(resolved.dataMap, equals('autonomi://{"chunks":["v2-chunk"]}'));
+        expect(resolved.batchOffset, equals(BigInt.from(96)));
+        expect(resolved.fileLength, equals(BigInt.from(64)));
+        expect(session.getQuotaInfo().pendingUploads, equals(BigInt.zero));
+      },
+    );
   });
 }

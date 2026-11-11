@@ -1461,6 +1461,10 @@ pub struct S3nomiSession {
     /// Keys observed remotely during an in-flight streamed sync (None when idle).
     sync_seen_keys: Option<std::collections::HashSet<String>>,
     sync_bucket: String,
+    /// Tracks `(bucket, key) -> previous_committed_datamap` when a committed object is
+    /// overwritten by an uncommitted (`"spooled"`) upload so stale manifest/HEAD responses
+    /// cannot clobber the pending upload before the new version commits.
+    overwritten_datamaps: std::collections::HashMap<(String, String), String>,
 }
 
 impl Zeroize for S3nomiSession {
@@ -1793,6 +1797,7 @@ impl S3nomiSession {
             fast_mode: true,
             sync_seen_keys: None,
             sync_bucket: String::new(),
+            overwritten_datamaps: std::collections::HashMap::new(),
         }
     }
 
@@ -2242,7 +2247,10 @@ impl S3nomiSession {
             let mut by_key: std::collections::HashMap<String, crate::s3_client::ManifestEntry> =
                 std::collections::HashMap::with_capacity(manifest_entries.len());
             for entry in manifest_entries {
-                by_key.insert(entry.key.clone(), entry);
+                if entry.is_latest == Some(false) {
+                    continue;
+                }
+                by_key.entry(entry.key.clone()).or_insert(entry);
             }
 
             let mut updates = Vec::new();
@@ -2250,6 +2258,13 @@ impl S3nomiSession {
                 if let Some(entry) = by_key.get(&obj.key) {
                     let normalized = Self::normalize_manifest_datamap(&entry.datamap);
                     if Self::is_committed_datamap(&normalized) {
+                        let size_matches = entry.size == obj.size_bytes;
+                        let was_overwritten = self
+                            .overwritten_datamaps
+                            .contains_key(&(self.current_bucket.clone(), obj.key.clone()));
+                        if (entry.is_latest == Some(true) || was_overwritten) && !size_matches {
+                            continue;
+                        }
                         let mut updated = obj.clone();
                         updated.data_map = normalized;
                         if entry.batch_offset > 0 {
@@ -2283,6 +2298,7 @@ impl S3nomiSession {
         }
         let next = AtomicUsize::new(0);
         let bucket = &self.current_bucket;
+        let overwritten_datamaps = &self.overwritten_datamaps;
         let updates_mutex: std::sync::Mutex<Vec<ObjectMetadata>> =
             std::sync::Mutex::new(Vec::new());
 
@@ -2295,16 +2311,23 @@ impl S3nomiSession {
                     };
                     if let Ok(head_res) = http_client.head_object(bucket, &obj.key) {
                         if Self::is_committed_datamap(&head_res.data_map) {
-                            let mut updated = obj.clone();
-                            updated.data_map = head_res.data_map;
-                            if head_res.batch_offset > 0 {
-                                updated.batch_offset = head_res.batch_offset;
-                            }
-                            if head_res.file_length > 0 {
-                                updated.file_length = head_res.file_length;
-                            }
-                            if let Ok(mut guard) = updates_mutex.lock() {
-                                guard.push(updated);
+                            let was_overwritten = overwritten_datamaps
+                                .contains_key(&(bucket.to_string(), obj.key.clone()));
+                            if !(was_overwritten
+                                && head_res.file_length > 0
+                                && head_res.file_length != obj.size_bytes)
+                            {
+                                let mut updated = obj.clone();
+                                updated.data_map = head_res.data_map;
+                                if head_res.batch_offset > 0 {
+                                    updated.batch_offset = head_res.batch_offset;
+                                }
+                                if head_res.file_length > 0 {
+                                    updated.file_length = head_res.file_length;
+                                }
+                                if let Ok(mut guard) = updates_mutex.lock() {
+                                    guard.push(updated);
+                                }
                             }
                         }
                     }
@@ -2319,10 +2342,17 @@ impl S3nomiSession {
     /// Returns the number of objects updated.
     #[flutter_rust_bridge::frb(sync)]
     pub fn apply_datamap_updates(&mut self, updates: Vec<ObjectMetadata>) -> usize {
+        let current_bucket = self.current_bucket.clone();
         let mut updated_count = 0;
         for upd in updates {
-            let clean_key = normalize_object_key(&upd.key);
+            let clean_key = normalize_object_key(&upd.key).to_string();
             if let Some(obj) = self.objects.iter_mut().find(|o| o.key == clean_key) {
+                if (upd.size_bytes > 0 && obj.size_bytes != upd.size_bytes)
+                    || (upd.last_modified_epoch_ms > 0
+                        && obj.last_modified_epoch_ms > upd.last_modified_epoch_ms)
+                {
+                    continue;
+                }
                 let was_pending = !Self::is_committed_datamap(&obj.data_map);
                 obj.data_map = upd.data_map;
                 if upd.batch_offset > 0 {
@@ -2331,9 +2361,14 @@ impl S3nomiSession {
                 if upd.file_length > 0 {
                     obj.file_length = upd.file_length;
                 }
-                if was_pending && Self::is_committed_datamap(&obj.data_map) {
-                    if let Some(pending) = self.pending_uploads {
-                        self.pending_uploads = Some(pending.saturating_sub(1));
+                let now_committed = Self::is_committed_datamap(&obj.data_map);
+                if now_committed {
+                    self.overwritten_datamaps
+                        .remove(&(current_bucket.clone(), clean_key));
+                    if was_pending {
+                        if let Some(pending) = self.pending_uploads {
+                            self.pending_uploads = Some(pending.saturating_sub(1));
+                        }
                     }
                 }
                 updated_count += 1;
@@ -2394,12 +2429,25 @@ impl S3nomiSession {
         };
 
         let before_local = self.local_multi_bucket_used_bytes();
+        let prev_committed_dm = self
+            .objects
+            .iter()
+            .find(|o| o.key == meta.key && Self::is_committed_datamap(&o.data_map))
+            .map(|o| o.data_map.clone());
         let was_spooled = self
             .objects
             .iter()
             .any(|o| o.key == meta.key && !Self::is_committed_datamap(&o.data_map));
         self.objects.retain(|o| o.key != meta.key);
         self.objects.push(meta.clone());
+        let active_bucket = self.current_bucket.clone();
+        if Self::is_committed_datamap(&meta.data_map) {
+            self.overwritten_datamaps
+                .remove(&(active_bucket, meta.key.clone()));
+        } else if let Some(old_dm) = prev_committed_dm {
+            self.overwritten_datamaps
+                .insert((active_bucket, meta.key.clone()), old_dm);
+        }
         if self.sync_bucket == self.current_bucket {
             if let Some(seen) = self.sync_seen_keys.as_mut() {
                 seen.insert(meta.key.clone());
@@ -2410,6 +2458,10 @@ impl S3nomiSession {
         if meta.data_map == SPOOLED_DATAMAP && !was_spooled {
             if let Some(pending) = self.pending_uploads {
                 self.pending_uploads = Some(pending.saturating_add(1));
+            }
+        } else if Self::is_committed_datamap(&meta.data_map) && was_spooled {
+            if let Some(pending) = self.pending_uploads {
+                self.pending_uploads = Some(pending.saturating_sub(1));
             }
         }
         Ok(meta)
@@ -2568,6 +2620,7 @@ impl S3nomiSession {
             self.deleted_buckets.insert(trimmed.to_string());
             self.buckets.remove(pos);
             self.bucket_objects.remove(trimmed);
+            self.overwritten_datamaps.retain(|(b, _), _| b != trimmed);
             if self.current_bucket == trimmed {
                 self.objects.clear();
                 let next_bucket = self
@@ -2788,11 +2841,24 @@ impl S3nomiSession {
             return;
         }
         let item_key = item.key.clone();
+        let item_committed = Self::is_committed_datamap(&item.data_map);
         let before_local = self.local_multi_bucket_used_bytes();
+        let mut prev_committed_dm = None;
         if let Some(existing) = self.objects.iter_mut().find(|o| o.key == item.key) {
+            if Self::is_committed_datamap(&existing.data_map) {
+                prev_committed_dm = Some(existing.data_map.clone());
+            }
             *existing = item;
         } else {
             self.objects.push(item);
+        }
+        let active_bucket = self.current_bucket.clone();
+        if item_committed {
+            self.overwritten_datamaps
+                .remove(&(active_bucket, item_key.clone()));
+        } else if let Some(old_dm) = prev_committed_dm {
+            self.overwritten_datamaps
+                .insert((active_bucket, item_key.clone()), old_dm);
         }
         if self.sync_bucket == self.current_bucket {
             if let Some(seen) = self.sync_seen_keys.as_mut() {
@@ -2815,6 +2881,8 @@ impl S3nomiSession {
             if let Some(pos) = self.objects.iter().position(|o| o.key == clean_key) {
                 let before_local = self.local_multi_bucket_used_bytes();
                 let removed = self.objects.remove(pos);
+                self.overwritten_datamaps
+                    .remove(&(target_bucket.clone(), clean_key.clone()));
                 if self.sync_bucket == target_bucket {
                     if let Some(seen) = self.sync_seen_keys.as_mut() {
                         seen.remove(&clean_key);
@@ -2836,6 +2904,8 @@ impl S3nomiSession {
                 .bucket_objects
                 .get_mut(&target_bucket)
                 .map(|objs| objs.remove(pos));
+            self.overwritten_datamaps
+                .remove(&(target_bucket.clone(), clean_key.clone()));
             if self.sync_bucket == target_bucket {
                 if let Some(seen) = self.sync_seen_keys.as_mut() {
                     seen.remove(&clean_key);
@@ -2947,15 +3017,39 @@ impl S3nomiSession {
             let remote_keys: std::collections::HashSet<&str> =
                 normalized_objects.iter().map(|o| o.key.as_str()).collect();
             self.objects.retain(|o| remote_keys.contains(o.key.as_str()));
+            let active_bucket = self.current_bucket.clone();
+            self.overwritten_datamaps
+                .retain(|(b, k), _| b != &active_bucket || remote_keys.contains(k.as_str()));
             let after_local = self.local_multi_bucket_used_bytes();
             self.adjust_local_quota_delta(before_local, after_local);
         }
 
+        let active_bucket = self.current_bucket.clone();
         for mut rec in normalized_objects {
+            let mut prev_committed = None;
+            let now_committed;
+            let rec_key = rec.key.clone();
             if let Some(existing) = self.objects.iter_mut().find(|o| o.key == rec.key) {
-                if Self::is_committed_datamap(&rec.data_map)
-                    || (existing.data_map.is_empty() && !rec.data_map.is_empty())
-                {
+                if Self::is_committed_datamap(&existing.data_map) {
+                    prev_committed = Some((existing.size_bytes, existing.data_map.clone()));
+                }
+                if Self::is_committed_datamap(&rec.data_map) {
+                    existing.data_map = rec.data_map;
+                } else if let Some((prev_size, _)) = &prev_committed {
+                    if *prev_size != rec.size_bytes {
+                        existing.data_map = if rec.data_map.is_empty() {
+                            SPOOLED_DATAMAP.to_string()
+                        } else {
+                            rec.data_map
+                        };
+                        existing.batch_offset = rec.batch_offset;
+                        existing.file_length = if rec.file_length > 0 {
+                            rec.file_length
+                        } else {
+                            rec.size_bytes
+                        };
+                    }
+                } else if existing.data_map.is_empty() && !rec.data_map.is_empty() {
                     existing.data_map = rec.data_map;
                 }
                 if rec.batch_offset > 0 {
@@ -2966,11 +3060,20 @@ impl S3nomiSession {
                 }
                 existing.size_bytes = rec.size_bytes;
                 existing.last_modified_epoch_ms = rec.last_modified_epoch_ms;
+                now_committed = Self::is_committed_datamap(&existing.data_map);
             } else {
                 if rec.data_map.is_empty() {
                     rec.data_map = SPOOLED_DATAMAP.to_string();
                 }
+                now_committed = Self::is_committed_datamap(&rec.data_map);
                 self.objects.push(rec);
+            }
+            if now_committed {
+                self.overwritten_datamaps
+                    .remove(&(active_bucket.clone(), rec_key));
+            } else if let Some((_, old_dm)) = prev_committed {
+                self.overwritten_datamaps
+                    .insert((active_bucket.clone(), rec_key), old_dm);
             }
         }
 
@@ -3035,10 +3138,31 @@ impl S3nomiSession {
                 seen.insert(rec.key.clone());
             }
             if let Some(&i) = index.get(&rec.key) {
+                let active_bucket = self.current_bucket.clone();
+                let rec_key = rec.key.clone();
                 let existing = &mut self.objects[i];
-                if Self::is_committed_datamap(&rec.data_map)
-                    || (existing.data_map.is_empty() && !rec.data_map.is_empty())
-                {
+                let prev_committed = if Self::is_committed_datamap(&existing.data_map) {
+                    Some((existing.size_bytes, existing.data_map.clone()))
+                } else {
+                    None
+                };
+                if Self::is_committed_datamap(&rec.data_map) {
+                    existing.data_map = rec.data_map;
+                } else if let Some((prev_size, _)) = &prev_committed {
+                    if *prev_size != rec.size_bytes {
+                        existing.data_map = if rec.data_map.is_empty() {
+                            SPOOLED_DATAMAP.to_string()
+                        } else {
+                            rec.data_map
+                        };
+                        existing.batch_offset = rec.batch_offset;
+                        existing.file_length = if rec.file_length > 0 {
+                            rec.file_length
+                        } else {
+                            rec.size_bytes
+                        };
+                    }
+                } else if existing.data_map.is_empty() && !rec.data_map.is_empty() {
                     existing.data_map = rec.data_map;
                 }
                 if rec.batch_offset > 0 {
@@ -3049,9 +3173,23 @@ impl S3nomiSession {
                 }
                 existing.size_bytes = rec.size_bytes;
                 existing.last_modified_epoch_ms = rec.last_modified_epoch_ms;
+                let now_committed = Self::is_committed_datamap(&existing.data_map);
+                if now_committed {
+                    self.overwritten_datamaps
+                        .remove(&(active_bucket, rec_key));
+                } else if let Some((_, old_dm)) = prev_committed {
+                    self.overwritten_datamaps
+                        .insert((active_bucket, rec_key), old_dm);
+                }
             } else {
+                let active_bucket = self.current_bucket.clone();
+                let rec_key = rec.key.clone();
                 if rec.data_map.is_empty() {
                     rec.data_map = SPOOLED_DATAMAP.to_string();
+                }
+                if Self::is_committed_datamap(&rec.data_map) {
+                    self.overwritten_datamaps
+                        .remove(&(active_bucket, rec_key));
                 }
                 index.insert(rec.key.clone(), self.objects.len());
                 self.objects.push(rec);
@@ -3070,6 +3208,8 @@ impl S3nomiSession {
             if complete && sync_bucket == self.current_bucket {
                 let before_local = self.local_multi_bucket_used_bytes();
                 self.objects.retain(|o| seen.contains(&o.key));
+                self.overwritten_datamaps
+                    .retain(|(b, k), _| b != &sync_bucket || seen.contains(k));
                 let after_local = self.local_multi_bucket_used_bytes();
                 self.adjust_local_quota_delta(before_local, after_local);
             }
@@ -3233,6 +3373,9 @@ impl S3nomiSession {
         let before_local = self.local_multi_bucket_used_bytes();
         let initial_len = self.objects.len();
         self.objects.retain(|o| !key_set.contains(&o.key));
+        let active_bucket = self.current_bucket.clone();
+        self.overwritten_datamaps
+            .retain(|(b, k), _| b != &active_bucket || !key_set.contains(k));
         let after_local = self.local_multi_bucket_used_bytes();
         self.adjust_local_quota_delta(before_local, after_local);
         initial_len - self.objects.len()
@@ -3281,6 +3424,9 @@ impl S3nomiSession {
         let before_local = self.local_multi_bucket_used_bytes();
         let initial_len = self.objects.len();
         self.objects.retain(|o| !o.key.starts_with(&clean));
+        let active_bucket = self.current_bucket.clone();
+        self.overwritten_datamaps
+            .retain(|(b, k), _| b != &active_bucket || !k.starts_with(&clean));
         let after_local = self.local_multi_bucket_used_bytes();
         self.adjust_local_quota_delta(before_local, after_local);
         initial_len - self.objects.len()
@@ -6142,7 +6288,10 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
                     if first_line.starts_with("PUT /manifest-bucket/") {
                         // Spooled PUT (no x-amz-meta-datamap header yet)
                         ("200 OK", vec![("etag", "\"e-put\"")], Vec::new())
-                    } else if first_line.starts_with("GET /_s3nomi/manifest/manifest-bucket ") {
+                    } else if first_line
+                        .starts_with("GET /_s3nomi/manifest/manifest-bucket?versions=true ")
+                        || first_line.starts_with("GET /_s3nomi/manifest/manifest-bucket ")
+                    {
                         let manifest = r#"[
                             {
                                 "key": "folder-a/",
@@ -6233,7 +6382,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
 
         let logged = request_log.lock().unwrap().clone();
         assert_eq!(logged.len(), 1);
-        assert!(logged[0].starts_with("GET /_s3nomi/manifest/manifest-bucket HTTP"));
+        assert!(logged[0].starts_with("GET /_s3nomi/manifest/manifest-bucket?versions=true HTTP"));
         assert!(!logged.iter().any(|r| r.starts_with("HEAD ")));
 
         let objs = session.list_objects();
@@ -7540,7 +7689,10 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
                     } else if first_line.starts_with("GET /paged-bucket?list-type=2 ") {
                         let page1 = "<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>tok-page-2</NextContinuationToken><Contents><Key>pending_obj.bin</Key><Size>1024</Size><ETag>\"e1\"</ETag></Contents><Contents><Key>page1_obj.bin</Key><Size>1024</Size><ETag>\"e1b\"</ETag></Contents></ListBucketResult>";
                         ("200 OK", vec![("content-type", "application/xml")], page1.as_bytes().to_vec())
-                    } else if first_line.starts_with("GET /_s3nomi/manifest/paged-bucket ") {
+                    } else if first_line
+                        .starts_with("GET /_s3nomi/manifest/paged-bucket?versions=true ")
+                        || first_line.starts_with("GET /_s3nomi/manifest/paged-bucket ")
+                    {
                         let manifest = r#"[
                             {"key":"pending_obj.bin","size":1024,"etag":"\"e1\"","datamap":"{\"chunks\":[\"c-pend\"]}","batch_offset":16,"file_length":1024},
                             {"key":"page1_obj.bin","size":1024,"etag":"\"e1b\"","datamap":"{\"chunks\":[\"c-p1\"]}","batch_offset":32,"file_length":1024},
@@ -7647,7 +7799,7 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
 
         let manifest_reqs = request_log.lock().unwrap().clone();
         assert_eq!(manifest_reqs.len(), 1);
-        assert!(manifest_reqs[0].starts_with("GET /_s3nomi/manifest/paged-bucket "));
+        assert!(manifest_reqs[0].starts_with("GET /_s3nomi/manifest/paged-bucket?versions=true "));
 
         let final_objs = session.list_objects();
         assert_eq!(final_objs.len(), 3);
@@ -8688,6 +8840,231 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         let expected_used = 1_400 + uploaded.size_bytes + 500;
         assert_eq!(session.get_quota_info().used_bytes, expected_used);
         assert_eq!(session.get_quota_info().monthly_used_bytes, expected_used);
+    }
+
+    #[test]
+    fn test_overwriting_committed_object_with_spooled_upload_ignores_stale_manifest_datamap() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let manifest_phase = Arc::new(Mutex::new(1u8));
+        let phase_clone = Arc::clone(&manifest_phase);
+        let request_log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let log_clone = Arc::clone(&request_log);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("").to_string();
+                log_clone.lock().unwrap().push(first_line.clone());
+
+                let (status, headers, body): (&str, Vec<(&str, &str)>, Vec<u8>) =
+                    if first_line.starts_with("PUT /overwrite-bucket/") {
+                        // Fast-mode spooled PUT (no x-amz-meta-datamap header yet)
+                        ("200 OK", vec![("etag", "\"e-v2-spooled\"")], Vec::new())
+                    } else if first_line
+                        .starts_with("GET /_s3nomi/manifest/overwrite-bucket?versions=true ")
+                    {
+                        let phase = *phase_clone.lock().unwrap();
+                        let manifest = match phase {
+                            // Phase 1: s3nomi versioned manifest while v2 is still spooled in disk_info:
+                            // old v1 committed record has is_latest: false (shadowed by active spool),
+                            // and we also include a synthetic unversioned/stale-size entry for folder_item.bin
+                            // to verify both is_latest == Some(false) and overwritten_datamaps size guards.
+                            1 => {
+                                r#"[
+                                {
+                                    "key": "report.bin",
+                                    "version_id": "v1",
+                                    "is_latest": false,
+                                    "size": 60,
+                                    "etag": "\"e-v1\"",
+                                    "datamap": "{\"chunks\":[\"v1-old-chunk\"]}",
+                                    "batch_offset": 16,
+                                    "file_length": 60,
+                                    "created_at": "2026-11-11 00:00:00"
+                                },
+                                {
+                                    "key": "folder_item.bin",
+                                    "size": 100,
+                                    "etag": "\"e-folder-v1\"",
+                                    "datamap": "{\"chunks\":[\"folder-v1-old\"]}",
+                                    "batch_offset": 32,
+                                    "file_length": 100,
+                                    "created_at": "2026-11-11 00:00:00"
+                                }
+                            ]"#
+                            }
+                            // Phase 2: s3nomi commits v2 to Autonomi (listed first with is_latest: true,
+                            // followed by historical v1 with is_latest: false).
+                            _ => {
+                                r#"[
+                                {
+                                    "key": "report.bin",
+                                    "version_id": "v2",
+                                    "is_latest": true,
+                                    "size": 74,
+                                    "etag": "\"e-v2\"",
+                                    "datamap": "{\"chunks\":[\"v2-new-chunk\"]}",
+                                    "batch_offset": 128,
+                                    "file_length": 74,
+                                    "created_at": "2026-11-11 00:01:00"
+                                },
+                                {
+                                    "key": "report.bin",
+                                    "version_id": "v1",
+                                    "is_latest": false,
+                                    "size": 60,
+                                    "etag": "\"e-v1\"",
+                                    "datamap": "{\"chunks\":[\"v1-old-chunk\"]}",
+                                    "batch_offset": 16,
+                                    "file_length": 60,
+                                    "created_at": "2026-11-11 00:00:00"
+                                },
+                                {
+                                    "key": "folder_item.bin",
+                                    "version_id": "fv2",
+                                    "is_latest": true,
+                                    "size": 240,
+                                    "etag": "\"e-folder-v2\"",
+                                    "datamap": "{\"chunks\":[\"folder-v2-new\"]}",
+                                    "batch_offset": 256,
+                                    "file_length": 240,
+                                    "created_at": "2026-11-11 00:01:00"
+                                }
+                            ]"#
+                            }
+                        };
+                        (
+                            "200 OK",
+                            vec![("content-type", "application/json")],
+                            manifest.as_bytes().to_vec(),
+                        )
+                    } else {
+                        ("404 Not Found", Vec::new(), Vec::new())
+                    };
+
+                let mut h_str = String::new();
+                for (k, v) in headers {
+                    h_str.push_str(&format!("{k}: {v}\r\n"));
+                }
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{h_str}Connection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
+            }
+        });
+
+        let mut session = S3nomiSession::new(ConnectionConfig {
+            endpoint: format!("http://{addr}"),
+            tenant: "t-overwrite".into(),
+            bucket: "overwrite-bucket".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: "OverwriteVaultPass!2026".into(),
+        });
+
+        // Seed initial committed objects (v1)
+        session.apply_gateway_snapshot(GatewaySnapshot {
+            pending_uploads: Some(0),
+            ..GatewaySnapshot::default()
+        });
+        session.add_object(ObjectMetadata {
+            key: "report.bin".into(),
+            size_bytes: 60,
+            last_modified_epoch_ms: 1_000,
+            data_map: "autonomi://{\"chunks\":[\"v1-old-chunk\"]}".into(),
+            batch_offset: 16,
+            file_length: 60,
+        });
+        session.add_object(ObjectMetadata {
+            key: "folder_item.bin".into(),
+            size_bytes: 100,
+            last_modified_epoch_ms: 1_000,
+            data_map: "autonomi://{\"chunks\":[\"folder-v1-old\"]}".into(),
+            batch_offset: 32,
+            file_length: 100,
+        });
+        assert_eq!(session.get_quota_info().pending_uploads, 0);
+
+        // Overwrite report.bin via upload_object (30-byte plaintext -> 74-byte encrypted envelope)
+        let v2_plain = b"012345678901234567890123456789".to_vec();
+        let v2_obj = session
+            .upload_object("report.bin".into(), v2_plain)
+            .unwrap();
+        assert_eq!(v2_obj.size_bytes, 74);
+        assert_eq!(v2_obj.data_map, "spooled");
+        assert_eq!(v2_obj.batch_offset, 0);
+        assert_eq!(v2_obj.file_length, 74);
+
+        // Overwrite folder_item.bin via add_object (as folder worker isolate does)
+        session.add_object(ObjectMetadata {
+            key: "folder_item.bin".into(),
+            size_bytes: 240,
+            last_modified_epoch_ms: 2_000,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 240,
+        });
+        assert_eq!(session.get_quota_info().pending_uploads, 1);
+
+        // Phase 1 poll: manifest still returns old v1 committed records; neither spooled object
+        // may be overwritten with the stale v1 datamap/offset/length.
+        assert_eq!(session.update_pending_datamaps().unwrap(), 0);
+        let objs_phase1 = session.list_objects();
+        let rep_p1 = objs_phase1.iter().find(|o| o.key == "report.bin").unwrap();
+        let fld_p1 = objs_phase1
+            .iter()
+            .find(|o| o.key == "folder_item.bin")
+            .unwrap();
+        assert_eq!(rep_p1.data_map, "spooled");
+        assert_eq!(rep_p1.size_bytes, 74);
+        assert_eq!(rep_p1.batch_offset, 0);
+        assert_eq!(fld_p1.data_map, "spooled");
+        assert_eq!(fld_p1.size_bytes, 240);
+        assert_eq!(session.get_quota_info().pending_uploads, 1);
+
+        // Also verify apply_datamap_updates rejects an in-flight stale update captured before overwrite
+        let stale_applied = session.apply_datamap_updates(vec![ObjectMetadata {
+            key: "report.bin".into(),
+            size_bytes: 60,
+            last_modified_epoch_ms: 1_000,
+            data_map: "autonomi://{\"chunks\":[\"v1-old-chunk\"]}".into(),
+            batch_offset: 16,
+            file_length: 60,
+        }]);
+        assert_eq!(stale_applied, 0);
+
+        // Phase 2 poll: s3nomi commits v2 to Autonomi (with v1 still in version history as is_latest: false).
+        // Both objects must transition to their new v2 autonomi:// datamaps and offsets, and never get
+        // clobbered by the trailing v1 entry in the same manifest response.
+        *manifest_phase.lock().unwrap() = 2;
+        assert_eq!(session.update_pending_datamaps().unwrap(), 2);
+
+        let objs_phase2 = session.list_objects();
+        let rep_p2 = objs_phase2.iter().find(|o| o.key == "report.bin").unwrap();
+        let fld_p2 = objs_phase2
+            .iter()
+            .find(|o| o.key == "folder_item.bin")
+            .unwrap();
+        assert_eq!(rep_p2.data_map, "autonomi://{\"chunks\":[\"v2-new-chunk\"]}");
+        assert_eq!(rep_p2.batch_offset, 128);
+        assert_eq!(rep_p2.file_length, 74);
+        assert_eq!(fld_p2.data_map, "autonomi://{\"chunks\":[\"folder-v2-new\"]}");
+        assert_eq!(fld_p2.batch_offset, 256);
+        assert_eq!(fld_p2.file_length, 240);
+        assert_eq!(session.get_quota_info().pending_uploads, 0);
     }
 }
 
