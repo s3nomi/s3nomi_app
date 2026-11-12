@@ -208,7 +208,7 @@ class _FluentShellState extends State<FluentShell> {
                           index: _inspectingItem != null ? 1 : 0,
                           children: [
                             BucketExplorerView(
-                              key: ValueKey('explorer_${_selectedBucket}_$_connectionRevision'),
+                              key: ValueKey('explorer_$_connectionRevision'),
                               session: widget.session,
                               isActive: _inspectingItem == null && _currentIndex == 1,
                               selectedBucket: _selectedBucket.isNotEmpty ? _selectedBucket : null,

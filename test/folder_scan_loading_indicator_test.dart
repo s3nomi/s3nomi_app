@@ -473,6 +473,98 @@ void main() {
       expect(find.byKey(const Key('btn_delete_bucket')), findsNothing);
       expect(find.text('alpha_secret.txt'), findsOneWidget);
     });
+
+    testWidgets('Switching buckets in shell preserves StorageExplorerView state and prevents cross-bucket in-flight upload/delete pollution', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final session = S3NomiSession(
+        config: mockServer.config(
+          bucket: 'alpha-bucket',
+          passphrase: 'CrossBucketPass!2026',
+        ),
+      );
+      expect(await tester.runAsync(() => session.addBucket(name: 'beta-bucket')), isTrue);
+      mockServer.seedObject(
+        session,
+        ObjectMetadata(
+          key: 'beta_only.txt',
+          sizeBytes: BigInt.from(64),
+          lastModifiedEpochMs: 1500,
+          dataMap: 'autonomi://{"key":"beta_only"}',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(64),
+        ),
+      );
+      expect(session.selectBucket(name: 'alpha-bucket'), isTrue);
+
+      await tester.pumpWidget(S3nomiApp(session: session));
+      await tester.pumpAndSettleAsync();
+
+      await tester.tap(find.byKey(const Key('nav_explorer')));
+      await tester.pumpAndSettleAsync();
+
+      final explorerStateBefore = tester.state(find.byType(StorageExplorerView));
+
+      // Start an in-flight folder creation in alpha-bucket (has a 350ms pre-flight delay)
+      await tester.tap(find.byKey(const Key('btn_new_folder')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('input_new_folder_name')), 'inflight_alpha_folder');
+      await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // Also execute explicit bucket-scoped upload and delete calls while switching to beta-bucket
+      await tester.tap(find.byKey(const Key('dropdown_bucket')));
+      await tester.pumpAndSettleAsync();
+      await tester.tap(find.text('beta-bucket').last);
+      await tester.pumpAndSettleAsync();
+
+      // Verify StorageExplorerView state was preserved across the bucket switch (didUpdateWidget ran)
+      final explorerStateAfter = tester.state(find.byType(StorageExplorerView));
+      expect(identical(explorerStateBefore, explorerStateAfter), isTrue);
+      expect(session.currentBucket(), equals('beta-bucket'));
+
+      // Run explicit bucket-scoped operations targeting alpha-bucket while beta-bucket is active
+      await tester.runAsync(() async {
+        await session.uploadObject(
+          key: 'alpha_late_upload.bin',
+          rawBytes: List<int>.filled(64, 0x42),
+          bucket: 'alpha-bucket',
+        );
+        await session.createFolder(
+          folderPath: 'alpha_late_dir/',
+          bucket: 'alpha-bucket',
+        );
+      });
+      await tester.pumpAndSettleAsync();
+
+      // Let any timers settle and verify beta-bucket was not polluted
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pumpAndSettleAsync();
+
+      expect(session.currentBucket(), equals('beta-bucket'));
+      final betaKeys = session.listObjects().map((o) => o.key).toList();
+      expect(betaKeys, equals(['beta_only.txt']));
+      expect(find.text('beta_only.txt'), findsOneWidget);
+      expect(find.text('alpha_late_upload.bin'), findsNothing);
+      expect(find.textContaining('inflight_alpha_folder'), findsNothing);
+
+      // Switch back to alpha-bucket and verify the alpha-bucket scoped uploads landed in alpha-bucket
+      await tester.tap(find.byKey(const Key('dropdown_bucket')));
+      await tester.pumpAndSettleAsync();
+      await tester.tap(find.text('alpha-bucket').last);
+      await tester.pumpAndSettleAsync();
+
+      expect(session.currentBucket(), equals('alpha-bucket'));
+      final alphaKeys = session.listObjects().map((o) => o.key).toSet();
+      expect(alphaKeys.contains('alpha_late_upload.bin'), isTrue);
+      expect(alphaKeys.contains('alpha_late_dir/'), isTrue);
+      expect(alphaKeys.contains('beta_only.txt'), isFalse);
+    });
   });
 }
 

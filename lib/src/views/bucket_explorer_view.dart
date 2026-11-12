@@ -213,7 +213,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     if (!oldWidget.isActive && widget.isActive) {
       _restorePendingTriggerFocus();
     }
-    if (widget.selectedBucket != null && widget.selectedBucket != _selectedBucket) {
+    final nextBucket = widget.selectedBucket ?? widget.session.currentBucket();
+    if (nextBucket.isNotEmpty && nextBucket != _selectedBucket) {
       for (final cancel in List<VoidCallback>.from(_activeTransferCancels)) {
         cancel();
       }
@@ -229,14 +230,14 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       _deletingFolders.clear();
       _scanningFolders.clear();
       _inFlightDownloadKeys.clear();
-      if (widget.selectedBucket!.isNotEmpty &&
-          widget.session.currentBucket() != widget.selectedBucket!) {
-        widget.session.selectBucket(name: widget.selectedBucket!);
+      if (widget.session.currentBucket() != nextBucket) {
+        widget.session.selectBucket(name: nextBucket);
       }
-      _selectedBucket = widget.selectedBucket!;
+      _selectedBucket = nextBucket;
       _currentPrefix = '';
       _focusedFolderPrefix = null;
       _focusedObjectKey = null;
+      _syncGeneration++;
       _syncInProgress = false;
       _gatewaySyncError = null;
       _loadStateFromRust();
@@ -480,7 +481,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       for (final item in page) {
         if (item.key.startsWith(normalizedPrefix) ||
             item.key == normalizedPrefix) {
-          widget.session.addObject(item: item);
+          widget.session.addObject(item: item, bucket: expectedBucket);
         }
       }
     }
@@ -646,6 +647,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       final meta = await widget.session.uploadObject(
         key: cleanPath,
         rawBytes: Uint8List(0),
+        bucket: initialBucket,
       );
 
       if (meta.dataMap.isEmpty) {
@@ -777,9 +779,15 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       }
 
       if (keysToDelete.isEmpty) {
-        await widget.session.deleteFolderRemote(folderPrefix: normalizedPrefix);
+        await widget.session.deleteFolderRemote(
+          folderPrefix: normalizedPrefix,
+          bucket: initialBucket,
+        );
         if (!mounted || widget.session.currentBucket() != initialBucket) return;
-        final removed = widget.session.removeLocalFolder(folderPrefix: normalizedPrefix);
+        final removed = widget.session.removeLocalFolder(
+          folderPrefix: normalizedPrefix,
+          bucket: initialBucket,
+        );
         totalRemoved = removed.toInt();
         deleteItem.deletedFiles = 1;
         deleteItem.progress = 1.0;
@@ -798,9 +806,15 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           final shortName = currentKey.substring(currentKey.lastIndexOf('/') + 1);
           deleteItem.currentFileName = shortName.isNotEmpty ? shortName : currentKey;
 
-          await widget.session.deleteRemoteObjects(keys: chunk);
+          await widget.session.deleteRemoteObjects(
+            keys: chunk,
+            bucket: initialBucket,
+          );
           if (!mounted || widget.session.currentBucket() != initialBucket) break;
-          final removed = (widget.session.removeLocalObjects(keys: chunk)).toInt();
+          final removed = (widget.session.removeLocalObjects(
+            keys: chunk,
+            bucket: initialBucket,
+          )).toInt();
           totalRemoved += removed;
 
           deleteItem.deletedFiles = end;
@@ -820,9 +834,17 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
         if (mounted && widget.session.currentBucket() == initialBucket) {
           // Clean up any remaining folder marker
-          await widget.session.deleteFolderRemote(folderPrefix: normalizedPrefix);
+          await widget.session.deleteFolderRemote(
+            folderPrefix: normalizedPrefix,
+            bucket: initialBucket,
+          );
           if (mounted && widget.session.currentBucket() == initialBucket) {
-            final leftover = widget.session.removeLocalFolder(folderPrefix: normalizedPrefix).toInt();
+            final leftover = widget.session
+                .removeLocalFolder(
+                  folderPrefix: normalizedPrefix,
+                  bucket: initialBucket,
+                )
+                .toInt();
             totalRemoved += leftover;
           }
         }
@@ -843,17 +865,19 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         });
         _loadStateFromRust();
 
-        final itemsCount = totalRemoved > 0 ? totalRemoved : totalCount;
-        AppAccessibility.announce(context, l10n.folderAndItemsDeletedAnnouncement(folderPrefix, itemsCount));
-        final messenger = ScaffoldMessenger.maybeOf(context);
-        messenger?.hideCurrentSnackBar();
-        messenger?.showSnackBar(
-          SnackBar(
-            key: const Key('snackbar_folder_deleted'),
-            content: Text(l10n.folderDeletedSnackbar(folderPrefix, itemsCount)),
-            backgroundColor: Colors.orange,
-          ),
-        );
+        if (widget.session.currentBucket() == initialBucket) {
+          final itemsCount = totalRemoved > 0 ? totalRemoved : totalCount;
+          AppAccessibility.announce(context, l10n.folderAndItemsDeletedAnnouncement(folderPrefix, itemsCount));
+          final messenger = ScaffoldMessenger.maybeOf(context);
+          messenger?.hideCurrentSnackBar();
+          messenger?.showSnackBar(
+            SnackBar(
+              key: const Key('snackbar_folder_deleted'),
+              content: Text(l10n.folderDeletedSnackbar(folderPrefix, itemsCount)),
+              backgroundColor: Colors.orange,
+            ),
+          );
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -878,11 +902,12 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
   void _showUploadDialog() {
     _lastTriggerFocusNode = _fabUploadFocusNode;
+    final dialogBucket = _selectedBucket;
     showDialog(
       context: context,
       builder: (ctx) => UploadDialog(
         session: widget.session,
-        bucket: _selectedBucket,
+        bucket: dialogBucket,
         prefix: _currentPrefix,
         returnFocusNode: _fabUploadFocusNode,
         onUploaded: (newItem) {
@@ -891,7 +916,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             if (mounted) {
               AppAccessibility.announce(
                 context,
-                context.l10n.objectUploadedToBucketAnnouncement(newItem.key, _selectedBucket),
+                context.l10n.objectUploadedToBucketAnnouncement(newItem.key, dialogBucket),
               );
             }
           } catch (e) {
@@ -913,42 +938,60 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     });
   }
 
-  Future<ObjectMetadata> _uploadBytes(String targetKey, Uint8List rawBytes, {bool? isSync}) async {
+  Future<ObjectMetadata> _uploadBytes(
+    String targetKey,
+    Uint8List rawBytes, {
+    bool? isSync,
+    String? bucket,
+  }) async {
     validateObjectKey(key: targetKey);
     if (isSync != null) {
       return await widget.session.uploadObjectMode(
         key: targetKey,
         rawBytes: rawBytes,
         isSync: isSync,
+        bucket: bucket,
       );
     }
     return await widget.session.uploadObject(
       key: targetKey,
       rawBytes: rawBytes,
+      bucket: bucket,
     );
   }
 
-  Future<ObjectMetadata> _uploadFile(String targetKey, String filePath, {bool? isSync}) async {
+  Future<ObjectMetadata> _uploadFile(
+    String targetKey,
+    String filePath, {
+    bool? isSync,
+    String? bucket,
+  }) async {
     validateObjectKey(key: targetKey);
     if (isSync != null) {
       return await widget.session.uploadFileFromPathMode(
         key: targetKey,
         filePath: filePath,
         isSync: isSync,
+        bucket: bucket,
       );
     }
     return await widget.session.uploadFileFromPath(
       key: targetKey,
       filePath: filePath,
+      bucket: bucket,
     );
   }
 
-  Future<int> _uploadDirectoryRecursive(String dirPath, String baseDirName) async {
+  Future<int> _uploadDirectoryRecursive(
+    String dirPath,
+    String baseDirName, {
+    String? bucket,
+  }) async {
     final dir = Directory(dirPath);
     if (!dir.existsSync()) return 0;
 
     final rootFolderKey = '$_currentPrefix$baseDirName/';
-    final initialBucket = widget.session.currentBucket();
+    final initialBucket = bucket ?? widget.session.currentBucket();
 
     // Prevent concurrent duplicate uploads of the same target folder.
     if (_scanningFolders.contains(rootFolderKey) ||
@@ -1045,7 +1088,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
     // If completely empty directory (0 files anywhere)
     if (fileKeys.isEmpty) {
-      await widget.session.createFolder(folderPath: rootFolderKey);
+      await widget.session.createFolder(
+        folderPath: rootFolderKey,
+        bucket: initialBucket,
+      );
       _loadStateFromRust(syncGateway: false);
       return 0;
     }
@@ -1113,7 +1159,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         fileLength: BigInt.from(msg['fileLength'] as int),
       );
       uploadedCount++;
-      widget.session.addObject(item: meta);
+      widget.session.addObject(item: meta, bucket: initialBucket);
       updateFolderProgress(fileKey, datamap);
     }
 
@@ -1280,6 +1326,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                             batchOffset: BigInt.from((entry['batchOffset'] as int?) ?? 0),
                             fileLength: BigInt.from((entry['fileLength'] as int?) ?? 0),
                           ),
+                          bucket: initialBucket,
                         );
                       }
                     }
@@ -1334,7 +1381,12 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           if (!mounted || widget.session.currentBucket() != initialBucket) break;
 
           try {
-            final meta = await _uploadFile(fileKey, filePath, isSync: !_fastMode);
+            final meta = await _uploadFile(
+              fileKey,
+              filePath,
+              isSync: !_fastMode,
+              bucket: initialBucket,
+            );
             if (!mounted || widget.session.currentBucket() != initialBucket) break;
             uploadedCount++;
             consecutiveErrors = 0;
@@ -1367,7 +1419,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         if (mounted && widget.session.currentBucket() == initialBucket) {
           for (final emptyKey in emptyFolderKeys) {
             try {
-              await widget.session.createFolder(folderPath: emptyKey);
+              await widget.session.createFolder(
+                folderPath: emptyKey,
+                bucket: initialBucket,
+              );
             } catch (_) {}
           }
         }
@@ -1440,11 +1495,21 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         if (!mounted || widget.session.currentBucket() != initialBucket) break;
         final targetKey = '$initialPrefix${file.name}';
         if (file.path != null && file.path!.isNotEmpty) {
-          await _uploadFile(targetKey, file.path!, isSync: !_fastMode);
+          await _uploadFile(
+            targetKey,
+            file.path!,
+            isSync: !_fastMode,
+            bucket: initialBucket,
+          );
         } else {
           final bytes = await file.xFile.readAsBytes();
           if (!mounted || widget.session.currentBucket() != initialBucket) break;
-          await _uploadBytes(targetKey, bytes, isSync: !_fastMode);
+          await _uploadBytes(
+            targetKey,
+            bytes,
+            isSync: !_fastMode,
+            bucket: initialBucket,
+          );
         }
         count++;
         _loadStateFromRust(syncGateway: false);
@@ -1498,7 +1563,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
       final segs = dir.uri.pathSegments.where((s) => s.isNotEmpty).toList();
       final baseDirName = segs.isNotEmpty ? segs.last : 'folder';
-      final count = await _uploadDirectoryRecursive(dir.path, baseDirName);
+      final count = await _uploadDirectoryRecursive(
+        dir.path,
+        baseDirName,
+        bucket: initialBucket,
+      );
 
       _loadStateFromRust();
       if (mounted && count > 0) {
@@ -2363,15 +2432,19 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
   Future<void> _deleteObject(String objectKey) async {
     if (objectKey.trim().isEmpty) return;
+    final initialBucket = widget.session.currentBucket();
     try {
-      final deleted = await widget.session.removeObject(key: objectKey);
+      final deleted = await widget.session.removeObject(
+        key: objectKey,
+        bucket: initialBucket,
+      );
       if (deleted) {
         _loadStateFromRust();
-        if (mounted) {
+        if (mounted && widget.session.currentBucket() == initialBucket) {
           final l10n = context.l10n;
           AppAccessibility.announce(
             context,
-            l10n.objectRemovedFromBucketAnnouncement(objectKey, _selectedBucket),
+            l10n.objectRemovedFromBucketAnnouncement(objectKey, initialBucket),
           );
           final messenger = ScaffoldMessenger.maybeOf(context);
           messenger?.hideCurrentSnackBar();
@@ -3203,16 +3276,30 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                           final dir = Directory(xfile.path);
                           final segs = dir.uri.pathSegments.where((s) => s.isNotEmpty).toList();
                           final baseDirName = segs.isNotEmpty ? segs.last : 'folder';
-                          final count = await _uploadDirectoryRecursive(dir.path, baseDirName);
+                          final count = await _uploadDirectoryRecursive(
+                            dir.path,
+                            baseDirName,
+                            bucket: initialBucket,
+                          );
                           uploadedCount += count;
                         } else {
                           final targetKey = '$initialPrefix${xfile.name}';
                           if (xfile.path.isNotEmpty && File(xfile.path).existsSync()) {
-                            await _uploadFile(targetKey, xfile.path, isSync: !_fastMode);
+                            await _uploadFile(
+                              targetKey,
+                              xfile.path,
+                              isSync: !_fastMode,
+                              bucket: initialBucket,
+                            );
                           } else {
                             final bytes = await xfile.readAsBytes();
                             if (!mounted || widget.session.currentBucket() != initialBucket) break;
-                            await _uploadBytes(targetKey, bytes, isSync: !_fastMode);
+                            await _uploadBytes(
+                              targetKey,
+                              bytes,
+                              isSync: !_fastMode,
+                              bucket: initialBucket,
+                            );
                           }
                           uploadedCount++;
                           _loadStateFromRust(syncGateway: false);

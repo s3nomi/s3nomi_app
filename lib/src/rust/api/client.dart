@@ -128,7 +128,7 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   Future<bool> addBucket({required String name});
 
-  void addObject({required ObjectMetadata item});
+  void addObject({required ObjectMetadata item, String? bucket});
 
   /// Local-state phase; fast, so the write lock is held briefly.
   /// Returns the number of objects updated.
@@ -144,23 +144,29 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// Starts a streamed object sync: resets the set of keys seen remotely.
   void beginObjectSync();
 
-  Future<bool> createFolder({required String folderPath});
+  Future<bool> createFolder({required String folderPath, String? bucket});
 
   String currentBucket();
 
   Future<bool> deleteBucket({required String name});
 
   /// Convenience wrapper running both folder-delete phases back to back on a worker thread.
-  Future<BigInt> deleteFolder({required String folderPrefix});
+  Future<BigInt> deleteFolder({required String folderPrefix, String? bucket});
 
   /// Network phase of a folder delete. Takes `&self` so flutter_rust_bridge only
   /// holds a shared read lock while HTTP requests are in flight.
-  Future<void> deleteFolderRemote({required String folderPrefix});
+  Future<void> deleteFolderRemote({
+    required String folderPrefix,
+    String? bucket,
+  });
 
   /// Network phase of a batch delete. Takes `&self` so flutter_rust_bridge only
   /// holds a shared read lock while HTTP requests are in flight, keeping other
   /// session reads (theme, listings) responsive.
-  Future<void> deleteRemoteObjects({required List<String> keys});
+  Future<void> deleteRemoteObjects({
+    required List<String> keys,
+    String? bucket,
+  });
 
   /// Returns the session's 256-bit vault encryption key derived once in Rust.
   U8Array32 deriveVaultKey();
@@ -229,12 +235,12 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   /// Local-state phase of a folder delete; fast, so the write lock is held briefly.
   /// Returns the number of local objects removed.
-  BigInt removeLocalFolder({required String folderPrefix});
+  BigInt removeLocalFolder({required String folderPrefix, String? bucket});
 
   /// Local-state phase of a batch delete; fast, so the write lock is held briefly.
-  BigInt removeLocalObjects({required List<String> keys});
+  BigInt removeLocalObjects({required List<String> keys, String? bucket});
 
-  Future<bool> removeObject({required String key});
+  Future<bool> removeObject({required String key, String? bucket});
 
   AppScreenMode resolveScreenLayout({required double widthDp});
 
@@ -264,39 +270,46 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   Future<ObjectMetadata> uploadFileFromPath({
     required String key,
     required String filePath,
+    String? bucket,
   });
 
   Future<ObjectMetadata> uploadFileFromPathMode({
     required String key,
     required String filePath,
     required bool isSync,
+    String? bucket,
   });
 
   Future<ObjectMetadata> uploadObject({
     required String key,
     required List<int> rawBytes,
+    String? bucket,
   });
 
   Future<ObjectMetadata> uploadObjectMode({
     required String key,
     required List<int> rawBytes,
     required bool isSync,
+    String? bucket,
   });
 
   Future<ObjectMetadata> uploadObjectSync({
     required String key,
     required List<int> rawBytes,
+    String? bucket,
   });
 
   Future<ObjectMetadata> uploadPayload({
     required String key,
     required S3NomiPayload payload,
+    String? bucket,
   });
 
   Future<ObjectMetadata> uploadPayloadMode({
     required String key,
     required S3NomiPayload payload,
     required bool isSync,
+    String? bucket,
   });
 
   /// Verifies S3 credentials (`access_key` + `secret_key`) via a SigV4-authenticated

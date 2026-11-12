@@ -148,6 +148,7 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
           key: key,
           filePath: path,
           isSync: !args.isFastMode,
+          bucket: args.bucket,
         );
         uploadedCount++;
         consecutiveErrors = 0;
@@ -200,7 +201,10 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
     for (final emptyKey in args.emptyFolderKeys) {
       try {
         final cleanEmptyKey = emptyKey.endsWith('/') ? emptyKey : '$emptyKey/';
-        if (await session.createFolder(folderPath: cleanEmptyKey)) {
+        if (await session.createFolder(
+          folderPath: cleanEmptyKey,
+          bucket: args.bucket,
+        )) {
           final matches = session.listObjects().where((o) => o.key == cleanEmptyKey);
           if (matches.isNotEmpty) {
             final meta = matches.first;

@@ -179,6 +179,7 @@ abstract class RustLibApi extends BaseApi {
   void crateApiClientS3NomiSessionAddObject({
     required S3NomiSession that,
     required ObjectMetadata item,
+    String? bucket,
   });
 
   BigInt crateApiClientS3NomiSessionApplyDatamapUpdates({
@@ -203,6 +204,7 @@ abstract class RustLibApi extends BaseApi {
   Future<bool> crateApiClientS3NomiSessionCreateFolder({
     required S3NomiSession that,
     required String folderPath,
+    String? bucket,
   });
 
   String crateApiClientS3NomiSessionCurrentBucket({
@@ -217,16 +219,19 @@ abstract class RustLibApi extends BaseApi {
   Future<BigInt> crateApiClientS3NomiSessionDeleteFolder({
     required S3NomiSession that,
     required String folderPrefix,
+    String? bucket,
   });
 
   Future<void> crateApiClientS3NomiSessionDeleteFolderRemote({
     required S3NomiSession that,
     required String folderPrefix,
+    String? bucket,
   });
 
   Future<void> crateApiClientS3NomiSessionDeleteRemoteObjects({
     required S3NomiSession that,
     required List<String> keys,
+    String? bucket,
   });
 
   U8Array32 crateApiClientS3NomiSessionDeriveVaultKey({
@@ -329,16 +334,19 @@ abstract class RustLibApi extends BaseApi {
   BigInt crateApiClientS3NomiSessionRemoveLocalFolder({
     required S3NomiSession that,
     required String folderPrefix,
+    String? bucket,
   });
 
   BigInt crateApiClientS3NomiSessionRemoveLocalObjects({
     required S3NomiSession that,
     required List<String> keys,
+    String? bucket,
   });
 
   Future<bool> crateApiClientS3NomiSessionRemoveObject({
     required S3NomiSession that,
     required String key,
+    String? bucket,
   });
 
   AppScreenMode crateApiClientS3NomiSessionResolveScreenLayout({
@@ -404,6 +412,7 @@ abstract class RustLibApi extends BaseApi {
     required S3NomiSession that,
     required String key,
     required String filePath,
+    String? bucket,
   });
 
   Future<ObjectMetadata> crateApiClientS3NomiSessionUploadFileFromPathMode({
@@ -411,12 +420,14 @@ abstract class RustLibApi extends BaseApi {
     required String key,
     required String filePath,
     required bool isSync,
+    String? bucket,
   });
 
   Future<ObjectMetadata> crateApiClientS3NomiSessionUploadObject({
     required S3NomiSession that,
     required String key,
     required List<int> rawBytes,
+    String? bucket,
   });
 
   Future<ObjectMetadata> crateApiClientS3NomiSessionUploadObjectMode({
@@ -424,18 +435,21 @@ abstract class RustLibApi extends BaseApi {
     required String key,
     required List<int> rawBytes,
     required bool isSync,
+    String? bucket,
   });
 
   Future<ObjectMetadata> crateApiClientS3NomiSessionUploadObjectSync({
     required S3NomiSession that,
     required String key,
     required List<int> rawBytes,
+    String? bucket,
   });
 
   Future<ObjectMetadata> crateApiClientS3NomiSessionUploadPayload({
     required S3NomiSession that,
     required String key,
     required S3NomiPayload payload,
+    String? bucket,
   });
 
   Future<ObjectMetadata> crateApiClientS3NomiSessionUploadPayloadMode({
@@ -443,6 +457,7 @@ abstract class RustLibApi extends BaseApi {
     required String key,
     required S3NomiPayload payload,
     required bool isSync,
+    String? bucket,
   });
 
   Future<ConnectionStatus> crateApiClientS3NomiSessionVerifyAndConnect({
@@ -1315,6 +1330,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void crateApiClientS3NomiSessionAddObject({
     required S3NomiSession that,
     required ObjectMetadata item,
+    String? bucket,
   }) {
     return handler.executeSync(
       SyncTask(
@@ -1325,6 +1341,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_box_autoadd_object_metadata(item, serializer);
+          sse_encode_opt_String(bucket, serializer);
           return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 23)!;
         },
         codec: SseCodec(
@@ -1332,7 +1349,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: null,
         ),
         constMeta: kCrateApiClientS3NomiSessionAddObjectConstMeta,
-        argValues: [that, item],
+        argValues: [that, item, bucket],
         apiImpl: this,
       ),
     );
@@ -1341,7 +1358,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiClientS3NomiSessionAddObjectConstMeta =>
       const TaskConstMeta(
         debugName: "S3NomiSession_add_object",
-        argNames: ["that", "item"],
+        argNames: ["that", "item", "bucket"],
       );
 
   @override
@@ -1478,6 +1495,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   Future<bool> crateApiClientS3NomiSessionCreateFolder({
     required S3NomiSession that,
     required String folderPath,
+    String? bucket,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1488,6 +1506,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_String(folderPath, serializer);
+          sse_encode_opt_String(bucket, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1500,7 +1519,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiClientS3NomiSessionCreateFolderConstMeta,
-        argValues: [that, folderPath],
+        argValues: [that, folderPath, bucket],
         apiImpl: this,
       ),
     );
@@ -1509,7 +1528,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiClientS3NomiSessionCreateFolderConstMeta =>
       const TaskConstMeta(
         debugName: "S3NomiSession_create_folder",
-        argNames: ["that", "folderPath"],
+        argNames: ["that", "folderPath", "bucket"],
       );
 
   @override
@@ -1585,6 +1604,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   Future<BigInt> crateApiClientS3NomiSessionDeleteFolder({
     required S3NomiSession that,
     required String folderPrefix,
+    String? bucket,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1595,6 +1615,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_String(folderPrefix, serializer);
+          sse_encode_opt_String(bucket, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1607,7 +1628,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiClientS3NomiSessionDeleteFolderConstMeta,
-        argValues: [that, folderPrefix],
+        argValues: [that, folderPrefix, bucket],
         apiImpl: this,
       ),
     );
@@ -1616,13 +1637,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiClientS3NomiSessionDeleteFolderConstMeta =>
       const TaskConstMeta(
         debugName: "S3NomiSession_delete_folder",
-        argNames: ["that", "folderPrefix"],
+        argNames: ["that", "folderPrefix", "bucket"],
       );
 
   @override
   Future<void> crateApiClientS3NomiSessionDeleteFolderRemote({
     required S3NomiSession that,
     required String folderPrefix,
+    String? bucket,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1633,6 +1655,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_String(folderPrefix, serializer);
+          sse_encode_opt_String(bucket, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1645,7 +1668,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiClientS3NomiSessionDeleteFolderRemoteConstMeta,
-        argValues: [that, folderPrefix],
+        argValues: [that, folderPrefix, bucket],
         apiImpl: this,
       ),
     );
@@ -1654,13 +1677,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiClientS3NomiSessionDeleteFolderRemoteConstMeta =>
       const TaskConstMeta(
         debugName: "S3NomiSession_delete_folder_remote",
-        argNames: ["that", "folderPrefix"],
+        argNames: ["that", "folderPrefix", "bucket"],
       );
 
   @override
   Future<void> crateApiClientS3NomiSessionDeleteRemoteObjects({
     required S3NomiSession that,
     required List<String> keys,
+    String? bucket,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1671,6 +1695,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_list_String(keys, serializer);
+          sse_encode_opt_String(bucket, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1683,7 +1708,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiClientS3NomiSessionDeleteRemoteObjectsConstMeta,
-        argValues: [that, keys],
+        argValues: [that, keys, bucket],
         apiImpl: this,
       ),
     );
@@ -1692,7 +1717,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiClientS3NomiSessionDeleteRemoteObjectsConstMeta =>
       const TaskConstMeta(
         debugName: "S3NomiSession_delete_remote_objects",
-        argNames: ["that", "keys"],
+        argNames: ["that", "keys", "bucket"],
       );
 
   @override
@@ -2455,6 +2480,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   BigInt crateApiClientS3NomiSessionRemoveLocalFolder({
     required S3NomiSession that,
     required String folderPrefix,
+    String? bucket,
   }) {
     return handler.executeSync(
       SyncTask(
@@ -2465,6 +2491,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_String(folderPrefix, serializer);
+          sse_encode_opt_String(bucket, serializer);
           return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 57)!;
         },
         codec: SseCodec(
@@ -2472,7 +2499,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: null,
         ),
         constMeta: kCrateApiClientS3NomiSessionRemoveLocalFolderConstMeta,
-        argValues: [that, folderPrefix],
+        argValues: [that, folderPrefix, bucket],
         apiImpl: this,
       ),
     );
@@ -2481,13 +2508,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiClientS3NomiSessionRemoveLocalFolderConstMeta =>
       const TaskConstMeta(
         debugName: "S3NomiSession_remove_local_folder",
-        argNames: ["that", "folderPrefix"],
+        argNames: ["that", "folderPrefix", "bucket"],
       );
 
   @override
   BigInt crateApiClientS3NomiSessionRemoveLocalObjects({
     required S3NomiSession that,
     required List<String> keys,
+    String? bucket,
   }) {
     return handler.executeSync(
       SyncTask(
@@ -2498,6 +2526,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_list_String(keys, serializer);
+          sse_encode_opt_String(bucket, serializer);
           return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 58)!;
         },
         codec: SseCodec(
@@ -2505,7 +2534,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: null,
         ),
         constMeta: kCrateApiClientS3NomiSessionRemoveLocalObjectsConstMeta,
-        argValues: [that, keys],
+        argValues: [that, keys, bucket],
         apiImpl: this,
       ),
     );
@@ -2514,13 +2543,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiClientS3NomiSessionRemoveLocalObjectsConstMeta =>
       const TaskConstMeta(
         debugName: "S3NomiSession_remove_local_objects",
-        argNames: ["that", "keys"],
+        argNames: ["that", "keys", "bucket"],
       );
 
   @override
   Future<bool> crateApiClientS3NomiSessionRemoveObject({
     required S3NomiSession that,
     required String key,
+    String? bucket,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -2531,6 +2561,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_String(key, serializer);
+          sse_encode_opt_String(bucket, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -2543,7 +2574,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiClientS3NomiSessionRemoveObjectConstMeta,
-        argValues: [that, key],
+        argValues: [that, key, bucket],
         apiImpl: this,
       ),
     );
@@ -2552,7 +2583,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiClientS3NomiSessionRemoveObjectConstMeta =>
       const TaskConstMeta(
         debugName: "S3NomiSession_remove_object",
-        argNames: ["that", "key"],
+        argNames: ["that", "key", "bucket"],
       );
 
   @override
@@ -2958,6 +2989,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required S3NomiSession that,
     required String key,
     required String filePath,
+    String? bucket,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -2969,6 +3001,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
           sse_encode_String(key, serializer);
           sse_encode_String(filePath, serializer);
+          sse_encode_opt_String(bucket, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -2981,7 +3014,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiClientS3NomiSessionUploadFileFromPathConstMeta,
-        argValues: [that, key, filePath],
+        argValues: [that, key, filePath, bucket],
         apiImpl: this,
       ),
     );
@@ -2990,7 +3023,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiClientS3NomiSessionUploadFileFromPathConstMeta =>
       const TaskConstMeta(
         debugName: "S3NomiSession_upload_file_from_path",
-        argNames: ["that", "key", "filePath"],
+        argNames: ["that", "key", "filePath", "bucket"],
       );
 
   @override
@@ -2999,6 +3032,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String key,
     required String filePath,
     required bool isSync,
+    String? bucket,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -3011,6 +3045,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(key, serializer);
           sse_encode_String(filePath, serializer);
           sse_encode_bool(isSync, serializer);
+          sse_encode_opt_String(bucket, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -3023,7 +3058,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiClientS3NomiSessionUploadFileFromPathModeConstMeta,
-        argValues: [that, key, filePath, isSync],
+        argValues: [that, key, filePath, isSync, bucket],
         apiImpl: this,
       ),
     );
@@ -3033,7 +3068,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   get kCrateApiClientS3NomiSessionUploadFileFromPathModeConstMeta =>
       const TaskConstMeta(
         debugName: "S3NomiSession_upload_file_from_path_mode",
-        argNames: ["that", "key", "filePath", "isSync"],
+        argNames: ["that", "key", "filePath", "isSync", "bucket"],
       );
 
   @override
@@ -3041,6 +3076,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required S3NomiSession that,
     required String key,
     required List<int> rawBytes,
+    String? bucket,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -3052,6 +3088,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
           sse_encode_String(key, serializer);
           sse_encode_list_prim_u_8_loose(rawBytes, serializer);
+          sse_encode_opt_String(bucket, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -3064,7 +3101,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiClientS3NomiSessionUploadObjectConstMeta,
-        argValues: [that, key, rawBytes],
+        argValues: [that, key, rawBytes, bucket],
         apiImpl: this,
       ),
     );
@@ -3073,7 +3110,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiClientS3NomiSessionUploadObjectConstMeta =>
       const TaskConstMeta(
         debugName: "S3NomiSession_upload_object",
-        argNames: ["that", "key", "rawBytes"],
+        argNames: ["that", "key", "rawBytes", "bucket"],
       );
 
   @override
@@ -3082,6 +3119,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String key,
     required List<int> rawBytes,
     required bool isSync,
+    String? bucket,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -3094,6 +3132,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(key, serializer);
           sse_encode_list_prim_u_8_loose(rawBytes, serializer);
           sse_encode_bool(isSync, serializer);
+          sse_encode_opt_String(bucket, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -3106,7 +3145,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiClientS3NomiSessionUploadObjectModeConstMeta,
-        argValues: [that, key, rawBytes, isSync],
+        argValues: [that, key, rawBytes, isSync, bucket],
         apiImpl: this,
       ),
     );
@@ -3115,7 +3154,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiClientS3NomiSessionUploadObjectModeConstMeta =>
       const TaskConstMeta(
         debugName: "S3NomiSession_upload_object_mode",
-        argNames: ["that", "key", "rawBytes", "isSync"],
+        argNames: ["that", "key", "rawBytes", "isSync", "bucket"],
       );
 
   @override
@@ -3123,6 +3162,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required S3NomiSession that,
     required String key,
     required List<int> rawBytes,
+    String? bucket,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -3134,6 +3174,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
           sse_encode_String(key, serializer);
           sse_encode_list_prim_u_8_loose(rawBytes, serializer);
+          sse_encode_opt_String(bucket, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -3146,7 +3187,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiClientS3NomiSessionUploadObjectSyncConstMeta,
-        argValues: [that, key, rawBytes],
+        argValues: [that, key, rawBytes, bucket],
         apiImpl: this,
       ),
     );
@@ -3155,7 +3196,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiClientS3NomiSessionUploadObjectSyncConstMeta =>
       const TaskConstMeta(
         debugName: "S3NomiSession_upload_object_sync",
-        argNames: ["that", "key", "rawBytes"],
+        argNames: ["that", "key", "rawBytes", "bucket"],
       );
 
   @override
@@ -3163,6 +3204,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required S3NomiSession that,
     required String key,
     required S3NomiPayload payload,
+    String? bucket,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -3177,6 +3219,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             payload,
             serializer,
           );
+          sse_encode_opt_String(bucket, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -3189,7 +3232,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiClientS3NomiSessionUploadPayloadConstMeta,
-        argValues: [that, key, payload],
+        argValues: [that, key, payload, bucket],
         apiImpl: this,
       ),
     );
@@ -3198,7 +3241,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiClientS3NomiSessionUploadPayloadConstMeta =>
       const TaskConstMeta(
         debugName: "S3NomiSession_upload_payload",
-        argNames: ["that", "key", "payload"],
+        argNames: ["that", "key", "payload", "bucket"],
       );
 
   @override
@@ -3207,6 +3250,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String key,
     required S3NomiPayload payload,
     required bool isSync,
+    String? bucket,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -3222,6 +3266,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_bool(isSync, serializer);
+          sse_encode_opt_String(bucket, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -3234,7 +3279,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiClientS3NomiSessionUploadPayloadModeConstMeta,
-        argValues: [that, key, payload, isSync],
+        argValues: [that, key, payload, isSync, bucket],
         apiImpl: this,
       ),
     );
@@ -3243,7 +3288,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiClientS3NomiSessionUploadPayloadModeConstMeta =>
       const TaskConstMeta(
         debugName: "S3NomiSession_upload_payload_mode",
-        argNames: ["that", "key", "payload", "isSync"],
+        argNames: ["that", "key", "payload", "isSync", "bucket"],
       );
 
   @override
@@ -6546,8 +6591,12 @@ class S3NomiSessionImpl extends RustOpaque implements S3NomiSession {
   Future<bool> addBucket({required String name}) => RustLib.instance.api
       .crateApiClientS3NomiSessionAddBucket(that: this, name: name);
 
-  void addObject({required ObjectMetadata item}) => RustLib.instance.api
-      .crateApiClientS3NomiSessionAddObject(that: this, item: item);
+  void addObject({required ObjectMetadata item, String? bucket}) =>
+      RustLib.instance.api.crateApiClientS3NomiSessionAddObject(
+        that: this,
+        item: item,
+        bucket: bucket,
+      );
 
   /// Local-state phase; fast, so the write lock is held briefly.
   /// Returns the number of objects updated.
@@ -6575,10 +6624,11 @@ class S3NomiSessionImpl extends RustOpaque implements S3NomiSession {
   void beginObjectSync() => RustLib.instance.api
       .crateApiClientS3NomiSessionBeginObjectSync(that: this);
 
-  Future<bool> createFolder({required String folderPath}) =>
+  Future<bool> createFolder({required String folderPath, String? bucket}) =>
       RustLib.instance.api.crateApiClientS3NomiSessionCreateFolder(
         that: this,
         folderPath: folderPath,
+        bucket: bucket,
       );
 
   String currentBucket() =>
@@ -6588,27 +6638,35 @@ class S3NomiSessionImpl extends RustOpaque implements S3NomiSession {
       .crateApiClientS3NomiSessionDeleteBucket(that: this, name: name);
 
   /// Convenience wrapper running both folder-delete phases back to back on a worker thread.
-  Future<BigInt> deleteFolder({required String folderPrefix}) =>
+  Future<BigInt> deleteFolder({required String folderPrefix, String? bucket}) =>
       RustLib.instance.api.crateApiClientS3NomiSessionDeleteFolder(
         that: this,
         folderPrefix: folderPrefix,
+        bucket: bucket,
       );
 
   /// Network phase of a folder delete. Takes `&self` so flutter_rust_bridge only
   /// holds a shared read lock while HTTP requests are in flight.
-  Future<void> deleteFolderRemote({required String folderPrefix}) =>
-      RustLib.instance.api.crateApiClientS3NomiSessionDeleteFolderRemote(
-        that: this,
-        folderPrefix: folderPrefix,
-      );
+  Future<void> deleteFolderRemote({
+    required String folderPrefix,
+    String? bucket,
+  }) => RustLib.instance.api.crateApiClientS3NomiSessionDeleteFolderRemote(
+    that: this,
+    folderPrefix: folderPrefix,
+    bucket: bucket,
+  );
 
   /// Network phase of a batch delete. Takes `&self` so flutter_rust_bridge only
   /// holds a shared read lock while HTTP requests are in flight, keeping other
   /// session reads (theme, listings) responsive.
-  Future<void> deleteRemoteObjects({required List<String> keys}) => RustLib
-      .instance
-      .api
-      .crateApiClientS3NomiSessionDeleteRemoteObjects(that: this, keys: keys);
+  Future<void> deleteRemoteObjects({
+    required List<String> keys,
+    String? bucket,
+  }) => RustLib.instance.api.crateApiClientS3NomiSessionDeleteRemoteObjects(
+    that: this,
+    keys: keys,
+    bucket: bucket,
+  );
 
   /// Returns the session's 256-bit vault encryption key derived once in Rust.
   U8Array32 deriveVaultKey() => RustLib.instance.api
@@ -6716,20 +6774,27 @@ class S3NomiSessionImpl extends RustOpaque implements S3NomiSession {
 
   /// Local-state phase of a folder delete; fast, so the write lock is held briefly.
   /// Returns the number of local objects removed.
-  BigInt removeLocalFolder({required String folderPrefix}) =>
+  BigInt removeLocalFolder({required String folderPrefix, String? bucket}) =>
       RustLib.instance.api.crateApiClientS3NomiSessionRemoveLocalFolder(
         that: this,
         folderPrefix: folderPrefix,
+        bucket: bucket,
       );
 
   /// Local-state phase of a batch delete; fast, so the write lock is held briefly.
-  BigInt removeLocalObjects({required List<String> keys}) => RustLib
-      .instance
-      .api
-      .crateApiClientS3NomiSessionRemoveLocalObjects(that: this, keys: keys);
+  BigInt removeLocalObjects({required List<String> keys, String? bucket}) =>
+      RustLib.instance.api.crateApiClientS3NomiSessionRemoveLocalObjects(
+        that: this,
+        keys: keys,
+        bucket: bucket,
+      );
 
-  Future<bool> removeObject({required String key}) => RustLib.instance.api
-      .crateApiClientS3NomiSessionRemoveObject(that: this, key: key);
+  Future<bool> removeObject({required String key, String? bucket}) =>
+      RustLib.instance.api.crateApiClientS3NomiSessionRemoveObject(
+        that: this,
+        key: key,
+        bucket: bucket,
+      );
 
   AppScreenMode resolveScreenLayout({required double widthDp}) =>
       RustLib.instance.api.crateApiClientS3NomiSessionResolveScreenLayout(
@@ -6782,70 +6847,84 @@ class S3NomiSessionImpl extends RustOpaque implements S3NomiSession {
   Future<ObjectMetadata> uploadFileFromPath({
     required String key,
     required String filePath,
+    String? bucket,
   }) => RustLib.instance.api.crateApiClientS3NomiSessionUploadFileFromPath(
     that: this,
     key: key,
     filePath: filePath,
+    bucket: bucket,
   );
 
   Future<ObjectMetadata> uploadFileFromPathMode({
     required String key,
     required String filePath,
     required bool isSync,
+    String? bucket,
   }) => RustLib.instance.api.crateApiClientS3NomiSessionUploadFileFromPathMode(
     that: this,
     key: key,
     filePath: filePath,
     isSync: isSync,
+    bucket: bucket,
   );
 
   Future<ObjectMetadata> uploadObject({
     required String key,
     required List<int> rawBytes,
+    String? bucket,
   }) => RustLib.instance.api.crateApiClientS3NomiSessionUploadObject(
     that: this,
     key: key,
     rawBytes: rawBytes,
+    bucket: bucket,
   );
 
   Future<ObjectMetadata> uploadObjectMode({
     required String key,
     required List<int> rawBytes,
     required bool isSync,
+    String? bucket,
   }) => RustLib.instance.api.crateApiClientS3NomiSessionUploadObjectMode(
     that: this,
     key: key,
     rawBytes: rawBytes,
     isSync: isSync,
+    bucket: bucket,
   );
 
   Future<ObjectMetadata> uploadObjectSync({
     required String key,
     required List<int> rawBytes,
+    String? bucket,
   }) => RustLib.instance.api.crateApiClientS3NomiSessionUploadObjectSync(
     that: this,
     key: key,
     rawBytes: rawBytes,
+    bucket: bucket,
   );
 
   Future<ObjectMetadata> uploadPayload({
     required String key,
     required S3NomiPayload payload,
+    String? bucket,
   }) => RustLib.instance.api.crateApiClientS3NomiSessionUploadPayload(
     that: this,
     key: key,
     payload: payload,
+    bucket: bucket,
   );
 
   Future<ObjectMetadata> uploadPayloadMode({
     required String key,
     required S3NomiPayload payload,
     required bool isSync,
+    String? bucket,
   }) => RustLib.instance.api.crateApiClientS3NomiSessionUploadPayloadMode(
     that: this,
     key: key,
     payload: payload,
     isSync: isSync,
+    bucket: bucket,
   );
 
   /// Verifies S3 credentials (`access_key` + `secret_key`) via a SigV4-authenticated

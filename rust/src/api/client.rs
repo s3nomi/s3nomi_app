@@ -2064,6 +2064,43 @@ impl S3nomiSession {
         self.config.bucket = self.current_bucket.clone();
     }
 
+    #[flutter_rust_bridge::frb(ignore)]
+    fn resolve_target_bucket(&self, bucket: Option<String>) -> String {
+        bucket
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| self.current_bucket.clone())
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    fn objects_in_bucket(&self, target_bucket: &str) -> Option<&Vec<ObjectMetadata>> {
+        if self.current_bucket == target_bucket {
+            Some(&self.objects)
+        } else {
+            self.bucket_objects.get(target_bucket)
+        }
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    fn objects_in_bucket_mut(&mut self, target_bucket: &str) -> &mut Vec<ObjectMetadata> {
+        if self.current_bucket == target_bucket {
+            &mut self.objects
+        } else {
+            if !target_bucket.is_empty()
+                && validate_bucket_name(target_bucket).is_ok()
+                && !self.deleted_buckets.contains(target_bucket)
+                && !self.buckets.iter().any(|b| b == target_bucket)
+            {
+                self.buckets.push(target_bucket.to_string());
+            }
+            self.bucket_objects
+                .entry(target_bucket.to_string())
+                .or_default()
+        }
+    }
+
     #[flutter_rust_bridge::frb(sync)]
     pub fn is_fast_mode(&self) -> bool {
         self.fast_mode
@@ -2115,7 +2152,17 @@ impl S3nomiSession {
         key: String,
         payload: &crate::api::payload::S3nomiPayload,
     ) -> Result<ObjectMetadata, String> {
-        self.upload_payload_mode(key, payload, !self.fast_mode)
+        self.upload_payload_in_bucket(key, payload, None)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn upload_payload_in_bucket(
+        &mut self,
+        key: String,
+        payload: &crate::api::payload::S3nomiPayload,
+        bucket: Option<String>,
+    ) -> Result<ObjectMetadata, String> {
+        self.upload_payload_mode_in_bucket(key, payload, !self.fast_mode, bucket)
     }
 
     pub fn upload_payload_mode(
@@ -2123,6 +2170,17 @@ impl S3nomiSession {
         key: String,
         payload: &crate::api::payload::S3nomiPayload,
         is_sync: bool,
+    ) -> Result<ObjectMetadata, String> {
+        self.upload_payload_mode_in_bucket(key, payload, is_sync, None)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn upload_payload_mode_in_bucket(
+        &mut self,
+        key: String,
+        payload: &crate::api::payload::S3nomiPayload,
+        is_sync: bool,
+        bucket: Option<String>,
     ) -> Result<ObjectMetadata, String> {
         let clean_key = validate_and_normalize_object_key(&key)?;
         let encrypted_bytes = if clean_key.ends_with('/') {
@@ -2135,7 +2193,7 @@ impl S3nomiSession {
             })?;
             payload.to_envelope_bytes_with_key(**derived_key)?
         };
-        self.upload_payload_internal(clean_key, encrypted_bytes, is_sync)
+        self.upload_payload_internal(clean_key, encrypted_bytes, is_sync, bucket)
     }
 
     pub fn upload_file_from_path(
@@ -2143,7 +2201,17 @@ impl S3nomiSession {
         key: String,
         file_path: String,
     ) -> Result<ObjectMetadata, String> {
-        self.upload_file_from_path_mode(key, file_path, !self.fast_mode)
+        self.upload_file_from_path_in_bucket(key, file_path, None)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn upload_file_from_path_in_bucket(
+        &mut self,
+        key: String,
+        file_path: String,
+        bucket: Option<String>,
+    ) -> Result<ObjectMetadata, String> {
+        self.upload_file_from_path_mode_in_bucket(key, file_path, !self.fast_mode, bucket)
     }
 
     pub fn upload_file_from_path_mode(
@@ -2151,6 +2219,17 @@ impl S3nomiSession {
         key: String,
         file_path: String,
         is_sync: bool,
+    ) -> Result<ObjectMetadata, String> {
+        self.upload_file_from_path_mode_in_bucket(key, file_path, is_sync, None)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn upload_file_from_path_mode_in_bucket(
+        &mut self,
+        key: String,
+        file_path: String,
+        is_sync: bool,
+        bucket: Option<String>,
     ) -> Result<ObjectMetadata, String> {
         let clean_key = validate_and_normalize_object_key(&key)?;
         let payload = crate::api::payload::S3nomiPayload::from_file(&file_path)?;
@@ -2162,7 +2241,7 @@ impl S3nomiSession {
             })?;
             payload.into_envelope_bytes_with_key(**derived_key)?
         };
-        self.upload_payload_internal(clean_key, encrypted_bytes, is_sync)
+        self.upload_payload_internal(clean_key, encrypted_bytes, is_sync, bucket)
     }
 
     pub fn upload_object(
@@ -2170,7 +2249,17 @@ impl S3nomiSession {
         key: String,
         raw_bytes: Vec<u8>,
     ) -> Result<ObjectMetadata, String> {
-        self.upload_object_mode(key, raw_bytes, !self.fast_mode)
+        self.upload_object_in_bucket(key, raw_bytes, None)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn upload_object_in_bucket(
+        &mut self,
+        key: String,
+        raw_bytes: Vec<u8>,
+        bucket: Option<String>,
+    ) -> Result<ObjectMetadata, String> {
+        self.upload_object_mode_in_bucket(key, raw_bytes, !self.fast_mode, bucket)
     }
 
     pub fn upload_object_mode(
@@ -2178,6 +2267,17 @@ impl S3nomiSession {
         key: String,
         raw_bytes: Vec<u8>,
         is_sync: bool,
+    ) -> Result<ObjectMetadata, String> {
+        self.upload_object_mode_in_bucket(key, raw_bytes, is_sync, None)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn upload_object_mode_in_bucket(
+        &mut self,
+        key: String,
+        raw_bytes: Vec<u8>,
+        is_sync: bool,
+        bucket: Option<String>,
     ) -> Result<ObjectMetadata, String> {
         let clean_key = validate_and_normalize_object_key(&key)?;
         let encrypted_bytes = if clean_key.ends_with('/') {
@@ -2189,7 +2289,7 @@ impl S3nomiSession {
             let payload = crate::api::payload::S3nomiPayload::new(raw_bytes);
             payload.into_envelope_bytes_with_key(**derived_key)?
         };
-        self.upload_payload_internal(clean_key, encrypted_bytes, is_sync)
+        self.upload_payload_internal(clean_key, encrypted_bytes, is_sync, bucket)
     }
 
     pub fn upload_object_sync(
@@ -2197,7 +2297,17 @@ impl S3nomiSession {
         key: String,
         raw_bytes: Vec<u8>,
     ) -> Result<ObjectMetadata, String> {
-        self.upload_object_mode(key, raw_bytes, true)
+        self.upload_object_sync_in_bucket(key, raw_bytes, None)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn upload_object_sync_in_bucket(
+        &mut self,
+        key: String,
+        raw_bytes: Vec<u8>,
+        bucket: Option<String>,
+    ) -> Result<ObjectMetadata, String> {
+        self.upload_object_mode_in_bucket(key, raw_bytes, true, bucket)
     }
 
     /// Convenience wrapper (not exposed over FFI) running fetch + apply back to back.
@@ -2404,10 +2514,12 @@ impl S3nomiSession {
         clean_key: String,
         encrypted_bytes: bytes::Bytes,
         is_sync: bool,
+        bucket: Option<String>,
     ) -> Result<ObjectMetadata, String> {
         let payload_len = encrypted_bytes.len() as u64;
+        let target_bucket = self.resolve_target_bucket(bucket);
         let res = self.require_http_client()?.put_object_advanced(
-            &self.current_bucket,
+            &target_bucket,
             &clean_key,
             encrypted_bytes,
             is_sync,
@@ -2429,26 +2541,27 @@ impl S3nomiSession {
         };
 
         let before_local = self.local_multi_bucket_used_bytes();
-        let prev_committed_dm = self
-            .objects
-            .iter()
-            .find(|o| o.key == meta.key && Self::is_committed_datamap(&o.data_map))
-            .map(|o| o.data_map.clone());
-        let was_spooled = self
-            .objects
-            .iter()
-            .any(|o| o.key == meta.key && !Self::is_committed_datamap(&o.data_map));
-        self.objects.retain(|o| o.key != meta.key);
-        self.objects.push(meta.clone());
-        let active_bucket = self.current_bucket.clone();
+        let (prev_committed_dm, was_spooled) = {
+            let target_objects = self.objects_in_bucket_mut(&target_bucket);
+            let prev_committed_dm = target_objects
+                .iter()
+                .find(|o| o.key == meta.key && Self::is_committed_datamap(&o.data_map))
+                .map(|o| o.data_map.clone());
+            let was_spooled = target_objects
+                .iter()
+                .any(|o| o.key == meta.key && !Self::is_committed_datamap(&o.data_map));
+            target_objects.retain(|o| o.key != meta.key);
+            target_objects.push(meta.clone());
+            (prev_committed_dm, was_spooled)
+        };
         if Self::is_committed_datamap(&meta.data_map) {
             self.overwritten_datamaps
-                .remove(&(active_bucket, meta.key.clone()));
+                .remove(&(target_bucket.clone(), meta.key.clone()));
         } else if let Some(old_dm) = prev_committed_dm {
             self.overwritten_datamaps
-                .insert((active_bucket, meta.key.clone()), old_dm);
+                .insert((target_bucket.clone(), meta.key.clone()), old_dm);
         }
-        if self.sync_bucket == self.current_bucket {
+        if self.sync_bucket == target_bucket {
             if let Some(seen) = self.sync_seen_keys.as_mut() {
                 seen.insert(meta.key.clone());
             }
@@ -2835,32 +2948,40 @@ impl S3nomiSession {
     }
 
     #[flutter_rust_bridge::frb(sync)]
-    pub fn add_object(&mut self, mut item: ObjectMetadata) {
+    pub fn add_object(&mut self, item: ObjectMetadata) {
+        self.add_object_in_bucket(item, None);
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn add_object_in_bucket(&mut self, mut item: ObjectMetadata, bucket: Option<String>) {
         item.key = normalize_object_key(&item.key).to_string();
         if item.key.is_empty() {
             return;
         }
+        let target_bucket = self.resolve_target_bucket(bucket);
         let item_key = item.key.clone();
         let item_committed = Self::is_committed_datamap(&item.data_map);
         let before_local = self.local_multi_bucket_used_bytes();
         let mut prev_committed_dm = None;
-        if let Some(existing) = self.objects.iter_mut().find(|o| o.key == item.key) {
-            if Self::is_committed_datamap(&existing.data_map) {
-                prev_committed_dm = Some(existing.data_map.clone());
+        {
+            let target_objects = self.objects_in_bucket_mut(&target_bucket);
+            if let Some(existing) = target_objects.iter_mut().find(|o| o.key == item.key) {
+                if Self::is_committed_datamap(&existing.data_map) {
+                    prev_committed_dm = Some(existing.data_map.clone());
+                }
+                *existing = item;
+            } else {
+                target_objects.push(item);
             }
-            *existing = item;
-        } else {
-            self.objects.push(item);
         }
-        let active_bucket = self.current_bucket.clone();
         if item_committed {
             self.overwritten_datamaps
-                .remove(&(active_bucket, item_key.clone()));
+                .remove(&(target_bucket.clone(), item_key.clone()));
         } else if let Some(old_dm) = prev_committed_dm {
             self.overwritten_datamaps
-                .insert((active_bucket, item_key.clone()), old_dm);
+                .insert((target_bucket.clone(), item_key.clone()), old_dm);
         }
-        if self.sync_bucket == self.current_bucket {
+        if self.sync_bucket == target_bucket {
             if let Some(seen) = self.sync_seen_keys.as_mut() {
                 seen.insert(item_key);
             }
@@ -2870,12 +2991,25 @@ impl S3nomiSession {
     }
 
     pub fn remove_object(&mut self, key: String) -> Result<bool, String> {
+        self.remove_object_in_bucket(key, None)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn remove_object_in_bucket(
+        &mut self,
+        key: String,
+        bucket: Option<String>,
+    ) -> Result<bool, String> {
         let clean_key = normalize_object_key(&key).to_string();
-        let http_client = self.require_http_client()?;
-        if clean_key.is_empty() || !self.objects.iter().any(|o| o.key == clean_key) {
+        let target_bucket = self.resolve_target_bucket(bucket);
+        let exists = self
+            .objects_in_bucket(&target_bucket)
+            .map(|objs| objs.iter().any(|o| o.key == clean_key))
+            .unwrap_or(false);
+        let http_client = self.require_http_client()?.clone();
+        if clean_key.is_empty() || !exists {
             return Ok(false);
         }
-        let target_bucket = self.current_bucket.clone();
         http_client.delete_object(&target_bucket, &clean_key)?;
         let removed_opt = if self.current_bucket == target_bucket {
             if let Some(pos) = self.objects.iter().position(|o| o.key == clean_key) {
@@ -3268,14 +3402,28 @@ impl S3nomiSession {
     }
 
     pub fn create_folder(&mut self, folder_path: String) -> Result<bool, String> {
+        self.create_folder_in_bucket(folder_path, None)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn create_folder_in_bucket(
+        &mut self,
+        folder_path: String,
+        bucket: Option<String>,
+    ) -> Result<bool, String> {
         let clean = validate_and_normalize_folder_key(&folder_path)?;
-        let http_client = self.require_http_client()?;
-        if self.objects.iter().any(|o| o.key == clean) {
+        let target_bucket = self.resolve_target_bucket(bucket);
+        let http_client = self.require_http_client()?.clone();
+        if self
+            .objects_in_bucket(&target_bucket)
+            .map(|objs| objs.iter().any(|o| o.key == clean))
+            .unwrap_or(false)
+        {
             return Ok(false);
         }
 
         let res =
-            http_client.put_object_advanced(&self.current_bucket, &clean, bytes::Bytes::new(), false)?;
+            http_client.put_object_advanced(&target_bucket, &clean, bytes::Bytes::new(), false)?;
         let data_map = if res.data_map.is_empty() {
             SPOOLED_DATAMAP.to_string()
         } else {
@@ -3293,8 +3441,11 @@ impl S3nomiSession {
             batch_offset: 0,
             file_length: 0,
         };
-        self.objects.push(folder_marker);
-        if self.sync_bucket == self.current_bucket {
+        let target_objects = self.objects_in_bucket_mut(&target_bucket);
+        if !target_objects.iter().any(|o| o.key == clean) {
+            target_objects.push(folder_marker);
+        }
+        if self.sync_bucket == target_bucket {
             if let Some(seen) = self.sync_seen_keys.as_mut() {
                 seen.insert(clean);
             }
@@ -3305,20 +3456,30 @@ impl S3nomiSession {
     /// Convenience wrapper (not exposed over FFI) running both phases back to back.
     #[flutter_rust_bridge::frb(ignore)]
     pub fn delete_objects_batch(&mut self, keys: Vec<String>) -> Result<usize, String> {
-        self.delete_remote_objects(keys.clone())?;
-        Ok(self.remove_local_objects(keys))
+        let target_bucket = self.current_bucket.clone();
+        self.delete_remote_objects_in_bucket(keys.clone(), Some(target_bucket.clone()))?;
+        Ok(self.remove_local_objects_in_bucket(keys, Some(target_bucket)))
     }
 
     /// Network phase of a batch delete. Takes `&self` so flutter_rust_bridge only
     /// holds a shared read lock while HTTP requests are in flight, keeping other
     /// session reads (theme, listings) responsive.
     pub fn delete_remote_objects(&self, keys: Vec<String>) -> Result<(), String> {
+        self.delete_remote_objects_in_bucket(keys, None)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn delete_remote_objects_in_bucket(
+        &self,
+        keys: Vec<String>,
+        bucket: Option<String>,
+    ) -> Result<(), String> {
         let http_client = self.require_http_client()?;
         if keys.is_empty() {
             return Ok(());
         }
 
-        let current_bucket = self.current_bucket.clone();
+        let current_bucket = self.resolve_target_bucket(bucket);
         use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
         // Bounded worker pool: at most 16 workers, created once per call,
         // each pulling the next key from a shared counter.
@@ -3365,20 +3526,43 @@ impl S3nomiSession {
     /// Local-state phase of a batch delete; fast, so the write lock is held briefly.
     #[flutter_rust_bridge::frb(sync)]
     pub fn remove_local_objects(&mut self, keys: Vec<String>) -> usize {
+        self.remove_local_objects_in_bucket(keys, None)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn remove_local_objects_in_bucket(
+        &mut self,
+        keys: Vec<String>,
+        bucket: Option<String>,
+    ) -> usize {
         let key_set: std::collections::HashSet<String> = keys
             .into_iter()
             .map(|k| normalize_object_key(&k).to_string())
             .filter(|k| !k.is_empty())
             .collect();
+        let target_bucket = self.resolve_target_bucket(bucket);
         let before_local = self.local_multi_bucket_used_bytes();
-        let initial_len = self.objects.len();
-        self.objects.retain(|o| !key_set.contains(&o.key));
-        let active_bucket = self.current_bucket.clone();
+        let removed_count = if self.current_bucket == target_bucket {
+            let initial_len = self.objects.len();
+            self.objects.retain(|o| !key_set.contains(&o.key));
+            initial_len - self.objects.len()
+        } else if let Some(objs) = self.bucket_objects.get_mut(&target_bucket) {
+            let initial_len = objs.len();
+            objs.retain(|o| !key_set.contains(&o.key));
+            initial_len - objs.len()
+        } else {
+            0
+        };
         self.overwritten_datamaps
-            .retain(|(b, k), _| b != &active_bucket || !key_set.contains(k));
+            .retain(|(b, k), _| b != &target_bucket || !key_set.contains(k));
+        if self.sync_bucket == target_bucket {
+            if let Some(seen) = self.sync_seen_keys.as_mut() {
+                seen.retain(|k| !key_set.contains(k));
+            }
+        }
         let after_local = self.local_multi_bucket_used_bytes();
         self.adjust_local_quota_delta(before_local, after_local);
-        initial_len - self.objects.len()
+        removed_count
     }
 
     #[flutter_rust_bridge::frb(ignore)]
@@ -3388,28 +3572,51 @@ impl S3nomiSession {
 
     /// Convenience wrapper running both folder-delete phases back to back on a worker thread.
     pub fn delete_folder(&mut self, folder_prefix: String) -> Result<usize, String> {
-        self.delete_folder_remote(folder_prefix.clone())?;
-        Ok(self.remove_local_folder(folder_prefix))
+        self.delete_folder_in_bucket(folder_prefix, None)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn delete_folder_in_bucket(
+        &mut self,
+        folder_prefix: String,
+        bucket: Option<String>,
+    ) -> Result<usize, String> {
+        let target_bucket = self.resolve_target_bucket(bucket);
+        self.delete_folder_remote_in_bucket(folder_prefix.clone(), Some(target_bucket.clone()))?;
+        Ok(self.remove_local_folder_in_bucket(folder_prefix, Some(target_bucket)))
     }
 
     /// Network phase of a folder delete. Takes `&self` so flutter_rust_bridge only
     /// holds a shared read lock while HTTP requests are in flight.
     pub fn delete_folder_remote(&self, folder_prefix: String) -> Result<(), String> {
+        self.delete_folder_remote_in_bucket(folder_prefix, None)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn delete_folder_remote_in_bucket(
+        &self,
+        folder_prefix: String,
+        bucket: Option<String>,
+    ) -> Result<(), String> {
         let Some(clean) = Self::normalize_folder_prefix(&folder_prefix) else {
             self.require_http_client()?;
             return Ok(());
         };
         let http_client = self.require_http_client()?.clone();
+        let target_bucket = self.resolve_target_bucket(bucket);
 
         let mut key_set: BTreeSet<String> = self
-            .objects
-            .iter()
-            .filter(|o| o.key.starts_with(&clean))
-            .map(|o| o.key.clone())
-            .collect();
+            .objects_in_bucket(&target_bucket)
+            .map(|objs| {
+                objs.iter()
+                    .filter(|o| o.key.starts_with(&clean))
+                    .map(|o| o.key.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
 
-        if !self.current_bucket.trim().is_empty() {
-            http_client.list_objects_paged(&self.current_bucket, &clean, |page| {
+        if !target_bucket.trim().is_empty() {
+            http_client.list_objects_paged(&target_bucket, &clean, |page| {
                 for entry in page {
                     let k = Self::normalize_object_key(&entry.key);
                     if !k.is_empty() && k.starts_with(&clean) {
@@ -3425,25 +3632,48 @@ impl S3nomiSession {
         }
 
         let keys_to_delete: Vec<String> = key_set.into_iter().collect();
-        self.delete_remote_objects(keys_to_delete)
+        self.delete_remote_objects_in_bucket(keys_to_delete, Some(target_bucket))
     }
 
     /// Local-state phase of a folder delete; fast, so the write lock is held briefly.
     /// Returns the number of local objects removed.
     #[flutter_rust_bridge::frb(sync)]
     pub fn remove_local_folder(&mut self, folder_prefix: String) -> usize {
+        self.remove_local_folder_in_bucket(folder_prefix, None)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn remove_local_folder_in_bucket(
+        &mut self,
+        folder_prefix: String,
+        bucket: Option<String>,
+    ) -> usize {
         let Some(clean) = Self::normalize_folder_prefix(&folder_prefix) else {
             return 0;
         };
+        let target_bucket = self.resolve_target_bucket(bucket);
         let before_local = self.local_multi_bucket_used_bytes();
-        let initial_len = self.objects.len();
-        self.objects.retain(|o| !o.key.starts_with(&clean));
-        let active_bucket = self.current_bucket.clone();
+        let removed_count = if self.current_bucket == target_bucket {
+            let initial_len = self.objects.len();
+            self.objects.retain(|o| !o.key.starts_with(&clean));
+            initial_len - self.objects.len()
+        } else if let Some(objs) = self.bucket_objects.get_mut(&target_bucket) {
+            let initial_len = objs.len();
+            objs.retain(|o| !o.key.starts_with(&clean));
+            initial_len - objs.len()
+        } else {
+            0
+        };
         self.overwritten_datamaps
-            .retain(|(b, k), _| b != &active_bucket || !k.starts_with(&clean));
+            .retain(|(b, k), _| b != &target_bucket || !k.starts_with(&clean));
+        if self.sync_bucket == target_bucket {
+            if let Some(seen) = self.sync_seen_keys.as_mut() {
+                seen.retain(|k| !k.starts_with(&clean));
+            }
+        }
         let after_local = self.local_multi_bucket_used_bytes();
         self.adjust_local_quota_delta(before_local, after_local);
-        initial_len - self.objects.len()
+        removed_count
     }
 }
 
@@ -7561,9 +7791,9 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
 
         assert!(client_dart.contains("Future<bool> addBucket({required String name});"));
         assert!(client_dart.contains("Future<bool> deleteBucket({required String name});"));
-        assert!(client_dart.contains("Future<bool> removeObject({required String key});"));
-        assert!(client_dart.contains("Future<bool> createFolder({required String folderPath});"));
-        assert!(client_dart.contains("Future<BigInt> deleteFolder({required String folderPrefix});"));
+        assert!(client_dart.contains("Future<bool> removeObject({required String key, String? bucket});"));
+        assert!(client_dart.contains("Future<bool> createFolder({required String folderPath, String? bucket});"));
+        assert!(client_dart.contains("Future<BigInt> deleteFolder({required String folderPrefix, String? bucket});"));
     }
 
     #[test]
@@ -9210,6 +9440,234 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
                 "/folder-bucket/project/paged.bin".to_string(),
                 "/folder-bucket/project/sub/unpaged_page2.bin".to_string(),
                 "/folder-bucket/project/unpaged_page1.bin".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_cross_bucket_in_flight_operations_do_not_pollute_switched_bucket() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let recorded_requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let req_clone = Arc::clone(&recorded_requests);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let Ok(clone) = stream.try_clone() else {
+                    continue;
+                };
+                let mut reader = BufReader::new(clone);
+                let mut first_line = String::new();
+                if reader.read_line(&mut first_line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let mut content_len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(rest) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        content_len = rest.trim().parse().unwrap_or(0);
+                    }
+                }
+                if content_len > 0 {
+                    let mut body_buf = vec![0u8; content_len];
+                    let _ = reader.read_exact(&mut body_buf);
+                }
+                let fl = first_line.trim().to_string();
+                req_clone.lock().unwrap().push(fl.clone());
+
+                if fl.starts_with("PUT /") {
+                    let resp = "HTTP/1.1 200 OK\r\netag: \"mock-etag\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes());
+                } else if fl.starts_with("DELETE /") {
+                    let resp = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes());
+                } else if fl.starts_with("GET /") && fl.contains("list-type=2") {
+                    let xml = b"<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        xml.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(xml);
+                } else {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+                let _ = stream.flush();
+            }
+        });
+
+        let mut session = S3nomiSession::new(ConnectionConfig {
+            endpoint: format!("http://{addr}"),
+            tenant: "t-cross".into(),
+            bucket: "bucket-a".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: "CrossBucketVaultPass!2026".into(),
+        });
+
+        // Seed bucket-a with initial objects
+        session.add_object(ObjectMetadata {
+            key: "shared_name.bin".into(),
+            size_bytes: 100,
+            last_modified_epoch_ms: 1_000,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 100,
+        });
+        session.add_object(ObjectMetadata {
+            key: "alpha_batch.bin".into(),
+            size_bytes: 200,
+            last_modified_epoch_ms: 1_000,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 200,
+        });
+        session.add_object(ObjectMetadata {
+            key: "alpha_old_dir/nested.bin".into(),
+            size_bytes: 300,
+            last_modified_epoch_ms: 1_000,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 300,
+        });
+
+        // Create and switch to bucket-b, and seed bucket-b with objects of the same keys
+        assert!(session.add_bucket("bucket-b".into()).unwrap());
+        assert_eq!(session.current_bucket(), "bucket-b");
+        session.add_object(ObjectMetadata {
+            key: "shared_name.bin".into(),
+            size_bytes: 555,
+            last_modified_epoch_ms: 2_000,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 555,
+        });
+        session.add_object(ObjectMetadata {
+            key: "alpha_old_dir/nested.bin".into(),
+            size_bytes: 777,
+            last_modified_epoch_ms: 2_000,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 777,
+        });
+
+        // While bucket-b is active, run in-flight uploads, folder creation, and deletions
+        // that were initiated on bucket-a.
+        let up_meta = session
+            .upload_object_in_bucket(
+                "alpha_uploaded.bin".into(),
+                vec![10, 20, 30, 40],
+                Some("bucket-a".into()),
+            )
+            .unwrap();
+        assert_eq!(up_meta.key, "alpha_uploaded.bin");
+
+        let mut payload = crate::api::payload::S3nomiPayload::new(vec![99; 64]);
+        session.encrypt_payload_envelope(&mut payload).unwrap();
+        let payload_meta = session
+            .upload_payload_in_bucket(
+                "alpha_payload.bin".into(),
+                &payload,
+                Some("bucket-a".into()),
+            )
+            .unwrap();
+        assert_eq!(payload_meta.key, "alpha_payload.bin");
+
+        assert!(session
+            .create_folder_in_bucket("alpha_new_folder/".into(), Some("bucket-a".into()))
+            .unwrap());
+
+        session.add_object_in_bucket(
+            ObjectMetadata {
+                key: "alpha_worker_added.bin".into(),
+                size_bytes: 128,
+                last_modified_epoch_ms: 3_000,
+                data_map: "spooled".into(),
+                batch_offset: 0,
+                file_length: 128,
+            },
+            Some("bucket-a".into()),
+        );
+
+        assert!(session
+            .remove_object_in_bucket("shared_name.bin".into(), Some("bucket-a".into()))
+            .unwrap());
+
+        session
+            .delete_remote_objects_in_bucket(
+                vec!["alpha_batch.bin".into()],
+                Some("bucket-a".into()),
+            )
+            .unwrap();
+        assert_eq!(
+            session.remove_local_objects_in_bucket(
+                vec!["alpha_batch.bin".into()],
+                Some("bucket-a".into())
+            ),
+            1
+        );
+
+        assert_eq!(
+            session
+                .delete_folder_in_bucket("alpha_old_dir/".into(), Some("bucket-a".into()))
+                .unwrap(),
+            1
+        );
+
+        // Verify bucket-b was neither polluted by bucket-a uploads nor had its own matching keys deleted
+        assert_eq!(session.current_bucket(), "bucket-b");
+        let mut bucket_b_keys: Vec<(String, u64)> = session
+            .list_objects()
+            .into_iter()
+            .map(|o| (o.key, o.size_bytes))
+            .collect();
+        bucket_b_keys.sort();
+        assert_eq!(
+            bucket_b_keys,
+            vec![
+                ("alpha_old_dir/nested.bin".to_string(), 777),
+                ("shared_name.bin".to_string(), 555),
+            ]
+        );
+
+        // Verify every remote S3 request targeted /bucket-a/ and never /bucket-b/
+        let reqs = recorded_requests.lock().unwrap().clone();
+        assert!(!reqs.is_empty());
+        for r in &reqs {
+            assert!(
+                r.contains("/bucket-a/") || r.contains("/bucket-a?"),
+                "Expected request to target /bucket-a, got: {r}"
+            );
+            assert!(
+                !r.contains("/bucket-b"),
+                "Unexpected cross-bucket request to /bucket-b: {r}"
+            );
+        }
+
+        // Switch back to bucket-a and verify all bucket-a mutations were accurately recorded
+        assert!(session.select_bucket("bucket-a".into()));
+        let mut bucket_a_keys: Vec<String> = session
+            .list_objects()
+            .into_iter()
+            .map(|o| o.key)
+            .collect();
+        bucket_a_keys.sort();
+        assert_eq!(
+            bucket_a_keys,
+            vec![
+                "alpha_new_folder/".to_string(),
+                "alpha_payload.bin".to_string(),
+                "alpha_uploaded.bin".to_string(),
+                "alpha_worker_added.bin".to_string(),
             ]
         );
     }

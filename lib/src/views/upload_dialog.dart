@@ -333,6 +333,7 @@ class _UploadDialogState extends State<UploadDialog> {
       final item = await widget.session.uploadPayload(
         key: key,
         payload: _payload!,
+        bucket: widget.bucket,
       );
 
       widget.onUploaded(item);

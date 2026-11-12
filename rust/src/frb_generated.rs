@@ -1057,6 +1057,7 @@ fn wire__crate__api__client__S3NomiSession_add_object_impl(
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>,
             >>::sse_decode(&mut deserializer);
             let api_item = <crate::api::client::ObjectMetadata>::sse_decode(&mut deserializer);
+            let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             transform_result_sse::<_, ()>((move || {
                 let mut api_that_guard = None;
@@ -1074,7 +1075,11 @@ fn wire__crate__api__client__S3NomiSession_add_object_impl(
                 }
                 let mut api_that_guard = api_that_guard.unwrap();
                 let output_ok = Ok::<_, ()>({
-                    crate::api::client::S3nomiSession::add_object(&mut *api_that_guard, api_item);
+                    crate::api::client::S3nomiSession::add_object_in_bucket(
+                        &mut *api_that_guard,
+                        api_item,
+                        api_bucket,
+                    );
                 })?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -1308,6 +1313,7 @@ fn wire__crate__api__client__S3NomiSession_create_folder_impl(
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>,
             >>::sse_decode(&mut deserializer);
             let api_folder_path = <String>::sse_decode(&mut deserializer);
+            let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
@@ -1325,9 +1331,10 @@ fn wire__crate__api__client__S3NomiSession_create_folder_impl(
                         }
                     }
                     let mut api_that_guard = api_that_guard.unwrap();
-                    let output_ok = crate::api::client::S3nomiSession::create_folder(
+                    let output_ok = crate::api::client::S3nomiSession::create_folder_in_bucket(
                         &mut *api_that_guard,
                         api_folder_path,
+                        api_bucket,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -1462,6 +1469,7 @@ fn wire__crate__api__client__S3NomiSession_delete_folder_impl(
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>,
             >>::sse_decode(&mut deserializer);
             let api_folder_prefix = <String>::sse_decode(&mut deserializer);
+            let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
@@ -1479,9 +1487,10 @@ fn wire__crate__api__client__S3NomiSession_delete_folder_impl(
                         }
                     }
                     let mut api_that_guard = api_that_guard.unwrap();
-                    let output_ok = crate::api::client::S3nomiSession::delete_folder(
+                    let output_ok = crate::api::client::S3nomiSession::delete_folder_in_bucket(
                         &mut *api_that_guard,
                         api_folder_prefix,
+                        api_bucket,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -1515,6 +1524,7 @@ fn wire__crate__api__client__S3NomiSession_delete_folder_remote_impl(
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>,
             >>::sse_decode(&mut deserializer);
             let api_folder_prefix = <String>::sse_decode(&mut deserializer);
+            let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
@@ -1532,10 +1542,12 @@ fn wire__crate__api__client__S3NomiSession_delete_folder_remote_impl(
                         }
                     }
                     let api_that_guard = api_that_guard.unwrap();
-                    let output_ok = crate::api::client::S3nomiSession::delete_folder_remote(
-                        &*api_that_guard,
-                        api_folder_prefix,
-                    )?;
+                    let output_ok =
+                        crate::api::client::S3nomiSession::delete_folder_remote_in_bucket(
+                            &*api_that_guard,
+                            api_folder_prefix,
+                            api_bucket,
+                        )?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -1568,6 +1580,7 @@ fn wire__crate__api__client__S3NomiSession_delete_remote_objects_impl(
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>,
             >>::sse_decode(&mut deserializer);
             let api_keys = <Vec<String>>::sse_decode(&mut deserializer);
+            let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
@@ -1585,10 +1598,12 @@ fn wire__crate__api__client__S3NomiSession_delete_remote_objects_impl(
                         }
                     }
                     let api_that_guard = api_that_guard.unwrap();
-                    let output_ok = crate::api::client::S3nomiSession::delete_remote_objects(
-                        &*api_that_guard,
-                        api_keys,
-                    )?;
+                    let output_ok =
+                        crate::api::client::S3nomiSession::delete_remote_objects_in_bucket(
+                            &*api_that_guard,
+                            api_keys,
+                            api_bucket,
+                        )?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -2751,6 +2766,7 @@ fn wire__crate__api__client__S3NomiSession_remove_local_folder_impl(
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>,
             >>::sse_decode(&mut deserializer);
             let api_folder_prefix = <String>::sse_decode(&mut deserializer);
+            let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             transform_result_sse::<_, ()>((move || {
                 let mut api_that_guard = None;
@@ -2767,11 +2783,13 @@ fn wire__crate__api__client__S3NomiSession_remove_local_folder_impl(
                     }
                 }
                 let mut api_that_guard = api_that_guard.unwrap();
-                let output_ok =
-                    Ok::<_, ()>(crate::api::client::S3nomiSession::remove_local_folder(
+                let output_ok = Ok::<_, ()>(
+                    crate::api::client::S3nomiSession::remove_local_folder_in_bucket(
                         &mut *api_that_guard,
                         api_folder_prefix,
-                    ))?;
+                        api_bucket,
+                    ),
+                )?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -2802,6 +2820,7 @@ fn wire__crate__api__client__S3NomiSession_remove_local_objects_impl(
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>,
             >>::sse_decode(&mut deserializer);
             let api_keys = <Vec<String>>::sse_decode(&mut deserializer);
+            let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             transform_result_sse::<_, ()>((move || {
                 let mut api_that_guard = None;
@@ -2818,11 +2837,13 @@ fn wire__crate__api__client__S3NomiSession_remove_local_objects_impl(
                     }
                 }
                 let mut api_that_guard = api_that_guard.unwrap();
-                let output_ok =
-                    Ok::<_, ()>(crate::api::client::S3nomiSession::remove_local_objects(
+                let output_ok = Ok::<_, ()>(
+                    crate::api::client::S3nomiSession::remove_local_objects_in_bucket(
                         &mut *api_that_guard,
                         api_keys,
-                    ))?;
+                        api_bucket,
+                    ),
+                )?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -2854,6 +2875,7 @@ fn wire__crate__api__client__S3NomiSession_remove_object_impl(
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>,
             >>::sse_decode(&mut deserializer);
             let api_key = <String>::sse_decode(&mut deserializer);
+            let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
@@ -2871,9 +2893,10 @@ fn wire__crate__api__client__S3NomiSession_remove_object_impl(
                         }
                     }
                     let mut api_that_guard = api_that_guard.unwrap();
-                    let output_ok = crate::api::client::S3nomiSession::remove_object(
+                    let output_ok = crate::api::client::S3nomiSession::remove_object_in_bucket(
                         &mut *api_that_guard,
                         api_key,
+                        api_bucket,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -3529,6 +3552,7 @@ fn wire__crate__api__client__S3NomiSession_upload_file_from_path_impl(
             >>::sse_decode(&mut deserializer);
             let api_key = <String>::sse_decode(&mut deserializer);
             let api_file_path = <String>::sse_decode(&mut deserializer);
+            let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
@@ -3546,11 +3570,13 @@ fn wire__crate__api__client__S3NomiSession_upload_file_from_path_impl(
                         }
                     }
                     let mut api_that_guard = api_that_guard.unwrap();
-                    let output_ok = crate::api::client::S3nomiSession::upload_file_from_path(
-                        &mut *api_that_guard,
-                        api_key,
-                        api_file_path,
-                    )?;
+                    let output_ok =
+                        crate::api::client::S3nomiSession::upload_file_from_path_in_bucket(
+                            &mut *api_that_guard,
+                            api_key,
+                            api_file_path,
+                            api_bucket,
+                        )?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -3585,6 +3611,7 @@ fn wire__crate__api__client__S3NomiSession_upload_file_from_path_mode_impl(
             let api_key = <String>::sse_decode(&mut deserializer);
             let api_file_path = <String>::sse_decode(&mut deserializer);
             let api_is_sync = <bool>::sse_decode(&mut deserializer);
+            let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
@@ -3602,12 +3629,14 @@ fn wire__crate__api__client__S3NomiSession_upload_file_from_path_mode_impl(
                         }
                     }
                     let mut api_that_guard = api_that_guard.unwrap();
-                    let output_ok = crate::api::client::S3nomiSession::upload_file_from_path_mode(
-                        &mut *api_that_guard,
-                        api_key,
-                        api_file_path,
-                        api_is_sync,
-                    )?;
+                    let output_ok =
+                        crate::api::client::S3nomiSession::upload_file_from_path_mode_in_bucket(
+                            &mut *api_that_guard,
+                            api_key,
+                            api_file_path,
+                            api_is_sync,
+                            api_bucket,
+                        )?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -3641,6 +3670,7 @@ fn wire__crate__api__client__S3NomiSession_upload_object_impl(
             >>::sse_decode(&mut deserializer);
             let api_key = <String>::sse_decode(&mut deserializer);
             let api_raw_bytes = <Vec<u8>>::sse_decode(&mut deserializer);
+            let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
@@ -3658,10 +3688,11 @@ fn wire__crate__api__client__S3NomiSession_upload_object_impl(
                         }
                     }
                     let mut api_that_guard = api_that_guard.unwrap();
-                    let output_ok = crate::api::client::S3nomiSession::upload_object(
+                    let output_ok = crate::api::client::S3nomiSession::upload_object_in_bucket(
                         &mut *api_that_guard,
                         api_key,
                         api_raw_bytes,
+                        api_bucket,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -3697,6 +3728,7 @@ fn wire__crate__api__client__S3NomiSession_upload_object_mode_impl(
             let api_key = <String>::sse_decode(&mut deserializer);
             let api_raw_bytes = <Vec<u8>>::sse_decode(&mut deserializer);
             let api_is_sync = <bool>::sse_decode(&mut deserializer);
+            let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
@@ -3714,12 +3746,14 @@ fn wire__crate__api__client__S3NomiSession_upload_object_mode_impl(
                         }
                     }
                     let mut api_that_guard = api_that_guard.unwrap();
-                    let output_ok = crate::api::client::S3nomiSession::upload_object_mode(
-                        &mut *api_that_guard,
-                        api_key,
-                        api_raw_bytes,
-                        api_is_sync,
-                    )?;
+                    let output_ok =
+                        crate::api::client::S3nomiSession::upload_object_mode_in_bucket(
+                            &mut *api_that_guard,
+                            api_key,
+                            api_raw_bytes,
+                            api_is_sync,
+                            api_bucket,
+                        )?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -3753,6 +3787,7 @@ fn wire__crate__api__client__S3NomiSession_upload_object_sync_impl(
             >>::sse_decode(&mut deserializer);
             let api_key = <String>::sse_decode(&mut deserializer);
             let api_raw_bytes = <Vec<u8>>::sse_decode(&mut deserializer);
+            let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
@@ -3770,11 +3805,13 @@ fn wire__crate__api__client__S3NomiSession_upload_object_sync_impl(
                         }
                     }
                     let mut api_that_guard = api_that_guard.unwrap();
-                    let output_ok = crate::api::client::S3nomiSession::upload_object_sync(
-                        &mut *api_that_guard,
-                        api_key,
-                        api_raw_bytes,
-                    )?;
+                    let output_ok =
+                        crate::api::client::S3nomiSession::upload_object_sync_in_bucket(
+                            &mut *api_that_guard,
+                            api_key,
+                            api_raw_bytes,
+                            api_bucket,
+                        )?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -3810,6 +3847,7 @@ fn wire__crate__api__client__S3NomiSession_upload_payload_impl(
             let api_payload = <RustOpaqueMoi<
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiPayload>,
             >>::sse_decode(&mut deserializer);
+            let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
@@ -3835,10 +3873,11 @@ fn wire__crate__api__client__S3NomiSession_upload_payload_impl(
                     }
                     let mut api_that_guard = api_that_guard.unwrap();
                     let api_payload_guard = api_payload_guard.unwrap();
-                    let output_ok = crate::api::client::S3nomiSession::upload_payload(
+                    let output_ok = crate::api::client::S3nomiSession::upload_payload_in_bucket(
                         &mut *api_that_guard,
                         api_key,
                         &*api_payload_guard,
+                        api_bucket,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -3876,6 +3915,7 @@ fn wire__crate__api__client__S3NomiSession_upload_payload_mode_impl(
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiPayload>,
             >>::sse_decode(&mut deserializer);
             let api_is_sync = <bool>::sse_decode(&mut deserializer);
+            let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
@@ -3901,12 +3941,14 @@ fn wire__crate__api__client__S3NomiSession_upload_payload_mode_impl(
                     }
                     let mut api_that_guard = api_that_guard.unwrap();
                     let api_payload_guard = api_payload_guard.unwrap();
-                    let output_ok = crate::api::client::S3nomiSession::upload_payload_mode(
-                        &mut *api_that_guard,
-                        api_key,
-                        &*api_payload_guard,
-                        api_is_sync,
-                    )?;
+                    let output_ok =
+                        crate::api::client::S3nomiSession::upload_payload_mode_in_bucket(
+                            &mut *api_that_guard,
+                            api_key,
+                            &*api_payload_guard,
+                            api_is_sync,
+                            api_bucket,
+                        )?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
