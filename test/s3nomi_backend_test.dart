@@ -719,7 +719,7 @@ void main() {
 
     test('scripts/test_server.sh passes Fjall directory path (--db) without sqlite:// URI and stops existing server.pid before onboard', () async {
       final scriptPort = await S3nomiTestFixture.findAvailablePort();
-      final scriptRunDir = Directory('/tmp/s3nomi_test_$scriptPort');
+      final scriptRunDir = Directory('/tmp/s3nomi_srv_$scriptPort');
       if (scriptRunDir.existsSync()) {
         scriptRunDir.deleteSync(recursive: true);
       }

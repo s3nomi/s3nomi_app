@@ -140,9 +140,8 @@ impl S3nomiPayload {
         entropy
     }
 
-    /// Returns whether this payload satisfies S3nomi's zero-knowledge encryption and entropy inspection rules.
-    #[frb(sync)]
-    pub fn is_entropy_valid(&self) -> bool {
+    #[frb(ignore)]
+    fn passes_pre_entropy_checks(&self) -> bool {
         if self.data.len() < 10 {
             return false;
         }
@@ -163,7 +162,28 @@ impl S3nomiPayload {
                 return false;
             }
         }
+        true
+    }
 
+    #[frb(ignore)]
+    pub fn is_entropy_valid_for_entropy(&self, entropy: f64) -> bool {
+        if !self.passes_pre_entropy_checks() {
+            return false;
+        }
+        let eval_len = if self.data.len() < 768 {
+            self.data.len()
+        } else {
+            self.data.len() - 512
+        };
+        entropy >= Self::effective_entropy_threshold(eval_len)
+    }
+
+    /// Returns whether this payload satisfies S3nomi's zero-knowledge encryption and entropy inspection rules.
+    #[frb(sync)]
+    pub fn is_entropy_valid(&self) -> bool {
+        if !self.passes_pre_entropy_checks() {
+            return false;
+        }
         let eval_len = if self.data.len() < 768 {
             self.data.len()
         } else {
@@ -196,6 +216,17 @@ impl S3nomiPayload {
         derived
     }
 
+    /// Derives a per-payload 256-bit AEAD subkey from a 256-bit Argon2id-stretched
+    /// vault master key and a 16-byte CSPRNG envelope salt using BLAKE3 in keyed PRF mode.
+    #[frb(ignore)]
+    pub fn derive_payload_key(master_key: &[u8; 32], salt: &[u8; 16]) -> [u8; 32] {
+        const SUBKEY_DOMAIN: &[u8] = b"s3nomi-v2-envelope-subkey:";
+        let mut hasher = blake3::Hasher::new_keyed(master_key);
+        hasher.update(SUBKEY_DOMAIN);
+        hasher.update(salt);
+        *hasher.finalize().as_bytes()
+    }
+
     /// Generates a cryptographically secure 128-bit (16-byte) Argon2id salt using CSPRNG.
     #[frb(ignore)]
     pub fn generate_salt() -> Result<[u8; 16], String> {
@@ -205,7 +236,8 @@ impl S3nomiPayload {
         Ok(salt)
     }
 
-    /// Derives a per-payload 256-bit AEAD key from a passphrase and 16-byte salt using Argon2id.
+    /// Derives a per-payload 256-bit AEAD key from a passphrase and 16-byte salt
+    /// (Argon2id passphrase stretching into a 256-bit master key + keyed BLAKE3 per-salt subkey).
     #[frb(ignore)]
     pub fn derive_key_with_salt(passphrase: &str, salt: [u8; 16]) -> Result<[u8; 32], String> {
         if passphrase.trim().is_empty() {
@@ -214,7 +246,7 @@ impl S3nomiPayload {
             );
         }
         let master_key = Zeroizing::new(Self::derive_key_from_passphrase(passphrase));
-        Ok(Self::derive_argon2id_key(&*master_key, &salt))
+        Ok(Self::derive_payload_key(&master_key, &salt))
     }
 
     /// Derives a cryptographically secure 256-bit vault key from a passphrase using Argon2id.
@@ -351,7 +383,7 @@ impl S3nomiPayload {
                 return Err(e);
             }
         };
-        let payload_key = Zeroizing::new(Self::derive_argon2id_key(&key, &salt));
+        let payload_key = Zeroizing::new(Self::derive_payload_key(&key, &salt));
         key.zeroize();
 
         let mut envelope = Zeroizing::new(Vec::with_capacity(total_len));
@@ -368,8 +400,9 @@ impl S3nomiPayload {
         Ok(envelope)
     }
 
-    /// Performs zero-knowledge ChaCha20-Poly1305 envelope encryption using Argon2id with a fresh
-    /// 16-byte CSPRNG salt and 12-byte CSPRNG nonce prepended to the ciphertext:
+    /// Performs zero-knowledge ChaCha20-Poly1305 envelope encryption using a 256-bit master key
+    /// with a fresh 16-byte CSPRNG salt (keyed BLAKE3 per-payload subkey) and 12-byte CSPRNG nonce
+    /// prepended to the ciphertext:
     /// `[16-byte salt || 12-byte nonce || ciphertext || 16-byte Poly1305 tag]` (44-byte overhead).
     ///
     /// If `self.data` already has reserved capacity for the 44-byte envelope overhead (e.g. from
@@ -405,7 +438,7 @@ impl S3nomiPayload {
                     return Err(e);
                 }
             };
-            let payload_key = Zeroizing::new(Self::derive_argon2id_key(&key, &salt));
+            let payload_key = Zeroizing::new(Self::derive_payload_key(&key, &salt));
             key.zeroize();
 
             let cipher = ChaCha20Poly1305::new((&*payload_key).into());
@@ -456,8 +489,8 @@ impl S3nomiPayload {
         Ok(bytes::Bytes::from(self.into_bytes()))
     }
 
-    /// Performs zero-knowledge ChaCha20-Poly1305 envelope decryption using Argon2id,
-    /// extracting the prepended 16-byte salt and 12-byte nonce from
+    /// Performs zero-knowledge ChaCha20-Poly1305 envelope decryption using a 256-bit master key,
+    /// extracting the prepended 16-byte salt (keyed BLAKE3 per-payload subkey) and 12-byte nonce from
     /// `[16-byte salt || 12-byte nonce || ciphertext || 16-byte Poly1305 tag]`.
     #[frb(sync)]
     pub fn decrypt_envelope_with_key(&mut self, mut key: [u8; 32]) -> Result<(), String> {
@@ -469,7 +502,7 @@ impl S3nomiPayload {
         salt.copy_from_slice(&self.data[..ENVELOPE_SALT_LEN]);
         let mut nonce = [0u8; ENVELOPE_NONCE_LEN];
         nonce.copy_from_slice(&self.data[ENVELOPE_SALT_LEN..ENVELOPE_HEADER_LEN]);
-        let payload_key = Zeroizing::new(Self::derive_argon2id_key(&key, &salt));
+        let payload_key = Zeroizing::new(Self::derive_payload_key(&key, &salt));
         key.zeroize();
 
         let tag_offset = self.data.len() - ENVELOPE_TAG_LEN;
@@ -1402,6 +1435,46 @@ mod tests {
             .unwrap_err();
         assert!(short_err.contains("ciphertext too short"));
     }
+
+    #[test]
+    fn test_derive_payload_key_and_entropy_reuse() {
+        let master1 = S3nomiPayload::derive_key_from_passphrase("MasterPass-Alpha!2026");
+        let master2 = S3nomiPayload::derive_key_from_passphrase("MasterPass-Beta!2026");
+        let salt1 = [0x11u8; 16];
+        let salt2 = [0x22u8; 16];
+
+        let sub1 = S3nomiPayload::derive_payload_key(&master1, &salt1);
+        let sub1_repeat = S3nomiPayload::derive_payload_key(&master1, &salt1);
+        let sub_diff_salt = S3nomiPayload::derive_payload_key(&master1, &salt2);
+        let sub_diff_master = S3nomiPayload::derive_payload_key(&master2, &salt1);
+
+        assert_eq!(sub1, sub1_repeat);
+        assert_ne!(sub1, master1);
+        assert_ne!(sub1, sub_diff_salt);
+        assert_ne!(sub1, sub_diff_master);
+        assert_eq!(
+            S3nomiPayload::derive_key_with_salt("MasterPass-Alpha!2026", salt1).unwrap(),
+            sub1
+        );
+
+        // Verify is_entropy_valid_for_entropy matches is_entropy_valid without recomputing entropy
+        let rand_payload = S3nomiPayload::random_bytes(4096).unwrap();
+        let ent = rand_payload.compute_entropy();
+        assert_eq!(
+            rand_payload.is_entropy_valid_for_entropy(ent),
+            rand_payload.is_entropy_valid()
+        );
+        assert!(rand_payload.is_entropy_valid_for_entropy(ent));
+
+        let ascii_payload = S3nomiPayload::new(b"plaintext ascii content".to_vec());
+        let ascii_ent = ascii_payload.compute_entropy();
+        assert!(!ascii_payload.is_entropy_valid_for_entropy(ascii_ent));
+        assert_eq!(
+            ascii_payload.is_entropy_valid_for_entropy(ascii_ent),
+            ascii_payload.is_entropy_valid()
+        );
+    }
 }
+
 
 

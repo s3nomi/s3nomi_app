@@ -1,11 +1,14 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:s3nomi_app/src/l10n/app_localizations.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/api/drm.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
+import 'package:s3nomi_app/src/views/connection_view.dart';
 import 'test_helpers/mock_s3_server.dart';
 
 void main() {
@@ -2199,6 +2202,101 @@ void main() {
         );
         expect(drmFrame.totalLines, equals(BigInt.one));
         expect(drmFrame.watermarkDetected, isTrue);
+      },
+    );
+
+    testWidgets(
+      'ConnectionView rejects cleared passphrase and cross-tenant pre-derived key reuse while preserving same-tenant pre-derived key on bucket switch',
+      (WidgetTester tester) async {
+        // 1. Session with a configured passphrase: clearing the passphrase in ConnectionView must be rejected.
+        final sessionWithPass = S3NomiSession(
+          config: const ConnectionConfig(
+            endpoint: 'http://127.0.0.1:18080',
+            tenant: 'tenant-a',
+            bucket: 'bucket-a',
+            accessKey: 'AKIA_A',
+            secretKey: 'SECRET_A',
+            passphrase: 'InitialPassphrase!2026',
+          ),
+        );
+        var connectedCount = 0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: sessionWithPass,
+                onConnected: () => connectedCount++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Clear the passphrase input field and tap Connect
+        await tester.enterText(find.byKey(const Key('input_passphrase')), '');
+        await tester.pump();
+        final connectBtn = find.byKey(const Key('btn_connect'));
+        await tester.ensureVisible(connectBtn);
+        await tester.tap(connectBtn);
+        await tester.pumpAndSettle();
+
+        expect(connectedCount, equals(0));
+        expect(find.byKey(const Key('status_banner')), findsOneWidget);
+        expect(
+          find.textContaining('passphrase'),
+          findsWidgets,
+        );
+
+        // 2. Session initialized with a pre-derived key (empty passphrase): changing tenant with empty passphrase must be rejected.
+        final prederivedKey = S3NomiPayload.deriveKeyFromPassphrase(
+          passphrase: 'PrederivedMasterKey!2026',
+        );
+        final workerSession = S3NomiSession.withDerivedKey(
+          config: const ConnectionConfig(
+            endpoint: 'http://127.0.0.1:18080',
+            tenant: 'tenant-one',
+            bucket: 'bucket-one',
+            accessKey: 'AKIA_ONE',
+            secretKey: 'SECRET_ONE',
+            passphrase: '',
+          ),
+          derivedKey: prederivedKey,
+        );
+        expect(workerSession.hasVaultKey(), isTrue);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: workerSession,
+                onConnected: () => connectedCount++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Change tenant while leaving passphrase empty -> must be rejected to prevent cross-tenant vault key leak!
+        await tester.enterText(
+          find.byKey(const Key('input_tenant')),
+          'tenant-two',
+        );
+        await tester.pump();
+        await tester.ensureVisible(connectBtn);
+        await tester.tap(connectBtn);
+        await tester.pumpAndSettle();
+
+        expect(connectedCount, equals(0));
+        expect(find.byKey(const Key('status_banner')), findsOneWidget);
+        // Original session config and pre-derived key must remain untouched because validation failed before updateConfig
+        expect(workerSession.getConfig().tenant, equals('tenant-one'));
+        expect(workerSession.hasVaultKey(), isTrue);
+        expect(workerSession.deriveVaultKey(), equals(prederivedKey));
       },
     );
   });

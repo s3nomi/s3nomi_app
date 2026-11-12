@@ -74,7 +74,10 @@ class _ConnectionViewState extends State<ConnectionView> {
 
   Future<void> _startLocalServer() async {
     if (_isStartingServer || _isConnecting) return;
-    if (_passphraseCtrl.text.trim().isEmpty && !widget.session.hasVaultKey()) {
+    final prevCfg = widget.session.getConfig();
+    final hasPrederivedVaultKey =
+        widget.session.hasVaultKey() && prevCfg.passphrase.trim().isEmpty;
+    if (_passphraseCtrl.text.trim().isEmpty && !hasPrederivedVaultKey) {
       final err = context.l10n.missingPassphraseError;
       setState(() {
         _isStartingServer = false;
@@ -236,8 +239,18 @@ class _ConnectionViewState extends State<ConnectionView> {
       return;
     }
 
-    final hadVaultKey = widget.session.hasVaultKey();
-    if (cfg.passphrase.isEmpty && !hadVaultKey) {
+    final prevCfg = widget.session.getConfig();
+    final endpointChanged = cfg.endpoint.replaceAll(RegExp(r'/+$'), '') !=
+        prevCfg.endpoint.trim().replaceAll(RegExp(r'/+$'), '');
+    final tenantChanged = cfg.tenant != prevCfg.tenant.trim();
+    final accessKeyChanged = cfg.accessKey != prevCfg.accessKey.trim();
+    final secretKeyChanged = cfg.secretKey != prevCfg.secretKey.trim();
+    final credsOrTenantChanged =
+        endpointChanged || tenantChanged || accessKeyChanged || secretKeyChanged;
+    final canPreservePrederivedKey = widget.session.hasVaultKey() &&
+        prevCfg.passphrase.trim().isEmpty &&
+        !credsOrTenantChanged;
+    if (cfg.passphrase.isEmpty && !canPreservePrederivedKey) {
       final err = l10n.missingPassphraseError;
       setState(() {
         _isConnecting = false;
@@ -250,12 +263,7 @@ class _ConnectionViewState extends State<ConnectionView> {
       return;
     }
 
-    final preservedVaultKey =
-        (cfg.passphrase.isEmpty && hadVaultKey) ? widget.session.deriveVaultKey() : null;
     widget.session.updateConfig(config: cfg);
-    if (preservedVaultKey != null) {
-      widget.session.setDerivedKey(derivedKey: preservedVaultKey);
-    }
 
     if (mounted) {
       AppAccessibility.announce(

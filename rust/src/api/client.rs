@@ -2135,6 +2135,10 @@ fn prepare_and_canonicalize_download_target(
 }
 
 impl S3nomiSessionInner {
+    fn has_vault_key_configured(&self) -> bool {
+        self.derived_key.is_some() || !self.config.passphrase.trim().is_empty()
+    }
+
     fn effective_metrics_token(&self) -> Option<Zeroizing<String>> {
         if let Some(tok) = self
             .metrics_token
@@ -2344,14 +2348,6 @@ impl S3nomiSession {
             Vec::new()
         };
 
-        let derived_key = if config.passphrase.trim().is_empty() {
-            None
-        } else {
-            Some(Zeroizing::new(
-                crate::api::payload::S3nomiPayload::derive_key_from_passphrase(&config.passphrase),
-            ))
-        };
-
         let http_client = S3HttpClient::new(
             config.endpoint.clone(),
             config.access_key.clone(),
@@ -2361,7 +2357,7 @@ impl S3nomiSession {
         Self {
             inner: std::sync::RwLock::new(S3nomiSessionInner {
                 config,
-                derived_key,
+                derived_key: None,
                 http_client,
                 metrics_token: None,
                 buckets: initial_buckets,
@@ -2410,9 +2406,16 @@ impl S3nomiSession {
         derived_key.zeroize();
     }
 
-    /// Returns whether this session has an active 256-bit vault encryption key configured.
+    /// Returns whether this session has an active 256-bit vault encryption key configured
+    /// (either already derived/cached in memory or derivable from a configured passphrase).
     #[flutter_rust_bridge::frb(sync)]
     pub fn has_vault_key(&self) -> bool {
+        self.read_inner().has_vault_key_configured()
+    }
+
+    #[cfg(test)]
+    #[flutter_rust_bridge::frb(ignore)]
+    pub(crate) fn is_derived_key_cached(&self) -> bool {
         self.read_inner().derived_key.is_some()
     }
 
@@ -2435,12 +2438,38 @@ impl S3nomiSession {
         self.read_inner().http_client.is_cancelled()
     }
 
-    /// Returns the session's 256-bit vault encryption key derived once in Rust.
+    /// Returns the session's 256-bit vault encryption key derived once in Rust and cached.
     #[flutter_rust_bridge::frb(sync)]
     pub fn derive_vault_key(&self) -> Result<[u8; 32], String> {
-        self.read_inner().derived_key.as_ref().map(|k| **k).ok_or_else(|| {
-            "Vault passphrase is required for zero-knowledge encryption/decryption".to_string()
-        })
+        let passphrase = {
+            let inner = self.read_inner();
+            if let Some(key) = inner.derived_key.as_ref() {
+                return Ok(**key);
+            }
+            if inner.config.passphrase.trim().is_empty() {
+                return Err(
+                    "Vault passphrase is required for zero-knowledge encryption/decryption"
+                        .to_string(),
+                );
+            }
+            Zeroizing::new(inner.config.passphrase.clone())
+        };
+
+        let derived = Zeroizing::new(
+            crate::api::payload::S3nomiPayload::derive_key_from_passphrase(&passphrase),
+        );
+        let mut inner = self.write_inner();
+        if let Some(existing) = inner.derived_key.as_ref() {
+            return Ok(**existing);
+        }
+        if inner.config.passphrase.as_str() == passphrase.as_str() {
+            inner.derived_key = Some(derived.clone());
+        } else if inner.config.passphrase.trim().is_empty() {
+            return Err(
+                "Vault passphrase is required for zero-knowledge encryption/decryption".to_string(),
+            );
+        }
+        Ok(*derived)
     }
 
     /// Encrypts a payload in-place using the session's pre-derived 256-bit vault key
@@ -2487,7 +2516,7 @@ impl S3nomiSession {
                 inner.config.tenant.clone(),
                 inner.http_client.clone(),
                 inner.effective_metrics_token(),
-                inner.derived_key.is_some(),
+                inner.has_vault_key_configured(),
             )
         };
 
@@ -2508,6 +2537,9 @@ impl S3nomiSession {
                 "Vault passphrase is required for zero-knowledge encryption/decryption".to_string(),
             );
         }
+
+        // Pre-warm and cache the Argon2id-derived vault master key on the background worker thread.
+        let _ = Zeroizing::new(self.derive_vault_key()?);
 
         let remote_buckets = http_client.list_buckets()?;
 
@@ -3211,34 +3243,6 @@ impl S3nomiSession {
 
     #[flutter_rust_bridge::frb(sync)]
     pub fn update_config(&self, mut config: ConnectionConfig) {
-        let new_pass_trimmed = config.passphrase.trim();
-        let derived_key = {
-            let inner = self.read_inner();
-            let endpoint_changed = config.endpoint.trim().trim_end_matches('/')
-                != inner.config.endpoint.trim().trim_end_matches('/');
-            let tenant_changed = config.tenant.trim() != inner.config.tenant.trim();
-            let access_key_changed = config.access_key.trim() != inner.config.access_key.trim();
-            let secret_key_changed = config.secret_key.trim() != inner.config.secret_key.trim();
-            let creds_or_tenant_changed =
-                endpoint_changed || tenant_changed || access_key_changed || secret_key_changed;
-
-            if !new_pass_trimmed.is_empty() {
-                if config.passphrase == inner.config.passphrase && inner.derived_key.is_some() {
-                    inner.derived_key.clone()
-                } else {
-                    drop(inner);
-                    Some(Zeroizing::new(
-                        crate::api::payload::S3nomiPayload::derive_key_from_passphrase(
-                            &config.passphrase,
-                        ),
-                    ))
-                }
-            } else if !creds_or_tenant_changed && inner.config.passphrase.trim().is_empty() {
-                inner.derived_key.clone()
-            } else {
-                None
-            }
-        };
         let http_client = S3HttpClient::new(
             config.endpoint.clone(),
             config.access_key.clone(),
@@ -3249,7 +3253,21 @@ impl S3nomiSession {
             != inner.config.endpoint.trim().trim_end_matches('/');
         let tenant_changed = config.tenant.trim() != inner.config.tenant.trim();
         let access_key_changed = config.access_key.trim() != inner.config.access_key.trim();
+        let secret_key_changed = config.secret_key.trim() != inner.config.secret_key.trim();
         let context_changed = endpoint_changed || tenant_changed || access_key_changed;
+        let creds_or_tenant_changed = context_changed || secret_key_changed;
+        let new_pass_trimmed = config.passphrase.trim();
+        let derived_key = if !new_pass_trimmed.is_empty() {
+            if config.passphrase == inner.config.passphrase && inner.derived_key.is_some() {
+                inner.derived_key.clone()
+            } else {
+                None
+            }
+        } else if !creds_or_tenant_changed && inner.config.passphrase.trim().is_empty() {
+            inner.derived_key.clone()
+        } else {
+            None
+        };
         let trimmed_bucket = config.bucket.trim().to_string();
 
         if context_changed {
@@ -3433,7 +3451,7 @@ impl S3nomiSession {
         let target_bucket = {
             let inner = self.read_inner();
             let target_bucket = inner.resolve_target_bucket(bucket);
-            if inner.http_client.is_configured() && inner.derived_key.is_none() {
+            if inner.http_client.is_configured() && !inner.has_vault_key_configured() {
                 return Err(
                     "Vault passphrase is required for zero-knowledge encryption/decryption"
                         .to_string(),
@@ -3737,10 +3755,10 @@ impl S3nomiSession {
             return Err("Cannot download a folder marker as a single file".to_string());
         }
 
-        let (http_client, target_bucket, derived_key, expected_size) = {
+        let (http_client, target_bucket, expected_size) = {
             let inner = self.read_inner();
             let target_bucket = inner.resolve_target_bucket(bucket);
-            if inner.http_client.is_configured() && inner.derived_key.is_none() {
+            if inner.http_client.is_configured() && !inner.has_vault_key_configured() {
                 return Err(
                     "Vault passphrase is required for zero-knowledge encryption/decryption"
                         .to_string(),
@@ -3765,16 +3783,9 @@ impl S3nomiSession {
             if target_bucket.trim().is_empty() {
                 return Err("Target bucket cannot be empty".to_string());
             }
-            let key = inner.derived_key.as_ref().map(|k| **k).ok_or_else(|| {
-                "Vault passphrase is required for zero-knowledge encryption/decryption".to_string()
-            })?;
-            (
-                http_client,
-                target_bucket,
-                Zeroizing::new(key),
-                expected_size,
-            )
+            (http_client, target_bucket, expected_size)
         };
+        let derived_key = Zeroizing::new(self.derive_vault_key()?);
 
         let enc_bytes =
             http_client.get_object_with_size_hint(&target_bucket, trimmed_key, expected_size)?;
@@ -12080,6 +12091,80 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
             let _ = std::fs::remove_file(&srv_link);
             let _ = std::fs::remove_dir_all(&target_dir);
         }
+    }
+
+    #[test]
+    fn test_lazy_argon2id_session_key_derivation_and_caching() {
+        // 1. S3nomiSession::new defers Argon2id derivation (no UI-thread blocking on construction)
+        let mut cfg = sample_connected_config();
+        cfg.passphrase = "DeferredVaultPassphrase!2026".to_string();
+        let session = S3nomiSession::new(cfg.clone());
+        assert!(
+            session.has_vault_key(),
+            "has_vault_key() must report true when passphrase is configured"
+        );
+        assert!(
+            !session.is_derived_key_cached(),
+            "S3nomiSession::new must defer Argon2id derivation until first vault key use"
+        );
+
+        // 2. derive_vault_key() derives once and caches the 32-byte key in the session
+        let k1 = session
+            .derive_vault_key()
+            .expect("derive_vault_key should derive and cache key");
+        assert!(session.is_derived_key_cached());
+        assert_eq!(
+            k1,
+            crate::api::payload::S3nomiPayload::derive_key_from_passphrase(
+                "DeferredVaultPassphrase!2026"
+            )
+        );
+
+        // 3. update_config with the SAME passphrase preserves the cached key without re-deriving
+        let mut same_pass_cfg = cfg.clone();
+        same_pass_cfg.bucket = "updated-bucket".to_string();
+        session.update_config(same_pass_cfg);
+        assert!(
+            session.is_derived_key_cached(),
+            "update_config with unchanged passphrase must preserve cached derived_key"
+        );
+        assert_eq!(session.derive_vault_key().unwrap(), k1);
+
+        // 4. update_config with a DIFFERENT passphrase invalidates the cache lazily (without running Argon2id synchronously)
+        let mut new_pass_cfg = cfg.clone();
+        new_pass_cfg.passphrase = "RotatedVaultPassphrase#2027".to_string();
+        session.update_config(new_pass_cfg);
+        assert!(session.has_vault_key());
+        assert!(
+            !session.is_derived_key_cached(),
+            "update_config with new passphrase must defer Argon2id until verify_and_connect or derive_vault_key"
+        );
+
+        // 5. verify_and_connect pre-warms and caches the derived key on the worker thread
+        let status = session
+            .verify_and_connect()
+            .expect("verify_and_connect should succeed and pre-warm derived_key");
+        assert!(status.is_connected);
+        assert!(
+            session.is_derived_key_cached(),
+            "verify_and_connect must pre-warm and cache derived_key"
+        );
+        let k2 = session.derive_vault_key().unwrap();
+        assert_ne!(k1, k2);
+        assert_eq!(
+            k2,
+            crate::api::payload::S3nomiPayload::derive_key_from_passphrase(
+                "RotatedVaultPassphrase#2027"
+            )
+        );
+
+        // 6. Clearing passphrase invalidates vault key
+        let mut empty_pass_cfg = cfg;
+        empty_pass_cfg.passphrase.clear();
+        session.update_config(empty_pass_cfg);
+        assert!(!session.has_vault_key());
+        assert!(!session.is_derived_key_cached());
+        assert!(session.derive_vault_key().is_err());
     }
 }
 

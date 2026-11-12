@@ -78,7 +78,7 @@ class _UploadDialogState extends State<UploadDialog> {
   }
 
   void _recomputePayload() {
-    if (_isExternalPayloadLoaded) return;
+    if (_isUploading || _isExternalPayloadLoaded) return;
     final bytes = Uint8List.fromList(utf8.encode(_contentCtrl.text));
 
     final payload = S3NomiPayload(data: bytes);
@@ -96,6 +96,7 @@ class _UploadDialogState extends State<UploadDialog> {
   }
 
   void _clearExternalPayload() {
+    if (_isUploading) return;
     setState(() {
       _isExternalPayloadLoaded = false;
       _contentCtrl.clear();
@@ -104,6 +105,7 @@ class _UploadDialogState extends State<UploadDialog> {
   }
 
   void _generateRandomPayload() {
+    if (_isUploading) return;
     final l10n = context.l10n;
     try {
       final payload = S3NomiPayload.randomBytes(len: BigInt.from(4096));
@@ -143,6 +145,7 @@ class _UploadDialogState extends State<UploadDialog> {
   }
 
   void _loadLocalFile() {
+    if (_isUploading) return;
     final l10n = context.l10n;
     final filePath = _localFileCtrl.text.trim();
     if (filePath.isEmpty) return;
@@ -219,7 +222,7 @@ class _UploadDialogState extends State<UploadDialog> {
   }
 
   void _encryptInPlace() {
-    if (_payload == null || _isEncrypted) return;
+    if (_isUploading || _payload == null || _isEncrypted) return;
     final l10n = context.l10n;
 
     try {
@@ -256,7 +259,7 @@ class _UploadDialogState extends State<UploadDialog> {
   }
 
   void _sliceChunkTest() {
-    if (_payload == null) return;
+    if (_isUploading || _payload == null) return;
     final l10n = context.l10n;
     try {
       final chunk = _payload!.sliceChunk(
