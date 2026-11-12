@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
@@ -153,5 +154,205 @@ void main() {
 
       expect(session.listObjects().any((o) => o.key == 'async_workspace/'), isTrue);
     });
+
+    testWidgets(
+      'Worker batch_success upserts via addObjectsBatch and trailing timer flushes throttled progress when 4th worker is busy',
+      (tester) async {
+        final session = S3NomiSession(
+          config: mockServer.config(passphrase: 'FolderProgressPass!2026'),
+        );
+
+        final tempDir = Directory.systemTemp.createTempSync('s3nomi_trailing_timer_');
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        final baseDir = Directory('${tempDir.path}/batch_pkg')..createSync();
+        for (int i = 0; i < 4; i++) {
+          File('${baseDir.path}/file_$i.bin').writeAsStringSync('payload $i');
+        }
+        Directory('${baseDir.path}/empty_sub').createSync();
+
+        final batchTrigger = Completer<void>();
+        final slowWorkerCompleter = Completer<void>();
+        late void Function(
+          Map<dynamic, dynamic> msg,
+          void Function() shutdownAll,
+          bool Function() decrementAndCheckDone,
+        ) capturedOnMessage;
+        late void Function() capturedShutdownAll;
+        int remainingWorkers = 2;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: StorageExplorerView(
+                session: session,
+                onInspectDurability: (_) {},
+                directoryUploadPoolRunner: ({
+                  required config,
+                  required bucket,
+                  required derivedVaultKey,
+                  required filePaths,
+                  required fileKeys,
+                  required emptyFolderKeys,
+                  required isFastMode,
+                  required maxUploadWorkers,
+                  required registerCancel,
+                  required unregisterCancel,
+                  required shouldAbort,
+                  required onMessage,
+                }) async {
+                  capturedOnMessage = onMessage;
+                  capturedShutdownAll = () {
+                    if (!slowWorkerCompleter.isCompleted) {
+                      slowWorkerCompleter.complete();
+                    }
+                  };
+                  // 1. Trigger initial 'success' for file_0 so both lastUiUpdateMs and lastRustSyncMs are set to now
+                  onMessage(
+                    {
+                      'type': 'success',
+                      'key': 'batch_pkg/file_0.bin',
+                      'fileName': 'file_0.bin',
+                      'dataMap': 'spooled',
+                      'sizeBytes': 53,
+                      'batchOffset': 0,
+                      'fileLength': 53,
+                      'lastModifiedEpochMs': 1700000000000,
+                      'index': 0,
+                    },
+                    capturedShutdownAll,
+                    () => --remainingWorkers <= 0,
+                  );
+
+                  await batchTrigger.future;
+
+                  // 2. Within the <100ms UI and <1000ms Rust throttle windows, emit 'batch_success'
+                  //    for file_1 and file_2 while the remaining worker is still uploading file_3.bin.
+                  onMessage(
+                    {
+                      'type': 'batch_success',
+                      'items': [
+                        for (int i = 1; i < 3; i++)
+                          {
+                            'type': 'success',
+                            'key': 'batch_pkg/file_$i.bin',
+                            'fileName': 'file_$i.bin',
+                            'dataMap': 'spooled',
+                            'sizeBytes': 53,
+                            'batchOffset': 0,
+                            'fileLength': 53,
+                            'lastModifiedEpochMs': 1700000000000 + i,
+                            'index': i,
+                          },
+                      ],
+                    },
+                    capturedShutdownAll,
+                    () => --remainingWorkers <= 0,
+                  );
+
+                  await slowWorkerCompleter.future;
+                  return true;
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        final dropTarget = tester.widget<DropTarget>(find.byType(DropTarget));
+        dropTarget.onDragDone!(
+          DropDoneDetails(
+            files: [DropItemDirectory(baseDir.path, const [])],
+            localPosition: const Offset(200, 200),
+            globalPosition: const Offset(200, 200),
+          ),
+        );
+
+        // Advance past the 60ms scan delay so poolRunner starts and emits 'success' for file_0
+        await tester.pump(const Duration(milliseconds: 70));
+        await tester.pump();
+
+        expect(session.listObjects().length, equals(1));
+        expect(find.textContaining('1 of 4 files confirmed (25%)'), findsOneWidget);
+
+        // Emit 'batch_success' within the <100ms throttle window
+        batchTrigger.complete();
+        await tester.pump();
+
+        // All 3 files (1 'success' + 2 in 'batch_success') are immediately in session via addObjectsBatch
+        expect(session.listObjects().length, equals(3));
+        // Before the 100ms trailing UI timer fires, the UI is throttled at the first update (1 of 4)
+        expect(find.textContaining('1 of 4 files confirmed (25%)'), findsOneWidget);
+
+        // Pump 120ms so the trailing 100ms UI timer fires even while the slow worker is still open
+        await tester.pump(const Duration(milliseconds: 120));
+
+        // Verify the UI progress text updated to '3 of 4 files confirmed (75%)' without waiting for the slow worker!
+        expect(find.textContaining('3 of 4 files confirmed (75%)'), findsOneWidget);
+
+        // Now complete the fast worker ('done' with createdEmptyFolders) and then the slow worker
+        capturedOnMessage(
+          {
+            'type': 'done',
+            'uploadedCount': 3,
+            'totalCount': 3,
+            'lastError': null,
+            'createdEmptyFolders': [
+              {
+                'key': 'batch_pkg/empty_sub/',
+                'dataMap': 'spooled',
+                'sizeBytes': 0,
+                'batchOffset': 0,
+                'fileLength': 0,
+                'lastModifiedEpochMs': 1700000000010,
+              },
+            ],
+          },
+          capturedShutdownAll,
+          () => --remainingWorkers <= 0,
+        );
+        expect(session.listObjects().any((o) => o.key == 'batch_pkg/empty_sub/'), isTrue);
+
+        capturedOnMessage(
+          {
+            'type': 'success',
+            'key': 'batch_pkg/file_3.bin',
+            'fileName': 'file_3.bin',
+            'dataMap': 'spooled',
+            'sizeBytes': 53,
+            'batchOffset': 0,
+            'fileLength': 53,
+            'lastModifiedEpochMs': 1700000000003,
+            'index': 3,
+          },
+          capturedShutdownAll,
+          () => --remainingWorkers <= 0,
+        );
+        capturedOnMessage(
+          {
+            'type': 'done',
+            'uploadedCount': 1,
+            'totalCount': 1,
+            'lastError': null,
+            'createdEmptyFolders': const [],
+          },
+          capturedShutdownAll,
+          () => --remainingWorkers <= 0,
+        );
+
+        // Immediately after the final worker 'done' message (before post-upload remote sync against empty mock server),
+        // all 5 items (4 files + 1 empty subfolder) are in the session.
+        expect(session.listObjects().length, equals(5));
+
+        await tester.pump(const Duration(milliseconds: 200));
+        await tester.pumpAndSettleAsync();
+
+        expect(find.byKey(const Key('snackbar_drop_success')), findsOneWidget);
+      },
+    );
   });
 }

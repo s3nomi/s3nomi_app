@@ -687,6 +687,86 @@ void main() {
       expect(session.getQuotaInfo().usedBytes, equals(BigInt.from(350)));
     });
 
+    test('S3NomiSession.addObjectsBatch upserts batches in a single FFI call and tracks quota and pending counts', () {
+      final session = S3NomiSession(config: mockServer.config(bucket: 'batch-Bucket'));
+      session.applyGatewaySnapshot(
+        snapshot: GatewaySnapshot(
+          buckets: const ['batch-Bucket', 'secondary-bucket'],
+          objects: const [],
+          objectsListed: false,
+          datamapUpdates: const [],
+          tenantUsedBytes: BigInt.from(500),
+          tenantQuotaBytes: BigInt.from(100000),
+          tenantMonthlyUsedBytes: BigInt.from(500),
+          tenantMonthlyQuotaBytes: BigInt.from(100000),
+          pendingUploads: BigInt.zero,
+        ),
+      );
+
+      // Seed an existing committed object
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'folder/a.txt',
+          sizeBytes: BigInt.from(100),
+          lastModifiedEpochMs: 1000,
+          dataMap: 'autonomi://{"v":1}',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(100),
+        ),
+      );
+      expect(session.getQuotaInfo().usedBytes, equals(BigInt.from(600)));
+      expect(session.getQuotaInfo().pendingUploads, equals(BigInt.zero));
+
+      // Upsert a batch of 32 items (overwriting folder/a.txt with spooled 200B + 31 new files of 10B each)
+      final batch = <ObjectMetadata>[
+        ObjectMetadata(
+          key: 'folder/a.txt',
+          sizeBytes: BigInt.from(200),
+          lastModifiedEpochMs: 2000,
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(200),
+        ),
+        for (int i = 1; i < 32; i++)
+          ObjectMetadata(
+            key: 'folder/file_$i.bin',
+            sizeBytes: BigInt.from(10),
+            lastModifiedEpochMs: 2000 + i,
+            dataMap: i.isEven ? 'spooled' : 'autonomi://{"i":$i}',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(10),
+          ),
+      ];
+      session.addObjectsBatch(items: batch);
+
+      final objects = session.listObjects();
+      expect(objects.length, equals(32));
+      // 200 + 31 * 10 = 510 local bytes -> 500 baseline + 510 = 1010 usedBytes
+      expect(session.getQuotaInfo().usedBytes, equals(BigInt.from(1010)));
+      // folder/a.txt (spooled) + 15 even i in 1..31 (2,4,...,30) = 16 pending
+      expect(session.getQuotaInfo().pendingUploads, equals(BigInt.from(16)));
+
+      // Cross-bucket batch insertion into secondary-bucket
+      session.addObjectsBatch(
+        items: [
+          ObjectMetadata(
+            key: 'sec/x.bin',
+            sizeBytes: BigInt.from(90),
+            lastModifiedEpochMs: 3000,
+            dataMap: 'spooled',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(90),
+          ),
+        ],
+        bucket: 'secondary-bucket',
+      );
+      expect(session.listObjects().length, equals(32));
+      expect(session.getQuotaInfo().usedBytes, equals(BigInt.from(1100)));
+      expect(session.getQuotaInfo().pendingUploads, equals(BigInt.from(17)));
+      session.selectBucket(name: 'secondary-bucket');
+      expect(session.listObjects().single.key, equals('sec/x.bin'));
+    });
+
     testWidgets('showExplorerNewFolderDialog strips leading/trailing slashes and ignores slash-only input', (tester) async {
       String? confirmedFolder;
 

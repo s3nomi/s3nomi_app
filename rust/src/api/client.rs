@@ -3321,9 +3321,33 @@ impl S3nomiSession {
     }
 
     #[flutter_rust_bridge::frb(ignore)]
-    pub fn add_object_in_bucket(&self, mut item: ObjectMetadata, bucket: Option<String>) {
-        item.key = normalize_object_key(&item.key).to_string();
-        if is_empty_or_slash_only_key(&item.key) {
+    pub fn add_object_in_bucket(&self, item: ObjectMetadata, bucket: Option<String>) {
+        self.add_objects_batch_in_bucket(vec![item], bucket);
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn add_objects_batch(&self, items: Vec<ObjectMetadata>) {
+        self.add_objects_batch_in_bucket(items, None);
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn add_objects_batch_in_bucket(
+        &self,
+        items: Vec<ObjectMetadata>,
+        bucket: Option<String>,
+    ) {
+        let normalized_items: Vec<ObjectMetadata> = items
+            .into_iter()
+            .filter_map(|mut item| {
+                item.key = normalize_object_key(&item.key).to_string();
+                if is_empty_or_slash_only_key(&item.key) {
+                    None
+                } else {
+                    Some(item)
+                }
+            })
+            .collect();
+        if normalized_items.is_empty() {
             return;
         }
         let mut inner = self.write_inner();
@@ -3331,51 +3355,78 @@ impl S3nomiSession {
         #[cfg(target_arch = "wasm32")]
         if !target_bucket.is_empty() {
             let bucket = target_bucket.clone();
-            let key = item.key.clone();
-            let size = item.size_bytes;
-            let data_map = item.data_map.clone();
+            let snapshot: Vec<(String, u64, String)> = normalized_items
+                .iter()
+                .map(|item| (item.key.clone(), item.size_bytes, item.data_map.clone()))
+                .collect();
             crate::s3_client::wasm_http::with_test_state(|st| {
                 let entry = st.buckets.entry(bucket).or_default();
-                let prev_bytes = entry.get(&key).map(|o| o.bytes.clone()).unwrap_or_default();
-                entry.insert(
-                    key.clone(),
-                    crate::s3_client::wasm_http::WasmMockObject {
-                        key,
-                        bytes: prev_bytes,
-                        size,
-                        data_map,
-                    },
-                );
+                for (key, size, data_map) in snapshot {
+                    let prev_bytes = entry.get(&key).map(|o| o.bytes.clone()).unwrap_or_default();
+                    entry.insert(
+                        key.clone(),
+                        crate::s3_client::wasm_http::WasmMockObject {
+                            key,
+                            bytes: prev_bytes,
+                            size,
+                            data_map,
+                        },
+                    );
+                }
             });
         }
-        let item_key = item.key.clone();
-        let item_committed = Self::is_committed_datamap(&item.data_map);
         let before_local = inner.local_multi_bucket_used_bytes();
         let before_pending = inner.local_multi_bucket_pending_uploads();
-        let mut prev_committed_dm = None;
+        let mut cleared_overwritten: Vec<String> = Vec::new();
+        let mut recorded_overwritten: Vec<(String, String)> = Vec::new();
+        let mut added_keys: Vec<String> = Vec::with_capacity(normalized_items.len());
         {
             let target_objects = inner.objects_in_bucket_mut(&target_bucket);
-            if let Some(existing) = target_objects.iter_mut().find(|o| o.key == item.key) {
-                if Self::is_committed_datamap(&existing.data_map) {
-                    prev_committed_dm = Some(existing.data_map.clone());
+            let mut index: std::collections::HashMap<String, usize> = target_objects
+                .iter()
+                .enumerate()
+                .map(|(i, o)| (o.key.clone(), i))
+                .collect();
+            for item in normalized_items {
+                let item_key = item.key.clone();
+                let item_committed = Self::is_committed_datamap(&item.data_map);
+                let mut prev_committed_dm = None;
+                if let Some(&idx) = index.get(&item_key) {
+                    if Self::is_committed_datamap(&target_objects[idx].data_map) {
+                        prev_committed_dm = Some(target_objects[idx].data_map.clone());
+                    }
+                    target_objects[idx] = item;
+                } else {
+                    let idx = target_objects.len();
+                    index.insert(item_key.clone(), idx);
+                    target_objects.push(item);
                 }
-                *existing = item;
-            } else {
-                target_objects.push(item);
+                if item_committed {
+                    recorded_overwritten.retain(|(k, _)| k != &item_key);
+                    cleared_overwritten.push(item_key.clone());
+                } else if let Some(old_dm) = prev_committed_dm {
+                    cleared_overwritten.retain(|k| k != &item_key);
+                    recorded_overwritten.retain(|(k, _)| k != &item_key);
+                    recorded_overwritten.push((item_key.clone(), old_dm));
+                }
+                added_keys.push(item_key);
             }
         }
-        if item_committed {
+        for key in cleared_overwritten {
             inner
                 .overwritten_datamaps
-                .remove(&(target_bucket.clone(), item_key.clone()));
-        } else if let Some(old_dm) = prev_committed_dm {
+                .remove(&(target_bucket.clone(), key));
+        }
+        for (key, old_dm) in recorded_overwritten {
             inner
                 .overwritten_datamaps
-                .insert((target_bucket.clone(), item_key.clone()), old_dm);
+                .insert((target_bucket.clone(), key), old_dm);
         }
         if inner.sync_bucket == target_bucket {
             if let Some(seen) = inner.sync_seen_keys.as_mut() {
-                seen.insert(item_key);
+                for key in added_keys {
+                    seen.insert(key);
+                }
             }
         }
         let after_local = inner.local_multi_bucket_used_bytes();
@@ -10812,6 +10863,188 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         assert!(logged.iter().any(|l| l.starts_with("DELETE /space-bucket/%20report.txt%20 ")));
         assert!(!logged.iter().any(|l| l.starts_with("DELETE /space-bucket/report.txt ")));
         assert!(logged.iter().any(|l| l.starts_with("DELETE /space-bucket/%20spaced%20folder%20/%20item.bin%20 ")));
+    }
+
+    #[test]
+    fn test_add_objects_batch_upserts_in_linear_time_and_tracks_quota_pending_and_sync() {
+        let session = S3nomiSession::new(ConnectionConfig {
+            endpoint: "http://127.0.0.1:9".into(),
+            tenant: "t-batch".into(),
+            bucket: "batch-bucket".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: "BatchPassphrase!2026".into(),
+        });
+
+        // Seed baseline server quota/pending telemetry
+        session.apply_gateway_snapshot(GatewaySnapshot {
+            buckets: vec!["batch-bucket".into(), "other-bucket".into()],
+            objects: vec![],
+            objects_listed: false,
+            datamap_updates: vec![],
+            tenant_used_bytes: Some(1_000),
+            tenant_quota_bytes: Some(100_000),
+            tenant_monthly_used_bytes: Some(1_000),
+            tenant_monthly_quota_bytes: Some(100_000),
+            pending_uploads: Some(0),
+            spool_used_bytes: Some(0),
+            spool_max_bytes: Some(100_000),
+        });
+
+        // 1. Empty / slash-only batch is a no-op
+        session.add_objects_batch(vec![
+            ObjectMetadata {
+                key: "".into(),
+                size_bytes: 500,
+                last_modified_epoch_ms: 1,
+                data_map: "spooled".into(),
+                batch_offset: 0,
+                file_length: 500,
+            },
+            ObjectMetadata {
+                key: "///".into(),
+                size_bytes: 500,
+                last_modified_epoch_ms: 1,
+                data_map: "spooled".into(),
+                batch_offset: 0,
+                file_length: 500,
+            },
+        ]);
+        assert!(session.list_objects().is_empty());
+        assert_eq!(session.get_quota_info().used_bytes, 1_000);
+        assert_eq!(session.get_quota_info().pending_uploads, 0);
+
+        // 2. Seed an existing committed object and start an object sync
+        session.add_object(ObjectMetadata {
+            key: "dir/existing.bin".into(),
+            size_bytes: 100,
+            last_modified_epoch_ms: 10,
+            data_map: "autonomi://{\"chunks\":[\"old_committed\"]}".into(),
+            batch_offset: 0,
+            file_length: 100,
+        });
+        assert_eq!(session.get_quota_info().used_bytes, 1_100);
+        assert_eq!(session.get_quota_info().pending_uploads, 0);
+
+        session.begin_object_sync();
+
+        // 3. Batch upsert during active sync:
+        //    - Overwrites `dir/existing.bin` (committed -> spooled, size 100 -> 250)
+        //    - Inserts `dir/intra_flip.bin` as committed then overwrites it with spooled in the same batch
+        //    - Inserts `dir/intra_commit.bin` as spooled then overwrites it with committed in the same batch
+        //    - Inserts `///dir/new_spooled.bin` (leading slashes normalized)
+        session.add_objects_batch(vec![
+            ObjectMetadata {
+                key: "dir/existing.bin".into(),
+                size_bytes: 250,
+                last_modified_epoch_ms: 20,
+                data_map: "spooled".into(),
+                batch_offset: 0,
+                file_length: 250,
+            },
+            ObjectMetadata {
+                key: "dir/intra_flip.bin".into(),
+                size_bytes: 50,
+                last_modified_epoch_ms: 21,
+                data_map: "autonomi://{\"chunks\":[\"flip_v1\"]}".into(),
+                batch_offset: 0,
+                file_length: 50,
+            },
+            ObjectMetadata {
+                key: "dir/intra_flip.bin".into(),
+                size_bytes: 80,
+                last_modified_epoch_ms: 22,
+                data_map: "spooled".into(),
+                batch_offset: 0,
+                file_length: 80,
+            },
+            ObjectMetadata {
+                key: "dir/intra_commit.bin".into(),
+                size_bytes: 60,
+                last_modified_epoch_ms: 23,
+                data_map: "spooled".into(),
+                batch_offset: 0,
+                file_length: 60,
+            },
+            ObjectMetadata {
+                key: "dir/intra_commit.bin".into(),
+                size_bytes: 70,
+                last_modified_epoch_ms: 24,
+                data_map: "autonomi://{\"chunks\":[\"commit_v2\"]}".into(),
+                batch_offset: 0,
+                file_length: 70,
+            },
+            ObjectMetadata {
+                key: "///dir/new_spooled.bin".into(),
+                size_bytes: 100,
+                last_modified_epoch_ms: 25,
+                data_map: "spooled".into(),
+                batch_offset: 0,
+                file_length: 100,
+            },
+        ]);
+
+        // Finish sync: all 4 keys added via add_objects_batch must be retained in sync_seen_keys
+        assert_eq!(session.finish_object_sync(true), 4);
+        // Total local size = 250 + 80 + 70 + 100 = 500 -> server baseline 1_000 + 500 = 1_500
+        // Pending spooled = existing.bin + intra_flip.bin + new_spooled.bin = 3
+        let quota = session.get_quota_info();
+        assert_eq!(quota.used_bytes, 1_500);
+        assert_eq!(quota.pending_uploads, 3);
+
+        // Verify overwritten_datamaps recorded both `dir/existing.bin` and `dir/intra_flip.bin`,
+        // and cleared `dir/intra_commit.bin`
+        {
+            let inner = session.read_inner();
+            assert_eq!(
+                inner
+                    .overwritten_datamaps
+                    .get(&("batch-bucket".into(), "dir/existing.bin".into()))
+                    .map(String::as_str),
+                Some("autonomi://{\"chunks\":[\"old_committed\"]}")
+            );
+            assert_eq!(
+                inner
+                    .overwritten_datamaps
+                    .get(&("batch-bucket".into(), "dir/intra_flip.bin".into()))
+                    .map(String::as_str),
+                Some("autonomi://{\"chunks\":[\"flip_v1\"]}")
+            );
+            assert!(!inner
+                .overwritten_datamaps
+                .contains_key(&("batch-bucket".into(), "dir/intra_commit.bin".into())));
+        }
+
+        // 4. Cross-bucket batch insertion into `other-bucket`
+        session.add_objects_batch_in_bucket(
+            vec![
+                ObjectMetadata {
+                    key: "other/a.bin".into(),
+                    size_bytes: 200,
+                    last_modified_epoch_ms: 30,
+                    data_map: "spooled".into(),
+                    batch_offset: 0,
+                    file_length: 200,
+                },
+                ObjectMetadata {
+                    key: "other/b.bin".into(),
+                    size_bytes: 300,
+                    last_modified_epoch_ms: 31,
+                    data_map: "autonomi://{\"chunks\":[\"other_b\"]}".into(),
+                    batch_offset: 0,
+                    file_length: 300,
+                },
+            ],
+            Some("other-bucket".into()),
+        );
+        // Active bucket (`batch-bucket`) still has 4 objects, while multi-bucket quota/pending includes `other-bucket`
+        assert_eq!(session.list_objects().len(), 4);
+        let quota_after_other = session.get_quota_info();
+        assert_eq!(quota_after_other.used_bytes, 2_000);
+        assert_eq!(quota_after_other.pending_uploads, 4);
+
+        session.select_bucket("other-bucket".into());
+        assert_eq!(session.list_objects().len(), 2);
     }
 }
 

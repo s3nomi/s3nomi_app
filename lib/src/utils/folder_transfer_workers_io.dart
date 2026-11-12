@@ -104,8 +104,11 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
     int lastStartingSentMs = 0;
     int lastFlushMs = DateTime.now().millisecondsSinceEpoch;
     final pendingSuccesses = <Map<String, dynamic>>[];
+    Timer? flushTimer;
 
     void flushSuccesses() {
+      flushTimer?.cancel();
+      flushTimer = null;
       if (pendingSuccesses.isEmpty) return;
       if (pendingSuccesses.length == 1) {
         args.sendPort.send(pendingSuccesses.first);
@@ -117,6 +120,13 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
       }
       pendingSuccesses.clear();
       lastFlushMs = DateTime.now().millisecondsSinceEpoch;
+    }
+
+    void scheduleTrailingFlush() {
+      if (pendingSuccesses.isEmpty || flushTimer != null) return;
+      final elapsed = DateTime.now().millisecondsSinceEpoch - lastFlushMs;
+      final remainingMs = (60 - elapsed).clamp(1, 60);
+      flushTimer = Timer(Duration(milliseconds: remainingMs), flushSuccesses);
     }
 
     for (int i = 0; i < args.filePaths.length; i++) {
@@ -133,6 +143,10 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
       } catch (_) {}
 
       final startNowMs = DateTime.now().millisecondsSinceEpoch;
+      if (pendingSuccesses.isNotEmpty &&
+          (startNowMs - lastFlushMs >= 60 || fileSize >= 256 * 1024)) {
+        flushSuccesses();
+      }
       if (i == 0 || startNowMs - lastStartingSentMs >= 80) {
         lastStartingSentMs = startNowMs;
         args.sendPort.send({
@@ -172,6 +186,8 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
         final doneNowMs = DateTime.now().millisecondsSinceEpoch;
         if (pendingSuccesses.length >= 32 || doneNowMs - lastFlushMs >= 60) {
           flushSuccesses();
+        } else {
+          scheduleTrailingFlush();
         }
       } catch (e) {
         flushSuccesses();

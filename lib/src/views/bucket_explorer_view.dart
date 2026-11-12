@@ -44,6 +44,7 @@ class StorageExplorerView extends StatefulWidget {
   final Function(ObjectMetadata item) onInspectDurability;
   final Function({String? filePath, String? title})? onOpenCodeVault;
   final Future<String?> Function()? onPickDirectory;
+  final DirectoryUploadPoolRunner? directoryUploadPoolRunner;
   final String? selectedBucket;
   final VoidCallback? onBucketsUpdated;
   final bool isActive;
@@ -54,6 +55,7 @@ class StorageExplorerView extends StatefulWidget {
     required this.onInspectDurability,
     this.onOpenCodeVault,
     this.onPickDirectory,
+    this.directoryUploadPoolRunner,
     this.selectedBucket,
     this.onBucketsUpdated,
     this.isActive = true,
@@ -477,11 +479,17 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       if (!mounted || widget.session.currentBucket() != expectedBucket) {
         return;
       }
-      for (final item in page) {
-        if (item.key.startsWith(normalizedPrefix) ||
-            item.key == normalizedPrefix) {
-          widget.session.addObject(item: item, bucket: expectedBucket);
-        }
+      final existingKeys = widget.session.listObjects().map((o) => o.key).toSet();
+      final missing = page
+          .where(
+            (item) =>
+                (item.key.startsWith(normalizedPrefix) ||
+                    item.key == normalizedPrefix) &&
+                !existingKeys.contains(item.key),
+          )
+          .toList();
+      if (missing.isNotEmpty) {
+        widget.session.addObjectsBatch(items: missing, bucket: expectedBucket);
       }
     }
   }
@@ -1145,7 +1153,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       }
     }
 
-    void handleWorkerSuccessMap(Map msg) {
+    ObjectMetadata parseWorkerSuccessMap(Map msg) {
       final fileKey = msg['key'] as String;
       final datamap = msg['dataMap'] as String? ?? 'spooled';
       final meta = ObjectMetadata(
@@ -1157,18 +1165,79 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         fileLength: BigInt.from(msg['fileLength'] as int),
       );
       uploadedCount++;
-      widget.session.addObject(item: meta, bucket: initialBucket);
       updateFolderProgress(fileKey, datamap);
+      return meta;
+    }
+
+    Timer? trailingUiTimer;
+    Timer? trailingRustSyncTimer;
+
+    void flushUiUpdate({bool syncRust = false}) {
+      trailingUiTimer?.cancel();
+      trailingUiTimer = null;
+      lastUiUpdateMs = DateTime.now().millisecondsSinceEpoch;
+      if (!mounted || widget.session.currentBucket() != initialBucket) return;
+      if (syncRust) {
+        trailingRustSyncTimer?.cancel();
+        trailingRustSyncTimer = null;
+        lastRustSyncMs = lastUiUpdateMs;
+        _loadStateFromRust(syncGateway: false);
+      } else {
+        setState(() {});
+      }
+    }
+
+    void scheduleThrottledUiUpdate({bool includeRustSync = false}) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final uiElapsed = now - lastUiUpdateMs;
+      final rustElapsed = now - lastRustSyncMs;
+
+      if (includeRustSync) {
+        if (rustElapsed >= 1000) {
+          flushUiUpdate(syncRust: true);
+          return;
+        }
+        trailingRustSyncTimer ??= Timer(
+          Duration(milliseconds: (1000 - rustElapsed).clamp(1, 1000)),
+          () {
+            trailingRustSyncTimer = null;
+            if (mounted && widget.session.currentBucket() == initialBucket) {
+              lastRustSyncMs = DateTime.now().millisecondsSinceEpoch;
+              lastUiUpdateMs = lastRustSyncMs;
+              trailingUiTimer?.cancel();
+              trailingUiTimer = null;
+              _loadStateFromRust(syncGateway: false);
+            }
+          },
+        );
+      }
+
+      if (uiElapsed >= 100) {
+        flushUiUpdate(syncRust: false);
+      } else {
+        trailingUiTimer ??= Timer(
+          Duration(milliseconds: (100 - uiElapsed).clamp(1, 100)),
+          () {
+            trailingUiTimer = null;
+            if (mounted && widget.session.currentBucket() == initialBucket) {
+              lastUiUpdateMs = DateTime.now().millisecondsSinceEpoch;
+              setState(() {});
+            }
+          },
+        );
+      }
     }
 
     try {
       bool isolateRan = false;
-      if (!isTestEnv && !kIsWeb) {
+      final poolRunner = widget.directoryUploadPoolRunner ??
+          ((!isTestEnv && !kIsWeb) ? runDirectoryUploadIsolatePool : null);
+      if (poolRunner != null) {
         final cfg = widget.session.getConfig();
         final Uint8List? derivedVaultKey = widget.session.hasVaultKey()
             ? Uint8List.fromList(widget.session.deriveVaultKey())
             : null;
-        isolateRan = await runDirectoryUploadIsolatePool(
+        isolateRan = await poolRunner(
           config: cfg,
           bucket: initialBucket,
           derivedVaultKey: derivedVaultKey,
@@ -1197,44 +1266,25 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                 }
                 statusSlash = fileKey.indexOf('/', statusSlash + 1);
               }
-              final now = DateTime.now().millisecondsSinceEpoch;
-              if (now - lastUiUpdateMs >= 100) {
-                lastUiUpdateMs = now;
-                if (mounted) setState(() {});
-              }
+              scheduleThrottledUiUpdate(includeRustSync: false);
             } else if (type == 'success') {
-              handleWorkerSuccessMap(msg);
-              final now = DateTime.now().millisecondsSinceEpoch;
-              if (now - lastUiUpdateMs >= 100) {
-                lastUiUpdateMs = now;
-                if (mounted) setState(() {});
-              }
-              if (now - lastRustSyncMs >= 1000) {
-                lastRustSyncMs = now;
-                if (mounted) {
-                  _loadStateFromRust(syncGateway: false);
-                }
-              }
+              final meta = parseWorkerSuccessMap(msg);
+              widget.session.addObjectsBatch(items: [meta], bucket: initialBucket);
+              scheduleThrottledUiUpdate(includeRustSync: true);
             } else if (type == 'batch_success') {
               final items = msg['items'];
               if (items is List) {
+                final batch = <ObjectMetadata>[];
                 for (final item in items) {
                   if (item is Map) {
-                    handleWorkerSuccessMap(item);
+                    batch.add(parseWorkerSuccessMap(item));
                   }
                 }
-              }
-              final now = DateTime.now().millisecondsSinceEpoch;
-              if (now - lastUiUpdateMs >= 100) {
-                lastUiUpdateMs = now;
-                if (mounted) setState(() {});
-              }
-              if (now - lastRustSyncMs >= 1000) {
-                lastRustSyncMs = now;
-                if (mounted) {
-                  _loadStateFromRust(syncGateway: false);
+                if (batch.isNotEmpty) {
+                  widget.session.addObjectsBatch(items: batch, bucket: initialBucket);
                 }
               }
+              scheduleThrottledUiUpdate(includeRustSync: true);
             } else if (type == 'file_error') {
               final fileKey = msg['key'] as String;
               final fileName = msg['fileName'] as String;
@@ -1242,24 +1292,21 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
               lastError = errStr;
               errorCount++;
               updateFolderStatus(fileKey, 'Error on $fileName: $errStr');
-              final now = DateTime.now().millisecondsSinceEpoch;
-              if (now - lastUiUpdateMs >= 100) {
-                lastUiUpdateMs = now;
-                if (mounted) setState(() {});
-              }
+              scheduleThrottledUiUpdate(includeRustSync: false);
             } else if (type == 'done') {
               if (msg['lastError'] != null) {
                 lastError = msg['lastError'];
               }
               final createdEmpty = msg['createdEmptyFolders'];
-              if (createdEmpty is List) {
+              if (createdEmpty is List && createdEmpty.isNotEmpty) {
                 final existingKeys = widget.session.listObjects().map((o) => o.key).toSet();
+                final emptyBatch = <ObjectMetadata>[];
                 for (final entry in createdEmpty) {
                   if (entry is Map) {
                     final folderKey = entry['key'] as String;
-                    if (!existingKeys.contains(folderKey)) {
-                      widget.session.addObject(
-                        item: ObjectMetadata(
+                    if (existingKeys.add(folderKey)) {
+                      emptyBatch.add(
+                        ObjectMetadata(
                           key: folderKey,
                           sizeBytes: BigInt.from((entry['sizeBytes'] as int?) ?? 0),
                           lastModifiedEpochMs: toPlatformInt64(((entry['lastModifiedEpochMs'] as num?) ?? 0).toInt()),
@@ -1267,17 +1314,21 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                           batchOffset: BigInt.from((entry['batchOffset'] as int?) ?? 0),
                           fileLength: BigInt.from((entry['fileLength'] as int?) ?? 0),
                         ),
-                        bucket: initialBucket,
                       );
                     }
                   }
                 }
+                if (emptyBatch.isNotEmpty) {
+                  widget.session.addObjectsBatch(items: emptyBatch, bucket: initialBucket);
+                }
               }
+              flushUiUpdate(syncRust: true);
               if (decrementAndCheckDone()) {
                 shutdownAll();
               }
             } else if (type == 'fatal_error') {
               lastError = msg['error'];
+              flushUiUpdate(syncRust: true);
               if (decrementAndCheckDone()) {
                 shutdownAll();
               }
@@ -1400,6 +1451,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         );
       }
     } finally {
+      trailingUiTimer?.cancel();
+      trailingRustSyncTimer?.cancel();
       if (mounted) {
         setState(() {
           for (final item in newFolderItems) {

@@ -2,6 +2,25 @@ import 'dart:async';
 import 'dart:typed_data';
 import '../rust/api/client.dart';
 
+typedef DirectoryUploadPoolRunner = Future<bool> Function({
+  required ConnectionConfig config,
+  required String bucket,
+  required Uint8List? derivedVaultKey,
+  required List<String> filePaths,
+  required List<String> fileKeys,
+  required List<String> emptyFolderKeys,
+  required bool isFastMode,
+  required int maxUploadWorkers,
+  required void Function(void Function() cancel) registerCancel,
+  required void Function(void Function() cancel) unregisterCancel,
+  required bool Function() shouldAbort,
+  required void Function(
+    Map<dynamic, dynamic> msg,
+    void Function() shutdownAll,
+    bool Function() decrementAndCheckDone,
+  ) onMessage,
+});
+
 class DirectoryScanArgs {
   final String dirPath;
   final String baseDirName;

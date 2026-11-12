@@ -183,6 +183,12 @@ abstract class RustLibApi extends BaseApi {
     String? bucket,
   });
 
+  void crateApiClientS3NomiSessionAddObjectsBatch({
+    required S3NomiSession that,
+    required List<ObjectMetadata> items,
+    String? bucket,
+  });
+
   BigInt crateApiClientS3NomiSessionApplyDatamapUpdates({
     required S3NomiSession that,
     required List<ObjectMetadata> updates,
@@ -1360,6 +1366,41 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(
         debugName: "S3NomiSession_add_object",
         argNames: ["that", "item", "bucket"],
+      );
+
+  @override
+  void crateApiClientS3NomiSessionAddObjectsBatch({
+    required S3NomiSession that,
+    required List<ObjectMetadata> items,
+    String? bucket,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
+            that,
+            serializer,
+          );
+          sse_encode_list_object_metadata(items, serializer);
+          sse_encode_opt_String(bucket, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 114)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClientS3NomiSessionAddObjectsBatchConstMeta,
+        argValues: [that, items, bucket],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClientS3NomiSessionAddObjectsBatchConstMeta =>
+      const TaskConstMeta(
+        debugName: "S3NomiSession_add_objects_batch",
+        argNames: ["that", "items", "bucket"],
       );
 
   @override
@@ -6567,6 +6608,13 @@ class S3NomiSessionImpl extends RustOpaque implements S3NomiSession {
       RustLib.instance.api.crateApiClientS3NomiSessionAddObject(
         that: this,
         item: item,
+        bucket: bucket,
+      );
+
+  void addObjectsBatch({required List<ObjectMetadata> items, String? bucket}) =>
+      RustLib.instance.api.crateApiClientS3NomiSessionAddObjectsBatch(
+        that: this,
+        items: items,
         bucket: bucket,
       );
 

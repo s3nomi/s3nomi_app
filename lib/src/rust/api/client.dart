@@ -131,6 +131,8 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   void addObject({required ObjectMetadata item, String? bucket});
 
+  void addObjectsBatch({required List<ObjectMetadata> items, String? bucket});
+
   /// Local-state phase; fast, so the write lock is held briefly.
   /// Returns the number of objects updated.
   BigInt applyDatamapUpdates({required List<ObjectMetadata> updates});
