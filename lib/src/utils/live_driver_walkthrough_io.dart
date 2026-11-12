@@ -417,14 +417,28 @@ class _LoopbackS3Gateway {
           segments[0] == '_s3nomi' &&
           segments[1] == 'manifest') {
         final bucket = Uri.decodeComponent(segments[2]);
-        final map = _buckets[bucket] ?? {};
+        final map = _buckets[bucket];
+        if (map == null) {
+          req.response.statusCode = 404;
+          req.response.headers.contentType = ContentType('application', 'xml');
+          req.response.write(
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<Error><Code>NoSuchBucket</Code>'
+            '<Message>The specified bucket does not exist</Message>'
+            '<BucketName>$bucket</BucketName></Error>',
+          );
+          await req.response.close();
+          return;
+        }
         final list = map.values
             .map(
               (o) => {
                 'key': o.key,
                 'size': o.bytes.length,
                 'etag': '"etag-${o.key.hashCode.abs()}"',
-                'datamap': o.dataMap,
+                'datamap': o.dataMap.startsWith('autonomi://')
+                    ? o.dataMap.substring('autonomi://'.length)
+                    : o.dataMap,
                 'batch_offset': 0,
                 'file_length': o.bytes.length,
               },
@@ -451,23 +465,33 @@ class _LoopbackS3Gateway {
           ? '$rawObjectKey/'
           : rawObjectKey;
 
-      if (req.method == 'PUT' && objectKey.isEmpty) {
-        _buckets.putIfAbsent(bucket, () => {});
-        req.response.statusCode = 200;
-        await req.response.close();
-        return;
-      }
-
-      if (req.method == 'DELETE' && objectKey.isEmpty) {
-        _buckets.remove(bucket);
-        req.response.statusCode = 204;
+      if ((req.method == 'PUT' || req.method == 'DELETE') && objectKey.isEmpty) {
+        req.response.statusCode = 501;
+        req.response.headers.contentType = ContentType('application', 'xml');
+        req.response.write(
+          '<?xml version="1.0" encoding="UTF-8"?>'
+          '<Error><Code>NotImplemented</Code>'
+          '<Message>Bucket-level ${req.method} is not supported; buckets are provisioned lazily via object operations.</Message></Error>',
+        );
         await req.response.close();
         return;
       }
 
       if (req.method == 'GET' && objectKey.isEmpty) {
+        final map = _buckets[bucket];
+        if (map == null) {
+          req.response.statusCode = 404;
+          req.response.headers.contentType = ContentType('application', 'xml');
+          req.response.write(
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<Error><Code>NoSuchBucket</Code>'
+            '<Message>The specified bucket does not exist</Message>'
+            '<BucketName>$bucket</BucketName></Error>',
+          );
+          await req.response.close();
+          return;
+        }
         final prefix = req.uri.queryParameters['prefix'] ?? '';
-        final map = _buckets.putIfAbsent(bucket, () => {});
         final sb = StringBuffer('<ListBucketResult>');
         for (final o in map.values) {
           if (prefix.isEmpty || o.key.startsWith(prefix)) {
@@ -486,7 +510,8 @@ class _LoopbackS3Gateway {
 
       if (req.method == 'PUT' && objectKey.isNotEmpty) {
         final body = await req.fold<List<int>>(<int>[], (acc, chunk) => acc..addAll(chunk));
-        final dm = 'enc:8f9d2a7b4c1e6f03a5d8e2b9c4f1a0e7d6c5b4a39281706f5e4d3c2b1a09f8e7';
+        const dm =
+            'autonomi://{"chunks":["8f9d2a7b4c1e6f03a5d8e2b9c4f1a0e7d6c5b4a39281706f5e4d3c2b1a09f8e7"]}';
         _buckets.putIfAbsent(bucket, () => {})[objectKey] = _StoredObj(
           key: objectKey,
           bytes: body,
@@ -519,7 +544,11 @@ class _LoopbackS3Gateway {
       }
 
       if (req.method == 'DELETE' && objectKey.isNotEmpty) {
-        _buckets[bucket]?.remove(objectKey);
+        final bucketMap = _buckets[bucket];
+        bucketMap?.remove(objectKey);
+        if (bucketMap != null && bucketMap.isEmpty) {
+          _buckets.remove(bucket);
+        }
         req.response.statusCode = 204;
         await req.response.close();
         return;

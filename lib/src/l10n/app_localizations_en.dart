@@ -1258,4 +1258,140 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get emptyFolderMessage =>
       'This folder is empty. Drag and drop files/folders here or use the Upload button below.';
+
+  @override
+  String uploadedFilesToDiskStatus(int count) {
+    return 'Uploaded $count file(s) to disk (Autonomi committing in background)';
+  }
+
+  @override
+  String uploadedFilesIntoFolderStatus(int count, String folder) {
+    return 'Uploaded $count file(s) into $folder';
+  }
+
+  @override
+  String partialFolderUploadWarningSnackbar(
+    int uploaded,
+    int total,
+    int errorCount,
+    String lastError,
+  ) {
+    return 'Uploaded $uploaded of $total files ($errorCount file error(s); last: $lastError)';
+  }
+
+  @override
+  String uploadedFilesIntoPrefixSnackbar(int count, String prefix) {
+    return 'Uploaded $count file(s) into \"$prefix\"';
+  }
+
+  @override
+  String uploadedFilesIntoCurrentDirAnnouncement(int count) {
+    return 'Uploaded $count file(s) into current directory';
+  }
+
+  @override
+  String filePickerUploadErrorSnackbar(String error) {
+    return 'File picker upload error: $error';
+  }
+
+  @override
+  String uploadedFolderIntoPrefixSnackbar(
+    String folder,
+    int count,
+    String prefix,
+  ) {
+    return 'Uploaded folder \"$folder\" ($count files) into \"$prefix\"';
+  }
+
+  @override
+  String uploadedFolderAnnouncement(String folder, int count) {
+    return 'Uploaded folder $folder with $count files';
+  }
+
+  @override
+  String folderPickerUploadErrorSnackbar(String error) {
+    return 'Folder picker upload error: $error';
+  }
+
+  @override
+  String downloadedFolderSingleFileSnackbar(String folder, String path) {
+    return 'Downloaded folder \"$folder\" (1 file) to $path';
+  }
+
+  @override
+  String downloadedFolderMultipleFilesSnackbar(
+    String folder,
+    int count,
+    String path,
+  ) {
+    return 'Downloaded folder \"$folder\" ($count files) to $path';
+  }
+
+  @override
+  String downloadedFolderSuccessAnnouncement(
+    String folder,
+    int count,
+    String path,
+  ) {
+    return 'Successfully downloaded folder $folder ($count files) to $path';
+  }
+
+  @override
+  String downloadedFolderWarningSnackbar(
+    int downloaded,
+    String path,
+    int failed,
+    String error,
+  ) {
+    return 'Downloaded $downloaded file(s) to $path ($failed failed: $error)';
+  }
+
+  @override
+  String downloadedFolderWarningAnnouncement(
+    int downloaded,
+    int failed,
+    String path,
+  ) {
+    return 'Downloaded $downloaded files with $failed failures to $path';
+  }
+
+  @override
+  String failedToDownloadFolderSnackbar(String folder, String error) {
+    return 'Failed to download folder \"$folder\": $error';
+  }
+
+  @override
+  String failedToDownloadFolderAnnouncement(String folder, String error) {
+    return 'Failed to download folder $folder: $error';
+  }
+
+  @override
+  String downloadedEmptyFolderSnackbar(String folder, String path) {
+    return 'Downloaded empty folder \"$folder\" to $path';
+  }
+
+  @override
+  String downloadedEmptyFolderAnnouncement(String folder, String path) {
+    return 'Downloaded empty folder $folder to $path';
+  }
+
+  @override
+  String downloadFolderFailedSnackbar(String error) {
+    return 'Download folder failed: $error';
+  }
+
+  @override
+  String dropUploadFailedSnackbar(String error) {
+    return 'Upload failed: $error';
+  }
+
+  @override
+  String dropUploadSuccessSnackbar(int count, String target) {
+    return 'Uploaded $count item(s) directly into \"$target\"!';
+  }
+
+  @override
+  String dropUploadSuccessAnnouncement(int count, String target) {
+    return 'Uploaded $count item(s) via drag-and-drop into $target';
+  }
 }

@@ -70,12 +70,41 @@ class S3nomiTestFixture {
     return null;
   }
 
+  Future<List<int>> _collectDescendantPids(int rootPid) async {
+    final descendants = <int>[];
+    final queue = <int>[rootPid];
+    final visited = <int>{rootPid};
+    while (queue.isNotEmpty) {
+      final parent = queue.removeAt(0);
+      try {
+        final res = await Process.run('pgrep', ['-P', '$parent']);
+        if (res.exitCode == 0) {
+          final lines = res.stdout.toString().split('\n');
+          for (final line in lines) {
+            final childPid = int.tryParse(line.trim());
+            if (childPid != null && visited.add(childPid)) {
+              descendants.add(childPid);
+              queue.add(childPid);
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    return descendants;
+  }
+
   Future<void> _stopServerProcess() async {
     if (_serverProcess != null) {
       final proc = _serverProcess!;
       _serverProcess = null;
       final pid = proc.pid;
+      final descendants = await _collectDescendantPids(pid);
       proc.kill(ProcessSignal.sigterm);
+      for (final childPid in descendants.reversed) {
+        try {
+          Process.killPid(childPid, ProcessSignal.sigterm);
+        } catch (_) {}
+      }
       try {
         await proc.exitCode.timeout(const Duration(seconds: 5));
       } catch (_) {
@@ -85,6 +114,11 @@ class S3nomiTestFixture {
         try {
           await proc.exitCode.timeout(const Duration(seconds: 2));
         } catch (_) {
+          for (final childPid in descendants.reversed) {
+            try {
+              Process.killPid(childPid, ProcessSignal.sigkill);
+            } catch (_) {}
+          }
           try {
             await Process.run('pkill', ['-KILL', '-P', '$pid']);
           } catch (_) {}
@@ -94,11 +128,13 @@ class S3nomiTestFixture {
           } catch (_) {}
         }
       }
+      for (final childPid in descendants.reversed) {
+        try {
+          Process.killPid(childPid, ProcessSignal.sigkill);
+        } catch (_) {}
+      }
       try {
         await Process.run('pkill', ['-KILL', '-P', '$pid']);
-      } catch (_) {}
-      try {
-        await Process.run('killall', ['-9', 'anvil']);
       } catch (_) {}
       await Future.delayed(const Duration(milliseconds: 600));
     }

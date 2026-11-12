@@ -69,20 +69,29 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
 
     Widget upButton;
     if (isCupertino) {
-      upButton = cupertino.CupertinoButton(
-        key: const Key('btn_navigate_up'),
-        focusNode: upButtonFocusNode,
-        padding: EdgeInsets.zero,
-        minimumSize: const Size(36, 36),
-        onPressed: onNavigateUp,
-        child: const Icon(cupertino.CupertinoIcons.arrow_up, size: 18),
+      upButton = Tooltip(
+        message: l10n.upToParentFolderTooltip,
+        child: cupertino.CupertinoButton(
+          key: const Key('btn_navigate_up'),
+          focusNode: upButtonFocusNode,
+          padding: EdgeInsets.zero,
+          minimumSize: const Size(48, 48),
+          onPressed: onNavigateUp,
+          child: const Icon(cupertino.CupertinoIcons.arrow_up, size: 18),
+        ),
       );
     } else if (isFluent) {
-      upButton = fluent.IconButton(
-        key: const Key('btn_navigate_up'),
-        focusNode: upButtonFocusNode,
-        icon: const Icon(fluent.FluentIcons.up, size: 14),
-        onPressed: onNavigateUp,
+      upButton = ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+        child: Tooltip(
+          message: l10n.upToParentFolderTooltip,
+          child: fluent.IconButton(
+            key: const Key('btn_navigate_up'),
+            focusNode: upButtonFocusNode,
+            icon: const Icon(fluent.FluentIcons.up, size: 14),
+            onPressed: onNavigateUp,
+          ),
+        ),
       );
     } else {
       upButton = IconButton(
@@ -90,7 +99,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
         focusNode: upButtonFocusNode,
         icon: const Icon(Icons.arrow_upward, size: 20),
         tooltip: l10n.upToParentFolderTooltip,
-        constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
         onPressed: onNavigateUp,
       );
     }
@@ -113,59 +122,72 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
 
     Widget newFolderButton;
     if (isCupertino) {
-      newFolderButton = cupertino.CupertinoButton(
-        key: const Key('btn_new_folder'),
-        focusNode: newFolderFocusNode,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        color: isDark ? const Color(0xFF2C2C2E) : const Color(0xFFD1D1D6),
-        borderRadius: BorderRadius.circular(8),
-        onPressed: onNewFolder,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              cupertino.CupertinoIcons.folder_badge_plus,
-              size: 16,
-              color: isDark ? Colors.white : Colors.black87,
-            ),
-            const SizedBox(width: 6),
-            Text(
-              l10n.newFolderButton,
-              style: TextStyle(
-                fontFamily: '.SF Pro Text',
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
+      newFolderButton = Tooltip(
+        message: l10n.createNewFolderSemantic,
+        child: cupertino.CupertinoButton(
+          key: const Key('btn_new_folder'),
+          focusNode: newFolderFocusNode,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          minimumSize: const Size(120, 48),
+          color: isDark ? const Color(0xFF2C2C2E) : const Color(0xFFD1D1D6),
+          borderRadius: BorderRadius.circular(8),
+          onPressed: onNewFolder,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                cupertino.CupertinoIcons.folder_badge_plus,
+                size: 16,
                 color: isDark ? Colors.white : Colors.black87,
               ),
-            ),
-          ],
+              const SizedBox(width: 6),
+              Text(
+                l10n.newFolderButton,
+                style: TextStyle(
+                  fontFamily: '.SF Pro Text',
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: isDark ? Colors.white : Colors.black87,
+                ),
+              ),
+            ],
+          ),
         ),
       );
     } else if (isFluent) {
-      newFolderButton = fluent.Button(
-        key: const Key('btn_new_folder'),
-        focusNode: newFolderFocusNode,
-        onPressed: onNewFolder,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(fluent.FluentIcons.new_folder, size: 14),
-            const SizedBox(width: 6),
-            Text(l10n.newFolderButton, style: const TextStyle(fontFamily: 'Segoe UI', fontSize: 13)),
-          ],
+      newFolderButton = ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 120, minHeight: 48),
+        child: Tooltip(
+          message: l10n.createNewFolderSemantic,
+          child: fluent.Button(
+            key: const Key('btn_new_folder'),
+            focusNode: newFolderFocusNode,
+            onPressed: onNewFolder,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(fluent.FluentIcons.new_folder, size: 14),
+                const SizedBox(width: 6),
+                Text(l10n.newFolderButton, style: const TextStyle(fontFamily: 'Segoe UI', fontSize: 13)),
+              ],
+            ),
+          ),
         ),
       );
     } else {
-      newFolderButton = OutlinedButton.icon(
-        key: const Key('btn_new_folder'),
-        focusNode: newFolderFocusNode,
-        style: OutlinedButton.styleFrom(
-          minimumSize: const Size(120, 36),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      newFolderButton = Tooltip(
+        message: l10n.createNewFolderSemantic,
+        child: OutlinedButton.icon(
+          key: const Key('btn_new_folder'),
+          focusNode: newFolderFocusNode,
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size(120, 48),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          ),
+          onPressed: onNewFolder,
+          icon: const Icon(Icons.create_new_folder_outlined, size: 16),
+          label: Text(l10n.newFolderButton),
         ),
-        onPressed: onNewFolder,
-        icon: const Icon(Icons.create_new_folder_outlined, size: 16),
-        label: Text(l10n.newFolderButton),
       );
     }
     newFolderButton = Focus(
@@ -173,7 +195,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
       child: newFolderButton,
     );
 
-    final seenSegmentNames = <String>{};
+    final seenSegmentNames = <String>{'root'};
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),

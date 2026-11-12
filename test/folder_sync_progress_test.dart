@@ -106,10 +106,59 @@ void main() {
       expect(find.byKey(const Key('tile_uploading_folder_confidential/')), findsNothing);
       expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
 
-      // Verify the object in session has confirmed datamap
+      // Verify the object in session has confirmed datamap and 0-byte folder marker size
       final createdObj = session.listObjects().firstWhere((o) => o.key == 'confidential/');
       expect(createdObj.dataMap, equals('spooled'));
+      expect(createdObj.sizeBytes, equals(BigInt.zero));
     });
+
+    testWidgets(
+      'ExplorerBreadcrumbBar disambiguates subfolder named root from root button and StorageExplorerView reloads on isActive reactivation',
+      (tester) async {
+        final session = S3NomiSession(
+          config: mockServer.config(bucket: 'root-crumb-vault'),
+        );
+        await tester.runAsync(() => session.createFolder(folderPath: 'root/nested/'));
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: StorageExplorerView(
+                session: session,
+                isActive: false,
+                onInspectDurability: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        // Mutate session while inactive, then transition isActive from false -> true
+        await tester.runAsync(() => session.createFolder(folderPath: 'reactivated_dir/'));
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: StorageExplorerView(
+                session: session,
+                isActive: true,
+                onInspectDurability: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        expect(find.text('reactivated_dir/'), findsOneWidget);
+        expect(find.text('root/'), findsOneWidget);
+
+        // Navigate into subfolder named 'root/' and verify crumb_root and crumb_root/ do not collide
+        await tester.tap(find.byKey(const Key('tile_folder_1')));
+        await tester.pumpAndSettleAsync();
+
+        expect(find.byKey(const Key('crumb_root')), findsOneWidget);
+        expect(find.byKey(const Key('crumb_root/')), findsOneWidget);
+      },
+    );
 
     testWidgets('Switching buckets during folder creation aborts upload into the new bucket', (tester) async {
       final session = S3NomiSession(

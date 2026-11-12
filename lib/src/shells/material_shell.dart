@@ -184,6 +184,11 @@ class _MaterialShellState extends State<MaterialShell> {
             ],
           );
 
+          final cfg = widget.session.getConfig();
+          final isGatewayActive = cfg.endpoint.trim().isNotEmpty &&
+              cfg.accessKey.trim().isNotEmpty &&
+              cfg.secretKey.trim().isNotEmpty;
+
           return Scaffold(
             appBar: AppBar(
               title: Semantics(
@@ -207,34 +212,40 @@ class _MaterialShellState extends State<MaterialShell> {
                 ),
               ),
               actions: [
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 4.0),
-                  child: Center(
-                    child: Semantics(
-                      label: l10n.devnetStatusSemantic,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: Colors.green.withAlpha(30),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: Colors.green),
-                        ),
-                        child: Text(
-                          l10n.devnetActiveBadge,
-                          style: const TextStyle(color: Colors.green, fontSize: 12, fontWeight: FontWeight.bold),
+                if (isGatewayActive)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4.0),
+                    child: Center(
+                      child: Semantics(
+                        label: l10n.devnetStatusSemantic,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.green.withAlpha(30),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: Colors.green),
+                          ),
+                          child: Text(
+                            l10n.devnetActiveBadge,
+                            style: const TextStyle(color: Colors.green, fontSize: 12, fontWeight: FontWeight.bold),
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-                Focus(
-                  skipTraversal: true,
-                  child: IconButton(
-                    key: const Key('open_settings_button'),
-                    focusNode: _settingsButtonFocusNode,
-                    tooltip: l10n.settingsTooltip,
-                    icon: const Icon(Icons.settings),
-                    onPressed: () => _openSettings(homeContext),
+                Semantics(
+                  button: true,
+                  label: l10n.settingsTooltip,
+                  child: Focus(
+                    skipTraversal: true,
+                    child: IconButton(
+                      key: const Key('open_settings_button'),
+                      focusNode: _settingsButtonFocusNode,
+                      tooltip: l10n.settingsTooltip,
+                      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                      icon: const Icon(Icons.settings),
+                      onPressed: () => _openSettings(homeContext),
+                    ),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -368,19 +379,29 @@ class _MaterialShellState extends State<MaterialShell> {
           ),
         ),
         const SizedBox(width: 4),
-        IconButton(
-          key: const Key('btn_add_bucket'),
-          icon: const Icon(Icons.add_circle_outline, size: 20),
-          tooltip: l10n.addNewBucketTooltip,
-          onPressed: () => _showAddBucketDialog(homeContext),
+        Semantics(
+          button: true,
+          label: l10n.addNewBucketTooltip,
+          child: IconButton(
+            key: const Key('btn_add_bucket'),
+            icon: const Icon(Icons.add_circle_outline, size: 20),
+            tooltip: l10n.addNewBucketTooltip,
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            onPressed: () => _showAddBucketDialog(homeContext),
+          ),
         ),
         if (buckets.length > 1) ...[
           const SizedBox(width: 4),
-          IconButton(
-            key: const Key('btn_delete_bucket'),
-            icon: const Icon(Icons.delete_sweep_outlined, color: Colors.redAccent, size: 20),
-            tooltip: l10n.deleteBucketTooltip(selected),
-            onPressed: () => _deleteSelectedBucket(homeContext, selected),
+          Semantics(
+            button: true,
+            label: l10n.deleteBucketTooltip(selected),
+            child: IconButton(
+              key: const Key('btn_delete_bucket'),
+              icon: const Icon(Icons.delete_sweep_outlined, color: Colors.redAccent, size: 20),
+              tooltip: l10n.deleteBucketTooltip(selected),
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              onPressed: () => _deleteSelectedBucket(homeContext, selected),
+            ),
           ),
         ],
       ],

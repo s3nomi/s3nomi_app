@@ -85,6 +85,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   final Set<String> _activeUploadRootPrefixes = {};
   final Set<String> _inFlightDownloadKeys = {};
   final Set<String> _reservedDownloadTargetDirs = {};
+  final Map<String, String> _downloadedTargetDirOwners = {};
   final Set<String> _inFlightObjectDownloadKeys = {};
   final Set<String> _inFlightObjectDeleteKeys = {};
   final List<VoidCallback> _activeTransferCancels = [];
@@ -277,7 +278,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   @override
   void didUpdateWidget(StorageExplorerView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!oldWidget.isActive && widget.isActive) {
+    final becameActive = !oldWidget.isActive && widget.isActive;
+    if (becameActive) {
       _restorePendingTriggerFocus();
     }
     final nextBucket = widget.selectedBucket ?? widget.session.currentBucket();
@@ -300,6 +302,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       _activeUploadRootPrefixes.clear();
       _inFlightDownloadKeys.clear();
       _reservedDownloadTargetDirs.clear();
+      _downloadedTargetDirOwners.clear();
       _inFlightObjectDownloadKeys.clear();
       _inFlightObjectDeleteKeys.clear();
       if (widget.session.currentBucket() != nextBucket) {
@@ -313,6 +316,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       _syncGeneration++;
       _syncInProgress = false;
       _gatewaySyncError = null;
+      _loadStateFromRust();
+    } else if (becameActive) {
       _loadStateFromRust();
     }
   }
@@ -364,6 +369,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     _activeUploadRootPrefixes.clear();
     _inFlightDownloadKeys.clear();
     _reservedDownloadTargetDirs.clear();
+    _downloadedTargetDirOwners.clear();
     _inFlightObjectDownloadKeys.clear();
     _inFlightObjectDeleteKeys.clear();
     _explorerFocusNode.dispose();
@@ -787,15 +793,27 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         return;
       }
 
-      final meta = await widget.session.uploadObject(
-        key: cleanPath,
-        rawBytes: Uint8List(0),
+      await widget.session.createFolder(
+        folderPath: cleanPath,
         bucket: initialBucket,
       );
 
-      if (meta.dataMap.isEmpty) {
-        throw 'No datamap returned from uploadObject';
-      }
+      final cleanNormalized = cleanPath.replaceAll(RegExp(r'^/+'), '');
+      final meta = widget.session
+          .listObjects(bucket: initialBucket)
+          .firstWhere(
+            (o) => o.key == cleanNormalized || o.key == cleanPath,
+            orElse: () => ObjectMetadata(
+              key: cleanNormalized,
+              sizeBytes: BigInt.zero,
+              lastModifiedEpochMs: toPlatformInt64(
+                DateTime.now().millisecondsSinceEpoch,
+              ),
+              dataMap: 'spooled',
+              batchOffset: BigInt.zero,
+              fileLength: BigInt.zero,
+            ),
+          );
 
       item.timer?.cancel();
       item.timer = null;
@@ -1246,16 +1264,31 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
     // If completely empty directory (0 files anywhere)
     if (fileKeys.isEmpty) {
+      final foldersToCreate = <String>{rootFolderKey, ...emptyFolderKeys}.toList()
+        ..sort();
+      int createdFolders = 0;
+      Object? folderCreateError;
       try {
-        await widget.session.createFolder(
-          folderPath: rootFolderKey,
-          bucket: initialBucket,
-        );
+        for (final folderKey in foldersToCreate) {
+          if (!mounted || widget.session.currentBucket() != initialBucket) break;
+          try {
+            await widget.session.createFolder(
+              folderPath: folderKey,
+              bucket: initialBucket,
+            );
+            createdFolders++;
+          } catch (e) {
+            folderCreateError = e;
+          }
+        }
         _loadStateFromRust(syncGateway: false);
       } finally {
         _activeUploadRootPrefixes.remove(rootFolderKey);
       }
-      return 0;
+      if (createdFolders == 0 && folderCreateError != null) {
+        throw Exception('Folder upload failed: $folderCreateError');
+      }
+      return createdFolders;
     }
 
     // Immediately register active folders in UI before file uploads begin
@@ -1590,16 +1623,18 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         orElse: () => UploadingFolderItem(key: rootFolderKey),
       );
       if (mounted) {
+        final l10n = context.l10n;
         setState(() {
           rootItem.progress = 1.0;
           rootItem.status = (_fastMode || spooledCount > 0)
-              ? 'Uploaded $uploadedCount file(s) to disk (Autonomi committing in background)'
-              : 'Uploaded $uploadedCount file(s) into $baseDirName';
+              ? l10n.uploadedFilesToDiskStatus(uploadedCount)
+              : l10n.uploadedFilesIntoFolderStatus(uploadedCount, baseDirName);
         });
       }
       await Future.delayed(const Duration(milliseconds: 150));
 
       if (mounted && errorCount > 0) {
+        final l10n = context.l10n;
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
@@ -1607,11 +1642,16 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             duration: const Duration(seconds: 45),
             backgroundColor: Colors.amber.shade900,
             content: SelectableText(
-              'Uploaded $uploadedCount of ${fileKeys.length} files ($errorCount file error(s); last: $lastError)',
+              l10n.partialFolderUploadWarningSnackbar(
+                uploadedCount,
+                fileKeys.length,
+                errorCount,
+                '$lastError',
+              ),
               style: const TextStyle(color: Colors.white),
             ),
             action: SnackBarAction(
-              label: 'DISMISS',
+              label: l10n.dismissUpper,
               textColor: Colors.white,
               onPressed: () => messenger.hideCurrentSnackBar(),
             ),
@@ -1669,29 +1709,31 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
       _loadStateFromRust(syncGateway: true);
       if (mounted && count > 0) {
+        final l10n = context.l10n;
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
-            content: Text('Uploaded $count file(s) into "$initialPrefix"'),
+            content: Text(l10n.uploadedFilesIntoPrefixSnackbar(count, initialPrefix)),
             backgroundColor: Colors.green,
           ),
         );
-        AppAccessibility.announce(context, 'Uploaded $count file(s) into current directory');
+        AppAccessibility.announce(context, l10n.uploadedFilesIntoCurrentDirAnnouncement(count));
       }
     } catch (e, st) {
       debugPrint('File picker upload error: $e\n$st');
       logStderr('File picker upload error: $e\n$st');
       if (mounted) {
+        final l10n = context.l10n;
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
-            content: SelectableText('File picker upload error: $e'),
+            content: SelectableText(l10n.filePickerUploadErrorSnackbar('$e')),
             backgroundColor: Colors.red.shade800,
             duration: const Duration(seconds: 45),
             action: SnackBarAction(
-              label: 'DISMISS',
+              label: l10n.dismissUpper,
               textColor: Colors.white,
               onPressed: () => messenger.hideCurrentSnackBar(),
             ),
@@ -1721,35 +1763,37 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
       _loadStateFromRust();
       if (mounted && count > 0) {
+        final l10n = context.l10n;
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
-            content: Text('Uploaded folder "$baseDirName" ($count files) into "$initialPrefix"'),
+            content: Text(l10n.uploadedFolderIntoPrefixSnackbar(baseDirName, count, initialPrefix)),
             backgroundColor: Colors.green,
           ),
         );
-        AppAccessibility.announce(context, 'Uploaded folder $baseDirName with $count files');
+        AppAccessibility.announce(context, l10n.uploadedFolderAnnouncement(baseDirName, count));
       }
     } catch (e, st) {
       debugPrint('Folder picker upload error: $e\n$st');
       logStderr('Folder picker upload error: $e\n$st');
       if (mounted) {
+        final l10n = context.l10n;
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
-            content: SelectableText('Folder picker upload error: $e'),
+            content: SelectableText(l10n.folderPickerUploadErrorSnackbar('$e')),
             backgroundColor: Colors.red.shade800,
             duration: const Duration(seconds: 45),
             action: SnackBarAction(
-              label: 'DISMISS',
+              label: l10n.dismissUpper,
               textColor: Colors.white,
               onPressed: () => messenger.hideCurrentSnackBar(),
             ),
           ),
         );
-        AppAccessibility.announce(context, 'Folder picker upload error: $e');
+        AppAccessibility.announce(context, l10n.folderPickerUploadErrorSnackbar('$e'));
       }
     }
   }
@@ -2023,12 +2067,15 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       final segments = normalizedPrefix.split('/').where((s) => s.trim().isNotEmpty).toList();
       final folderDirName = segments.isNotEmpty ? segments.last.trim() : 'downloaded_folder';
 
+      final ownerKey = '$initialBucket::$normalizedPrefix';
       var targetBaseDirPath =
           folderDirName.isNotEmpty ? '$selectedDirectory/$folderDirName' : selectedDirectory;
       if (folderDirName.isNotEmpty) {
         var counter = 1;
-        while (localDirectoryExistsSync(targetBaseDirPath) ||
-            _reservedDownloadTargetDirs.contains(targetBaseDirPath)) {
+        while (_reservedDownloadTargetDirs.contains(targetBaseDirPath) ||
+            (_downloadedTargetDirOwners.containsKey(targetBaseDirPath) &&
+                _downloadedTargetDirOwners[targetBaseDirPath] != ownerKey &&
+                localDirectoryExistsSync(targetBaseDirPath))) {
           targetBaseDirPath = '$selectedDirectory/$folderDirName ($counter)';
           counter++;
         }
@@ -2070,33 +2117,19 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       var overwriteExisting = false;
       if (conflicts.isNotEmpty) {
         if (!mounted) return;
-        final l10n = context.l10n;
-        final confirmed = await showDialog<bool>(
+        final confirmed = await confirmOverwriteFilesDialog(
           context: context,
-          builder: (ctx) => AlertDialog(
-            key: const Key('dialog_confirm_overwrite'),
-            title: Text(l10n.overwriteExistingFilesTitle),
-            content: Text(
-              l10n.overwriteExistingFilesMessage(conflicts.length, targetBaseDirPath),
-            ),
-            actions: [
-              TextButton(
-                key: const Key('btn_overwrite_cancel'),
-                onPressed: () => Navigator.of(ctx).pop(false),
-                child: Text(l10n.cancelButton),
-              ),
-              TextButton(
-                key: const Key('btn_overwrite_confirm'),
-                onPressed: () => Navigator.of(ctx).pop(true),
-                child: Text(l10n.overwriteButton),
-              ),
-            ],
-          ),
+          isCupertino: _isCupertino,
+          isFluent: _isFluent,
+          conflictCount: conflicts.length,
+          targetBaseDirPath: targetBaseDirPath,
+          returnFocusNode: _lastTriggerFocusNode ?? _explorerFocusNode,
         );
-        if (confirmed != true || !mounted || widget.session.currentBucket() != initialBucket) return;
+        if (!confirmed || !mounted || widget.session.currentBucket() != initialBucket) return;
         overwriteExisting = true;
       }
 
+      _downloadedTargetDirOwners[targetBaseDirPath] = ownerKey;
       createLocalDirectorySync(targetBaseDirPath);
 
       // Pre-create any subdirectories
@@ -2233,6 +2266,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         }
         setState(() {});
 
+        final l10n = context.l10n;
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
 
@@ -2240,49 +2274,66 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           messenger.showSnackBar(
             SnackBar(
               key: const Key('snackbar_download_folder_success'),
-              content: Text('Downloaded folder "$folderDirName" ($downloadedFiles file${downloadedFiles == 1 ? "" : "s"}) to $targetBaseDirPath'),
+              content: Text(
+                downloadedFiles == 1
+                    ? l10n.downloadedFolderSingleFileSnackbar(folderDirName, targetBaseDirPath)
+                    : l10n.downloadedFolderMultipleFilesSnackbar(folderDirName, downloadedFiles, targetBaseDirPath),
+              ),
               backgroundColor: Colors.teal,
               duration: const Duration(seconds: 4),
             ),
           );
           AppAccessibility.announce(
             context,
-            'Successfully downloaded folder $folderDirName ($downloadedFiles files) to $targetBaseDirPath',
+            l10n.downloadedFolderSuccessAnnouncement(folderDirName, downloadedFiles, targetBaseDirPath),
           );
         } else if (downloadedFiles > 0 && failedFiles > 0) {
           messenger.showSnackBar(
             SnackBar(
               key: const Key('snackbar_download_folder_warning'),
-              content: Text('Downloaded $downloadedFiles file(s) to $targetBaseDirPath ($failedFiles failed: $lastError)'),
+              content: Text(
+                l10n.downloadedFolderWarningSnackbar(
+                  downloadedFiles,
+                  targetBaseDirPath,
+                  failedFiles,
+                  '$lastError',
+                ),
+              ),
               backgroundColor: Colors.orange,
               duration: const Duration(seconds: 6),
             ),
           );
           AppAccessibility.announce(
             context,
-            'Downloaded $downloadedFiles files with $failedFiles failures to $targetBaseDirPath',
+            l10n.downloadedFolderWarningAnnouncement(downloadedFiles, failedFiles, targetBaseDirPath),
           );
         } else if (downloadedFiles == 0 && failedFiles > 0) {
           messenger.showSnackBar(
             SnackBar(
               key: const Key('snackbar_download_folder_failed'),
-              content: Text('Failed to download folder "$folderDirName": $lastError'),
+              content: Text(l10n.failedToDownloadFolderSnackbar(folderDirName, '$lastError')),
               backgroundColor: Colors.red,
               duration: const Duration(seconds: 6),
             ),
           );
-          AppAccessibility.announce(context, 'Failed to download folder $folderDirName: $lastError');
+          AppAccessibility.announce(
+            context,
+            l10n.failedToDownloadFolderAnnouncement(folderDirName, '$lastError'),
+          );
         } else {
           // 0 files, 0 errors -> e.g. empty directory
           messenger.showSnackBar(
             SnackBar(
               key: const Key('snackbar_download_folder_success'),
-              content: Text('Downloaded empty folder "$folderDirName" to $targetBaseDirPath'),
+              content: Text(l10n.downloadedEmptyFolderSnackbar(folderDirName, targetBaseDirPath)),
               backgroundColor: Colors.teal,
               duration: const Duration(seconds: 4),
             ),
           );
-          AppAccessibility.announce(context, 'Downloaded empty folder $folderDirName to $targetBaseDirPath');
+          AppAccessibility.announce(
+            context,
+            l10n.downloadedEmptyFolderAnnouncement(folderDirName, targetBaseDirPath),
+          );
         }
       }
 
@@ -2300,16 +2351,17 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         });
       }
       if (mounted) {
+        final l10n = context.l10n;
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
             key: const Key('snackbar_download_folder_failed'),
-            content: Text('Download folder failed: $e'),
+            content: Text(l10n.downloadFolderFailedSnackbar('$e')),
             backgroundColor: Colors.red,
           ),
         );
-        AppAccessibility.announce(context, 'Download folder failed: $e');
+        AppAccessibility.announce(context, l10n.downloadFolderFailedSnackbar('$e'));
       }
     } finally {
       if (cancelDownload != null) {
@@ -2778,13 +2830,17 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     );
   }
 
-  Widget _buildUploadingFolderTile(UploadingFolderItem item) {
+  Widget _buildUploadingFolderTile(
+    UploadingFolderItem item, {
+    Key? indicatorKey,
+  }) {
     return UploadingFolderTile(
       item: item,
       currentPrefix: _currentPrefix,
       isCupertino: _isCupertino,
       isFluent: _isFluent,
       onTap: () => _navigateIntoFolder(item.key),
+      indicatorKey: indicatorKey,
     );
   }
 
@@ -2794,6 +2850,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       currentPrefix: _currentPrefix,
       isCupertino: _isCupertino,
       isFluent: _isFluent,
+      onTap: item.key == _currentPrefix ? null : () => _navigateIntoFolder(item.key),
     );
   }
 
@@ -2831,45 +2888,54 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       if (_isCupertino) {
         return Focus(
           skipTraversal: true,
-          child: cupertino.CupertinoButton(
-            key: Key('btn_folder_options_$idx'),
-            focusNode: folderOptionsNode,
-            padding: EdgeInsets.zero,
-            minimumSize: const Size(36, 36),
-            onPressed: () {
-              final box = btnContext.findRenderObject() as RenderBox?;
-              final pos = box != null
-                  ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
-                  : Offset.zero;
-              _showFolderContextMenu(
-                btnContext,
-                pos,
-                folder,
-                returnFocusNode: folderOptionsNode,
-              );
-            },
-            child: const Icon(cupertino.CupertinoIcons.ellipsis, color: cupertino.CupertinoColors.systemGrey, size: 20),
+          child: Tooltip(
+            message: l10n.folderOptionsTooltip,
+            child: cupertino.CupertinoButton(
+              key: Key('btn_folder_options_$idx'),
+              focusNode: folderOptionsNode,
+              padding: EdgeInsets.zero,
+              minimumSize: const Size(48, 48),
+              onPressed: () {
+                final box = btnContext.findRenderObject() as RenderBox?;
+                final pos = box != null
+                    ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
+                    : Offset.zero;
+                _showFolderContextMenu(
+                  btnContext,
+                  pos,
+                  folder,
+                  returnFocusNode: folderOptionsNode,
+                );
+              },
+              child: const Icon(cupertino.CupertinoIcons.ellipsis, color: cupertino.CupertinoColors.systemGrey, size: 20),
+            ),
           ),
         );
       } else if (_isFluent) {
         return Focus(
           skipTraversal: true,
-          child: fluent.IconButton(
-            key: Key('btn_folder_options_$idx'),
-            focusNode: folderOptionsNode,
-            icon: const Icon(fluent.FluentIcons.more, color: Colors.grey, size: 16),
-            onPressed: () {
-              final box = btnContext.findRenderObject() as RenderBox?;
-              final pos = box != null
-                  ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
-                  : Offset.zero;
-              _showFolderContextMenu(
-                btnContext,
-                pos,
-                folder,
-                returnFocusNode: folderOptionsNode,
-              );
-            },
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            child: Tooltip(
+              message: l10n.folderOptionsTooltip,
+              child: fluent.IconButton(
+                key: Key('btn_folder_options_$idx'),
+                focusNode: folderOptionsNode,
+                icon: const Icon(fluent.FluentIcons.more, color: Colors.grey, size: 16),
+                onPressed: () {
+                  final box = btnContext.findRenderObject() as RenderBox?;
+                  final pos = box != null
+                      ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
+                      : Offset.zero;
+                  _showFolderContextMenu(
+                    btnContext,
+                    pos,
+                    folder,
+                    returnFocusNode: folderOptionsNode,
+                  );
+                },
+              ),
+            ),
           ),
         );
       } else {
@@ -2880,7 +2946,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             focusNode: folderOptionsNode,
             icon: const Icon(Icons.more_vert, color: Colors.grey),
             tooltip: l10n.folderOptionsTooltip,
-            constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
             onPressed: () {
               final box = btnContext.findRenderObject() as RenderBox?;
               final pos = box != null
@@ -3006,47 +3072,56 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       if (_isCupertino) {
         return Focus(
           skipTraversal: true,
-          child: cupertino.CupertinoButton(
-            key: Key('btn_object_options_$idx'),
-            focusNode: objectOptionsNode,
-            padding: EdgeInsets.zero,
-            minimumSize: const Size(36, 36),
-            onPressed: () {
-              final box = btnContext.findRenderObject() as RenderBox?;
-              final pos = box != null
-                  ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
-                  : Offset.zero;
-              _showFileContextMenu(
-                btnContext,
-                pos,
-                idx,
-                item,
-                returnFocusNode: objectOptionsNode,
-              );
-            },
-            child: const Icon(cupertino.CupertinoIcons.ellipsis, color: cupertino.CupertinoColors.systemGrey, size: 20),
+          child: Tooltip(
+            message: l10n.optionsTooltip,
+            child: cupertino.CupertinoButton(
+              key: Key('btn_object_options_$idx'),
+              focusNode: objectOptionsNode,
+              padding: EdgeInsets.zero,
+              minimumSize: const Size(48, 48),
+              onPressed: () {
+                final box = btnContext.findRenderObject() as RenderBox?;
+                final pos = box != null
+                    ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
+                    : Offset.zero;
+                _showFileContextMenu(
+                  btnContext,
+                  pos,
+                  idx,
+                  item,
+                  returnFocusNode: objectOptionsNode,
+                );
+              },
+              child: const Icon(cupertino.CupertinoIcons.ellipsis, color: cupertino.CupertinoColors.systemGrey, size: 20),
+            ),
           ),
         );
       } else if (_isFluent) {
         return Focus(
           skipTraversal: true,
-          child: fluent.IconButton(
-            key: Key('btn_object_options_$idx'),
-            focusNode: objectOptionsNode,
-            icon: const Icon(fluent.FluentIcons.more, color: Colors.grey, size: 16),
-            onPressed: () {
-              final box = btnContext.findRenderObject() as RenderBox?;
-              final pos = box != null
-                  ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
-                  : Offset.zero;
-              _showFileContextMenu(
-                btnContext,
-                pos,
-                idx,
-                item,
-                returnFocusNode: objectOptionsNode,
-              );
-            },
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            child: Tooltip(
+              message: l10n.optionsTooltip,
+              child: fluent.IconButton(
+                key: Key('btn_object_options_$idx'),
+                focusNode: objectOptionsNode,
+                icon: const Icon(fluent.FluentIcons.more, color: Colors.grey, size: 16),
+                onPressed: () {
+                  final box = btnContext.findRenderObject() as RenderBox?;
+                  final pos = box != null
+                      ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
+                      : Offset.zero;
+                  _showFileContextMenu(
+                    btnContext,
+                    pos,
+                    idx,
+                    item,
+                    returnFocusNode: objectOptionsNode,
+                  );
+                },
+              ),
+            ),
           ),
         );
       } else {
@@ -3329,13 +3404,16 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         label: l10n.refreshObjectsSemantic,
         child: Focus(
           skipTraversal: true,
-          child: cupertino.CupertinoButton(
-            key: const Key('btn_refresh_objects'),
-            focusNode: _refreshButtonFocusNode,
-            padding: EdgeInsets.zero,
-            minimumSize: const Size(36, 36),
-            onPressed: _handleRefresh,
-            child: const Icon(cupertino.CupertinoIcons.arrow_clockwise, size: 20),
+          child: Tooltip(
+            message: l10n.refreshObjectsTooltip,
+            child: cupertino.CupertinoButton(
+              key: const Key('btn_refresh_objects'),
+              focusNode: _refreshButtonFocusNode,
+              padding: EdgeInsets.zero,
+              minimumSize: const Size(48, 48),
+              onPressed: _handleRefresh,
+              child: const Icon(cupertino.CupertinoIcons.arrow_clockwise, size: 20),
+            ),
           ),
         ),
       );
@@ -3345,11 +3423,17 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         label: l10n.refreshObjectsSemantic,
         child: Focus(
           skipTraversal: true,
-          child: fluent.IconButton(
-            key: const Key('btn_refresh_objects'),
-            focusNode: _refreshButtonFocusNode,
-            icon: const Icon(fluent.FluentIcons.refresh, size: 16),
-            onPressed: _handleRefresh,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            child: Tooltip(
+              message: l10n.refreshObjectsTooltip,
+              child: fluent.IconButton(
+                key: const Key('btn_refresh_objects'),
+                focusNode: _refreshButtonFocusNode,
+                icon: const Icon(fluent.FluentIcons.refresh, size: 16),
+                onPressed: _handleRefresh,
+              ),
+            ),
           ),
         ),
       );
@@ -3364,6 +3448,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             focusNode: _refreshButtonFocusNode,
             icon: const Icon(Icons.refresh),
             tooltip: l10n.refreshObjectsTooltip,
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
             onPressed: _handleRefresh,
           ),
         ),
@@ -3533,18 +3618,19 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                     }
                     _loadStateFromRust(syncGateway: true);
                     if (!context.mounted) return;
+                    final l10n = context.l10n;
                     messenger.hideCurrentSnackBar();
-                    if (dropError != null && uploadedCount == 0) {
+                    if (dropError != null) {
                       debugPrint('Drop upload failed: $dropError');
                       logStderr('Drop upload failed: $dropError');
                       messenger.showSnackBar(
                         SnackBar(
                           key: const Key('snackbar_drop_error'),
-                          content: SelectableText('Upload failed: $dropError'),
+                          content: SelectableText(l10n.dropUploadFailedSnackbar(dropError)),
                           backgroundColor: Colors.red.shade800,
                           duration: const Duration(seconds: 45),
                           action: SnackBarAction(
-                            label: 'DISMISS',
+                            label: l10n.dismissUpper,
                             textColor: Colors.white,
                             onPressed: () => messenger.hideCurrentSnackBar(),
                           ),
@@ -3552,19 +3638,20 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                       );
                       AppAccessibility.announce(
                         context,
-                        'Upload failed: $dropError',
+                        l10n.dropUploadFailedSnackbar(dropError),
                       );
-                    } else {
+                    } else if (uploadedCount > 0) {
+                      final targetLabel = _currentPrefix.isEmpty ? 'root' : _currentPrefix;
                       messenger.showSnackBar(
                         SnackBar(
                           key: const Key('snackbar_drop_success'),
-                          content: Text('Uploaded $uploadedCount item(s) directly into "${_currentPrefix.isEmpty ? 'root' : _currentPrefix}"!'),
+                          content: Text(l10n.dropUploadSuccessSnackbar(uploadedCount, targetLabel)),
                           backgroundColor: Colors.green,
                         ),
                       );
                       AppAccessibility.announce(
                         context,
-                        'Uploaded $uploadedCount item(s) via drag-and-drop into ${_currentPrefix.isEmpty ? "root" : _currentPrefix}',
+                        l10n.dropUploadSuccessAnnouncement(uploadedCount, targetLabel),
                       );
                     }
                   },
@@ -3645,6 +3732,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                           builder: (context) {
                               final l10n = context.l10n;
                               final uploadingKeySet = _uploadingFolders.map((u) => u.key).toSet();
+                              final downloadingKeySet = _downloadingFolders.map((d) => d.key).toSet();
                               final deletingKeySet = _deletingFolders.map((d) => d.key).toSet();
                               final visibleScanningFolders = _scanningFolders
                                   .where((k) => _isDirectChildFolder(k, _currentPrefix))
@@ -3663,9 +3751,23 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                   .where((d) => _isDirectChildFolder(d.key, _currentPrefix) || d.key == _currentPrefix)
                                   .toList();
                               final visibleSubfolders = _subfolders
-                                  .where((f) => !uploadingKeySet.contains(f) && !deletingKeySet.contains(f))
+                                  .where(
+                                    (f) =>
+                                        !uploadingKeySet.contains(f) &&
+                                        !downloadingKeySet.contains(f) &&
+                                        !deletingKeySet.contains(f),
+                                  )
                                   .toList();
-                              final totalFolderCount = visibleSubfolders.length + visibleUploadingFolders.length + visibleDeletingFolders.length;
+                              final directChildDownloadingCount = _downloadingFolders
+                                  .where((d) => _isDirectChildFolder(d.key, _currentPrefix))
+                                  .length;
+                              final directChildDeletingCount = _deletingFolders
+                                  .where((d) => _isDirectChildFolder(d.key, _currentPrefix))
+                                  .length;
+                              final totalFolderCount = visibleSubfolders.length +
+                                  visibleUploadingFolders.length +
+                                  directChildDownloadingCount +
+                                  directChildDeletingCount;
 
                               return Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3770,8 +3872,13 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                           _buildScanningFolderTile(scanningName),
                                           const SizedBox(height: 6),
                                         ],
-                                        for (final uploading in visibleUploadingFolders) ...[
-                                          _buildUploadingFolderTile(uploading),
+                                        for (int idx = 0; idx < visibleUploadingFolders.length; idx++) ...[
+                                          _buildUploadingFolderTile(
+                                            visibleUploadingFolders[idx],
+                                            indicatorKey: idx == 0
+                                                ? const Key('progress_sync_upload')
+                                                : Key('progress_sync_upload_${visibleUploadingFolders[idx].key}'),
+                                          ),
                                           const SizedBox(height: 6),
                                         ],
                                         for (final downloading in visibleDownloadingFolders) ...[

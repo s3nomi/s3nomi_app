@@ -42,6 +42,24 @@ class _SettingsViewState extends State<SettingsView> {
     _currentThemeMode = widget.session.getThemeMode();
     _currentColorPreset = widget.session.getColorPreset();
     _currentLayoutPref = widget.session.getScreenLayoutPreference();
+    _refreshGatewayTelemetry();
+  }
+
+  Future<void> _refreshGatewayTelemetry() async {
+    try {
+      final cfg = widget.session.getConfig();
+      if (cfg.endpoint.trim().isEmpty ||
+          cfg.accessKey.trim().isEmpty ||
+          cfg.secretKey.trim().isEmpty) {
+        return;
+      }
+      final snapshot = await widget.session.fetchGatewayMetadata();
+      if (!mounted) return;
+      widget.session.applyGatewaySnapshot(snapshot: snapshot);
+      setState(() {});
+    } catch (_) {
+      // Telemetry refresh in settings is best-effort; retain cached quota on failure.
+    }
   }
 
   void _handleClose() {

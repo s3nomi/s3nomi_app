@@ -1093,5 +1093,111 @@ void main() {
         expect(fileB.readAsStringSync(), equals('Team B Report'));
       },
     );
+
+    testWidgets(
+      'Folder download prompts overwrite confirmation when local destination files already exist and respects Cancel vs Overwrite',
+      (tester) async {
+        final cfg = mockServer.config(bucket: 'overwrite-confirm-bucket');
+        final session = S3NomiSession(config: cfg);
+
+        await tester.runAsync(() async {
+          await session.createFolder(folderPath: 'docs/');
+          await session.uploadObject(
+            key: 'docs/readme.txt',
+            rawBytes: utf8.encode('Remote S3 Content v2'),
+          );
+        });
+
+        final tempDestDir = Directory.systemTemp.createTempSync('s3nomi_overwrite_dl_');
+        addTearDown(() {
+          if (tempDestDir.existsSync()) {
+            tempDestDir.deleteSync(recursive: true);
+          }
+        });
+
+        // Pre-seed a conflicting local file at <tempDestDir>/docs/readme.txt
+        final existingDir = Directory('${tempDestDir.path}/docs')..createSync(recursive: true);
+        final existingFile = File('${existingDir.path}/readme.txt')
+          ..writeAsStringSync('Local Unsaved Edits v1');
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: StorageExplorerView(
+                session: session,
+                onInspectDurability: (_) {},
+                onPickDirectory: () async => tempDestDir.path,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        // 1. Trigger Download Folder and choose Cancel in the overwrite confirmation dialog
+        await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(const Key('menu_item_download_folder')));
+        await tester.pumpAndSettleAsync();
+
+        expect(find.byKey(const Key('dialog_confirm_overwrite')), findsOneWidget);
+        await tester.tap(find.byKey(const Key('btn_overwrite_cancel')));
+        await tester.pumpAndSettleAsync();
+
+        expect(existingFile.readAsStringSync(), equals('Local Unsaved Edits v1'));
+
+        // 2. Trigger Download Folder again and choose Overwrite in the confirmation dialog
+        await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(const Key('menu_item_download_folder')));
+        await tester.pumpAndSettleAsync();
+
+        expect(find.byKey(const Key('dialog_confirm_overwrite')), findsOneWidget);
+        await tester.tap(find.byKey(const Key('btn_overwrite_confirm')));
+        await tester.pumpAndSettleAsync();
+
+        expect(existingFile.readAsStringSync(), equals('Remote S3 Content v2'));
+      },
+    );
+
+    testWidgets(
+      'Uploading an empty folder hierarchy creates all nested folder markers on S3 and shows success feedback',
+      (tester) async {
+        final cfg = mockServer.config(bucket: 'empty-dir-upload-bucket');
+        final session = S3NomiSession(config: cfg);
+
+        final tempSrcDir = Directory.systemTemp.createTempSync('s3nomi_empty_tree_src_');
+        addTearDown(() {
+          if (tempSrcDir.existsSync()) {
+            tempSrcDir.deleteSync(recursive: true);
+          }
+        });
+        final rootUploadDir = Directory('${tempSrcDir.path}/empty_project')..createSync();
+        Directory('${rootUploadDir.path}/nested_a/nested_b').createSync(recursive: true);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: StorageExplorerView(
+                session: session,
+                onInspectDurability: (_) {},
+                onPickDirectory: () async => rootUploadDir.path,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        await tester.tap(find.byKey(const Key('fab_upload')));
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(const Key('btn_pick_folder')));
+        await tester.pumpAndSettleAsync();
+
+        expect(find.textContaining('Uploaded folder "empty_project"'), findsOneWidget);
+        final keys = session.listObjects().map((o) => o.key).toSet();
+        expect(keys, contains('empty_project/'));
+        expect(keys, contains('empty_project/nested_a/'));
+        expect(keys, contains('empty_project/nested_a/nested_b/'));
+      },
+    );
   });
 }

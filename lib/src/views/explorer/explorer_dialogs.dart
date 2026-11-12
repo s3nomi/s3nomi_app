@@ -18,59 +18,93 @@ Future<bool> showAdaptiveConfirmDialog({
   String? confirmLabel,
   String? cancelLabel,
   bool isDestructive = true,
+  FocusNode? returnFocusNode,
 }) async {
   final l10n = context.l10n;
+  final previousFocus = returnFocusNode ?? FocusManager.instance.primaryFocus;
   final resolvedConfirmLabel = confirmLabel ?? l10n.deleteButton;
   final resolvedCancelLabel = cancelLabel ?? l10n.cancelButton;
 
-  if (isCupertino) {
-    final res = await cupertino.showCupertinoDialog<bool>(
-      context: context,
-      builder: (ctx) => cupertino.CupertinoAlertDialog(
-        key: dialogKey,
-        title: Text(title),
-        content: Padding(
-          padding: const EdgeInsets.only(top: 8.0),
-          child: Text(message),
+  try {
+    if (isCupertino) {
+      final res = await cupertino.showCupertinoDialog<bool>(
+        context: context,
+        builder: (ctx) => cupertino.CupertinoAlertDialog(
+          key: dialogKey,
+          title: Text(title),
+          content: Padding(
+            padding: const EdgeInsets.only(top: 8.0),
+            child: Text(message),
+          ),
+          actions: [
+            cupertino.CupertinoDialogAction(
+              key: cancelKey,
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(resolvedCancelLabel),
+            ),
+            cupertino.CupertinoDialogAction(
+              key: confirmKey,
+              isDestructiveAction: isDestructive,
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text(resolvedConfirmLabel),
+            ),
+          ],
         ),
-        actions: [
-          cupertino.CupertinoDialogAction(
-            key: cancelKey,
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: Text(resolvedCancelLabel),
-          ),
-          cupertino.CupertinoDialogAction(
-            key: confirmKey,
-            isDestructiveAction: isDestructive,
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: Text(resolvedConfirmLabel),
-          ),
-        ],
-      ),
-    );
-    return res ?? false;
-  }
+      );
+      return res ?? false;
+    }
 
-  if (isFluent) {
-    final res = await fluent.showDialog<bool>(
+    if (isFluent) {
+      final res = await fluent.showDialog<bool>(
+        context: context,
+        builder: (ctx) => fluent.ContentDialog(
+          key: dialogKey,
+          title: Text(title),
+          content: Text(message),
+          actions: [
+            fluent.Button(
+              key: cancelKey,
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(resolvedCancelLabel),
+            ),
+            fluent.FilledButton(
+              key: confirmKey,
+              style: isDestructive
+                  ? fluent.ButtonStyle(
+                      backgroundColor: WidgetStateProperty.all(Colors.redAccent),
+                    )
+                  : null,
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text(resolvedConfirmLabel),
+            ),
+          ],
+        ),
+      );
+      return res ?? false;
+    }
+
+    final res = await showDialog<bool>(
       context: context,
-      builder: (ctx) => fluent.ContentDialog(
+      builder: (ctx) => AlertDialog(
         key: dialogKey,
         title: Text(title),
         content: Text(message),
         actions: [
-          fluent.Button(
+          TextButton(
             key: cancelKey,
+            style: TextButton.styleFrom(minimumSize: const Size(64, 48)),
             onPressed: () => Navigator.of(ctx).pop(false),
             child: Text(resolvedCancelLabel),
           ),
-          fluent.FilledButton(
+          ElevatedButton(
             key: confirmKey,
             style: isDestructive
-                ? fluent.ButtonStyle(
-                    backgroundColor: WidgetStateProperty.all(Colors.redAccent),
+                ? ElevatedButton.styleFrom(
+                    minimumSize: const Size(88, 48),
+                    backgroundColor: Colors.redAccent,
+                    foregroundColor: Colors.white,
                   )
-                : null,
+                : ElevatedButton.styleFrom(minimumSize: const Size(88, 48)),
             onPressed: () => Navigator.of(ctx).pop(true),
             child: Text(resolvedConfirmLabel),
           ),
@@ -78,35 +112,11 @@ Future<bool> showAdaptiveConfirmDialog({
       ),
     );
     return res ?? false;
+  } finally {
+    if (returnFocusNode != null) {
+      AppAccessibility.restoreFocus(returnFocusNode, previousFocus);
+    }
   }
-
-  final res = await showDialog<bool>(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      key: dialogKey,
-      title: Text(title),
-      content: Text(message),
-      actions: [
-        TextButton(
-          key: cancelKey,
-          onPressed: () => Navigator.of(ctx).pop(false),
-          child: Text(resolvedCancelLabel),
-        ),
-        ElevatedButton(
-          key: confirmKey,
-          style: isDestructive
-              ? ElevatedButton.styleFrom(
-                  backgroundColor: Colors.redAccent,
-                  foregroundColor: Colors.white,
-                )
-              : null,
-          onPressed: () => Navigator.of(ctx).pop(true),
-          child: Text(resolvedConfirmLabel),
-        ),
-      ],
-    ),
-  );
-  return res ?? false;
 }
 
 /// Confirmation dialog for folder deletion across all shells.
@@ -115,6 +125,7 @@ Future<bool> confirmDeleteFolderDialog({
   required bool isCupertino,
   required bool isFluent,
   required String folder,
+  FocusNode? returnFocusNode,
 }) {
   final l10n = context.l10n;
   final cleanFolder = folder.endsWith('/') ? folder : '$folder/';
@@ -130,6 +141,7 @@ Future<bool> confirmDeleteFolderDialog({
     confirmLabel: l10n.deleteButton,
     cancelLabel: l10n.cancelButton,
     isDestructive: true,
+    returnFocusNode: returnFocusNode,
   );
 }
 
@@ -139,6 +151,7 @@ Future<bool> confirmDeleteFileDialog({
   required bool isCupertino,
   required bool isFluent,
   required String fileKey,
+  FocusNode? returnFocusNode,
 }) {
   final l10n = context.l10n;
   return showAdaptiveConfirmDialog(
@@ -153,6 +166,33 @@ Future<bool> confirmDeleteFileDialog({
     confirmLabel: l10n.deleteButton,
     cancelLabel: l10n.cancelButton,
     isDestructive: true,
+    returnFocusNode: returnFocusNode,
+  );
+}
+
+/// Confirmation dialog for overwriting existing local files during folder download.
+Future<bool> confirmOverwriteFilesDialog({
+  required BuildContext context,
+  required bool isCupertino,
+  required bool isFluent,
+  required int conflictCount,
+  required String targetBaseDirPath,
+  FocusNode? returnFocusNode,
+}) {
+  final l10n = context.l10n;
+  return showAdaptiveConfirmDialog(
+    context: context,
+    isCupertino: isCupertino,
+    isFluent: isFluent,
+    dialogKey: const Key('dialog_confirm_overwrite'),
+    cancelKey: const Key('btn_overwrite_cancel'),
+    confirmKey: const Key('btn_overwrite_confirm'),
+    title: l10n.overwriteExistingFilesTitle,
+    message: l10n.overwriteExistingFilesMessage(conflictCount, targetBaseDirPath),
+    confirmLabel: l10n.overwriteButton,
+    cancelLabel: l10n.cancelButton,
+    isDestructive: true,
+    returnFocusNode: returnFocusNode,
   );
 }
 

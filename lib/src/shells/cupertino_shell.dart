@@ -8,7 +8,8 @@ import 'package:flutter/material.dart'
         MaterialType,
         ScaffoldMessenger,
         SnackBar,
-        Theme;
+        Theme,
+        Tooltip;
 import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
@@ -195,6 +196,11 @@ class _CupertinoShellState extends State<CupertinoShell> {
                 ),
               );
 
+              final cfg = widget.session.getConfig();
+              final isGatewayActive = cfg.endpoint.trim().isNotEmpty &&
+                  cfg.accessKey.trim().isNotEmpty &&
+                  cfg.secretKey.trim().isNotEmpty;
+
               return CupertinoPageScaffold(
                   navigationBar: CupertinoNavigationBar(
                   middle: Row(
@@ -216,31 +222,44 @@ class _CupertinoShellState extends State<CupertinoShell> {
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: CupertinoColors.activeGreen.withAlpha(30),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: CupertinoColors.activeGreen),
-                        ),
-                        child: Text(
-                          l10n.devnetActiveShortBadge,
-                          style: const TextStyle(
-                            color: CupertinoColors.activeGreen,
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
+                      if (isGatewayActive) ...[
+                        Semantics(
+                          label: l10n.devnetStatusSemantic,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: CupertinoColors.activeGreen.withAlpha(30),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: CupertinoColors.activeGreen),
+                            ),
+                            child: Text(
+                              l10n.devnetActiveShortBadge,
+                              style: const TextStyle(
+                                color: CupertinoColors.activeGreen,
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 6),
-                      Focus(
-                        skipTraversal: true,
-                        child: CupertinoButton(
-                          key: const Key('open_settings_button'),
-                          focusNode: _settingsButtonFocusNode,
-                          padding: EdgeInsets.zero,
-                          onPressed: () => _openSettings(homeContext),
-                          child: const Icon(CupertinoIcons.settings, size: 22),
+                        const SizedBox(width: 6),
+                      ],
+                      Semantics(
+                        button: true,
+                        label: l10n.settingsTooltip,
+                        child: Tooltip(
+                          message: l10n.settingsTooltip,
+                          child: Focus(
+                            skipTraversal: true,
+                            child: CupertinoButton(
+                              key: const Key('open_settings_button'),
+                              focusNode: _settingsButtonFocusNode,
+                              padding: EdgeInsets.zero,
+                              minimumSize: const Size(44, 44),
+                              onPressed: () => _openSettings(homeContext),
+                              child: const Icon(CupertinoIcons.settings, size: 22),
+                            ),
+                          ),
                         ),
                       ),
                     ],
@@ -411,27 +430,41 @@ class _CupertinoShellState extends State<CupertinoShell> {
             ),
           ),
           const SizedBox(width: 4),
-          CupertinoButton(
-            key: const Key('btn_add_bucket'),
-            padding: const EdgeInsets.all(4),
-            minimumSize: const Size(28, 28),
-            onPressed: () => _showAddBucketDialog(homeContext),
-            child: const Icon(
-              CupertinoIcons.add_circled,
-              size: 18,
+          Semantics(
+            button: true,
+            label: l10n.addNewBucketTooltip,
+            child: Tooltip(
+              message: l10n.addNewBucketTooltip,
+              child: CupertinoButton(
+                key: const Key('btn_add_bucket'),
+                padding: const EdgeInsets.all(4),
+                minimumSize: const Size(44, 44),
+                onPressed: () => _showAddBucketDialog(homeContext),
+                child: const Icon(
+                  CupertinoIcons.add_circled,
+                  size: 18,
+                ),
+              ),
             ),
           ),
           if (buckets.length > 1) ...[
             const SizedBox(width: 4),
-            CupertinoButton(
-              key: const Key('btn_delete_bucket'),
-              padding: const EdgeInsets.all(4),
-              minimumSize: const Size(28, 28),
-              onPressed: () => _deleteSelectedBucket(homeContext, selected),
-              child: const Icon(
-                CupertinoIcons.trash,
-                color: CupertinoColors.systemRed,
-                size: 18,
+            Semantics(
+              button: true,
+              label: l10n.deleteBucketTooltip(selected),
+              child: Tooltip(
+                message: l10n.deleteBucketTooltip(selected),
+                child: CupertinoButton(
+                  key: const Key('btn_delete_bucket'),
+                  padding: const EdgeInsets.all(4),
+                  minimumSize: const Size(44, 44),
+                  onPressed: () => _deleteSelectedBucket(homeContext, selected),
+                  child: const Icon(
+                    CupertinoIcons.trash,
+                    color: CupertinoColors.systemRed,
+                    size: 18,
+                  ),
+                ),
               ),
             ),
           ],

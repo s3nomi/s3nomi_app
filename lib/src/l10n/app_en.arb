@@ -1280,5 +1280,253 @@
     }
   },
   "dismissGatewaySyncErrorTooltip": "Dismiss gateway sync error",
-  "emptyFolderMessage": "This folder is empty. Drag and drop files/folders here or use the Upload button below."
+  "emptyFolderMessage": "This folder is empty. Drag and drop files/folders here or use the Upload button below.",
+  "uploadedFilesToDiskStatus": "Uploaded {count} file(s) to disk (Autonomi committing in background)",
+  "@uploadedFilesToDiskStatus": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "uploadedFilesIntoFolderStatus": "Uploaded {count} file(s) into {folder}",
+  "@uploadedFilesIntoFolderStatus": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "folder": {
+        "type": "String"
+      }
+    }
+  },
+  "partialFolderUploadWarningSnackbar": "Uploaded {uploaded} of {total} files ({errorCount} file error(s); last: {lastError})",
+  "@partialFolderUploadWarningSnackbar": {
+    "placeholders": {
+      "uploaded": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      },
+      "errorCount": {
+        "type": "int"
+      },
+      "lastError": {
+        "type": "String"
+      }
+    }
+  },
+  "uploadedFilesIntoPrefixSnackbar": "Uploaded {count} file(s) into \"{prefix}\"",
+  "@uploadedFilesIntoPrefixSnackbar": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "prefix": {
+        "type": "String"
+      }
+    }
+  },
+  "uploadedFilesIntoCurrentDirAnnouncement": "Uploaded {count} file(s) into current directory",
+  "@uploadedFilesIntoCurrentDirAnnouncement": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "filePickerUploadErrorSnackbar": "File picker upload error: {error}",
+  "@filePickerUploadErrorSnackbar": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "uploadedFolderIntoPrefixSnackbar": "Uploaded folder \"{folder}\" ({count} files) into \"{prefix}\"",
+  "@uploadedFolderIntoPrefixSnackbar": {
+    "placeholders": {
+      "folder": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      },
+      "prefix": {
+        "type": "String"
+      }
+    }
+  },
+  "uploadedFolderAnnouncement": "Uploaded folder {folder} with {count} files",
+  "@uploadedFolderAnnouncement": {
+    "placeholders": {
+      "folder": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "folderPickerUploadErrorSnackbar": "Folder picker upload error: {error}",
+  "@folderPickerUploadErrorSnackbar": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "downloadedFolderSingleFileSnackbar": "Downloaded folder \"{folder}\" (1 file) to {path}",
+  "@downloadedFolderSingleFileSnackbar": {
+    "placeholders": {
+      "folder": {
+        "type": "String"
+      },
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "downloadedFolderMultipleFilesSnackbar": "Downloaded folder \"{folder}\" ({count} files) to {path}",
+  "@downloadedFolderMultipleFilesSnackbar": {
+    "placeholders": {
+      "folder": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      },
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "downloadedFolderSuccessAnnouncement": "Successfully downloaded folder {folder} ({count} files) to {path}",
+  "@downloadedFolderSuccessAnnouncement": {
+    "placeholders": {
+      "folder": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      },
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "downloadedFolderWarningSnackbar": "Downloaded {downloaded} file(s) to {path} ({failed} failed: {error})",
+  "@downloadedFolderWarningSnackbar": {
+    "placeholders": {
+      "downloaded": {
+        "type": "int"
+      },
+      "path": {
+        "type": "String"
+      },
+      "failed": {
+        "type": "int"
+      },
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "downloadedFolderWarningAnnouncement": "Downloaded {downloaded} files with {failed} failures to {path}",
+  "@downloadedFolderWarningAnnouncement": {
+    "placeholders": {
+      "downloaded": {
+        "type": "int"
+      },
+      "failed": {
+        "type": "int"
+      },
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "failedToDownloadFolderSnackbar": "Failed to download folder \"{folder}\": {error}",
+  "@failedToDownloadFolderSnackbar": {
+    "placeholders": {
+      "folder": {
+        "type": "String"
+      },
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "failedToDownloadFolderAnnouncement": "Failed to download folder {folder}: {error}",
+  "@failedToDownloadFolderAnnouncement": {
+    "placeholders": {
+      "folder": {
+        "type": "String"
+      },
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "downloadedEmptyFolderSnackbar": "Downloaded empty folder \"{folder}\" to {path}",
+  "@downloadedEmptyFolderSnackbar": {
+    "placeholders": {
+      "folder": {
+        "type": "String"
+      },
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "downloadedEmptyFolderAnnouncement": "Downloaded empty folder {folder} to {path}",
+  "@downloadedEmptyFolderAnnouncement": {
+    "placeholders": {
+      "folder": {
+        "type": "String"
+      },
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "downloadFolderFailedSnackbar": "Download folder failed: {error}",
+  "@downloadFolderFailedSnackbar": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "dropUploadFailedSnackbar": "Upload failed: {error}",
+  "@dropUploadFailedSnackbar": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "dropUploadSuccessSnackbar": "Uploaded {count} item(s) directly into \"{target}\"!",
+  "@dropUploadSuccessSnackbar": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "dropUploadSuccessAnnouncement": "Uploaded {count} item(s) via drag-and-drop into {target}",
+  "@dropUploadSuccessAnnouncement": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "target": {
+        "type": "String"
+      }
+    }
+  }
 }

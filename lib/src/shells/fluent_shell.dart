@@ -104,9 +104,14 @@ class _FluentShellState extends State<FluentShell> {
               final screenMode = widget.session.resolveScreenLayout(widthDp: screenWidth);
               final isDesktop = screenMode == AppScreenMode.desktopTablet;
 
+              final cfg = widget.session.getConfig();
+              final isGatewayActive = cfg.endpoint.trim().isNotEmpty &&
+                  cfg.accessKey.trim().isNotEmpty &&
+                  cfg.secretKey.trim().isNotEmpty;
+
               return NavigationView(
                   titleBar: Container(
-                  height: 44,
+                  height: 48,
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Row(
                     children: [
@@ -129,31 +134,46 @@ class _FluentShellState extends State<FluentShell> {
                           ],
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: Colors.green.withAlpha(30),
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(color: Colors.green),
-                        ),
-                        child: Text(
-                          l10n.devnetActiveBadge,
-                          style: TextStyle(
-                            color: Colors.green,
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
+                      if (isGatewayActive) ...[
+                        const SizedBox(width: 8),
+                        Semantics(
+                          label: l10n.devnetStatusSemantic,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: Colors.green.withAlpha(30),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: Colors.green),
+                            ),
+                            child: Text(
+                              l10n.devnetActiveBadge,
+                              style: TextStyle(
+                                color: Colors.green,
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
                           ),
                         ),
-                      ),
+                      ],
                       const SizedBox(width: 8),
-                      Focus(
-                        skipTraversal: true,
-                        child: IconButton(
-                          key: const Key('open_settings_button'),
-                          focusNode: _settingsButtonFocusNode,
-                          icon: const Icon(FluentIcons.settings, size: 18),
-                          onPressed: () => _openSettings(homeContext),
+                      Semantics(
+                        button: true,
+                        label: l10n.settingsTooltip,
+                        child: Tooltip(
+                          message: l10n.settingsTooltip,
+                          child: Focus(
+                            skipTraversal: true,
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                              child: IconButton(
+                                key: const Key('open_settings_button'),
+                                focusNode: _settingsButtonFocusNode,
+                                icon: const Icon(FluentIcons.settings, size: 18),
+                                onPressed: () => _openSettings(homeContext),
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                     ],
@@ -333,17 +353,37 @@ class _FluentShellState extends State<FluentShell> {
             ),
           ),
           const SizedBox(width: 4),
-          IconButton(
-            key: const Key('btn_add_bucket'),
-            icon: const Icon(FluentIcons.add, size: 16),
-            onPressed: () => _showAddBucketDialog(homeContext),
+          Semantics(
+            button: true,
+            label: l10n.addNewBucketTooltip,
+            child: Tooltip(
+              message: l10n.addNewBucketTooltip,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                child: IconButton(
+                  key: const Key('btn_add_bucket'),
+                  icon: const Icon(FluentIcons.add, size: 16),
+                  onPressed: () => _showAddBucketDialog(homeContext),
+                ),
+              ),
+            ),
           ),
           if (buckets.length > 1) ...[
             const SizedBox(width: 4),
-            IconButton(
-              key: const Key('btn_delete_bucket'),
-              icon: Icon(FluentIcons.delete, color: Colors.red, size: 16),
-              onPressed: () => _deleteSelectedBucket(homeContext, selected),
+            Semantics(
+              button: true,
+              label: l10n.deleteBucketTooltip(selected),
+              child: Tooltip(
+                message: l10n.deleteBucketTooltip(selected),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                  child: IconButton(
+                    key: const Key('btn_delete_bucket'),
+                    icon: Icon(FluentIcons.delete, color: Colors.red, size: 16),
+                    onPressed: () => _deleteSelectedBucket(homeContext, selected),
+                  ),
+                ),
+              ),
             ),
           ],
         ],

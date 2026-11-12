@@ -1978,6 +1978,164 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This folder is empty. Drag and drop files/folders here or use the Upload button below.'**
   String get emptyFolderMessage;
+
+  /// No description provided for @uploadedFilesToDiskStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Uploaded {count} file(s) to disk (Autonomi committing in background)'**
+  String uploadedFilesToDiskStatus(int count);
+
+  /// No description provided for @uploadedFilesIntoFolderStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Uploaded {count} file(s) into {folder}'**
+  String uploadedFilesIntoFolderStatus(int count, String folder);
+
+  /// No description provided for @partialFolderUploadWarningSnackbar.
+  ///
+  /// In en, this message translates to:
+  /// **'Uploaded {uploaded} of {total} files ({errorCount} file error(s); last: {lastError})'**
+  String partialFolderUploadWarningSnackbar(
+    int uploaded,
+    int total,
+    int errorCount,
+    String lastError,
+  );
+
+  /// No description provided for @uploadedFilesIntoPrefixSnackbar.
+  ///
+  /// In en, this message translates to:
+  /// **'Uploaded {count} file(s) into \"{prefix}\"'**
+  String uploadedFilesIntoPrefixSnackbar(int count, String prefix);
+
+  /// No description provided for @uploadedFilesIntoCurrentDirAnnouncement.
+  ///
+  /// In en, this message translates to:
+  /// **'Uploaded {count} file(s) into current directory'**
+  String uploadedFilesIntoCurrentDirAnnouncement(int count);
+
+  /// No description provided for @filePickerUploadErrorSnackbar.
+  ///
+  /// In en, this message translates to:
+  /// **'File picker upload error: {error}'**
+  String filePickerUploadErrorSnackbar(String error);
+
+  /// No description provided for @uploadedFolderIntoPrefixSnackbar.
+  ///
+  /// In en, this message translates to:
+  /// **'Uploaded folder \"{folder}\" ({count} files) into \"{prefix}\"'**
+  String uploadedFolderIntoPrefixSnackbar(
+    String folder,
+    int count,
+    String prefix,
+  );
+
+  /// No description provided for @uploadedFolderAnnouncement.
+  ///
+  /// In en, this message translates to:
+  /// **'Uploaded folder {folder} with {count} files'**
+  String uploadedFolderAnnouncement(String folder, int count);
+
+  /// No description provided for @folderPickerUploadErrorSnackbar.
+  ///
+  /// In en, this message translates to:
+  /// **'Folder picker upload error: {error}'**
+  String folderPickerUploadErrorSnackbar(String error);
+
+  /// No description provided for @downloadedFolderSingleFileSnackbar.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloaded folder \"{folder}\" (1 file) to {path}'**
+  String downloadedFolderSingleFileSnackbar(String folder, String path);
+
+  /// No description provided for @downloadedFolderMultipleFilesSnackbar.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloaded folder \"{folder}\" ({count} files) to {path}'**
+  String downloadedFolderMultipleFilesSnackbar(
+    String folder,
+    int count,
+    String path,
+  );
+
+  /// No description provided for @downloadedFolderSuccessAnnouncement.
+  ///
+  /// In en, this message translates to:
+  /// **'Successfully downloaded folder {folder} ({count} files) to {path}'**
+  String downloadedFolderSuccessAnnouncement(
+    String folder,
+    int count,
+    String path,
+  );
+
+  /// No description provided for @downloadedFolderWarningSnackbar.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloaded {downloaded} file(s) to {path} ({failed} failed: {error})'**
+  String downloadedFolderWarningSnackbar(
+    int downloaded,
+    String path,
+    int failed,
+    String error,
+  );
+
+  /// No description provided for @downloadedFolderWarningAnnouncement.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloaded {downloaded} files with {failed} failures to {path}'**
+  String downloadedFolderWarningAnnouncement(
+    int downloaded,
+    int failed,
+    String path,
+  );
+
+  /// No description provided for @failedToDownloadFolderSnackbar.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed to download folder \"{folder}\": {error}'**
+  String failedToDownloadFolderSnackbar(String folder, String error);
+
+  /// No description provided for @failedToDownloadFolderAnnouncement.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed to download folder {folder}: {error}'**
+  String failedToDownloadFolderAnnouncement(String folder, String error);
+
+  /// No description provided for @downloadedEmptyFolderSnackbar.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloaded empty folder \"{folder}\" to {path}'**
+  String downloadedEmptyFolderSnackbar(String folder, String path);
+
+  /// No description provided for @downloadedEmptyFolderAnnouncement.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloaded empty folder {folder} to {path}'**
+  String downloadedEmptyFolderAnnouncement(String folder, String path);
+
+  /// No description provided for @downloadFolderFailedSnackbar.
+  ///
+  /// In en, this message translates to:
+  /// **'Download folder failed: {error}'**
+  String downloadFolderFailedSnackbar(String error);
+
+  /// No description provided for @dropUploadFailedSnackbar.
+  ///
+  /// In en, this message translates to:
+  /// **'Upload failed: {error}'**
+  String dropUploadFailedSnackbar(String error);
+
+  /// No description provided for @dropUploadSuccessSnackbar.
+  ///
+  /// In en, this message translates to:
+  /// **'Uploaded {count} item(s) directly into \"{target}\"!'**
+  String dropUploadSuccessSnackbar(int count, String target);
+
+  /// No description provided for @dropUploadSuccessAnnouncement.
+  ///
+  /// In en, this message translates to:
+  /// **'Uploaded {count} item(s) via drag-and-drop into {target}'**
+  String dropUploadSuccessAnnouncement(int count, String target);
 }
 
 class _AppLocalizationsDelegate

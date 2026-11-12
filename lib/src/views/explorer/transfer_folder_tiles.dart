@@ -154,6 +154,7 @@ class UploadingFolderTile extends StatelessWidget {
   final bool isCupertino;
   final bool isFluent;
   final VoidCallback onTap;
+  final Key? indicatorKey;
 
   const UploadingFolderTile({
     super.key,
@@ -162,6 +163,7 @@ class UploadingFolderTile extends StatelessWidget {
     required this.isCupertino,
     required this.isFluent,
     required this.onTap,
+    this.indicatorKey,
   });
 
   @override
@@ -305,7 +307,7 @@ class UploadingFolderTile extends StatelessWidget {
               const SizedBox(height: 10),
               PulsingProgressBar(
                 key: Key('pulsing_bar_${item.key}'),
-                indicatorKey: const Key('progress_sync_upload'),
+                indicatorKey: indicatorKey ?? Key('progress_sync_upload_${item.key}'),
                 value: item.progress,
               ),
             ],
@@ -322,6 +324,7 @@ class DownloadingFolderTile extends StatelessWidget {
   final String currentPrefix;
   final bool isCupertino;
   final bool isFluent;
+  final VoidCallback? onTap;
 
   const DownloadingFolderTile({
     super.key,
@@ -329,6 +332,7 @@ class DownloadingFolderTile extends StatelessWidget {
     required this.currentPrefix,
     required this.isCupertino,
     required this.isFluent,
+    this.onTap,
   });
 
   @override
@@ -369,126 +373,131 @@ class DownloadingFolderTile extends StatelessWidget {
 
     return Semantics(
       container: true,
+      button: onTap != null,
       label: l10n.downloadingFolderSemantic(
         displayName,
         item.destinationPath ?? 'disk',
         statusText,
       ),
-      child: Container(
+      child: InkWell(
         key: Key('tile_downloading_folder_${item.key}'),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        decoration: BoxDecoration(
-          color: Colors.teal.withAlpha(25),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-            color: Colors.teal.withAlpha(80),
+        borderRadius: BorderRadius.circular(8),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          decoration: BoxDecoration(
+            color: Colors.teal.withAlpha(25),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: Colors.teal.withAlpha(80),
+            ),
           ),
-        ),
-        margin: const EdgeInsets.symmetric(vertical: 4),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                downloadIcon,
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Text(
-                            displayName,
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 15,
-                              fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
-                            ),
-                          ),
-                          if (item.destinationPath != null) ...[
-                            const SizedBox(width: 8),
-                            Flexible(
-                              child: Text(
-                                '→ ${item.destinationPath}',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: Colors.grey,
-                                  fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
-                                ),
-                                overflow: TextOverflow.ellipsis,
+          margin: const EdgeInsets.symmetric(vertical: 4),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  downloadIcon,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Text(
+                              displayName,
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 15,
+                                fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
                               ),
                             ),
+                            if (item.destinationPath != null) ...[
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Text(
+                                  '→ ${item.destinationPath}',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: Colors.grey,
+                                    fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
                           ],
-                        ],
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        statusText,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: Colors.teal,
-                          fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
                         ),
-                      ),
-                      if (item.currentFileName != null && item.currentFileName!.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 2.0),
-                          child: Text(
-                            l10n.downloadingFileLabel(item.currentFileName!),
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
-                              color: Theme.of(context).colorScheme.onSurfaceVariant,
-                            ),
+                        const SizedBox(height: 2),
+                        Text(
+                          statusText,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.teal,
+                            fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
                           ),
                         ),
-                    ],
-                  ),
-                ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: Colors.teal.withAlpha(40),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (percent < 100) ...[
-                        spinner,
-                        const SizedBox(width: 6),
-                      ] else ...[
-                        checkIcon,
-                        const SizedBox(width: 4),
+                        if (item.currentFileName != null && item.currentFileName!.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2.0),
+                            child: Text(
+                              l10n.downloadingFileLabel(item.currentFileName!),
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
                       ],
-                      Text(
-                        '$percent%',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.teal,
-                          fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: LinearProgressIndicator(
-                key: Key('progress_bar_download_${item.key}'),
-                value: item.progress,
-                minHeight: 6,
-                backgroundColor: Colors.teal.withAlpha(30),
-                valueColor: const AlwaysStoppedAnimation<Color>(Colors.teal),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: Colors.teal.withAlpha(40),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (percent < 100) ...[
+                          spinner,
+                          const SizedBox(width: 6),
+                        ] else ...[
+                          checkIcon,
+                          const SizedBox(width: 4),
+                        ],
+                        Text(
+                          '$percent%',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.teal,
+                            fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-            ),
-          ],
+              const SizedBox(height: 10),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  key: Key('progress_bar_download_${item.key}'),
+                  value: item.progress,
+                  minHeight: 6,
+                  backgroundColor: Colors.teal.withAlpha(30),
+                  valueColor: const AlwaysStoppedAnimation<Color>(Colors.teal),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

@@ -115,6 +115,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
   double _scrollPixelCarry = 0.0;
   bool _isLoading = true;
   String? _errorMessage;
+  Object? _vaultListLoadError;
   final FocusNode _focusNode = FocusNode();
 
   late String _tenantId;
@@ -449,6 +450,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (_vaultListLoadError != null) {
+      _errorMessage = context.l10n.failedToLoadVaultFilesError('$_vaultListLoadError');
+    }
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final preset = widget.session.getColorPreset();
     final isFirstInit = _lastIsDark == null;
@@ -533,6 +537,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       }
     } catch (e) {
       _isLoading = false;
+      _vaultListLoadError = e;
       _errorMessage = 'Failed to load vault files: $e';
     }
   }

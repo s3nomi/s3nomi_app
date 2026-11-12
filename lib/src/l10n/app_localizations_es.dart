@@ -1276,4 +1276,140 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get emptyFolderMessage =>
       'Esta carpeta está vacía. Arrastre y suelte archivos/carpetas aquí o use el botón Subir abajo.';
+
+  @override
+  String uploadedFilesToDiskStatus(int count) {
+    return 'Se subieron $count archivo(s) al disco (Autonomi confirmando en segundo plano)';
+  }
+
+  @override
+  String uploadedFilesIntoFolderStatus(int count, String folder) {
+    return 'Se subieron $count archivo(s) en $folder';
+  }
+
+  @override
+  String partialFolderUploadWarningSnackbar(
+    int uploaded,
+    int total,
+    int errorCount,
+    String lastError,
+  ) {
+    return 'Se subieron $uploaded de $total archivos ($errorCount error(es) de archivo; último: $lastError)';
+  }
+
+  @override
+  String uploadedFilesIntoPrefixSnackbar(int count, String prefix) {
+    return 'Se subieron $count archivo(s) en \"$prefix\"';
+  }
+
+  @override
+  String uploadedFilesIntoCurrentDirAnnouncement(int count) {
+    return 'Se subieron $count archivo(s) en el directorio actual';
+  }
+
+  @override
+  String filePickerUploadErrorSnackbar(String error) {
+    return 'Error al subir desde el selector de archivos: $error';
+  }
+
+  @override
+  String uploadedFolderIntoPrefixSnackbar(
+    String folder,
+    int count,
+    String prefix,
+  ) {
+    return 'Carpeta \"$folder\" subida ($count archivos) en \"$prefix\"';
+  }
+
+  @override
+  String uploadedFolderAnnouncement(String folder, int count) {
+    return 'Carpeta $folder subida con $count archivos';
+  }
+
+  @override
+  String folderPickerUploadErrorSnackbar(String error) {
+    return 'Error al subir carpeta: $error';
+  }
+
+  @override
+  String downloadedFolderSingleFileSnackbar(String folder, String path) {
+    return 'Carpeta \"$folder\" descargada (1 archivo) en $path';
+  }
+
+  @override
+  String downloadedFolderMultipleFilesSnackbar(
+    String folder,
+    int count,
+    String path,
+  ) {
+    return 'Carpeta \"$folder\" descargada ($count archivos) en $path';
+  }
+
+  @override
+  String downloadedFolderSuccessAnnouncement(
+    String folder,
+    int count,
+    String path,
+  ) {
+    return 'Carpeta $folder descargada con éxito ($count archivos) en $path';
+  }
+
+  @override
+  String downloadedFolderWarningSnackbar(
+    int downloaded,
+    String path,
+    int failed,
+    String error,
+  ) {
+    return 'Se descargaron $downloaded archivo(s) en $path ($failed fallaron: $error)';
+  }
+
+  @override
+  String downloadedFolderWarningAnnouncement(
+    int downloaded,
+    int failed,
+    String path,
+  ) {
+    return 'Se descargaron $downloaded archivos con $failed fallos en $path';
+  }
+
+  @override
+  String failedToDownloadFolderSnackbar(String folder, String error) {
+    return 'Error al descargar la carpeta \"$folder\": $error';
+  }
+
+  @override
+  String failedToDownloadFolderAnnouncement(String folder, String error) {
+    return 'Error al descargar la carpeta $folder: $error';
+  }
+
+  @override
+  String downloadedEmptyFolderSnackbar(String folder, String path) {
+    return 'Carpeta vacía \"$folder\" descargada en $path';
+  }
+
+  @override
+  String downloadedEmptyFolderAnnouncement(String folder, String path) {
+    return 'Carpeta vacía $folder descargada en $path';
+  }
+
+  @override
+  String downloadFolderFailedSnackbar(String error) {
+    return 'Error al descargar la carpeta: $error';
+  }
+
+  @override
+  String dropUploadFailedSnackbar(String error) {
+    return 'Error en la subida: $error';
+  }
+
+  @override
+  String dropUploadSuccessSnackbar(int count, String target) {
+    return '¡Se subieron $count elemento(s) directamente en \"$target\"!';
+  }
+
+  @override
+  String dropUploadSuccessAnnouncement(int count, String target) {
+    return 'Se subieron $count elemento(s) mediante arrastrar y soltar en $target';
+  }
 }
