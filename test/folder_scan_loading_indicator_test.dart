@@ -256,11 +256,23 @@ void main() {
       expect(find.byKey(const Key('btn_offline_demo')), findsNothing);
       expect(connectedCount, equals(0));
 
-      // Enter valid mock S3nomi server endpoint & credentials -> verifyAndConnect succeeds and invokes onConnected
+      // Enter valid mock S3nomi server endpoint & S3 credentials with empty passphrase -> must reject missing vault passphrase
       await tester.enterText(find.byKey(const Key('input_endpoint')), mockServer.endpoint);
       await tester.enterText(find.byKey(const Key('input_tenant')), 'test-tenant');
       await tester.enterText(find.byKey(const Key('input_access_key')), 'AKIA_MOCK_TEST');
       await tester.enterText(find.byKey(const Key('input_secret_key')), 'SECRET_MOCK_TEST_KEY');
+      await tester.ensureVisible(find.byKey(const Key('btn_connect')));
+      await tester.tap(find.byKey(const Key('btn_connect')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('status_banner')), findsOneWidget);
+      expect(
+        find.textContaining('Vault passphrase is required for zero-knowledge encryption/decryption'),
+        findsOneWidget,
+      );
+      expect(connectedCount, equals(0));
+
+      // Enter valid passphrase -> verifyAndConnect succeeds and invokes onConnected
       await tester.enterText(find.byKey(const Key('input_passphrase')), 'ValidPassphrase!2026');
       await tester.ensureVisible(find.byKey(const Key('btn_connect')));
       await tester.tap(find.byKey(const Key('btn_connect')));

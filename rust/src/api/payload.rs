@@ -587,27 +587,139 @@ impl S3nomiPayload {
         #[cfg(not(target_arch = "wasm32"))]
         {
             use std::io::Read;
+            use std::path::{Component, PathBuf};
+
+            const MAX_FILE_BYTES: u64 = 100 * 1024 * 1024;
             let path = std::path::Path::new(trimmed);
-            if !path.exists() {
-                return Err(format!("File does not exist: {trimmed}"));
+
+            let mut cur = PathBuf::new();
+            let mut comps = path.components().peekable();
+            while let Some(comp) = comps.next() {
+                let is_last = comps.peek().is_none();
+                match comp {
+                    Component::Prefix(p) => cur.push(p.as_os_str()),
+                    Component::RootDir => cur.push(comp.as_os_str()),
+                    Component::CurDir => {
+                        if cur.as_os_str().is_empty() {
+                            cur.push(".");
+                        }
+                    }
+                    Component::ParentDir => {
+                        return Err(
+                            "Path traversal error: file path cannot contain '..' segments"
+                                .to_string(),
+                        );
+                    }
+                    Component::Normal(part) => {
+                        cur.push(part);
+                        match std::fs::symlink_metadata(&cur) {
+                            Ok(meta) => {
+                                if meta.file_type().is_symlink() {
+                                    return Err(format!(
+                                        "Path traversal error: refusing to follow symlink at '{}'",
+                                        cur.display()
+                                    ));
+                                }
+                                if !is_last && !meta.file_type().is_dir() {
+                                    return Err(format!(
+                                        "File does not exist: {trimmed} (parent '{}' is not a directory)",
+                                        cur.display()
+                                    ));
+                                }
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                                return Err(format!("File does not exist: {trimmed}"));
+                            }
+                            Err(e) => {
+                                return Err(format!("Failed to read metadata for {trimmed}: {e}"));
+                            }
+                        }
+                    }
+                }
             }
-            let metadata = std::fs::metadata(path)
-                .map_err(|e| format!("Failed to read metadata for {trimmed}: {e}"))?;
+
+            let metadata = match std::fs::symlink_metadata(path) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(format!("File does not exist: {trimmed}"));
+                }
+                Err(e) => {
+                    return Err(format!("Failed to read metadata for {trimmed}: {e}"));
+                }
+            };
+            if metadata.file_type().is_symlink() {
+                return Err(format!(
+                    "Path traversal error: refusing to follow symlink at '{trimmed}'"
+                ));
+            }
             if !metadata.is_file() {
                 return Err(format!("Path is not a regular file: {trimmed}"));
             }
-            if metadata.len() > 100 * 1024 * 1024 {
+            if metadata.len() > MAX_FILE_BYTES {
                 return Err(format!(
                     "File size ({} MB) exceeds maximum permitted allocation of 100 MB",
                     metadata.len() / (1024 * 1024)
                 ));
             }
-            let file_len = metadata.len() as usize;
-            let mut file = std::fs::File::open(path)
+
+            let mut opts = std::fs::OpenOptions::new();
+            opts.read(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                // O_NOFOLLOW rejects symlink swaps at the target; O_NONBLOCK prevents
+                // blocking indefinitely if the path is swapped with a FIFO/pipe before fstat.
+                opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                // FILE_FLAG_OPEN_REPARSE_POINT (0x0020_0000) prevents following reparse points/symlinks.
+                opts.custom_flags(0x0020_0000);
+            }
+            let file = opts
+                .open(path)
                 .map_err(|e| format!("Failed to read file {trimmed}: {e}"))?;
+
+            let fd_meta = file
+                .metadata()
+                .map_err(|e| format!("Failed to read metadata for {trimmed}: {e}"))?;
+            if fd_meta.file_type().is_symlink() {
+                return Err(format!(
+                    "Path traversal error: refusing to follow symlink at '{trimmed}'"
+                ));
+            }
+            if !fd_meta.is_file() {
+                return Err(format!("Path is not a regular file: {trimmed}"));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if fd_meta.dev() != metadata.dev() || fd_meta.ino() != metadata.ino() {
+                    return Err(format!(
+                        "File changed concurrently during open (TOCTOU detected): {trimmed}"
+                    ));
+                }
+            }
+            if fd_meta.len() > MAX_FILE_BYTES {
+                return Err(format!(
+                    "File size ({} MB) exceeds maximum permitted allocation of 100 MB",
+                    fd_meta.len() / (1024 * 1024)
+                ));
+            }
+
+            let file_len = fd_meta.len() as usize;
             let mut data = Vec::with_capacity(file_len.saturating_add(ENVELOPE_OVERHEAD_LEN));
-            file.read_to_end(&mut data)
+            file.take(MAX_FILE_BYTES + 1)
+                .read_to_end(&mut data)
                 .map_err(|e| format!("Failed to read file {trimmed}: {e}"))?;
+            if (data.len() as u64) > MAX_FILE_BYTES {
+                data.zeroize();
+                return Err(format!(
+                    "File size ({} MB) exceeds maximum permitted allocation of 100 MB",
+                    data.len() / (1024 * 1024)
+                ));
+            }
             Ok(Self {
                 data: Zeroizing::new(data),
                 encrypted: false,
@@ -962,6 +1074,39 @@ mod tests {
         assert_eq!(payload.get_data(), content);
         assert!(!payload.is_encrypted());
         assert_eq!(payload.into_bytes(), content.to_vec());
+
+        // 6. Symlinked file and symlinked parent directory must be rejected
+        #[cfg(unix)]
+        {
+            let link_file = temp_dir.join("s3nomi_zero_copy_symlink_file.txt");
+            let _ = std::fs::remove_file(&link_file);
+            std::os::unix::fs::symlink(&test_file, &link_file).expect("create file symlink");
+            let link_err = S3nomiPayload::from_file(&link_file.to_string_lossy())
+                .expect_err("symlinked file must be rejected");
+            assert!(
+                link_err.contains("refusing to follow symlink"),
+                "Unexpected symlink error: {link_err}"
+            );
+            let _ = std::fs::remove_file(&link_file);
+
+            let real_dir = temp_dir.join("s3nomi_real_dir_for_symlink_test");
+            let _ = std::fs::remove_dir_all(&real_dir);
+            std::fs::create_dir_all(&real_dir).expect("create real_dir");
+            let nested_file = real_dir.join("nested.bin");
+            std::fs::write(&nested_file, content).expect("write nested_file");
+            let link_dir = temp_dir.join("s3nomi_symlink_dir_test");
+            let _ = std::fs::remove_file(&link_dir);
+            std::os::unix::fs::symlink(&real_dir, &link_dir).expect("create dir symlink");
+            let via_dir_link = link_dir.join("nested.bin");
+            let dir_link_err = S3nomiPayload::from_file(&via_dir_link.to_string_lossy())
+                .expect_err("file inside symlinked parent directory must be rejected");
+            assert!(
+                dir_link_err.contains("refusing to follow symlink"),
+                "Unexpected dir symlink error: {dir_link_err}"
+            );
+            let _ = std::fs::remove_file(&link_dir);
+            let _ = std::fs::remove_dir_all(&real_dir);
+        }
 
         let _ = std::fs::remove_file(&test_file);
     }

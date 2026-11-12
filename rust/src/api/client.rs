@@ -348,6 +348,7 @@ impl ConnectionConfig {
             && validate_bucket_name(self.bucket.trim()).is_ok()
             && !self.access_key.trim().is_empty()
             && !self.secret_key.trim().is_empty()
+            && !self.passphrase.trim().is_empty()
     }
 }
 
@@ -1107,6 +1108,188 @@ pub fn stop_local_s3nomi_gateway(pid: u32) -> Result<bool, String> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn verify_secure_server_dir_meta(dir: &std::path::Path, meta: &std::fs::Metadata) -> Result<(), String> {
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "Security error: refusing to use symlinked server directory {}",
+            dir.display()
+        ));
+    }
+    if !meta.file_type().is_dir() {
+        return Err(format!(
+            "Security error: server directory path {} is not a directory",
+            dir.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let current_uid = unsafe { libc::geteuid() };
+        if meta.uid() != current_uid {
+            return Err(format!(
+                "Security error: server directory {} is owned by UID {}, expected {}",
+                dir.display(),
+                meta.uid(),
+                current_uid
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn ensure_secure_server_dir(dir: &std::path::Path) -> Result<(), String> {
+    if let Ok(meta) = std::fs::symlink_metadata(dir) {
+        verify_secure_server_dir_meta(dir, &meta)?;
+    } else {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("Failed to create server directory {}: {}", dir.display(), e))?;
+    }
+    let meta = std::fs::symlink_metadata(dir)
+        .map_err(|e| format!("Failed to inspect server directory {}: {}", dir.display(), e))?;
+    verify_secure_server_dir_meta(dir, &meta)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| {
+            format!(
+                "Failed to set 0700 permissions on server directory {}: {}",
+                dir.display(),
+                e
+            )
+        })?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn open_secure_server_file_for_write(path: &std::path::Path) -> Result<std::fs::File, String> {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "Security error: refusing to write to symlink {}",
+                path.display()
+            ));
+        }
+        if !meta.file_type().is_file() {
+            return Err(format!(
+                "Security error: server file path {} is not a regular file",
+                path.display()
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let current_uid = unsafe { libc::geteuid() };
+            if meta.uid() != current_uid {
+                return Err(format!(
+                    "Security error: server file {} is owned by UID {}, expected {}",
+                    path.display(),
+                    meta.uid(),
+                    current_uid
+                ));
+            }
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(0x0020_0000);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("Failed to create secure file {}: {}", path.display(), e))?;
+    let fd_meta = file
+        .metadata()
+        .map_err(|e| format!("Failed to inspect secure file {}: {}", path.display(), e))?;
+    if fd_meta.file_type().is_symlink() || !fd_meta.file_type().is_file() {
+        let _ = std::fs::remove_file(path);
+        return Err(format!(
+            "Security error: opened file {} is not a regular file",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(file)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_secure_server_file(path: &std::path::Path, content: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let mut file = open_secure_server_file_for_write(path)?;
+    file.write_all(content)
+        .map_err(|e| format!("Failed to write to {}: {}", path.display(), e))?;
+    file.sync_all()
+        .map_err(|e| format!("Failed to sync {}: {}", path.display(), e))?;
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_secure_server_file_to_string(path: &std::path::Path) -> Result<String, String> {
+    use std::io::Read;
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("Failed to inspect {}: {}", path.display(), e))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "Security error: refusing to read symlink {}",
+            path.display()
+        ));
+    }
+    if !meta.file_type().is_file() {
+        return Err(format!(
+            "Security error: {} is not a regular file",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let current_uid = unsafe { libc::geteuid() };
+        if meta.uid() != current_uid {
+            return Err(format!(
+                "Security error: {} is owned by UID {}, expected {}",
+                path.display(),
+                meta.uid(),
+                current_uid
+            ));
+        }
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(0x0020_0000);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("Failed to open {}: {}", path.display(), e))?;
+    let mut out = String::new();
+    file.take(64 * 1024)
+        .read_to_string(&mut out)
+        .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
+    Ok(out)
+}
+
 #[flutter_rust_bridge::frb(sync)]
 pub fn shutdown_and_cleanup_local_server(port: u16, pid: u32) -> Result<bool, String> {
     #[cfg(target_arch = "wasm32")]
@@ -1123,18 +1306,25 @@ pub fn shutdown_and_cleanup_local_server(port: u16, pid: u32) -> Result<bool, St
             }
         }
         if port > 0 {
-            let run_path = std::env::temp_dir().join(format!("s3nomi_srv_{}", port));
-            #[cfg(unix)]
-            {
-                let pid_path = run_path.join("server.pid");
-                if terminate_existing_server_for_dir(
-                    &run_path.to_string_lossy(),
-                    &pid_path.to_string_lossy(),
-                ) {
-                    did_stop = true;
+            let temp_dir = std::env::temp_dir();
+            for prefix in ["s3nomi_srv_", "s3nomi_test_"] {
+                let run_path = temp_dir.join(format!("{prefix}{port}"));
+                let Ok(meta) = std::fs::symlink_metadata(&run_path) else {
+                    continue;
+                };
+                if verify_secure_server_dir_meta(&run_path, &meta).is_err() {
+                    continue;
                 }
-            }
-            if run_path.exists() {
+                #[cfg(unix)]
+                {
+                    let pid_path = run_path.join("server.pid");
+                    if terminate_existing_server_for_dir(
+                        &run_path.to_string_lossy(),
+                        &pid_path.to_string_lossy(),
+                    ) {
+                        did_stop = true;
+                    }
+                }
                 let _ = std::fs::remove_dir_all(&run_path);
             }
         }
@@ -1176,7 +1366,18 @@ pub fn start_local_s3nomi_gateway(
     validate_bucket_name(&bucket_clean)?;
 
     let endpoint = format!("http://127.0.0.1:{}", port);
-    let srv_dir = std::env::temp_dir().join(format!("s3nomi_srv_{}", port));
+    let temp_dir = std::env::temp_dir();
+    let srv_dir = temp_dir.join(format!("s3nomi_srv_{}", port));
+    let legacy_test_dir = temp_dir.join(format!("s3nomi_test_{}", port));
+
+    // Reject symlinked or foreign-owned server directory before reading or modifying anything.
+    if let Ok(meta) = std::fs::symlink_metadata(&srv_dir) {
+        verify_secure_server_dir_meta(&srv_dir, &meta)?;
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(&legacy_test_dir) {
+        verify_secure_server_dir_meta(&legacy_test_dir, &meta)?;
+    }
+
     let run_dir = srv_dir.to_string_lossy().to_string();
     let spool_dir = format!("{}/spool", run_dir);
     let db_path = format!("{}/s3nomi.db", run_dir);
@@ -1185,36 +1386,53 @@ pub fn start_local_s3nomi_gateway(
     let env_path = format!("{}/credentials.env", run_dir);
 
     // If already running on this port, reuse only when valid credentials match
+    // (checking both s3nomi_srv_{port} and s3nomi_test_{port} from scripts/test_server.sh).
     if is_local_s3nomi_running(port) {
+        let candidate_dirs = [&srv_dir, &legacy_test_dir];
         let mut access_key = String::new();
         let mut secret_key = String::new();
         let mut env_tenant = String::new();
         let mut env_bucket = String::new();
+        let mut active_dir = &srv_dir;
 
-        if let Ok(content) = std::fs::read_to_string(&env_path) {
-            for line in content.lines() {
-                if let Some(ak) = line.strip_prefix("export AWS_ACCESS_KEY_ID=\"") {
-                    access_key = ak.trim_end_matches('"').trim().to_string();
-                } else if let Some(sk) = line.strip_prefix("export AWS_SECRET_ACCESS_KEY=\"") {
-                    secret_key = sk.trim_end_matches('"').trim().to_string();
-                } else if let Some(tn) = line.strip_prefix("export S3NOMI_TEST_TENANT=\"") {
-                    env_tenant = tn.trim_end_matches('"').trim().to_string();
-                } else if let Some(bk) = line.strip_prefix("export S3NOMI_TEST_BUCKET=\"") {
-                    env_bucket = bk.trim_end_matches('"').trim().to_string();
-                } else {
-                    // Ignore irrelevant export lines
+        for cand_dir in candidate_dirs {
+            let cand_env = cand_dir.join("credentials.env");
+            if let Ok(content) = read_secure_server_file_to_string(&cand_env) {
+                let mut ak_found = String::new();
+                let mut sk_found = String::new();
+                let mut tn_found = String::new();
+                let mut bk_found = String::new();
+                for line in content.lines() {
+                    if let Some(ak) = line.strip_prefix("export AWS_ACCESS_KEY_ID=\"") {
+                        ak_found = ak.trim_end_matches('"').trim().to_string();
+                    } else if let Some(sk) = line.strip_prefix("export AWS_SECRET_ACCESS_KEY=\"") {
+                        sk_found = sk.trim_end_matches('"').trim().to_string();
+                    } else if let Some(tn) = line.strip_prefix("export S3NOMI_TEST_TENANT=\"") {
+                        tn_found = tn.trim_end_matches('"').trim().to_string();
+                    } else if let Some(bk) = line.strip_prefix("export S3NOMI_TEST_BUCKET=\"") {
+                        bk_found = bk.trim_end_matches('"').trim().to_string();
+                    }
+                }
+                if !ak_found.is_empty() && !sk_found.is_empty() {
+                    access_key = ak_found;
+                    secret_key = sk_found;
+                    env_tenant = tn_found;
+                    env_bucket = bk_found;
+                    active_dir = cand_dir;
+                    break;
                 }
             }
         }
 
-        let has_fjall_db = std::path::Path::new(&db_path).join("version").exists();
+        let has_fjall_db = active_dir.join("s3nomi.db").join("version").exists()
+            || std::path::Path::new(&db_path).join("version").exists();
         let tenant_matches = env_tenant.is_empty() || env_tenant == tenant_clean;
         let bucket_matches = env_bucket.is_empty() || env_bucket == bucket_clean;
         let can_reuse =
             !access_key.is_empty() && !secret_key.is_empty() && tenant_matches && bucket_matches;
 
         if can_reuse {
-            let pid: u32 = std::fs::read_to_string(&pid_path)
+            let pid: u32 = read_secure_server_file_to_string(&active_dir.join("server.pid"))
                 .ok()
                 .and_then(|s| s.trim().parse().ok())
                 .unwrap_or(0);
@@ -1248,18 +1466,28 @@ pub fn start_local_s3nomi_gateway(
         "Cannot find 's3nomi' binary. Please build s3nomi via: (cd ../s3nomi && cargo build --release)".to_string()
     })?;
 
-    // Terminate any existing s3nomi process using /tmp/s3nomi_srv_{port} before running onboard
-    // so Fjall's exclusive directory lock on s3nomi.db is released.
+    // Terminate any existing s3nomi process using /tmp/s3nomi_srv_{port} or /tmp/s3nomi_test_{port}
+    // before running onboard so Fjall's exclusive directory lock on s3nomi.db is released.
     #[cfg(unix)]
-    terminate_existing_server_for_dir(&run_dir, &pid_path);
+    {
+        terminate_existing_server_for_dir(&run_dir, &pid_path);
+        if legacy_test_dir.exists() {
+            let legacy_pid = legacy_test_dir.join("server.pid");
+            terminate_existing_server_for_dir(
+                &legacy_test_dir.to_string_lossy(),
+                &legacy_pid.to_string_lossy(),
+            );
+        }
+    }
 
     if !std::path::Path::new(&db_path).join("version").exists() {
-        let _ = std::fs::remove_dir_all(&run_dir);
+        let _ = std::fs::remove_dir_all(&srv_dir);
     } else {
         let _ = std::fs::remove_file(&pid_path);
         let _ = std::fs::remove_file(&env_path);
     }
-    let _ = std::fs::create_dir_all(&spool_dir);
+    ensure_secure_server_dir(&srv_dir)?;
+    ensure_secure_server_dir(std::path::Path::new(&spool_dir))?;
 
     // 1. Provision tenant
     let onboard_output = match std::process::Command::new(&onboard_bin)
@@ -1309,14 +1537,14 @@ pub fn start_local_s3nomi_gateway(
         );
     }
 
-    let env_content = format!(
+    let env_content = zeroize::Zeroizing::new(format!(
         "export AWS_ACCESS_KEY_ID=\"{}\"\nexport AWS_SECRET_ACCESS_KEY=\"{}\"\nexport AWS_ENDPOINT_URL=\"{}\"\nexport S3NOMI_TEST_BUCKET=\"{}\"\nexport S3NOMI_TEST_TENANT=\"{}\"\n",
         access_key, secret_key, endpoint, bucket_clean, tenant_clean
-    );
-    let _ = std::fs::write(&env_path, env_content);
+    ));
+    write_secure_server_file(std::path::Path::new(&env_path), env_content.as_bytes())?;
 
     // 2. Launch s3nomi daemon
-    let log_file = std::fs::File::create(&log_path)
+    let log_file = open_secure_server_file_for_write(std::path::Path::new(&log_path))
         .map_err(|e| format!("Failed to create log file {}: {}", log_path, e))?;
     let log_file_err = log_file
         .try_clone()
@@ -1356,7 +1584,10 @@ pub fn start_local_s3nomi_gateway(
 
     let mut child = child;
     let pid = child.id();
-    if let Err(e) = std::fs::write(&pid_path, pid.to_string()) {
+    if let Err(e) = write_secure_server_file(
+        std::path::Path::new(&pid_path),
+        pid.to_string().as_bytes(),
+    ) {
         let _ = stop_local_s3nomi_gateway(pid);
         let _ = child.kill();
         let _ = child.wait();
@@ -2089,24 +2320,12 @@ impl S3nomiSessionInner {
 impl S3nomiSession {
     #[flutter_rust_bridge::frb(ignore)]
     fn read_inner(&self) -> std::sync::RwLockReadGuard<'_, S3nomiSessionInner> {
-        loop {
-            match self.inner.try_read() {
-                Ok(guard) => return guard,
-                Err(std::sync::TryLockError::Poisoned(e)) => return e.into_inner(),
-                Err(std::sync::TryLockError::WouldBlock) => std::hint::spin_loop(),
-            }
-        }
+        self.inner.read().unwrap_or_else(|e| e.into_inner())
     }
 
     #[flutter_rust_bridge::frb(ignore)]
     fn write_inner(&self) -> std::sync::RwLockWriteGuard<'_, S3nomiSessionInner> {
-        loop {
-            match self.inner.try_write() {
-                Ok(guard) => return guard,
-                Err(std::sync::TryLockError::Poisoned(e)) => return e.into_inner(),
-                Err(std::sync::TryLockError::WouldBlock) => std::hint::spin_loop(),
-            }
-        }
+        self.inner.write().unwrap_or_else(|e| e.into_inner())
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -2260,7 +2479,7 @@ impl S3nomiSession {
     /// (with an optional Bearer token) to populate spool and tenant quota telemetry
     /// without failing the S3 connection if `/metrics` returns `401` or `403`.
     pub fn verify_and_connect(&self) -> Result<ConnectionStatus, String> {
-        let (endpoint, bucket, tenant, http_client, token) = {
+        let (endpoint, bucket, tenant, http_client, token, has_vault_key) = {
             let inner = self.read_inner();
             (
                 inner.config.endpoint.clone(),
@@ -2268,6 +2487,7 @@ impl S3nomiSession {
                 inner.config.tenant.clone(),
                 inner.http_client.clone(),
                 inner.effective_metrics_token(),
+                inner.derived_key.is_some(),
             )
         };
 
@@ -2280,6 +2500,12 @@ impl S3nomiSession {
             return Err(
                 "AWS Access Key ID and Secret Access Key are required to authenticate with S3nomi"
                     .to_string(),
+            );
+        }
+
+        if !has_vault_key {
+            return Err(
+                "Vault passphrase is required for zero-knowledge encryption/decryption".to_string(),
             );
         }
 
@@ -3300,19 +3526,15 @@ impl S3nomiSession {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
+            use std::io::Write;
             let file_path = std::path::Path::new(trimmed_target);
             verify_no_symlink_components(file_path, overwrite)?;
             let resolved_target = prepare_and_canonicalize_download_target(file_path, overwrite)?;
-            {
-                use std::io::{Seek, SeekFrom, Write};
+
+            if !overwrite {
                 let mut opts = std::fs::OpenOptions::new();
-                opts.write(true);
-                if overwrite {
-                    opts.create(true);
-                } else {
-                    // create_new closes the check-then-write race on the exists() check above.
-                    opts.create_new(true);
-                }
+                // create_new closes the check-then-write race on the exists() check above.
+                opts.write(true).create_new(true);
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::OpenOptionsExt;
@@ -3331,7 +3553,7 @@ impl S3nomiSession {
                             file_path.display()
                         );
                     }
-                    if !overwrite && e.kind() == std::io::ErrorKind::AlreadyExists {
+                    if e.kind() == std::io::ErrorKind::AlreadyExists {
                         return format!(
                             "Refusing to overwrite existing file: {}",
                             file_path.display()
@@ -3344,6 +3566,7 @@ impl S3nomiSession {
                     format!("Failed to inspect opened file {}: {e}", file_path.display())
                 })?;
                 if fd_meta.file_type().is_symlink() || !fd_meta.file_type().is_file() {
+                    let _ = std::fs::remove_file(&resolved_target);
                     return Err(format!(
                         "Path traversal error: target '{}' is not a regular file",
                         file_path.display()
@@ -3374,14 +3597,122 @@ impl S3nomiSession {
                 verify_no_symlink_components(&resolved_target, true)?;
                 verify_no_symlink_components(file_path, true)?;
 
-                if overwrite {
-                    f.set_len(0)
-                        .map_err(|e| format!("Failed to truncate {}: {e}", file_path.display()))?;
-                    f.seek(SeekFrom::Start(0))
-                        .map_err(|e| format!("Failed to seek {}: {e}", file_path.display()))?;
+                if let Err(e) = f
+                    .write_all(payload_bytes)
+                    .and_then(|()| f.sync_all())
+                {
+                    drop(f);
+                    let _ = std::fs::remove_file(&resolved_target);
+                    return Err(format!("Failed to write to {}: {e}", file_path.display()));
                 }
-                f.write_all(payload_bytes)
+            } else {
+                // Atomic overwrite: write to a sibling temporary file with create_new(true) + O_NOFOLLOW,
+                // flush to disk via sync_all(), re-verify no symlinks in the target path, and atomically
+                // rename over resolved_target so an existing file is never truncated in-place before the
+                // new payload is completely written.
+                if let Ok(existing_meta) = std::fs::symlink_metadata(&resolved_target) {
+                    if existing_meta.file_type().is_symlink() {
+                        return Err(format!(
+                            "Path traversal error: refusing to follow symlink at '{}'",
+                            file_path.display()
+                        ));
+                    }
+                    if existing_meta.file_type().is_dir() {
+                        return Err(format!(
+                            "Target path '{}' is a directory",
+                            file_path.display()
+                        ));
+                    }
+                }
+
+                let parent_dir = resolved_target
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| std::path::Path::new("."));
+                let mut rand_bytes = [0u8; 8];
+                let _ = getrandom::getrandom(&mut rand_bytes);
+                let rand_suffix = u64::from_le_bytes(rand_bytes);
+                let temp_name = format!(
+                    ".s3nomi_dl_tmp_{}_{:016x}",
+                    std::process::id(),
+                    rand_suffix
+                );
+                let temp_path = parent_dir.join(temp_name);
+
+                let mut opts = std::fs::OpenOptions::new();
+                opts.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    opts.custom_flags(0x0020_0000);
+                }
+                let mut temp_file = opts
+                    .open(&temp_path)
                     .map_err(|e| format!("Failed to write to {}: {e}", file_path.display()))?;
+
+                let write_res: Result<(), String> = (|| {
+                    let fd_meta = temp_file.metadata().map_err(|e| {
+                        format!("Failed to inspect temp file for {}: {e}", file_path.display())
+                    })?;
+                    if fd_meta.file_type().is_symlink() || !fd_meta.file_type().is_file() {
+                        return Err(format!(
+                            "Path traversal error: temporary file for '{}' is not a regular file",
+                            file_path.display()
+                        ));
+                    }
+                    #[cfg(unix)]
+                    if let Ok(existing_meta) = std::fs::symlink_metadata(&resolved_target) {
+                        if existing_meta.file_type().is_file() {
+                            let _ = temp_file.set_permissions(existing_meta.permissions());
+                        }
+                    }
+
+                    temp_file
+                        .write_all(payload_bytes)
+                        .map_err(|e| format!("Failed to write to {}: {e}", file_path.display()))?;
+                    temp_file
+                        .sync_all()
+                        .map_err(|e| format!("Failed to sync {}: {e}", file_path.display()))?;
+                    Ok(())
+                })();
+                drop(temp_file);
+                if let Err(e) = write_res {
+                    let _ = std::fs::remove_file(&temp_path);
+                    return Err(e);
+                }
+
+                if let Err(e) = verify_no_symlink_components(&resolved_target, true)
+                    .and_then(|()| verify_no_symlink_components(file_path, true))
+                {
+                    let _ = std::fs::remove_file(&temp_path);
+                    return Err(e);
+                }
+                if let Ok(target_meta) = std::fs::symlink_metadata(&resolved_target) {
+                    if target_meta.file_type().is_symlink() {
+                        let _ = std::fs::remove_file(&temp_path);
+                        return Err(format!(
+                            "Path traversal error: refusing to follow symlink at '{}'",
+                            file_path.display()
+                        ));
+                    }
+                    if target_meta.file_type().is_dir() {
+                        let _ = std::fs::remove_file(&temp_path);
+                        return Err(format!(
+                            "Target path '{}' is a directory",
+                            file_path.display()
+                        ));
+                    }
+                }
+
+                if let Err(e) = std::fs::rename(&temp_path, &resolved_target) {
+                    let _ = std::fs::remove_file(&temp_path);
+                    return Err(format!("Failed to write to {}: {e}", file_path.display()));
+                }
             }
 
             Ok(resolved_target.to_string_lossy().to_string())
@@ -4571,6 +4902,10 @@ mod tests {
         let mut partial5 = auto.clone();
         partial5.secret_key = "".to_string();
         assert!(!partial5.is_valid());
+
+        let mut partial6 = auto.clone();
+        partial6.passphrase = "   ".to_string();
+        assert!(!partial6.is_valid());
 
         // Credential redaction in Debug
         let debug_str = format!("{:?}", auto);
@@ -6922,6 +7257,20 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         let mut empty_creds = S3nomiSession::new(ConnectionConfig::default_config());
         let cred_err = empty_creds.verify_and_connect().unwrap_err();
         assert!(cred_err.contains("Access Key"));
+
+        let empty_pass = S3nomiSession::new(ConnectionConfig {
+            endpoint: "http://127.0.0.1:8080".into(),
+            tenant: "tenant-alpha".into(),
+            bucket: "alpha-vault".into(),
+            access_key: "VALID_AK".into(),
+            secret_key: "sk".into(),
+            passphrase: "   ".into(),
+        });
+        let pass_err = empty_pass.verify_and_connect().unwrap_err();
+        assert_eq!(
+            pass_err,
+            "Vault passphrase is required for zero-knowledge encryption/decryption"
+        );
 
         // 2. Mock s3nomi server testing SigV4 auth, bucket ownership, lazy 404, and /metrics restrictions
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -11623,6 +11972,114 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         assert!(!session.list_buckets().contains(&"deleted-bucket".to_string()));
 
         server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn test_secure_server_dir_permissions_symlink_rejection_and_atomic_download_overwrite() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let temp_dir = std::env::temp_dir();
+
+        // 1. Atomic overwrite in write_downloaded_payload_to_path replaces inode via rename
+        //    without truncating an already-open reader's file descriptor in-place.
+        let atomic_dir = temp_dir.join(format!("s3nomi_atomic_dl_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&atomic_dir);
+        std::fs::create_dir_all(&atomic_dir).expect("create atomic_dir");
+        let target_file = atomic_dir.join("document.bin");
+        let initial_bytes = b"Initial important file content before overwrite";
+        std::fs::write(&target_file, initial_bytes).expect("write initial file");
+
+        let mut open_reader = std::fs::File::open(&target_file).expect("open existing file");
+        let new_bytes = b"Replacement payload written atomically via sibling temp rename!";
+        let written_path = S3nomiSession::write_downloaded_payload_to_path(
+            new_bytes,
+            &target_file.to_string_lossy(),
+            true,
+        )
+        .expect("atomic overwrite should succeed");
+        assert_eq!(
+            std::fs::read(&written_path).expect("read replaced file"),
+            new_bytes
+        );
+
+        // Because overwrite used temp-file + rename instead of in-place set_len(0),
+        // the previously opened file descriptor still reads the intact original bytes!
+        #[cfg(unix)]
+        {
+            use std::io::Read;
+            let mut old_fd_contents = Vec::new();
+            open_reader
+                .read_to_end(&mut old_fd_contents)
+                .expect("read from old fd");
+            assert_eq!(old_fd_contents, initial_bytes);
+        }
+        drop(open_reader);
+        let _ = std::fs::remove_dir_all(&atomic_dir);
+
+        // 2. Secure server directory & file helpers enforce 0700 / 0600 and reject symlinks
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let sec_dir = temp_dir.join(format!("s3nomi_sec_dir_test_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&sec_dir);
+            ensure_secure_server_dir(&sec_dir).expect("ensure_secure_server_dir");
+            let dir_mode = std::fs::symlink_metadata(&sec_dir)
+                .expect("stat sec_dir")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700, "Server directory must have 0700 permissions");
+
+            let cred_path = sec_dir.join("credentials.env");
+            write_secure_server_file(&cred_path, b"export AWS_ACCESS_KEY_ID=\"AK\"\n")
+                .expect("write_secure_server_file");
+            let file_mode = std::fs::symlink_metadata(&cred_path)
+                .expect("stat cred_path")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(file_mode, 0o600, "credentials.env must have 0600 permissions");
+
+            // Symlinked credentials.env must be rejected on write and read
+            let victim_file = sec_dir.join("victim.txt");
+            std::fs::write(&victim_file, b"untouched").expect("write victim");
+            let _ = std::fs::remove_file(&cred_path);
+            std::os::unix::fs::symlink(&victim_file, &cred_path).expect("symlink cred_path");
+            assert!(
+                write_secure_server_file(&cred_path, b"overwrite").is_err(),
+                "write_secure_server_file must reject symlink"
+            );
+            assert!(
+                read_secure_server_file_to_string(&cred_path).is_err(),
+                "read_secure_server_file_to_string must reject symlink"
+            );
+            assert_eq!(std::fs::read(&victim_file).unwrap(), b"untouched");
+            let _ = std::fs::remove_dir_all(&sec_dir);
+
+            // Symlinked /tmp/s3nomi_srv_{port} must be rejected by start_local_s3nomi_gateway
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            drop(listener);
+            let srv_link = temp_dir.join(format!("s3nomi_srv_{port}"));
+            let target_dir = temp_dir.join(format!("s3nomi_srv_target_{port}"));
+            let _ = std::fs::remove_file(&srv_link);
+            let _ = std::fs::remove_dir_all(&srv_link);
+            let _ = std::fs::remove_dir_all(&target_dir);
+            std::fs::create_dir_all(&target_dir).unwrap();
+            std::os::unix::fs::symlink(&target_dir, &srv_link).unwrap();
+
+            let sym_err = start_local_s3nomi_gateway(
+                port,
+                "test-tenant".to_string(),
+                "test-bucket".to_string(),
+            )
+            .expect_err("symlinked s3nomi_srv_{port} must be rejected");
+            assert!(
+                sym_err.contains("symlink"),
+                "Expected symlink rejection error, got: {sym_err}"
+            );
+            let _ = std::fs::remove_file(&srv_link);
+            let _ = std::fs::remove_dir_all(&target_dir);
+        }
     }
 }
 

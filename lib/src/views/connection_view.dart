@@ -74,6 +74,18 @@ class _ConnectionViewState extends State<ConnectionView> {
 
   Future<void> _startLocalServer() async {
     if (_isStartingServer || _isConnecting) return;
+    if (_passphraseCtrl.text.trim().isEmpty && !widget.session.hasVaultKey()) {
+      final err = context.l10n.missingPassphraseError;
+      setState(() {
+        _isStartingServer = false;
+        _isSuccess = false;
+        _statusMessage = err;
+      });
+      if (mounted) {
+        AppAccessibility.announce(context, err);
+      }
+      return;
+    }
     setState(() {
       _isStartingServer = true;
       _statusMessage = null;
@@ -122,9 +134,6 @@ class _ConnectionViewState extends State<ConnectionView> {
         _bucketCtrl.text = info.bucket;
         _accessKeyCtrl.text = info.accessKey;
         _secretKeyCtrl.text = info.secretKey;
-        if (_passphraseCtrl.text.trim().isEmpty) {
-          _passphraseCtrl.text = 'S3nomi#LiveVault2026!';
-        }
         _statusMessage = l10n.localServerSetupSuccessStatus(
           info.message,
           info.tenant,
@@ -214,8 +223,6 @@ class _ConnectionViewState extends State<ConnectionView> {
       }
     }
 
-    widget.session.updateConfig(config: cfg);
-
     if (cfg.accessKey.isEmpty || cfg.secretKey.isEmpty) {
       final err = l10n.missingAwsCredentialsError;
       setState(() {
@@ -227,6 +234,27 @@ class _ConnectionViewState extends State<ConnectionView> {
         AppAccessibility.announce(context, err);
       }
       return;
+    }
+
+    final hadVaultKey = widget.session.hasVaultKey();
+    if (cfg.passphrase.isEmpty && !hadVaultKey) {
+      final err = l10n.missingPassphraseError;
+      setState(() {
+        _isConnecting = false;
+        _isSuccess = false;
+        _statusMessage = err;
+      });
+      if (mounted) {
+        AppAccessibility.announce(context, err);
+      }
+      return;
+    }
+
+    final preservedVaultKey =
+        (cfg.passphrase.isEmpty && hadVaultKey) ? widget.session.deriveVaultKey() : null;
+    widget.session.updateConfig(config: cfg);
+    if (preservedVaultKey != null) {
+      widget.session.setDerivedKey(derivedKey: preservedVaultKey);
     }
 
     if (mounted) {

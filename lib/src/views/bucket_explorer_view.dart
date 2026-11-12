@@ -104,9 +104,19 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   final Map<String, FocusNode> _objectScopeFocusNodes = {};
   final Map<String, FocusNode> _objectTileFocusNodes = {};
   final Map<String, FocusNode> _objectOptionsFocusNodes = {};
+  final List<FocusNode> _deferredDisposeFocusNodes = [];
+  bool _flushDeferredFocusNodesScheduled = false;
   FocusNode? _lastTriggerFocusNode;
   String? _focusedFolderPrefix;
   String? _focusedObjectKey;
+
+  int get debugCachedFocusNodeCount =>
+      _folderScopeFocusNodes.length +
+      _folderTileFocusNodes.length +
+      _folderOptionsFocusNodes.length +
+      _objectScopeFocusNodes.length +
+      _objectTileFocusNodes.length +
+      _objectOptionsFocusNodes.length;
 
   AppDesignSystem get _activeDesignSystem =>
       widget.session.activeDesignSystem(osName: defaultTargetPlatform.name);
@@ -212,6 +222,58 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     map.clear();
   }
 
+  void _flushDeferredDisposeFocusNodes() {
+    if (_deferredDisposeFocusNodes.isEmpty) return;
+    final toDispose = List<FocusNode>.from(_deferredDisposeFocusNodes);
+    _deferredDisposeFocusNodes.clear();
+    for (final node in toDispose) {
+      node.dispose();
+    }
+  }
+
+  void _pruneMapFocusNodes(
+    Map<String, FocusNode> map,
+    Set<String> activeKeys,
+  ) {
+    final staleKeys = map.keys.where((k) => !activeKeys.contains(k)).toList();
+    for (final key in staleKeys) {
+      final node = map.remove(key);
+      if (node != null) {
+        if (identical(_lastTriggerFocusNode, node)) {
+          _lastTriggerFocusNode = null;
+        }
+        _deferredDisposeFocusNodes.add(node);
+      }
+    }
+  }
+
+  void _pruneStaleFocusNodes(
+    Set<String> activeFolders,
+    Set<String> activeFileKeys,
+  ) {
+    _pruneMapFocusNodes(_folderScopeFocusNodes, activeFolders);
+    _pruneMapFocusNodes(_folderTileFocusNodes, activeFolders);
+    _pruneMapFocusNodes(_folderOptionsFocusNodes, activeFolders);
+    _pruneMapFocusNodes(_objectScopeFocusNodes, activeFileKeys);
+    _pruneMapFocusNodes(_objectTileFocusNodes, activeFileKeys);
+    _pruneMapFocusNodes(_objectOptionsFocusNodes, activeFileKeys);
+
+    if (_focusedFolderPrefix != null && !activeFolders.contains(_focusedFolderPrefix)) {
+      _focusedFolderPrefix = null;
+    }
+    if (_focusedObjectKey != null && !activeFileKeys.contains(_focusedObjectKey)) {
+      _focusedObjectKey = null;
+    }
+
+    if (_deferredDisposeFocusNodes.isNotEmpty && !_flushDeferredFocusNodesScheduled) {
+      _flushDeferredFocusNodesScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _flushDeferredFocusNodesScheduled = false;
+        _flushDeferredDisposeFocusNodes();
+      });
+    }
+  }
+
   @override
   void didUpdateWidget(StorageExplorerView oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -247,6 +309,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       _currentPrefix = '';
       _focusedFolderPrefix = null;
       _focusedObjectKey = null;
+      _pruneStaleFocusNodes(const <String>{}, const <String>{});
       _syncGeneration++;
       _syncInProgress = false;
       _gatewaySyncError = null;
@@ -309,6 +372,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     _upButtonFocusNode.dispose();
     _refreshButtonFocusNode.dispose();
     _fastModeFocusNode.dispose();
+    _flushDeferredDisposeFocusNodes();
     _disposeMapFocusNodes(_folderScopeFocusNodes);
     _disposeMapFocusNodes(_folderTileFocusNodes);
     _disposeMapFocusNodes(_folderOptionsFocusNodes);
@@ -401,6 +465,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           : (_buckets.isNotEmpty ? _buckets.first : '');
       _subfolders = listing.subfolders;
       _files = listing.files;
+      _pruneStaleFocusNodes(
+        _subfolders.toSet(),
+        _files.map((f) => f.key).toSet(),
+      );
     });
     if (!listEquals(prevBuckets, buckets) && widget.onBucketsUpdated != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {

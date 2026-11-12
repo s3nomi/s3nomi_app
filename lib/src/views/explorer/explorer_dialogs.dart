@@ -167,8 +167,9 @@ Future<void> showExplorerNewFolderDialog({
 }) async {
   final l10n = context.l10n;
   final previousFocus = returnFocusNode ?? FocusManager.instance.primaryFocus;
-  final nameCtrl = TextEditingController();
-  final inputFocusNode = FocusNode();
+  final resources = DialogResourceTracker();
+  final nameCtrl = resources.controller;
+  final inputFocusNode = resources.focusNode;
 
   void submit(BuildContext dialogCtx) {
     final rawInput = nameCtrl.text;
@@ -204,41 +205,44 @@ Future<void> showExplorerNewFolderDialog({
     if (isCupertino) {
       await cupertino.showCupertinoDialog<void>(
         context: context,
-        builder: (ctx) => cupertino.CupertinoAlertDialog(
-          title: Text(l10n.createNewS3FolderTitle),
-          content: Padding(
-            padding: const EdgeInsets.only(top: 12.0),
-            child: cupertino.CupertinoTextField(
-              key: const Key('input_new_folder_name'),
-              controller: nameCtrl,
-              focusNode: inputFocusNode,
-              autofocus: true,
-              onSubmitted: (_) => submit(ctx),
-              placeholder: l10n.folderNamePlaceholder,
-              prefix: currentPrefix.isNotEmpty
-                  ? Padding(
-                      padding: const EdgeInsets.only(left: 6.0),
-                      child: Text(
-                        currentPrefix,
-                        style: const TextStyle(color: cupertino.CupertinoColors.secondaryLabel, fontSize: 13),
-                      ),
-                    )
-                  : null,
+        builder: (ctx) => DialogResourceScope(
+          tracker: resources,
+          child: cupertino.CupertinoAlertDialog(
+            title: Text(l10n.createNewS3FolderTitle),
+            content: Padding(
+              padding: const EdgeInsets.only(top: 12.0),
+              child: cupertino.CupertinoTextField(
+                key: const Key('input_new_folder_name'),
+                controller: nameCtrl,
+                focusNode: inputFocusNode,
+                autofocus: true,
+                onSubmitted: (_) => submit(ctx),
+                placeholder: l10n.folderNamePlaceholder,
+                prefix: currentPrefix.isNotEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.only(left: 6.0),
+                        child: Text(
+                          currentPrefix,
+                          style: const TextStyle(color: cupertino.CupertinoColors.secondaryLabel, fontSize: 13),
+                        ),
+                      )
+                    : null,
+              ),
             ),
+            actions: [
+              cupertino.CupertinoDialogAction(
+                key: const Key('btn_cancel_new_folder'),
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: Text(l10n.cancelButton),
+              ),
+              cupertino.CupertinoDialogAction(
+                key: const Key('btn_confirm_create_folder'),
+                isDefaultAction: true,
+                onPressed: () => submit(ctx),
+                child: Text(l10n.createFolderButton),
+              ),
+            ],
           ),
-          actions: [
-            cupertino.CupertinoDialogAction(
-              key: const Key('btn_cancel_new_folder'),
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: Text(l10n.cancelButton),
-            ),
-            cupertino.CupertinoDialogAction(
-              key: const Key('btn_confirm_create_folder'),
-              isDefaultAction: true,
-              onPressed: () => submit(ctx),
-              child: Text(l10n.createFolderButton),
-            ),
-          ],
         ),
       );
       return;
@@ -247,37 +251,40 @@ Future<void> showExplorerNewFolderDialog({
     if (isFluent) {
       await fluent.showDialog<void>(
         context: context,
-        builder: (ctx) => fluent.ContentDialog(
-          title: Text(l10n.createNewS3FolderTitle),
-          content: Padding(
-            padding: const EdgeInsets.only(top: 12.0),
-            child: fluent.TextBox(
-              key: const Key('input_new_folder_name'),
-              controller: nameCtrl,
-              focusNode: inputFocusNode,
-              autofocus: true,
-              onSubmitted: (_) => submit(ctx),
-              placeholder: l10n.folderNamePlaceholder,
-              prefix: currentPrefix.isNotEmpty
-                  ? Padding(
-                      padding: const EdgeInsets.only(left: 8.0),
-                      child: Text(currentPrefix, style: const TextStyle(fontSize: 12, color: Colors.grey)),
-                    )
-                  : null,
+        builder: (ctx) => DialogResourceScope(
+          tracker: resources,
+          child: fluent.ContentDialog(
+            title: Text(l10n.createNewS3FolderTitle),
+            content: Padding(
+              padding: const EdgeInsets.only(top: 12.0),
+              child: fluent.TextBox(
+                key: const Key('input_new_folder_name'),
+                controller: nameCtrl,
+                focusNode: inputFocusNode,
+                autofocus: true,
+                onSubmitted: (_) => submit(ctx),
+                placeholder: l10n.folderNamePlaceholder,
+                prefix: currentPrefix.isNotEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.only(left: 8.0),
+                        child: Text(currentPrefix, style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                      )
+                    : null,
+              ),
             ),
+            actions: [
+              fluent.Button(
+                key: const Key('btn_cancel_new_folder'),
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: Text(l10n.cancelButton),
+              ),
+              fluent.FilledButton(
+                key: const Key('btn_confirm_create_folder'),
+                onPressed: () => submit(ctx),
+                child: Text(l10n.createFolderButton),
+              ),
+            ],
           ),
-          actions: [
-            fluent.Button(
-              key: const Key('btn_cancel_new_folder'),
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: Text(l10n.cancelButton),
-            ),
-            fluent.FilledButton(
-              key: const Key('btn_confirm_create_folder'),
-              onPressed: () => submit(ctx),
-              child: Text(l10n.createFolderButton),
-            ),
-          ],
         ),
       );
       return;
@@ -285,46 +292,50 @@ Future<void> showExplorerNewFolderDialog({
 
     await showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Semantics(
-          header: true,
-          child: Text(l10n.createNewS3FolderTitle),
-        ),
-        content: Semantics(
-          label: l10n.folderNameInputSemantic,
-          textField: true,
-          child: TextField(
-            key: const Key('input_new_folder_name'),
-            controller: nameCtrl,
-            focusNode: inputFocusNode,
-            autofocus: true,
-            textInputAction: TextInputAction.done,
-            onSubmitted: (_) => submit(ctx),
-            decoration: InputDecoration(
-              labelText: l10n.folderNameLabel,
-              hintText: l10n.folderNameHint,
-              prefixText: currentPrefix.isNotEmpty ? currentPrefix : null,
-              border: const OutlineInputBorder(),
+      builder: (ctx) => DialogResourceScope(
+        tracker: resources,
+        child: AlertDialog(
+          title: Semantics(
+            header: true,
+            child: Text(l10n.createNewS3FolderTitle),
+          ),
+          content: Semantics(
+            label: l10n.folderNameInputSemantic,
+            textField: true,
+            child: TextField(
+              key: const Key('input_new_folder_name'),
+              controller: nameCtrl,
+              focusNode: inputFocusNode,
+              autofocus: true,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => submit(ctx),
+              decoration: InputDecoration(
+                labelText: l10n.folderNameLabel,
+                hintText: l10n.folderNameHint,
+                prefixText: currentPrefix.isNotEmpty ? currentPrefix : null,
+                border: const OutlineInputBorder(),
+              ),
             ),
           ),
+          actions: [
+            TextButton(
+              key: const Key('btn_cancel_new_folder'),
+              style: TextButton.styleFrom(minimumSize: const Size(64, 48)),
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text(l10n.cancelButton),
+            ),
+            ElevatedButton(
+              key: const Key('btn_confirm_create_folder'),
+              style: ElevatedButton.styleFrom(minimumSize: const Size(120, 48)),
+              onPressed: () => submit(ctx),
+              child: Text(l10n.createFolderButton),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            key: const Key('btn_cancel_new_folder'),
-            style: TextButton.styleFrom(minimumSize: const Size(64, 48)),
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: Text(l10n.cancelButton),
-          ),
-          ElevatedButton(
-            key: const Key('btn_confirm_create_folder'),
-            style: ElevatedButton.styleFrom(minimumSize: const Size(120, 48)),
-            onPressed: () => submit(ctx),
-            child: Text(l10n.createFolderButton),
-          ),
-        ],
       ),
     );
   } finally {
+    resources.disposeIfNeverMounted();
     AppAccessibility.restoreFocus(returnFocusNode, previousFocus);
   }
 }

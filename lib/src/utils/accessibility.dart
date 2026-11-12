@@ -67,3 +67,72 @@ class AppAccessibility {
     });
   }
 }
+
+/// Tracks a dialog-scoped [TextEditingController] and [FocusNode] so they are
+/// deterministically disposed once the dialog route unmounts (after descendant
+/// [EditableText] widgets have detached their listeners), or immediately if the
+/// dialog never mounted.
+class DialogResourceTracker {
+  final TextEditingController controller;
+  final FocusNode focusNode;
+  bool _mounted = false;
+  bool _disposed = false;
+
+  DialogResourceTracker({
+    TextEditingController? controller,
+    FocusNode? focusNode,
+  }) : controller = controller ?? TextEditingController(),
+       focusNode = focusNode ?? FocusNode();
+
+  bool get isDisposed => _disposed;
+
+  void markMounted() {
+    _mounted = true;
+  }
+
+  void disposeNow() {
+    if (_disposed) return;
+    _disposed = true;
+    controller.dispose();
+    focusNode.dispose();
+  }
+
+  void disposeIfNeverMounted() {
+    if (!_mounted) {
+      disposeNow();
+    }
+  }
+}
+
+/// Wraps a dialog widget tree and disposes [tracker] when the dialog route
+/// finishes its exit transition and unmounts after all descendant inputs.
+class DialogResourceScope extends StatefulWidget {
+  final DialogResourceTracker tracker;
+  final Widget child;
+
+  const DialogResourceScope({
+    super.key,
+    required this.tracker,
+    required this.child,
+  });
+
+  @override
+  State<DialogResourceScope> createState() => _DialogResourceScopeState();
+}
+
+class _DialogResourceScopeState extends State<DialogResourceScope> {
+  @override
+  void initState() {
+    super.initState();
+    widget.tracker.markMounted();
+  }
+
+  @override
+  void dispose() {
+    widget.tracker.disposeNow();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}

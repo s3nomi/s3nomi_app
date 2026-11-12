@@ -206,6 +206,10 @@ class AppLocalizationsEs extends AppLocalizations {
       'Error de conexión: Se requieren AWS Access Key ID y Secret Access Key.';
 
   @override
+  String get missingPassphraseError =>
+      'Se requiere la frase de contraseña de la bóveda para el cifrado/descifrado de conocimiento cero.';
+
+  @override
   String connectingToGatewayAnnouncement(String endpoint) {
     return 'Conectando a la pasarela S3nomi en $endpoint...';
   }

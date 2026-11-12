@@ -88,13 +88,23 @@ void main() {
       await tester.pumpWidget(S3nomiApp(session: session));
       await tester.pumpAndSettle();
 
-      // 1. Unreachable / Invalid Gateway handling in ConnectionView
+      // 1. Empty passphrase & Unreachable / Invalid Gateway handling in ConnectionView
       final endpointField = find.byKey(const Key('input_endpoint'));
       await tester.enterText(endpointField, 'http://127.0.0.1:1'); // Closed port
       await tester.enterText(find.byKey(const Key('input_bucket')), 'driver-bucket');
       await tester.enterText(find.byKey(const Key('input_access_key')), 'AKIA_MOCK_TEST');
       await tester.enterText(find.byKey(const Key('input_secret_key')), 'SECRET_MOCK_TEST_KEY');
       final connectBtn = find.byKey(const Key('btn_connect'));
+      await tester.ensureVisible(connectBtn);
+      await tester.tap(connectBtn);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('status_banner')), findsOneWidget);
+      expect(
+        find.textContaining('Vault passphrase is required for zero-knowledge encryption/decryption'),
+        findsOneWidget,
+      );
+
+      await tester.enterText(find.byKey(const Key('input_passphrase')), 'DriverVaultPass!2026');
       await tester.ensureVisible(connectBtn);
       await tester.tap(connectBtn);
       await tester.pump(const Duration(milliseconds: 300));
@@ -146,6 +156,17 @@ void main() {
 
       // Verify 1..35B plaintext (e.g. 12B -> 40B encrypted envelope) rejects encryption when passphrase is empty,
       // and passes after a valid passphrase is configured on the session
+      final curCfg = session.getConfig();
+      session.updateConfig(
+        config: ConnectionConfig(
+          endpoint: curCfg.endpoint,
+          tenant: curCfg.tenant,
+          bucket: curCfg.bucket,
+          accessKey: curCfg.accessKey,
+          secretKey: curCfg.secretKey,
+          passphrase: '',
+        ),
+      );
       await tester.enterText(find.byKey(const Key('input_payload_content')), 'short_sec_12');
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('entropy_warning_badge')), findsOneWidget);
@@ -164,7 +185,6 @@ void main() {
         isNull,
       );
 
-      final curCfg = session.getConfig();
       session.updateConfig(
         config: ConnectionConfig(
           endpoint: curCfg.endpoint,

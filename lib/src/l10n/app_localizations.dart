@@ -394,6 +394,12 @@ abstract class AppLocalizations {
   /// **'Connection failed: AWS Access Key ID and Secret Access Key are required.'**
   String get missingAwsCredentialsError;
 
+  /// No description provided for @missingPassphraseError.
+  ///
+  /// In en, this message translates to:
+  /// **'Vault passphrase is required for zero-knowledge encryption/decryption.'**
+  String get missingPassphraseError;
+
   /// No description provided for @connectingToGatewayAnnouncement.
   ///
   /// In en, this message translates to:

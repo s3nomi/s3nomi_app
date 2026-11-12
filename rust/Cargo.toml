@@ -90,4 +90,6 @@ opt-level = 3
 strip = "symbols"
 lto = "fat"
 panic = "abort"
+overflow-checks = true
+
 

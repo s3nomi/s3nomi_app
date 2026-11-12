@@ -3,8 +3,19 @@ use zeroize::Zeroizing;
 
 const WATERMARK_MAGIC: &[u8; 4] = b"S3WM";
 
+include!(concat!(env!("OUT_DIR"), "/watermark_key_shares.rs"));
+
+#[inline(never)]
 fn watermark_key() -> Zeroizing<[u8; 32]> {
-    Zeroizing::new(*obfstr::obfbytes!(b"S3NOMI_FORENSIC_STEGANO_KEY_2026"))
+    let s1 = Zeroizing::new(std::hint::black_box(watermark_key_share_1()));
+    let s2 = Zeroizing::new(std::hint::black_box(watermark_key_share_2()));
+    let s3 = Zeroizing::new(std::hint::black_box(watermark_key_share_3()));
+    let s4 = Zeroizing::new(std::hint::black_box(watermark_key_share_4()));
+    let mut key = Zeroizing::new([0u8; 32]);
+    for i in 0..32 {
+        key[i] = s1[i] ^ s2[i] ^ s3[i] ^ s4[i];
+    }
+    key
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -204,6 +204,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Connection failed: AWS Access Key ID and Secret Access Key are required.';
 
   @override
+  String get missingPassphraseError =>
+      'Vault passphrase is required for zero-knowledge encryption/decryption.';
+
+  @override
   String connectingToGatewayAnnouncement(String endpoint) {
     return 'Connecting to S3nomi gateway at $endpoint...';
   }

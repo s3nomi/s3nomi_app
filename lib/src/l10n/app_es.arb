@@ -48,6 +48,7 @@
   "invalidEndpointConfig": "Configuración de endpoint no válida: {error}",
   "invalidBucketConfig": "Configuración de bucket no válida: {error}",
   "missingAwsCredentialsError": "Error de conexión: Se requieren AWS Access Key ID y Secret Access Key.",
+  "missingPassphraseError": "Se requiere la frase de contraseña de la bóveda para el cifrado/descifrado de conocimiento cero.",
   "connectingToGatewayAnnouncement": "Conectando a la pasarela S3nomi en {endpoint}...",
   "gatewayErrorStatus": "Error de pasarela: {message}",
   "connectionFailedStatus": "Error de conexión: {error}",

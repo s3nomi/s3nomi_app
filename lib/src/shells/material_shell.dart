@@ -388,126 +388,130 @@ class _MaterialShellState extends State<MaterialShell> {
   }
 
   void _showAddBucketDialog(BuildContext homeContext) {
-    final controller = TextEditingController();
-    final inputFocusNode = FocusNode();
+    final resources = DialogResourceTracker();
+    final controller = resources.controller;
+    final inputFocusNode = resources.focusNode;
     String? errorMessage;
-    showDialog(
+    showDialog<void>(
       context: homeContext,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) {
-          final l10n = ctx.l10n;
-          return AlertDialog(
-            key: const Key('dialog_add_bucket'),
-            title: Text(l10n.addStorageBucketTitle),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(l10n.lazyBucketProvisioningHint),
-                const SizedBox(height: 12),
-                TextField(
-                  key: const Key('input_new_bucket_name'),
-                  controller: controller,
-                  focusNode: inputFocusNode,
-                  autofocus: true,
-                  decoration: InputDecoration(
-                    labelText: l10n.bucketNameLabel,
-                    hintText: l10n.bucketNameHint,
-                    border: const OutlineInputBorder(),
+      builder: (ctx) => DialogResourceScope(
+        tracker: resources,
+        child: StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            final l10n = ctx.l10n;
+            return AlertDialog(
+              key: const Key('dialog_add_bucket'),
+              title: Text(l10n.addStorageBucketTitle),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(l10n.lazyBucketProvisioningHint),
+                  const SizedBox(height: 12),
+                  TextField(
+                    key: const Key('input_new_bucket_name'),
+                    controller: controller,
+                    focusNode: inputFocusNode,
+                    autofocus: true,
+                    decoration: InputDecoration(
+                      labelText: l10n.bucketNameLabel,
+                      hintText: l10n.bucketNameHint,
+                      border: const OutlineInputBorder(),
+                    ),
+                    onChanged: (_) {
+                      if (errorMessage != null) {
+                        setDialogState(() => errorMessage = null);
+                      }
+                    },
                   ),
-                  onChanged: (_) {
-                    if (errorMessage != null) {
-                      setDialogState(() => errorMessage = null);
-                    }
-                  },
-                ),
-                if (errorMessage != null) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    errorMessage!,
-                    key: const Key('text_add_bucket_error'),
-                    style: TextStyle(color: Theme.of(ctx).colorScheme.error, fontSize: 12),
-                  ),
+                  if (errorMessage != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      errorMessage!,
+                      key: const Key('text_add_bucket_error'),
+                      style: TextStyle(color: Theme.of(ctx).colorScheme.error, fontSize: 12),
+                    ),
+                  ],
                 ],
-              ],
-            ),
-            actions: [
-              TextButton(
-                key: const Key('btn_cancel_add_bucket'),
-                onPressed: () => Navigator.of(ctx).pop(),
-                child: Text(l10n.cancelUpper),
               ),
-              ElevatedButton(
-                key: const Key('btn_confirm_add_bucket'),
-                onPressed: () async {
-                  final candidate = controller.text.trim();
-                  try {
-                    validateBucketName(name: candidate);
-                  } catch (e) {
-                    setDialogState(() {
-                      errorMessage = e.toString().replaceAll('AnyhowException(', '').replaceAll(')', '');
-                    });
-                    inputFocusNode.requestFocus();
-                    return;
-                  }
-                  if (widget.session.listBuckets().contains(candidate)) {
-                    setDialogState(() {
-                      errorMessage = l10n.bucketAlreadyExistsError(candidate);
-                    });
-                    inputFocusNode.requestFocus();
-                    return;
-                  }
-                  try {
-                    final added = await widget.session.addBucket(name: candidate);
-                    if (!added) {
+              actions: [
+                TextButton(
+                  key: const Key('btn_cancel_add_bucket'),
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: Text(l10n.cancelUpper),
+                ),
+                ElevatedButton(
+                  key: const Key('btn_confirm_add_bucket'),
+                  onPressed: () async {
+                    final candidate = controller.text.trim();
+                    try {
+                      validateBucketName(name: candidate);
+                    } catch (e) {
+                      setDialogState(() {
+                        errorMessage = e.toString().replaceAll('AnyhowException(', '').replaceAll(')', '');
+                      });
+                      inputFocusNode.requestFocus();
+                      return;
+                    }
+                    if (widget.session.listBuckets().contains(candidate)) {
+                      setDialogState(() {
+                        errorMessage = l10n.bucketAlreadyExistsError(candidate);
+                      });
+                      inputFocusNode.requestFocus();
+                      return;
+                    }
+                    try {
+                      final added = await widget.session.addBucket(name: candidate);
+                      if (!added) {
+                        if (ctx.mounted) {
+                          setDialogState(() {
+                            errorMessage = l10n.bucketAlreadyExistsError(candidate);
+                          });
+                          inputFocusNode.requestFocus();
+                        }
+                        return;
+                      }
+                    } catch (e) {
                       if (ctx.mounted) {
                         setDialogState(() {
-                          errorMessage = l10n.bucketAlreadyExistsError(candidate);
+                          errorMessage = e.toString().replaceAll('AnyhowException(', '').replaceAll(')', '');
                         });
                         inputFocusNode.requestFocus();
                       }
                       return;
                     }
-                  } catch (e) {
                     if (ctx.mounted) {
-                      setDialogState(() {
-                        errorMessage = e.toString().replaceAll('AnyhowException(', '').replaceAll(')', '');
-                      });
-                      inputFocusNode.requestFocus();
+                      Navigator.of(ctx).pop();
                     }
-                    return;
-                  }
-                  if (ctx.mounted) {
-                    Navigator.of(ctx).pop();
-                  }
-                  if (!mounted) return;
-                  setState(() {
-                    _inspectingItem = null;
-                    _selectedBucket = widget.session.currentBucket();
-                  });
-                  if (homeContext.mounted) {
-                    final homeL10n = homeContext.l10n;
-                    ScaffoldMessenger.of(homeContext)
-                      ..removeCurrentSnackBar()
-                      ..showSnackBar(
-                        SnackBar(
-                          key: const Key('snackbar_bucket_added'),
-                          content: Text(homeL10n.bucketAddedSnackbar(candidate)),
-                        ),
+                    if (!mounted) return;
+                    setState(() {
+                      _inspectingItem = null;
+                      _selectedBucket = widget.session.currentBucket();
+                    });
+                    if (homeContext.mounted) {
+                      final homeL10n = homeContext.l10n;
+                      ScaffoldMessenger.of(homeContext)
+                        ..removeCurrentSnackBar()
+                        ..showSnackBar(
+                          SnackBar(
+                            key: const Key('snackbar_bucket_added'),
+                            content: Text(homeL10n.bucketAddedSnackbar(candidate)),
+                          ),
+                        );
+                      AppAccessibility.announce(
+                        homeContext,
+                        homeL10n.bucketAddedAnnouncement(candidate),
                       );
-                    AppAccessibility.announce(
-                      homeContext,
-                      homeL10n.bucketAddedAnnouncement(candidate),
-                    );
-                  }
-                },
-                child: Text(l10n.addUpper),
-              ),
-            ],
-          );
-        },
+                    }
+                  },
+                  child: Text(l10n.addUpper),
+                ),
+              ],
+            );
+          },
+        ),
       ),
-    );
+    ).whenComplete(resources.disposeIfNeverMounted);
   }
 
   void _deleteSelectedBucket(BuildContext homeContext, String bucketName) {

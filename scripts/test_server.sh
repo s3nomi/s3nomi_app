@@ -32,22 +32,76 @@ if [[ ! -x "$ONBOARD_BIN" || ! -x "$S3NOMI_BIN" ]]; then
     exit 1
 fi
 
-RUN_DIR="/tmp/s3nomi_test_${PORT}"
-if [[ -f "$RUN_DIR/server.pid" ]]; then
-    OLD_PID=$(cat "$RUN_DIR/server.pid" 2>/dev/null || true)
-    if [[ -n "$OLD_PID" ]] && kill -0 "$OLD_PID" 2>/dev/null; then
-        kill "$OLD_PID" 2>/dev/null || true
-        for _ in {1..30}; do
-            if ! kill -0 "$OLD_PID" 2>/dev/null; then
-                break
-            fi
-            sleep 0.1
-        done
-        kill -9 "$OLD_PID" 2>/dev/null || true
+umask 077
+
+terminate_tree() {
+    local pid="$1"
+    if [[ -z "$pid" ]]; then
+        return 0
     fi
-fi
-rm -rf "$RUN_DIR"
+    local children
+    children=$(pgrep -P "$pid" 2>/dev/null || true)
+    for child in $children; do
+        terminate_tree "$child"
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        kill -TERM "$pid" 2>/dev/null || true
+    fi
+}
+
+force_kill_tree() {
+    local pid="$1"
+    if [[ -z "$pid" ]]; then
+        return 0
+    fi
+    local children
+    children=$(pgrep -P "$pid" 2>/dev/null || true)
+    for child in $children; do
+        force_kill_tree "$child"
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        kill -KILL "$pid" 2>/dev/null || true
+    fi
+}
+
+cleanup_existing_dir() {
+    local dir="$1"
+    if [[ -L "$dir" ]]; then
+        echo "Security error: refusing to follow symlink at $dir" >&2
+        exit 1
+    fi
+    if [[ -f "$dir/server.pid" && ! -L "$dir/server.pid" ]]; then
+        local old_pid
+        old_pid=$(cat "$dir/server.pid" 2>/dev/null || true)
+        if [[ -n "$old_pid" ]] && kill -0 "$old_pid" 2>/dev/null; then
+            terminate_tree "$old_pid"
+            for _ in {1..30}; do
+                if ! kill -0 "$old_pid" 2>/dev/null; then
+                    break
+                fi
+                sleep 0.1
+            done
+            force_kill_tree "$old_pid"
+        fi
+    fi
+    if [[ -d "$dir" ]]; then
+        local db_pids
+        db_pids=$(pgrep -f "$dir/s3nomi.db" 2>/dev/null || true)
+        for p in $db_pids; do
+            terminate_tree "$p"
+            force_kill_tree "$p"
+        done
+        rm -rf "$dir"
+    fi
+}
+
+RUN_DIR="/tmp/s3nomi_srv_${PORT}"
+LEGACY_RUN_DIR="/tmp/s3nomi_test_${PORT}"
+cleanup_existing_dir "$LEGACY_RUN_DIR"
+cleanup_existing_dir "$RUN_DIR"
+
 mkdir -p "$RUN_DIR/spool"
+chmod 700 "$RUN_DIR" "$RUN_DIR/spool"
 
 DB_PATH="$RUN_DIR/s3nomi.db"
 SPOOL_DIR="$RUN_DIR/spool"
@@ -58,8 +112,19 @@ ENV_FILE="$RUN_DIR/credentials.env"
 echo "=== Provisioning Test Tenant on port $PORT ==="
 ONBOARD_OUT=$("$ONBOARD_BIN" --db "$DB_PATH" --tenant "$TENANT" --bucket "$BUCKET" --quota-gb "$QUOTA_GB")
 
-ACCESS_KEY=$(echo "$ONBOARD_OUT" | awk -F': ' '/Access Key ID/ {print $2}' | tr -d '[:space:]')
-SECRET_KEY=$(echo "$ONBOARD_OUT" | awk -F': ' '/Secret Key/ {print $2}' | tr -d '[:space:]')
+ACCESS_KEY=$(echo "$ONBOARD_OUT" | sed -n 's/.*export AWS_ACCESS_KEY_ID="\([^"]*\)".*/\1/p' | head -n 1)
+if [[ -z "$ACCESS_KEY" ]]; then
+    ACCESS_KEY=$(echo "$ONBOARD_OUT" | awk -F': ' '/Access Key ID/ {print $2}' | tr -d '[:space:]')
+fi
+SECRET_KEY=$(echo "$ONBOARD_OUT" | sed -n 's/.*export AWS_SECRET_ACCESS_KEY="\([^"]*\)".*/\1/p' | head -n 1)
+if [[ -z "$SECRET_KEY" ]]; then
+    SECRET_KEY=$(echo "$ONBOARD_OUT" | awk -F': ' '/Secret Key/ {print $2}' | tr -d '[:space:]')
+fi
+
+if [[ -z "$ACCESS_KEY" || -z "$SECRET_KEY" ]]; then
+    echo "Error: Failed to parse AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY from onboard output." >&2
+    exit 1
+fi
 
 cat <<EOF > "$ENV_FILE"
 export AWS_ACCESS_KEY_ID="$ACCESS_KEY"
@@ -69,9 +134,13 @@ export AWS_DEFAULT_REGION="us-east-1"
 export S3NOMI_TEST_BUCKET="$BUCKET"
 export S3NOMI_TEST_TENANT="$TENANT"
 EOF
+chmod 600 "$ENV_FILE"
 
 echo "Credentials saved to $ENV_FILE"
 echo "Starting s3nomi server (logging to $SERVER_LOG)..."
+
+: > "$SERVER_LOG"
+chmod 600 "$SERVER_LOG"
 
 nohup "$S3NOMI_BIN" \
     --bind "127.0.0.1:${PORT}" \
@@ -88,6 +157,7 @@ nohup "$S3NOMI_BIN" \
 SERVER_PID=$!
 disown "$SERVER_PID"
 echo "$SERVER_PID" > "$PID_FILE"
+chmod 600 "$PID_FILE"
 
 # Wait for server health
 START_WAIT=$(date +%s)
@@ -96,6 +166,8 @@ while [[ $(($(date +%s) - START_WAIT)) -lt 30 ]]; do
     if ! kill -0 "$SERVER_PID" 2>/dev/null; then
         echo "Error: s3nomi exited prematurely. Check $SERVER_LOG"
         cat "$SERVER_LOG"
+        terminate_tree "$SERVER_PID"
+        force_kill_tree "$SERVER_PID"
         exit 1
     fi
     if curl -s "http://127.0.0.1:${PORT}/metrics" | grep -q "s3nomi_spool_max_bytes"; then
@@ -107,7 +179,9 @@ done
 
 if [[ "$HEALTHY" = false ]]; then
     echo "Error: Server failed health check within 30 seconds."
-    kill "$SERVER_PID" 2>/dev/null || true
+    terminate_tree "$SERVER_PID"
+    force_kill_tree "$SERVER_PID"
+    rm -f "$PID_FILE"
     exit 1
 fi
 
