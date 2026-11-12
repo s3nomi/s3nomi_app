@@ -196,30 +196,6 @@ fn parse_and_validate_endpoint(endpoint: &str) -> Result<url::Url, String> {
 
 #[flutter_rust_bridge::frb(sync)]
 pub fn validate_endpoint(endpoint: &str) -> Result<(), String> {
-    #[cfg(target_arch = "wasm32")]
-    if let Some(cmd) = endpoint.strip_prefix("wasm-ctl://") {
-        crate::s3_client::wasm_http::with_test_state(|st| {
-            if cmd == "reset" {
-                st.buckets.clear();
-                st.buckets.insert("driver-bucket".to_string(), std::collections::BTreeMap::new());
-                st.buckets.insert("shell-bucket".to_string(), std::collections::BTreeMap::new());
-                st.buckets.insert("test-bucket".to_string(), std::collections::BTreeMap::new());
-            } else if cmd == "timeout/on" {
-                st.timeout_mode = true;
-                st.timeout_spooled_keys.clear();
-            } else if cmd == "timeout/off" {
-                st.timeout_mode = false;
-            } else if let Some(path) = cmd.strip_prefix("vfs/delete/") {
-                st.virtual_files.remove(path);
-            } else if let Some(rest) = cmd.strip_prefix("vfs/symlink/") {
-                let (link_path, target_path) = rest.split_once("?target=").unwrap_or((rest, ""));
-                st.virtual_symlinks.insert(link_path.to_string(), target_path.to_string());
-            } else if cmd == "vfs/clear_symlinks" {
-                st.virtual_symlinks.clear();
-            }
-        });
-        return Ok(());
-    }
     parse_and_validate_endpoint(endpoint).map(|_| ())
 }
 
@@ -709,7 +685,7 @@ pub fn calculate_tenant_quota(
 pub fn get_platform_downloads_dir() -> String {
     #[cfg(target_arch = "wasm32")]
     {
-        return "/wasm_downloads".to_string();
+        return "Downloads".to_string();
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(dir) = dirs::download_dir() {
@@ -2134,6 +2110,115 @@ fn prepare_and_canonicalize_download_target(
     Ok(resolved_target)
 }
 
+#[cfg(target_arch = "wasm32")]
+fn trigger_wasm_browser_download(payload_bytes: &[u8], target_path: &str) -> Result<(), String> {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::JsValue;
+
+    let raw_name = std::path::Path::new(target_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(target_path);
+    let download_name = sanitize_download_filename(raw_name);
+
+    let global = js_sys::global();
+    let u8_array = js_sys::Uint8Array::new_with_length(payload_bytes.len() as u32);
+    u8_array.copy_from(payload_bytes);
+
+    let parts = js_sys::Array::new();
+    parts.push(&u8_array);
+
+    let blob_opts = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(
+        &blob_opts,
+        &JsValue::from_str("type"),
+        &JsValue::from_str("application/octet-stream"),
+    );
+
+    let blob_ctor = js_sys::Reflect::get(&global, &JsValue::from_str("Blob"))
+        .map_err(|_| "Browser Blob API is unavailable".to_string())?;
+    let blob_ctor_fn = blob_ctor
+        .dyn_ref::<js_sys::Function>()
+        .ok_or_else(|| "Browser Blob constructor is unavailable".to_string())?;
+
+    let blob_args = js_sys::Array::of2(&parts, &blob_opts);
+    let blob = js_sys::Reflect::construct(blob_ctor_fn, &blob_args)
+        .map_err(|_| "Failed to construct download Blob".to_string())?;
+
+    let url_obj = js_sys::Reflect::get(&global, &JsValue::from_str("URL"))
+        .map_err(|_| "Browser URL API is unavailable".to_string())?;
+    let create_obj_url = js_sys::Reflect::get(&url_obj, &JsValue::from_str("createObjectURL"))
+        .ok()
+        .and_then(|v| v.dyn_into::<js_sys::Function>().ok())
+        .ok_or_else(|| "URL.createObjectURL is unavailable".to_string())?;
+    let revoke_obj_url = js_sys::Reflect::get(&url_obj, &JsValue::from_str("revokeObjectURL"))
+        .ok()
+        .and_then(|v| v.dyn_into::<js_sys::Function>().ok());
+
+    let object_url = create_obj_url
+        .call1(&url_obj, &blob)
+        .map_err(|_| "URL.createObjectURL failed".to_string())?;
+
+    if let Ok(doc) = js_sys::Reflect::get(&global, &JsValue::from_str("document")) {
+        if doc.is_object() && !doc.is_null() && !doc.is_undefined() {
+            if let Ok(create_el) = js_sys::Reflect::get(&doc, &JsValue::from_str("createElement")) {
+                if let Some(create_el_fn) = create_el.dyn_ref::<js_sys::Function>() {
+                    if let Ok(anchor) = create_el_fn.call1(&doc, &JsValue::from_str("a")) {
+                        let _ = js_sys::Reflect::set(
+                            &anchor,
+                            &JsValue::from_str("href"),
+                            &object_url,
+                        );
+                        let _ = js_sys::Reflect::set(
+                            &anchor,
+                            &JsValue::from_str("download"),
+                            &JsValue::from_str(&download_name),
+                        );
+                        let body = js_sys::Reflect::get(&doc, &JsValue::from_str("body")).ok();
+                        let appended = if let Some(ref b) = body {
+                            if b.is_object() && !b.is_null() {
+                                js_sys::Reflect::get(b, &JsValue::from_str("appendChild"))
+                                    .ok()
+                                    .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
+                                    .and_then(|f| f.call1(b, &anchor).ok())
+                                    .is_some()
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        if let Ok(click_val) =
+                            js_sys::Reflect::get(&anchor, &JsValue::from_str("click"))
+                        {
+                            if let Some(click_fn) = click_val.dyn_ref::<js_sys::Function>() {
+                                let _ = click_fn.call0(&anchor);
+                            }
+                        }
+                        if appended {
+                            if let Some(ref b) = body {
+                                if let Some(remove_fn) =
+                                    js_sys::Reflect::get(b, &JsValue::from_str("removeChild"))
+                                        .ok()
+                                        .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
+                                {
+                                    let _ = remove_fn.call1(b, &anchor);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(revoke_fn) = revoke_obj_url {
+        let _ = revoke_fn.call1(&url_obj, &object_url);
+    }
+
+    Ok(())
+}
+
 impl S3nomiSessionInner {
     fn has_vault_key_configured(&self) -> bool {
         self.derived_key.is_some() || !self.config.passphrase.trim().is_empty()
@@ -3476,23 +3561,6 @@ impl S3nomiSession {
 
         #[cfg(target_arch = "wasm32")]
         {
-            crate::s3_client::wasm_http::with_test_state(|st| {
-                for link_path in st.virtual_symlinks.keys() {
-                    if trimmed_target == link_path
-                        || trimmed_target.starts_with(&format!("{link_path}/"))
-                    {
-                        return Err(format!(
-                            "Path traversal error: refusing to follow symlink at '{trimmed_target}'"
-                        ));
-                    }
-                }
-                if !overwrite && st.virtual_files.contains_key(trimmed_target) {
-                    return Err(format!(
-                        "Refusing to overwrite existing file: {trimmed_target}"
-                    ));
-                }
-                Ok(())
-            })?;
             let payload =
                 self.download_object_to_payload_in_bucket(trimmed_key.to_string(), Some(target_bucket))?;
             return Self::write_downloaded_payload_to_path(
@@ -3521,25 +3589,9 @@ impl S3nomiSession {
     ) -> Result<String, String> {
         #[cfg(target_arch = "wasm32")]
         {
-            crate::s3_client::wasm_http::with_test_state(|st| {
-                for link_path in st.virtual_symlinks.keys() {
-                    if trimmed_target == link_path
-                        || trimmed_target.starts_with(&format!("{link_path}/"))
-                    {
-                        return Err(format!(
-                            "Path traversal error: refusing to follow symlink at '{trimmed_target}'"
-                        ));
-                    }
-                }
-                if !overwrite && st.virtual_files.contains_key(trimmed_target) {
-                    return Err(format!(
-                        "Refusing to overwrite existing file: {trimmed_target}"
-                    ));
-                }
-                st.virtual_files
-                    .insert(trimmed_target.to_string(), payload_bytes.to_vec());
-                Ok(trimmed_target.to_string())
-            })
+            let _ = overwrite;
+            trigger_wasm_browser_download(payload_bytes, trimmed_target)?;
+            Ok(trimmed_target.to_string())
         }
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -3821,10 +3873,7 @@ impl S3nomiSession {
         let stem = base.file_stem().and_then(|s| s.to_str()).unwrap_or(&sanitized);
         let ext = base.extension().and_then(|e| e.to_str());
         #[cfg(target_arch = "wasm32")]
-        let target_exists = |p: &std::path::Path| -> bool {
-            let s = p.to_string_lossy();
-            crate::s3_client::wasm_http::with_test_state(|st| st.virtual_files.contains_key(s.as_ref()))
-        };
+        let target_exists = |_: &std::path::Path| -> bool { false };
         #[cfg(not(target_arch = "wasm32"))]
         let target_exists = |p: &std::path::Path| -> bool {
             p.exists() || p.symlink_metadata().is_ok()
@@ -3917,29 +3966,6 @@ impl S3nomiSession {
         }
         let mut inner = self.write_inner();
         let target_bucket = inner.resolve_target_bucket(bucket);
-        #[cfg(target_arch = "wasm32")]
-        if !target_bucket.is_empty() {
-            let bucket = target_bucket.clone();
-            let snapshot: Vec<(String, u64, String)> = normalized_items
-                .iter()
-                .map(|item| (item.key.clone(), item.size_bytes, item.data_map.clone()))
-                .collect();
-            crate::s3_client::wasm_http::with_test_state(|st| {
-                let entry = st.buckets.entry(bucket).or_default();
-                for (key, size, data_map) in snapshot {
-                    let prev_bytes = entry.get(&key).map(|o| o.bytes.clone()).unwrap_or_default();
-                    entry.insert(
-                        key.clone(),
-                        crate::s3_client::wasm_http::WasmMockObject {
-                            key,
-                            bytes: prev_bytes,
-                            size,
-                            data_map,
-                        },
-                    );
-                }
-            });
-        }
         let before_local = inner.local_multi_bucket_used_bytes();
         let before_pending = inner.local_multi_bucket_pending_uploads();
         let mut cleared_overwritten: Vec<String> = Vec::new();
@@ -12165,6 +12191,25 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         assert!(!session.has_vault_key());
         assert!(!session.is_derived_key_cached());
         assert!(session.derive_vault_key().is_err());
+    }
+
+    #[test]
+    fn test_validate_endpoint_rejects_wasm_ctl_rpc_uris() {
+        for bad_uri in [
+            "wasm-ctl://reset",
+            "wasm-ctl://timeout/on",
+            "wasm-ctl://timeout/off",
+            "wasm-ctl://vfs/delete/secret",
+            "wasm-ctl://vfs/symlink/a?target=b",
+        ] {
+            let err = validate_endpoint(bad_uri)
+                .expect_err("validate_endpoint must reject wasm-ctl:// test RPC URIs");
+            assert!(
+                err.contains("http://") || err.contains("https://"),
+                "Unexpected error for {bad_uri}: {err}"
+            );
+            assert!(!is_endpoint_secure(bad_uri));
+        }
     }
 }
 

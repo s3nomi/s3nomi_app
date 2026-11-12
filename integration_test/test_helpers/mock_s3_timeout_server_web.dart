@@ -1,4 +1,3 @@
-import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/utils/platform_io.dart';
 
 class MockS3TimeoutServer {
@@ -9,19 +8,10 @@ class MockS3TimeoutServer {
   String get endpoint => 'http://127.0.0.1:$port';
 
   static Future<MockS3TimeoutServer> start() async {
-    try {
-      validateEndpoint(endpoint: 'wasm-ctl://timeout/on');
-    } catch (_) {}
     return const MockS3TimeoutServer(port: 39200);
   }
 
-  void setMode({required bool timeout}) {
-    try {
-      validateEndpoint(
-        endpoint: timeout ? 'wasm-ctl://timeout/on' : 'wasm-ctl://timeout/off',
-      );
-    } catch (_) {}
-  }
+  void setMode({required bool timeout}) {}
 
   Future<void> stop() async {
     setMode(timeout: true);

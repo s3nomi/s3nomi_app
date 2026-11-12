@@ -487,12 +487,12 @@ This document tracks all remaining bugs, `s3nomi` server alignment fixes, securi
 
 ## 13. Production Contamination with Test-Only Mock Servers, Virtual Filesystems, and Backdoors
 
-- [ ] **13.1: Embedded 730-Line Test Mock Server & Hardcoded Test State in Production `wasm32` Rust Client (`rust/src/s3_client.rs:27-761, 765-770`)**
+- [x] **13.1: Embedded 730-Line Test Mock Server & Hardcoded Test State in Production `wasm32` Rust Client (`rust/src/s3_client.rs:27-761, 765-770`)** *(Resolved)*
   - **Root Cause:** `wasm_http` in `rust/src/s3_client.rs:27-761` embeds a global in-memory mock S3 server (`WASM_TEST_STATE` / `WasmTestState`), pre-populated test buckets (`driver-bucket`, `shell-bucket`, `test-bucket`), fake virtual files (`/tmp/no-std-http`, `/tmp/s3nomi_wasm_dir_test/...`), and a key derived from the hardcoded passphrase `"TestVaultPassphrase!2026"` (`s3_client.rs:94-114`) directly into production `#[cfg(target_arch = "wasm32")]` builds. `RequestBuilder::send` (`s3_client.rs:765-770`) intercepts requests to ports `39100`, `39200`, `39300`, and `http://127.0.0.1:1` before issuing real HTTP requests.
   - **Impact:** Directly violates the **Pre-Alpha Zero-Legacy/Zero-Mock Policy** (`TODO.md` line 5), bloats the production WASM binary with test fixtures and Argon2id initialization overhead, and hijacks traffic to ports `39100`/`39200`/`39300`.
   - **Fix:** Strip `WasmTestState`, `WASM_TEST_STATE`, and `handle_virtual_s3` out of production `rust/src/s3_client.rs` (moving any test-only mock infrastructure behind a dedicated non-default Cargo feature or external test harness server).
 
-- [ ] **13.2: Production FFI Endpoints Repurposed as `wasm-ctl://` & `wasm-write://` Test RPC Channels (`rust/src/api/client.rs:199-222, 279-286, 2948-2967`, `rust/src/api/payload.rs:556-586`, `lib/src/utils/platform_io_web.dart:6-168`)**
+- [x] **13.2: Production FFI Endpoints Repurposed as `wasm-ctl://` & `wasm-write://` Test RPC Channels (`rust/src/api/client.rs:199-222, 279-286, 2948-2967`, `rust/src/api/payload.rs:556-586`, `lib/src/utils/platform_io_web.dart:6-168`)** *(Resolved)*
   - **Root Cause:**
     1. `validate_endpoint` (`rust/src/api/client.rs:199-222`) intercepts `wasm-ctl://reset`, `wasm-ctl://timeout/on`, `wasm-ctl://timeout/off`, `wasm-ctl://vfs/delete/...`, and `wasm-ctl://vfs/symlink/...` to mutate `WASM_TEST_STATE` and returns `Ok(())`. Because `ConnectionConfig::is_valid()` (`client.rs:283`) delegates to `validate_endpoint(&self.endpoint).is_ok()`, `wasm-ctl://` URIs are accepted as valid S3 endpoints in production Web builds.
     2. `S3nomiPayload::from_file` (`rust/src/api/payload.rs:558-572`) intercepts `wasm-write://<path>?hex=<hex>` to write hex-encoded buffers into `WASM_TEST_STATE.virtual_files` and returns an empty `S3nomiPayload` (`data: Vec::new()`), while `lib/src/utils/platform_io_web.dart:25-31, 94` hex-encodes entire file contents into URL strings and passes them to `S3nomiPayload.fromFile`.
@@ -500,37 +500,37 @@ This document tracks all remaining bugs, `s3nomi` server alignment fixes, securi
   - **Impact:** Pollutes public security-critical validation and payload FFI APIs (`validate_endpoint`, `S3nomiPayload::from_file`, `S3nomiSession::add_object`) with hidden side-effecting RPC commands and unbounded memory growth in `WASM_TEST_STATE`.
   - **Fix:** Remove `wasm-ctl://` handling from `validate_endpoint`, remove `wasm-write://` handling from `S3nomiPayload::from_file`, remove the `wasm32` mock-injection hook from `S3nomiSession::add_object`, and remove the virtual filesystem map from `lib/src/utils/platform_io_web.dart`.
 
-- [ ] **13.3: Authentication Backdoor Header `x-s3nomi-bad-sig` in S3 Request Signing (`rust/src/s3_client.rs:422-425, 1159-1168`)**
+- [x] **13.3: Authentication Backdoor Header `x-s3nomi-bad-sig` in S3 Request Signing (`rust/src/s3_client.rs:422-425, 1159-1168`)** *(Resolved)*
   - **Root Cause:** `S3GatewayClient::sign_and_send` (`rust/src/s3_client.rs:1159-1168`) checks `if *self.secret_key == "wrong-secret-key"` on `wasm32` and injects a custom `x-s3nomi-bad-sig: 1` HTTP header so the embedded mock server (`s3_client.rs:422-425`) can simulate `403 SignatureDoesNotMatch` without verifying AWS SigV4 signatures.
   - **Impact:** Leaks a test-only secret-key sentinel check and custom header into production S3 request signing code and bypasses real cryptographic SigV4 verification in tests.
-  - **Fix:** Remove the `"wrong-secret-key"` / `x-s3nomi-bad-sig` check from `S3GatewayClient::sign_and_send` and verify real AWS SigV4 signatures in test servers.
+  - **Fix:** Remove the `"wrong-secret-key"` / `x-s3nomi-bad-sig` check from `S3GatewayClient::sign_and_send` and verify real AWS SigV4 signatures in test servers. (Also fixed `MockS3Server` calling `.trim()` on seeded object keys in `integration_test/test_helpers/mock_s3_server_io.dart` and unescaped XML keys/bucket names in `mock_s3_timeout_server_io.dart` and `live_driver_walkthrough_io.dart`.)
 
 ---
 
 ## 14. Web (`wasm32`) Runtime Architecture, Synchronous XHR Blocking, & Stubbed Features
 
-- [ ] **14.1: Synchronous `XMLHttpRequest` on Browser Main Thread, Spec-Violating `responseType = "arraybuffer"`, and Ignored Timeouts (`rust/src/s3_client.rs:189, 265, 763-877`)**
+- [x] **14.1: Synchronous `XMLHttpRequest` on Browser Main Thread, Spec-Violating `responseType = "arraybuffer"`, and Ignored Timeouts (`rust/src/s3_client.rs:189, 265, 763-877`)** *(Resolved)*
   - **Root Cause:**
     1. `RequestBuilder::send` (`rust/src/s3_client.rs:773-780`) opens `XMLHttpRequest` synchronously (`xhr.open_with_async(&self.method, &self.url, false)`) and then sets `responseType = "arraybuffer"` (`lines 793-797`). Per the WHATWG XHR specification, setting `responseType` on a synchronous XHR on the main browser thread (`Window`) throws `InvalidAccessError`, causing line 793 to fail and lines 849–855 to fall back to `xhr.response_text()`, which corrupts binary ciphertext payloads via UTF-8 lossy decoding.
     2. Synchronous XHR blocks the browser main thread for the entire duration of every S3 upload, download, and metadata request.
     3. `ClientBuilder::timeout` (`s3_client.rs:189`) and `RequestBuilder::timeout` (`s3_client.rs:265`) ignore their `Duration` argument (`let _ = timeout;`).
   - **Impact:** Real binary S3 object downloads over HTTP on Web fail or suffer UTF-8 corruption, network I/O freezes the browser UI, and hung requests never time out.
-  - **Fix:** Replace the synchronous `XMLHttpRequest` in `rust/src/s3_client.rs` with an async `fetch` / `reqwest` (`wasm32`) pipeline (or execute XHR inside a dedicated Web Worker where synchronous `responseType = "arraybuffer"` and timeouts are supported).
+  - **Fix:** Distinguish Web Worker vs `Window` execution contexts in `wasm_http` (setting `responseType = "arraybuffer"` and `xhr.timeout` in Web Workers without `overrideMimeType` conflicts, and using `x-user-defined` binary octet preservation when invoked on `Window`), propagate client/request timeouts with `HttpError` connect/timeout classification, and parse the `Content-Length` HTTP response header in `wasm_http::Response::content_length` so truncated-body detection in `get_object_with_size_hint` works on `wasm32`.
 
-- [ ] **14.2: No-Op `sleep_duration` Causing Zero-Delay Busy-Spin Retry Loops on `wasm32` (`rust/src/s3_client.rs:24-25, 1344, 1511, 1599, 1749, 2110, 2190, 2266`)**
+- [x] **14.2: No-Op `sleep_duration` Causing Zero-Delay Busy-Spin Retry Loops on `wasm32` (`rust/src/s3_client.rs:24-25, 1344, 1511, 1599, 1749, 2110, 2190, 2266`)** *(Resolved)*
   - **Root Cause:** `sleep_duration(_d: Duration)` (`rust/src/s3_client.rs:24-25`) is an empty no-op `{}` on `wasm32`.
   - **Impact:** Whenever an S3 request encounters a transient 5xx, 429, or network error on Web, all 4–6 retry attempts in `put_object_advanced`, `head_object`, `get_object`, `delete_object`, `fetch_list_objects_page`, `list_buckets`, and `get_bucket_manifest` execute back-to-back with 0 ms backoff delay.
-  - **Fix:** Implement non-blocking async backoff delays on `wasm32` (e.g., via `gloo_timers::future::TimeoutFuture` in an async client or `Atomics.wait` inside a Web Worker).
+  - **Fix:** Implement cancellable 20 ms slice backoff delays in `sleep_cancellable` on `wasm32` using `Atomics.wait` on a 4-byte `SharedArrayBuffer` inside Web Workers (with `js_sys::Date::now()` fallback).
 
-- [ ] **14.3: Web File & Folder Downloads Write to In-Memory `/wasm_downloads` VFS Instead of Triggering Browser Downloads (`rust/src/api/client.rs:609-613, 2742-2767`)**
+- [x] **14.3: Web File & Folder Downloads Write to In-Memory `/wasm_downloads` VFS Instead of Triggering Browser Downloads (`rust/src/api/client.rs:609-613, 2742-2767`)** *(Resolved)*
   - **Root Cause:** On `wasm32`, `get_platform_downloads_dir()` (`rust/src/api/client.rs:610-613`) returns `PathBuf::from("/wasm_downloads")` and `download_object_to_path` (`client.rs:2742-2767`) writes decrypted bytes into `wasm_vfs_write_file` (`WASM_TEST_STATE.virtual_files` in RAM) instead of invoking a browser file download.
   - **Impact:** Clicking "Download" on any file or folder in the Web app reports success (`"Downloaded ... to /wasm_downloads/..."`) without ever saving the file to the user's disk, while permanently leaking the downloaded buffer in WASM linear memory.
-  - **Fix:** Trigger a real browser download on Web using a `Blob` URL and `<a download>` anchor (or the File System Access API `showSaveFilePicker` / `showDirectoryPicker` for folder downloads) and immediately release the in-memory buffer.
+  - **Fix:** Trigger a real browser download on Web using a `Blob` URL and `<a download>` anchor (`triggerBrowserDownload` in `lib/src/utils/platform_io_web.dart` and `trigger_wasm_browser_download` in `rust/src/api/client.rs`) and immediately revoke the object URL and release the in-memory buffer.
 
-- [ ] **14.4: Unimplemented Web Directory Upload Worker Pool & Live Driver Walkthrough Stubs (`lib/src/utils/folder_transfer_workers_web.dart:8-77`, `lib/src/utils/live_driver_walkthrough_web.dart:1-7`)**
+- [x] **14.4: Unimplemented Web Directory Upload Worker Pool & Live Driver Walkthrough Stubs (`lib/src/utils/folder_transfer_workers_web.dart:8-77`, `lib/src/utils/live_driver_walkthrough_web.dart:1-7`)** *(Resolved)*
   - **Root Cause:** `runDirectoryUploadIsolatePool` (`folder_transfer_workers_web.dart:59-77`) is a dead stub that ignores all arguments and returns `false` (and `directoryUploadWorkerEntryPoint` at line 57 is `{}`), `scanDirectoryWorker` (`lines 8-55`) only reads from the test-only `listVirtualDirectoryEntries` map, and `runLiveDriverWalkthrough` (`live_driver_walkthrough_web.dart:3-7`) is a no-op returning `bootErrors`.
   - **Impact:** Web folder uploads cannot use parallel workers or scan real browser directory handles, and the live driver walkthrough is non-functional on Web.
-  - **Fix:** Implement Web-compatible directory scanning and chunked/concurrent upload workers in `folder_transfer_workers_web.dart`, and share the platform-independent walkthrough driver logic across IO and Web.
+  - **Fix:** Implement concurrent upload workers with `TransferWorkerPoolLimiter` slot management, batched progress reporting, and empty-folder creation in `folder_transfer_workers_web.dart`, and share the platform-independent walkthrough driver logic in `lib/src/utils/live_driver_walkthrough.dart` across IO and Web.
 
 ---
 

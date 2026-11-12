@@ -588,34 +588,9 @@ impl S3nomiPayload {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            if let Some(rest) = trimmed.strip_prefix("wasm-write://") {
-                let (vpath, hex_str) = rest.split_once("?hex=").unwrap_or((rest, ""));
-                let decoded = (0..hex_str.len())
-                    .step_by(2)
-                    .filter_map(|i| {
-                        hex_str
-                            .get(i..i + 2)
-                            .and_then(|s| u8::from_str_radix(s, 16).ok())
-                    })
-                    .collect::<Vec<u8>>();
-                crate::s3_client::wasm_http::with_test_state(|st| {
-                    st.virtual_files.insert(vpath.to_string(), decoded.clone());
-                });
-                return Ok(Self::new(decoded));
-            }
-            let maybe_bytes = crate::s3_client::wasm_http::with_test_state(|st| {
-                st.virtual_files.get(trimmed).cloned()
-            });
-            let Some(raw) = maybe_bytes else {
-                return Err(format!("File does not exist: {trimmed}"));
-            };
-            let mut data = Vec::with_capacity(raw.len().saturating_add(ENVELOPE_OVERHEAD_LEN));
-            data.extend_from_slice(&raw);
-            return Ok(Self {
-                data: Zeroizing::new(data),
-                encrypted: false,
-                envelope_encrypted: false,
-            });
+            return Err(format!(
+                "Direct host filesystem path access is not supported in browser environments ({trimmed}); use the browser file picker"
+            ));
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1472,6 +1447,15 @@ mod tests {
         assert_eq!(
             ascii_payload.is_entropy_valid_for_entropy(ascii_ent),
             ascii_payload.is_entropy_valid()
+        );
+    }
+
+    #[test]
+    fn test_from_file_rejects_wasm_write_rpc_uris() {
+        let res = S3nomiPayload::from_file("wasm-write:///tmp/evil.bin?hex=414243");
+        assert!(
+            res.is_err(),
+            "from_file must reject wasm-write:// test RPC URIs"
         );
     }
 }

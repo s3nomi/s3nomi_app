@@ -2299,5 +2299,89 @@ void main() {
         expect(workerSession.deriveVaultKey(), equals(prederivedKey));
       },
     );
+
+    test(
+      'MockS3Server verifies real AWS SigV4 HMAC-SHA256 signatures and validateEndpoint/fromFile reject removed wasm RPC schemes',
+      () async {
+        // 1. Removed wasm-ctl:// and wasm-write:// test RPC URIs must fail validation
+        for (final uri in [
+          'wasm-ctl://reset',
+          'wasm-ctl://timeout/on',
+          'wasm-ctl://vfs/delete/test',
+        ]) {
+          expect(
+            () => validateEndpoint(endpoint: uri),
+            throwsA(isA<Object>()),
+            reason: 'validateEndpoint must reject $uri',
+          );
+          expect(isEndpointSecure(endpoint: uri), isFalse);
+        }
+        expect(
+          () => S3NomiPayload.fromFile(
+            filePath: 'wasm-write:///tmp/test.bin?hex=4142',
+          ),
+          throwsA(isA<Object>()),
+        );
+
+        // 2. Real SigV4 verification in MockS3Server:
+        //    - Unknown accessKey -> 403 InvalidAccessKeyId
+        //    - Registered accessKey ('AKIA_MOCK_TEST') with wrong secretKey -> 403 SignatureDoesNotMatch
+        //    - Registered accessKey with matching secretKey -> 200 OK
+        final badAkSession = S3NomiSession(
+          config: mockServer.config(
+            bucket: 'sigv4-verify-bucket',
+            accessKey: 'AKIA_UNKNOWN_TEST_KEY_999',
+            secretKey: 'wrong-secret-for-unknown-ak',
+          ),
+        );
+        // Because config() registers non-wrong keys, test an unregistered key by resetting or using a fresh session:
+        mockServer.reset();
+        final unregisteredAkSession = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: 'test-tenant',
+            bucket: 'sigv4-verify-bucket',
+            accessKey: 'AKIA_UNREGISTERED_KEY',
+            secretKey: 'SOME_SECRET_KEY',
+            passphrase: 'TestVaultPassphrase!2026',
+          ),
+        );
+        await expectLater(
+          () => unregisteredAkSession.createFolder(folderPath: 'auth_check/'),
+          throwsA(
+            predicate((e) => e.toString().contains('InvalidAccessKeyId')),
+          ),
+        );
+
+        final wrongSigSession = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: 'test-tenant',
+            bucket: 'sigv4-verify-bucket',
+            accessKey: 'AKIA_MOCK_TEST',
+            secretKey: 'completely-different-secret-key-not-magic',
+            passphrase: 'TestVaultPassphrase!2026',
+          ),
+        );
+        await expectLater(
+          () => wrongSigSession.createFolder(folderPath: 'auth_check/'),
+          throwsA(
+            predicate((e) => e.toString().contains('SignatureDoesNotMatch')),
+          ),
+        );
+
+        final validSigSession = S3NomiSession(
+          config: mockServer.config(bucket: 'sigv4-verify-bucket'),
+        );
+        expect(
+          await validSigSession.createFolder(folderPath: 'auth_check/'),
+          isTrue,
+        );
+        badAkSession.dispose();
+        unregisteredAkSession.dispose();
+        wrongSigSession.dispose();
+        validSigSession.dispose();
+      },
+    );
   });
 }

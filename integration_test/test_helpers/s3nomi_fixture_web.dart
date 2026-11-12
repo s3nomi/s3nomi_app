@@ -1,4 +1,3 @@
-import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/utils/platform_io.dart';
 
 class WebDirectoryRef {
@@ -46,9 +45,6 @@ class S3nomiTestFixture {
   static String? findBinary(String name) => null;
 
   Future<void> start() async {
-    try {
-      validateEndpoint(endpoint: 'wasm-ctl://reset');
-    } catch (_) {}
     createLocalDirectorySync('${runDir.path}/s3nomi.db');
     _credentials = S3nomiCredentials(
       accessKey: 'AKIA_FIXTURE_S3NOMI',
@@ -59,9 +55,5 @@ class S3nomiTestFixture {
     );
   }
 
-  Future<void> stop() async {
-    try {
-      validateEndpoint(endpoint: 'wasm-ctl://reset');
-    } catch (_) {}
-  }
+  Future<void> stop() async {}
 }

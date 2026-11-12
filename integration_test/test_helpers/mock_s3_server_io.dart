@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
+import 'package:crypto/crypto.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
 
@@ -29,8 +30,112 @@ class _MockServerInit {
   });
 }
 
+enum _SigV4AuthStatus {
+  valid,
+  invalidAccessKeyId,
+  signatureDoesNotMatch,
+}
+
+_SigV4AuthStatus _verifySigV4({
+  required HttpRequest req,
+  required Uint8List bodyBytes,
+  required Map<String, String> credentials,
+}) {
+  final authHeader = req.headers.value('authorization') ?? '';
+  final match = RegExp(
+    r'^AWS4-HMAC-SHA256\s+Credential=([^/]+)/([^/]+)/([^/]+)/([^/]+)/aws4_request,\s*SignedHeaders=([^,\s]+),\s*Signature=([0-9a-fA-F]+)$',
+  ).firstMatch(authHeader.trim());
+  if (match == null) {
+    return _SigV4AuthStatus.invalidAccessKeyId;
+  }
+
+  final accessKey = match.group(1)!;
+  final dateStamp = match.group(2)!;
+  final region = match.group(3)!;
+  final service = match.group(4)!;
+  final signedHeadersRaw = match.group(5)!;
+  final providedSignature = match.group(6)!.toLowerCase();
+
+  if (accessKey.contains('INVALID') || accessKey.contains('REVOKED')) {
+    return _SigV4AuthStatus.invalidAccessKeyId;
+  }
+  final secretKey = credentials[accessKey];
+  if (secretKey == null) {
+    return _SigV4AuthStatus.invalidAccessKeyId;
+  }
+
+  final method = req.method.toUpperCase();
+  final canonicalUri = req.uri.path.isEmpty ? '/' : req.uri.path;
+  final canonicalQuery = req.uri.query;
+
+  final signedHeaderNames = signedHeadersRaw.split(';');
+  final canonicalHeadersBuf = StringBuffer();
+  for (final hName in signedHeaderNames) {
+    final val = (req.headers.value(hName) ?? '').trim();
+    canonicalHeadersBuf.write('$hName:$val\n');
+  }
+
+  final computedBodyHash = sha256.convert(bodyBytes).toString();
+  final payloadHash =
+      req.headers.value('x-amz-content-sha256') ?? computedBodyHash;
+  if (payloadHash != 'UNSIGNED-PAYLOAD' && payloadHash != computedBodyHash) {
+    return _SigV4AuthStatus.signatureDoesNotMatch;
+  }
+
+  final canonicalRequest = '$method\n'
+      '$canonicalUri\n'
+      '$canonicalQuery\n'
+      '${canonicalHeadersBuf.toString()}\n'
+      '$signedHeadersRaw\n'
+      '$payloadHash';
+
+  final canonicalRequestHash =
+      sha256.convert(utf8.encode(canonicalRequest)).toString();
+  final dateIso = req.headers.value('x-amz-date') ?? '';
+  final credentialScope = '$dateStamp/$region/$service/aws4_request';
+  final stringToSign = 'AWS4-HMAC-SHA256\n'
+      '$dateIso\n'
+      '$credentialScope\n'
+      '$canonicalRequestHash';
+
+  final kDate = Hmac(sha256, utf8.encode('AWS4$secretKey'))
+      .convert(utf8.encode(dateStamp))
+      .bytes;
+  final kRegion = Hmac(sha256, kDate).convert(utf8.encode(region)).bytes;
+  final kService = Hmac(sha256, kRegion).convert(utf8.encode(service)).bytes;
+  final kSigning =
+      Hmac(sha256, kService).convert(utf8.encode('aws4_request')).bytes;
+  final expectedSignature = Hmac(sha256, kSigning)
+      .convert(utf8.encode(stringToSign))
+      .toString()
+      .toLowerCase();
+
+  if (providedSignature != expectedSignature) {
+    return _SigV4AuthStatus.signatureDoesNotMatch;
+  }
+  return _SigV4AuthStatus.valid;
+}
+
+Map<String, String> _defaultMockCredentials() => <String, String>{
+  'AKIA_MOCK_TEST': 'SECRET_MOCK_TEST_KEY',
+  'AKIA_TEST': 'SECRET_TEST',
+  'AKIA_DRIVER_TEST_KEY': 'SECRET_DRIVER_TEST_KEY_S3NOMI',
+  'AKIA_FIXTURE_S3NOMI': 'SECRET_FIXTURE_KEY_S3NOMI',
+  'AKIA_S3NOMI_LIVE_DRIVER': 'SECRET_S3NOMI_LIVE_DRIVER_KEY_2026',
+  'AKIA_UNIT_TEST_KEY': 'SECRET_UNIT_TEST_KEY_3dqSUgSg4JECIdmEvA5',
+  'AKIA_UPLOAD_DIALOG': 'SECRET_UPLOAD_DIALOG',
+  'AKIA_SYNC_TEST': 'SECRET_SYNC_TEST',
+  'AKIA_TEST_KEY': 'SECRET_TEST_KEY',
+  'AK_DRV': 'SK_DRV',
+  'ak': 'sk',
+  'ak-test': 'sk-test',
+  'ak1': 'sk1',
+  'ak2': 'sk2',
+};
+
 Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
   final buckets = <String, Map<String, _MockStoredObject>>{};
+  final credentials = _defaultMockCredentials();
   final commandPort = ReceivePort();
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
 
@@ -39,9 +144,9 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
       final cmd = msg['cmd'];
       if (cmd == 'seed') {
         final bucket = (msg['bucket'] as String? ?? 'test-bucket').trim();
-        final rawKey = (msg['key'] as String? ?? '').trim();
-        final key = rawKey.startsWith('/') ? rawKey.substring(1) : rawKey;
-        if (key.isEmpty) return;
+        final rawKey = msg['key'] as String? ?? '';
+        final key = rawKey.replaceAll(RegExp(r'^/+'), '');
+        if (key.trim().isEmpty) return;
         final size = msg['size'] as int? ?? 0;
         final dataMap = msg['dataMap'] as String? ?? 'spooled';
         final bytes = msg['bytes'] as Uint8List? ?? Uint8List(0);
@@ -51,8 +156,17 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
           size: size,
           dataMap: dataMap,
         );
+      } else if (cmd == 'register_key') {
+        final ak = (msg['accessKey'] as String? ?? '').trim();
+        final sk = (msg['secretKey'] as String? ?? '').trim();
+        if (ak.isNotEmpty && sk.isNotEmpty) {
+          credentials[ak] = sk;
+        }
       } else if (cmd == 'reset') {
         buckets.clear();
+        credentials
+          ..clear()
+          ..addAll(_defaultMockCredentials());
       } else if (cmd == 'stop') {
         commandPort.close();
         server.close(force: true);
@@ -92,15 +206,33 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
         return;
       }
 
-      final authHeader = req.headers.value('authorization') ?? '';
-      if (!authHeader.startsWith('AWS4-HMAC-SHA256 Credential=') ||
-          authHeader.contains('INVALID') ||
-          authHeader.contains('REVOKED')) {
+      final bodyBuilder = BytesBuilder(copy: false);
+      await for (final chunk in req) {
+        bodyBuilder.add(chunk);
+      }
+      final bodyBytes = bodyBuilder.takeBytes();
+
+      final authStatus = _verifySigV4(
+        req: req,
+        bodyBytes: bodyBytes,
+        credentials: credentials,
+      );
+      if (authStatus == _SigV4AuthStatus.invalidAccessKeyId) {
         req.response.statusCode = 403;
         req.response.headers.contentType = ContentType('application', 'xml');
         req.response.write(
           '<Error><Code>InvalidAccessKeyId</Code>'
           '<Message>The AWS Access Key Id you provided does not exist in our records.</Message></Error>',
+        );
+        await req.response.close();
+        return;
+      }
+      if (authStatus == _SigV4AuthStatus.signatureDoesNotMatch) {
+        req.response.statusCode = 403;
+        req.response.headers.contentType = ContentType('application', 'xml');
+        req.response.write(
+          '<Error><Code>SignatureDoesNotMatch</Code>'
+          '<Message>The request signature we calculated does not match the signature you provided.</Message></Error>',
         );
         await req.response.close();
         return;
@@ -220,11 +352,6 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
       }
 
       if (req.method == 'PUT' && key.isNotEmpty) {
-        final builder = BytesBuilder(copy: false);
-        await for (final chunk in req) {
-          builder.add(chunk);
-        }
-        final bodyBytes = builder.takeBytes();
         final isSync = req.headers.value('x-s3nomi-sync') == 'true' ||
             req.headers.value('x-amz-meta-sync') == 'true' ||
             req.uri.queryParameters['sync'] == 'true';
@@ -366,6 +493,14 @@ class MockS3Server {
     );
   }
 
+  void registerKey(String accessKey, String secretKey) {
+    _commandPort.send({
+      'cmd': 'register_key',
+      'accessKey': accessKey,
+      'secretKey': secretKey,
+    });
+  }
+
   ConnectionConfig config({
     String? bucket,
     String tenant = 'test-tenant',
@@ -376,6 +511,11 @@ class MockS3Server {
   }) {
     if (reset) {
       this.reset();
+    }
+    if (!accessKey.contains('INVALID') &&
+        !accessKey.contains('REVOKED') &&
+        !secretKey.toLowerCase().startsWith('wrong')) {
+      registerKey(accessKey, secretKey);
     }
     final resolvedBucket = bucket ?? 'test-bucket-${++_bucketCounter}';
     return ConnectionConfig(

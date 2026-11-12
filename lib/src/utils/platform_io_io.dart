@@ -135,3 +135,6 @@ void createLocalSymlinkSync(String linkPath, String targetPath) {
 }
 
 void clearLocalSymlinksSync() {}
+
+bool triggerBrowserDownload(String fileName, Uint8List bytes) => false;
+

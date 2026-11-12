@@ -15,14 +15,13 @@ class MockS3Server {
   static Future<MockS3Server> start({
     String defaultPassphrase = 'TestVaultPassphrase!2026',
   }) async {
-    try {
-      validateEndpoint(endpoint: 'wasm-ctl://reset');
-    } catch (_) {}
     return MockS3Server._(
       port: 39100,
       defaultPassphrase: defaultPassphrase,
     );
   }
+
+  void registerKey(String accessKey, String secretKey) {}
 
   ConnectionConfig config({
     String? bucket,
@@ -54,11 +53,7 @@ class MockS3Server {
     session.addObject(item: item);
   }
 
-  void reset() {
-    try {
-      validateEndpoint(endpoint: 'wasm-ctl://reset');
-    } catch (_) {}
-  }
+  void reset() {}
 
   Future<void> stop() async {
     reset();

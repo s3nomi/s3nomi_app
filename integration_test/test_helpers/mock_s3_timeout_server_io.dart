@@ -142,7 +142,7 @@ void _runServerIsolate(SendPort sendPort) async {
       final contentsXml = spooledSyncKeys
           .map(
             (k) =>
-                '  <Contents><Key>$k</Key><Size>128</Size><ETag>"spooled-etag"</ETag></Contents>',
+                '  <Contents><Key>${_xmlEscape(k)}</Key><Size>128</Size><ETag>"spooled-etag"</ETag></Contents>',
           )
           .join('\n');
       request.response
@@ -179,7 +179,7 @@ $contentsXml
 <Error>
   <Code>RequestTimeout</Code>
   <Message>Upload spooled but timed out waiting for decentralized Autonomi commit</Message>
-  <Resource>$path</Resource>
+  <Resource>${_xmlEscape(path)}</Resource>
   <RequestId>tx-autonomi-timeout-$reqCount</RequestId>
 </Error>''');
         await request.response.close();
@@ -216,3 +216,13 @@ $contentsXml
     await request.response.close();
   }
 }
+
+String _xmlEscape(String input) {
+  return input
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&apos;');
+}
+

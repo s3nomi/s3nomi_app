@@ -2003,10 +2003,25 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     _inFlightObjectDownloadKeys.add(cleanKey);
     final initialBucket = widget.session.currentBucket();
     try {
-      final savedPath = await widget.session.downloadObjectToDownloadsFolder(
-        key: key,
-        bucket: initialBucket,
-      );
+      final String savedPath;
+      if (kIsWeb) {
+        final payload = await widget.session.downloadObjectToPayload(
+          key: key,
+          bucket: initialBucket,
+        );
+        final bytes = payload.intoBytes();
+        payload.dispose();
+        final leafName = cleanKey.contains('/')
+            ? cleanKey.substring(cleanKey.lastIndexOf('/') + 1)
+            : cleanKey;
+        triggerBrowserDownload(leafName, bytes);
+        savedPath = 'Downloads/$leafName';
+      } else {
+        savedPath = await widget.session.downloadObjectToDownloadsFolder(
+          key: key,
+          bucket: initialBucket,
+        );
+      }
       if (mounted && widget.session.currentBucket() == initialBucket) {
         final l10n = context.l10n;
         final messenger = ScaffoldMessenger.of(context);
@@ -2059,7 +2074,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     try {
       final selectedDirectory = widget.onPickDirectory != null
           ? await widget.onPickDirectory!()
-          : await FilePicker.getDirectoryPath();
+          : (kIsWeb ? 'Downloads' : await FilePicker.getDirectoryPath());
       if (selectedDirectory == null || !mounted || widget.session.currentBucket() != initialBucket) {
         return;
       }
@@ -2210,13 +2225,23 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                 }
 
                 try {
-                  createLocalParentDirectorySync(targetFilePath);
-                  await widget.session.downloadObjectToPath(
-                    key: obj.key,
-                    targetPath: targetFilePath,
-                    overwrite: overwriteExisting,
-                    bucket: initialBucket,
-                  );
+                  if (kIsWeb) {
+                    final payload = await widget.session.downloadObjectToPayload(
+                      key: obj.key,
+                      bucket: initialBucket,
+                    );
+                    final bytes = payload.intoBytes();
+                    payload.dispose();
+                    triggerBrowserDownload(fileName, bytes);
+                  } else {
+                    createLocalParentDirectorySync(targetFilePath);
+                    await widget.session.downloadObjectToPath(
+                      key: obj.key,
+                      targetPath: targetFilePath,
+                      overwrite: overwriteExisting,
+                      bucket: initialBucket,
+                    );
+                  }
                   downloadedFiles++;
                 } catch (e) {
                   failedFiles++;
