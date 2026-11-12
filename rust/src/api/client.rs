@@ -364,53 +364,152 @@ pub struct ConnectionStatus {
     pub tenant_monthly_quota_bytes: Option<u64>,
 }
 
-fn extract_metric_val(line: &str, prefix: &str) -> Option<u64> {
+fn extract_metric_labels_and_val<'a>(line: &'a str, prefix: &str) -> Option<(Option<&'a str>, u64)> {
     let trimmed = line.trim();
     if trimmed.starts_with('#') {
         return None;
     }
     let rest = trimmed.strip_prefix(prefix)?;
-    let val_section = if let Some(after_open) = rest.strip_prefix('{') {
-        let close_idx = after_open.find('}')?;
-        &after_open[close_idx + 1..]
+    let (labels, val_section) = if let Some(after_open) = rest.strip_prefix('{') {
+        let mut in_quotes = false;
+        let mut escaped = false;
+        let mut close_idx = None;
+        for (idx, ch) in after_open.char_indices() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if in_quotes {
+                match ch {
+                    '\\' => escaped = true,
+                    '"' => in_quotes = false,
+                    _ => {}
+                }
+            } else {
+                match ch {
+                    '"' => in_quotes = true,
+                    '}' => {
+                        close_idx = Some(idx);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let idx = close_idx?;
+        (Some(&after_open[..idx]), &after_open[idx + 1..])
     } else if rest.is_empty() || rest.starts_with(char::is_whitespace) {
-        rest
+        (None, rest)
     } else {
         return None;
     };
     let token = val_section.split_whitespace().next()?;
-    token.parse::<u64>().ok().or_else(|| {
+    let val = token.parse::<u64>().ok().or_else(|| {
         token
             .parse::<f64>()
             .ok()
             .filter(|v| v.is_finite() && *v >= 0.0 && *v <= u64::MAX as f64)
             .map(|v| v.round() as u64)
-    })
+    })?;
+    Some((labels, val))
+}
+
+fn extract_metric_val(line: &str, prefix: &str) -> Option<u64> {
+    extract_metric_labels_and_val(line, prefix).map(|(_, val)| val)
+}
+
+fn parse_prometheus_labels(labels: &str) -> Option<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    let mut rest = labels.trim();
+    while !rest.is_empty() {
+        if let Some(after_comma) = rest.strip_prefix(',') {
+            rest = after_comma.trim_start();
+            continue;
+        }
+        let eq_idx = rest.find('=')?;
+        let key = rest[..eq_idx].trim();
+        if key.is_empty() {
+            return None;
+        }
+        rest = rest[eq_idx + 1..].trim_start();
+        rest = rest.strip_prefix('"')?;
+        let mut value = String::new();
+        let mut escaped = false;
+        let mut closed = false;
+        let mut consumed = 0usize;
+        for (idx, ch) in rest.char_indices() {
+            consumed = idx + ch.len_utf8();
+            if escaped {
+                match ch {
+                    'n' => value.push('\n'),
+                    '\\' => value.push('\\'),
+                    '"' => value.push('"'),
+                    other => {
+                        value.push('\\');
+                        value.push(other);
+                    }
+                }
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                closed = true;
+                break;
+            } else {
+                value.push(ch);
+            }
+        }
+        if !closed {
+            return None;
+        }
+        out.push((key.to_string(), value));
+        rest = rest[consumed..].trim_start();
+    }
+    Some(out)
 }
 
 fn extract_tenant_metric_bytes(body: &str, metric_prefix: &str, tenant_id: &str) -> Option<u64> {
     let clean_tenant = tenant_id.trim();
-    let escaped_tenant = clean_tenant
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n");
-    let target_label = format!("tenant_id=\"{}\"", escaped_tenant);
     let mut fallback_val = None;
-    let mut matched_count = 0usize;
+    let mut unlabeled_count = 0usize;
 
     for line in body.lines() {
-        if let Some(val) = extract_metric_val(line, metric_prefix) {
-            matched_count += 1;
-            if !clean_tenant.is_empty() && line.contains(&target_label) {
-                return Some(val);
-            }
-            if fallback_val.is_none() {
+        if let Some((labels, val)) = extract_metric_labels_and_val(line, metric_prefix) {
+            if !clean_tenant.is_empty() {
+                match labels {
+                    None => {
+                        unlabeled_count += 1;
+                        if fallback_val.is_none() {
+                            fallback_val = Some(val);
+                        }
+                    }
+                    Some(lbl_str) => {
+                        let Some(pairs) = parse_prometheus_labels(lbl_str) else {
+                            continue;
+                        };
+                        if let Some((_, tid)) = pairs.iter().find(|(k, _)| k == "tenant_id") {
+                            if tid.trim() == clean_tenant {
+                                return Some(val);
+                            }
+                            // Line carries an explicit `tenant_id="..."` for a different tenant;
+                            // never adopt another tenant's metric as fallback.
+                        } else if !pairs.iter().any(|(k, _)| k == "tenant") {
+                            // Only metric lines with no `tenant_id` or `tenant` label qualify
+                            // as fallback when `clean_tenant` is non-empty.
+                            unlabeled_count += 1;
+                            if fallback_val.is_none() {
+                                fallback_val = Some(val);
+                            }
+                        }
+                    }
+                }
+            } else if fallback_val.is_none() {
                 fallback_val = Some(val);
             }
         }
     }
 
-    if clean_tenant.is_empty() || matched_count == 1 {
+    if clean_tenant.is_empty() || unlabeled_count == 1 {
         fallback_val
     } else {
         None
@@ -6690,19 +6789,76 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         assert!(status_non_spool.is_connected);
         assert!(status_non_spool.message.contains("S3 credentials verified"));
 
-        // 3. extract_tenant_quota_bytes fallback branches
+        // 3. extract_tenant_quota_bytes fallback and cross-tenant isolation branches
         assert_eq!(
             extract_tenant_quota_bytes("s3nomi_tenant_quota_bytes{tenant_id=\"only\"} 999\n", ""),
             Some(999)
         );
         assert_eq!(
             extract_tenant_quota_bytes("s3nomi_tenant_quota_bytes{tenant_id=\"only\"} 999\n", "unmatched"),
+            None
+        );
+        assert_eq!(
+            extract_tenant_quota_bytes("s3nomi_tenant_quota_bytes{tenant=\"only\"} 999\n", "only"),
+            None
+        );
+        assert_eq!(
+            extract_tenant_quota_bytes("s3nomi_tenant_quota_bytes 999\n", "unmatched"),
             Some(999)
+        );
+        assert_eq!(
+            extract_tenant_quota_bytes(
+                "s3nomi_tenant_quota_bytes{instance=\"127.0.0.1:8080\"} 999\n",
+                "unmatched"
+            ),
+            Some(999)
+        );
+        assert_eq!(
+            extract_tenant_quota_bytes(
+                "s3nomi_tenant_quota_bytes{parent_tenant_id=\"alpha\", tenant_id=\"beta\"} 999\n",
+                "alpha"
+            ),
+            None
+        );
+        assert_eq!(
+            extract_tenant_quota_bytes(
+                "s3nomi_tenant_quota_bytes{instance=\"127.0.0.1:8080\", tenant_id=\"team}alpha\\\"\\\\\\n\\t\"} 4096\n",
+                "team}alpha\"\\\n\\t"
+            ),
+            Some(4096)
         );
         assert_eq!(
             extract_tenant_quota_bytes(
                 "s3nomi_tenant_quota_bytes{tenant_id=\"a\"} 1\ns3nomi_tenant_quota_bytes{tenant_id=\"b\"} 2\n",
                 "unmatched"
+            ),
+            None
+        );
+        assert_eq!(
+            extract_tenant_quota_bytes(
+                "s3nomi_tenant_quota_bytes 1\ns3nomi_tenant_quota_bytes 2\n",
+                "unmatched"
+            ),
+            None
+        );
+        assert_eq!(
+            extract_tenant_quota_bytes(
+                "s3nomi_tenant_quota_bytes{tenant_id=unquoted} 999\n",
+                "unquoted"
+            ),
+            None
+        );
+        assert_eq!(
+            extract_tenant_quota_bytes(
+                "s3nomi_tenant_quota_bytes{=\"empty_key\"} 999\n",
+                "empty_key"
+            ),
+            None
+        );
+        assert_eq!(
+            extract_tenant_quota_bytes(
+                "s3nomi_tenant_quota_bytes{tenant_id=\"unterminated} 999\n",
+                "unterminated"
             ),
             None
         );

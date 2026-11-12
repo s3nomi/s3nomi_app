@@ -1222,6 +1222,54 @@ void main() {
       expect(parsedMetrics.tenantMonthlyUsedBytes, equals(BigInt.from(65536)));
       expect(parsedMetrics.tenantMonthlyQuotaBytes, equals(BigInt.from(16106127360)));
 
+      // 3b. Single-tenant /metrics for a different tenant must NOT leak into an unmatched tenant
+      const singleOtherTenantProm =
+          's3nomi_spool_used_bytes 2048\n'
+          's3nomi_spool_max_bytes 21474836480\n'
+          's3nomi_pending_uploads 2\n'
+          's3nomi_tenant_used_bytes{tenant_id="tenant-a"} 999999\n'
+          's3nomi_tenant_quota_bytes{tenant_id="tenant-a"} 1073741824\n'
+          's3nomi_tenant_monthly_used_bytes{tenant_id="tenant-a"} 555555\n'
+          's3nomi_tenant_monthly_quota_bytes{tenant_id="tenant-a"} 536870912\n';
+      final unmatchedSingleMetrics = parseMetricsResponseForTenant(
+        statusCode: 200,
+        body: singleOtherTenantProm,
+        tenantId: 'tenant-b',
+      );
+      expect(unmatchedSingleMetrics.isConnected, isTrue);
+      expect(unmatchedSingleMetrics.spoolUsedBytes, equals(BigInt.from(2048)));
+      expect(unmatchedSingleMetrics.pendingUploads, equals(BigInt.from(2)));
+      expect(unmatchedSingleMetrics.tenantUsedBytes, isNull);
+      expect(unmatchedSingleMetrics.tenantQuotaBytes, isNull);
+      expect(unmatchedSingleMetrics.tenantMonthlyUsedBytes, isNull);
+      expect(unmatchedSingleMetrics.tenantMonthlyQuotaBytes, isNull);
+
+      // Legacy/mismatched `tenant="..."` label is rejected when `tenant_id` is expected
+      const legacyLabelProm =
+          's3nomi_spool_used_bytes 1024\n'
+          's3nomi_tenant_used_bytes{tenant="driver-tenant"} 1048576\n'
+          's3nomi_tenant_quota_bytes{tenant="driver-tenant"} 53687091200\n';
+      final legacyLabelMetrics = parseMetricsResponseForTenant(
+        statusCode: 200,
+        body: legacyLabelProm,
+        tenantId: 'driver-tenant',
+      );
+      expect(legacyLabelMetrics.tenantUsedBytes, isNull);
+      expect(legacyLabelMetrics.tenantQuotaBytes, isNull);
+
+      // Unlabeled metric lines still serve as single-metric fallback
+      const unlabeledTenantProm =
+          's3nomi_spool_used_bytes 1024\n'
+          's3nomi_tenant_used_bytes 262144\n'
+          's3nomi_tenant_quota_bytes 10737418240\n';
+      final unlabeledMetrics = parseMetricsResponseForTenant(
+        statusCode: 200,
+        body: unlabeledTenantProm,
+        tenantId: 'tenant-b',
+      );
+      expect(unlabeledMetrics.tenantUsedBytes, equals(BigInt.from(262144)));
+      expect(unlabeledMetrics.tenantQuotaBytes, equals(BigInt.from(10737418240)));
+
       // 4. Stateful HTTP server emulating s3nomi auth (403 InvalidAccessKeyId / SignatureDoesNotMatch),
       //    --metrics-token (401/403 vs 200 OK), lazy bucket 404 NoSuchBucket -> PutObject materialization -> deleteBucket cleanup
       final remoteBuckets = <String, Map<String, Uint8List>>{

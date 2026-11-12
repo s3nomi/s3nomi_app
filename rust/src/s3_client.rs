@@ -280,10 +280,10 @@ pub mod wasm_http {
                         "s3nomi_spool_max_bytes 53687091200\n\
                          s3nomi_spool_used_bytes 1048576\n\
                          s3nomi_pending_uploads {}\n\
-                         s3nomi_tenant_used_bytes{{tenant=\"driver-tenant\"}} 1048576\n\
-                         s3nomi_tenant_quota_bytes{{tenant=\"driver-tenant\"}} 53687091200\n\
-                         s3nomi_tenant_monthly_used_bytes{{tenant=\"driver-tenant\"}} 1048576\n\
-                         s3nomi_tenant_monthly_quota_bytes{{tenant=\"driver-tenant\"}} 107374182400\n",
+                         s3nomi_tenant_used_bytes{{tenant_id=\"driver-tenant\"}} 1048576\n\
+                         s3nomi_tenant_quota_bytes{{tenant_id=\"driver-tenant\"}} 53687091200\n\
+                         s3nomi_tenant_monthly_used_bytes{{tenant_id=\"driver-tenant\"}} 1048576\n\
+                         s3nomi_tenant_monthly_quota_bytes{{tenant_id=\"driver-tenant\"}} 107374182400\n",
                         st.timeout_spooled_keys.len()
                     );
                     return Ok(build_response(
