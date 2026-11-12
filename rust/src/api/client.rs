@@ -3066,6 +3066,17 @@ impl S3nomiSession {
         target_path: String,
         overwrite: bool,
     ) -> Result<String, String> {
+        self.download_object_to_path_in_bucket(key, target_path, overwrite, None)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn download_object_to_path_in_bucket(
+        &self,
+        key: String,
+        target_path: String,
+        overwrite: bool,
+        bucket: Option<String>,
+    ) -> Result<String, String> {
         let trimmed_key = normalize_object_key(&key);
         if is_empty_or_slash_only_key(trimmed_key) {
             return Err("Object key cannot be empty".to_string());
@@ -3088,24 +3099,31 @@ impl S3nomiSession {
             return Err("Target path cannot be a directory".to_string());
         }
 
-        {
+        let target_bucket = {
             let inner = self.read_inner();
+            let target_bucket = inner.resolve_target_bucket(bucket);
             if inner.http_client.is_configured() && inner.derived_key.is_none() {
                 return Err(
                     "Vault passphrase is required for zero-knowledge encryption/decryption"
                         .to_string(),
                 );
             }
-            if inner.objects.is_empty() && !inner.http_client.is_configured() {
-                let _ = inner.require_http_client()?;
+            let bucket_objs = inner.objects_in_bucket(&target_bucket);
+            let obj_meta = bucket_objs.and_then(|objs| objs.iter().find(|o| o.key == trimmed_key));
+            if !inner.http_client.is_configured() {
+                if bucket_objs.map(|objs| objs.is_empty()).unwrap_or(true) {
+                    let _ = inner.require_http_client()?;
+                }
+                if obj_meta.is_none() {
+                    return Err(format!(
+                        "Object '{trimmed_key}' not found in bucket '{target_bucket}'"
+                    ));
+                }
+            } else if target_bucket.trim().is_empty() {
+                return Err("Target bucket cannot be empty".to_string());
             }
-            let _ = inner.objects.iter().find(|o| o.key == trimmed_key).ok_or_else(|| {
-                format!(
-                    "Object '{trimmed_key}' not found in bucket '{}'",
-                    inner.current_bucket
-                )
-            })?;
-        }
+            target_bucket
+        };
 
         #[cfg(target_arch = "wasm32")]
         {
@@ -3126,7 +3144,8 @@ impl S3nomiSession {
                 }
                 Ok(())
             })?;
-            let payload = self.download_object_to_payload(trimmed_key.to_string())?;
+            let payload =
+                self.download_object_to_payload_in_bucket(trimmed_key.to_string(), Some(target_bucket))?;
             crate::s3_client::wasm_http::with_test_state(|st| {
                 st.virtual_files
                     .insert(trimmed_target.to_string(), payload.get_data().to_vec());
@@ -3139,7 +3158,8 @@ impl S3nomiSession {
         let file_path = std::path::Path::new(trimmed_target);
         verify_no_symlink_components(file_path, overwrite)?;
 
-        let payload = self.download_object_to_payload(trimmed_key.to_string())?;
+        let payload =
+            self.download_object_to_payload_in_bucket(trimmed_key.to_string(), Some(target_bucket))?;
         let resolved_target = prepare_and_canonicalize_download_target(file_path, overwrite)?;
         {
             use std::io::{Seek, SeekFrom, Write};
@@ -3227,6 +3247,15 @@ impl S3nomiSession {
     }
 
     pub fn download_object_to_payload(&self, key: String) -> Result<crate::api::payload::S3nomiPayload, String> {
+        self.download_object_to_payload_in_bucket(key, None)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn download_object_to_payload_in_bucket(
+        &self,
+        key: String,
+        bucket: Option<String>,
+    ) -> Result<crate::api::payload::S3nomiPayload, String> {
         let trimmed_key = normalize_object_key(&key);
         if is_empty_or_slash_only_key(trimmed_key) {
             return Err("Object key cannot be empty".to_string());
@@ -3235,38 +3264,47 @@ impl S3nomiSession {
             return Err("Cannot download a folder marker as a single file".to_string());
         }
 
-        let (http_client, current_bucket, derived_key, expected_size) = {
+        let (http_client, target_bucket, derived_key, expected_size) = {
             let inner = self.read_inner();
+            let target_bucket = inner.resolve_target_bucket(bucket);
             if inner.http_client.is_configured() && inner.derived_key.is_none() {
                 return Err(
                     "Vault passphrase is required for zero-knowledge encryption/decryption"
                         .to_string(),
                 );
             }
-            if inner.objects.is_empty() && !inner.http_client.is_configured() {
-                let _ = inner.require_http_client()?;
+            let bucket_objs = inner.objects_in_bucket(&target_bucket);
+            let obj_meta = bucket_objs.and_then(|objs| objs.iter().find(|o| o.key == trimmed_key));
+            if !inner.http_client.is_configured() {
+                if bucket_objs.map(|objs| objs.is_empty()).unwrap_or(true) {
+                    let _ = inner.require_http_client()?;
+                }
+                if obj_meta.is_none() {
+                    return Err(format!(
+                        "Object '{trimmed_key}' not found in bucket '{target_bucket}'"
+                    ));
+                }
             }
-            let obj_meta = inner.objects.iter().find(|o| o.key == trimmed_key).ok_or_else(|| {
-                format!(
-                    "Object '{trimmed_key}' not found in bucket '{}'",
-                    inner.current_bucket
-                )
-            })?;
-            let expected_size = obj_meta.size_bytes.max(obj_meta.file_length);
+            let expected_size = obj_meta
+                .map(|o| o.size_bytes.max(o.file_length))
+                .unwrap_or(0);
             let http_client = inner.require_http_client()?;
+            if target_bucket.trim().is_empty() {
+                return Err("Target bucket cannot be empty".to_string());
+            }
             let key = inner.derived_key.as_ref().map(|k| **k).ok_or_else(|| {
                 "Vault passphrase is required for zero-knowledge encryption/decryption".to_string()
             })?;
             (
                 http_client,
-                inner.current_bucket.clone(),
+                target_bucket,
                 Zeroizing::new(key),
                 expected_size,
             )
         };
 
         let enc_bytes =
-            http_client.get_object_with_size_hint(&current_bucket, trimmed_key, expected_size)?;
+            http_client.get_object_with_size_hint(&target_bucket, trimmed_key, expected_size)?;
 
         let mut payload = crate::api::payload::S3nomiPayload::new(enc_bytes);
         payload
@@ -3276,6 +3314,15 @@ impl S3nomiSession {
     }
 
     pub fn download_object_to_downloads_folder(&self, key: String) -> Result<String, String> {
+        self.download_object_to_downloads_folder_in_bucket(key, None)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn download_object_to_downloads_folder_in_bucket(
+        &self,
+        key: String,
+        bucket: Option<String>,
+    ) -> Result<String, String> {
         let trimmed_key = normalize_object_key(&key);
         if is_empty_or_slash_only_key(trimmed_key) {
             return Err("Object key cannot be empty".to_string());
@@ -3314,7 +3361,12 @@ impl S3nomiSession {
                 n += 1;
             }
         }
-        self.download_object_to_path(trimmed_key.to_string(), target.to_string_lossy().to_string(), false)
+        self.download_object_to_path_in_bucket(
+            trimmed_key.to_string(),
+            target.to_string_lossy().to_string(),
+            false,
+            bucket,
+        )
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -11052,6 +11104,149 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
 
         session.select_bucket("other-bucket".into());
         assert_eq!(session.list_objects().len(), 2);
+    }
+
+    #[test]
+    fn test_cross_bucket_download_isolation_and_worker_empty_object_list_download() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let passphrase = "CrossBucketDownloadPass!2026";
+        let raw_bucket_a = b"Bucket A authentic secret payload bytes";
+        let raw_bucket_b = b"Bucket B DIFFERENT secret payload bytes";
+
+        let mut enc_a = crate::api::payload::S3nomiPayload::new(raw_bucket_a.to_vec());
+        enc_a.encrypt_envelope(passphrase).unwrap();
+        let bytes_a = enc_a.into_bytes();
+        let bytes_a_len = bytes_a.len() as u64;
+
+        let mut enc_b = crate::api::payload::S3nomiPayload::new(raw_bucket_b.to_vec());
+        enc_b.encrypt_envelope(passphrase).unwrap();
+        let bytes_b = enc_b.into_bytes();
+        let bytes_b_len = bytes_b.len() as u64;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server_thread = std::thread::spawn(move || {
+            for _ in 0..5 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut req_buf = [0u8; 2048];
+                let n = stream.read(&mut req_buf).unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&req_buf[..n]);
+                let first_line = req_str.lines().next().unwrap_or("");
+                let body = if first_line.starts_with("GET /bucket-a/") {
+                    Some(&bytes_a[..])
+                } else if first_line.starts_with("GET /bucket-b/") {
+                    Some(&bytes_b[..])
+                } else {
+                    None
+                };
+                match body {
+                    Some(b) => {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n",
+                            b.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes());
+                        let _ = stream.write_all(b);
+                    }
+                    None => {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                }
+                let _ = stream.flush();
+            }
+        });
+
+        let mut cfg = sample_valid_config();
+        cfg.endpoint = format!("http://127.0.0.1:{port}");
+        cfg.bucket = "bucket-a".to_string();
+        cfg.passphrase = passphrase.to_string();
+        let session = S3nomiSession::new(cfg.clone());
+
+        // Populate same-named object in both bucket-a and bucket-b, then switch active bucket to bucket-b.
+        session.add_object_in_bucket(
+            ObjectMetadata {
+                key: "shared/report.bin".into(),
+                size_bytes: bytes_a_len,
+                last_modified_epoch_ms: 100,
+                data_map: "autonomi://{\"chunks\":[\"a\"]}".into(),
+                batch_offset: 0,
+                file_length: bytes_a_len,
+            },
+            Some("bucket-a".into()),
+        );
+        session.add_object_in_bucket(
+            ObjectMetadata {
+                key: "shared/report.bin".into(),
+                size_bytes: bytes_b_len,
+                last_modified_epoch_ms: 200,
+                data_map: "autonomi://{\"chunks\":[\"b\"]}".into(),
+                batch_offset: 0,
+                file_length: bytes_b_len,
+            },
+            Some("bucket-b".into()),
+        );
+        session.select_bucket("bucket-b".into());
+        assert_eq!(session.current_bucket(), "bucket-b");
+
+        // 1. Explicit bucket-a download while active bucket is bucket-b must fetch & decrypt bucket-a's object.
+        let payload_a = session
+            .download_object_to_payload_in_bucket("shared/report.bin".into(), Some("bucket-a".into()))
+            .unwrap();
+        assert_eq!(payload_a.get_data(), raw_bucket_a);
+
+        // 2. download_object_to_path_in_bucket with explicit bucket-a while active bucket is bucket-b.
+        let temp_dir = std::env::temp_dir().join(format!("s3nomi_cross_bucket_dl_{port}"));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let target_a = temp_dir.join("from_bucket_a.bin");
+        let saved_a = session
+            .download_object_to_path_in_bucket(
+                "shared/report.bin".into(),
+                target_a.to_string_lossy().to_string(),
+                false,
+                Some("bucket-a".into()),
+            )
+            .unwrap();
+        assert_eq!(std::fs::read(&saved_a).unwrap(), raw_bucket_a);
+
+        // 3. download_object_to_downloads_folder_in_bucket with explicit bucket-a while active bucket is bucket-b.
+        let dl_saved = session
+            .download_object_to_downloads_folder_in_bucket(
+                "shared/report.bin".into(),
+                Some("bucket-a".into()),
+            )
+            .unwrap();
+        assert_eq!(std::fs::read(&dl_saved).unwrap(), raw_bucket_a);
+        let _ = std::fs::remove_file(&dl_saved);
+
+        // 4. Worker session constructed via with_derived_key has an empty local `inner.objects` list,
+        //    yet must still be able to download remote objects from the gateway.
+        let derived_key = session.derive_vault_key().unwrap();
+        let worker_session = S3nomiSession::with_derived_key(cfg, derived_key);
+        assert!(worker_session.list_objects().is_empty());
+
+        let worker_payload = worker_session
+            .download_object_to_payload("shared/report.bin".into())
+            .unwrap();
+        assert_eq!(worker_payload.get_data(), raw_bucket_a);
+
+        let target_worker = temp_dir.join("from_worker_session.bin");
+        let saved_worker = worker_session
+            .download_object_to_path_in_bucket(
+                "shared/report.bin".into(),
+                target_worker.to_string_lossy().to_string(),
+                false,
+                Some("bucket-b".into()),
+            )
+            .unwrap();
+        assert_eq!(std::fs::read(&saved_worker).unwrap(), raw_bucket_b);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        server_thread.join().unwrap();
     }
 }
 

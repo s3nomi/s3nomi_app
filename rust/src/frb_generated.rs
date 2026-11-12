@@ -1736,6 +1736,7 @@ fn wire__crate__api__client__S3NomiSession_download_object_to_downloads_folder_i
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>,
             >>::sse_decode(&mut deserializer);
             let api_key = <String>::sse_decode(&mut deserializer);
+            let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
@@ -1754,9 +1755,10 @@ fn wire__crate__api__client__S3NomiSession_download_object_to_downloads_folder_i
                     }
                     let api_that_guard = api_that_guard.unwrap();
                     let output_ok =
-                        crate::api::client::S3nomiSession::download_object_to_downloads_folder(
+                        crate::api::client::S3nomiSession::download_object_to_downloads_folder_in_bucket(
                             &*api_that_guard,
                             api_key,
+                            api_bucket,
                         )?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -1792,6 +1794,7 @@ fn wire__crate__api__client__S3NomiSession_download_object_to_path_impl(
             let api_key = <String>::sse_decode(&mut deserializer);
             let api_target_path = <String>::sse_decode(&mut deserializer);
             let api_overwrite = <bool>::sse_decode(&mut deserializer);
+            let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
@@ -1809,11 +1812,12 @@ fn wire__crate__api__client__S3NomiSession_download_object_to_path_impl(
                         }
                     }
                     let api_that_guard = api_that_guard.unwrap();
-                    let output_ok = crate::api::client::S3nomiSession::download_object_to_path(
+                    let output_ok = crate::api::client::S3nomiSession::download_object_to_path_in_bucket(
                         &*api_that_guard,
                         api_key,
                         api_target_path,
                         api_overwrite,
+                        api_bucket,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -1847,6 +1851,7 @@ fn wire__crate__api__client__S3NomiSession_download_object_to_payload_impl(
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>,
             >>::sse_decode(&mut deserializer);
             let api_key = <String>::sse_decode(&mut deserializer);
+            let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
@@ -1864,9 +1869,10 @@ fn wire__crate__api__client__S3NomiSession_download_object_to_payload_impl(
                         }
                     }
                     let api_that_guard = api_that_guard.unwrap();
-                    let output_ok = crate::api::client::S3nomiSession::download_object_to_payload(
+                    let output_ok = crate::api::client::S3nomiSession::download_object_to_payload_in_bucket(
                         &*api_that_guard,
                         api_key,
+                        api_bucket,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())

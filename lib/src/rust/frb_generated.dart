@@ -248,6 +248,7 @@ abstract class RustLibApi extends BaseApi {
   Future<String> crateApiClientS3NomiSessionDownloadObjectToDownloadsFolder({
     required S3NomiSession that,
     required String key,
+    String? bucket,
   });
 
   Future<String> crateApiClientS3NomiSessionDownloadObjectToPath({
@@ -255,11 +256,13 @@ abstract class RustLibApi extends BaseApi {
     required String key,
     required String targetPath,
     required bool overwrite,
+    String? bucket,
   });
 
   Future<S3NomiPayload> crateApiClientS3NomiSessionDownloadObjectToPayload({
     required S3NomiSession that,
     required String key,
+    String? bucket,
   });
 
   void crateApiClientS3NomiSessionEncryptPayloadEnvelope({
@@ -1797,6 +1800,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   Future<String> crateApiClientS3NomiSessionDownloadObjectToDownloadsFolder({
     required S3NomiSession that,
     required String key,
+    String? bucket,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1807,6 +1811,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_String(key, serializer);
+          sse_encode_opt_String(bucket, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1820,7 +1825,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         ),
         constMeta:
             kCrateApiClientS3NomiSessionDownloadObjectToDownloadsFolderConstMeta,
-        argValues: [that, key],
+        argValues: [that, key, bucket],
         apiImpl: this,
       ),
     );
@@ -1830,7 +1835,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   get kCrateApiClientS3NomiSessionDownloadObjectToDownloadsFolderConstMeta =>
       const TaskConstMeta(
         debugName: "S3NomiSession_download_object_to_downloads_folder",
-        argNames: ["that", "key"],
+        argNames: ["that", "key", "bucket"],
       );
 
   @override
@@ -1839,6 +1844,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String key,
     required String targetPath,
     required bool overwrite,
+    String? bucket,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1851,6 +1857,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(key, serializer);
           sse_encode_String(targetPath, serializer);
           sse_encode_bool(overwrite, serializer);
+          sse_encode_opt_String(bucket, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1863,7 +1870,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiClientS3NomiSessionDownloadObjectToPathConstMeta,
-        argValues: [that, key, targetPath, overwrite],
+        argValues: [that, key, targetPath, overwrite, bucket],
         apiImpl: this,
       ),
     );
@@ -1872,13 +1879,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiClientS3NomiSessionDownloadObjectToPathConstMeta =>
       const TaskConstMeta(
         debugName: "S3NomiSession_download_object_to_path",
-        argNames: ["that", "key", "targetPath", "overwrite"],
+        argNames: ["that", "key", "targetPath", "overwrite", "bucket"],
       );
 
   @override
   Future<S3NomiPayload> crateApiClientS3NomiSessionDownloadObjectToPayload({
     required S3NomiSession that,
     required String key,
+    String? bucket,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1889,6 +1897,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_String(key, serializer);
+          sse_encode_opt_String(bucket, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1902,7 +1911,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiClientS3NomiSessionDownloadObjectToPayloadConstMeta,
-        argValues: [that, key],
+        argValues: [that, key, bucket],
         apiImpl: this,
       ),
     );
@@ -1912,7 +1921,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   get kCrateApiClientS3NomiSessionDownloadObjectToPayloadConstMeta =>
       const TaskConstMeta(
         debugName: "S3NomiSession_download_object_to_payload",
-        argNames: ["that", "key"],
+        argNames: ["that", "key", "bucket"],
       );
 
   @override
@@ -6692,12 +6701,15 @@ class S3NomiSessionImpl extends RustOpaque implements S3NomiSession {
   U8Array32 deriveVaultKey() => RustLib.instance.api
       .crateApiClientS3NomiSessionDeriveVaultKey(that: this);
 
-  Future<String> downloadObjectToDownloadsFolder({required String key}) =>
-      RustLib.instance.api
-          .crateApiClientS3NomiSessionDownloadObjectToDownloadsFolder(
-            that: this,
-            key: key,
-          );
+  Future<String> downloadObjectToDownloadsFolder({
+    required String key,
+    String? bucket,
+  }) => RustLib.instance.api
+      .crateApiClientS3NomiSessionDownloadObjectToDownloadsFolder(
+        that: this,
+        key: key,
+        bucket: bucket,
+      );
 
   /// Saves an object to `target_path`. If the file already exists the call fails
   /// unless `overwrite` is true (callers should confirm with the user first).
@@ -6705,18 +6717,23 @@ class S3NomiSessionImpl extends RustOpaque implements S3NomiSession {
     required String key,
     required String targetPath,
     required bool overwrite,
+    String? bucket,
   }) => RustLib.instance.api.crateApiClientS3NomiSessionDownloadObjectToPath(
     that: this,
     key: key,
     targetPath: targetPath,
     overwrite: overwrite,
+    bucket: bucket,
   );
 
-  Future<S3NomiPayload> downloadObjectToPayload({required String key}) =>
-      RustLib.instance.api.crateApiClientS3NomiSessionDownloadObjectToPayload(
-        that: this,
-        key: key,
-      );
+  Future<S3NomiPayload> downloadObjectToPayload({
+    required String key,
+    String? bucket,
+  }) => RustLib.instance.api.crateApiClientS3NomiSessionDownloadObjectToPayload(
+    that: this,
+    key: key,
+    bucket: bucket,
+  );
 
   /// Encrypts a payload in-place using the session's pre-derived 256-bit vault key
   /// without exposing the cleartext passphrase to Dart.

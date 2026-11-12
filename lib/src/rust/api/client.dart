@@ -174,7 +174,10 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// Returns the session's 256-bit vault encryption key derived once in Rust.
   U8Array32 deriveVaultKey();
 
-  Future<String> downloadObjectToDownloadsFolder({required String key});
+  Future<String> downloadObjectToDownloadsFolder({
+    required String key,
+    String? bucket,
+  });
 
   /// Saves an object to `target_path`. If the file already exists the call fails
   /// unless `overwrite` is true (callers should confirm with the user first).
@@ -182,9 +185,13 @@ abstract class S3NomiSession implements RustOpaqueInterface {
     required String key,
     required String targetPath,
     required bool overwrite,
+    String? bucket,
   });
 
-  Future<S3NomiPayload> downloadObjectToPayload({required String key});
+  Future<S3NomiPayload> downloadObjectToPayload({
+    required String key,
+    String? bucket,
+  });
 
   /// Encrypts a payload in-place using the session's pre-derived 256-bit vault key
   /// without exposing the cleartext passphrase to Dart.

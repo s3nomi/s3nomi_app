@@ -396,17 +396,24 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           final meta = await widget.session.fetchGatewayMetadata();
           if (!mounted || generation != _syncGeneration) return;
           widget.session.applyGatewaySnapshot(snapshot: meta);
+          final syncBucket = widget.session.currentBucket();
           widget.session.beginObjectSync();
           var complete = false;
           try {
             await for (final page in streamGatewayObjects(
               source: widget.session.objectStreamSource(),
             )) {
-              if (!mounted || generation != _syncGeneration) break;
+              if (!mounted ||
+                  generation != _syncGeneration ||
+                  widget.session.currentBucket() != syncBucket) {
+                break;
+              }
               widget.session.applyObjectPage(page: page);
               if (mounted) _refreshFromSession();
             }
-            complete = mounted && generation == _syncGeneration;
+            complete = mounted &&
+                generation == _syncGeneration &&
+                widget.session.currentBucket() == syncBucket;
           } finally {
             if (generation == _syncGeneration) {
               _syncInProgress = false;
@@ -414,10 +421,15 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
               if (mounted) _refreshFromSession();
             }
           }
-          if (complete && mounted && generation == _syncGeneration) {
+          if (complete &&
+              mounted &&
+              generation == _syncGeneration &&
+              widget.session.currentBucket() == syncBucket) {
             _gatewaySyncError = null;
             final pending = await widget.session.fetchPendingDatamaps();
-            if (mounted && generation == _syncGeneration) {
+            if (mounted &&
+                generation == _syncGeneration &&
+                widget.session.currentBucket() == syncBucket) {
               widget.session.applyDatamapUpdates(updates: pending);
             }
           }
@@ -467,7 +479,13 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     String normalizedPrefix,
     String expectedBucket,
   ) async {
-    final source = widget.session.objectStreamSource();
+    final baseSource = widget.session.objectStreamSource();
+    final source = GatewayListSource(
+      endpoint: baseSource.endpoint,
+      accessKey: baseSource.accessKey,
+      secretKey: baseSource.secretKey,
+      bucket: expectedBucket,
+    );
     final isGatewayConfigured =
         source.bucket.trim().isNotEmpty &&
         source.endpoint.trim().isNotEmpty &&
@@ -1780,9 +1798,13 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   Future<void> _downloadObject(String key) async {
+    final initialBucket = widget.session.currentBucket();
     try {
-      final savedPath = await widget.session.downloadObjectToDownloadsFolder(key: key);
-      if (mounted) {
+      final savedPath = await widget.session.downloadObjectToDownloadsFolder(
+        key: key,
+        bucket: initialBucket,
+      );
+      if (mounted && widget.session.currentBucket() == initialBucket) {
         final l10n = context.l10n;
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
@@ -1797,7 +1819,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         AppAccessibility.announce(context, l10n.downloadedObjectAnnouncement(key, savedPath));
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && widget.session.currentBucket() == initialBucket) {
         final l10n = context.l10n;
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
@@ -1964,6 +1986,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             key: obj.key,
             targetPath: targetFilePath,
             overwrite: overwriteExisting,
+            bucket: initialBucket,
           );
           downloadedFiles++;
         } catch (e) {

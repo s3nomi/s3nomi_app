@@ -1984,5 +1984,98 @@ void main() {
         expect(getAttempt, equals(2));
       },
     );
+
+    test(
+      'Cross-bucket download isolation and worker session download without pre-populated local objects',
+      () async {
+        final session = S3NomiSession(
+          config: mockServer.config(
+            bucket: 'bucket-alpha',
+            passphrase: 'CrossBucketDartPass!2026',
+          ),
+        );
+
+        expect(await session.addBucket(name: 'bucket-beta'), isTrue);
+
+        final alphaBytes = Uint8List.fromList('Alpha bucket confidential payload'.codeUnits);
+        final betaBytes = Uint8List.fromList('Beta bucket DIFFERENT payload'.codeUnits);
+
+        await session.uploadPayload(
+          key: 'shared/doc.bin',
+          payload: S3NomiPayload(data: alphaBytes),
+          bucket: 'bucket-alpha',
+        );
+        await session.uploadPayload(
+          key: 'shared/doc.bin',
+          payload: S3NomiPayload(data: betaBytes),
+          bucket: 'bucket-beta',
+        );
+
+        // Switch active bucket to bucket-beta while downloading from bucket-alpha.
+        session.selectBucket(name: 'bucket-beta');
+        expect(session.currentBucket(), equals('bucket-beta'));
+
+        final payloadFromAlpha = await session.downloadObjectToPayload(
+          key: 'shared/doc.bin',
+          bucket: 'bucket-alpha',
+        );
+        expect(payloadFromAlpha.intoBytes(), equals(alphaBytes));
+
+        final tempDir = Directory.systemTemp.createTempSync('s3nomi_cross_bucket_dart_');
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        final targetAlphaPath = '${tempDir.path}/alpha_doc.bin';
+        final savedAlphaPath = await session.downloadObjectToPath(
+          key: 'shared/doc.bin',
+          targetPath: targetAlphaPath,
+          overwrite: false,
+          bucket: 'bucket-alpha',
+        );
+        expect(File(savedAlphaPath).readAsBytesSync(), equals(alphaBytes));
+
+        final savedDownloadsPath = await session.downloadObjectToDownloadsFolder(
+          key: 'shared/doc.bin',
+          bucket: 'bucket-alpha',
+        );
+        addTearDown(() {
+          final dlFile = File(savedDownloadsPath);
+          if (dlFile.existsSync()) {
+            dlFile.deleteSync();
+          }
+        });
+        expect(File(savedDownloadsPath).readAsBytesSync(), equals(alphaBytes));
+
+        // Fresh worker session created via withDerivedKey has an empty local `objects` list,
+        // yet must still download remote objects from any target bucket.
+        final derivedKey = session.deriveVaultKey();
+        final workerSession = S3NomiSession.withDerivedKey(
+          config: mockServer.config(
+            bucket: 'bucket-alpha',
+            passphrase: '',
+            reset: false,
+          ),
+          derivedKey: derivedKey,
+        );
+        expect(workerSession.listObjects(), isEmpty);
+
+        final workerAlphaPayload = await workerSession.downloadObjectToPayload(
+          key: 'shared/doc.bin',
+        );
+        expect(workerAlphaPayload.intoBytes(), equals(alphaBytes));
+
+        final targetBetaPath = '${tempDir.path}/beta_doc.bin';
+        final savedBetaPath = await workerSession.downloadObjectToPath(
+          key: 'shared/doc.bin',
+          targetPath: targetBetaPath,
+          overwrite: false,
+          bucket: 'bucket-beta',
+        );
+        expect(File(savedBetaPath).readAsBytesSync(), equals(betaBytes));
+      },
+    );
   });
 }
