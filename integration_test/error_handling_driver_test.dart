@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,10 +7,13 @@ import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/api/drm.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
-import '../test/test_helpers/mock_s3_server.dart';
+import 'package:s3nomi_app/src/utils/platform_io.dart';
+import 'test_helpers/mock_s3_server.dart';
+import 'test_helpers/spawned_server_driver_helper.dart';
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
 
   late MockS3Server mockServer;
 
@@ -26,13 +28,10 @@ void main() {
 
   group('Exhaustive Panic & Exception Handling Driver Tests', () {
     testWidgets('Verify Gateway, Payload, Slicing, and Download Exception Resilience', (tester) async {
-      tester.view.physicalSize = const Size(1280, 800);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(() {
-        tester.view.resetPhysicalSize();
-        tester.view.resetDevicePixelRatio();
+      await binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() async {
+        await binding.setSurfaceSize(null);
       });
-
       final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
 
       // 0. Unconfigured session must reject remote S3 operations instead of silent offline fallback
@@ -41,7 +40,7 @@ void main() {
         item: ObjectMetadata(
           key: 'unconfigured.bin',
           sizeBytes: BigInt.from(28),
-          lastModifiedEpochMs: 1000,
+          lastModifiedEpochMs: toPlatformInt64(1000),
           dataMap: 'spooled',
           batchOffset: BigInt.zero,
           fileLength: BigInt.from(28),
@@ -230,18 +229,23 @@ void main() {
         () => session.downloadObjectToDownloadsFolder(key: 'completely_missing_key.bin'),
         throwsA(anything),
       );
-      final driverTempDir = Directory.systemTemp.createTempSync('s3nomi_driver_symlink_');
+      const driverTempDirPath = '/tmp/s3nomi_driver_symlink_test';
+      deleteLocalDirectorySync(driverTempDirPath);
+      createLocalDirectorySync(driverTempDirPath);
       try {
-        final victimFile = File('${driverTempDir.path}/victim.txt')
-          ..writeAsStringSync('DRIVER_PROTECTED_HOST_FILE');
-        final fileLink = Link('${driverTempDir.path}/evil_link.txt')..createSync(victimFile.path);
-        final outsideDir = Directory('${driverTempDir.path}/outside')..createSync();
-        final dirLink = Link('${driverTempDir.path}/linked_dir')..createSync(outsideDir.path);
+        const victimFilePath = '$driverTempDirPath/victim.txt';
+        writeLocalFileStringSync(victimFilePath, 'DRIVER_PROTECTED_HOST_FILE');
+        const fileLinkPath = '$driverTempDirPath/evil_link.txt';
+        createLocalSymlinkSync(fileLinkPath, victimFilePath);
+        const outsideDirPath = '$driverTempDirPath/outside';
+        createLocalDirectorySync(outsideDirPath);
+        const dirLinkPath = '$driverTempDirPath/linked_dir';
+        createLocalSymlinkSync(dirLinkPath, outsideDirPath);
         session.addObject(
           item: ObjectMetadata(
             key: 'driver_dl_sec.bin',
             sizeBytes: BigInt.from(44),
-            lastModifiedEpochMs: 1700000000000,
+            lastModifiedEpochMs: toPlatformInt64(1700000000000),
             dataMap: 'spooled',
             batchOffset: BigInt.zero,
             fileLength: BigInt.from(44),
@@ -250,7 +254,7 @@ void main() {
         await expectLater(
           () => session.downloadObjectToPath(
             key: 'driver_dl_sec.bin',
-            targetPath: fileLink.path,
+            targetPath: fileLinkPath,
             overwrite: true,
           ),
           throwsA(predicate((e) => e.toString().contains('symlink'))),
@@ -258,17 +262,16 @@ void main() {
         await expectLater(
           () => session.downloadObjectToPath(
             key: 'driver_dl_sec.bin',
-            targetPath: '${dirLink.path}/escaped.bin',
+            targetPath: '$dirLinkPath/escaped.bin',
             overwrite: true,
           ),
           throwsA(predicate((e) => e.toString().contains('symlink'))),
         );
-        expect(victimFile.readAsStringSync(), equals('DRIVER_PROTECTED_HOST_FILE'));
+        expect(readLocalFileStringSync(victimFilePath), equals('DRIVER_PROTECTED_HOST_FILE'));
         session.removeLocalObjects(keys: ['driver_dl_sec.bin']);
       } finally {
-        if (driverTempDir.existsSync()) {
-          driverTempDir.deleteSync(recursive: true);
-        }
+        clearLocalSymlinksSync();
+        deleteLocalDirectorySync(driverTempDirPath);
       }
 
       // 4. Rust allocation cap resilience (> 100 MB buffer request is safely rejected)
@@ -317,20 +320,20 @@ void main() {
       );
       expect(preEncMeta.sizeBytes, equals(BigInt.from(driverPt.length + 44)));
 
-      final driverUploadTemp = Directory.systemTemp.createTempSync('s3nomi_driver_in_place_');
+      const driverUploadTempPath = '/tmp/s3nomi_driver_in_place_test';
+      deleteLocalDirectorySync(driverUploadTempPath);
+      createLocalDirectorySync(driverUploadTempPath);
       try {
-        final driverDiskFile = File('${driverUploadTemp.path}/driver_source.bin')
-          ..writeAsBytesSync(driverPt);
+        const driverDiskFilePath = '$driverUploadTempPath/driver_source.bin';
+        writeLocalFileBytesSync(driverDiskFilePath, driverPt);
         final diskMeta = await session.uploadFileFromPathMode(
           key: 'driver_disk_in_place.bin',
-          filePath: driverDiskFile.path,
+          filePath: driverDiskFilePath,
           isSync: false,
         );
         expect(diskMeta.sizeBytes, equals(BigInt.from(driverPt.length + 44)));
       } finally {
-        if (driverUploadTemp.existsSync()) {
-          driverUploadTemp.deleteSync(recursive: true);
-        }
+        deleteLocalDirectorySync(driverUploadTempPath);
       }
       session.removeLocalObjects(
         keys: [
@@ -358,69 +361,7 @@ void main() {
       //     when re-spawned with a new PID or port and cleans up on null reset,
       //     and stopLocalS3NomiGateway polls kill -0 every 50ms up to 3s so a daemon
       //     flushing its Fjall journal (>250ms) finishes cleanly before SIGKILL.
-      final dummySock = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-      final dummyPort = dummySock.port;
-      await dummySock.close();
-      final dummyRunDir = Directory('${Directory.systemTemp.path}/s3nomi_srv_$dummyPort')
-        ..createSync(recursive: true);
-      File('${dummyRunDir.path}/s3nomi.db').writeAsStringSync('driver_db');
-      final driverFlushReady = File('${Directory.systemTemp.path}/s3nomi_driver_ready_$dummyPort.pid');
-      final driverFlushMarker = File('${Directory.systemTemp.path}/s3nomi_driver_flush_$dummyPort.txt');
-      if (driverFlushReady.existsSync()) {
-        driverFlushReady.deleteSync();
-      }
-      if (driverFlushMarker.existsSync()) {
-        driverFlushMarker.deleteSync();
-      }
-      final driverFlushScript = File('${Directory.systemTemp.path}/s3nomi_driver_flush_$dummyPort.sh')
-        ..writeAsStringSync(
-          '#!/bin/sh\n'
-          'trap \'sleep 0.4 && printf "DRIVER_FJALL_FLUSHED" > "${driverFlushMarker.path}"; exit 0\' TERM\n'
-          'sleep 60 &\n'
-          'CHILD_PID=\$!\n'
-          'echo \$CHILD_PID > "${driverFlushReady.path}"\n'
-          'wait \$CHILD_PID # --db ${dummyRunDir.path}\n',
-        );
-      Process.runSync('chmod', ['+x', driverFlushScript.path]);
-      final dummyProc = await Process.start(driverFlushScript.path, []);
-      for (var i = 0; i < 100; i++) {
-        if (driverFlushReady.existsSync() &&
-            int.tryParse(driverFlushReady.readAsStringSync().trim()) != null) {
-          break;
-        }
-        sleep(const Duration(milliseconds: 20));
-      }
-      expect(driverFlushReady.existsSync(), isTrue);
-      driverFlushReady.deleteSync();
-      expect(Process.runSync('kill', ['-0', '${dummyProc.pid}']).exitCode, equals(0));
-      session.setSpawnedServer(
-        server: LocalServerInfo(
-          pid: dummyProc.pid,
-          port: dummyPort,
-          endpoint: 'http://127.0.0.1:$dummyPort',
-          tenant: 'driver-tenant',
-          bucket: 'driver-bucket',
-          accessKey: 'AK_DRV',
-          secretKey: 'SK_DRV',
-          isRunning: true,
-          message: 'driver-spawned',
-        ),
-      );
-      final swDriverStop = Stopwatch()..start();
-      session.setSpawnedServer(server: null);
-      swDriverStop.stop();
-      await dummyProc.exitCode.timeout(const Duration(seconds: 1));
-      if (driverFlushScript.existsSync()) {
-        driverFlushScript.deleteSync();
-      }
-      expect(Process.runSync('kill', ['-0', '${dummyProc.pid}']).exitCode, isNot(equals(0)));
-      expect(swDriverStop.elapsedMilliseconds, greaterThanOrEqualTo(350));
-      expect(swDriverStop.elapsedMilliseconds, lessThan(2500));
-      expect(driverFlushMarker.existsSync(), isTrue);
-      expect(driverFlushMarker.readAsStringSync(), equals('DRIVER_FJALL_FLUSHED'));
-      driverFlushMarker.deleteSync();
-      expect(dummyRunDir.existsSync(), isFalse);
-      expect(session.getSpawnedServer(), isNull);
+      await verifySpawnedServerFlushAndCleanup(session);
 
       // 5e. Verify shared s3_utils key, folder, prefix, and datamap normalization across session operations in live driver
       expect(await session.createFolder(folderPath: '  ///driver_norm_dir/sub  '), isTrue);
@@ -510,11 +451,11 @@ void main() {
         throwsA(predicate((e) => e.toString().contains('File not found in S3nomi DRM vault'))),
       );
       expect(
-        File('rust/build.rs').readAsStringSync(),
+        readLocalFileStringSync('rust/build.rs'),
         isNot(contains('S3NOMI_DRM_PROTECTED_VAULT_KEY__')),
       );
       expect(
-        File('rust/src/drm/vault.rs').readAsStringSync(),
+        readLocalFileStringSync('rust/src/drm/vault.rs'),
         isNot(contains('S3NOMI_DRM_PROTECTED_VAULT_KEY__')),
       );
 
@@ -525,7 +466,7 @@ void main() {
         item: ObjectMetadata(
           key: 'driver_protected.bin',
           sizeBytes: BigInt.from(256),
-          lastModifiedEpochMs: 1700000000000,
+          lastModifiedEpochMs: toPlatformInt64(1700000000000),
           dataMap: 'spooled',
           batchOffset: BigInt.zero,
           fileLength: BigInt.from(256),

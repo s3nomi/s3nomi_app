@@ -1,15 +1,16 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:s3nomi_app/main.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
+import 'package:s3nomi_app/src/utils/platform_io.dart';
 import 'package:s3nomi_app/src/views/secure_code_view.dart';
-import '../test/test_helpers/s3nomi_fixture.dart';
+import 'test_helpers/s3nomi_fixture.dart';
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
   late S3nomiTestFixture fixture;
 
   setUpAll(() async {
@@ -29,12 +30,16 @@ void main() {
 
   group('Flutter Driver View Coverage Tests', () {
     testWidgets('Full Interactive Walkthrough of All Views and Components', (tester) async {
+      await binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() async {
+        await binding.setSurfaceSize(null);
+      });
       final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
       await tester.pumpWidget(S3nomiApp(session: session));
       await tester.pumpAndSettle();
 
       // 1. Connection View: exercise live server start button presence and connect with live credentials
-      expect(Directory('${fixture.runDir.path}/s3nomi.db').existsSync(), isTrue);
+      expect(localDirectoryExistsSync('${fixture.runDir.path}/s3nomi.db'), isTrue);
       expect(find.byKey(const Key('view_connection')), findsOneWidget);
       expect(find.byKey(const Key('btn_start_local_server')), findsOneWidget);
 
@@ -115,10 +120,8 @@ void main() {
 
       // 4. Download to Platform Downloads Folder via options menu
       final downloadsDir = getPlatformDownloadsDir();
-      final expectedDownloadedFile = File('$downloadsDir/confidential_document.txt');
-      if (expectedDownloadedFile.existsSync()) {
-        expectedDownloadedFile.deleteSync();
-      }
+      final expectedDownloadedPath = '$downloadsDir/confidential_document.txt';
+      deleteLocalFileSync(expectedDownloadedPath);
 
       final optionsBtn = find.byKey(const Key('btn_object_options_0'));
       await tester.ensureVisible(optionsBtn);
@@ -134,13 +137,13 @@ void main() {
       expect(find.byKey(const Key('snackbar_download_success')), findsOneWidget);
 
       // Verify the downloaded file physically exists and matches exact unpadded UTF-8 bytes
-      expect(expectedDownloadedFile.existsSync(), isTrue);
+      expect(localFileExistsSync(expectedDownloadedPath), isTrue);
       expect(
-        expectedDownloadedFile.readAsStringSync(),
+        readLocalFileStringSync(expectedDownloadedPath),
         equals('This is plaintext company data that must never be sent in the clear.'),
       );
       // Clean up after test verification
-      expectedDownloadedFile.deleteSync();
+      deleteLocalFileSync(expectedDownloadedPath);
 
       await tester.pumpAndSettle();
 

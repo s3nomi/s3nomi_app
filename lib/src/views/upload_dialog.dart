@@ -1,11 +1,11 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
 import '../rust/api/payload.dart';
 import '../utils/accessibility.dart';
+import '../utils/platform_io.dart';
 
 class UploadDialog extends StatefulWidget {
   final String bucket;
@@ -147,8 +147,7 @@ class _UploadDialogState extends State<UploadDialog> {
     final filePath = _localFileCtrl.text.trim();
     if (filePath.isEmpty) return;
     try {
-      final file = File(filePath);
-      if (!file.existsSync()) {
+      if (!localFileExistsSync(filePath)) {
         if (mounted) {
           ScaffoldMessenger.of(context)
             ..hideCurrentSnackBar()

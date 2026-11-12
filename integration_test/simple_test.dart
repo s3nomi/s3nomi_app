@@ -1,12 +1,16 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:s3nomi_app/main.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
-import '../test/test_helpers/mock_s3_server.dart';
+import 'package:s3nomi_app/src/utils/platform_io.dart';
+import 'package:s3nomi_app/src/views/secure_code_view.dart';
+import 'test_helpers/mock_s3_server.dart';
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
   late MockS3Server mockServer;
 
   setUpAll(() async {
@@ -18,11 +22,148 @@ void main() {
     await mockServer.stop();
   });
 
-  testWidgets('App initializes with S3nomi Zero-Knowledge Vault', (WidgetTester tester) async {
-    final session = S3NomiSession(config: mockServer.config());
+  testWidgets('End-to-End S3nomi Zero-Knowledge Vault Functional Walkthrough', (WidgetTester tester) async {
+    await binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() async {
+      await binding.setSurfaceSize(null);
+    });
+    final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
     await tester.pumpWidget(S3nomiApp(session: session));
     await tester.pumpAndSettle();
+
+    // 1. ConnectionView: Enter credentials & master passphrase, verify live UI & connect
     expect(find.textContaining('S3nomi Client'), findsOneWidget);
     expect(find.text('S3nomi Zero-Knowledge Vault'), findsOneWidget);
+    expect(find.byKey(const Key('view_connection')), findsOneWidget);
+
+    final cfg = mockServer.config();
+    await tester.enterText(find.byKey(const Key('input_endpoint')), cfg.endpoint);
+    await tester.enterText(find.byKey(const Key('input_tenant')), cfg.tenant);
+    await tester.enterText(find.byKey(const Key('input_bucket')), cfg.bucket);
+    await tester.enterText(find.byKey(const Key('input_access_key')), cfg.accessKey);
+    await tester.enterText(find.byKey(const Key('input_secret_key')), cfg.secretKey);
+    await tester.enterText(find.byKey(const Key('input_passphrase')), cfg.passphrase);
+    await tester.pumpAndSettle();
+
+    final connectBtn = find.byKey(const Key('btn_connect'));
+    await tester.ensureVisible(connectBtn);
+    await tester.tap(connectBtn);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+
+    // 2. StorageExplorerView: Create a folder, navigate into it and back up via breadcrumbs
+    expect(find.byKey(const Key('view_storage_explorer')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('btn_new_folder')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('input_new_folder_name')), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('input_new_folder_name')), 'enterprise_docs');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('tile_folder_0')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('crumb_enterprise_docs')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('btn_navigate_up')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('crumb_root')), findsOneWidget);
+
+    // 3. Cryptographic Payload Studio: Slice chunk, encrypt (H >= 7.9), and upload object
+    await tester.tap(find.byKey(const Key('fab_upload')));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('btn_open_custom_payload')));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('dialog_upload')), findsOneWidget);
+    expect(find.byKey(const Key('entropy_warning_badge')), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const Key('btn_slice_chunk')));
+    await tester.tap(find.byKey(const Key('btn_slice_chunk')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('text_slice_chunk_info')), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const Key('btn_encrypt')));
+    await tester.tap(find.byKey(const Key('btn_encrypt')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('entropy_success_badge')), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const Key('btn_submit_upload')));
+    await tester.tap(find.byKey(const Key('btn_submit_upload')));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
+
+    // 4. Download encrypted object to host Downloads directory and verify plaintext roundtrip
+    final downloadsDir = getPlatformDownloadsDir();
+    final downloadedPath = '$downloadsDir/confidential_document.txt';
+    deleteLocalFileSync(downloadedPath);
+    await tester.tap(find.byKey(const Key('btn_object_options_0')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('menu_item_download_file')));
+    for (int i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 150));
+      if (find.byKey(const Key('snackbar_download_success')).evaluate().isNotEmpty) {
+        break;
+      }
+    }
+    expect(localFileExistsSync(downloadedPath), isTrue);
+    expect(
+      readLocalFileStringSync(downloadedPath),
+      equals('This is plaintext company data that must never be sent in the clear.'),
+    );
+    deleteLocalFileSync(downloadedPath);
+    await tester.pumpAndSettle();
+
+    // 5. Inspect Autonomi Decentralized Durability Coordinates
+    await tester.tap(find.byKey(const Key('btn_object_options_0')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('menu_item_inspect_file')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('view_durability_inspector')), findsOneWidget);
+    expect(find.byKey(const Key('text_coord_datamap')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('btn_back_durability')));
+    await tester.pumpAndSettle();
+
+    // 6. DRM Code Vault: Render zero-text code canvas, scroll viewport, and switch source files
+    await tester.tap(find.byKey(const Key('nav_code_vault')));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(find.byType(SecureCodeView), findsOneWidget);
+    expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
+    await tester.drag(find.byKey(const Key('drm_dumb_canvas')), const Offset(0, -140));
+    await tester.pumpAndSettle();
+
+    // 7. Settings & Multi-Design System Shells: Dark Mode, Themes, Cupertino & Fluent UI
+    await tester.tap(find.byKey(const Key('open_settings_button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('theme_mode_dark')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('preset_forestEmerald')));
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.byKey(const Key('design_system_cupertino')));
+    await tester.tap(find.byKey(const Key('design_system_cupertino')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('cupertino_shell')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('open_settings_button')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('design_system_fluent')));
+    await tester.tap(find.byKey(const Key('design_system_fluent')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('fluent_shell')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('open_settings_button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('theme_mode_light')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('design_system_material')));
+    await tester.tap(find.byKey(const Key('design_system_material')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('material_shell')), findsOneWidget);
   });
 }

@@ -1,4 +1,6 @@
-import 'dart:io' show ProcessSignal, exit;
+import 'dart:async';
+import 'dart:convert' show jsonEncode;
+import 'dart:developer' as developer;
 import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -8,17 +10,84 @@ import 'src/rust/frb_generated.dart';
 import 'src/shells/cupertino_shell.dart';
 import 'src/shells/fluent_shell.dart';
 import 'src/shells/material_shell.dart';
+import 'src/utils/live_driver_walkthrough.dart';
+import 'src/utils/platform_io.dart';
 
 Future<void> main() async {
-  WidgetsFlutterBinding.ensureInitialized();
+  final binding = WidgetsFlutterBinding.ensureInitialized();
+  final firstFrameRendered = Completer<void>();
+  final bootErrors = <String>[];
+  S3NomiSession? activeSession;
+
+  // Register the Flutter Driver / integration_test VM service extension when
+  // launched directly via `flutter drive` (default target `lib/main.dart`,
+  // driver `test_driver/main_test.dart`) so VMServiceFlutterDriver connects
+  // and drives a full live end-to-end functional walkthrough on screen.
+  if (!kIsWeb &&
+      !kReleaseMode &&
+      !binding.runtimeType.toString().contains('IntegrationTestWidgetsFlutterBinding')) {
+    developer.registerExtension(
+      'ext.flutter.driver',
+      (String method, Map<String, String> parameters) async {
+        final String? command = parameters['command'];
+        switch (command) {
+          case 'get_health':
+            return developer.ServiceExtensionResponse.result(
+              jsonEncode(<String, Object?>{
+                'isError': false,
+                'response': <String, String>{'status': 'ok'},
+              }),
+            );
+          case 'request_data':
+            await firstFrameRendered.future;
+            final List<String> failures = await runLiveDriverWalkthrough(
+              session: activeSession!,
+              bootErrors: bootErrors,
+            );
+            final Map<String, Object?> report = failures.isEmpty
+                ? <String, Object?>{'result': 'true', 'failureDetails': <String>[]}
+                : <String, Object?>{
+                    'result': 'false',
+                    'failureDetails': failures
+                        .map(
+                          (msg) => jsonEncode(<String, String>{
+                            'methodName': 'live_driver_walkthrough',
+                            'details': msg,
+                          }),
+                        )
+                        .toList(),
+                  };
+            return developer.ServiceExtensionResponse.result(
+              jsonEncode(<String, Object?>{
+                'isError': false,
+                'response': <String, String>{'message': jsonEncode(report)},
+              }),
+            );
+          default:
+            return developer.ServiceExtensionResponse.result(
+              jsonEncode(<String, Object?>{
+                'isError': false,
+                'response': <String, String>{'status': 'ok'},
+              }),
+            );
+        }
+      },
+    );
+  }
 
   // Exhaustive framework and async error boundaries
   FlutterError.onError = (FlutterErrorDetails details) {
+    if (!firstFrameRendered.isCompleted) {
+      bootErrors.add(details.exceptionAsString());
+    }
     FlutterError.presentError(details);
     debugPrint('S3nomi App Global FlutterError: ${details.exceptionAsString()}');
   };
 
   PlatformDispatcher.instance.onError = (error, stack) {
+    if (!firstFrameRendered.isCompleted) {
+      bootErrors.add('$error\n$stack');
+    }
     debugPrint('S3nomi App Global Async Error: $error\n$stack');
     return true; // Prevents crash
   };
@@ -69,24 +138,19 @@ Future<void> main() async {
 
   await RustLib.init();
   final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+  activeSession = session;
 
   // Gracefully clean up database and shutdown server on process signals
   if (!kIsWeb) {
-    try {
-      ProcessSignal.sigint.watch().listen((_) {
-        session.shutdownAndCleanupServer();
-        exit(0);
-      });
-      ProcessSignal.sigterm.watch().listen((_) {
-        session.shutdownAndCleanupServer();
-        exit(0);
-      });
-    } catch (_) {
-      // Signals not supported in headless test runners
-    }
+    registerProcessSignalHandlers(session.shutdownAndCleanupServer);
   }
 
   runApp(S3nomiApp(session: session));
+  binding.addPostFrameCallback((_) {
+    if (!firstFrameRendered.isCompleted) {
+      firstFrameRendered.complete();
+    }
+  });
 }
 
 class S3nomiApp extends StatefulWidget {

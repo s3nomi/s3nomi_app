@@ -1012,20 +1012,18 @@ fn wire__crate__api__client__S3NomiSession_add_bucket_impl(
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                             flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                                &api_that, 0, true,
+                                &api_that, 0, false,
                             ),
                         ]);
                     for i in decode_indices_ {
                         match i {
-                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                             _ => unreachable!(),
                         }
                     }
-                    let mut api_that_guard = api_that_guard.unwrap();
-                    let output_ok = crate::api::client::S3nomiSession::add_bucket(
-                        &mut *api_that_guard,
-                        api_name,
-                    )?;
+                    let api_that_guard = api_that_guard.unwrap();
+                    let output_ok =
+                        crate::api::client::S3nomiSession::add_bucket(&*api_that_guard, api_name)?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -1064,19 +1062,19 @@ fn wire__crate__api__client__S3NomiSession_add_object_impl(
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                         flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                            &api_that, 0, true,
+                            &api_that, 0, false,
                         ),
                     ]);
                 for i in decode_indices_ {
                     match i {
-                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                         _ => unreachable!(),
                     }
                 }
-                let mut api_that_guard = api_that_guard.unwrap();
+                let api_that_guard = api_that_guard.unwrap();
                 let output_ok = Ok::<_, ()>({
                     crate::api::client::S3nomiSession::add_object_in_bucket(
-                        &mut *api_that_guard,
+                        &*api_that_guard,
                         api_item,
                         api_bucket,
                     );
@@ -1118,19 +1116,19 @@ fn wire__crate__api__client__S3NomiSession_apply_datamap_updates_impl(
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                         flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                            &api_that, 0, true,
+                            &api_that, 0, false,
                         ),
                     ]);
                 for i in decode_indices_ {
                     match i {
-                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                         _ => unreachable!(),
                     }
                 }
-                let mut api_that_guard = api_that_guard.unwrap();
+                let api_that_guard = api_that_guard.unwrap();
                 let output_ok =
                     Ok::<_, ()>(crate::api::client::S3nomiSession::apply_datamap_updates(
-                        &mut *api_that_guard,
+                        &*api_that_guard,
                         api_updates,
                     ))?;
                 std::result::Result::Ok(output_ok)
@@ -1169,19 +1167,19 @@ fn wire__crate__api__client__S3NomiSession_apply_gateway_snapshot_impl(
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                         flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                            &api_that, 0, true,
+                            &api_that, 0, false,
                         ),
                     ]);
                 for i in decode_indices_ {
                     match i {
-                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                         _ => unreachable!(),
                     }
                 }
-                let mut api_that_guard = api_that_guard.unwrap();
+                let api_that_guard = api_that_guard.unwrap();
                 let output_ok =
                     Ok::<_, ()>(crate::api::client::S3nomiSession::apply_gateway_snapshot(
-                        &mut *api_that_guard,
+                        &*api_that_guard,
                         api_snapshot,
                     ))?;
                 std::result::Result::Ok(output_ok)
@@ -1220,18 +1218,18 @@ fn wire__crate__api__client__S3NomiSession_apply_object_page_impl(
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                         flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                            &api_that, 0, true,
+                            &api_that, 0, false,
                         ),
                     ]);
                 for i in decode_indices_ {
                     match i {
-                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                         _ => unreachable!(),
                     }
                 }
-                let mut api_that_guard = api_that_guard.unwrap();
+                let api_that_guard = api_that_guard.unwrap();
                 let output_ok = Ok::<_, ()>(crate::api::client::S3nomiSession::apply_object_page(
-                    &mut *api_that_guard,
+                    &*api_that_guard,
                     api_page,
                 ))?;
                 std::result::Result::Ok(output_ok)
@@ -1269,18 +1267,18 @@ fn wire__crate__api__client__S3NomiSession_begin_object_sync_impl(
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                         flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                            &api_that, 0, true,
+                            &api_that, 0, false,
                         ),
                     ]);
                 for i in decode_indices_ {
                     match i {
-                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                         _ => unreachable!(),
                     }
                 }
-                let mut api_that_guard = api_that_guard.unwrap();
+                let api_that_guard = api_that_guard.unwrap();
                 let output_ok = Ok::<_, ()>({
-                    crate::api::client::S3nomiSession::begin_object_sync(&mut *api_that_guard);
+                    crate::api::client::S3nomiSession::begin_object_sync(&*api_that_guard);
                 })?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -1321,18 +1319,18 @@ fn wire__crate__api__client__S3NomiSession_create_folder_impl(
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                             flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                                &api_that, 0, true,
+                                &api_that, 0, false,
                             ),
                         ]);
                     for i in decode_indices_ {
                         match i {
-                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                             _ => unreachable!(),
                         }
                     }
-                    let mut api_that_guard = api_that_guard.unwrap();
+                    let api_that_guard = api_that_guard.unwrap();
                     let output_ok = crate::api::client::S3nomiSession::create_folder_in_bucket(
-                        &mut *api_that_guard,
+                        &*api_that_guard,
                         api_folder_path,
                         api_bucket,
                     )?;
@@ -1423,18 +1421,18 @@ fn wire__crate__api__client__S3NomiSession_delete_bucket_impl(
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                             flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                                &api_that, 0, true,
+                                &api_that, 0, false,
                             ),
                         ]);
                     for i in decode_indices_ {
                         match i {
-                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                             _ => unreachable!(),
                         }
                     }
-                    let mut api_that_guard = api_that_guard.unwrap();
+                    let api_that_guard = api_that_guard.unwrap();
                     let output_ok = crate::api::client::S3nomiSession::delete_bucket(
-                        &mut *api_that_guard,
+                        &*api_that_guard,
                         api_name,
                     )?;
                     std::result::Result::Ok(output_ok)
@@ -1477,18 +1475,18 @@ fn wire__crate__api__client__S3NomiSession_delete_folder_impl(
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                             flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                                &api_that, 0, true,
+                                &api_that, 0, false,
                             ),
                         ]);
                     for i in decode_indices_ {
                         match i {
-                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                             _ => unreachable!(),
                         }
                     }
-                    let mut api_that_guard = api_that_guard.unwrap();
+                    let api_that_guard = api_that_guard.unwrap();
                     let output_ok = crate::api::client::S3nomiSession::delete_folder_in_bucket(
-                        &mut *api_that_guard,
+                        &*api_that_guard,
                         api_folder_prefix,
                         api_bucket,
                     )?;
@@ -2014,19 +2012,19 @@ fn wire__crate__api__client__S3NomiSession_finish_object_sync_impl(
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                         flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                            &api_that, 0, true,
+                            &api_that, 0, false,
                         ),
                     ]);
                 for i in decode_indices_ {
                     match i {
-                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                         _ => unreachable!(),
                     }
                 }
-                let mut api_that_guard = api_that_guard.unwrap();
+                let api_that_guard = api_that_guard.unwrap();
                 let output_ok =
                     Ok::<_, ()>(crate::api::client::S3nomiSession::finish_object_sync(
-                        &mut *api_that_guard,
+                        &*api_that_guard,
                         api_complete,
                     ))?;
                 std::result::Result::Ok(output_ok)
@@ -2773,19 +2771,19 @@ fn wire__crate__api__client__S3NomiSession_remove_local_folder_impl(
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                         flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                            &api_that, 0, true,
+                            &api_that, 0, false,
                         ),
                     ]);
                 for i in decode_indices_ {
                     match i {
-                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                         _ => unreachable!(),
                     }
                 }
-                let mut api_that_guard = api_that_guard.unwrap();
+                let api_that_guard = api_that_guard.unwrap();
                 let output_ok = Ok::<_, ()>(
                     crate::api::client::S3nomiSession::remove_local_folder_in_bucket(
-                        &mut *api_that_guard,
+                        &*api_that_guard,
                         api_folder_prefix,
                         api_bucket,
                     ),
@@ -2827,19 +2825,19 @@ fn wire__crate__api__client__S3NomiSession_remove_local_objects_impl(
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                         flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                            &api_that, 0, true,
+                            &api_that, 0, false,
                         ),
                     ]);
                 for i in decode_indices_ {
                     match i {
-                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                         _ => unreachable!(),
                     }
                 }
-                let mut api_that_guard = api_that_guard.unwrap();
+                let api_that_guard = api_that_guard.unwrap();
                 let output_ok = Ok::<_, ()>(
                     crate::api::client::S3nomiSession::remove_local_objects_in_bucket(
-                        &mut *api_that_guard,
+                        &*api_that_guard,
                         api_keys,
                         api_bucket,
                     ),
@@ -2883,18 +2881,18 @@ fn wire__crate__api__client__S3NomiSession_remove_object_impl(
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                             flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                                &api_that, 0, true,
+                                &api_that, 0, false,
                             ),
                         ]);
                     for i in decode_indices_ {
                         match i {
-                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                             _ => unreachable!(),
                         }
                     }
-                    let mut api_that_guard = api_that_guard.unwrap();
+                    let api_that_guard = api_that_guard.unwrap();
                     let output_ok = crate::api::client::S3nomiSession::remove_object_in_bucket(
-                        &mut *api_that_guard,
+                        &*api_that_guard,
                         api_key,
                         api_bucket,
                     )?;
@@ -2986,18 +2984,18 @@ fn wire__crate__api__client__S3NomiSession_select_bucket_impl(
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                         flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                            &api_that, 0, true,
+                            &api_that, 0, false,
                         ),
                     ]);
                 for i in decode_indices_ {
                     match i {
-                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                         _ => unreachable!(),
                     }
                 }
-                let mut api_that_guard = api_that_guard.unwrap();
+                let api_that_guard = api_that_guard.unwrap();
                 let output_ok = Ok::<_, ()>(crate::api::client::S3nomiSession::select_bucket(
-                    &mut *api_that_guard,
+                    &*api_that_guard,
                     api_name,
                 ))?;
                 std::result::Result::Ok(output_ok)
@@ -3036,19 +3034,19 @@ fn wire__crate__api__client__S3NomiSession_set_color_preset_impl(
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                         flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                            &api_that, 0, true,
+                            &api_that, 0, false,
                         ),
                     ]);
                 for i in decode_indices_ {
                     match i {
-                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                         _ => unreachable!(),
                     }
                 }
-                let mut api_that_guard = api_that_guard.unwrap();
+                let api_that_guard = api_that_guard.unwrap();
                 let output_ok = Ok::<_, ()>({
                     crate::api::client::S3nomiSession::set_color_preset(
-                        &mut *api_that_guard,
+                        &*api_that_guard,
                         api_preset,
                     );
                 })?;
@@ -3088,19 +3086,19 @@ fn wire__crate__api__client__S3NomiSession_set_derived_key_impl(
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                         flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                            &api_that, 0, true,
+                            &api_that, 0, false,
                         ),
                     ]);
                 for i in decode_indices_ {
                     match i {
-                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                         _ => unreachable!(),
                     }
                 }
-                let mut api_that_guard = api_that_guard.unwrap();
+                let api_that_guard = api_that_guard.unwrap();
                 let output_ok = Ok::<_, ()>({
                     crate::api::client::S3nomiSession::set_derived_key(
-                        &mut *api_that_guard,
+                        &*api_that_guard,
                         api_derived_key,
                     );
                 })?;
@@ -3140,19 +3138,19 @@ fn wire__crate__api__client__S3NomiSession_set_design_system_impl(
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                         flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                            &api_that, 0, true,
+                            &api_that, 0, false,
                         ),
                     ]);
                 for i in decode_indices_ {
                     match i {
-                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                         _ => unreachable!(),
                     }
                 }
-                let mut api_that_guard = api_that_guard.unwrap();
+                let api_that_guard = api_that_guard.unwrap();
                 let output_ok = Ok::<_, ()>({
                     crate::api::client::S3nomiSession::set_design_system(
-                        &mut *api_that_guard,
+                        &*api_that_guard,
                         api_system,
                     );
                 })?;
@@ -3192,21 +3190,18 @@ fn wire__crate__api__client__S3NomiSession_set_fast_mode_impl(
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                         flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                            &api_that, 0, true,
+                            &api_that, 0, false,
                         ),
                     ]);
                 for i in decode_indices_ {
                     match i {
-                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                         _ => unreachable!(),
                     }
                 }
-                let mut api_that_guard = api_that_guard.unwrap();
+                let api_that_guard = api_that_guard.unwrap();
                 let output_ok = Ok::<_, ()>({
-                    crate::api::client::S3nomiSession::set_fast_mode(
-                        &mut *api_that_guard,
-                        api_enabled,
-                    );
+                    crate::api::client::S3nomiSession::set_fast_mode(&*api_that_guard, api_enabled);
                 })?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -3244,19 +3239,19 @@ fn wire__crate__api__client__S3NomiSession_set_metrics_token_impl(
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                         flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                            &api_that, 0, true,
+                            &api_that, 0, false,
                         ),
                     ]);
                 for i in decode_indices_ {
                     match i {
-                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                         _ => unreachable!(),
                     }
                 }
-                let mut api_that_guard = api_that_guard.unwrap();
+                let api_that_guard = api_that_guard.unwrap();
                 let output_ok = Ok::<_, ()>({
                     crate::api::client::S3nomiSession::set_metrics_token(
-                        &mut *api_that_guard,
+                        &*api_that_guard,
                         api_token,
                     );
                 })?;
@@ -3297,19 +3292,19 @@ fn wire__crate__api__client__S3NomiSession_set_screen_layout_preference_impl(
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                         flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                            &api_that, 0, true,
+                            &api_that, 0, false,
                         ),
                     ]);
                 for i in decode_indices_ {
                     match i {
-                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                         _ => unreachable!(),
                     }
                 }
-                let mut api_that_guard = api_that_guard.unwrap();
+                let api_that_guard = api_that_guard.unwrap();
                 let output_ok = Ok::<_, ()>({
                     crate::api::client::S3nomiSession::set_screen_layout_preference(
-                        &mut *api_that_guard,
+                        &*api_that_guard,
                         api_pref,
                     );
                 })?;
@@ -3350,19 +3345,19 @@ fn wire__crate__api__client__S3NomiSession_set_spawned_server_impl(
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                         flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                            &api_that, 0, true,
+                            &api_that, 0, false,
                         ),
                     ]);
                 for i in decode_indices_ {
                     match i {
-                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                         _ => unreachable!(),
                     }
                 }
-                let mut api_that_guard = api_that_guard.unwrap();
+                let api_that_guard = api_that_guard.unwrap();
                 let output_ok = Ok::<_, ()>({
                     crate::api::client::S3nomiSession::set_spawned_server(
-                        &mut *api_that_guard,
+                        &*api_that_guard,
                         api_server,
                     );
                 })?;
@@ -3402,21 +3397,18 @@ fn wire__crate__api__client__S3NomiSession_set_theme_mode_impl(
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                         flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                            &api_that, 0, true,
+                            &api_that, 0, false,
                         ),
                     ]);
                 for i in decode_indices_ {
                     match i {
-                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                         _ => unreachable!(),
                     }
                 }
-                let mut api_that_guard = api_that_guard.unwrap();
+                let api_that_guard = api_that_guard.unwrap();
                 let output_ok = Ok::<_, ()>({
-                    crate::api::client::S3nomiSession::set_theme_mode(
-                        &mut *api_that_guard,
-                        api_mode,
-                    );
+                    crate::api::client::S3nomiSession::set_theme_mode(&*api_that_guard, api_mode);
                 })?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -3453,19 +3445,19 @@ fn wire__crate__api__client__S3NomiSession_shutdown_and_cleanup_server_impl(
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                         flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                            &api_that, 0, true,
+                            &api_that, 0, false,
                         ),
                     ]);
                 for i in decode_indices_ {
                     match i {
-                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                         _ => unreachable!(),
                     }
                 }
-                let mut api_that_guard = api_that_guard.unwrap();
+                let api_that_guard = api_that_guard.unwrap();
                 let output_ok = Ok::<_, ()>(
                     crate::api::client::S3nomiSession::shutdown_and_cleanup_server(
-                        &mut *api_that_guard,
+                        &*api_that_guard,
                     ),
                 )?;
                 std::result::Result::Ok(output_ok)
@@ -3504,21 +3496,18 @@ fn wire__crate__api__client__S3NomiSession_update_config_impl(
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                         flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                            &api_that, 0, true,
+                            &api_that, 0, false,
                         ),
                     ]);
                 for i in decode_indices_ {
                     match i {
-                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                         _ => unreachable!(),
                     }
                 }
-                let mut api_that_guard = api_that_guard.unwrap();
+                let api_that_guard = api_that_guard.unwrap();
                 let output_ok = Ok::<_, ()>({
-                    crate::api::client::S3nomiSession::update_config(
-                        &mut *api_that_guard,
-                        api_config,
-                    );
+                    crate::api::client::S3nomiSession::update_config(&*api_that_guard, api_config);
                 })?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -3560,19 +3549,19 @@ fn wire__crate__api__client__S3NomiSession_upload_file_from_path_impl(
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                             flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                                &api_that, 0, true,
+                                &api_that, 0, false,
                             ),
                         ]);
                     for i in decode_indices_ {
                         match i {
-                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                             _ => unreachable!(),
                         }
                     }
-                    let mut api_that_guard = api_that_guard.unwrap();
+                    let api_that_guard = api_that_guard.unwrap();
                     let output_ok =
                         crate::api::client::S3nomiSession::upload_file_from_path_in_bucket(
-                            &mut *api_that_guard,
+                            &*api_that_guard,
                             api_key,
                             api_file_path,
                             api_bucket,
@@ -3619,19 +3608,19 @@ fn wire__crate__api__client__S3NomiSession_upload_file_from_path_mode_impl(
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                             flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                                &api_that, 0, true,
+                                &api_that, 0, false,
                             ),
                         ]);
                     for i in decode_indices_ {
                         match i {
-                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                             _ => unreachable!(),
                         }
                     }
-                    let mut api_that_guard = api_that_guard.unwrap();
+                    let api_that_guard = api_that_guard.unwrap();
                     let output_ok =
                         crate::api::client::S3nomiSession::upload_file_from_path_mode_in_bucket(
-                            &mut *api_that_guard,
+                            &*api_that_guard,
                             api_key,
                             api_file_path,
                             api_is_sync,
@@ -3678,18 +3667,18 @@ fn wire__crate__api__client__S3NomiSession_upload_object_impl(
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                             flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                                &api_that, 0, true,
+                                &api_that, 0, false,
                             ),
                         ]);
                     for i in decode_indices_ {
                         match i {
-                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                             _ => unreachable!(),
                         }
                     }
-                    let mut api_that_guard = api_that_guard.unwrap();
+                    let api_that_guard = api_that_guard.unwrap();
                     let output_ok = crate::api::client::S3nomiSession::upload_object_in_bucket(
-                        &mut *api_that_guard,
+                        &*api_that_guard,
                         api_key,
                         api_raw_bytes,
                         api_bucket,
@@ -3736,19 +3725,19 @@ fn wire__crate__api__client__S3NomiSession_upload_object_mode_impl(
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                             flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                                &api_that, 0, true,
+                                &api_that, 0, false,
                             ),
                         ]);
                     for i in decode_indices_ {
                         match i {
-                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                             _ => unreachable!(),
                         }
                     }
-                    let mut api_that_guard = api_that_guard.unwrap();
+                    let api_that_guard = api_that_guard.unwrap();
                     let output_ok =
                         crate::api::client::S3nomiSession::upload_object_mode_in_bucket(
-                            &mut *api_that_guard,
+                            &*api_that_guard,
                             api_key,
                             api_raw_bytes,
                             api_is_sync,
@@ -3795,19 +3784,19 @@ fn wire__crate__api__client__S3NomiSession_upload_object_sync_impl(
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                             flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                                &api_that, 0, true,
+                                &api_that, 0, false,
                             ),
                         ]);
                     for i in decode_indices_ {
                         match i {
-                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                             _ => unreachable!(),
                         }
                     }
-                    let mut api_that_guard = api_that_guard.unwrap();
+                    let api_that_guard = api_that_guard.unwrap();
                     let output_ok =
                         crate::api::client::S3nomiSession::upload_object_sync_in_bucket(
-                            &mut *api_that_guard,
+                            &*api_that_guard,
                             api_key,
                             api_raw_bytes,
                             api_bucket,
@@ -3856,7 +3845,7 @@ fn wire__crate__api__client__S3NomiSession_upload_payload_impl(
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                             flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                                &api_that, 0, true,
+                                &api_that, 0, false,
                             ),
                             flutter_rust_bridge::for_generated::LockableOrderInfo::new(
                                 &api_payload,
@@ -3866,15 +3855,15 @@ fn wire__crate__api__client__S3NomiSession_upload_payload_impl(
                         ]);
                     for i in decode_indices_ {
                         match i {
-                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                             1 => api_payload_guard = Some(api_payload.lockable_decode_sync_ref()),
                             _ => unreachable!(),
                         }
                     }
-                    let mut api_that_guard = api_that_guard.unwrap();
+                    let api_that_guard = api_that_guard.unwrap();
                     let api_payload_guard = api_payload_guard.unwrap();
                     let output_ok = crate::api::client::S3nomiSession::upload_payload_in_bucket(
-                        &mut *api_that_guard,
+                        &*api_that_guard,
                         api_key,
                         &*api_payload_guard,
                         api_bucket,
@@ -3924,7 +3913,7 @@ fn wire__crate__api__client__S3NomiSession_upload_payload_mode_impl(
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                             flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                                &api_that, 0, true,
+                                &api_that, 0, false,
                             ),
                             flutter_rust_bridge::for_generated::LockableOrderInfo::new(
                                 &api_payload,
@@ -3934,16 +3923,16 @@ fn wire__crate__api__client__S3NomiSession_upload_payload_mode_impl(
                         ]);
                     for i in decode_indices_ {
                         match i {
-                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                             1 => api_payload_guard = Some(api_payload.lockable_decode_sync_ref()),
                             _ => unreachable!(),
                         }
                     }
-                    let mut api_that_guard = api_that_guard.unwrap();
+                    let api_that_guard = api_that_guard.unwrap();
                     let api_payload_guard = api_payload_guard.unwrap();
                     let output_ok =
                         crate::api::client::S3nomiSession::upload_payload_mode_in_bucket(
-                            &mut *api_that_guard,
+                            &*api_that_guard,
                             api_key,
                             &*api_payload_guard,
                             api_is_sync,
@@ -3987,19 +3976,18 @@ fn wire__crate__api__client__S3NomiSession_verify_and_connect_impl(
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
                             flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                                &api_that, 0, true,
+                                &api_that, 0, false,
                             ),
                         ]);
                     for i in decode_indices_ {
                         match i {
-                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
                             _ => unreachable!(),
                         }
                     }
-                    let mut api_that_guard = api_that_guard.unwrap();
-                    let output_ok = crate::api::client::S3nomiSession::verify_and_connect(
-                        &mut *api_that_guard,
-                    )?;
+                    let api_that_guard = api_that_guard.unwrap();
+                    let output_ok =
+                        crate::api::client::S3nomiSession::verify_and_connect(&*api_that_guard)?;
                     std::result::Result::Ok(output_ok)
                 })())
             }

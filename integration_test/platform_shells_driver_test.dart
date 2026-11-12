@@ -5,10 +5,11 @@ import 'package:s3nomi_app/main.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/views/secure_code_view.dart';
-import '../test/test_helpers/s3nomi_fixture.dart';
+import 'test_helpers/s3nomi_fixture.dart';
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
   late S3nomiTestFixture fixture;
 
   setUpAll(() async {
@@ -35,13 +36,10 @@ void main() {
 
   group('Platform Shells Comprehensive Driver Coverage Matrix', () {
     testWidgets('Exercise all UI branches across Material, Cupertino, and Fluent shells', (tester) async {
-      tester.view.physicalSize = const Size(1280, 800);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(() {
-        tester.view.resetPhysicalSize();
-        tester.view.resetDevicePixelRatio();
+      await binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() async {
+        await binding.setSurfaceSize(null);
       });
-
       final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
       await tester.pumpWidget(S3nomiApp(session: session));
       await tester.pumpAndSettle();

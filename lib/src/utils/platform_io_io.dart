@@ -1,0 +1,137 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+int toPlatformInt64(int value) => value;
+
+bool isFlutterTestEnvironment() =>
+    Platform.environment.containsKey('FLUTTER_TEST');
+
+void logStderr(String message) {
+  try {
+    stderr.writeln(message);
+  } catch (_) {}
+}
+
+void registerProcessSignalHandlers(void Function() onShutdown) {
+  try {
+    ProcessSignal.sigint.watch().listen((_) {
+      onShutdown();
+      exit(0);
+    });
+    ProcessSignal.sigterm.watch().listen((_) {
+      onShutdown();
+      exit(0);
+    });
+  } catch (_) {
+    // Signals not supported in headless test runners
+  }
+}
+
+bool localFileExistsSync(String path) {
+  if (path.isEmpty) return false;
+  try {
+    return File(path).existsSync();
+  } catch (_) {
+    return false;
+  }
+}
+
+int localFileLengthSync(String path) {
+  if (path.isEmpty) return 0;
+  try {
+    return File(path).lengthSync();
+  } catch (_) {
+    return 0;
+  }
+}
+
+String readLocalFileStringSync(String path) {
+  return File(path).readAsStringSync();
+}
+
+Uint8List readLocalFileBytesSync(String path) {
+  return File(path).readAsBytesSync();
+}
+
+void writeLocalFileStringSync(String path, String content) {
+  createLocalParentDirectorySync(path);
+  File(path).writeAsStringSync(content);
+}
+
+void writeLocalFileBytesSync(String path, Uint8List bytes) {
+  createLocalParentDirectorySync(path);
+  File(path).writeAsBytesSync(bytes);
+}
+
+void deleteLocalFileSync(String path) {
+  if (path.isEmpty) return;
+  try {
+    final f = File(path);
+    if (f.existsSync()) {
+      f.deleteSync();
+    }
+  } catch (_) {}
+}
+
+bool localDirectoryExistsSync(String path) {
+  if (path.isEmpty) return false;
+  try {
+    return Directory(path).existsSync();
+  } catch (_) {
+    return false;
+  }
+}
+
+Future<bool> localDirectoryExists(String path) async {
+  if (path.isEmpty) return false;
+  try {
+    return await Directory(path).exists();
+  } catch (_) {
+    return false;
+  }
+}
+
+String localDirectoryLeafName(String path, {String fallback = 'folder'}) {
+  if (path.isEmpty) return fallback;
+  try {
+    final segs =
+        Directory(path).uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    return segs.isNotEmpty ? segs.last : fallback;
+  } catch (_) {
+    final segs =
+        path.split(RegExp(r'[/\\]')).where((s) => s.isNotEmpty).toList();
+    return segs.isNotEmpty ? segs.last : fallback;
+  }
+}
+
+void createLocalDirectorySync(String path) {
+  if (path.isEmpty) return;
+  final dir = Directory(path);
+  if (!dir.existsSync()) {
+    dir.createSync(recursive: true);
+  }
+}
+
+void deleteLocalDirectorySync(String path) {
+  if (path.isEmpty) return;
+  try {
+    final dir = Directory(path);
+    if (dir.existsSync()) {
+      dir.deleteSync(recursive: true);
+    }
+  } catch (_) {}
+}
+
+void createLocalParentDirectorySync(String filePath) {
+  if (filePath.isEmpty) return;
+  final parent = File(filePath).parent;
+  if (!parent.existsSync()) {
+    parent.createSync(recursive: true);
+  }
+}
+
+void createLocalSymlinkSync(String linkPath, String targetPath) {
+  Link(linkPath).createSync(targetPath);
+}
+
+void clearLocalSymlinksSync() {}

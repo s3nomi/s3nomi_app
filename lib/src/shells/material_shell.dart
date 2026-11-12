@@ -106,10 +106,12 @@ class _MaterialShellState extends State<MaterialShell> {
       themeMode: flutterThemeMode,
       theme: ThemeColors.buildMaterialTheme(presetDetails, Brightness.light),
       darkTheme: ThemeColors.buildMaterialTheme(presetDetails, Brightness.dark),
-      home: Builder(
-        builder: (homeContext) {
+      home: LayoutBuilder(
+        builder: (homeContext, constraints) {
           final l10n = homeContext.l10n;
-          final screenWidth = MediaQuery.of(homeContext).size.width;
+          final screenWidth = constraints.maxWidth.isFinite
+              ? constraints.maxWidth
+              : MediaQuery.of(homeContext).size.width;
           final screenMode = widget.session.resolveScreenLayout(widthDp: screenWidth);
           final isDesktop = screenMode == AppScreenMode.desktopTablet;
           final activeNavIndex = _inspectingItem != null ? 1 : _currentIndex;

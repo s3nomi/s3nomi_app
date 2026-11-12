@@ -4,10 +4,11 @@ import 'package:integration_test/integration_test.dart';
 import 'package:s3nomi_app/main.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
-import '../test/test_helpers/mock_s3_server.dart';
+import 'test_helpers/mock_s3_server.dart';
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
   late MockS3Server mockServer;
 
   setUpAll(() async {
@@ -21,11 +22,9 @@ void main() {
 
   group('Themes, Dark Mode & Responsive Layout Driver Tests', () {
     testWidgets('Exercise Preset Themes, Dark Mode, and Responsive Screen Breakpoints', (tester) async {
-      tester.view.physicalSize = const Size(1280, 800);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(() {
-        tester.view.resetPhysicalSize();
-        tester.view.resetDevicePixelRatio();
+      await binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() async {
+        await binding.setSurfaceSize(null);
       });
 
       final session = S3NomiSession(config: mockServer.config());
@@ -153,14 +152,14 @@ void main() {
       await tester.tap(closeBtn3);
       await tester.pumpAndSettle();
 
-      // Test automatic breakpoint resizing: resize window to 600x800
-      tester.view.physicalSize = const Size(600, 800);
+      // Test automatic breakpoint resizing: resize logical surface to 600x800
+      await binding.setSurfaceSize(const Size(600, 800));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('app_navigation_bar')), findsOneWidget);
       expect(find.byKey(const Key('app_navigation_rail')), findsNothing);
 
-      // Resize window back to 1280x800
-      tester.view.physicalSize = const Size(1280, 800);
+      // Restore surface back to full native window (1280w)
+      await binding.setSurfaceSize(const Size(1280, 800));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('app_navigation_rail')), findsOneWidget);
       expect(find.byKey(const Key('app_navigation_bar')), findsNothing);

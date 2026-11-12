@@ -9,9 +9,10 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'payload.dart';
 
-// These functions are ignored because they are not marked as `pub`: `adjust_local_quota_delta`, `apply_metrics_status`, `collect_datamap_updates_via_head`, `collect_datamap_updates`, `effective_metrics_token`, `extract_embedded_ipv4`, `extract_metric_val`, `extract_tenant_metric_bytes`, `extract_tenant_quota_bytes`, `fetch_metrics_into_snapshot`, `http_client`, `is_committed_datamap`, `is_pid_alive`, `local_multi_bucket_used_bytes`, `normalize_folder_prefix`, `normalize_manifest_datamap`, `parse_and_validate_endpoint`, `pid_uses_run_dir`, `prepare_and_canonicalize_download_target`, `require_http_client`, `stream_gateway_objects_inner`, `switch_active_bucket`, `terminate_existing_server_for_dir`, `upload_payload_internal`, `validate_endpoint_domain`, `validate_endpoint_ip`, `validate_endpoint_ipv4`, `validate_endpoint_ipv6`, `verify_no_symlink_components`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `drop`, `drop`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `zeroize`, `zeroize`, `zeroize`, `zeroize`
-// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `delete_objects_batch`, `fetch_gateway_snapshot`, `find_s3nomi_binary`, `remove_object_by_key`, `sync_from_gateway`, `update_pending_datamaps`
+// These functions are ignored because they are not marked as `pub`: `adjust_local_quota_delta`, `apply_metrics_status`, `collect_datamap_updates_via_head`, `collect_datamap_updates`, `collect_descendant_pids`, `effective_metrics_token`, `extract_embedded_ipv4`, `extract_metric_val`, `extract_tenant_metric_bytes`, `extract_tenant_quota_bytes`, `for_each_gateway_object_page`, `is_committed_datamap`, `is_pid_alive`, `local_multi_bucket_used_bytes`, `normalize_folder_prefix`, `normalize_manifest_datamap`, `parse_and_validate_endpoint`, `pid_uses_run_dir`, `prepare_and_canonicalize_download_target`, `read_inner`, `require_http_client`, `send_unix_signal`, `single_pid_uses_run_dir`, `stream_gateway_objects_inner`, `switch_active_bucket`, `terminate_existing_server_for_dir`, `upload_payload_internal`, `validate_endpoint_domain`, `validate_endpoint_ip`, `validate_endpoint_ipv4`, `validate_endpoint_ipv6`, `verify_no_symlink_components`, `write_inner`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `S3nomiSessionInner`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `drop`, `drop`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `zeroize`, `zeroize`, `zeroize`, `zeroize`, `zeroize`
+// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `delete_objects_batch`, `find_s3nomi_binary`, `remove_object_by_key`, `sync_from_gateway`, `update_pending_datamaps`
 
 void validateEndpoint({required String endpoint}) =>
     RustLib.instance.api.crateApiClientValidateEndpoint(endpoint: endpoint);
@@ -187,8 +188,9 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// without exposing the cleartext passphrase to Dart.
   void encryptPayloadEnvelope({required S3NomiPayload payload});
 
-  /// Network phase for everything except the object catalog (buckets + pending
-  /// datamap updates). Pair with `stream_gateway_objects` for the listing.
+  /// Network phase for gateway metadata (`list_buckets` and `/metrics` only).
+  /// Pair with `stream_gateway_objects` for paginated object listing and
+  /// `fetch_pending_datamaps` for datamap resolution.
   Future<GatewaySnapshot> fetchGatewayMetadata();
 
   /// Network phase: HEADs every object lacking a real datamap. Takes `&self` so

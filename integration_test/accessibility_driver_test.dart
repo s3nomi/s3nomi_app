@@ -8,10 +8,11 @@ import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
+import 'package:s3nomi_app/src/utils/platform_io.dart';
 import 'package:s3nomi_app/src/utils/theme_colors.dart';
 import 'package:s3nomi_app/src/views/durability_inspector_view.dart';
 import 'package:s3nomi_app/src/views/settings_view.dart';
-import '../test/test_helpers/mock_s3_server.dart';
+import 'test_helpers/mock_s3_server.dart';
 
 double _wcagContrastRatio(Color fg, Color bg) {
   final l1 = fg.computeLuminance();
@@ -22,7 +23,8 @@ double _wcagContrastRatio(Color fg, Color bg) {
 }
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
 
   late MockS3Server mockServer;
 
@@ -38,18 +40,17 @@ void main() {
   group('Accessibility & WCAG Compliance Driver Tests', () {
     late S3NomiSession session;
 
-    setUp(() {
+    setUp(() async {
+      await binding.setSurfaceSize(const Size(1280, 900));
       session = S3NomiSession(config: mockServer.config());
+    });
+
+    tearDown(() async {
+      await binding.setSurfaceSize(null);
     });
 
     testWidgets('1. Semantics Tree: ConnectionView headers, inputs, and touch targets >= 48dp', (tester) async {
       final handle = tester.ensureSemantics();
-      tester.view.physicalSize = const Size(1280, 900);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(() {
-        tester.view.resetPhysicalSize();
-        tester.view.resetDevicePixelRatio();
-      });
 
       final theme = ThemeColors.buildMaterialTheme(
         getPresetDetails(preset: AppColorPreset.oceanBlue),
@@ -103,19 +104,13 @@ void main() {
 
     testWidgets('2. Semantics Tree: BucketExplorerView quota and actions', (tester) async {
       final handle = tester.ensureSemantics();
-      tester.view.physicalSize = const Size(1280, 900);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(() {
-        tester.view.resetPhysicalSize();
-        tester.view.resetDevicePixelRatio();
-      });
 
       mockServer.seedObject(
         session,
         ObjectMetadata(
           key: 'payroll_records.enc',
           sizeBytes: BigInt.from(1024 * 1024),
-          lastModifiedEpochMs: 1775800000000,
+          lastModifiedEpochMs: toPlatformInt64(1775800000000),
           dataMap: 'autonomi://{"chunks":["abc123hash"]}',
           batchOffset: BigInt.from(512),
           fileLength: BigInt.from(1024 * 1024),
@@ -165,17 +160,11 @@ void main() {
 
     testWidgets('3. Semantics Tree: DurabilityInspectorView back button and coordinate cards', (tester) async {
       final handle = tester.ensureSemantics();
-      tester.view.physicalSize = const Size(1280, 900);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(() {
-        tester.view.resetPhysicalSize();
-        tester.view.resetDevicePixelRatio();
-      });
 
       final item = ObjectMetadata(
         key: 'medical_record.enc',
         sizeBytes: BigInt.from(2048),
-        lastModifiedEpochMs: 1775800000000,
+        lastModifiedEpochMs: toPlatformInt64(1775800000000),
         dataMap: 'autonomi://{"chunks":["med999xyz"]}',
         batchOffset: BigInt.from(128),
         fileLength: BigInt.from(2048),
@@ -207,7 +196,7 @@ void main() {
       final spooledItem = ObjectMetadata(
         key: 'spooled_record.enc',
         sizeBytes: BigInt.from(2048),
-        lastModifiedEpochMs: 1775800000000,
+        lastModifiedEpochMs: toPlatformInt64(1775800000000),
         dataMap: 'spooled',
         batchOffset: BigInt.zero,
         fileLength: BigInt.from(2048),
@@ -253,13 +242,9 @@ void main() {
     });
 
     testWidgets('4. Dynamic Scaling (2.0x Text Scale) with Zero Overflows', (tester) async {
-      tester.view.physicalSize = const Size(1024, 768);
-      tester.view.devicePixelRatio = 1.0;
       tester.platformDispatcher.textScaleFactorTestValue = 2.0;
 
       addTearDown(() {
-        tester.view.resetPhysicalSize();
-        tester.view.resetDevicePixelRatio();
         tester.platformDispatcher.clearTextScaleFactorTestValue();
       });
 
@@ -300,13 +285,6 @@ void main() {
     });
 
     testWidgets('5. WCAG AAA Contrast: Spooled badge in StorageExplorerView matches DurabilityInspectorView in Light and Dark Mode', (tester) async {
-      tester.view.physicalSize = const Size(1280, 900);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(() {
-        tester.view.resetPhysicalSize();
-        tester.view.resetDevicePixelRatio();
-      });
-
       final spooledSession = S3NomiSession(
         config: mockServer.config(bucket: 'driver-contrast-bucket'),
       );
@@ -315,7 +293,7 @@ void main() {
         ObjectMetadata(
           key: 'spooled_audit.enc',
           sizeBytes: BigInt.from(4096),
-          lastModifiedEpochMs: 1775800000000,
+          lastModifiedEpochMs: toPlatformInt64(1775800000000),
           dataMap: 'spooled',
           batchOffset: BigInt.zero,
           fileLength: BigInt.from(4096),
@@ -402,13 +380,6 @@ void main() {
     });
 
     testWidgets('6. Focus Restoration & Keyboard Shortcuts in StorageExplorerView', (tester) async {
-      tester.view.physicalSize = const Size(1280, 900);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(() {
-        tester.view.resetPhysicalSize();
-        tester.view.resetDevicePixelRatio();
-      });
-
       final focusSession = S3NomiSession(
         config: mockServer.config(bucket: 'driver-focus-bucket'),
       );
@@ -417,7 +388,7 @@ void main() {
         ObjectMetadata(
           key: 'docs/manual.pdf',
           sizeBytes: BigInt.from(1024),
-          lastModifiedEpochMs: 1775800000000,
+          lastModifiedEpochMs: toPlatformInt64(1775800000000),
           dataMap: 'autonomi://{"chunks":["doc1"]}',
           batchOffset: BigInt.zero,
           fileLength: BigInt.from(1024),
@@ -428,7 +399,7 @@ void main() {
         ObjectMetadata(
           key: 'audit_root.enc',
           sizeBytes: BigInt.from(2048),
-          lastModifiedEpochMs: 1775800000000,
+          lastModifiedEpochMs: toPlatformInt64(1775800000000),
           dataMap: 'autonomi://{"chunks":["aud1"]}',
           batchOffset: BigInt.zero,
           fileLength: BigInt.from(2048),
@@ -504,7 +475,7 @@ void main() {
         ObjectMetadata(
           key: 'f5_driver.txt',
           sizeBytes: BigInt.from(128),
-          lastModifiedEpochMs: 1775800000000,
+          lastModifiedEpochMs: toPlatformInt64(1775800000000),
           dataMap: 'autonomi://{"chunks":["f5d"]}',
           batchOffset: BigInt.zero,
           fileLength: BigInt.from(128),

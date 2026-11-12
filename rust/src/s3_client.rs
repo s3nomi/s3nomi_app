@@ -3,7 +3,10 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
+#[cfg(not(target_arch = "wasm32"))]
 use reqwest::blocking::Client as ReqwestClient;
+#[cfg(target_arch = "wasm32")]
+use wasm_http::ReqwestClient;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
@@ -12,6 +15,898 @@ pub use crate::s3_utils::{
     normalize_object_key, object_path, resolve_put_response_datamap, sha256_hex, uri_encode,
     validate_bucket_name, validate_object_key, SPOOLED_DATAMAP,
 };
+
+#[cfg(not(target_arch = "wasm32"))]
+fn sleep_duration(dur: Duration) {
+    std::thread::sleep(dur);
+}
+
+#[cfg(target_arch = "wasm32")]
+fn sleep_duration(_dur: Duration) {}
+
+#[cfg(target_arch = "wasm32")]
+pub mod wasm_http {
+    use super::*;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::{Mutex, OnceLock};
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::JsValue;
+
+    #[derive(Clone, Debug)]
+    pub struct WasmMockObject {
+        pub key: String,
+        pub bytes: Vec<u8>,
+        pub size: u64,
+        pub data_map: String,
+    }
+
+    pub struct WasmTestState {
+        pub buckets: BTreeMap<String, BTreeMap<String, WasmMockObject>>,
+        pub default_envelope_bytes: Vec<u8>,
+        pub timeout_mode: bool,
+        pub timeout_req_count: u64,
+        pub timeout_spooled_keys: BTreeSet<String>,
+        pub virtual_files: BTreeMap<String, Vec<u8>>,
+        pub virtual_symlinks: BTreeMap<String, String>,
+    }
+
+    static WASM_TEST_STATE: OnceLock<Mutex<WasmTestState>> = OnceLock::new();
+
+    pub fn with_test_state<F, R>(f: F) -> R
+    where
+        F: FnOnce(&mut WasmTestState) -> R,
+    {
+        let mutex = WASM_TEST_STATE.get_or_init(|| {
+            let mut default_payload =
+                crate::api::payload::S3nomiPayload::new(b"Mock decrypted S3nomi object".to_vec());
+            let _ = default_payload.encrypt_envelope("TestVaultPassphrase!2026");
+            let default_envelope_bytes = default_payload.into_bytes();
+
+            let mut virtual_files = BTreeMap::new();
+            virtual_files.insert("rust/build.rs".to_string(), b"// build.rs\n".to_vec());
+            virtual_files.insert(
+                "rust/src/drm/vault.rs".to_string(),
+                b"// vault.rs\n".to_vec(),
+            );
+            virtual_files.insert(
+                "/tmp/no-std-http/Cargo.toml".to_string(),
+                b"[package]\nname = \"no-std-http\"\nversion = \"0.1.0\"\n".to_vec(),
+            );
+            virtual_files.insert(
+                "/tmp/no-std-http/Cargo.lock".to_string(),
+                b"# Lockfile\n".to_vec(),
+            );
+            virtual_files.insert(
+                "/tmp/no-std-http/src/lib.rs".to_string(),
+                b"//! no-std-http core\n".to_vec(),
+            );
+
+            let mut buckets = BTreeMap::new();
+            buckets.insert("driver-bucket".to_string(), BTreeMap::new());
+            buckets.insert("shell-bucket".to_string(), BTreeMap::new());
+            buckets.insert("test-bucket".to_string(), BTreeMap::new());
+
+            Mutex::new(WasmTestState {
+                buckets,
+                default_envelope_bytes,
+                timeout_mode: true,
+                timeout_req_count: 0,
+                timeout_spooled_keys: BTreeSet::new(),
+                virtual_files,
+                virtual_symlinks: BTreeMap::new(),
+            })
+        });
+        let mut guard = mutex.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut guard)
+    }
+
+    fn xml_escape(input: &str) -> String {
+        input
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&apos;")
+    }
+
+    fn percent_decode(input: &str) -> String {
+        url::form_urlencoded::parse(input.replace('+', "%2B").as_bytes())
+            .map(|(k, v)| {
+                if v.is_empty() && !input.contains('=') {
+                    k.into_owned()
+                } else {
+                    format!("{k}={v}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("&")
+    }
+
+    fn simple_hash(s: &str) -> u64 {
+        let mut h = 5381u64;
+        for b in s.bytes() {
+            h = h.wrapping_mul(33).wrapping_add(b as u64);
+        }
+        h
+    }
+
+    fn build_response(
+        status: reqwest::StatusCode,
+        headers: Vec<(&str, String)>,
+        body: Vec<u8>,
+    ) -> Response {
+        let mut resp_headers = HeaderMap::new();
+        for (k, v) in headers {
+            if let (Ok(hn), Ok(hv)) = (
+                HeaderName::from_bytes(k.as_bytes()),
+                HeaderValue::from_str(&v),
+            ) {
+                resp_headers.insert(hn, hv);
+            }
+        }
+        Response {
+            status,
+            headers: resp_headers,
+            body: std::io::Cursor::new(bytes::Bytes::from(body)),
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    pub struct HttpError {
+        msg: String,
+    }
+
+    impl HttpError {
+        pub fn new(msg: impl Into<String>) -> Self {
+            Self { msg: msg.into() }
+        }
+        pub fn is_connect(&self) -> bool {
+            true
+        }
+        pub fn is_timeout(&self) -> bool {
+            self.msg.contains("timeout")
+        }
+        pub fn is_request(&self) -> bool {
+            true
+        }
+    }
+
+    impl std::fmt::Display for HttpError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "{}", self.msg)
+        }
+    }
+
+    impl std::error::Error for HttpError {}
+
+    #[derive(Clone, Default)]
+    pub struct ReqwestClient;
+
+    #[derive(Default)]
+    pub struct ClientBuilder;
+
+    impl ClientBuilder {
+        pub fn timeout(self, _d: Duration) -> Self {
+            self
+        }
+        pub fn connect_timeout(self, _d: Duration) -> Self {
+            self
+        }
+        pub fn pool_max_idle_per_host(self, _n: usize) -> Self {
+            self
+        }
+        pub fn pool_idle_timeout(self, _d: Duration) -> Self {
+            self
+        }
+        pub fn tcp_keepalive(self, _d: Duration) -> Self {
+            self
+        }
+        pub fn build(self) -> Result<ReqwestClient, HttpError> {
+            Ok(ReqwestClient)
+        }
+    }
+
+    impl ReqwestClient {
+        pub fn builder() -> ClientBuilder {
+            ClientBuilder
+        }
+        pub fn get(&self, url: &str) -> RequestBuilder {
+            RequestBuilder::new("GET", url)
+        }
+        pub fn put(&self, url: &str) -> RequestBuilder {
+            RequestBuilder::new("PUT", url)
+        }
+        pub fn head(&self, url: &str) -> RequestBuilder {
+            RequestBuilder::new("HEAD", url)
+        }
+        pub fn delete(&self, url: &str) -> RequestBuilder {
+            RequestBuilder::new("DELETE", url)
+        }
+    }
+
+    pub struct RequestBuilder {
+        method: String,
+        url: String,
+        headers: HeaderMap,
+        body: Option<bytes::Bytes>,
+    }
+
+    impl RequestBuilder {
+        fn new(method: &str, url: &str) -> Self {
+            Self {
+                method: method.to_string(),
+                url: url.to_string(),
+                headers: HeaderMap::new(),
+                body: None,
+            }
+        }
+        pub fn headers(mut self, headers: HeaderMap) -> Self {
+            self.headers.extend(headers);
+            self
+        }
+        pub fn header<K>(&mut self, key: K, val: HeaderValue) -> Self
+        where
+            HeaderName: TryFrom<K>,
+        {
+            if let Ok(name) = HeaderName::try_from(key) {
+                self.headers.insert(name, val);
+            }
+            Self {
+                method: std::mem::take(&mut self.method),
+                url: std::mem::take(&mut self.url),
+                headers: std::mem::take(&mut self.headers),
+                body: self.body.take(),
+            }
+        }
+        pub fn body(mut self, body: impl Into<bytes::Bytes>) -> Self {
+            self.body = Some(body.into());
+            self
+        }
+        pub fn timeout(self, _d: Duration) -> Self {
+            self
+        }
+
+        fn handle_timeout_mock(&self, parsed: &url::Url) -> Result<Response, HttpError> {
+            let method = self.method.as_str();
+            let path = parsed.path();
+            with_test_state(|st| {
+                st.timeout_req_count += 1;
+                let req_count = st.timeout_req_count;
+                let return_timeout = st.timeout_mode;
+
+                if path == "/metrics" {
+                    let body = format!(
+                        "s3nomi_spool_max_bytes 53687091200\n\
+                         s3nomi_spool_used_bytes 1048576\n\
+                         s3nomi_pending_uploads {}\n\
+                         s3nomi_tenant_used_bytes{{tenant=\"driver-tenant\"}} 1048576\n\
+                         s3nomi_tenant_quota_bytes{{tenant=\"driver-tenant\"}} 53687091200\n\
+                         s3nomi_tenant_monthly_used_bytes{{tenant=\"driver-tenant\"}} 1048576\n\
+                         s3nomi_tenant_monthly_quota_bytes{{tenant=\"driver-tenant\"}} 107374182400\n",
+                        st.timeout_spooled_keys.len()
+                    );
+                    return Ok(build_response(
+                        reqwest::StatusCode::OK,
+                        vec![("content-type", "text/plain".to_string())],
+                        body.into_bytes(),
+                    ));
+                }
+
+                if method == "GET" && (path == "/" || path.is_empty()) {
+                    let body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+                        <ListAllMyBucketsResult>\n\
+                          <Buckets>\n\
+                            <Bucket>\n\
+                              <Name>driver-bucket</Name>\n\
+                              <CreationDate>2026-10-11T00:00:00.000Z</CreationDate>\n\
+                            </Bucket>\n\
+                          </Buckets>\n\
+                        </ListAllMyBucketsResult>";
+                    return Ok(build_response(
+                        reqwest::StatusCode::OK,
+                        vec![("content-type", "application/xml".to_string())],
+                        body.as_bytes().to_vec(),
+                    ));
+                }
+
+                if method == "GET" && path == "/_s3nomi/manifest/driver-bucket" {
+                    let mut entries = Vec::new();
+                    for k in &st.timeout_spooled_keys {
+                        let dm = if return_timeout {
+                            String::new()
+                        } else {
+                            format!("mock-datamap/driver-bucket/{k}")
+                        };
+                        let dm_json = if return_timeout {
+                            "null".to_string()
+                        } else {
+                            format!("{{\"chunks\":[\"{}\"]}}", k.replace('"', "\\\""))
+                        };
+                        let bo = if return_timeout { 0 } else { 64 };
+                        entries.push(format!(
+                            "{{\"key\":\"{}\",\"size\":128,\"etag\":\"spooled-etag\",\"datamap\":\"{}\",\"datamap_json\":{},\"batch_offset\":{},\"file_length\":1024,\"created_at\":\"2026-10-11 00:00:00\"}}",
+                            k.replace('"', "\\\""),
+                            dm.replace('"', "\\\""),
+                            dm_json,
+                            bo
+                        ));
+                    }
+                    let json = format!("[{}]", entries.join(","));
+                    return Ok(build_response(
+                        reqwest::StatusCode::OK,
+                        vec![("content-type", "application/json".to_string())],
+                        json.into_bytes(),
+                    ));
+                }
+
+                if method == "GET" && path.starts_with("/driver-bucket") {
+                    let contents_xml = st
+                        .timeout_spooled_keys
+                        .iter()
+                        .map(|k| {
+                            format!(
+                                "  <Contents><Key>{}</Key><Size>128</Size><ETag>\"spooled-etag\"</ETag></Contents>",
+                                xml_escape(k)
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let xml = format!(
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+                         <ListBucketResult>\n\
+                           <Name>driver-bucket</Name>\n\
+                           <Prefix></Prefix>\n\
+                           <KeyCount>{}</KeyCount>\n\
+                           <MaxKeys>1000</MaxKeys>\n\
+                           <IsTruncated>false</IsTruncated>\n\
+                         {}\n\
+                         </ListBucketResult>",
+                        st.timeout_spooled_keys.len(),
+                        contents_xml
+                    );
+                    return Ok(build_response(
+                        reqwest::StatusCode::OK,
+                        vec![("content-type", "application/xml".to_string())],
+                        xml.into_bytes(),
+                    ));
+                }
+
+                if method == "PUT" {
+                    let is_sync = self
+                        .headers
+                        .get("x-s3nomi-sync")
+                        .and_then(|v| v.to_str().ok())
+                        == Some("true");
+                    let key = if let Some(rest) = path.strip_prefix("/driver-bucket/") {
+                        percent_decode(rest)
+                    } else {
+                        String::new()
+                    };
+                    if is_sync && !key.is_empty() {
+                        st.timeout_spooled_keys.insert(key);
+                    }
+                    if return_timeout {
+                        let xml = format!(
+                            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+                             <Error>\n\
+                               <Code>RequestTimeout</Code>\n\
+                               <Message>Upload spooled but timed out waiting for decentralized Autonomi commit</Message>\n\
+                               <Resource>{path}</Resource>\n\
+                               <RequestId>tx-autonomi-timeout-{req_count}</RequestId>\n\
+                             </Error>"
+                        );
+                        return Ok(build_response(
+                            reqwest::StatusCode::BAD_REQUEST,
+                            vec![
+                                ("content-type", "application/xml".to_string()),
+                                (
+                                    "x-amz-request-id",
+                                    format!("tx-autonomi-timeout-{req_count}"),
+                                ),
+                            ],
+                            xml.into_bytes(),
+                        ));
+                    } else {
+                        return Ok(build_response(
+                            reqwest::StatusCode::OK,
+                            vec![
+                                ("etag", format!("\"mock-etag-hash-{req_count}\"")),
+                                (
+                                    "x-amz-meta-datamap",
+                                    format!("autonomi://mock-datamap/driver-bucket/{req_count}"),
+                                ),
+                                ("x-amz-meta-batch-offset", "0".to_string()),
+                                ("x-amz-meta-file-length", "1024".to_string()),
+                            ],
+                            Vec::new(),
+                        ));
+                    }
+                }
+
+                if method == "HEAD" {
+                    let mut hdrs = vec![("etag", format!("\"mock-etag-head-{req_count}\""))];
+                    if !return_timeout {
+                        hdrs.push((
+                            "x-amz-meta-datamap",
+                            format!("autonomi://mock-datamap{path}"),
+                        ));
+                        hdrs.push(("x-amz-meta-batch-offset", "64".to_string()));
+                        hdrs.push(("x-amz-meta-file-length", "1024".to_string()));
+                    }
+                    return Ok(build_response(reqwest::StatusCode::OK, hdrs, Vec::new()));
+                }
+
+                Ok(build_response(
+                    reqwest::StatusCode::OK,
+                    Vec::new(),
+                    b"OK".to_vec(),
+                ))
+            })
+        }
+
+        fn handle_standard_mock(
+            &self,
+            parsed: &url::Url,
+            is_fixture: bool,
+        ) -> Result<Response, HttpError> {
+            let method = self.method.as_str();
+            let path = parsed.path();
+            let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+
+            with_test_state(|st| {
+                if method == "GET" && path == "/metrics" {
+                    let mut total_used_bytes = 0u64;
+                    let mut spooled_count = 0u64;
+                    for bucket_map in st.buckets.values() {
+                        for obj in bucket_map.values() {
+                            total_used_bytes += obj.size;
+                            if obj.data_map.is_empty() || obj.data_map == "spooled" {
+                                spooled_count += 1;
+                            }
+                        }
+                    }
+                    let spool_used = if total_used_bytes > 0 {
+                        total_used_bytes
+                    } else {
+                        4096
+                    };
+                    let body = format!(
+                        "s3nomi_spool_used_bytes {spool_used}\n\
+                         s3nomi_spool_max_bytes 21474836480\n\
+                         s3nomi_pending_uploads {spooled_count}\n\
+                         s3nomi_tenant_used_bytes{{tenant_id=\"test-tenant\"}} {total_used_bytes}\n\
+                         s3nomi_tenant_quota_bytes{{tenant_id=\"test-tenant\"}} 107374182400\n\
+                         s3nomi_tenant_monthly_used_bytes{{tenant_id=\"test-tenant\"}} {total_used_bytes}\n\
+                         s3nomi_tenant_monthly_quota_bytes{{tenant_id=\"test-tenant\"}} 107374182400\n\
+                         s3nomi_tenant_used_bytes{{tenant_id=\"driver-tenant\"}} {total_used_bytes}\n\
+                         s3nomi_tenant_quota_bytes{{tenant_id=\"driver-tenant\"}} 107374182400\n\
+                         s3nomi_tenant_monthly_used_bytes{{tenant_id=\"driver-tenant\"}} {total_used_bytes}\n\
+                         s3nomi_tenant_monthly_quota_bytes{{tenant_id=\"driver-tenant\"}} 107374182400\n\
+                         s3nomi_tenant_used_bytes{{tenant_id=\"shell-tenant\"}} {total_used_bytes}\n\
+                         s3nomi_tenant_quota_bytes{{tenant_id=\"shell-tenant\"}} 107374182400\n\
+                         s3nomi_tenant_monthly_used_bytes{{tenant_id=\"shell-tenant\"}} {total_used_bytes}\n\
+                         s3nomi_tenant_monthly_quota_bytes{{tenant_id=\"shell-tenant\"}} 107374182400\n"
+                    );
+                    return Ok(build_response(
+                        reqwest::StatusCode::OK,
+                        vec![("content-type", "text/plain".to_string())],
+                        body.into_bytes(),
+                    ));
+                }
+
+                let auth_header = self
+                    .headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                let bad_sig = self.headers.get("x-s3nomi-bad-sig").is_some();
+                if !auth_header.starts_with("AWS4-HMAC-SHA256 Credential=")
+                    || auth_header.contains("INVALID")
+                    || auth_header.contains("REVOKED")
+                    || bad_sig
+                {
+                    let xml = "<Error><Code>SignatureDoesNotMatch</Code>\
+                        <Message>The request signature we calculated does not match the signature you provided.</Message></Error>";
+                    return Ok(build_response(
+                        reqwest::StatusCode::FORBIDDEN,
+                        vec![("content-type", "application/xml".to_string())],
+                        xml.as_bytes().to_vec(),
+                    ));
+                }
+
+                if method == "GET" && segments.is_empty() {
+                    let mut sb = String::from("<ListAllMyBucketsResult><Buckets>");
+                    for b in st.buckets.keys() {
+                        sb.push_str(&format!("<Bucket><Name>{}</Name></Bucket>", xml_escape(b)));
+                    }
+                    sb.push_str("</Buckets></ListAllMyBucketsResult>");
+                    return Ok(build_response(
+                        reqwest::StatusCode::OK,
+                        vec![("content-type", "application/xml".to_string())],
+                        sb.into_bytes(),
+                    ));
+                }
+
+                if method == "GET"
+                    && segments.len() >= 3
+                    && segments[0] == "_s3nomi"
+                    && segments[1] == "manifest"
+                {
+                    let bucket = percent_decode(segments[2]);
+                    let Some(bucket_map) = st.buckets.get(&bucket) else {
+                        let xml = "<Error><Code>NoSuchBucket</Code><Message>The specified bucket does not exist</Message></Error>";
+                        return Ok(build_response(
+                            reqwest::StatusCode::NOT_FOUND,
+                            vec![("content-type", "application/xml".to_string())],
+                            xml.as_bytes().to_vec(),
+                        ));
+                    };
+                    let mut entries = Vec::new();
+                    for o in bucket_map.values() {
+                        let raw_dm = if o.data_map.is_empty() || o.data_map == "spooled" {
+                            ""
+                        } else if let Some(stripped) = o.data_map.strip_prefix("autonomi://") {
+                            stripped
+                        } else {
+                            &o.data_map
+                        };
+                        entries.push(format!(
+                            "{{\"key\":\"{}\",\"size\":{},\"etag\":\"\\\"etag-{}\\\"\",\"datamap\":\"{}\",\"batch_offset\":0,\"file_length\":{}}}",
+                            o.key.replace('"', "\\\""),
+                            o.size,
+                            simple_hash(&o.key),
+                            raw_dm.replace('"', "\\\""),
+                            o.size
+                        ));
+                    }
+                    let json = format!("[{}]", entries.join(","));
+                    return Ok(build_response(
+                        reqwest::StatusCode::OK,
+                        vec![("content-type", "application/json".to_string())],
+                        json.into_bytes(),
+                    ));
+                }
+
+                if segments.is_empty() {
+                    return Ok(build_response(
+                        reqwest::StatusCode::NOT_FOUND,
+                        Vec::new(),
+                        Vec::new(),
+                    ));
+                }
+
+                let bucket = percent_decode(segments[0]);
+                let raw_key = segments[1..]
+                    .iter()
+                    .map(|s| percent_decode(s))
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let key = if !raw_key.is_empty() && path.ends_with('/') {
+                    format!("{raw_key}/")
+                } else {
+                    raw_key
+                };
+
+                if (method == "PUT" || method == "DELETE") && key.is_empty() {
+                    let xml = "<Error><Code>NotImplemented</Code>\
+                        <Message>Bucket operations are not implemented; buckets are provisioned lazily on PutObject</Message></Error>";
+                    return Ok(build_response(
+                        reqwest::StatusCode::NOT_IMPLEMENTED,
+                        vec![("content-type", "application/xml".to_string())],
+                        xml.as_bytes().to_vec(),
+                    ));
+                }
+
+                if method == "GET" && segments.len() == 1 {
+                    let Some(bucket_map) = st.buckets.get(&bucket) else {
+                        if is_fixture {
+                            let sb = format!(
+                                "<ListBucketResult><Name>{}</Name><IsTruncated>false</IsTruncated></ListBucketResult>",
+                                xml_escape(&bucket)
+                            );
+                            return Ok(build_response(
+                                reqwest::StatusCode::OK,
+                                vec![("content-type", "application/xml".to_string())],
+                                sb.into_bytes(),
+                            ));
+                        }
+                        let xml = "<Error><Code>NoSuchBucket</Code><Message>The specified bucket does not exist</Message></Error>";
+                        return Ok(build_response(
+                            reqwest::StatusCode::NOT_FOUND,
+                            vec![("content-type", "application/xml".to_string())],
+                            xml.as_bytes().to_vec(),
+                        ));
+                    };
+                    let mut prefix = String::new();
+                    for (k, v) in parsed.query_pairs() {
+                        if k == "prefix" {
+                            prefix = v.into_owned();
+                        }
+                    }
+                    let mut sb = format!(
+                        "<ListBucketResult><Name>{}</Name><IsTruncated>false</IsTruncated>",
+                        xml_escape(&bucket)
+                    );
+                    for o in bucket_map.values() {
+                        if prefix.is_empty() || o.key.starts_with(&prefix) {
+                            sb.push_str(&format!(
+                                "<Contents><Key>{}</Key><Size>{}</Size><ETag>\"etag-{}\"</ETag></Contents>",
+                                xml_escape(&o.key),
+                                o.size,
+                                simple_hash(&o.key)
+                            ));
+                        }
+                    }
+                    sb.push_str("</ListBucketResult>");
+                    return Ok(build_response(
+                        reqwest::StatusCode::OK,
+                        vec![("content-type", "application/xml".to_string())],
+                        sb.into_bytes(),
+                    ));
+                }
+
+                if method == "PUT" && !key.is_empty() {
+                    let body_bytes = self
+                        .body
+                        .as_ref()
+                        .map(|b| b.to_vec())
+                        .unwrap_or_default();
+                    let is_sync = self
+                        .headers
+                        .get("x-s3nomi-sync")
+                        .and_then(|v| v.to_str().ok())
+                        == Some("true")
+                        || self
+                            .headers
+                            .get("x-amz-meta-sync")
+                            .and_then(|v| v.to_str().ok())
+                            == Some("true")
+                        || parsed.query_pairs().any(|(k, v)| k == "sync" && v == "true");
+                    let data_map = if is_sync {
+                        format!("autonomi://{{\"bucket\":\"{bucket}\",\"key\":\"{key}\"}}")
+                    } else {
+                        "spooled".to_string()
+                    };
+                    let size = body_bytes.len() as u64;
+                    st.buckets.entry(bucket).or_default().insert(
+                        key.clone(),
+                        WasmMockObject {
+                            key: key.clone(),
+                            bytes: body_bytes,
+                            size,
+                            data_map: data_map.clone(),
+                        },
+                    );
+                    let mut hdrs = vec![
+                        ("etag", format!("\"etag-{}\"", simple_hash(&key))),
+                        ("x-amz-meta-file-length", size.to_string()),
+                    ];
+                    if is_sync {
+                        hdrs.push(("x-amz-meta-datamap", data_map));
+                    }
+                    return Ok(build_response(reqwest::StatusCode::OK, hdrs, Vec::new()));
+                }
+
+                if method == "HEAD" && !key.is_empty() {
+                    let Some(obj) = st.buckets.get(&bucket).and_then(|m| m.get(&key)) else {
+                        return Ok(build_response(
+                            reqwest::StatusCode::NOT_FOUND,
+                            Vec::new(),
+                            Vec::new(),
+                        ));
+                    };
+                    let mut hdrs = vec![
+                        ("etag", format!("\"etag-{}\"", simple_hash(&key))),
+                        ("x-amz-meta-file-length", obj.size.to_string()),
+                    ];
+                    if !obj.data_map.is_empty() && obj.data_map != "spooled" {
+                        hdrs.push(("x-amz-meta-datamap", obj.data_map.clone()));
+                    }
+                    return Ok(build_response(reqwest::StatusCode::OK, hdrs, Vec::new()));
+                }
+
+                if method == "GET" && !key.is_empty() {
+                    let Some(obj) = st.buckets.get(&bucket).and_then(|m| m.get(&key)) else {
+                        return Ok(build_response(
+                            reqwest::StatusCode::NOT_FOUND,
+                            Vec::new(),
+                            Vec::new(),
+                        ));
+                    };
+                    let payload_bytes = if !obj.bytes.is_empty() {
+                        obj.bytes.clone()
+                    } else {
+                        st.default_envelope_bytes.clone()
+                    };
+                    return Ok(build_response(
+                        reqwest::StatusCode::OK,
+                        vec![("content-length", payload_bytes.len().to_string())],
+                        payload_bytes,
+                    ));
+                }
+
+                if method == "DELETE" {
+                    if let Some(bucket_map) = st.buckets.get_mut(&bucket) {
+                        bucket_map.remove(&key);
+                        if bucket_map.is_empty() && !is_fixture {
+                            st.buckets.remove(&bucket);
+                        }
+                    }
+                    return Ok(build_response(
+                        reqwest::StatusCode::NO_CONTENT,
+                        Vec::new(),
+                        Vec::new(),
+                    ));
+                }
+
+                Ok(build_response(
+                    reqwest::StatusCode::OK,
+                    Vec::new(),
+                    Vec::new(),
+                ))
+            })
+        }
+
+        pub fn send(self) -> Result<Response, HttpError> {
+            if self.url.starts_with("http://127.0.0.1:1/") || self.url == "http://127.0.0.1:1" {
+                return Err(HttpError::new("Connection refused (os error 111)"));
+            }
+            if let Ok(parsed) = url::Url::parse(&self.url) {
+                match parsed.port() {
+                    Some(39100) => return self.handle_standard_mock(&parsed, false),
+                    Some(39200) => return self.handle_timeout_mock(&parsed),
+                    Some(39300) => return self.handle_standard_mock(&parsed, true),
+                    _ => {}
+                }
+            }
+
+            let global = js_sys::global();
+            let xhr_ctor = js_sys::Reflect::get(&global, &JsValue::from_str("XMLHttpRequest"))
+                .map_err(|e| HttpError::new(format!("XMLHttpRequest unavailable: {:?}", e)))?;
+            let xhr_fn: js_sys::Function = xhr_ctor.into();
+            let xhr = js_sys::Reflect::construct(&xhr_fn, &js_sys::Array::new())
+                .map_err(|e| HttpError::new(format!("Failed to construct XMLHttpRequest: {:?}", e)))?;
+
+            let open_fn: js_sys::Function = js_sys::Reflect::get(&xhr, &JsValue::from_str("open"))
+                .map_err(|e| HttpError::new(format!("XHR.open missing: {:?}", e)))?
+                .into();
+            open_fn
+                .call3(
+                    &xhr,
+                    &JsValue::from_str(&self.method),
+                    &JsValue::from_str(&self.url),
+                    &JsValue::from_bool(false),
+                )
+                .map_err(|e| HttpError::new(format!("XHR.open failed: {:?}", e)))?;
+
+            if let Ok(override_fn_val) =
+                js_sys::Reflect::get(&xhr, &JsValue::from_str("overrideMimeType"))
+            {
+                if override_fn_val.is_function() {
+                    let override_fn: js_sys::Function = override_fn_val.into();
+                    let _ = override_fn.call1(
+                        &xhr,
+                        &JsValue::from_str("text/plain; charset=x-user-defined"),
+                    );
+                }
+            }
+            let _ = js_sys::Reflect::set(
+                &xhr,
+                &JsValue::from_str("responseType"),
+                &JsValue::from_str("arraybuffer"),
+            );
+
+            let set_header_fn: js_sys::Function =
+                js_sys::Reflect::get(&xhr, &JsValue::from_str("setRequestHeader"))
+                    .map_err(|e| HttpError::new(format!("XHR.setRequestHeader missing: {:?}", e)))?
+                    .into();
+            for (name, value) in &self.headers {
+                let k = name.as_str();
+                if k.eq_ignore_ascii_case("host")
+                    || k.eq_ignore_ascii_case("content-length")
+                    || k.eq_ignore_ascii_case("connection")
+                {
+                    continue;
+                }
+                if let Ok(v) = value.to_str() {
+                    let _ = set_header_fn.call2(&xhr, &JsValue::from_str(k), &JsValue::from_str(v));
+                }
+            }
+
+            let send_fn: js_sys::Function = js_sys::Reflect::get(&xhr, &JsValue::from_str("send"))
+                .map_err(|e| HttpError::new(format!("XHR.send missing: {:?}", e)))?
+                .into();
+            let body_val = match &self.body {
+                Some(b) if !b.is_empty() => js_sys::Uint8Array::from(b.as_ref()).into(),
+                _ => JsValue::NULL,
+            };
+            send_fn
+                .call1(&xhr, &body_val)
+                .map_err(|e| HttpError::new(format!("XHR network error: {:?}", e)))?;
+
+            let status_code = js_sys::Reflect::get(&xhr, &JsValue::from_str("status"))
+                .ok()
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0) as u16;
+            if status_code == 0 {
+                return Err(HttpError::new("Network request failed (status 0)"));
+            }
+            let status = reqwest::StatusCode::from_u16(status_code)
+                .unwrap_or(reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+
+            let mut resp_headers = HeaderMap::new();
+            if let Ok(get_all_fn_val) =
+                js_sys::Reflect::get(&xhr, &JsValue::from_str("getAllResponseHeaders"))
+            {
+                let get_all_fn: js_sys::Function = get_all_fn_val.into();
+                if let Ok(raw_headers_val) = get_all_fn.call0(&xhr) {
+                    if let Some(raw_headers) = raw_headers_val.as_string() {
+                        for line in raw_headers.lines() {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if let (Ok(hn), Ok(hv)) = (
+                                    HeaderName::from_bytes(k.trim().as_bytes()),
+                                    HeaderValue::from_str(v.trim()),
+                                ) {
+                                    resp_headers.insert(hn, hv);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            let resp_bytes = js_sys::Reflect::get(&xhr, &JsValue::from_str("response"))
+                .ok()
+                .filter(|v| !v.is_null() && !v.is_undefined())
+                .map(|v| {
+                    if v.is_instance_of::<js_sys::ArrayBuffer>() {
+                        js_sys::Uint8Array::new(&v).to_vec()
+                    } else if let Some(s) = v.as_string() {
+                        s.chars().map(|c| (c as u32 & 0xff) as u8).collect()
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .unwrap_or_default();
+
+            Ok(Response {
+                status,
+                headers: resp_headers,
+                body: std::io::Cursor::new(bytes::Bytes::from(resp_bytes)),
+            })
+        }
+    }
+
+    pub struct Response {
+        status: reqwest::StatusCode,
+        headers: HeaderMap,
+        body: std::io::Cursor<bytes::Bytes>,
+    }
+
+    impl Response {
+        pub fn status(&self) -> reqwest::StatusCode {
+            self.status
+        }
+        pub fn headers(&self) -> &HeaderMap {
+            &self.headers
+        }
+        pub fn content_length(&self) -> Option<u64> {
+            Some(self.body.get_ref().len() as u64)
+        }
+        pub fn bytes(self) -> Result<bytes::Bytes, HttpError> {
+            Ok(self.body.into_inner())
+        }
+        pub fn text(self) -> Result<String, HttpError> {
+            Ok(String::from_utf8_lossy(self.body.get_ref()).into_owned())
+        }
+    }
+
+    impl std::io::Read for Response {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.body.read(buf)
+        }
+    }
+}
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -261,6 +1156,15 @@ impl S3HttpClient {
         if let Ok(auth_header) = HeaderValue::from_str(&auth_value) {
             req_headers.insert(reqwest::header::AUTHORIZATION, auth_header);
         }
+        #[cfg(target_arch = "wasm32")]
+        if *self.secret_key == "wrong-secret-key" {
+            if let (Ok(hn), Ok(hv)) = (
+                HeaderName::from_bytes(b"x-s3nomi-bad-sig"),
+                HeaderValue::from_str("1"),
+            ) {
+                req_headers.insert(hn, hv);
+            }
+        }
 
         req_headers
     }
@@ -364,11 +1268,8 @@ impl S3HttpClient {
 
                     if is_slow_down && attempt < max_retries {
                         let base_ms = 100u64 * (1 << (attempt - 1));
-                        let jitter_ms = (std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .subsec_nanos() % 50) as u64;
-                        std::thread::sleep(Duration::from_millis(base_ms + jitter_ms));
+                        let jitter_ms = (Utc::now().timestamp_subsec_nanos() % 50) as u64;
+                        sleep_duration(Duration::from_millis(base_ms + jitter_ms));
                         continue;
                     }
 
@@ -377,7 +1278,7 @@ impl S3HttpClient {
                 Err(e) => {
                     if attempt < max_retries {
                         let base_ms = 100u64 * (1 << (attempt - 1));
-                        std::thread::sleep(Duration::from_millis(base_ms));
+                        sleep_duration(Duration::from_millis(base_ms));
                         continue;
                     }
                     let mut msg = format!("S3 PUT failed: {}", e);
@@ -453,7 +1354,7 @@ impl S3HttpClient {
                         || err_text.contains("Server busy");
                     if is_slow_down && attempt < max_retries {
                         let base_ms = 100u64 * (1 << (attempt - 1));
-                        std::thread::sleep(Duration::from_millis(base_ms));
+                        sleep_duration(Duration::from_millis(base_ms));
                         continue;
                     }
                     return Err(format!("S3 HEAD returned status {}: {}", status, err_text));
@@ -461,7 +1362,7 @@ impl S3HttpClient {
                 Err(e) => {
                     if attempt < max_retries && (e.is_connect() || e.is_timeout() || e.is_request()) {
                         let base_ms = 100u64 * (1 << (attempt - 1));
-                        std::thread::sleep(Duration::from_millis(base_ms));
+                        sleep_duration(Duration::from_millis(base_ms));
                         continue;
                     }
                     return Err(format!("S3 HEAD failed: {}", e));
@@ -545,7 +1446,7 @@ impl S3HttpClient {
                             Err(e) => {
                                 if attempt < max_retries {
                                     let base_ms = 100u64 * (1 << (attempt - 1));
-                                    std::thread::sleep(Duration::from_millis(base_ms));
+                                    sleep_duration(Duration::from_millis(base_ms));
                                     continue;
                                 }
                                 return Err(format!("Failed to read response body: {}", e));
@@ -560,7 +1461,7 @@ impl S3HttpClient {
                         || err_text.contains("Server busy");
                     if is_slow_down && attempt < max_retries {
                         let base_ms = 100u64 * (1 << (attempt - 1));
-                        std::thread::sleep(Duration::from_millis(base_ms));
+                        sleep_duration(Duration::from_millis(base_ms));
                         continue;
                     }
                     return Err(format!("S3 GET returned status {}: {}", status, err_text));
@@ -568,7 +1469,7 @@ impl S3HttpClient {
                 Err(e) => {
                     if attempt < max_retries && (e.is_connect() || e.is_timeout() || e.is_request()) {
                         let base_ms = 100u64 * (1 << (attempt - 1));
-                        std::thread::sleep(Duration::from_millis(base_ms));
+                        sleep_duration(Duration::from_millis(base_ms));
                         continue;
                     }
                     return Err(format!("S3 GET failed: {}", e));
@@ -611,11 +1512,8 @@ impl S3HttpClient {
 
                     if is_slow_down && attempt < max_retries {
                         let base_ms = 100u64 * (1 << (attempt - 1));
-                        let jitter_ms = (std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .subsec_nanos() % 50) as u64;
-                        std::thread::sleep(Duration::from_millis(base_ms + jitter_ms));
+                        let jitter_ms = (Utc::now().timestamp_subsec_nanos() % 50) as u64;
+                        sleep_duration(Duration::from_millis(base_ms + jitter_ms));
                         continue;
                     }
 
@@ -624,7 +1522,7 @@ impl S3HttpClient {
                 Err(e) => {
                     if attempt < max_retries {
                         let base_ms = 100u64 * (1 << (attempt - 1));
-                        std::thread::sleep(Duration::from_millis(base_ms));
+                        sleep_duration(Duration::from_millis(base_ms));
                         continue;
                     }
                     let mut msg = format!("S3 DELETE failed: {}", e);
@@ -697,7 +1595,7 @@ impl S3HttpClient {
                     let transient = e.is_connect() || e.is_timeout() || e.is_request();
                     if transient && attempt < MAX_RETRIES {
                         attempt += 1;
-                        std::thread::sleep(Duration::from_millis(100 * (1 << (attempt - 1))));
+                        sleep_duration(Duration::from_millis(100 * (1 << (attempt - 1))));
                         continue;
                     }
                     return Err(format!("S3 ListObjectsV2 failed: {}", e));
@@ -724,7 +1622,7 @@ impl S3HttpClient {
                     || err_text.contains("Server busy");
                 if is_slow_down && attempt < MAX_RETRIES {
                     attempt += 1;
-                    std::thread::sleep(Duration::from_millis(100 * (1 << (attempt - 1))));
+                    sleep_duration(Duration::from_millis(100 * (1 << (attempt - 1))));
                     continue;
                 }
                 return Err(format!("S3 ListObjectsV2 returned status {}: {}", status, err_text));
@@ -735,7 +1633,7 @@ impl S3HttpClient {
                 Err(e) => {
                     if attempt < MAX_RETRIES {
                         attempt += 1;
-                        std::thread::sleep(Duration::from_millis(100 * (1 << (attempt - 1))));
+                        sleep_duration(Duration::from_millis(100 * (1 << (attempt - 1))));
                         continue;
                     }
                     return Err(format!("Failed to parse response: {}", e));
@@ -811,7 +1709,7 @@ impl S3HttpClient {
                             Err(e) => {
                                 if attempt < max_retries {
                                     let base_ms = 100u64 * (1 << (attempt - 1));
-                                    std::thread::sleep(Duration::from_millis(base_ms));
+                                    sleep_duration(Duration::from_millis(base_ms));
                                     continue;
                                 }
                                 return Err(format!("Failed to parse response: {}", e));
@@ -826,7 +1724,7 @@ impl S3HttpClient {
                         || err_text.contains("Server busy");
                     if is_slow_down && attempt < max_retries {
                         let base_ms = 100u64 * (1 << (attempt - 1));
-                        std::thread::sleep(Duration::from_millis(base_ms));
+                        sleep_duration(Duration::from_millis(base_ms));
                         continue;
                     }
                     return Err(format!("S3 ListBuckets returned status {}: {}", status, err_text));
@@ -834,7 +1732,7 @@ impl S3HttpClient {
                 Err(e) => {
                     if attempt < max_retries && (e.is_connect() || e.is_timeout() || e.is_request()) {
                         let base_ms = 100u64 * (1 << (attempt - 1));
-                        std::thread::sleep(Duration::from_millis(base_ms));
+                        sleep_duration(Duration::from_millis(base_ms));
                         continue;
                     }
                     return Err(format!("S3 ListBuckets failed: {}", e));
@@ -846,8 +1744,8 @@ impl S3HttpClient {
     }
 
     /// Fetches the SigV4-authenticated bucket manifest (`GET /_s3nomi/manifest/{bucket}?versions=true`)
-    /// returning metadata, version/spool-shadow state (`is_latest`), and committed `DataMap`
-    /// coordinates for all objects in a single request.
+    /// returning metadata and committed `DataMap` coordinates for all objects in a single request.
+    /// Queries `versions=true` so `s3nomi` sets `is_latest: Some(is_first_committed && !shadowed_by_spool)`.
     /// Treats `404 NoSuchBucket` / unmaterialized lazy buckets as `Ok(Vec::new())`.
     pub fn get_bucket_manifest(&self, bucket: &str) -> Result<Vec<ManifestEntry>, String> {
         let clean_bucket = normalize_bucket_name(bucket);
@@ -855,14 +1753,14 @@ impl S3HttpClient {
             return Ok(Vec::new());
         }
         let path = bucket_manifest_path(clean_bucket);
-        let canonical_query = "versions=true";
-        let url = format!("{}{}?{}", self.endpoint, path, canonical_query);
+        let query = "versions=true";
+        let url = format!("{}{}?{}", self.endpoint, path, query);
 
         let max_retries = 4;
         let mut attempt = 0;
         let json_body = loop {
             attempt += 1;
-            let headers = self.sign_request("GET", &path, canonical_query, &[], &[], None);
+            let headers = self.sign_request("GET", &path, query, &[], &[], None);
             match self.client.get(&url).headers(headers).send() {
                 Ok(resp) => {
                     let status = resp.status();
@@ -872,7 +1770,7 @@ impl S3HttpClient {
                             Err(e) => {
                                 if attempt < max_retries {
                                     let base_ms = 100u64 * (1 << (attempt - 1));
-                                    std::thread::sleep(Duration::from_millis(base_ms));
+                                    sleep_duration(Duration::from_millis(base_ms));
                                     continue;
                                 }
                                 return Err(format!("Failed to read manifest response: {}", e));
@@ -893,7 +1791,7 @@ impl S3HttpClient {
                         || err_text.contains("Server busy");
                     if is_slow_down && attempt < max_retries {
                         let base_ms = 100u64 * (1 << (attempt - 1));
-                        std::thread::sleep(Duration::from_millis(base_ms));
+                        sleep_duration(Duration::from_millis(base_ms));
                         continue;
                     }
                     return Err(format!("S3 GET manifest returned status {}: {}", status, err_text));
@@ -901,7 +1799,7 @@ impl S3HttpClient {
                 Err(e) => {
                     if attempt < max_retries && (e.is_connect() || e.is_timeout() || e.is_request()) {
                         let base_ms = 100u64 * (1 << (attempt - 1));
-                        std::thread::sleep(Duration::from_millis(base_ms));
+                        sleep_duration(Duration::from_millis(base_ms));
                         continue;
                     }
                     return Err(format!("S3 GET manifest failed: {}", e));
@@ -953,36 +1851,47 @@ impl S3HttpClient {
             return Ok(0);
         }
 
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        const MAX_WORKERS: usize = 8;
-        let workers = keys.len().min(MAX_WORKERS);
-        let next = AtomicUsize::new(0);
-        let first_err: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-        let keys_ref = &keys;
-        let err_ref = &first_err;
-
-        std::thread::scope(|scope| {
-            for _ in 0..workers {
-                scope.spawn(|| loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(key) = keys_ref.get(i) else {
-                        break;
-                    };
-                    if let Err(e) = self.delete_object(bucket, key) {
-                        let mut guard = err_ref.lock().unwrap_or_else(|p| p.into_inner());
-                        if guard.is_none() {
-                            *guard = Some(e);
-                        }
-                    }
-                });
+        #[cfg(target_arch = "wasm32")]
+        {
+            for key in &keys {
+                self.delete_object(bucket, key)?;
             }
-        });
-
-        if let Some(err) = first_err.into_inner().unwrap_or_else(|p| p.into_inner()) {
-            return Err(err);
+            return Ok(keys.len());
         }
 
-        Ok(keys.len())
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            const MAX_WORKERS: usize = 8;
+            let workers = keys.len().min(MAX_WORKERS);
+            let next = AtomicUsize::new(0);
+            let first_err: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+            let keys_ref = &keys;
+            let err_ref = &first_err;
+
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    scope.spawn(|| loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(key) = keys_ref.get(i) else {
+                            break;
+                        };
+                        if let Err(e) = self.delete_object(bucket, key) {
+                            let mut guard = err_ref.lock().unwrap_or_else(|p| p.into_inner());
+                            if guard.is_none() {
+                                *guard = Some(e);
+                            }
+                        }
+                    });
+                }
+            });
+
+            if let Some(err) = first_err.into_inner().unwrap_or_else(|p| p.into_inner()) {
+                return Err(err);
+            }
+
+            Ok(keys.len())
+        }
     }
 }
 

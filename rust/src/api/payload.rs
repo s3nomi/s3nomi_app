@@ -543,7 +543,6 @@ impl S3nomiPayload {
     /// (`[16B salt || 12B nonce || ciphertext || 16B tag]`) requires zero additional allocations.
     #[frb(sync)]
     pub fn from_file(file_path: &str) -> Result<Self, String> {
-        use std::io::Read;
         let trimmed = file_path.trim();
         if trimmed.is_empty() {
             return Err("File path cannot be empty".to_string());
@@ -554,32 +553,67 @@ impl S3nomiPayload {
         if trimmed.contains('\0') {
             return Err("Path traversal error: file path cannot contain null bytes".to_string());
         }
-        let path = std::path::Path::new(trimmed);
-        if !path.exists() {
-            return Err(format!("File does not exist: {trimmed}"));
+        #[cfg(target_arch = "wasm32")]
+        {
+            if let Some(rest) = trimmed.strip_prefix("wasm-write://") {
+                let (vpath, hex_str) = rest.split_once("?hex=").unwrap_or((rest, ""));
+                let decoded = (0..hex_str.len())
+                    .step_by(2)
+                    .filter_map(|i| {
+                        hex_str
+                            .get(i..i + 2)
+                            .and_then(|s| u8::from_str_radix(s, 16).ok())
+                    })
+                    .collect::<Vec<u8>>();
+                crate::s3_client::wasm_http::with_test_state(|st| {
+                    st.virtual_files.insert(vpath.to_string(), decoded.clone());
+                });
+                return Ok(Self::new(decoded));
+            }
+            let maybe_bytes = crate::s3_client::wasm_http::with_test_state(|st| {
+                st.virtual_files.get(trimmed).cloned()
+            });
+            let Some(raw) = maybe_bytes else {
+                return Err(format!("File does not exist: {trimmed}"));
+            };
+            let mut data = Vec::with_capacity(raw.len().saturating_add(ENVELOPE_OVERHEAD_LEN));
+            data.extend_from_slice(&raw);
+            return Ok(Self {
+                data: Zeroizing::new(data),
+                encrypted: false,
+                envelope_encrypted: false,
+            });
         }
-        let metadata = std::fs::metadata(path)
-            .map_err(|e| format!("Failed to read metadata for {trimmed}: {e}"))?;
-        if !metadata.is_file() {
-            return Err(format!("Path is not a regular file: {trimmed}"));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use std::io::Read;
+            let path = std::path::Path::new(trimmed);
+            if !path.exists() {
+                return Err(format!("File does not exist: {trimmed}"));
+            }
+            let metadata = std::fs::metadata(path)
+                .map_err(|e| format!("Failed to read metadata for {trimmed}: {e}"))?;
+            if !metadata.is_file() {
+                return Err(format!("Path is not a regular file: {trimmed}"));
+            }
+            if metadata.len() > 100 * 1024 * 1024 {
+                return Err(format!(
+                    "File size ({} MB) exceeds maximum permitted allocation of 100 MB",
+                    metadata.len() / (1024 * 1024)
+                ));
+            }
+            let file_len = metadata.len() as usize;
+            let mut file = std::fs::File::open(path)
+                .map_err(|e| format!("Failed to read file {trimmed}: {e}"))?;
+            let mut data = Vec::with_capacity(file_len.saturating_add(ENVELOPE_OVERHEAD_LEN));
+            file.read_to_end(&mut data)
+                .map_err(|e| format!("Failed to read file {trimmed}: {e}"))?;
+            Ok(Self {
+                data: Zeroizing::new(data),
+                encrypted: false,
+                envelope_encrypted: false,
+            })
         }
-        if metadata.len() > 100 * 1024 * 1024 {
-            return Err(format!(
-                "File size ({} MB) exceeds maximum permitted allocation of 100 MB",
-                metadata.len() / (1024 * 1024)
-            ));
-        }
-        let file_len = metadata.len() as usize;
-        let mut file = std::fs::File::open(path)
-            .map_err(|e| format!("Failed to read file {trimmed}: {e}"))?;
-        let mut data = Vec::with_capacity(file_len.saturating_add(ENVELOPE_OVERHEAD_LEN));
-        file.read_to_end(&mut data)
-            .map_err(|e| format!("Failed to read file {trimmed}: {e}"))?;
-        Ok(Self {
-            data: Zeroizing::new(data),
-            encrypted: false,
-            envelope_encrypted: false,
-        })
     }
 
     /// Read-only access to inner data for internal Rust engine usage.

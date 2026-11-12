@@ -4,13 +4,15 @@
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
 import '../frb_generated.dart';
+import '../lib.dart';
+export '../lib.dart' show U8Array12;
 
 import 'package:collection/collection.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `has_unencrypted_magic_header`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `fmt`
-// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `derive_argon2id_key`, `derive_key_with_salt`, `effective_entropy_threshold`, `generate_salt`, `get_data`, `is_encrypted`, `is_envelope_encrypted`
+// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `derive_argon2id_key`, `derive_key_with_salt`, `effective_entropy_threshold`, `encrypt_slice_to_envelope_with_key`, `generate_salt`, `get_data`, `into_envelope_bytes_with_key`, `is_encrypted`, `is_envelope_encrypted`, `to_envelope_bytes_with_key`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiPayload>>
 abstract class S3NomiPayload implements RustOpaqueInterface {
@@ -57,6 +59,11 @@ abstract class S3NomiPayload implements RustOpaqueInterface {
   /// Performs zero-knowledge ChaCha20-Poly1305 envelope encryption using Argon2id with a fresh
   /// 16-byte CSPRNG salt and 12-byte CSPRNG nonce prepended to the ciphertext:
   /// `[16-byte salt || 12-byte nonce || ciphertext || 16-byte Poly1305 tag]` (44-byte overhead).
+  ///
+  /// If `self.data` already has reserved capacity for the 44-byte envelope overhead (e.g. from
+  /// `S3nomiPayload::from_file`), encrypts and shifts the buffer completely in-place with zero
+  /// additional heap allocations. Otherwise, allocates a single pre-sized `Vec<u8>` and encrypts
+  /// in-place via `AeadInPlace::encrypt_in_place_detached`.
   void encryptEnvelopeWithKey({required U8Array32 key});
 
   /// Performs zero-knowledge ChaCha20-Poly1305 in-place encryption using a key derived
@@ -67,6 +74,8 @@ abstract class S3NomiPayload implements RustOpaqueInterface {
 
   /// Create a new payload by reading a file directly from the filesystem on the Rust side,
   /// avoiding moving any bytes across the Dart/FFI bridge.
+  /// Pre-allocates `file_len + 44` bytes so subsequent in-place envelope encryption
+  /// (`[16B salt || 12B nonce || ciphertext || 16B tag]`) requires zero additional allocations.
   static S3NomiPayload fromFile({required String filePath}) => RustLib
       .instance
       .api
@@ -99,18 +108,6 @@ abstract class S3NomiPayload implements RustOpaqueInterface {
   /// Slices a chunk out of the buffer, returning a new opaque S3nomiPayload
   /// without serializing or copying bytes over the Dart bridge.
   S3NomiPayload sliceChunk({required BigInt offset, required BigInt length});
-}
-
-class U8Array12 extends NonGrowableListView<int> {
-  static const arraySize = 12;
-
-  @internal
-  Uint8List get inner => _inner;
-  final Uint8List _inner;
-
-  U8Array12(this._inner) : assert(_inner.length == arraySize), super(_inner);
-
-  U8Array12.init() : this(Uint8List(arraySize));
 }
 
 class U8Array32 extends NonGrowableListView<int> {

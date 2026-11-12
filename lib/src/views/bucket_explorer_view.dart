@@ -1,6 +1,4 @@
 import 'dart:async';
-import 'dart:io';
-import 'dart:isolate';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
@@ -13,6 +11,7 @@ import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
 import '../utils/folder_transfer_workers.dart';
+import '../utils/platform_io.dart';
 import 'explorer/explorer_breadcrumbs.dart';
 import 'explorer/explorer_dialogs.dart';
 import 'explorer/transfer_folder_tiles.dart';
@@ -987,8 +986,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     String baseDirName, {
     String? bucket,
   }) async {
-    final dir = Directory(dirPath);
-    if (!dir.existsSync()) return 0;
+    if (!localDirectoryExistsSync(dirPath)) return 0;
 
     final rootFolderKey = '$_currentPrefix$baseDirName/';
     final initialBucket = bucket ?? widget.session.currentBucket();
@@ -1008,7 +1006,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     // Yield execution to allow the UI to immediately render the loading circle
     await Future<void>.delayed(const Duration(milliseconds: 60));
 
-    final bool isTestEnv = Platform.environment.containsKey('FLUTTER_TEST');
+    final bool isTestEnv = isFlutterTestEnvironment();
 
     final scanArgs = DirectoryScanArgs(
       dirPath: dirPath,
@@ -1018,14 +1016,14 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
     DirectoryScanResult scanResult;
     try {
-      if (isTestEnv) {
+      if (isTestEnv || kIsWeb) {
         scanResult = scanDirectoryWorker(scanArgs);
       } else {
         try {
           scanResult = await compute(scanDirectoryWorker, scanArgs);
         } catch (isolateErr, st) {
           debugPrint('Directory scan isolate error: $isolateErr\n$st; running direct scan');
-          stderr.writeln('Directory scan isolate error: $isolateErr\n$st; running direct scan');
+          logStderr('Directory scan isolate error: $isolateErr\n$st; running direct scan');
           scanResult = scanDirectoryWorker(scanArgs);
         }
       }
@@ -1153,7 +1151,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       final meta = ObjectMetadata(
         key: fileKey,
         sizeBytes: BigInt.from(msg['sizeBytes'] as int),
-        lastModifiedEpochMs: (msg['lastModifiedEpochMs'] as num).toInt(),
+        lastModifiedEpochMs: toPlatformInt64((msg['lastModifiedEpochMs'] as num).toInt()),
         dataMap: datamap,
         batchOffset: BigInt.from(msg['batchOffset'] as int),
         fileLength: BigInt.from(msg['fileLength'] as int),
@@ -1165,192 +1163,127 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
     try {
       bool isolateRan = false;
-      if (!isTestEnv) {
-        // Offload all disk I/O, encryption, hashing, and HTTP PUTs to background isolates!
-        // The main UI isolate never blocks and stays 100% responsive at 60 FPS.
-        final receivePort = ReceivePort();
-        final errorPort = ReceivePort();
-        errorPort.listen((err) {
-          debugPrint('Directory upload background isolate error: $err');
-          stderr.writeln('Directory upload background isolate error: $err');
-          receivePort.sendPort.send({
-            'type': 'fatal_error',
-            'error': '$err',
-          });
-        });
-
+      if (!isTestEnv && !kIsWeb) {
         final cfg = widget.session.getConfig();
         final Uint8List? derivedVaultKey = widget.session.hasVaultKey()
             ? Uint8List.fromList(widget.session.deriveVaultKey())
             : null;
-        final workerCount = filePaths.isEmpty
-            ? 1
-            : _maxUploadWorkers.clamp(1, filePaths.length);
-        final isolates = <Isolate>[];
-        int pendingWorkers = 0;
-        bool isShutDown = false;
-
-        void shutdownAll() {
-          if (isShutDown) return;
-          isShutDown = true;
-          _activeTransferCancels.remove(shutdownAll);
-          derivedVaultKey?.fillRange(0, derivedVaultKey.length, 0);
-          receivePort.close();
-          errorPort.close();
-          for (final iso in isolates) {
-            iso.kill(priority: Isolate.immediate);
-          }
-        }
-
-        _activeTransferCancels.add(shutdownAll);
-
-        try {
-          for (int w = 0; w < workerCount; w++) {
-            final slicePaths = <String>[];
-            final sliceKeys = <String>[];
-            for (int i = w; i < filePaths.length; i += workerCount) {
-              slicePaths.add(filePaths[i]);
-              sliceKeys.add(fileKeys[i]);
-            }
-            final workerArgs = DirectoryUploadWorkerArgs(
-              sendPort: receivePort.sendPort,
-              endpoint: cfg.endpoint,
-              tenant: cfg.tenant,
-              bucket: initialBucket,
-              accessKey: cfg.accessKey,
-              secretKey: cfg.secretKey,
-              derivedKey: derivedVaultKey,
-              filePaths: slicePaths,
-              fileKeys: sliceKeys,
-              emptyFolderKeys: w == 0 ? emptyFolderKeys : const [],
-              isFastMode: _fastMode,
-            );
-            isolates.add(await Isolate.spawn(
-              directoryUploadWorkerEntryPoint,
-              workerArgs,
-              onError: errorPort.sendPort,
-            ));
-            pendingWorkers++;
-            isolateRan = true;
-          }
-
-          await for (final msg in receivePort) {
-            if (!mounted || widget.session.currentBucket() != initialBucket) {
-              shutdownAll();
-              break;
-            }
-            if (msg is Map) {
-              final type = msg['type'];
-              if (type == 'starting') {
-                final fileKey = msg['key'] as String;
-                final fileName = msg['fileName'] as String;
-                final fileSize = msg['fileSize'] as int? ?? 0;
-                final sizeStr = fileSize > 0 ? ' (${formatBytes(bytes: BigInt.from(fileSize))})' : '';
-                int statusSlash = fileKey.indexOf('/');
-                while (statusSlash != -1) {
-                  final prefix = fileKey.substring(0, statusSlash + 1);
-                  final item = folderItemMap[prefix];
-                  if (item != null) {
-                    item.currentFileName = '$fileName$sizeStr';
-                    item.status = 'Uploading $fileName$sizeStr (${item.completedFiles}/${item.totalFiles})...';
-                  }
-                  statusSlash = fileKey.indexOf('/', statusSlash + 1);
+        isolateRan = await runDirectoryUploadIsolatePool(
+          config: cfg,
+          bucket: initialBucket,
+          derivedVaultKey: derivedVaultKey,
+          filePaths: filePaths,
+          fileKeys: fileKeys,
+          emptyFolderKeys: emptyFolderKeys,
+          isFastMode: _fastMode,
+          maxUploadWorkers: _maxUploadWorkers,
+          registerCancel: _activeTransferCancels.add,
+          unregisterCancel: _activeTransferCancels.remove,
+          shouldAbort: () => !mounted || widget.session.currentBucket() != initialBucket,
+          onMessage: (msg, shutdownAll, decrementAndCheckDone) {
+            final type = msg['type'];
+            if (type == 'starting') {
+              final fileKey = msg['key'] as String;
+              final fileName = msg['fileName'] as String;
+              final fileSize = msg['fileSize'] as int? ?? 0;
+              final sizeStr = fileSize > 0 ? ' (${formatBytes(bytes: BigInt.from(fileSize))})' : '';
+              int statusSlash = fileKey.indexOf('/');
+              while (statusSlash != -1) {
+                final prefix = fileKey.substring(0, statusSlash + 1);
+                final item = folderItemMap[prefix];
+                if (item != null) {
+                  item.currentFileName = '$fileName$sizeStr';
+                  item.status = 'Uploading $fileName$sizeStr (${item.completedFiles}/${item.totalFiles})...';
                 }
-                final now = DateTime.now().millisecondsSinceEpoch;
-                if (now - lastUiUpdateMs >= 100) {
-                  lastUiUpdateMs = now;
-                  if (mounted) setState(() {});
-                }
-              } else if (type == 'success') {
-                handleWorkerSuccessMap(msg);
-                final now = DateTime.now().millisecondsSinceEpoch;
-                if (now - lastUiUpdateMs >= 100) {
-                  lastUiUpdateMs = now;
-                  if (mounted) setState(() {});
-                }
-                if (now - lastRustSyncMs >= 1000) {
-                  lastRustSyncMs = now;
-                  if (mounted) {
-                    _loadStateFromRust(syncGateway: false);
-                  }
-                }
-              } else if (type == 'batch_success') {
-                final items = msg['items'];
-                if (items is List) {
-                  for (final item in items) {
-                    if (item is Map) {
-                      handleWorkerSuccessMap(item);
-                    }
-                  }
-                }
-                final now = DateTime.now().millisecondsSinceEpoch;
-                if (now - lastUiUpdateMs >= 100) {
-                  lastUiUpdateMs = now;
-                  if (mounted) setState(() {});
-                }
-                if (now - lastRustSyncMs >= 1000) {
-                  lastRustSyncMs = now;
-                  if (mounted) {
-                    _loadStateFromRust(syncGateway: false);
-                  }
-                }
-              } else if (type == 'file_error') {
-                final fileKey = msg['key'] as String;
-                final fileName = msg['fileName'] as String;
-                final errStr = msg['error'] as String;
-                lastError = errStr;
-                errorCount++;
-                updateFolderStatus(fileKey, 'Error on $fileName: $errStr');
-                final now = DateTime.now().millisecondsSinceEpoch;
-                if (now - lastUiUpdateMs >= 100) {
-                  lastUiUpdateMs = now;
-                  if (mounted) setState(() {});
-                }
-              } else if (type == 'done') {
-                if (msg['lastError'] != null) {
-                  lastError = msg['lastError'];
-                }
-                final createdEmpty = msg['createdEmptyFolders'];
-                if (createdEmpty is List) {
-                  final existingKeys = widget.session.listObjects().map((o) => o.key).toSet();
-                  for (final entry in createdEmpty) {
-                    if (entry is Map) {
-                      final folderKey = entry['key'] as String;
-                      if (!existingKeys.contains(folderKey)) {
-                        widget.session.addObject(
-                          item: ObjectMetadata(
-                            key: folderKey,
-                            sizeBytes: BigInt.from((entry['sizeBytes'] as int?) ?? 0),
-                            lastModifiedEpochMs: ((entry['lastModifiedEpochMs'] as num?) ?? 0).toInt(),
-                            dataMap: (entry['dataMap'] as String?) ?? 'spooled',
-                            batchOffset: BigInt.from((entry['batchOffset'] as int?) ?? 0),
-                            fileLength: BigInt.from((entry['fileLength'] as int?) ?? 0),
-                          ),
-                          bucket: initialBucket,
-                        );
-                      }
-                    }
-                  }
-                }
-                if (--pendingWorkers <= 0) {
-                  shutdownAll();
-                  break;
-                }
-              } else if (type == 'fatal_error') {
-                lastError = msg['error'];
-                if (--pendingWorkers <= 0) {
-                  shutdownAll();
-                  break;
+                statusSlash = fileKey.indexOf('/', statusSlash + 1);
+              }
+              final now = DateTime.now().millisecondsSinceEpoch;
+              if (now - lastUiUpdateMs >= 100) {
+                lastUiUpdateMs = now;
+                if (mounted) setState(() {});
+              }
+            } else if (type == 'success') {
+              handleWorkerSuccessMap(msg);
+              final now = DateTime.now().millisecondsSinceEpoch;
+              if (now - lastUiUpdateMs >= 100) {
+                lastUiUpdateMs = now;
+                if (mounted) setState(() {});
+              }
+              if (now - lastRustSyncMs >= 1000) {
+                lastRustSyncMs = now;
+                if (mounted) {
+                  _loadStateFromRust(syncGateway: false);
                 }
               }
+            } else if (type == 'batch_success') {
+              final items = msg['items'];
+              if (items is List) {
+                for (final item in items) {
+                  if (item is Map) {
+                    handleWorkerSuccessMap(item);
+                  }
+                }
+              }
+              final now = DateTime.now().millisecondsSinceEpoch;
+              if (now - lastUiUpdateMs >= 100) {
+                lastUiUpdateMs = now;
+                if (mounted) setState(() {});
+              }
+              if (now - lastRustSyncMs >= 1000) {
+                lastRustSyncMs = now;
+                if (mounted) {
+                  _loadStateFromRust(syncGateway: false);
+                }
+              }
+            } else if (type == 'file_error') {
+              final fileKey = msg['key'] as String;
+              final fileName = msg['fileName'] as String;
+              final errStr = msg['error'] as String;
+              lastError = errStr;
+              errorCount++;
+              updateFolderStatus(fileKey, 'Error on $fileName: $errStr');
+              final now = DateTime.now().millisecondsSinceEpoch;
+              if (now - lastUiUpdateMs >= 100) {
+                lastUiUpdateMs = now;
+                if (mounted) setState(() {});
+              }
+            } else if (type == 'done') {
+              if (msg['lastError'] != null) {
+                lastError = msg['lastError'];
+              }
+              final createdEmpty = msg['createdEmptyFolders'];
+              if (createdEmpty is List) {
+                final existingKeys = widget.session.listObjects().map((o) => o.key).toSet();
+                for (final entry in createdEmpty) {
+                  if (entry is Map) {
+                    final folderKey = entry['key'] as String;
+                    if (!existingKeys.contains(folderKey)) {
+                      widget.session.addObject(
+                        item: ObjectMetadata(
+                          key: folderKey,
+                          sizeBytes: BigInt.from((entry['sizeBytes'] as int?) ?? 0),
+                          lastModifiedEpochMs: toPlatformInt64(((entry['lastModifiedEpochMs'] as num?) ?? 0).toInt()),
+                          dataMap: (entry['dataMap'] as String?) ?? 'spooled',
+                          batchOffset: BigInt.from((entry['batchOffset'] as int?) ?? 0),
+                          fileLength: BigInt.from((entry['fileLength'] as int?) ?? 0),
+                        ),
+                        bucket: initialBucket,
+                      );
+                    }
+                  }
+                }
+              }
+              if (decrementAndCheckDone()) {
+                shutdownAll();
+              }
+            } else if (type == 'fatal_error') {
+              lastError = msg['error'];
+              if (decrementAndCheckDone()) {
+                shutdownAll();
+              }
             }
-          }
-        } catch (spawnErr, st) {
-          debugPrint('Upload isolate spawn failed: $spawnErr\n$st; falling back to direct upload');
-          stderr.writeln('Upload isolate spawn failed: $spawnErr\n$st; falling back to direct upload');
-          shutdownAll();
-          isolateRan = false;
-        }
+          },
+        );
       }
 
       if (!isolateRan) {
@@ -1360,10 +1293,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           final filePath = filePaths[i];
           final fileKey = fileKeys[i];
           final fileName = fileKey.substring(fileKey.lastIndexOf('/') + 1);
-          int fileSize = 0;
-          try {
-            fileSize = File(filePath).lengthSync();
-          } catch (_) {}
+          final int fileSize = localFileLengthSync(filePath);
           final sizeStr = fileSize > 0 ? ' (${formatBytes(bytes: BigInt.from(fileSize))})' : '';
 
           int statusSlash = fileKey.indexOf('/');
@@ -1494,7 +1424,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       for (final file in files) {
         if (!mounted || widget.session.currentBucket() != initialBucket) break;
         final targetKey = '$initialPrefix${file.name}';
-        if (file.path != null && file.path!.isNotEmpty) {
+        if (!kIsWeb && file.path != null && file.path!.isNotEmpty) {
           await _uploadFile(
             targetKey,
             file.path!,
@@ -1529,7 +1459,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       }
     } catch (e, st) {
       debugPrint('File picker upload error: $e\n$st');
-      stderr.writeln('File picker upload error: $e\n$st');
+      logStderr('File picker upload error: $e\n$st');
       if (mounted) {
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
@@ -1558,13 +1488,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           : await FilePicker.getDirectoryPath();
       if (selectedDirectory == null || !mounted || widget.session.currentBucket() != initialBucket) return;
 
-      final dir = Directory(selectedDirectory);
-      if (!await dir.exists() || !mounted || widget.session.currentBucket() != initialBucket) return;
+      if (!await localDirectoryExists(selectedDirectory) || !mounted || widget.session.currentBucket() != initialBucket) return;
 
-      final segs = dir.uri.pathSegments.where((s) => s.isNotEmpty).toList();
-      final baseDirName = segs.isNotEmpty ? segs.last : 'folder';
+      final baseDirName = localDirectoryLeafName(selectedDirectory, fallback: 'folder');
       final count = await _uploadDirectoryRecursive(
-        dir.path,
+        selectedDirectory,
         baseDirName,
         bucket: initialBucket,
       );
@@ -1583,7 +1511,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       }
     } catch (e, st) {
       debugPrint('Folder picker upload error: $e\n$st');
-      stderr.writeln('Folder picker upload error: $e\n$st');
+      logStderr('Folder picker upload error: $e\n$st');
       if (mounted) {
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
@@ -1855,13 +1783,12 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       final segments = normalizedPrefix.split('/').where((s) => s.isNotEmpty).toList();
       final folderDirName = segments.isNotEmpty ? segments.last : 'downloaded_folder';
 
-      var targetBaseDir = Directory(
-        folderDirName.isNotEmpty ? '$selectedDirectory/$folderDirName' : selectedDirectory,
-      );
+      var targetBaseDirPath =
+          folderDirName.isNotEmpty ? '$selectedDirectory/$folderDirName' : selectedDirectory;
       if (folderDirName.isNotEmpty) {
         var counter = 1;
-        while (targetBaseDir.existsSync()) {
-          targetBaseDir = Directory('$selectedDirectory/$folderDirName ($counter)');
+        while (localDirectoryExistsSync(targetBaseDirPath)) {
+          targetBaseDirPath = '$selectedDirectory/$folderDirName ($counter)';
           counter++;
         }
       }
@@ -1895,7 +1822,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       // Ask before replacing any files that already exist at the destination.
       final conflicts = filesToDownload.where((o) {
         final relPath = o.key.substring(normalizedPrefix.length).replaceAll('\\', '/');
-        return File('${targetBaseDir.path}/$relPath').existsSync();
+        return localFileExistsSync('$targetBaseDirPath/$relPath');
       }).toList();
       var overwriteExisting = false;
       if (conflicts.isNotEmpty) {
@@ -1907,7 +1834,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             key: const Key('dialog_confirm_overwrite'),
             title: Text(l10n.overwriteExistingFilesTitle),
             content: Text(
-              l10n.overwriteExistingFilesMessage(conflicts.length, targetBaseDir.path),
+              l10n.overwriteExistingFilesMessage(conflicts.length, targetBaseDirPath),
             ),
             actions: [
               TextButton(
@@ -1927,18 +1854,13 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         overwriteExisting = true;
       }
 
-      if (!targetBaseDir.existsSync()) {
-        targetBaseDir.createSync(recursive: true);
-      }
+      createLocalDirectorySync(targetBaseDirPath);
 
       // Pre-create any subdirectories
       for (final obj in folderObjects) {
         final relPath = obj.key.substring(normalizedPrefix.length);
         if (relPath.isNotEmpty && relPath.endsWith('/') && isSafeRelPath(relPath)) {
-          final subDir = Directory('${targetBaseDir.path}/${relPath.replaceAll('\\', '/')}');
-          if (!subDir.existsSync()) {
-            subDir.createSync(recursive: true);
-          }
+          createLocalDirectorySync('$targetBaseDirPath/${relPath.replaceAll('\\', '/')}');
         }
       }
 
@@ -1950,7 +1872,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         status: filesToDownload.isEmpty
             ? 'Downloaded empty folder (100%)'
             : '0 of ${filesToDownload.length} files downloaded (0%)',
-        destinationPath: targetBaseDir.path,
+        destinationPath: targetBaseDirPath,
       );
 
       setState(() {
@@ -1967,7 +1889,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         final obj = filesToDownload[i];
         final relPath = obj.key.substring(normalizedPrefix.length).replaceAll('\\', '/');
         final fileName = relPath.substring(relPath.lastIndexOf('/') + 1);
-        final targetFile = File('${targetBaseDir.path}/$relPath');
+        final targetFilePath = '$targetBaseDirPath/$relPath';
 
         downloadItem.currentFileName = fileName;
         final currentCount = downloadedFiles + failedFiles;
@@ -1983,12 +1905,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         }
 
         try {
-          if (!targetFile.parent.existsSync()) {
-            targetFile.parent.createSync(recursive: true);
-          }
+          createLocalParentDirectorySync(targetFilePath);
           await widget.session.downloadObjectToPath(
             key: obj.key,
-            targetPath: targetFile.path,
+            targetPath: targetFilePath,
             overwrite: overwriteExisting,
           );
           downloadedFiles++;
@@ -2035,27 +1955,27 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           messenger.showSnackBar(
             SnackBar(
               key: const Key('snackbar_download_folder_success'),
-              content: Text('Downloaded folder "$folderDirName" ($downloadedFiles file${downloadedFiles == 1 ? "" : "s"}) to ${targetBaseDir.path}'),
+              content: Text('Downloaded folder "$folderDirName" ($downloadedFiles file${downloadedFiles == 1 ? "" : "s"}) to $targetBaseDirPath'),
               backgroundColor: Colors.teal,
               duration: const Duration(seconds: 4),
             ),
           );
           AppAccessibility.announce(
             context,
-            'Successfully downloaded folder $folderDirName ($downloadedFiles files) to ${targetBaseDir.path}',
+            'Successfully downloaded folder $folderDirName ($downloadedFiles files) to $targetBaseDirPath',
           );
         } else if (downloadedFiles > 0 && failedFiles > 0) {
           messenger.showSnackBar(
             SnackBar(
               key: const Key('snackbar_download_folder_warning'),
-              content: Text('Downloaded $downloadedFiles file(s) to ${targetBaseDir.path} ($failedFiles failed: $lastError)'),
+              content: Text('Downloaded $downloadedFiles file(s) to $targetBaseDirPath ($failedFiles failed: $lastError)'),
               backgroundColor: Colors.orange,
               duration: const Duration(seconds: 6),
             ),
           );
           AppAccessibility.announce(
             context,
-            'Downloaded $downloadedFiles files with $failedFiles failures to ${targetBaseDir.path}',
+            'Downloaded $downloadedFiles files with $failedFiles failures to $targetBaseDirPath',
           );
         } else if (downloadedFiles == 0 && failedFiles > 0) {
           messenger.showSnackBar(
@@ -2072,12 +1992,12 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           messenger.showSnackBar(
             SnackBar(
               key: const Key('snackbar_download_folder_success'),
-              content: Text('Downloaded empty folder "$folderDirName" to ${targetBaseDir.path}'),
+              content: Text('Downloaded empty folder "$folderDirName" to $targetBaseDirPath'),
               backgroundColor: Colors.teal,
               duration: const Duration(seconds: 4),
             ),
           );
-          AppAccessibility.announce(context, 'Downloaded empty folder $folderDirName to ${targetBaseDir.path}');
+          AppAccessibility.announce(context, 'Downloaded empty folder $folderDirName to $targetBaseDirPath');
         }
       }
 
@@ -2339,8 +2259,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     String folder, {
     FocusNode? returnFocusNode,
   }) async {
+    final initialBucket = widget.session.currentBucket();
     final confirmed = await _confirmDeleteFolderDialog(folder);
-    if (!mounted) return;
+    if (!mounted || widget.session.currentBucket() != initialBucket) return;
     if (confirmed) {
       if (_focusedFolderPrefix == folder) {
         _focusedFolderPrefix = null;
@@ -2358,13 +2279,14 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     ObjectMetadata item, {
     FocusNode? returnFocusNode,
   }) async {
+    final initialBucket = widget.session.currentBucket();
     final confirmed = await _confirmDeleteFileDialog(item.key);
-    if (!mounted) return;
+    if (!mounted || widget.session.currentBucket() != initialBucket) return;
     if (confirmed) {
       if (_focusedObjectKey == item.key) {
         _focusedObjectKey = null;
       }
-      await _deleteObject(item.key);
+      await _deleteObject(item.key, bucket: initialBucket);
       if (mounted) {
         AppAccessibility.restoreFocus(_explorerFocusNode);
       }
@@ -2430,21 +2352,21 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     }
   }
 
-  Future<void> _deleteObject(String objectKey) async {
+  Future<void> _deleteObject(String objectKey, {String? bucket}) async {
     if (objectKey.trim().isEmpty) return;
-    final initialBucket = widget.session.currentBucket();
+    final targetBucket = bucket ?? widget.session.currentBucket();
     try {
       final deleted = await widget.session.removeObject(
         key: objectKey,
-        bucket: initialBucket,
+        bucket: targetBucket,
       );
       if (deleted) {
         _loadStateFromRust();
-        if (mounted && widget.session.currentBucket() == initialBucket) {
+        if (mounted && widget.session.currentBucket() == targetBucket) {
           final l10n = context.l10n;
           AppAccessibility.announce(
             context,
-            l10n.objectRemovedFromBucketAnnouncement(objectKey, initialBucket),
+            l10n.objectRemovedFromBucketAnnouncement(objectKey, targetBucket),
           );
           final messenger = ScaffoldMessenger.maybeOf(context);
           messenger?.hideCurrentSnackBar();
@@ -3272,19 +3194,17 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                     for (final xfile in detail.files) {
                       if (!mounted || widget.session.currentBucket() != initialBucket) break;
                       try {
-                        if (xfile.path.isNotEmpty && Directory(xfile.path).existsSync()) {
-                          final dir = Directory(xfile.path);
-                          final segs = dir.uri.pathSegments.where((s) => s.isNotEmpty).toList();
-                          final baseDirName = segs.isNotEmpty ? segs.last : 'folder';
+                        if (localDirectoryExistsSync(xfile.path)) {
+                          final baseDirName = localDirectoryLeafName(xfile.path, fallback: 'folder');
                           final count = await _uploadDirectoryRecursive(
-                            dir.path,
+                            xfile.path,
                             baseDirName,
                             bucket: initialBucket,
                           );
                           uploadedCount += count;
                         } else {
                           final targetKey = '$initialPrefix${xfile.name}';
-                          if (xfile.path.isNotEmpty && File(xfile.path).existsSync()) {
+                          if (localFileExistsSync(xfile.path)) {
                             await _uploadFile(
                               targetKey,
                               xfile.path,
@@ -3314,7 +3234,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                     messenger.hideCurrentSnackBar();
                     if (dropError != null && uploadedCount == 0) {
                       debugPrint('Drop upload failed: $dropError');
-                      stderr.writeln('Drop upload failed: $dropError');
+                      logStderr('Drop upload failed: $dropError');
                       messenger.showSnackBar(
                         SnackBar(
                           key: const Key('snackbar_drop_error'),

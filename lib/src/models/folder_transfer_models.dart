@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:isolate';
 import 'dart:typed_data';
 import '../rust/api/client.dart';
 
@@ -30,7 +29,7 @@ class DirectoryScanResult {
 }
 
 class DirectoryUploadWorkerArgs {
-  final SendPort sendPort;
+  final dynamic sendPort;
   final String endpoint;
   final String tenant;
   final String bucket;

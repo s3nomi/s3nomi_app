@@ -2,11 +2,13 @@
 /*! coi-serviceworker v0.1.7 - Guido Zuidhof and contributors, licensed under MIT */
 (({ document: d, navigator: { serviceWorker: s } }) => {
   if (d) {
-    const { currentScript: c } = d;
-    s.register(c.src, { scope: c.getAttribute('scope') || '.' }).then(r => {
-      r.addEventListener('updatefound', () => location.reload());
-      if (r.active && !s.controller) location.reload();
-    });
+    if (!window.crossOriginIsolated && s) {
+      s.addEventListener('controllerchange', () => location.reload());
+      const { currentScript: c } = d;
+      s.register(c.src, { scope: c.getAttribute('scope') || '.' }).then(r => {
+        if (r.active && !s.controller) location.reload();
+      });
+    }
   }
   else {
     addEventListener('install', () => skipWaiting());
@@ -16,7 +18,7 @@
       if (r.cache === 'only-if-cached' && r.mode !== 'same-origin') return;
       e.respondWith(fetch(r).then(r => {
         const { body, status, statusText } = r;
-        if (!status || status > 399) return r;
+        if (!status || status < 200 || status > 599) return r;
         const h = new Headers(r.headers);
         h.set('Cross-Origin-Opener-Policy', 'same-origin');
         h.set('Cross-Origin-Embedder-Policy', 'require-corp');
