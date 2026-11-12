@@ -19,6 +19,7 @@ fn vault_master_key() -> Zeroizing<[u8; 32]> {
     key
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn check_proc_status_tracer_pid(status_text: &str) -> Result<(), String> {
     obfstr::obfstr!(let prefix = "TracerPid:";);
     for line in status_text.lines() {
@@ -152,13 +153,18 @@ pub fn decrypt_vault_file(path: &str) -> Result<Zeroizing<String>, String> {
 
     let mut decrypted_bytes = decrypt_vault_entry_bytes(entry.path, &entry.nonce, entry.ciphertext)?;
 
-    std::str::from_utf8(&decrypted_bytes)
-        .map_err(|e| format!("Corrupt UTF-8 in decrypted vault file: {}", e))?;
     let raw_vec = std::mem::take(&mut *decrypted_bytes);
-    let text = String::from_utf8(raw_vec)
-        .map_err(|e| format!("Corrupt UTF-8 in decrypted vault file: {}", e))?;
-
-    Ok(Zeroizing::new(text))
+    match String::from_utf8(raw_vec) {
+        Ok(text) => Ok(Zeroizing::new(text)),
+        Err(e) => {
+            let err_msg = format!(
+                "Corrupt UTF-8 in decrypted vault file: {}",
+                e.utf8_error()
+            );
+            let _zeroized_bad = Zeroizing::new(e.into_bytes());
+            Err(err_msg)
+        }
+    }
 }
 
 #[cfg(test)]

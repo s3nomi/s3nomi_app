@@ -157,12 +157,7 @@ fn render_zeroizing_code_to_frame(
         &palette,
     );
 
-    let watermark_detected = crate::drm::watermark::extract_forensic_watermark(
-        &output.pixels,
-        output.width,
-        output.height,
-    )
-    .is_ok();
+    let watermark_detected = output.watermark_embedded;
 
     Ok(DrmViewportFrame {
         pixels: output.pixels,
@@ -458,7 +453,7 @@ mod tests {
             }
         });
 
-        let mut session = S3nomiSession::new(ConnectionConfig {
+        let session = S3nomiSession::new(ConnectionConfig {
             endpoint: format!("http://127.0.0.1:{port}"),
             tenant: "  config-tenant-id  ".to_string(),
             bucket: "drm-bucket".to_string(),
@@ -508,7 +503,7 @@ mod tests {
         assert_eq!(frame2.tenant_id, "config-tenant-id");
 
         // 3. Both explicit and config tenant empty falls back to s3nomi-licensed-tenant
-        let mut anon_session = S3nomiSession::new(ConnectionConfig {
+        let anon_session = S3nomiSession::new(ConnectionConfig {
             endpoint: format!("http://127.0.0.1:{port}"),
             tenant: "   ".to_string(),
             bucket: "drm-bucket".to_string(),
@@ -564,5 +559,147 @@ mod tests {
         let info_light = get_drm_palette_info(Some(AppColorPreset::OceanBlue), Some(false));
         assert!(!info_light.is_dark);
         assert_eq!(info_light.bg_hex, "#f8fafc");
+    }
+
+    #[test]
+    fn bench_drm_scroll_pipeline() {
+        use crate::drm::rasterizer::DrmRasterizer;
+        use crate::drm::syntax::{
+            advance_block_comment_state, tokenize_line_with_state, DrmCodePalette,
+        };
+        use crate::drm::vault::decrypt_vault_file;
+        use std::time::{Duration, Instant};
+
+        let frames = 50usize;
+        let width = 1280u32;
+        let height = 800u32;
+        let font_size = 13.5f32;
+
+        // Warmup 1 frame (populates static font + ASCII glyph table)
+        let warm = render_drm_viewport_from_vault(
+            "src/gateway.rs".to_string(),
+            "bench-tenant-01".to_string(),
+            0,
+            width,
+            height,
+            font_size,
+            Some(AppColorPreset::OceanBlue),
+            Some(true),
+        )
+        .expect("warmup frame");
+        let total_lines = warm.total_lines;
+        let max_offset = total_lines.saturating_sub(warm.visible_lines);
+
+        // 1. End-to-end vault scroll benchmark (50 frames scrolling 0..max_offset)
+        let mut frame_times = Vec::with_capacity(frames);
+        let t_total_start = Instant::now();
+        for i in 0..frames {
+            let offset = (i * max_offset) / frames.max(1);
+            let t0 = Instant::now();
+            let frame = render_drm_viewport_from_vault(
+                "src/gateway.rs".to_string(),
+                "bench-tenant-01".to_string(),
+                offset,
+                width,
+                height,
+                font_size,
+                Some(AppColorPreset::OceanBlue),
+                Some(true),
+            )
+            .expect("bench frame");
+            assert!(frame.watermark_detected);
+            frame_times.push(t0.elapsed());
+        }
+        let total_elapsed = t_total_start.elapsed();
+        frame_times.sort();
+        let avg_ms = total_elapsed.as_secs_f64() * 1000.0 / frames as f64;
+        let p50_ms = frame_times[frames / 2].as_secs_f64() * 1000.0;
+        let p95_ms = frame_times[(frames * 95) / 100].as_secs_f64() * 1000.0;
+        let max_ms = frame_times[frames - 1].as_secs_f64() * 1000.0;
+        let fps = 1000.0 / avg_ms;
+
+        // 2. Phase-by-phase breakdown at deep scroll offset (near bottom of 6885-line file)
+        let deep_offset = 6500.min(max_offset);
+        let t_v0 = Instant::now();
+        let code = decrypt_vault_file("src/gateway.rs").expect("decrypt");
+        let vault_ms = t_v0.elapsed().as_secs_f64() * 1000.0;
+
+        // Compare old full-tokenize pre-scan vs new advance_block_comment_state pre-scan on 0..deep_offset
+        let lines: Vec<&str> = code.lines().collect();
+        let t_pre_old = Instant::now();
+        let mut in_block_old = false;
+        for &l in &lines[0..deep_offset] {
+            let _ = tokenize_line_with_state(l, &mut in_block_old);
+        }
+        let pre_scan_old_ms = t_pre_old.elapsed().as_secs_f64() * 1000.0;
+
+        let t_pre_new = Instant::now();
+        let mut in_block_new = false;
+        for &l in &lines[0..deep_offset] {
+            advance_block_comment_state(l, &mut in_block_new);
+        }
+        let pre_scan_new_ms = t_pre_new.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(in_block_old, in_block_new);
+
+        let t_r0 = Instant::now();
+        let rasterizer = DrmRasterizer::new();
+        let palette = DrmCodePalette::for_preset(Some(AppColorPreset::OceanBlue), true);
+        let output = rasterizer.render_viewport(
+            code.to_string(),
+            "bench-tenant-01",
+            1775894100,
+            deep_offset,
+            width,
+            height,
+            font_size,
+            &palette,
+        );
+        let raster_and_wm_apply_ms = t_r0.elapsed().as_secs_f64() * 1000.0;
+        assert!(output.watermark_embedded);
+
+        // 3. 1080p full-HD scroll frame at deep offset
+        let t_hd0 = Instant::now();
+        let hd_frame = render_drm_viewport_from_vault(
+            "src/gateway.rs".to_string(),
+            "bench-tenant-01".to_string(),
+            deep_offset,
+            1920,
+            1080,
+            font_size,
+            Some(AppColorPreset::OceanBlue),
+            Some(true),
+        )
+        .expect("1080p frame");
+        let hd_ms = t_hd0.elapsed().as_secs_f64() * 1000.0;
+        assert!(hd_frame.watermark_detected);
+
+        println!(
+            "\n=== DRM SCROLL BENCHMARK ({width}x{height}, {frames} frames, total_lines={total_lines}) ===\n\
+             Total 50-frame scroll time : {:>8.2} ms\n\
+             Mean frame latency         : {:>8.2} ms ({:>6.1} FPS)\n\
+             Median (p50) latency       : {:>8.2} ms\n\
+             p95 frame latency          : {:>8.2} ms\n\
+             Max frame latency          : {:>8.2} ms\n\
+             --- Deep Offset (line {deep_offset}) Breakdown ---\n\
+             Vault decrypt + anti-debug : {:>8.2} ms\n\
+             Pre-scan 0..{deep_offset} (old)     : {:>8.2} ms\n\
+             Pre-scan 0..{deep_offset} (new)     : {:>8.4} ms\n\
+             Rasterize + WM embed       : {:>8.2} ms\n\
+             1920x1080 deep frame total : {:>8.2} ms ({:>6.1} FPS)\n\
+             ==========================================================================",
+            total_elapsed.as_secs_f64() * 1000.0,
+            avg_ms,
+            fps,
+            p50_ms,
+            p95_ms,
+            max_ms,
+            vault_ms,
+            pre_scan_old_ms,
+            pre_scan_new_ms,
+            raster_and_wm_apply_ms,
+            hd_ms,
+            1000.0 / hd_ms,
+        );
+        let _ = Duration::ZERO;
     }
 }

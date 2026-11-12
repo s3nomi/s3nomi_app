@@ -105,52 +105,46 @@ impl WatermarkPayload {
 ///
 /// Modulates the LSB of selected background/gutter pixels deterministically.
 /// The modulation is bounded to +/- 1 in the blue channel, keeping visual distortion < 0.4%.
+/// Returns `true` if the pixel buffer was large enough for the watermark to be embedded.
 pub fn apply_forensic_watermark(
     pixels: &mut [u8],
     width: u32,
     height: u32,
     tenant_id: &str,
     timestamp: u64,
-) {
+) -> bool {
     let payload = WatermarkPayload::new(tenant_id, timestamp);
     let bytes = payload.to_bytes();
-    let total_bits = bytes.len() * 8;
+    let payload_bits = bytes.len() * 8;
 
     let Some(total_pixels) = (width as usize).checked_mul(height as usize) else {
-        return;
+        return false;
     };
     let Some(required_bytes) = total_pixels.checked_mul(4) else {
-        return;
+        return false;
     };
-    if total_pixels < total_bits + 128 || pixels.len() < required_bytes {
-        return; // Viewport too small or truncated buffer
+    if total_pixels < payload_bits + 128 || pixels.len() < required_bytes {
+        return false; // Viewport too small or truncated buffer
     }
 
-    // Embed payload length as 16-bit prefix at the start
-    let len_bits = (bytes.len() as u16).to_be_bytes();
-    let mut all_bits = Vec::with_capacity(16 + total_bits);
-    for byte in len_bits {
+    let total_bits = 16 + payload_bits;
+    let stride = std::cmp::max(1, total_pixels / (total_bits + 1));
+
+    // Embed 16-bit payload length prefix followed by payload bits directly without heap-allocating bit vectors
+    let len_bytes = (bytes.len() as u16).to_be_bytes();
+    let mut bit_counter = 0usize;
+    for byte in len_bytes.iter().chain(bytes.iter()) {
         for bit_idx in (0..8).rev() {
-            all_bits.push((byte >> bit_idx) & 1);
+            let bit = (byte >> bit_idx) & 1;
+            let pixel_index = (bit_counter * stride) % total_pixels;
+            let byte_index = pixel_index * 4 + 2; // Blue channel in RGBA
+            if byte_index < pixels.len() {
+                pixels[byte_index] = (pixels[byte_index] & !1) | bit;
+            }
+            bit_counter += 1;
         }
     }
-    for byte in &bytes {
-        for bit_idx in (0..8).rev() {
-            all_bits.push((byte >> bit_idx) & 1);
-        }
-    }
-
-    // Embed bits into the blue channel of pixels with stride to spread across the image
-    let stride = total_pixels / (all_bits.len() + 1);
-    let stride = std::cmp::max(1, stride);
-
-    for (i, &bit) in all_bits.iter().enumerate() {
-        let pixel_index = (i * stride) % total_pixels;
-        let byte_index = pixel_index * 4 + 2; // Blue channel in RGBA
-        if byte_index < pixels.len() {
-            pixels[byte_index] = (pixels[byte_index] & !1) | bit;
-        }
-    }
+    true
 }
 
 /// Extracts and verifies the forensic watermark from an RGBA pixel buffer.

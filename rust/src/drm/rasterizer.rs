@@ -1,11 +1,81 @@
-use crate::drm::syntax::{tokenize_line_with_state, DrmCodePalette, RgbaColor};
+use crate::drm::syntax::{
+    advance_block_comment_state, tokenize_line_with_state, DrmCodePalette, RgbaColor,
+};
 use crate::drm::watermark::apply_forensic_watermark;
-use fontdue::{Font, FontSettings};
-use std::sync::OnceLock;
+use fontdue::{Font, FontSettings, Metrics};
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock, RwLock};
 use zeroize::Zeroize;
 
 const FONT_BYTES: &[u8] = include_bytes!("../../assets/LiberationMono-Regular.ttf");
 static EMBEDDED_FONT: OnceLock<Font> = OnceLock::new();
+static GLYPH_TABLES: OnceLock<RwLock<HashMap<u32, Arc<FontSizeGlyphTable>>>> = OnceLock::new();
+
+struct CachedGlyph {
+    metrics: Metrics,
+    bitmap: Box<[u8]>,
+}
+
+struct FontSizeGlyphTable {
+    ascii: Box<[CachedGlyph; 128]>,
+    non_ascii: RwLock<HashMap<char, Arc<CachedGlyph>>>,
+}
+
+impl FontSizeGlyphTable {
+    fn new(font: &'static Font, font_size: f32) -> Self {
+        let ascii_vec: Vec<CachedGlyph> = (0u8..128u8)
+            .map(|b| {
+                let c = b as char;
+                let (metrics, bitmap) = font.rasterize(c, font_size);
+                CachedGlyph {
+                    metrics,
+                    bitmap: bitmap.into_boxed_slice(),
+                }
+            })
+            .collect();
+        let ascii: Box<[CachedGlyph; 128]> = ascii_vec
+            .into_boxed_slice()
+            .try_into()
+            .unwrap_or_else(|_| unreachable!("128 ASCII entries"));
+        Self {
+            ascii,
+            non_ascii: RwLock::new(HashMap::new()),
+        }
+    }
+
+    #[inline]
+    fn get_non_ascii(&self, font: &'static Font, c: char, font_size: f32) -> Arc<CachedGlyph> {
+        if let Ok(guard) = self.non_ascii.read() {
+            if let Some(existing) = guard.get(&c) {
+                return Arc::clone(existing);
+            }
+        }
+        let (metrics, bitmap) = font.rasterize(c, font_size);
+        let cached = Arc::new(CachedGlyph {
+            metrics,
+            bitmap: bitmap.into_boxed_slice(),
+        });
+        if let Ok(mut guard) = self.non_ascii.write() {
+            guard.insert(c, Arc::clone(&cached));
+        }
+        cached
+    }
+}
+
+fn get_glyph_table(font: &'static Font, font_size: f32) -> Arc<FontSizeGlyphTable> {
+    let key = font_size.to_bits();
+    let cache = GLYPH_TABLES.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Ok(guard) = cache.read() {
+        if let Some(table) = guard.get(&key) {
+            return Arc::clone(table);
+        }
+    }
+    let table = Arc::new(FontSizeGlyphTable::new(font, font_size));
+    if let Ok(mut guard) = cache.write() {
+        return Arc::clone(guard.entry(key).or_insert_with(|| Arc::clone(&table)));
+    }
+    table
+}
 
 pub struct DrmRasterOutput {
     pub pixels: Vec<u8>,
@@ -15,6 +85,7 @@ pub struct DrmRasterOutput {
     pub visible_lines: usize,
     pub line_height: u32,
     pub line_offset: usize,
+    pub watermark_embedded: bool,
 }
 
 pub struct DrmRasterizer {
@@ -52,18 +123,21 @@ impl DrmRasterizer {
             14.0
         };
 
+        let code_glyphs = get_glyph_table(self.font, font_size);
+        let badge_font_size = (font_size * 0.75).round().max(6.0);
+        let badge_glyphs = get_glyph_table(self.font, badge_font_size);
+
         let lines: Vec<&str> = code.lines().collect();
         let total_lines = lines.len();
 
         let line_height = (font_size * 1.55).ceil() as u32;
         let baseline_offset = (font_size * 1.15).round() as i32;
 
-        // Monospace character advance width from 'M'
-        let char_advance = {
-            let metrics = self.font.metrics('M', font_size);
-            metrics.advance_width.ceil() as u32
-        };
-        let char_advance = std::cmp::max(6, char_advance);
+        // Monospace character advance width from cached 'M'
+        let char_advance = std::cmp::max(
+            3,
+            code_glyphs.ascii[b'M' as usize].metrics.advance_width.ceil() as u32,
+        );
 
         // Gutter layout: digits in total_lines + 2 spaces padding
         let digits = if total_lines == 0 {
@@ -88,73 +162,78 @@ impl DrmRasterizer {
         let total_bytes = total_pixels * 4;
         let mut pixels = vec![0u8; total_bytes];
 
-        // 1. Fill background
-        let bg = palette.bg;
-        for i in 0..total_pixels {
-            let idx = i * 4;
-            pixels[idx] = bg.0;
-            pixels[idx + 1] = bg.1;
-            pixels[idx + 2] = bg.2;
-            pixels[idx + 3] = bg.3;
-        }
+        // 1 & 2. Build template first row (gutter + border + background) and replicate via exponential copy_within
+        let row_bytes = (width as usize) * 4;
+        let bg_bytes = [palette.bg.0, palette.bg.1, palette.bg.2, palette.bg.3];
+        let gutter_bg_bytes = [
+            palette.gutter_bg.0,
+            palette.gutter_bg.1,
+            palette.gutter_bg.2,
+            palette.gutter_bg.3,
+        ];
+        let gutter_border_bytes = [
+            palette.gutter_border.0,
+            palette.gutter_border.1,
+            palette.gutter_border.2,
+            palette.gutter_border.3,
+        ];
+        let clamped_gutter_width = gutter_width.min(width) as usize;
 
-        // 2. Fill gutter background and vertical border
-        let gutter_bg = palette.gutter_bg;
-        let gutter_border = palette.gutter_border;
-        let clamped_gutter_width = gutter_width.min(width);
-        for y in 0..height {
-            for x in 0..clamped_gutter_width {
-                let idx = ((y * width + x) * 4) as usize;
-                if idx + 3 < pixels.len() {
-                    pixels[idx] = gutter_bg.0;
-                    pixels[idx + 1] = gutter_bg.1;
-                    pixels[idx + 2] = gutter_bg.2;
-                    pixels[idx + 3] = gutter_bg.3;
-                }
+        if height > 0 && width > 0 {
+            let first_row = &mut pixels[0..row_bytes];
+            for chunk in first_row[0..clamped_gutter_width * 4].chunks_exact_mut(4) {
+                chunk.copy_from_slice(&gutter_bg_bytes);
+            }
+            for chunk in first_row[clamped_gutter_width * 4..row_bytes].chunks_exact_mut(4) {
+                chunk.copy_from_slice(&bg_bytes);
             }
             if gutter_width > 0 && gutter_width < width {
-                let idx = ((y * width + (gutter_width - 1)) * 4) as usize;
-                if idx + 3 < pixels.len() {
-                    pixels[idx] = gutter_border.0;
-                    pixels[idx + 1] = gutter_border.1;
-                    pixels[idx + 2] = gutter_border.2;
-                    pixels[idx + 3] = gutter_border.3;
-                }
+                let border_idx = ((gutter_width - 1) as usize) * 4;
+                first_row[border_idx..border_idx + 4].copy_from_slice(&gutter_border_bytes);
+            }
+
+            let mut filled_rows = 1usize;
+            let total_rows = height as usize;
+            while filled_rows < total_rows {
+                let copy_rows = filled_rows.min(total_rows - filled_rows);
+                pixels.copy_within(0..copy_rows * row_bytes, filled_rows * row_bytes);
+                filled_rows += copy_rows;
             }
         }
 
         // 3. Render visible code lines (tracking multi-line block comment state from top of file)
         let mut in_block_comment = false;
-        for line_idx in 0..start_line {
-            let _ = tokenize_line_with_state(lines[line_idx], &mut in_block_comment);
+        for &line_str in &lines[0..start_line] {
+            advance_block_comment_state(line_str, &mut in_block_comment);
         }
 
-        for line_idx in start_line..end_line {
-            let rel_line = line_idx - start_line;
+        for (rel_line, &line_content) in lines[start_line..end_line].iter().enumerate() {
+            let line_idx = start_line + rel_line;
             let line_y = (rel_line as u32) * line_height;
             if line_y >= height {
                 break;
             }
+            let baseline_y = line_y as i32 + baseline_offset;
 
             // A. Draw line number in gutter
             let line_num_str = format!("{:>width$}", line_idx + 1, width = gutter_chars);
-            let mut num_x = char_advance;
-            for c in line_num_str.chars() {
-                self.draw_glyph(
-                    &mut pixels,
-                    width,
-                    height,
-                    c,
-                    font_size,
-                    num_x as i32,
-                    line_y as i32 + baseline_offset,
-                    palette.gutter_text,
-                );
-                num_x += char_advance;
+            let mut num_x = char_advance as i32;
+            for c in line_num_str.bytes() {
+                if c != b' ' {
+                    Self::blit_glyph(
+                        &mut pixels,
+                        width,
+                        height,
+                        &code_glyphs.ascii[c as usize],
+                        num_x,
+                        baseline_y,
+                        palette.gutter_text,
+                    );
+                }
+                num_x += char_advance as i32;
             }
 
             // B. Draw syntax-highlighted tokens
-            let line_content = lines[line_idx];
             let spans = tokenize_line_with_state(line_content, &mut in_block_comment);
             let mut text_x = (gutter_width + char_advance) as i32;
 
@@ -169,14 +248,15 @@ impl DrmRasterizer {
                     } else if c == ' ' {
                         text_x += char_advance as i32;
                     } else {
-                        self.draw_glyph(
+                        self.draw_cached_glyph(
                             &mut pixels,
                             width,
                             height,
+                            &code_glyphs,
                             c,
                             font_size,
                             text_x,
-                            line_y as i32 + baseline_offset,
+                            baseline_y,
                             color,
                         );
                         text_x += char_advance as i32;
@@ -191,7 +271,8 @@ impl DrmRasterizer {
             tenant_id, timestamp
         );
         let badge_chars = badge_text.chars().count() as u32;
-        let badge_width = badge_chars * char_advance;
+        let badge_advance_u32 = (char_advance as f32 * 0.75).round().max(3.0) as u32;
+        let badge_width = badge_chars * badge_advance_u32;
         let badge_x = if width > badge_width + 16 {
             (width - badge_width - 16) as i32
         } else {
@@ -204,25 +285,30 @@ impl DrmRasterizer {
         };
         let mut bx = badge_x;
         let badge_color = palette.badge;
+        let badge_advance = badge_advance_u32 as i32;
         for c in badge_text.chars() {
-            self.draw_glyph(
-                &mut pixels,
-                width,
-                height,
-                c,
-                (font_size * 0.75).round(),
-                bx,
-                badge_y,
-                badge_color,
-            );
-            bx += (char_advance as f32 * 0.75).round() as i32;
+            if c != ' ' {
+                self.draw_cached_glyph(
+                    &mut pixels,
+                    width,
+                    height,
+                    &badge_glyphs,
+                    c,
+                    badge_font_size,
+                    bx,
+                    badge_y,
+                    badge_color,
+                );
+            }
+            bx += badge_advance;
         }
 
         // 5. Invalidate / zeroize the plaintext code string in memory
         code.zeroize();
 
         // 6. Apply steganographic forensic watermark into pixel buffer
-        apply_forensic_watermark(&mut pixels, width, height, tenant_id, timestamp);
+        let watermark_embedded =
+            apply_forensic_watermark(&mut pixels, width, height, tenant_id, timestamp);
 
         DrmRasterOutput {
             pixels,
@@ -232,65 +318,114 @@ impl DrmRasterizer {
             visible_lines,
             line_height,
             line_offset: start_line,
+            watermark_embedded,
         }
     }
 
+    #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    fn draw_glyph(
+    fn draw_cached_glyph(
         &self,
         pixels: &mut [u8],
         buf_width: u32,
         buf_height: u32,
+        table: &FontSizeGlyphTable,
         c: char,
         font_size: f32,
         origin_x: i32,
         baseline_y: i32,
         color: RgbaColor,
     ) {
-        let (metrics, bitmap) = self.font.rasterize(c, font_size);
-        if metrics.width == 0 || metrics.height == 0 {
+        if (c as u32) < 128 {
+            Self::blit_glyph(
+                pixels,
+                buf_width,
+                buf_height,
+                &table.ascii[c as usize],
+                origin_x,
+                baseline_y,
+                color,
+            );
+        } else {
+            let glyph = table.get_non_ascii(self.font, c, font_size);
+            Self::blit_glyph(
+                pixels,
+                buf_width,
+                buf_height,
+                &glyph,
+                origin_x,
+                baseline_y,
+                color,
+            );
+        }
+    }
+
+    #[inline(always)]
+    fn blit_glyph(
+        pixels: &mut [u8],
+        buf_width: u32,
+        buf_height: u32,
+        glyph: &CachedGlyph,
+        origin_x: i32,
+        baseline_y: i32,
+        color: RgbaColor,
+    ) {
+        let metrics = &glyph.metrics;
+        if metrics.width == 0 || metrics.height == 0 || color.3 == 0 {
             return;
         }
 
         let glyph_x = origin_x + metrics.xmin;
         let glyph_y = baseline_y - metrics.height as i32 - metrics.ymin;
 
-        for gy in 0..metrics.height {
-            let target_y = glyph_y + gy as i32;
-            if target_y < 0 || target_y >= buf_height as i32 {
-                continue;
-            }
+        let gy_start = (-glyph_y).max(0) as usize;
+        let gy_end = ((buf_height as i32 - glyph_y).max(0) as usize).min(metrics.height);
+        let gx_start = (-glyph_x).max(0) as usize;
+        let gx_end = ((buf_width as i32 - glyph_x).max(0) as usize).min(metrics.width);
+        if gy_start >= gy_end || gx_start >= gx_end {
+            return;
+        }
 
-            for gx in 0..metrics.width {
-                let target_x = glyph_x + gx as i32;
-                if target_x < 0 || target_x >= buf_width as i32 {
-                    continue;
-                }
+        let stride = (buf_width as usize) * 4;
+        let color_r = color.0 as u32;
+        let color_g = color.1 as u32;
+        let color_b = color.2 as u32;
+        let color_a = color.3 as u32;
+        let opaque_bytes = [color.0, color.1, color.2, 0xff];
 
-                let src_alpha = bitmap[gy * metrics.width + gx] as u32;
+        for gy in gy_start..gy_end {
+            let target_y = (glyph_y + gy as i32) as usize;
+            let row_byte_start = target_y * stride;
+            let bmp_row = &glyph.bitmap[gy * metrics.width..gy * metrics.width + gx_end];
+
+            for gx in gx_start..gx_end {
+                let src_alpha = bmp_row[gx] as u32;
                 if src_alpha == 0 {
                     continue;
                 }
-
-                let alpha = (src_alpha * (color.3 as u32)) / 255;
+                let alpha = if color_a == 255 {
+                    src_alpha
+                } else {
+                    (src_alpha * color_a) / 255
+                };
                 if alpha == 0 {
                     continue;
                 }
 
-                let dst_idx = ((target_y as u32 * buf_width + target_x as u32) * 4) as usize;
-                if dst_idx + 3 >= pixels.len() {
-                    continue;
+                let dst_idx = row_byte_start + (((glyph_x + gx as i32) as usize) * 4);
+                if alpha == 255 {
+                    pixels[dst_idx..dst_idx + 4].copy_from_slice(&opaque_bytes);
+                } else {
+                    let inv_alpha = 255 - alpha;
+                    let dst_r = pixels[dst_idx] as u32;
+                    let dst_g = pixels[dst_idx + 1] as u32;
+                    let dst_b = pixels[dst_idx + 2] as u32;
+
+                    pixels[dst_idx] = ((color_r * alpha + dst_r * inv_alpha) / 255) as u8;
+                    pixels[dst_idx + 1] = ((color_g * alpha + dst_g * inv_alpha) / 255) as u8;
+                    pixels[dst_idx + 2] = ((color_b * alpha + dst_b * inv_alpha) / 255) as u8;
+                    pixels[dst_idx + 3] = 0xff;
                 }
-
-                let inv_alpha = 255 - alpha;
-                let dst_r = pixels[dst_idx] as u32;
-                let dst_g = pixels[dst_idx + 1] as u32;
-                let dst_b = pixels[dst_idx + 2] as u32;
-
-                pixels[dst_idx] = ((color.0 as u32 * alpha + dst_r * inv_alpha) / 255) as u8;
-                pixels[dst_idx + 1] = ((color.1 as u32 * alpha + dst_g * inv_alpha) / 255) as u8;
-                pixels[dst_idx + 2] = ((color.2 as u32 * alpha + dst_b * inv_alpha) / 255) as u8;
-                pixels[dst_idx + 3] = 0xff;
             }
         }
     }

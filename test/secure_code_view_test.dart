@@ -968,6 +968,195 @@ void main() {
       final fluentLightCtx = tester.element(find.byType(ConnectionView));
       expect(Theme.of(fluentLightCtx).brightness, equals(Brightness.light));
     });
+
+    testWidgets('coalesces rapid scroll bursts and accumulates fractional drag deltas smoothly', (tester) async {
+      final session = S3NomiSession(config: mockServer.config());
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SecureCodeView(
+            session: session,
+            initialFilePath: 'src/gateway.rs',
+          ),
+        ),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettleAsync();
+
+      expect(find.textContaining('Line 1 of'), findsOneWidget);
+
+      // 1. Send 6 small fractional drag updates (-6px each = 36px total > 22px lineHeight)
+      final center = tester.getCenter(find.byKey(const Key('drm_dumb_canvas')));
+      final dragGesture = await tester.startGesture(center);
+      for (var i = 0; i < 6; i++) {
+        await dragGesture.moveBy(const Offset(0, -6));
+      }
+      await dragGesture.up();
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 100));
+      });
+      await tester.pumpAndSettleAsync();
+
+      // Fractional drags must have accumulated to advance past Line 1 (to Line 2)
+      expect(find.textContaining('Line 2 of'), findsOneWidget);
+
+      // 2. Fire a rapid burst of 10 mouse wheel scroll ticks (44px = 2 lines each -> +20 lines -> Line 22)
+      final testPointer = TestPointer(7, PointerDeviceKind.mouse);
+      testPointer.hover(center);
+      for (var i = 0; i < 10; i++) {
+        await tester.sendEventToBinding(testPointer.scroll(const Offset(0, 44)));
+      }
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 150));
+      });
+      await tester.pumpAndSettleAsync();
+
+      expect(find.textContaining('Line 22 of'), findsOneWidget);
+    });
+
+    testWidgets('supports zooming out/in/reset and splitting width to view multiple files side-by-side', (tester) async {
+      final session = S3NomiSession(config: mockServer.config());
+      tester.view.physicalSize = const Size(1440, 860);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SecureCodeView(
+            session: session,
+            initialFilePath: 'src/gateway.rs',
+          ),
+        ),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettleAsync();
+
+      expect(find.byKey(const Key('drm_zoom_percentage_label')), findsOneWidget);
+      expect(find.text('100%'), findsOneWidget);
+      expect(find.text('1x'), findsOneWidget);
+
+      // 1. Zoom out twice via button (100% -> 90% -> 80%) and once via '-' key (80% -> 70%)
+      await tester.tap(find.byKey(const Key('btn_drm_zoom_out')));
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 100));
+      });
+      await tester.pumpAndSettleAsync();
+      expect(find.text('90%'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('btn_drm_zoom_out')));
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 100));
+      });
+      await tester.pumpAndSettleAsync();
+      expect(find.text('80%'), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.minus);
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 100));
+      });
+      await tester.pumpAndSettleAsync();
+      expect(find.text('70%'), findsOneWidget);
+
+      // Zoom in once via button (70% -> 80%), then reset to 100%
+      await tester.tap(find.byKey(const Key('btn_drm_zoom_in')));
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 100));
+      });
+      await tester.pumpAndSettleAsync();
+      expect(find.text('80%'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('btn_drm_zoom_reset')));
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 100));
+      });
+      await tester.pumpAndSettleAsync();
+      expect(find.text('100%'), findsOneWidget);
+
+      // 2. Split width to view 2 and then 3 files simultaneously
+      await tester.tap(find.byKey(const Key('btn_drm_split_add')));
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettleAsync();
+
+      expect(find.text('2x'), findsOneWidget);
+      expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
+      expect(find.byKey(const Key('drm_dumb_canvas_1')), findsOneWidget);
+      expect(find.byKey(const Key('vault_file_dropdown_1')), findsOneWidget);
+      expect(find.byKey(const Key('drm_split_divider_0')), findsOneWidget);
+
+      // Secondary pane must auto-select a different file from Pane 0's src/gateway.rs
+      final pane1Dropdown = tester.widget<DropdownButton<String>>(
+        find.byKey(const Key('vault_file_dropdown_1')),
+      );
+      expect(pane1Dropdown.value, isNot(equals('src/gateway.rs')));
+
+      // Add a 3rd split pane
+      await tester.tap(find.byKey(const Key('btn_drm_split_add')));
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettleAsync();
+
+      expect(find.text('3x'), findsOneWidget);
+      expect(find.byKey(const Key('drm_dumb_canvas_2')), findsOneWidget);
+      expect(find.byKey(const Key('vault_file_dropdown_2')), findsOneWidget);
+
+      // Drag the split divider to resize panes
+      await tester.drag(
+        find.byKey(const Key('drm_split_divider_0')),
+        const Offset(-80, 0),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 150));
+      });
+      await tester.pumpAndSettleAsync();
+
+      // Scroll inside secondary pane 1 independently
+      final pane1Center = tester.getCenter(find.byKey(const Key('drm_dumb_canvas_1')));
+      final pane1Pointer = TestPointer(11, PointerDeviceKind.mouse);
+      pane1Pointer.hover(pane1Center);
+      await tester.sendEventToBinding(pane1Pointer.scroll(const Offset(0, 120)));
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 150));
+      });
+      await tester.pumpAndSettleAsync();
+
+      final pane1Label = tester.widget<Text>(find.byKey(const Key('drm_pane_line_label_1')));
+      expect(pane1Label.data, isNot(startsWith('L1/')));
+      // Pane 0 is still at Line 1
+      expect(find.textContaining('Line 1 of'), findsOneWidget);
+
+      // Close pane 2 via its per-pane close button and pane 1 via toolbar unsplit button
+      await tester.tap(find.byKey(const Key('btn_drm_close_pane_2')));
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 150));
+      });
+      await tester.pumpAndSettleAsync();
+      expect(find.text('2x'), findsOneWidget);
+      expect(find.byKey(const Key('drm_dumb_canvas_2')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('btn_drm_split_remove')));
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 150));
+      });
+      await tester.pumpAndSettleAsync();
+      expect(find.text('1x'), findsOneWidget);
+      expect(find.byKey(const Key('drm_dumb_canvas_1')), findsNothing);
+    });
   });
 
   group('DRM Palette Info Tests', () {

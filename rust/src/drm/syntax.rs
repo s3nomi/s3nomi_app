@@ -350,28 +350,58 @@ pub fn tokenize_line(line: &str) -> Vec<SyntaxSpan<'_>> {
     tokenize_line_with_state(line, &mut in_block_comment)
 }
 
+/// Fast zero-allocation state scanner for lines preceding the visible viewport (`0..start_line`).
+///
+/// Only lines that contain `"/*"` (when outside a block comment) or `"*/"` (when inside a block comment)
+/// can transition `in_block_comment`, avoiding `Vec<char>` and `Vec<SyntaxSpan>` allocations on 99%+ of lines.
+#[inline]
+pub fn advance_block_comment_state(line: &str, in_block_comment: &mut bool) {
+    if *in_block_comment {
+        if !line.contains("*/") {
+            return;
+        }
+    } else if !line.contains("/*") {
+        return;
+    }
+    let _ = tokenize_line_with_state(line, in_block_comment);
+}
+
 pub fn tokenize_line_with_state<'a>(
     line: &'a str,
     in_block_comment: &mut bool,
 ) -> Vec<SyntaxSpan<'a>> {
     let mut spans = Vec::new();
+    if line.is_empty() {
+        return spans;
+    }
+    let is_ascii = line.is_ascii();
     let chars: Vec<char> = line.chars().collect();
     let len = chars.len();
     let mut i = 0;
 
-    let byte_indices: Vec<usize> = line.char_indices().map(|(idx, _)| idx).collect();
+    let byte_indices: Vec<usize> = if is_ascii {
+        Vec::new()
+    } else {
+        line.char_indices().map(|(idx, _)| idx).collect()
+    };
     let get_slice = |start_char: usize, end_char: usize| -> &'a str {
-        let start_byte = if start_char < byte_indices.len() {
-            byte_indices[start_char]
+        if is_ascii {
+            let start_byte = start_char.min(line.len());
+            let end_byte = end_char.min(line.len());
+            &line[start_byte..end_byte]
         } else {
-            line.len()
-        };
-        let end_byte = if end_char < byte_indices.len() {
-            byte_indices[end_char]
-        } else {
-            line.len()
-        };
-        &line[start_byte..end_byte]
+            let start_byte = if start_char < byte_indices.len() {
+                byte_indices[start_char]
+            } else {
+                line.len()
+            };
+            let end_byte = if end_char < byte_indices.len() {
+                byte_indices[end_char]
+            } else {
+                line.len()
+            };
+            &line[start_byte..end_byte]
+        }
     };
 
     while i < len {
@@ -635,8 +665,13 @@ pub fn tokenize_line_with_state<'a>(
             });
         } else {
             // Whitespace or other characters
+            if c == ' ' || c == '\t' {
+                while i < len && (chars[i] == ' ' || chars[i] == '\t') {
+                    i += 1;
+                }
+            }
             spans.push(SyntaxSpan {
-                text: get_slice(start, start + 1),
+                text: get_slice(start, i),
                 kind: SyntaxKind::Plain,
             });
         }

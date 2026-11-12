@@ -33,9 +33,58 @@ class SecureCodeView extends StatefulWidget {
 class _DrmSessionViewState {
   String? rememberedFilePath;
   final Map<String, int> rememberedScrollOffsets = {};
+  double rememberedFontSize = 14.0;
+  List<String> rememberedExtraPanePaths = [];
+  List<double> rememberedPaneWeights = [1.0];
+}
+
+class _SplitPaneState {
+  String filePath;
+  int lineOffset;
+  DrmViewportFrame? currentFrame;
+  ui.Image? decodedImage;
+  int renderSeq = 0;
+  bool isRenderingFrame = false;
+  bool hasPendingRender = false;
+  int? pendingOffset;
+  Size? pendingSize;
+  AppColorPreset? pendingPreset;
+  bool? pendingIsDark;
+  Size? lastSize;
+  double scrollPixelCarry = 0.0;
+  bool isLoading = true;
+  String? errorMessage;
+
+  _SplitPaneState({
+    required this.filePath,
+    this.lineOffset = 0,
+  });
+
+  void resetQueue() {
+    renderSeq++;
+    isRenderingFrame = false;
+    hasPendingRender = false;
+    pendingOffset = null;
+    pendingSize = null;
+    pendingPreset = null;
+    pendingIsDark = null;
+    scrollPixelCarry = 0.0;
+  }
+
+  void dispose() {
+    resetQueue();
+    decodedImage?.dispose();
+    decodedImage = null;
+  }
 }
 
 class _SecureCodeViewState extends State<SecureCodeView> {
+  static const double _defaultFontSize = 14.0;
+  static const double _minFontSize = 7.0;
+  static const double _maxFontSize = 28.0;
+  static const double _zoomStep = 1.4; // 10% of 14.0px default
+  static const int _maxSplitPanes = 4;
+
   static final Expando<_DrmSessionViewState> _sessionViewState =
       Expando<_DrmSessionViewState>();
 
@@ -49,12 +98,22 @@ class _SecureCodeViewState extends State<SecureCodeView> {
   DrmViewportFrame? _currentFrame;
   ui.Image? _decodedImage;
   int _renderSeq = 0;
+  bool _isRenderingFrame = false;
+  bool _hasPendingRender = false;
+  int? _pendingOffset;
+  Size? _pendingSize;
+  AppColorPreset? _pendingPreset;
+  bool? _pendingIsDark;
+  double _scrollPixelCarry = 0.0;
   bool _isLoading = true;
   String? _errorMessage;
   final FocusNode _focusNode = FocusNode();
 
   late String _tenantId;
-  final double _fontSize = 14.0;
+  double _fontSize = _defaultFontSize;
+  final List<_SplitPaneState> _extraPanes = [];
+  List<double> _paneWeights = [1.0];
+  int _activePaneIndex = 0;
 
   AppColorPreset? _lastPreset;
   bool? _lastIsDark;
@@ -148,8 +207,160 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       }
       _isLoading = true;
       _errorMessage = null;
+      _resetRenderQueue();
+      for (final pane in _extraPanes) {
+        pane.resetQueue();
+      }
       _renderCurrentViewport(newOffset: _lineOffset, size: _lastSize);
+      for (var i = 0; i < _extraPanes.length; i++) {
+        _renderExtraPane(i);
+      }
     }
+  }
+
+  void _resetRenderQueue() {
+    _renderSeq++;
+    _isRenderingFrame = false;
+    _hasPendingRender = false;
+    _pendingOffset = null;
+    _pendingSize = null;
+    _pendingPreset = null;
+    _pendingIsDark = null;
+    _scrollPixelCarry = 0.0;
+  }
+
+  void _syncSplitStateToSession() {
+    if (_isS3ObjectPreview) return;
+    _sessionState.rememberedExtraPanePaths =
+        _extraPanes.map((p) => p.filePath).toList();
+    _sessionState.rememberedPaneWeights = List<double>.from(_paneWeights);
+  }
+
+  int get _zoomPercent => ((_fontSize / _defaultFontSize) * 100).round();
+
+  void _adjustZoom(int steps) {
+    final nextFont =
+        (_fontSize + (steps * _zoomStep)).clamp(_minFontSize, _maxFontSize);
+    if ((nextFont - _fontSize).abs() < 0.05) return;
+    setState(() {
+      _fontSize = double.parse(nextFont.toStringAsFixed(1));
+      _sessionState.rememberedFontSize = _fontSize;
+    });
+    _renderAllPanes();
+  }
+
+  void _resetZoom() {
+    if ((_fontSize - _defaultFontSize).abs() < 0.05) return;
+    setState(() {
+      _fontSize = _defaultFontSize;
+      _sessionState.rememberedFontSize = _fontSize;
+    });
+    _renderAllPanes();
+  }
+
+  void _renderAllPanes() {
+    _renderCurrentViewport(newOffset: _lineOffset, size: _lastSize);
+    for (var i = 0; i < _extraPanes.length; i++) {
+      _renderExtraPane(i, size: _extraPanes[i].lastSize);
+    }
+  }
+
+  void _addSplitPane() {
+    if (_isS3ObjectPreview ||
+        _vaultFiles.isEmpty ||
+        (1 + _extraPanes.length) >= _maxSplitPanes) {
+      return;
+    }
+    final openPaths = <String>{
+      _selectedFilePath,
+      ..._extraPanes.map((p) => p.filePath),
+    };
+    String nextPath = _vaultFiles.first.path;
+    for (final f in _vaultFiles) {
+      if (!openPaths.contains(f.path)) {
+        nextPath = f.path;
+        break;
+      }
+    }
+    if (openPaths.contains(nextPath) && _vaultFiles.length > 1) {
+      nextPath =
+          _vaultFiles[(1 + _extraPanes.length) % _vaultFiles.length].path;
+    }
+    final restoredOffset = _sessionState.rememberedScrollOffsets[nextPath] ?? 0;
+    final newPane = _SplitPaneState(
+      filePath: nextPath,
+      lineOffset: restoredOffset,
+    );
+    setState(() {
+      _extraPanes.add(newPane);
+      final count = 1 + _extraPanes.length;
+      _paneWeights = List<double>.filled(count, 1.0, growable: true);
+      _activePaneIndex = _extraPanes.length;
+      _syncSplitStateToSession();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _renderAllPanes();
+      }
+    });
+  }
+
+  void _removeSplitPaneAt(int extraIndex) {
+    if (extraIndex < 0 || extraIndex >= _extraPanes.length) return;
+    final removed = _extraPanes[extraIndex];
+    _sessionState.rememberedScrollOffsets[removed.filePath] =
+        removed.lineOffset;
+    removed.dispose();
+    setState(() {
+      _extraPanes.removeAt(extraIndex);
+      if (_paneWeights.length > extraIndex + 1) {
+        _paneWeights = List<double>.from(_paneWeights)..removeAt(extraIndex + 1);
+      } else {
+        _paneWeights = List<double>.filled(1 + _extraPanes.length, 1.0, growable: true);
+      }
+      if (_activePaneIndex > _extraPanes.length) {
+        _activePaneIndex = _extraPanes.length;
+      }
+      _syncSplitStateToSession();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _renderAllPanes();
+      }
+    });
+  }
+
+  void _onResizeSplitDivider(int dividerIndex, double deltaDx, double totalWidth) {
+    if (totalWidth <= 0 || dividerIndex < 0 || dividerIndex + 1 >= _paneWeights.length) {
+      return;
+    }
+    final sumWeights = _paneWeights.fold<double>(0.0, (a, b) => a + b);
+    if (sumWeights <= 0) return;
+    final weightDelta = (deltaDx / totalWidth) * sumWeights;
+    final minWeight = sumWeights * 0.15;
+    final leftOld = _paneWeights[dividerIndex];
+    final rightOld = _paneWeights[dividerIndex + 1];
+    final combined = leftOld + rightOld;
+    final newLeft = (leftOld + weightDelta).clamp(minWeight, combined - minWeight);
+    final newRight = combined - newLeft;
+    if ((newLeft - leftOld).abs() < 0.001) return;
+    setState(() {
+      _paneWeights[dividerIndex] = newLeft;
+      _paneWeights[dividerIndex + 1] = newRight;
+      _syncSplitStateToSession();
+    });
+  }
+
+  void _equalizeSplitWidths() {
+    setState(() {
+      _paneWeights = List<double>.filled(1 + _extraPanes.length, 1.0, growable: true);
+      _syncSplitStateToSession();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _renderAllPanes();
+      }
+    });
   }
 
   @override
@@ -165,11 +376,14 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     if (isFirstInit) {
       if (_errorMessage == null) {
         _renderCurrentViewport(newOffset: _lineOffset);
+        for (var i = 0; i < _extraPanes.length; i++) {
+          _renderExtraPane(i);
+        }
       }
     } else if (changed) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
-          _renderCurrentViewport(size: _lastSize);
+          _renderAllPanes();
         }
       });
     }
@@ -179,6 +393,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
   void dispose() {
     _focusNode.dispose();
     _decodedImage?.dispose();
+    for (final pane in _extraPanes) {
+      pane.dispose();
+    }
     super.dispose();
   }
 
@@ -186,6 +403,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     try {
       final files = listVaultFiles();
       _vaultFiles = files;
+      _fontSize = _sessionState.rememberedFontSize.clamp(_minFontSize, _maxFontSize);
       _isS3ObjectPreview = _detectS3ObjectPreview(widget.initialFilePath);
       if (_isS3ObjectPreview) {
         _selectedFilePath = widget.initialFilePath!.trim().replaceAll(RegExp(r'^/+'), '');
@@ -201,6 +419,25 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         }
         _sessionState.rememberedFilePath = _selectedFilePath;
         _lineOffset = _sessionState.rememberedScrollOffsets[_selectedFilePath] ?? 0;
+
+        if (widget.initialFilePath == null &&
+            _sessionState.rememberedExtraPanePaths.isNotEmpty &&
+            files.isNotEmpty) {
+          for (final extraPath in _sessionState.rememberedExtraPanePaths) {
+            final resolved = _resolveVaultFilePath(extraPath, files);
+            _extraPanes.add(
+              _SplitPaneState(
+                filePath: resolved,
+                lineOffset: _sessionState.rememberedScrollOffsets[resolved] ?? 0,
+              ),
+            );
+          }
+          if (_sessionState.rememberedPaneWeights.length == 1 + _extraPanes.length) {
+            _paneWeights = List<double>.from(_sessionState.rememberedPaneWeights);
+          } else {
+            _paneWeights = List<double>.filled(1 + _extraPanes.length, 1.0, growable: true);
+          }
+        }
       }
     } catch (e) {
       _isLoading = false;
@@ -214,81 +451,240 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     AppColorPreset? preset,
     bool? isDark,
   }) async {
-    final requestId = ++_renderSeq;
-    final currentOffset = newOffset ?? _lineOffset;
     if (size != null) _lastSize = size;
-    final width = (size?.width ?? _lastSize?.width ?? 960).toInt().clamp(400, 3840);
-    final height = (size?.height ?? _lastSize?.height ?? 700).toInt().clamp(300, 2160);
 
-    final activePreset = preset ?? _lastPreset ?? widget.session.getColorPreset();
-    final activeIsDark = isDark ?? _lastIsDark ?? true;
+    if (_isRenderingFrame) {
+      _hasPendingRender = true;
+      _pendingOffset = newOffset ?? _pendingOffset ?? _lineOffset;
+      if (size != null) _pendingSize = size;
+      if (preset != null) _pendingPreset = preset;
+      if (isDark != null) _pendingIsDark = isDark;
+      return;
+    }
+
+    _isRenderingFrame = true;
+    final requestId = ++_renderSeq;
+    var nextOffset = newOffset;
+    var nextSize = size;
+    var nextPreset = preset;
+    var nextIsDark = isDark;
 
     try {
-      DrmViewportFrame frame;
-      if (_isS3ObjectPreview) {
-        frame = await renderDrmViewportFromS3Object(
-          session: widget.session,
-          objectKey: _selectedFilePath,
-          tenantId: _tenantId,
-          lineOffset: BigInt.from(currentOffset),
-          viewportWidth: width,
-          viewportHeight: height,
-          fontSize: _fontSize,
-          preset: activePreset,
-          isDark: activeIsDark,
+      while (true) {
+        final currentOffset = nextOffset ?? _lineOffset;
+        if (nextSize != null) _lastSize = nextSize;
+        final width = (nextSize?.width ?? _lastSize?.width ?? 960).toInt().clamp(160, 3840);
+        final height = (nextSize?.height ?? _lastSize?.height ?? 700).toInt().clamp(160, 2160);
+
+        final activePreset = nextPreset ?? _lastPreset ?? widget.session.getColorPreset();
+        final activeIsDark = nextIsDark ?? _lastIsDark ?? true;
+
+        DrmViewportFrame frame;
+        if (_isS3ObjectPreview) {
+          frame = await renderDrmViewportFromS3Object(
+            session: widget.session,
+            objectKey: _selectedFilePath,
+            tenantId: _tenantId,
+            lineOffset: BigInt.from(currentOffset),
+            viewportWidth: width,
+            viewportHeight: height,
+            fontSize: _fontSize,
+            preset: activePreset,
+            isDark: activeIsDark,
+          );
+        } else {
+          frame = await renderDrmViewportFromVault(
+            filePath: _selectedFilePath,
+            tenantId: _tenantId,
+            lineOffset: BigInt.from(currentOffset),
+            viewportWidth: width,
+            viewportHeight: height,
+            fontSize: _fontSize,
+            preset: activePreset,
+            isDark: activeIsDark,
+          );
+        }
+
+        final completer = Completer<ui.Image>();
+        ui.decodeImageFromPixels(
+          frame.pixels,
+          frame.width,
+          frame.height,
+          ui.PixelFormat.rgba8888,
+          (image) {
+            completer.complete(image);
+          },
         );
-      } else {
-        frame = await renderDrmViewportFromVault(
-          filePath: _selectedFilePath,
-          tenantId: _tenantId,
-          lineOffset: BigInt.from(currentOffset),
-          viewportWidth: width,
-          viewportHeight: height,
-          fontSize: _fontSize,
-          preset: activePreset,
-          isDark: activeIsDark,
-        );
+
+        final image = await completer.future;
+
+        if (!mounted || requestId != _renderSeq) {
+          image.dispose();
+          return;
+        }
+
+        final oldImage = _decodedImage;
+        final clampedOffset = frame.lineOffset.toInt();
+        final effectiveOffset = _hasPendingRender ? (_pendingOffset ?? clampedOffset) : clampedOffset;
+        if (_isS3ObjectPreview) {
+          _sessionState.rememberedScrollOffsets['s3::$_selectedFilePath'] = effectiveOffset;
+        } else {
+          _sessionState.rememberedScrollOffsets[_selectedFilePath] = effectiveOffset;
+        }
+        setState(() {
+          _currentFrame = frame;
+          _decodedImage = image;
+          _lineOffset = effectiveOffset;
+          _isLoading = false;
+          _errorMessage = null;
+        });
+        oldImage?.dispose();
+
+        if (_hasPendingRender && mounted && requestId == _renderSeq) {
+          _hasPendingRender = false;
+          nextOffset = _pendingOffset;
+          nextSize = _pendingSize;
+          nextPreset = _pendingPreset;
+          nextIsDark = _pendingIsDark;
+          _pendingOffset = null;
+          _pendingSize = null;
+          _pendingPreset = null;
+          _pendingIsDark = null;
+          continue;
+        }
+        break;
       }
-
-      final completer = Completer<ui.Image>();
-      ui.decodeImageFromPixels(
-        frame.pixels,
-        frame.width,
-        frame.height,
-        ui.PixelFormat.rgba8888,
-        (image) {
-          completer.complete(image);
-        },
-      );
-
-      final image = await completer.future;
-
-      if (!mounted || requestId != _renderSeq) {
-        image.dispose();
-        return;
-      }
-
-      final oldImage = _decodedImage;
-      final clampedOffset = frame.lineOffset.toInt();
-      if (_isS3ObjectPreview) {
-        _sessionState.rememberedScrollOffsets['s3::$_selectedFilePath'] = clampedOffset;
-      } else {
-        _sessionState.rememberedScrollOffsets[_selectedFilePath] = clampedOffset;
-      }
-      setState(() {
-        _currentFrame = frame;
-        _decodedImage = image;
-        _lineOffset = clampedOffset;
-        _isLoading = false;
-        _errorMessage = null;
-      });
-      oldImage?.dispose();
     } catch (e) {
-      if (mounted) {
+      if (mounted && requestId == _renderSeq) {
         setState(() {
           _isLoading = false;
           _errorMessage = context.l10n.drmRenderingError('$e');
         });
+      }
+    } finally {
+      if (requestId == _renderSeq) {
+        _isRenderingFrame = false;
+      }
+    }
+  }
+
+  Future<void> _renderExtraPane(
+    int extraIndex, {
+    int? newOffset,
+    Size? size,
+    AppColorPreset? preset,
+    bool? isDark,
+  }) async {
+    if (extraIndex < 0 || extraIndex >= _extraPanes.length) return;
+    final pane = _extraPanes[extraIndex];
+    if (size != null) pane.lastSize = size;
+
+    if (pane.isRenderingFrame) {
+      pane.hasPendingRender = true;
+      pane.pendingOffset = newOffset ?? pane.pendingOffset ?? pane.lineOffset;
+      if (size != null) pane.pendingSize = size;
+      if (preset != null) pane.pendingPreset = preset;
+      if (isDark != null) pane.pendingIsDark = isDark;
+      return;
+    }
+
+    pane.isRenderingFrame = true;
+    final requestId = ++pane.renderSeq;
+    var nextOffset = newOffset;
+    var nextSize = size;
+    var nextPreset = preset;
+    var nextIsDark = isDark;
+
+    try {
+      while (true) {
+        if (!mounted || extraIndex >= _extraPanes.length || !identical(_extraPanes[extraIndex], pane)) {
+          return;
+        }
+        final currentOffset = nextOffset ?? pane.lineOffset;
+        if (nextSize != null) pane.lastSize = nextSize;
+        final width = (nextSize?.width ?? pane.lastSize?.width ?? _lastSize?.width ?? 480)
+            .toInt()
+            .clamp(160, 3840);
+        final height = (nextSize?.height ?? pane.lastSize?.height ?? _lastSize?.height ?? 700)
+            .toInt()
+            .clamp(160, 2160);
+
+        final activePreset = nextPreset ?? _lastPreset ?? widget.session.getColorPreset();
+        final activeIsDark = nextIsDark ?? _lastIsDark ?? true;
+
+        final frame = await renderDrmViewportFromVault(
+          filePath: pane.filePath,
+          tenantId: _tenantId,
+          lineOffset: BigInt.from(currentOffset),
+          viewportWidth: width,
+          viewportHeight: height,
+          fontSize: _fontSize,
+          preset: activePreset,
+          isDark: activeIsDark,
+        );
+
+        final completer = Completer<ui.Image>();
+        ui.decodeImageFromPixels(
+          frame.pixels,
+          frame.width,
+          frame.height,
+          ui.PixelFormat.rgba8888,
+          (image) {
+            completer.complete(image);
+          },
+        );
+
+        final image = await completer.future;
+
+        if (!mounted ||
+            requestId != pane.renderSeq ||
+            extraIndex >= _extraPanes.length ||
+            !identical(_extraPanes[extraIndex], pane)) {
+          image.dispose();
+          return;
+        }
+
+        final oldImage = pane.decodedImage;
+        final clampedOffset = frame.lineOffset.toInt();
+        final effectiveOffset =
+            pane.hasPendingRender ? (pane.pendingOffset ?? clampedOffset) : clampedOffset;
+        _sessionState.rememberedScrollOffsets[pane.filePath] = effectiveOffset;
+        setState(() {
+          pane.currentFrame = frame;
+          pane.decodedImage = image;
+          pane.lineOffset = effectiveOffset;
+          pane.isLoading = false;
+          pane.errorMessage = null;
+        });
+        oldImage?.dispose();
+
+        if (pane.hasPendingRender && mounted && requestId == pane.renderSeq) {
+          pane.hasPendingRender = false;
+          nextOffset = pane.pendingOffset;
+          nextSize = pane.pendingSize;
+          nextPreset = pane.pendingPreset;
+          nextIsDark = pane.pendingIsDark;
+          pane.pendingOffset = null;
+          pane.pendingSize = null;
+          pane.pendingPreset = null;
+          pane.pendingIsDark = null;
+          continue;
+        }
+        break;
+      }
+    } catch (e) {
+      if (mounted &&
+          requestId == pane.renderSeq &&
+          extraIndex < _extraPanes.length &&
+          identical(_extraPanes[extraIndex], pane)) {
+        setState(() {
+          pane.isLoading = false;
+          pane.errorMessage = context.l10n.drmRenderingError('$e');
+        });
+      }
+    } finally {
+      if (requestId == pane.renderSeq) {
+        pane.isRenderingFrame = false;
       }
     }
   }
@@ -298,32 +694,85 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     final totalLines = _currentFrame!.totalLines.toInt();
     final visibleLines = _currentFrame!.visibleLines.toInt();
     final maxOffset = (totalLines - visibleLines + 1).clamp(0, totalLines);
+    final stepPx = (_currentFrame!.lineHeight > 0 ? _currentFrame!.lineHeight.toDouble() : 22.0);
 
-    final lineDelta = (delta / 24).round();
+    _scrollPixelCarry += delta;
+    final lineDelta = (_scrollPixelCarry / stepPx).truncate();
     if (lineDelta == 0) return;
+    _scrollPixelCarry -= lineDelta * stepPx;
 
     final targetOffset = (_lineOffset + lineDelta).clamp(0, maxOffset);
-    if (targetOffset != _lineOffset) {
-      if (_isS3ObjectPreview) {
-        _sessionState.rememberedScrollOffsets['s3::$_selectedFilePath'] = targetOffset;
-      } else {
-        _sessionState.rememberedScrollOffsets[_selectedFilePath] = targetOffset;
-      }
-      _renderCurrentViewport(newOffset: targetOffset, size: size);
+    if (targetOffset == _lineOffset) {
+      _scrollPixelCarry = 0.0;
+      return;
     }
+
+    _lineOffset = targetOffset;
+    if (_isS3ObjectPreview) {
+      _sessionState.rememberedScrollOffsets['s3::$_selectedFilePath'] = targetOffset;
+    } else {
+      _sessionState.rememberedScrollOffsets[_selectedFilePath] = targetOffset;
+    }
+    _renderCurrentViewport(newOffset: targetOffset, size: size);
+  }
+
+  void _onExtraPaneScrollDelta(int extraIndex, double delta, Size size) {
+    if (extraIndex < 0 || extraIndex >= _extraPanes.length) return;
+    final pane = _extraPanes[extraIndex];
+    final frame = pane.currentFrame;
+    if (frame == null) return;
+    final totalLines = frame.totalLines.toInt();
+    final visibleLines = frame.visibleLines.toInt();
+    final maxOffset = (totalLines - visibleLines + 1).clamp(0, totalLines);
+    final stepPx = (frame.lineHeight > 0 ? frame.lineHeight.toDouble() : 22.0);
+
+    pane.scrollPixelCarry += delta;
+    final lineDelta = (pane.scrollPixelCarry / stepPx).truncate();
+    if (lineDelta == 0) return;
+    pane.scrollPixelCarry -= lineDelta * stepPx;
+
+    final targetOffset = (pane.lineOffset + lineDelta).clamp(0, maxOffset);
+    if (targetOffset == pane.lineOffset) {
+      pane.scrollPixelCarry = 0.0;
+      return;
+    }
+
+    pane.lineOffset = targetOffset;
+    _sessionState.rememberedScrollOffsets[pane.filePath] = targetOffset;
+    _renderExtraPane(extraIndex, newOffset: targetOffset, size: size);
   }
 
   void _onSelectFile(String path) {
     _sessionState.rememberedScrollOffsets[_selectedFilePath] = _lineOffset;
     _sessionState.rememberedFilePath = path;
     final restoredOffset = _sessionState.rememberedScrollOffsets[path] ?? 0;
+    _resetRenderQueue();
     setState(() {
       _selectedFilePath = path;
       _isS3ObjectPreview = false;
       _lineOffset = restoredOffset;
       _isLoading = true;
+      _activePaneIndex = 0;
     });
     _renderCurrentViewport(newOffset: restoredOffset);
+    AppAccessibility.announce(context, context.l10n.switchedToVaultedFileAnnouncement(path));
+  }
+
+  void _onSelectExtraPaneFile(int extraIndex, String path) {
+    if (extraIndex < 0 || extraIndex >= _extraPanes.length) return;
+    final pane = _extraPanes[extraIndex];
+    _sessionState.rememberedScrollOffsets[pane.filePath] = pane.lineOffset;
+    final restoredOffset = _sessionState.rememberedScrollOffsets[path] ?? 0;
+    pane.resetQueue();
+    setState(() {
+      pane.filePath = path;
+      pane.lineOffset = restoredOffset;
+      pane.isLoading = true;
+      pane.errorMessage = null;
+      _activePaneIndex = extraIndex + 1;
+      _syncSplitStateToSession();
+    });
+    _renderExtraPane(extraIndex, newOffset: restoredOffset, size: pane.lastSize);
     AppAccessibility.announce(context, context.l10n.switchedToVaultedFileAnnouncement(path));
   }
 
@@ -595,187 +1044,47 @@ class _SecureCodeViewState extends State<SecureCodeView> {
           child: LayoutBuilder(
             builder: (context, constraints) {
               final viewportSize = Size(constraints.maxWidth, constraints.maxHeight);
-              final sizeChanged = _lastSize != null &&
-                  ((viewportSize.width - _lastSize!.width).abs() >= 4 ||
-                      (viewportSize.height - _lastSize!.height).abs() >= 4);
-              _lastSize = viewportSize;
+              final isSplitMode = !_isS3ObjectPreview && _extraPanes.isNotEmpty;
 
-              // Auto-trigger initial or resized render if size changed significantly
-              if ((_currentFrame == null || sizeChanged) && !_isLoading && _errorMessage == null) {
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (mounted) {
-                    _renderCurrentViewport(size: viewportSize);
-                  }
-                });
-              }
+              if (!isSplitMode) {
+                final sizeChanged = _lastSize != null &&
+                    ((viewportSize.width - _lastSize!.width).abs() >= 4 ||
+                        (viewportSize.height - _lastSize!.height).abs() >= 4);
+                _lastSize = viewportSize;
 
-              if (_isLoading && _decodedImage == null) {
-                return Center(
-                  child: isCupertino
-                      ? const cupertino.CupertinoActivityIndicator(key: Key('drm_loader'), radius: 14)
-                      : (isFluent
-                          ? const fluent.ProgressRing(key: Key('drm_loader'))
-                          : const CircularProgressIndicator(key: Key('drm_loader'))),
-                );
-              }
-
-              if (_errorMessage != null) {
-                return Center(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(24.0),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          isCupertino
-                              ? cupertino.CupertinoIcons.exclamationmark_triangle
-                              : (isFluent ? fluent.FluentIcons.error_badge : Icons.error_outline),
-                          color: Colors.redAccent,
-                          size: 44,
-                        ),
-                        const SizedBox(height: 12),
-                        Text(
-                          _errorMessage!,
-                          textAlign: TextAlign.center,
-                          maxLines: 8,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: isDark ? Colors.white70 : Colors.black87,
-                            fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        if (isCupertino)
-                          cupertino.CupertinoButton.filled(
-                            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-                            onPressed: () => _renderCurrentViewport(size: viewportSize),
-                            child: Text(context.l10n.retryRenderButton, style: const TextStyle(fontFamily: '.SF Pro Text')),
-                          )
-                        else if (isFluent)
-                          fluent.FilledButton(
-                            onPressed: () => _renderCurrentViewport(size: viewportSize),
-                            child: Text(context.l10n.retryRenderButton, style: const TextStyle(fontFamily: 'Segoe UI')),
-                          )
-                        else
-                          ElevatedButton(
-                            onPressed: () => _renderCurrentViewport(size: viewportSize),
-                            child: Text(context.l10n.retryRenderButton),
-                          ),
-                      ],
-                    ),
-                  ),
-                );
+                // Auto-trigger initial or resized render if size changed significantly
+                if ((_currentFrame == null || sizeChanged) && !_isLoading && _errorMessage == null) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted) {
+                      _renderCurrentViewport(size: viewportSize);
+                    }
+                  });
+                }
               }
 
               return Focus(
                 focusNode: _focusNode,
                 autofocus: true,
-                onKeyEvent: (node, event) {
-                  if (event is KeyDownEvent) {
-                    if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
-                      _onScrollDelta(48, viewportSize);
-                      return KeyEventResult.handled;
-                    } else if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
-                      _onScrollDelta(-48, viewportSize);
-                      return KeyEventResult.handled;
-                    } else if (event.logicalKey == LogicalKeyboardKey.pageDown) {
-                      _onScrollDelta(300, viewportSize);
-                      return KeyEventResult.handled;
-                    } else if (event.logicalKey == LogicalKeyboardKey.pageUp) {
-                      _onScrollDelta(-300, viewportSize);
-                      return KeyEventResult.handled;
-                    }
-                  }
-                  return KeyEventResult.ignored;
-                },
-                child: Listener(
-                  onPointerSignal: (pointerSignal) {
-                    if (pointerSignal is PointerScrollEvent) {
-                      _onScrollDelta(pointerSignal.scrollDelta.dy, viewportSize);
-                    }
-                  },
-                  child: GestureDetector(
-                    onVerticalDragUpdate: (details) {
-                      final delta = details.primaryDelta;
-                      if (delta != null && delta != 0) {
-                        _onScrollDelta(-delta, viewportSize);
-                      }
-                    },
-                    child: Stack(
-                      children: [
-                        // THE DUMB CANVAS: Zero Text widgets, zero string memory, ExcludeSemantics
-                        Positioned.fill(
-                          child: ExcludeSemantics(
-                            excluding: true,
-                            child: _decodedImage != null
-                                ? RawImage(
-                                    key: const Key('drm_dumb_canvas'),
-                                    image: _decodedImage,
-                                    fit: BoxFit.none,
-                                    alignment: Alignment.topLeft,
-                                  )
-                                : const SizedBox.shrink(),
-                          ),
-                        ),
-
-                        // Native Platform Scrollbar track
-                        if (_currentFrame != null && _currentFrame!.totalLines.toInt() > 0)
-                          Positioned(
-                            top: 0,
-                            right: 0,
-                            bottom: 0,
-                            width: isCupertino ? 7 : (isFluent ? 8 : 12),
-                            child: Container(
-                              color: isCupertino
-                                  ? Colors.transparent
-                                  : (isFluent
-                                      ? (isDark ? const Color(0x15FFFFFF) : const Color(0x0A000000))
-                                      : (isDark ? Colors.black26 : Colors.black12)),
-                              child: LayoutBuilder(
-                                builder: (ctx, scrollConstraints) {
-                                  final total = _currentFrame!.totalLines.toDouble();
-                                  final visible = _currentFrame!.visibleLines.toDouble();
-                                  final thumbFraction = (visible / total).clamp(0.05, 1.0);
-                                  final thumbHeight = scrollConstraints.maxHeight * thumbFraction;
-                                  final trackFree = scrollConstraints.maxHeight - thumbHeight;
-                                  final offsetFraction = total > visible
-                                      ? (_lineOffset / (total - visible)).clamp(0.0, 1.0)
-                                      : 0.0;
-                                  final thumbTop = trackFree * offsetFraction;
-
-                                  final thumbRadius = isCupertino
-                                      ? BorderRadius.circular(3.5)
-                                      : (isFluent ? BorderRadius.circular(2) : BorderRadius.circular(4));
-                                  final thumbColor = isCupertino
-                                      ? (isDark ? Colors.white30 : Colors.black26)
-                                      : (isFluent
-                                          ? (isDark ? Colors.white38 : Colors.black38)
-                                          : (isDark ? Colors.white24 : Colors.black26));
-
-                                  return Stack(
-                                    children: [
-                                      Positioned(
-                                        top: thumbTop,
-                                        left: isCupertino ? 1 : 2,
-                                        right: isCupertino ? 1 : 2,
-                                        height: thumbHeight,
-                                        child: Container(
-                                          decoration: BoxDecoration(
-                                            color: thumbColor,
-                                            borderRadius: thumbRadius,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  );
-                                },
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
+                onKeyEvent: (node, event) => _handleKeyEvent(event, viewportSize),
+                child: isSplitMode
+                    ? _buildSplitViewportRow(
+                        totalViewportSize: viewportSize,
+                        barBg: barBg,
+                        borderColor: borderColor,
+                        textColor: textColor,
+                        subtextColor: subtextColor,
+                        secondaryTextColor: secondaryTextColor,
+                        primaryColor: theme.colorScheme.primary,
+                        isCupertino: isCupertino,
+                        isFluent: isFluent,
+                        isDark: isDark,
+                      )
+                    : _buildPrimaryPaneViewport(
+                        paneSize: viewportSize,
+                        isCupertino: isCupertino,
+                        isFluent: isFluent,
+                        isDark: isDark,
+                      ),
               );
             },
           ),
@@ -790,8 +1099,574 @@ class _SecureCodeViewState extends State<SecureCodeView> {
           secondaryTextColor: secondaryTextColor,
           isCupertino: isCupertino,
           isFluent: isFluent,
+          isDark: isDark,
         ),
       ],
+    );
+  }
+
+  KeyEventResult _handleKeyEvent(KeyEvent event, Size fallbackSize) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final isCtrlOrMeta = HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed;
+
+    if (event.logicalKey == LogicalKeyboardKey.minus ||
+        event.logicalKey == LogicalKeyboardKey.numpadSubtract) {
+      _adjustZoom(-1);
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.equal ||
+        event.logicalKey == LogicalKeyboardKey.add ||
+        event.logicalKey == LogicalKeyboardKey.numpadAdd) {
+      _adjustZoom(1);
+      return KeyEventResult.handled;
+    }
+    if (isCtrlOrMeta &&
+        (event.logicalKey == LogicalKeyboardKey.digit0 ||
+            event.logicalKey == LogicalKeyboardKey.numpad0)) {
+      _resetZoom();
+      return KeyEventResult.handled;
+    }
+
+    double? scrollDelta;
+    if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+      scrollDelta = 48;
+    } else if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+      scrollDelta = -48;
+    } else if (event.logicalKey == LogicalKeyboardKey.pageDown) {
+      scrollDelta = 300;
+    } else if (event.logicalKey == LogicalKeyboardKey.pageUp) {
+      scrollDelta = -300;
+    }
+
+    if (scrollDelta != null) {
+      if (!_isS3ObjectPreview &&
+          _activePaneIndex > 0 &&
+          _activePaneIndex <= _extraPanes.length) {
+        final extraIdx = _activePaneIndex - 1;
+        final paneSize = _extraPanes[extraIdx].lastSize ?? fallbackSize;
+        _onExtraPaneScrollDelta(extraIdx, scrollDelta, paneSize);
+      } else {
+        _onScrollDelta(scrollDelta, _lastSize ?? fallbackSize);
+      }
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  Widget _buildPrimaryPaneViewport({
+    required Size paneSize,
+    required bool isCupertino,
+    required bool isFluent,
+    required bool isDark,
+  }) {
+    if (_isLoading && _decodedImage == null) {
+      return Center(
+        child: isCupertino
+            ? const cupertino.CupertinoActivityIndicator(key: Key('drm_loader'), radius: 14)
+            : (isFluent
+                ? const fluent.ProgressRing(key: Key('drm_loader'))
+                : const CircularProgressIndicator(key: Key('drm_loader'))),
+      );
+    }
+
+    if (_errorMessage != null) {
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24.0),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                isCupertino
+                    ? cupertino.CupertinoIcons.exclamationmark_triangle
+                    : (isFluent ? fluent.FluentIcons.error_badge : Icons.error_outline),
+                color: Colors.redAccent,
+                size: 44,
+              ),
+              const SizedBox(height: 12),
+              Text(
+                _errorMessage!,
+                textAlign: TextAlign.center,
+                maxLines: 8,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: isDark ? Colors.white70 : Colors.black87,
+                  fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                ),
+              ),
+              const SizedBox(height: 16),
+              if (isCupertino)
+                cupertino.CupertinoButton.filled(
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+                  onPressed: () => _renderCurrentViewport(size: paneSize),
+                  child: Text(context.l10n.retryRenderButton, style: const TextStyle(fontFamily: '.SF Pro Text')),
+                )
+              else if (isFluent)
+                fluent.FilledButton(
+                  onPressed: () => _renderCurrentViewport(size: paneSize),
+                  child: Text(context.l10n.retryRenderButton, style: const TextStyle(fontFamily: 'Segoe UI')),
+                )
+              else
+                ElevatedButton(
+                  onPressed: () => _renderCurrentViewport(size: paneSize),
+                  child: Text(context.l10n.retryRenderButton),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Listener(
+      onPointerDown: (_) {
+        if (_activePaneIndex != 0) {
+          setState(() => _activePaneIndex = 0);
+        }
+      },
+      onPointerSignal: (pointerSignal) {
+        if (pointerSignal is PointerScrollEvent) {
+          final isCtrlOrMeta = HardwareKeyboard.instance.isControlPressed ||
+              HardwareKeyboard.instance.isMetaPressed;
+          if (isCtrlOrMeta) {
+            if (pointerSignal.scrollDelta.dy > 0) {
+              _adjustZoom(-1);
+            } else if (pointerSignal.scrollDelta.dy < 0) {
+              _adjustZoom(1);
+            }
+          } else {
+            _activePaneIndex = 0;
+            _onScrollDelta(pointerSignal.scrollDelta.dy, paneSize);
+          }
+        }
+      },
+      child: GestureDetector(
+        onVerticalDragUpdate: (details) {
+          final delta = details.primaryDelta;
+          if (delta != null && delta != 0) {
+            _activePaneIndex = 0;
+            _onScrollDelta(-delta, paneSize);
+          }
+        },
+        child: Stack(
+          children: [
+            // THE DUMB CANVAS: Zero Text widgets, zero string memory, ExcludeSemantics
+            Positioned.fill(
+              child: ExcludeSemantics(
+                excluding: true,
+                child: _decodedImage != null
+                    ? RawImage(
+                        key: const Key('drm_dumb_canvas'),
+                        image: _decodedImage,
+                        fit: BoxFit.none,
+                        alignment: Alignment.topLeft,
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ),
+
+            // Native Platform Scrollbar track
+            if (_currentFrame != null && _currentFrame!.totalLines.toInt() > 0)
+              _buildScrollbarOverlay(
+                frame: _currentFrame!,
+                lineOffset: _lineOffset,
+                isCupertino: isCupertino,
+                isFluent: isFluent,
+                isDark: isDark,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSplitViewportRow({
+    required Size totalViewportSize,
+    required Color barBg,
+    required Color borderColor,
+    required Color textColor,
+    required Color subtextColor,
+    required Color secondaryTextColor,
+    required Color primaryColor,
+    required bool isCupertino,
+    required bool isFluent,
+    required bool isDark,
+  }) {
+    final totalPanes = 1 + _extraPanes.length;
+    while (_paneWeights.length < totalPanes) {
+      _paneWeights.add(1.0);
+    }
+
+    final children = <Widget>[];
+    for (var paneIdx = 0; paneIdx < totalPanes; paneIdx++) {
+      if (paneIdx > 0) {
+        final dividerIdx = paneIdx - 1;
+        children.add(
+          MouseRegion(
+            cursor: SystemMouseCursors.resizeColumn,
+            child: GestureDetector(
+              key: Key('drm_split_divider_$dividerIdx'),
+              behavior: HitTestBehavior.opaque,
+              onHorizontalDragUpdate: (details) {
+                _onResizeSplitDivider(
+                  dividerIdx,
+                  details.delta.dx,
+                  totalViewportSize.width,
+                );
+              },
+              onDoubleTap: _equalizeSplitWidths,
+              child: Container(
+                width: 6,
+                color: barBg,
+                child: Center(
+                  child: Container(
+                    width: 1.5,
+                    color: borderColor,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      final flexWeight = (_paneWeights[paneIdx] * 1000).round().clamp(150, 10000);
+      children.add(
+        Expanded(
+          flex: flexWeight,
+          child: paneIdx == 0
+              ? LayoutBuilder(
+                  builder: (ctx, paneConstraints) {
+                    final paneSize = Size(paneConstraints.maxWidth, paneConstraints.maxHeight);
+                    final sizeChanged = _lastSize != null &&
+                        ((paneSize.width - _lastSize!.width).abs() >= 4 ||
+                            (paneSize.height - _lastSize!.height).abs() >= 4);
+                    _lastSize = paneSize;
+                    if ((_currentFrame == null || sizeChanged) &&
+                        !_isLoading &&
+                        _errorMessage == null) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted) {
+                          _renderCurrentViewport(size: paneSize);
+                        }
+                      });
+                    }
+                    return _buildPrimaryPaneViewport(
+                      paneSize: paneSize,
+                      isCupertino: isCupertino,
+                      isFluent: isFluent,
+                      isDark: isDark,
+                    );
+                  },
+                )
+              : _buildSecondarySplitPaneColumn(
+                  extraIndex: paneIdx - 1,
+                  barBg: barBg,
+                  borderColor: borderColor,
+                  textColor: textColor,
+                  subtextColor: subtextColor,
+                  secondaryTextColor: secondaryTextColor,
+                  primaryColor: primaryColor,
+                  isCupertino: isCupertino,
+                  isFluent: isFluent,
+                  isDark: isDark,
+                ),
+        ),
+      );
+    }
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: children,
+    );
+  }
+
+  Widget _buildSecondarySplitPaneColumn({
+    required int extraIndex,
+    required Color barBg,
+    required Color borderColor,
+    required Color textColor,
+    required Color subtextColor,
+    required Color secondaryTextColor,
+    required Color primaryColor,
+    required bool isCupertino,
+    required bool isFluent,
+    required bool isDark,
+  }) {
+    final pane = _extraPanes[extraIndex];
+    final paneNumber = extraIndex + 1;
+    final fontName = isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null);
+    final monoFont = isCupertino ? 'Menlo' : (isFluent ? 'Cascadia Code' : 'monospace');
+    final isActive = _activePaneIndex == paneNumber;
+    final displayLine = (pane.currentFrame != null && pane.currentFrame!.totalLines > BigInt.zero)
+        ? pane.lineOffset + 1
+        : 0;
+    final totalLinesStr = '${pane.currentFrame?.totalLines ?? 0}';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Per-pane compact file selector bar
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          decoration: BoxDecoration(
+            color: barBg,
+            border: Border(
+              bottom: BorderSide(
+                color: isActive ? primaryColor.withAlpha(180) : borderColor,
+                width: isActive ? 1.5 : 1.0,
+              ),
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                isCupertino
+                    ? cupertino.CupertinoIcons.doc_text
+                    : (isFluent ? fluent.FluentIcons.code : Icons.description_outlined),
+                size: 14,
+                color: isActive ? primaryColor : subtextColor,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<String>(
+                    key: Key('vault_file_dropdown_$paneNumber'),
+                    value: _vaultFiles.any((f) => f.path == pane.filePath)
+                        ? pane.filePath
+                        : (_vaultFiles.isNotEmpty ? _vaultFiles.first.path : null),
+                    isDense: true,
+                    isExpanded: true,
+                    dropdownColor: barBg,
+                    style: TextStyle(color: textColor, fontSize: 12, fontFamily: fontName),
+                    icon: Icon(
+                      isCupertino
+                          ? cupertino.CupertinoIcons.chevron_down
+                          : (isFluent ? fluent.FluentIcons.chevron_down : Icons.arrow_drop_down),
+                      size: isCupertino || isFluent ? 11 : 18,
+                      color: subtextColor,
+                    ),
+                    onChanged: (val) {
+                      if (val != null) _onSelectExtraPaneFile(extraIndex, val);
+                    },
+                    items: _vaultFiles.map((f) {
+                      return DropdownMenuItem<String>(
+                        value: f.path,
+                        child: Text(
+                          f.path,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: textColor, fontSize: 12, fontFamily: fontName),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                'L$displayLine/$totalLinesStr',
+                key: Key('drm_pane_line_label_$paneNumber'),
+                style: TextStyle(
+                  color: secondaryTextColor,
+                  fontSize: 11,
+                  fontFamily: monoFont,
+                ),
+              ),
+              const SizedBox(width: 4),
+              InkWell(
+                key: Key('btn_drm_close_pane_$paneNumber'),
+                borderRadius: BorderRadius.circular(4),
+                onTap: () => _removeSplitPaneAt(extraIndex),
+                child: Padding(
+                  padding: const EdgeInsets.all(3.0),
+                  child: Icon(
+                    isCupertino
+                        ? cupertino.CupertinoIcons.xmark
+                        : (isFluent ? fluent.FluentIcons.chrome_close : Icons.close),
+                    size: 13,
+                    color: subtextColor,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        // Split pane DRM canvas area
+        Expanded(
+          child: LayoutBuilder(
+            builder: (ctx, paneConstraints) {
+              final paneSize = Size(paneConstraints.maxWidth, paneConstraints.maxHeight);
+              final sizeChanged = pane.lastSize != null &&
+                  ((paneSize.width - pane.lastSize!.width).abs() >= 4 ||
+                      (paneSize.height - pane.lastSize!.height).abs() >= 4);
+              pane.lastSize = paneSize;
+
+              if ((pane.currentFrame == null || sizeChanged) &&
+                  !pane.isLoading &&
+                  pane.errorMessage == null) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted && extraIndex < _extraPanes.length) {
+                    _renderExtraPane(extraIndex, size: paneSize);
+                  }
+                });
+              }
+
+              if (pane.isLoading && pane.decodedImage == null) {
+                return Center(
+                  child: isCupertino
+                      ? const cupertino.CupertinoActivityIndicator(radius: 12)
+                      : (isFluent
+                          ? const fluent.ProgressRing()
+                          : const CircularProgressIndicator()),
+                );
+              }
+
+              if (pane.errorMessage != null) {
+                return Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(12.0),
+                    child: Text(
+                      pane.errorMessage!,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: isDark ? Colors.white70 : Colors.black87,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                );
+              }
+
+              return Listener(
+                onPointerDown: (_) {
+                  if (_activePaneIndex != paneNumber) {
+                    setState(() => _activePaneIndex = paneNumber);
+                  }
+                },
+                onPointerSignal: (pointerSignal) {
+                  if (pointerSignal is PointerScrollEvent) {
+                    final isCtrlOrMeta = HardwareKeyboard.instance.isControlPressed ||
+                        HardwareKeyboard.instance.isMetaPressed;
+                    if (isCtrlOrMeta) {
+                      if (pointerSignal.scrollDelta.dy > 0) {
+                        _adjustZoom(-1);
+                      } else if (pointerSignal.scrollDelta.dy < 0) {
+                        _adjustZoom(1);
+                      }
+                    } else {
+                      _activePaneIndex = paneNumber;
+                      _onExtraPaneScrollDelta(
+                        extraIndex,
+                        pointerSignal.scrollDelta.dy,
+                        paneSize,
+                      );
+                    }
+                  }
+                },
+                child: GestureDetector(
+                  onVerticalDragUpdate: (details) {
+                    final delta = details.primaryDelta;
+                    if (delta != null && delta != 0) {
+                      _activePaneIndex = paneNumber;
+                      _onExtraPaneScrollDelta(extraIndex, -delta, paneSize);
+                    }
+                  },
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: ExcludeSemantics(
+                          excluding: true,
+                          child: pane.decodedImage != null
+                              ? RawImage(
+                                  key: Key('drm_dumb_canvas_$paneNumber'),
+                                  image: pane.decodedImage,
+                                  fit: BoxFit.none,
+                                  alignment: Alignment.topLeft,
+                                )
+                              : const SizedBox.shrink(),
+                        ),
+                      ),
+                      if (pane.currentFrame != null &&
+                          pane.currentFrame!.totalLines.toInt() > 0)
+                        _buildScrollbarOverlay(
+                          frame: pane.currentFrame!,
+                          lineOffset: pane.lineOffset,
+                          isCupertino: isCupertino,
+                          isFluent: isFluent,
+                          isDark: isDark,
+                        ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildScrollbarOverlay({
+    required DrmViewportFrame frame,
+    required int lineOffset,
+    required bool isCupertino,
+    required bool isFluent,
+    required bool isDark,
+  }) {
+    return Positioned(
+      top: 0,
+      right: 0,
+      bottom: 0,
+      width: isCupertino ? 7 : (isFluent ? 8 : 12),
+      child: Container(
+        color: isCupertino
+            ? Colors.transparent
+            : (isFluent
+                ? (isDark ? const Color(0x15FFFFFF) : const Color(0x0A000000))
+                : (isDark ? Colors.black26 : Colors.black12)),
+        child: LayoutBuilder(
+          builder: (ctx, scrollConstraints) {
+            final total = frame.totalLines.toDouble();
+            final visible = frame.visibleLines.toDouble();
+            final thumbFraction = (visible / total).clamp(0.05, 1.0);
+            final thumbHeight = scrollConstraints.maxHeight * thumbFraction;
+            final trackFree = scrollConstraints.maxHeight - thumbHeight;
+            final offsetFraction = total > visible
+                ? (lineOffset / (total - visible)).clamp(0.0, 1.0)
+                : 0.0;
+            final thumbTop = trackFree * offsetFraction;
+
+            final thumbRadius = isCupertino
+                ? BorderRadius.circular(3.5)
+                : (isFluent ? BorderRadius.circular(2) : BorderRadius.circular(4));
+            final thumbColor = isCupertino
+                ? (isDark ? Colors.white30 : Colors.black26)
+                : (isFluent
+                    ? (isDark ? Colors.white38 : Colors.black38)
+                    : (isDark ? Colors.white24 : Colors.black26));
+
+            return Stack(
+              children: [
+                Positioned(
+                  top: thumbTop,
+                  left: isCupertino ? 1 : 2,
+                  right: isCupertino ? 1 : 2,
+                  height: thumbHeight,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: thumbColor,
+                      borderRadius: thumbRadius,
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
     );
   }
 
@@ -822,7 +1697,6 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         border: Border(bottom: BorderSide(color: isCupertino ? borderColor.withAlpha(128) : borderColor)),
       ),
       child: Row(
-        mainAxisSize: MainAxisSize.min,
         children: [
           Icon(
             isCupertino
@@ -880,8 +1754,167 @@ class _SecureCodeViewState extends State<SecureCodeView> {
               ),
             ),
           ),
+          const Spacer(),
+          _buildZoomAndSplitControls(
+            pillBg: pillBg,
+            borderRadius: borderRadius,
+            borderColor: borderColor,
+            textColor: textColor,
+            subtextColor: subtextColor,
+            primaryColor: primaryColor,
+            isCupertino: isCupertino,
+            isFluent: isFluent,
+            showSplitControls: true,
+          ),
         ],
       ),
+    );
+  }
+
+  Widget _buildZoomAndSplitControls({
+    required Color pillBg,
+    required BorderRadius borderRadius,
+    required Color borderColor,
+    required Color textColor,
+    required Color subtextColor,
+    required Color primaryColor,
+    required bool isCupertino,
+    required bool isFluent,
+    required bool showSplitControls,
+  }) {
+    final monoFont = isCupertino ? 'Menlo' : (isFluent ? 'Cascadia Code' : 'monospace');
+    final canZoomOut = _fontSize > _minFontSize + 0.05;
+    final canZoomIn = _fontSize < _maxFontSize - 0.05;
+    final totalPanes = 1 + _extraPanes.length;
+    final canSplitMore = totalPanes < _maxSplitPanes && _vaultFiles.isNotEmpty;
+    final canUnsplit = _extraPanes.isNotEmpty;
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        // Zoom controls pill
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+          decoration: BoxDecoration(
+            color: pillBg,
+            borderRadius: borderRadius,
+            border: Border.all(color: isCupertino ? borderColor.withAlpha(150) : borderColor),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              InkWell(
+                key: const Key('btn_drm_zoom_out'),
+                borderRadius: BorderRadius.circular(4),
+                onTap: canZoomOut ? () => _adjustZoom(-1) : null,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                  child: Icon(
+                    isCupertino
+                        ? cupertino.CupertinoIcons.zoom_out
+                        : (isFluent ? fluent.FluentIcons.remove : Icons.zoom_out),
+                    size: 15,
+                    color: canZoomOut ? textColor : subtextColor.withAlpha(100),
+                  ),
+                ),
+              ),
+              InkWell(
+                key: const Key('btn_drm_zoom_reset'),
+                borderRadius: BorderRadius.circular(4),
+                onTap: _resetZoom,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                  child: Text(
+                    '$_zoomPercent%',
+                    key: const Key('drm_zoom_percentage_label'),
+                    style: TextStyle(
+                      color: textColor,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      fontFamily: monoFont,
+                    ),
+                  ),
+                ),
+              ),
+              InkWell(
+                key: const Key('btn_drm_zoom_in'),
+                borderRadius: BorderRadius.circular(4),
+                onTap: canZoomIn ? () => _adjustZoom(1) : null,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                  child: Icon(
+                    isCupertino
+                        ? cupertino.CupertinoIcons.zoom_in
+                        : (isFluent ? fluent.FluentIcons.add : Icons.zoom_in),
+                    size: 15,
+                    color: canZoomIn ? textColor : subtextColor.withAlpha(100),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (showSplitControls) ...[
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            decoration: BoxDecoration(
+              color: pillBg,
+              borderRadius: borderRadius,
+              border: Border.all(color: isCupertino ? borderColor.withAlpha(150) : borderColor),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                InkWell(
+                  key: const Key('btn_drm_split_add'),
+                  borderRadius: BorderRadius.circular(4),
+                  onTap: canSplitMore ? _addSplitPane : null,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                    child: Icon(
+                      isCupertino
+                          ? cupertino.CupertinoIcons.rectangle_split_3x1
+                          : Icons.vertical_split,
+                      size: 15,
+                      color: canSplitMore ? primaryColor : subtextColor.withAlpha(100),
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Text(
+                    '${totalPanes}x',
+                    key: const Key('drm_split_count_label'),
+                    style: TextStyle(
+                      color: textColor,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      fontFamily: monoFont,
+                    ),
+                  ),
+                ),
+                if (canUnsplit)
+                  InkWell(
+                    key: const Key('btn_drm_split_remove'),
+                    borderRadius: BorderRadius.circular(4),
+                    onTap: () => _removeSplitPaneAt(_extraPanes.length - 1),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                      child: Icon(
+                        isCupertino
+                            ? cupertino.CupertinoIcons.xmark_rectangle
+                            : (isFluent ? fluent.FluentIcons.chrome_close : Icons.close_fullscreen),
+                        size: 14,
+                        color: textColor,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ],
     );
   }
 
@@ -893,10 +1926,19 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     required Color secondaryTextColor,
     required bool isCupertino,
     required bool isFluent,
+    required bool isDark,
   }) {
     if (_currentFrame == null) return const SizedBox.shrink();
     final monoFont = isCupertino ? 'Menlo' : (isFluent ? 'Cascadia Code' : 'monospace');
     final displayLine = _currentFrame!.totalLines > BigInt.zero ? _lineOffset + 1 : 0;
+    final borderRadius = isCupertino
+        ? BorderRadius.circular(8)
+        : (isFluent ? BorderRadius.circular(4) : BorderRadius.circular(6));
+    final pillBg = isCupertino
+        ? (isDark ? const Color(0x1F2C2C2E) : const Color(0x0F000000))
+        : (isFluent
+            ? (isDark ? const Color(0x1F2B2B2B) : const Color(0x0A000000))
+            : Colors.transparent);
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
@@ -905,8 +1947,20 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         border: Border(top: BorderSide(color: isCupertino ? borderColor.withAlpha(150) : borderColor, width: isCupertino ? 0.5 : 1.0)),
       ),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.end,
         children: [
+          if (_isS3ObjectPreview)
+            _buildZoomAndSplitControls(
+              pillBg: pillBg,
+              borderRadius: borderRadius,
+              borderColor: borderColor,
+              textColor: textColor,
+              subtextColor: subtextColor,
+              primaryColor: textColor,
+              isCupertino: isCupertino,
+              isFluent: isFluent,
+              showSplitControls: false,
+            ),
+          const Spacer(),
           Text(
             context.l10n.drmLinePosition(displayLine, '${_currentFrame!.totalLines}'),
             style: TextStyle(
