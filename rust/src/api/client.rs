@@ -2045,7 +2045,9 @@ impl S3nomiSession {
     /// Updates the session's pre-derived 256-bit vault encryption key in-place.
     #[flutter_rust_bridge::frb(sync)]
     pub fn set_derived_key(&self, mut derived_key: [u8; 32]) {
-        self.write_inner().derived_key = Some(Zeroizing::new(derived_key));
+        let mut inner = self.write_inner();
+        inner.config.passphrase.zeroize();
+        inner.derived_key = Some(Zeroizing::new(derived_key));
         derived_key.zeroize();
     }
 
@@ -2761,12 +2763,33 @@ impl S3nomiSession {
 
     #[flutter_rust_bridge::frb(sync)]
     pub fn update_config(&self, mut config: ConnectionConfig) {
-        let derived_key = if config.passphrase.trim().is_empty() {
-            None
-        } else {
-            Some(Zeroizing::new(
-                crate::api::payload::S3nomiPayload::derive_key_from_passphrase(&config.passphrase),
-            ))
+        let new_pass_trimmed = config.passphrase.trim();
+        let derived_key = {
+            let inner = self.read_inner();
+            let endpoint_changed = config.endpoint.trim().trim_end_matches('/')
+                != inner.config.endpoint.trim().trim_end_matches('/');
+            let tenant_changed = config.tenant.trim() != inner.config.tenant.trim();
+            let access_key_changed = config.access_key.trim() != inner.config.access_key.trim();
+            let secret_key_changed = config.secret_key.trim() != inner.config.secret_key.trim();
+            let creds_or_tenant_changed =
+                endpoint_changed || tenant_changed || access_key_changed || secret_key_changed;
+
+            if !new_pass_trimmed.is_empty() {
+                if config.passphrase == inner.config.passphrase && inner.derived_key.is_some() {
+                    inner.derived_key.clone()
+                } else {
+                    drop(inner);
+                    Some(Zeroizing::new(
+                        crate::api::payload::S3nomiPayload::derive_key_from_passphrase(
+                            &config.passphrase,
+                        ),
+                    ))
+                }
+            } else if !creds_or_tenant_changed && inner.config.passphrase.trim().is_empty() {
+                inner.derived_key.clone()
+            } else {
+                None
+            }
         };
         let http_client = S3HttpClient::new(
             config.endpoint.clone(),
@@ -2774,10 +2797,46 @@ impl S3nomiSession {
             config.secret_key.clone(),
         );
         let mut inner = self.write_inner();
-        let tenant_changed = config.tenant.trim() != inner.config.tenant.trim()
-            || config.endpoint.trim() != inner.config.endpoint.trim();
+        let endpoint_changed = config.endpoint.trim().trim_end_matches('/')
+            != inner.config.endpoint.trim().trim_end_matches('/');
+        let tenant_changed = config.tenant.trim() != inner.config.tenant.trim();
+        let access_key_changed = config.access_key.trim() != inner.config.access_key.trim();
+        let context_changed = endpoint_changed || tenant_changed || access_key_changed;
         let trimmed_bucket = config.bucket.trim().to_string();
-        if !trimmed_bucket.is_empty() && validate_bucket_name(&trimmed_bucket).is_ok() {
+
+        if context_changed {
+            inner.buckets.clear();
+            inner.bucket_objects.clear();
+            inner.objects.clear();
+            inner.deleted_buckets.clear();
+            inner.overwritten_datamaps.clear();
+            inner.sync_seen_keys = None;
+            inner.sync_bucket.clear();
+            inner.server_quota_synced = false;
+            inner.total_quota_bytes = if inner.spawned_server.is_some() {
+                20 * 1024 * 1024 * 1024
+            } else {
+                100 * 1024 * 1024 * 1024
+            };
+            inner.tenant_used_bytes = None;
+            inner.monthly_used_bytes = None;
+            inner.monthly_quota_bytes = None;
+            inner.pending_uploads = None;
+            inner.spool_used_bytes = None;
+            inner.spool_max_bytes = None;
+
+            if !trimmed_bucket.is_empty() && validate_bucket_name(&trimmed_bucket).is_ok() {
+                inner.buckets.push(trimmed_bucket.clone());
+                inner.current_bucket = trimmed_bucket.clone();
+                config.bucket = trimmed_bucket;
+            } else if trimmed_bucket.is_empty() {
+                inner.current_bucket.clear();
+                config.bucket.clear();
+            } else {
+                inner.current_bucket.clear();
+                config.bucket = trimmed_bucket;
+            }
+        } else if !trimmed_bucket.is_empty() && validate_bucket_name(&trimmed_bucket).is_ok() {
             inner.deleted_buckets.remove(&trimmed_bucket);
             if !inner.buckets.contains(&trimmed_bucket) {
                 inner.buckets.push(trimmed_bucket.clone());
@@ -2789,12 +2848,7 @@ impl S3nomiSession {
         } else {
             config.bucket = trimmed_bucket;
         }
-        if tenant_changed {
-            inner.server_quota_synced = false;
-            inner.tenant_used_bytes = None;
-            inner.monthly_used_bytes = None;
-            inner.monthly_quota_bytes = None;
-        }
+
         inner.derived_key = derived_key;
         inner.http_client = http_client;
         inner.config = config;
@@ -2916,6 +2970,15 @@ impl S3nomiSession {
 
         {
             let inner = self.read_inner();
+            if inner.http_client.is_configured() && inner.derived_key.is_none() {
+                return Err(
+                    "Vault passphrase is required for zero-knowledge encryption/decryption"
+                        .to_string(),
+                );
+            }
+            if inner.objects.is_empty() && !inner.http_client.is_configured() {
+                let _ = inner.require_http_client()?;
+            }
             let _ = inner.objects.iter().find(|o| o.key == trimmed_key).ok_or_else(|| {
                 format!(
                     "Object '{trimmed_key}' not found in bucket '{}'",
@@ -3054,6 +3117,15 @@ impl S3nomiSession {
 
         let (http_client, current_bucket, derived_key) = {
             let inner = self.read_inner();
+            if inner.http_client.is_configured() && inner.derived_key.is_none() {
+                return Err(
+                    "Vault passphrase is required for zero-knowledge encryption/decryption"
+                        .to_string(),
+                );
+            }
+            if inner.objects.is_empty() && !inner.http_client.is_configured() {
+                let _ = inner.require_http_client()?;
+            }
             let _ = inner.objects.iter().find(|o| o.key == trimmed_key).ok_or_else(|| {
                 format!(
                     "Object '{trimmed_key}' not found in bucket '{}'",
@@ -9943,6 +10015,172 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
                 "alpha_worker_added.bin".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn test_update_config_purges_cross_tenant_state_and_preserves_pre_derived_vault_key() {
+        let mut cfg_a = sample_connected_config();
+        cfg_a.tenant = "tenant-alpha".into();
+        cfg_a.bucket = "alpha-bucket-1".into();
+        cfg_a.access_key = "AKIA_ALPHA".into();
+        cfg_a.secret_key = "SECRET_ALPHA".into();
+        cfg_a.passphrase = "AlphaPassphrase!2026".into();
+
+        let session = S3nomiSession::new(cfg_a.clone());
+
+        // Populate tenant-alpha with multiple buckets, cached objects, deleted_buckets,
+        // pending_uploads, spool telemetry, server quota, and an in-flight sync.
+        session.add_object(ObjectMetadata {
+            key: "alpha_file_1.bin".into(),
+            size_bytes: 4_096,
+            last_modified_epoch_ms: 1_000,
+            data_map: "autonomi://{\"chunks\":[\"a1\"]}".into(),
+            batch_offset: 0,
+            file_length: 4_096,
+        });
+        assert!(session.add_bucket("alpha-bucket-2".into()).unwrap());
+        session.add_object(ObjectMetadata {
+            key: "alpha_file_2.bin".into(),
+            size_bytes: 8_192,
+            last_modified_epoch_ms: 2_000,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 8_192,
+        });
+        assert!(session.add_bucket("shared-deleted-bucket".into()).unwrap());
+        assert!(session.delete_bucket("shared-deleted-bucket".into()).unwrap());
+
+        session.apply_gateway_snapshot(GatewaySnapshot {
+            buckets: vec!["alpha-bucket-1".into(), "alpha-bucket-2".into()],
+            objects: Vec::new(),
+            objects_listed: false,
+            datamap_updates: Vec::new(),
+            tenant_used_bytes: Some(50_000),
+            tenant_quota_bytes: Some(500_000),
+            tenant_monthly_used_bytes: Some(25_000),
+            tenant_monthly_quota_bytes: Some(250_000),
+            pending_uploads: Some(4),
+            spool_used_bytes: Some(16_384),
+            spool_max_bytes: Some(1_048_576),
+        });
+        session.begin_object_sync();
+        session.apply_object_page(vec![ObjectMetadata {
+            key: "alpha_streamed.bin".into(),
+            size_bytes: 512,
+            last_modified_epoch_ms: 3_000,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 512,
+        }]);
+
+        let quota_alpha = session.get_quota_info();
+        assert_eq!(quota_alpha.used_bytes, 50_000);
+        assert_eq!(quota_alpha.total_bytes, 500_000);
+        assert_eq!(quota_alpha.pending_uploads, 4);
+
+        // 1. Switch to tenant-beta via update_config: all tenant-alpha buckets, objects,
+        //    deleted_buckets, spool metrics, quota, and in-flight sync state must be cleared.
+        let cfg_b = ConnectionConfig {
+            endpoint: cfg_a.endpoint.clone(),
+            tenant: "tenant-beta".into(),
+            bucket: "beta-bucket".into(),
+            access_key: "AKIA_BETA".into(),
+            secret_key: "SECRET_BETA".into(),
+            passphrase: "BetaPassphrase!2026".into(),
+        };
+        session.update_config(cfg_b);
+
+        assert_eq!(session.current_bucket(), "beta-bucket");
+        assert_eq!(session.list_buckets(), vec!["beta-bucket".to_string()]);
+        assert!(session.list_objects().is_empty());
+
+        let quota_beta = session.get_quota_info();
+        assert_eq!(quota_beta.used_bytes, 0);
+        assert_eq!(quota_beta.total_bytes, 100 * 1024 * 1024 * 1024);
+        assert_eq!(quota_beta.monthly_used_bytes, 0);
+        assert_eq!(quota_beta.monthly_total_bytes, 0);
+        assert_eq!(quota_beta.pending_uploads, 0);
+
+        // A bucket previously deleted under tenant-alpha ("shared-deleted-bucket") must NOT
+        // be suppressed when tenant-beta's gateway snapshot includes it.
+        session.apply_gateway_snapshot(GatewaySnapshot {
+            buckets: vec!["beta-bucket".into(), "shared-deleted-bucket".into()],
+            ..GatewaySnapshot::default()
+        });
+        assert!(session
+            .list_buckets()
+            .contains(&"shared-deleted-bucket".to_string()));
+
+        // Finishing the stale sync from tenant-alpha must be a no-op on tenant-beta.
+        session.add_object(ObjectMetadata {
+            key: "beta_keep.bin".into(),
+            size_bytes: 256,
+            last_modified_epoch_ms: 4_000,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 256,
+        });
+        assert_eq!(session.finish_object_sync(true), 1);
+        assert_eq!(session.list_objects().len(), 1);
+
+        // 2. Switching endpoint or access_key with an empty bucket clears current_bucket and buckets.
+        session.update_config(ConnectionConfig {
+            endpoint: "http://127.0.0.1:19999".into(),
+            tenant: "tenant-beta".into(),
+            bucket: "   ".into(),
+            access_key: "AKIA_BETA".into(),
+            secret_key: "SECRET_BETA".into(),
+            passphrase: "BetaPassphrase!2026".into(),
+        });
+        assert_eq!(session.current_bucket(), "");
+        assert!(session.list_buckets().is_empty());
+        assert!(session.list_objects().is_empty());
+        assert_eq!(session.get_config().bucket, "");
+
+        // 3. Session initialized via with_derived_key (or set_derived_key) zeroes config.passphrase;
+        //    subsequent update_config calls that keep tenant/endpoint/credentials intact must
+        //    preserve the pre-derived 256-bit vault key instead of wiping it to None.
+        let custom_key = [0x5Au8; 32];
+        let keyed_session = S3nomiSession::with_derived_key(
+            ConnectionConfig {
+                endpoint: "http://127.0.0.1:8080".into(),
+                tenant: "keyed-tenant".into(),
+                bucket: "vault-1".into(),
+                access_key: "AKIA_KEYED".into(),
+                secret_key: "SECRET_KEYED".into(),
+                passphrase: "WillBeZeroizedImmediately".into(),
+            },
+            custom_key,
+        );
+        assert!(keyed_session.has_vault_key());
+        assert_eq!(keyed_session.get_config().passphrase, "");
+        assert_eq!(keyed_session.derive_vault_key().unwrap(), custom_key);
+
+        // Updating bucket via get_config() (where passphrase is "") must preserve custom_key.
+        let mut updated_bucket_cfg = keyed_session.get_config();
+        updated_bucket_cfg.bucket = "vault-2".into();
+        keyed_session.update_config(updated_bucket_cfg);
+        assert_eq!(keyed_session.current_bucket(), "vault-2");
+        assert!(keyed_session.has_vault_key());
+        assert_eq!(keyed_session.derive_vault_key().unwrap(), custom_key);
+
+        // set_derived_key on a session that previously had a passphrase also zeroes config.passphrase
+        // and preserves the new pre-derived key across same-tenant update_config calls.
+        let second_key = [0xA5u8; 32];
+        session.set_derived_key(second_key);
+        assert_eq!(session.get_config().passphrase, "");
+        let mut same_tenant_cfg = session.get_config();
+        same_tenant_cfg.bucket = "rekeyed-bucket".into();
+        session.update_config(same_tenant_cfg);
+        assert!(session.has_vault_key());
+        assert_eq!(session.derive_vault_key().unwrap(), second_key);
+
+        // Changing tenant/endpoint/credentials with an empty passphrase must clear derived_key.
+        let mut diff_tenant_cfg = keyed_session.get_config();
+        diff_tenant_cfg.tenant = "other-tenant".into();
+        keyed_session.update_config(diff_tenant_cfg);
+        assert!(!keyed_session.has_vault_key());
+        assert!(keyed_session.derive_vault_key().is_err());
     }
 }
 

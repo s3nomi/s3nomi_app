@@ -1529,5 +1529,97 @@ void main() {
         expect(session.getQuotaInfo().pendingUploads, equals(BigInt.zero));
       },
     );
+
+    test(
+      'updateConfig purges stale buckets, objects, and quota across tenant/endpoint/accessKey changes and preserves pre-derived vault key',
+      () {
+        final session = S3NomiSession(
+          config: const ConnectionConfig(
+            endpoint: 'http://127.0.0.1:18080',
+            tenant: 'tenant-one',
+            bucket: 't1-primary',
+            accessKey: 'AKIA_T1',
+            secretKey: 'SECRET_T1',
+            passphrase: 'TenantOneVaultPass!2026',
+          ),
+        );
+
+        session.addObject(
+          item: ObjectMetadata(
+            key: 't1_secret.bin',
+            sizeBytes: BigInt.from(2048),
+            lastModifiedEpochMs: 1000,
+            dataMap: 'spooled',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(2048),
+          ),
+        );
+        session.applyGatewaySnapshot(
+          snapshot: GatewaySnapshot(
+            buckets: const ['t1-primary', 't1-secondary'],
+            objects: const [],
+            objectsListed: false,
+            datamapUpdates: const [],
+            tenantUsedBytes: BigInt.from(16384),
+            tenantQuotaBytes: BigInt.from(1048576),
+            pendingUploads: BigInt.from(3),
+            spoolUsedBytes: BigInt.from(4096),
+            spoolMaxBytes: BigInt.from(65536),
+          ),
+        );
+        expect(session.listBuckets(), containsAll(['t1-primary', 't1-secondary']));
+        expect(session.listObjects().length, equals(1));
+        expect(session.getQuotaInfo().usedBytes, equals(BigInt.from(16384)));
+        expect(session.getQuotaInfo().pendingUploads, equals(BigInt.from(3)));
+
+        // Reconnect as tenant-two: all tenant-one buckets, cached objects, and telemetry must be cleared.
+        session.updateConfig(
+          config: const ConnectionConfig(
+            endpoint: 'http://127.0.0.1:18080',
+            tenant: 'tenant-two',
+            bucket: 't2-vault',
+            accessKey: 'AKIA_T2',
+            secretKey: 'SECRET_T2',
+            passphrase: 'TenantTwoVaultPass!2026',
+          ),
+        );
+        expect(session.currentBucket(), equals('t2-vault'));
+        expect(session.listBuckets(), equals(['t2-vault']));
+        expect(session.listObjects(), isEmpty);
+        expect(session.getQuotaInfo().usedBytes, equals(BigInt.zero));
+        expect(session.getQuotaInfo().pendingUploads, equals(BigInt.zero));
+
+        // Pre-derived key via withDerivedKey is preserved when updating bucket with empty passphrase.
+        final rawKey = U8Array32(Uint8List.fromList(List<int>.generate(32, (i) => i + 1)));
+        final workerSession = S3NomiSession.withDerivedKey(
+          config: const ConnectionConfig(
+            endpoint: 'http://127.0.0.1:18080',
+            tenant: 'worker-tenant',
+            bucket: 'worker-b1',
+            accessKey: 'AKIA_W',
+            secretKey: 'SECRET_W',
+            passphrase: '',
+          ),
+          derivedKey: rawKey,
+        );
+        expect(workerSession.hasVaultKey(), isTrue);
+        final cfg = workerSession.getConfig();
+        expect(cfg.passphrase, isEmpty);
+
+        workerSession.updateConfig(
+          config: ConnectionConfig(
+            endpoint: cfg.endpoint,
+            tenant: cfg.tenant,
+            bucket: 'worker-b2',
+            accessKey: cfg.accessKey,
+            secretKey: cfg.secretKey,
+            passphrase: '',
+          ),
+        );
+        expect(workerSession.currentBucket(), equals('worker-b2'));
+        expect(workerSession.hasVaultKey(), isTrue);
+        expect(workerSession.deriveVaultKey(), equals(rawKey));
+      },
+    );
   });
 }

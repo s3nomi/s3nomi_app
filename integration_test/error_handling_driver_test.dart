@@ -462,16 +462,6 @@ void main() {
       // 6. Gateway Sync & Delete Error Propagation: configure session with unreachable endpoint
       //    and verify refresh surfaces banner_gateway_sync_error + snackbar_gateway_sync_error,
       //    and file delete failure surfaces snackbar_file_delete_error while keeping local object intact.
-      session.addObject(
-        item: ObjectMetadata(
-          key: 'driver_protected.bin',
-          sizeBytes: BigInt.from(256),
-          lastModifiedEpochMs: toPlatformInt64(1700000000000),
-          dataMap: 'spooled',
-          batchOffset: BigInt.zero,
-          fileLength: BigInt.from(256),
-        ),
-      );
       session.updateConfig(
         config: ConnectionConfig(
           endpoint: 'http://127.0.0.1:1',
@@ -480,6 +470,16 @@ void main() {
           accessKey: 'AKIA_DRIVER_UNREACHABLE',
           secretKey: 'SECRET_DRIVER_UNREACHABLE',
           passphrase: 'MasterVaultPassphrase!2026',
+        ),
+      );
+      session.addObject(
+        item: ObjectMetadata(
+          key: 'driver_protected.bin',
+          sizeBytes: BigInt.from(256),
+          lastModifiedEpochMs: toPlatformInt64(1700000000000),
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(256),
         ),
       );
 
