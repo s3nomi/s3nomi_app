@@ -230,6 +230,7 @@ pub mod wasm_http {
         url: String,
         headers: HeaderMap,
         body: Option<bytes::Bytes>,
+        timeout: Option<Duration>,
     }
 
     impl RequestBuilder {
@@ -239,6 +240,7 @@ pub mod wasm_http {
                 url: url.to_string(),
                 headers: HeaderMap::new(),
                 body: None,
+                timeout: None,
             }
         }
         pub fn headers(mut self, headers: HeaderMap) -> Self {
@@ -257,13 +259,15 @@ pub mod wasm_http {
                 url: std::mem::take(&mut self.url),
                 headers: std::mem::take(&mut self.headers),
                 body: self.body.take(),
+                timeout: self.timeout.take(),
             }
         }
         pub fn body(mut self, body: impl Into<bytes::Bytes>) -> Self {
             self.body = Some(body.into());
             self
         }
-        pub fn timeout(self, _d: Duration) -> Self {
+        pub fn timeout(mut self, d: Duration) -> Self {
+            self.timeout = Some(d);
             self
         }
 
@@ -914,6 +918,24 @@ type HmacSha256 = Hmac<Sha256>;
 /// Hard cap on objects buffered in memory by `get_object` (1 GiB).
 pub const MAX_OBJECT_BYTES: u64 = 1 << 30;
 
+/// Default total wall-clock timeout for lightweight control-plane S3 requests
+/// (`ListBuckets`, `ListObjectsV2`, `HeadObject`, `DeleteObject`, `GET /_s3nomi/manifest/{bucket}`).
+pub const DEFAULT_CONTROL_PLANE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Default base wall-clock timeout for S3 object data transfers (`PutObject` and `GetObject`).
+pub const DEFAULT_DATA_TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Additional wall-clock allowance for synchronous `PutObject` (`x-s3nomi-sync: true`)
+/// while waiting for the S3nomi gateway's decentralized Autonomi commit window.
+pub const DEFAULT_SYNC_COMMIT_EXTRA_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Default timeout for `/metrics` telemetry probes.
+pub const DEFAULT_METRICS_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Conservative minimum throughput floor (512 KiB/s) used to scale data-transfer
+/// timeouts upward for large payloads so 100 MiB–1 GiB transfers do not abort mid-stream.
+pub const MIN_TRANSFER_THROUGHPUT_BYTES_PER_SEC: u64 = 512 * 1024;
+
 fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
     let mut mac = HmacSha256::new_from_slice(key).expect("HMAC can take key of any size");
     mac.update(data);
@@ -984,7 +1006,6 @@ fn get_shared_client() -> ReqwestClient {
     CLIENT
         .get_or_init(|| {
             ReqwestClient::builder()
-                .timeout(Duration::from_secs(30))
                 .connect_timeout(Duration::from_secs(5))
                 .pool_max_idle_per_host(32)
                 .pool_idle_timeout(Duration::from_secs(90))
@@ -1002,6 +1023,10 @@ pub struct S3HttpClient {
     pub secret_key: Zeroizing<String>,
     pub region: String,
     #[zeroize(skip)]
+    pub control_plane_timeout: Duration,
+    #[zeroize(skip)]
+    pub data_transfer_timeout: Duration,
+    #[zeroize(skip)]
     client: ReqwestClient,
 }
 
@@ -1012,6 +1037,8 @@ impl std::fmt::Debug for S3HttpClient {
             .field("access_key", &self.access_key)
             .field("secret_key", &"***REDACTED***")
             .field("region", &self.region)
+            .field("control_plane_timeout", &self.control_plane_timeout)
+            .field("data_transfer_timeout", &self.data_transfer_timeout)
             .finish()
     }
 }
@@ -1026,8 +1053,54 @@ impl S3HttpClient {
             access_key: access_key.trim().to_string(),
             secret_key: clean_secret,
             region: "us-east-1".to_string(),
+            control_plane_timeout: DEFAULT_CONTROL_PLANE_TIMEOUT,
+            data_transfer_timeout: DEFAULT_DATA_TRANSFER_TIMEOUT,
             client: get_shared_client(),
         }
+    }
+
+    pub fn with_timeouts(
+        mut self,
+        control_plane_timeout: Duration,
+        data_transfer_timeout: Duration,
+    ) -> Self {
+        self.control_plane_timeout = control_plane_timeout;
+        self.data_transfer_timeout = data_transfer_timeout;
+        self
+    }
+
+    /// Computes the total wall-clock timeout for a `PutObject` upload of `payload_len` bytes.
+    /// Starts from `self.data_transfer_timeout` (default 300s), adds an extra commit window
+    /// when `is_sync` is `true`, and scales linearly with `payload_len` assuming a conservative
+    /// floor of `MIN_TRANSFER_THROUGHPUT_BYTES_PER_SEC` (512 KiB/s) so large fast-mode or
+    /// sync-mode uploads (100 MiB–1 GiB) never time out prematurely.
+    pub fn upload_timeout_for(&self, payload_len: u64, is_sync: bool) -> Duration {
+        let size_allowance = Duration::from_secs(
+            payload_len / MIN_TRANSFER_THROUGHPUT_BYTES_PER_SEC,
+        );
+        let sync_allowance = if is_sync {
+            if self.data_transfer_timeout >= DEFAULT_DATA_TRANSFER_TIMEOUT {
+                DEFAULT_SYNC_COMMIT_EXTRA_TIMEOUT
+            } else {
+                self.data_transfer_timeout / 2
+            }
+        } else {
+            Duration::ZERO
+        };
+        self.data_transfer_timeout
+            .saturating_add(sync_allowance)
+            .saturating_add(size_allowance)
+    }
+
+    /// Computes the total wall-clock timeout for a `GetObject` download, scaling
+    /// linearly above `self.data_transfer_timeout` (default 300s) when `expected_size_bytes`
+    /// is provided so uncached Autonomi P2P retrievals and large downloads (up to 1 GiB)
+    /// do not abort at 30 seconds.
+    pub fn download_timeout_for(&self, expected_size_bytes: u64) -> Duration {
+        let size_allowance = Duration::from_secs(
+            expected_size_bytes / MIN_TRANSFER_THROUGHPUT_BYTES_PER_SEC,
+        );
+        self.data_transfer_timeout.saturating_add(size_allowance)
     }
 
     pub fn is_configured(&self) -> bool {
@@ -1220,17 +1293,14 @@ impl S3HttpClient {
                 None,
             );
 
-            let mut req = self
+            let req_timeout = self.upload_timeout_for(payload_len, is_sync);
+            let res = self
                 .client
                 .put(&url)
                 .headers(headers)
-                .body(payload_bytes.clone());
-            if is_sync {
-                // Synchronous commits can take 90-120s to settle; override the
-                // shared client's default 30s timeout for this request only.
-                req = req.timeout(Duration::from_secs(120));
-            }
-            let res = req.send();
+                .body(payload_bytes.clone())
+                .timeout(req_timeout)
+                .send();
 
             match res {
                 Ok(resp) => {
@@ -1341,7 +1411,13 @@ impl S3HttpClient {
         let resp = loop {
             attempt += 1;
             let headers = self.sign_request("HEAD", &path, "", &[], &[], None);
-            match self.client.head(&url).headers(headers).send() {
+            match self
+                .client
+                .head(&url)
+                .headers(headers)
+                .timeout(self.control_plane_timeout)
+                .send()
+            {
                 Ok(resp) => {
                     let status = resp.status();
                     if status.is_success() {
@@ -1408,17 +1484,33 @@ impl S3HttpClient {
     }
 
     pub fn get_object(&self, bucket: &str, key: &str) -> Result<Vec<u8>, String> {
+        self.get_object_with_size_hint(bucket, key, 0)
+    }
+
+    pub fn get_object_with_size_hint(
+        &self,
+        bucket: &str,
+        key: &str,
+        expected_size_bytes: u64,
+    ) -> Result<Vec<u8>, String> {
         use std::io::Read;
         let clean_key = normalize_object_key(key);
         let path = object_path(bucket, clean_key);
         let url = format!("{}{}", self.endpoint, path);
+        let req_timeout = self.download_timeout_for(expected_size_bytes);
 
         let max_retries = 4;
         let mut attempt = 0;
         loop {
             attempt += 1;
             let headers = self.sign_request("GET", &path, "", &[], &[], None);
-            match self.client.get(&url).headers(headers).send() {
+            match self
+                .client
+                .get(&url)
+                .headers(headers)
+                .timeout(req_timeout)
+                .send()
+            {
                 Ok(resp) => {
                     let status = resp.status();
                     if status.is_success() {
@@ -1441,6 +1533,20 @@ impl S3HttpClient {
                                         "Object too large to buffer in memory (limit {} bytes)",
                                         MAX_OBJECT_BYTES
                                     ));
+                                }
+                                if let Some(expected_len) = declared {
+                                    if (buf.len() as u64) < expected_len {
+                                        if attempt < max_retries {
+                                            let base_ms = 100u64 * (1 << (attempt - 1));
+                                            sleep_duration(Duration::from_millis(base_ms));
+                                            continue;
+                                        }
+                                        return Err(format!(
+                                            "Incomplete response body: received {} of {} bytes",
+                                            buf.len(),
+                                            expected_len
+                                        ));
+                                    }
                                 }
                                 return Ok(buf);
                             }
@@ -1494,6 +1600,7 @@ impl S3HttpClient {
                 .client
                 .delete(&url)
                 .headers(headers)
+                .timeout(self.control_plane_timeout)
                 .send();
 
             match res {
@@ -1589,7 +1696,12 @@ impl S3HttpClient {
         let xml = loop {
             // Re-sign on each attempt so the timestamp stays fresh.
             let headers = self.sign_request("GET", &path, &query, &[], &[], None);
-            let result = self.client.get(&url).headers(headers).send();
+            let result = self
+                .client
+                .get(&url)
+                .headers(headers)
+                .timeout(self.control_plane_timeout)
+                .send();
             let resp = match result {
                 Ok(r) => r,
                 Err(e) => {
@@ -1678,7 +1790,10 @@ impl S3HttpClient {
 
     pub fn fetch_metrics(&self, metrics_token: Option<&str>) -> Result<(u16, String), String> {
         let url = format!("{}/metrics", self.endpoint);
-        let mut req = self.client.get(&url).timeout(Duration::from_secs(5));
+        let mut req = self
+            .client
+            .get(&url)
+            .timeout(self.control_plane_timeout.min(DEFAULT_METRICS_TIMEOUT));
         if let Some(token) = metrics_token.map(str::trim).filter(|t| !t.is_empty()) {
             if let Ok(val) = HeaderValue::from_str(&format!("Bearer {}", token)) {
                 req = req.header(reqwest::header::AUTHORIZATION, val);
@@ -1701,7 +1816,13 @@ impl S3HttpClient {
         let xml = loop {
             attempt += 1;
             let headers = self.sign_request("GET", path, "", &[], &[], None);
-            match self.client.get(&url).headers(headers).send() {
+            match self
+                .client
+                .get(&url)
+                .headers(headers)
+                .timeout(self.control_plane_timeout)
+                .send()
+            {
                 Ok(resp) => {
                     let status = resp.status();
                     if status.is_success() {
@@ -1762,7 +1883,13 @@ impl S3HttpClient {
         let json_body = loop {
             attempt += 1;
             let headers = self.sign_request("GET", &path, query, &[], &[], None);
-            match self.client.get(&url).headers(headers).send() {
+            match self
+                .client
+                .get(&url)
+                .headers(headers)
+                .timeout(self.control_plane_timeout)
+                .send()
+            {
                 Ok(resp) => {
                     let status = resp.status();
                     if status.is_success() {
@@ -3016,6 +3143,189 @@ pub(crate) mod tests {
         assert_eq!(folder_res.etag, "etag-folder-bytes");
         assert_eq!(folder_res.data_map, "spooled");
         assert_eq!(folder_res.file_length, 0);
+    }
+
+    #[test]
+    fn test_s3_client_timeout_scaling_and_control_vs_data_plane_isolation() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let default_client = S3HttpClient::new(
+            "http://127.0.0.1:8080".to_string(),
+            "ak".to_string(),
+            "sk".to_string(),
+        );
+        assert_eq!(
+            default_client.control_plane_timeout,
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            default_client.data_transfer_timeout,
+            Duration::from_secs(300)
+        );
+
+        // Fast-mode upload timeout: 300s base + (size / 512 KiB)s
+        assert_eq!(
+            default_client.upload_timeout_for(0, false),
+            Duration::from_secs(300)
+        );
+        let hundred_mib: u64 = 100 * 1024 * 1024;
+        assert_eq!(
+            default_client.upload_timeout_for(hundred_mib, false),
+            Duration::from_secs(300 + 200)
+        );
+        let one_gib: u64 = 1024 * 1024 * 1024;
+        assert_eq!(
+            default_client.upload_timeout_for(one_gib, false),
+            Duration::from_secs(300 + 2048)
+        );
+
+        // Sync-mode upload timeout: 300s base + 120s commit window + (size / 512 KiB)s
+        assert_eq!(
+            default_client.upload_timeout_for(0, true),
+            Duration::from_secs(420)
+        );
+        assert_eq!(
+            default_client.upload_timeout_for(hundred_mib, true),
+            Duration::from_secs(420 + 200)
+        );
+
+        // Download timeout: 300s base + (expected_size / 512 KiB)s
+        assert_eq!(
+            default_client.download_timeout_for(0),
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            default_client.download_timeout_for(hundred_mib),
+            Duration::from_secs(300 + 200)
+        );
+        assert_eq!(
+            default_client.download_timeout_for(one_gib),
+            Duration::from_secs(300 + 2048)
+        );
+
+        // Live socket verification: a server that delays 160ms per response must
+        // time out control-plane calls (60ms timeout) while succeeding on fast-mode
+        // PUT, sync-mode PUT, and GET downloads (600ms data-transfer timeout).
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = std::thread::spawn(move || {
+            for _ in 0..7 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                std::thread::sleep(Duration::from_millis(160));
+                if req.starts_with("PUT ") {
+                    let resp = "HTTP/1.1 200 OK\r\nETag: \"etag-slow-put\"\r\nx-amz-meta-datamap: autonomi://{\"chunks\":[\"slow\"]}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes());
+                } else if req.starts_with("GET /b1/large.bin ") {
+                    let body = b"slow-p2p-downloaded-payload";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(body);
+                } else {
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+                let _ = stream.flush();
+            }
+        });
+
+        let client = S3HttpClient::new(format!("http://{addr}"), "ak".into(), "sk".into())
+            .with_timeouts(Duration::from_millis(60), Duration::from_millis(600));
+        assert_eq!(client.control_plane_timeout, Duration::from_millis(60));
+        assert_eq!(client.data_transfer_timeout, Duration::from_millis(600));
+        assert_eq!(
+            client.upload_timeout_for(0, true),
+            Duration::from_millis(900)
+        );
+
+        // 1. Fast-mode PUT (is_sync = false) succeeds despite exceeding control_plane_timeout (160ms > 60ms)
+        let fast_put = client
+            .put_object_advanced("b1", "fast_large.bin", bytes::Bytes::from_static(b"payload"), false)
+            .expect("fast-mode PUT must use data_transfer_timeout, not control_plane_timeout");
+        assert_eq!(fast_put.etag, "etag-slow-put");
+
+        // 2. Sync-mode PUT (is_sync = true) succeeds
+        let sync_put = client
+            .put_object_advanced("b1", "sync_large.bin", bytes::Bytes::from_static(b"payload"), true)
+            .expect("sync-mode PUT must succeed within scaled data_transfer_timeout");
+        assert_eq!(sync_put.etag, "etag-slow-put");
+
+        // 3. GET object download succeeds despite exceeding control_plane_timeout (160ms > 60ms)
+        let downloaded = client
+            .get_object_with_size_hint("b1", "large.bin", 27)
+            .expect("GET object must use data_transfer_timeout, not control_plane_timeout");
+        assert_eq!(downloaded, b"slow-p2p-downloaded-payload");
+
+        // 4. Control-plane HEAD request times out at 60ms (4 attempts against 160ms delay)
+        let head_err = client
+            .head_object("b1", "large.bin")
+            .expect_err("control-plane HEAD should enforce 60ms control_plane_timeout");
+        assert!(head_err.contains("S3 HEAD failed"));
+
+        let _ = server_handle.join();
+    }
+
+    #[test]
+    fn test_s3_client_get_object_retries_and_rejects_truncated_body() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let full_body = vec![0x42u8; 64];
+        let full_body_clone = full_body.clone();
+
+        let server_handle = std::thread::spawn(move || {
+            for step in 0..6 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                if step == 1 {
+                    // Step 1 (second attempt of first get_object): full 64-byte body
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        full_body_clone.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(&full_body_clone);
+                } else {
+                    // Steps 0 and 2..=5: advertise Content-Length: 64, send only 16 bytes, close socket
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Length: 64\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(&full_body_clone[..16]);
+                }
+                let _ = stream.flush();
+            }
+        });
+
+        let client = S3HttpClient::new(format!("http://{addr}"), "ak".into(), "sk".into());
+
+        // First call: attempt 1 receives truncated 16/64 bytes, retries on attempt 2 and receives all 64 bytes
+        let recovered = client
+            .get_object("b1", " truncated_then_ok.bin ")
+            .expect("get_object should retry truncated response body and succeed");
+        assert_eq!(recovered, full_body);
+
+        // Second call: all 4 attempts receive 16/64 bytes -> returns explicit error instead of corrupt partial bytes
+        let err = client
+            .get_object("b1", "always_truncated.bin")
+            .expect_err("get_object must reject persistently truncated response body");
+        assert!(
+            err.contains("Incomplete response body") || err.contains("Failed to read response body"),
+            "Unexpected error message: {err}"
+        );
+
+        let _ = server_handle.join();
     }
 }
 

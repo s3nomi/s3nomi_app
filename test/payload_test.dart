@@ -1875,5 +1875,114 @@ void main() {
         expect(utf8.decode(decExactAfter.intoBytes()), equals('exact-report'));
       },
     );
+
+    test(
+      'downloadObjectToPayload retries truncated HTTP GET bodies and decrypts full payload on retry',
+      () async {
+        final rawSocketServer = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() async {
+          await rawSocketServer.close();
+        });
+
+        Uint8List? storedCiphertext;
+        int getAttempt = 0;
+
+        rawSocketServer.listen((Socket client) async {
+          final buffer = BytesBuilder(copy: false);
+          int? expectedBodyLen;
+          int? headerEndIdx;
+
+          await for (final chunk in client) {
+            buffer.add(chunk);
+            final bytes = buffer.toBytes();
+            if (headerEndIdx == null) {
+              for (int i = 0; i + 3 < bytes.length; i++) {
+                if (bytes[i] == 13 &&
+                    bytes[i + 1] == 10 &&
+                    bytes[i + 2] == 13 &&
+                    bytes[i + 3] == 10) {
+                  headerEndIdx = i + 4;
+                  final hdrStr = ascii.decode(bytes.sublist(0, i), allowInvalid: true);
+                  final match = RegExp(
+                    r'content-length:\s*(\d+)',
+                    caseSensitive: false,
+                  ).firstMatch(hdrStr);
+                  expectedBodyLen = match != null ? int.parse(match.group(1)!) : 0;
+                  break;
+                }
+              }
+            }
+            if (headerEndIdx != null &&
+                bytes.length >= headerEndIdx + (expectedBodyLen ?? 0)) {
+              break;
+            }
+          }
+
+          final allBytes = buffer.toBytes();
+          final hdrEnd = headerEndIdx ?? allBytes.length;
+          final reqHeaders = ascii.decode(allBytes.sublist(0, hdrEnd), allowInvalid: true);
+          final firstLine = reqHeaders.split('\r\n').first;
+
+          if (firstLine.startsWith('PUT ')) {
+            storedCiphertext = Uint8List.fromList(allBytes.sublist(hdrEnd));
+            client.write(
+              'HTTP/1.1 200 OK\r\n'
+              'ETag: "etag-trunc-test"\r\n'
+              'x-amz-meta-datamap: autonomi://{"chunks":["c_trunc"]}\r\n'
+              'Content-Length: 0\r\n'
+              'Connection: close\r\n\r\n',
+            );
+            await client.flush();
+            await client.close();
+          } else if (firstLine.startsWith('GET ')) {
+            getAttempt++;
+            final body = storedCiphertext ?? Uint8List(0);
+            client.write(
+              'HTTP/1.1 200 OK\r\n'
+              'Content-Type: application/octet-stream\r\n'
+              'Content-Length: ${body.length}\r\n'
+              'Connection: close\r\n\r\n',
+            );
+            if (getAttempt == 1) {
+              // First GET attempt: send only half the ciphertext and close socket prematurely.
+              client.add(body.sublist(0, body.length ~/ 2));
+            } else {
+              // Second GET attempt: send full ciphertext.
+              client.add(body);
+            }
+            await client.flush();
+            await client.close();
+          } else {
+            client.write('HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+            await client.flush();
+            await client.close();
+          }
+        });
+
+        final session = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: 'http://127.0.0.1:${rawSocketServer.port}',
+            tenant: 'trunc-tenant',
+            bucket: 'trunc-bucket',
+            accessKey: 'AKIA_TRUNC',
+            secretKey: 'SECRET_TRUNC',
+            passphrase: 'TruncTestPassphrase!2026',
+          ),
+        );
+
+        final plaintext = List<int>.generate(512, (i) => (i * 37 + 11) & 0xFF);
+        final uploaded = await session.uploadObjectMode(
+          key: 'large_stream.bin',
+          rawBytes: plaintext,
+          isSync: false,
+        );
+        expect(uploaded.key, equals('large_stream.bin'));
+        expect(storedCiphertext, isNotNull);
+
+        final downloaded = await session.downloadObjectToPayload(key: 'large_stream.bin');
+        expect(downloaded.intoBytes(), equals(plaintext));
+        expect(getAttempt, equals(2));
+      },
+    );
   });
 }

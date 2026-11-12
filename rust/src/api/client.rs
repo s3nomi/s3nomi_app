@@ -3235,7 +3235,7 @@ impl S3nomiSession {
             return Err("Cannot download a folder marker as a single file".to_string());
         }
 
-        let (http_client, current_bucket, derived_key) = {
+        let (http_client, current_bucket, derived_key, expected_size) = {
             let inner = self.read_inner();
             if inner.http_client.is_configured() && inner.derived_key.is_none() {
                 return Err(
@@ -3246,20 +3246,27 @@ impl S3nomiSession {
             if inner.objects.is_empty() && !inner.http_client.is_configured() {
                 let _ = inner.require_http_client()?;
             }
-            let _ = inner.objects.iter().find(|o| o.key == trimmed_key).ok_or_else(|| {
+            let obj_meta = inner.objects.iter().find(|o| o.key == trimmed_key).ok_or_else(|| {
                 format!(
                     "Object '{trimmed_key}' not found in bucket '{}'",
                     inner.current_bucket
                 )
             })?;
+            let expected_size = obj_meta.size_bytes.max(obj_meta.file_length);
             let http_client = inner.require_http_client()?;
             let key = inner.derived_key.as_ref().map(|k| **k).ok_or_else(|| {
                 "Vault passphrase is required for zero-knowledge encryption/decryption".to_string()
             })?;
-            (http_client, inner.current_bucket.clone(), Zeroizing::new(key))
+            (
+                http_client,
+                inner.current_bucket.clone(),
+                Zeroizing::new(key),
+                expected_size,
+            )
         };
 
-        let enc_bytes = http_client.get_object(&current_bucket, trimmed_key)?;
+        let enc_bytes =
+            http_client.get_object_with_size_hint(&current_bucket, trimmed_key, expected_size)?;
 
         let mut payload = crate::api::payload::S3nomiPayload::new(enc_bytes);
         payload
