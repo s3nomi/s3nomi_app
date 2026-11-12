@@ -2186,6 +2186,25 @@ impl S3nomiSession {
         self.read_inner().derived_key.is_some()
     }
 
+    /// Signals all in-flight S3 HTTP operations associated with this session (and its
+    /// endpoint across worker isolates) to abort immediately, while installing a fresh
+    /// cancellation token so subsequent operations on this session proceed normally.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn cancel_active_transfers(&self) {
+        let mut inner = self.write_inner();
+        let _ = inner.http_client.cancel_and_reset();
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn set_transfer_cancelled(&self, cancelled: bool) {
+        self.read_inner().http_client.set_cancelled(cancelled);
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn is_transfer_cancelled(&self) -> bool {
+        self.read_inner().http_client.is_cancelled()
+    }
+
     /// Returns the session's 256-bit vault encryption key derived once in Rust.
     #[flutter_rust_bridge::frb(sync)]
     pub fn derive_vault_key(&self) -> Result<[u8; 32], String> {
@@ -2638,25 +2657,38 @@ impl S3nomiSession {
         {
             let mut updates = Vec::new();
             for obj in pending {
-                if let Ok(head_res) = http_client.head_object(current_bucket, &obj.key) {
-                    if Self::is_committed_datamap(&head_res.data_map) {
-                        let was_overwritten = overwritten_datamaps
-                            .contains_key(&(current_bucket.to_string(), obj.key.clone()));
-                        if was_overwritten
-                            && head_res.file_length > 0
-                            && head_res.file_length != obj.size_bytes
+                if http_client.is_cancelled() {
+                    break;
+                }
+                match http_client.head_object(current_bucket, &obj.key) {
+                    Ok(head_res) => {
+                        if Self::is_committed_datamap(&head_res.data_map) {
+                            let was_overwritten = overwritten_datamaps
+                                .contains_key(&(current_bucket.to_string(), obj.key.clone()));
+                            if was_overwritten
+                                && head_res.file_length > 0
+                                && head_res.file_length != obj.size_bytes
+                            {
+                                continue;
+                            }
+                            let mut updated = obj.clone();
+                            updated.data_map = head_res.data_map;
+                            if head_res.batch_offset > 0 {
+                                updated.batch_offset = head_res.batch_offset;
+                            }
+                            if head_res.file_length > 0 {
+                                updated.file_length = head_res.file_length;
+                            }
+                            updates.push(updated);
+                        }
+                    }
+                    Err(e) => {
+                        if !e.contains("404")
+                            && !e.contains("NoSuchKey")
+                            && !e.contains("Not Found")
                         {
-                            continue;
+                            break;
                         }
-                        let mut updated = obj.clone();
-                        updated.data_map = head_res.data_map;
-                        if head_res.batch_offset > 0 {
-                            updated.batch_offset = head_res.batch_offset;
-                        }
-                        if head_res.file_length > 0 {
-                            updated.file_length = head_res.file_length;
-                        }
-                        updates.push(updated);
                     }
                 }
             }
@@ -2665,13 +2697,15 @@ impl S3nomiSession {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            use std::sync::atomic::{AtomicUsize, Ordering};
+            use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
             const MAX_CONCURRENT_HEADS: usize = 16;
             let workers = pending.len().min(MAX_CONCURRENT_HEADS);
             if workers == 0 {
                 return Vec::new();
             }
             let next = AtomicUsize::new(0);
+            let abort = AtomicBool::new(false);
+            let abort_ref = &abort;
             let bucket = current_bucket;
             let updates_mutex: std::sync::Mutex<Vec<ObjectMetadata>> =
                 std::sync::Mutex::new(Vec::new());
@@ -2679,29 +2713,44 @@ impl S3nomiSession {
             std::thread::scope(|scope| {
                 for _ in 0..workers {
                     scope.spawn(|| loop {
+                        if abort_ref.load(Ordering::Relaxed) || http_client.is_cancelled() {
+                            abort_ref.store(true, Ordering::Relaxed);
+                            break;
+                        }
                         let idx = next.fetch_add(1, Ordering::Relaxed);
                         let Some(obj) = pending.get(idx) else {
                             break;
                         };
-                        if let Ok(head_res) = http_client.head_object(bucket, &obj.key) {
-                            if Self::is_committed_datamap(&head_res.data_map) {
-                                let was_overwritten = overwritten_datamaps
-                                    .contains_key(&(bucket.to_string(), obj.key.clone()));
-                                if !(was_overwritten
-                                    && head_res.file_length > 0
-                                    && head_res.file_length != obj.size_bytes)
+                        match http_client.head_object(bucket, &obj.key) {
+                            Ok(head_res) => {
+                                if Self::is_committed_datamap(&head_res.data_map) {
+                                    let was_overwritten = overwritten_datamaps
+                                        .contains_key(&(bucket.to_string(), obj.key.clone()));
+                                    if !(was_overwritten
+                                        && head_res.file_length > 0
+                                        && head_res.file_length != obj.size_bytes)
+                                    {
+                                        let mut updated = obj.clone();
+                                        updated.data_map = head_res.data_map;
+                                        if head_res.batch_offset > 0 {
+                                            updated.batch_offset = head_res.batch_offset;
+                                        }
+                                        if head_res.file_length > 0 {
+                                            updated.file_length = head_res.file_length;
+                                        }
+                                        if let Ok(mut guard) = updates_mutex.lock() {
+                                            guard.push(updated);
+                                        }
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                if !e.contains("404")
+                                    && !e.contains("NoSuchKey")
+                                    && !e.contains("Not Found")
                                 {
-                                    let mut updated = obj.clone();
-                                    updated.data_map = head_res.data_map;
-                                    if head_res.batch_offset > 0 {
-                                        updated.batch_offset = head_res.batch_offset;
-                                    }
-                                    if head_res.file_length > 0 {
-                                        updated.file_length = head_res.file_length;
-                                    }
-                                    if let Ok(mut guard) = updates_mutex.lock() {
-                                        guard.push(updated);
-                                    }
+                                    abort_ref.store(true, Ordering::Relaxed);
+                                    break;
                                 }
                             }
                         }
@@ -3146,103 +3195,140 @@ impl S3nomiSession {
             })?;
             let payload =
                 self.download_object_to_payload_in_bucket(trimmed_key.to_string(), Some(target_bucket))?;
-            crate::s3_client::wasm_http::with_test_state(|st| {
-                st.virtual_files
-                    .insert(trimmed_target.to_string(), payload.get_data().to_vec());
-            });
-            return Ok(trimmed_target.to_string());
+            return Self::write_downloaded_payload_to_path(
+                payload.get_data(),
+                trimmed_target,
+                overwrite,
+            );
         }
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-        let file_path = std::path::Path::new(trimmed_target);
-        verify_no_symlink_components(file_path, overwrite)?;
+            let file_path = std::path::Path::new(trimmed_target);
+            verify_no_symlink_components(file_path, overwrite)?;
 
-        let payload =
-            self.download_object_to_payload_in_bucket(trimmed_key.to_string(), Some(target_bucket))?;
-        let resolved_target = prepare_and_canonicalize_download_target(file_path, overwrite)?;
+            let payload = self
+                .download_object_to_payload_in_bucket(trimmed_key.to_string(), Some(target_bucket))?;
+            Self::write_downloaded_payload_to_path(payload.get_data(), trimmed_target, overwrite)
+        }
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    fn write_downloaded_payload_to_path(
+        payload_bytes: &[u8],
+        trimmed_target: &str,
+        overwrite: bool,
+    ) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
         {
-            use std::io::{Seek, SeekFrom, Write};
-            let mut opts = std::fs::OpenOptions::new();
-            opts.write(true);
-            if overwrite {
-                opts.create(true);
-            } else {
-                // create_new closes the check-then-write race on the exists() check above.
-                opts.create_new(true);
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.custom_flags(libc::O_NOFOLLOW);
-            }
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::OpenOptionsExt;
-                opts.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
-            }
-            let mut f = opts.open(&resolved_target).map_err(|e| {
-                #[cfg(unix)]
-                if e.raw_os_error() == Some(libc::ELOOP) {
-                    return format!(
-                        "Path traversal error: refusing to follow symlink at '{}': {e}",
-                        file_path.display()
-                    );
+            crate::s3_client::wasm_http::with_test_state(|st| {
+                for link_path in st.virtual_symlinks.keys() {
+                    if trimmed_target == link_path
+                        || trimmed_target.starts_with(&format!("{link_path}/"))
+                    {
+                        return Err(format!(
+                            "Path traversal error: refusing to follow symlink at '{trimmed_target}'"
+                        ));
+                    }
                 }
-                if !overwrite && e.kind() == std::io::ErrorKind::AlreadyExists {
-                    return format!(
-                        "Refusing to overwrite existing file: {}",
-                        file_path.display()
-                    );
-                }
-                format!("Failed to write to {}: {e}", file_path.display())
-            })?;
-
-            let fd_meta = f
-                .metadata()
-                .map_err(|e| format!("Failed to inspect opened file {}: {e}", file_path.display()))?;
-            if fd_meta.file_type().is_symlink() || !fd_meta.file_type().is_file() {
-                return Err(format!(
-                    "Path traversal error: target '{}' is not a regular file",
-                    file_path.display()
-                ));
-            }
-            let path_meta = std::fs::symlink_metadata(&resolved_target).map_err(|e| {
-                format!(
-                    "Failed to verify opened target '{}': {e}",
-                    file_path.display()
-                )
-            })?;
-            if path_meta.file_type().is_symlink() {
-                return Err(format!(
-                    "Path traversal error: refusing to follow symlink at '{}'",
-                    file_path.display()
-                ));
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                if fd_meta.dev() != path_meta.dev() || fd_meta.ino() != path_meta.ino() {
+                if !overwrite && st.virtual_files.contains_key(trimmed_target) {
                     return Err(format!(
-                        "Path traversal error: TOCTOU race detected on '{}'",
+                        "Refusing to overwrite existing file: {trimmed_target}"
+                    ));
+                }
+                st.virtual_files
+                    .insert(trimmed_target.to_string(), payload_bytes.to_vec());
+                Ok(trimmed_target.to_string())
+            })
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let file_path = std::path::Path::new(trimmed_target);
+            verify_no_symlink_components(file_path, overwrite)?;
+            let resolved_target = prepare_and_canonicalize_download_target(file_path, overwrite)?;
+            {
+                use std::io::{Seek, SeekFrom, Write};
+                let mut opts = std::fs::OpenOptions::new();
+                opts.write(true);
+                if overwrite {
+                    opts.create(true);
+                } else {
+                    // create_new closes the check-then-write race on the exists() check above.
+                    opts.create_new(true);
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    opts.custom_flags(libc::O_NOFOLLOW);
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    opts.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+                }
+                let mut f = opts.open(&resolved_target).map_err(|e| {
+                    #[cfg(unix)]
+                    if e.raw_os_error() == Some(libc::ELOOP) {
+                        return format!(
+                            "Path traversal error: refusing to follow symlink at '{}': {e}",
+                            file_path.display()
+                        );
+                    }
+                    if !overwrite && e.kind() == std::io::ErrorKind::AlreadyExists {
+                        return format!(
+                            "Refusing to overwrite existing file: {}",
+                            file_path.display()
+                        );
+                    }
+                    format!("Failed to write to {}: {e}", file_path.display())
+                })?;
+
+                let fd_meta = f.metadata().map_err(|e| {
+                    format!("Failed to inspect opened file {}: {e}", file_path.display())
+                })?;
+                if fd_meta.file_type().is_symlink() || !fd_meta.file_type().is_file() {
+                    return Err(format!(
+                        "Path traversal error: target '{}' is not a regular file",
                         file_path.display()
                     ));
                 }
-            }
-            verify_no_symlink_components(&resolved_target, true)?;
-            verify_no_symlink_components(file_path, true)?;
+                let path_meta = std::fs::symlink_metadata(&resolved_target).map_err(|e| {
+                    format!(
+                        "Failed to verify opened target '{}': {e}",
+                        file_path.display()
+                    )
+                })?;
+                if path_meta.file_type().is_symlink() {
+                    return Err(format!(
+                        "Path traversal error: refusing to follow symlink at '{}'",
+                        file_path.display()
+                    ));
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if fd_meta.dev() != path_meta.dev() || fd_meta.ino() != path_meta.ino() {
+                        return Err(format!(
+                            "Path traversal error: TOCTOU race detected on '{}'",
+                            file_path.display()
+                        ));
+                    }
+                }
+                verify_no_symlink_components(&resolved_target, true)?;
+                verify_no_symlink_components(file_path, true)?;
 
-            if overwrite {
-                f.set_len(0)
-                    .map_err(|e| format!("Failed to truncate {}: {e}", file_path.display()))?;
-                f.seek(SeekFrom::Start(0))
-                    .map_err(|e| format!("Failed to seek {}: {e}", file_path.display()))?;
+                if overwrite {
+                    f.set_len(0)
+                        .map_err(|e| format!("Failed to truncate {}: {e}", file_path.display()))?;
+                    f.seek(SeekFrom::Start(0))
+                        .map_err(|e| format!("Failed to seek {}: {e}", file_path.display()))?;
+                }
+                f.write_all(payload_bytes)
+                    .map_err(|e| format!("Failed to write to {}: {e}", file_path.display()))?;
             }
-            f.write_all(payload.get_data())
-                .map_err(|e| format!("Failed to write to {}: {e}", file_path.display()))?;
-        }
 
-        Ok(resolved_target.to_string_lossy().to_string())
+            Ok(resolved_target.to_string_lossy().to_string())
         }
     }
 
@@ -3333,7 +3419,9 @@ impl S3nomiSession {
         let dl_dir = get_platform_downloads_dir();
         let sanitized = sanitize_download_filename(trimmed_key);
         let dir = std::path::Path::new(&dl_dir);
-        let mut target = dir.join(&sanitized);
+        let base = std::path::Path::new(&sanitized);
+        let stem = base.file_stem().and_then(|s| s.to_str()).unwrap_or(&sanitized);
+        let ext = base.extension().and_then(|e| e.to_str());
         #[cfg(target_arch = "wasm32")]
         let target_exists = |p: &std::path::Path| -> bool {
             let s = p.to_string_lossy();
@@ -3343,30 +3431,40 @@ impl S3nomiSession {
         let target_exists = |p: &std::path::Path| -> bool {
             p.exists() || p.symlink_metadata().is_ok()
         };
-        if target_exists(&target) {
-            let base = std::path::Path::new(&sanitized);
-            let stem = base.file_stem().and_then(|s| s.to_str()).unwrap_or(&sanitized);
-            let ext = base.extension().and_then(|e| e.to_str());
-            let mut n = 1u32;
-            loop {
+
+        // Download and decrypt the payload once so a concurrent filename collision
+        // (`AlreadyExists` on `create_new(true)`) can immediately retry the next
+        // `stem (n).ext` candidate without re-fetching from the S3 gateway.
+        let payload = self.download_object_to_payload_in_bucket(trimmed_key.to_string(), bucket)?;
+
+        let mut n = 0u32;
+        loop {
+            let candidate = if n == 0 {
+                dir.join(&sanitized)
+            } else {
                 let name = match ext {
                     Some(e) => format!("{} ({}).{}", stem, n, e),
                     None => format!("{} ({})", stem, n),
                 };
-                let candidate = dir.join(name);
-                if !target_exists(&candidate) {
-                    target = candidate;
-                    break;
+                dir.join(name)
+            };
+            if target_exists(&candidate) {
+                n = n.saturating_add(1);
+                continue;
+            }
+            match Self::write_downloaded_payload_to_path(
+                payload.get_data(),
+                &candidate.to_string_lossy(),
+                false,
+            ) {
+                Ok(saved_path) => return Ok(saved_path),
+                Err(e) if e.starts_with("Refusing to overwrite existing file:") => {
+                    n = n.saturating_add(1);
+                    continue;
                 }
-                n += 1;
+                Err(e) => return Err(e),
             }
         }
-        self.download_object_to_path_in_bucket(
-            trimmed_key.to_string(),
-            target.to_string_lossy().to_string(),
-            false,
-            bucket,
-        )
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -4042,6 +4140,9 @@ impl S3nomiSession {
         #[cfg(target_arch = "wasm32")]
         {
             for k in &keys {
+                if http_client.is_cancelled() {
+                    return Err("Transfer cancelled".to_string());
+                }
                 let clean_k = normalize_object_key(k);
                 if !is_empty_or_slash_only_key(clean_k) {
                     http_client.delete_object(&current_bucket, clean_k)?;
@@ -4052,21 +4153,30 @@ impl S3nomiSession {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+            use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
             // Bounded worker pool: at most 16 workers, created once per call,
             // each pulling the next key from a shared counter.
             const MAX_WORKERS: usize = 16;
             let workers = keys.len().min(MAX_WORKERS);
             let next = AtomicUsize::new(0);
+            let abort = AtomicBool::new(false);
             let first_err: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
             let keys_ref = &keys;
             let client_ref = &http_client;
             let bucket_ref = &current_bucket;
+            let abort_ref = &abort;
             let err_ref = &first_err;
             std::thread::scope(|scope| {
                 for _ in 0..workers {
                     scope.spawn(|| loop {
-                        if err_ref.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+                        if abort_ref.load(AtomicOrdering::Relaxed) || client_ref.is_cancelled() {
+                            if client_ref.is_cancelled() {
+                                abort_ref.store(true, AtomicOrdering::Relaxed);
+                                let mut guard = err_ref.lock().unwrap_or_else(|e| e.into_inner());
+                                if guard.is_none() {
+                                    *guard = Some("Transfer cancelled".to_string());
+                                }
+                            }
                             break;
                         }
                         let i = next.fetch_add(1, AtomicOrdering::Relaxed);
@@ -4075,6 +4185,7 @@ impl S3nomiSession {
                                 let clean_k = normalize_object_key(k);
                                 if !is_empty_or_slash_only_key(clean_k) {
                                     if let Err(e) = client_ref.delete_object(bucket_ref, clean_k) {
+                                        abort_ref.store(true, AtomicOrdering::Relaxed);
                                         let mut guard = err_ref.lock().unwrap_or_else(|e| e.into_inner());
                                         if guard.is_none() {
                                             *guard = Some(e);
@@ -11246,6 +11357,100 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         assert_eq!(std::fs::read(&saved_worker).unwrap(), raw_bucket_b);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+        server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn test_concurrent_download_to_downloads_folder_and_cancel_active_transfers() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Barrier};
+
+        let passphrase = "concurrent-downloads-passphrase";
+        let raw_data = b"concurrent-single-file-download-payload".to_vec();
+        let mut enc_payload = crate::api::payload::S3nomiPayload::new(raw_data.clone());
+        enc_payload.encrypt_envelope(passphrase).unwrap();
+        let enc_bytes = enc_payload.get_data().to_vec();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let get_requests = Arc::new(AtomicUsize::new(0));
+        let get_requests_srv = get_requests.clone();
+
+        let server_thread = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut req_buf = [0u8; 2048];
+                let _ = stream.read(&mut req_buf);
+                get_requests_srv.fetch_add(1, Ordering::SeqCst);
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n",
+                    enc_bytes.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&enc_bytes);
+                let _ = stream.flush();
+            }
+        });
+
+        let mut cfg = sample_valid_config();
+        cfg.endpoint = format!("http://127.0.0.1:{port}");
+        cfg.bucket = "dl-race-bucket".to_string();
+        cfg.passphrase = passphrase.to_string();
+        let session = Arc::new(S3nomiSession::new(cfg.clone()));
+
+        let unique_key = format!("nested/race_report_{port}.bin");
+        let barrier = Arc::new(Barrier::new(4));
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let s = session.clone();
+            let b = barrier.clone();
+            let k = unique_key.clone();
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                s.download_object_to_downloads_folder(k)
+            }));
+        }
+
+        let mut saved_paths = Vec::new();
+        for h in handles {
+            let path = h
+                .join()
+                .unwrap()
+                .expect("concurrent download_object_to_downloads_folder must retry candidate name on AlreadyExists");
+            assert_eq!(std::fs::read(&path).unwrap(), raw_data);
+            saved_paths.push(path);
+        }
+
+        // All 4 threads must have written distinct files and issued exactly 4 HTTP GET requests (no re-downloads on collision).
+        let unique_paths: std::collections::HashSet<String> =
+            saved_paths.iter().cloned().collect();
+        assert_eq!(unique_paths.len(), 4);
+        assert_eq!(get_requests.load(Ordering::SeqCst), 4);
+
+        for p in &saved_paths {
+            let _ = std::fs::remove_file(p);
+        }
+
+        // Verify cancel_active_transfers cancels worker sessions sharing the endpoint and resets the main session.
+        let derived_key = session.derive_vault_key().unwrap();
+        let worker_session = S3nomiSession::with_derived_key(cfg, derived_key);
+        assert!(!session.is_transfer_cancelled());
+        assert!(!worker_session.is_transfer_cancelled());
+
+        session.cancel_active_transfers();
+        assert!(
+            worker_session.is_transfer_cancelled(),
+            "Worker session on the same endpoint must observe cancellation when main session cancels active transfers"
+        );
+        assert!(
+            !session.is_transfer_cancelled(),
+            "Main session must immediately reset its own cancel flag for subsequent operations"
+        );
+
         server_thread.join().unwrap();
     }
 }

@@ -1025,5 +1025,73 @@ void main() {
         expect(remainingRemoteKeys, equals(['other_dir/keep.txt']));
       },
     );
+
+    testWidgets(
+      'Concurrent downloads of same-leaf-name folders from different parent prefixes reserve distinct local target directories before async listing completes',
+      (tester) async {
+        final cfg = mockServer.config(bucket: 'same-leaf-dl-bucket');
+        final session = S3NomiSession(config: cfg);
+        final remoteWriter = S3NomiSession(config: cfg);
+
+        // Create two parent folders in session: team_a/ and team_b/, each containing a child 'reports/'
+        await tester.runAsync(() async {
+          await session.createFolder(folderPath: 'team_a/reports/');
+          await session.createFolder(folderPath: 'team_b/reports/');
+          await remoteWriter.uploadObject(
+            key: 'team_a/reports/summary.txt',
+            rawBytes: utf8.encode('Team A Report'),
+          );
+          await remoteWriter.uploadObject(
+            key: 'team_b/reports/summary.txt',
+            rawBytes: utf8.encode('Team B Report'),
+          );
+        });
+
+        final tempDestDir = Directory.systemTemp.createTempSync('s3nomi_same_leaf_dl_');
+        addTearDown(() {
+          if (tempDestDir.existsSync()) {
+            tempDestDir.deleteSync(recursive: true);
+          }
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: StorageExplorerView(
+                session: session,
+                onInspectDurability: (_) {},
+                onPickDirectory: () async => tempDestDir.path,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        // Navigate into team_a/ and start downloading team_a/reports/
+        await tester.tap(find.byKey(const Key('tile_folder_0')));
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(const Key('menu_item_download_folder')));
+        await tester.pumpAndSettleAsync();
+
+        // Navigate up, into team_b/, and download team_b/reports/ into the same tempDestDir
+        await tester.tap(find.byKey(const Key('btn_navigate_up')));
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(const Key('tile_folder_1')));
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(const Key('menu_item_download_folder')));
+        await tester.pumpAndSettleAsync();
+
+        final fileA = File('${tempDestDir.path}/reports/summary.txt');
+        final fileB = File('${tempDestDir.path}/reports (1)/summary.txt');
+        expect(fileA.existsSync(), isTrue);
+        expect(fileA.readAsStringSync(), equals('Team A Report'));
+        expect(fileB.existsSync(), isTrue);
+        expect(fileB.readAsStringSync(), equals('Team B Report'));
+      },
+    );
   });
 }

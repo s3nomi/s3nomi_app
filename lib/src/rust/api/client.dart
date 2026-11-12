@@ -147,6 +147,8 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// Starts a streamed object sync: resets the set of keys seen remotely.
   void beginObjectSync();
 
+  void cancelActiveTransfers();
+
   Future<bool> createFolder({required String folderPath, String? bucket});
 
   String currentBucket();

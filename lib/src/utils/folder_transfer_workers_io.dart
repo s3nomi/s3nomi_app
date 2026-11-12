@@ -79,6 +79,11 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
       workerKeyBytes = Uint8List.fromList(incomingKey);
       incomingKey.fillRange(0, incomingKey.length, 0);
     }
+    if (workerKeyBytes == null) {
+      throw StateError(
+        'Vault passphrase is required for zero-knowledge encryption/decryption',
+      );
+    }
     final config = ConnectionConfig(
       endpoint: args.endpoint,
       tenant: args.tenant,
@@ -87,13 +92,11 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
       secretKey: args.secretKey,
       passphrase: '',
     );
-    final session = workerKeyBytes != null
-        ? S3NomiSession.withDerivedKey(
-            config: config,
-            derivedKey: U8Array32(workerKeyBytes),
-          )
-        : S3NomiSession(config: config);
-    workerKeyBytes?.fillRange(0, workerKeyBytes.length, 0);
+    final session = S3NomiSession.withDerivedKey(
+      config: config,
+      derivedKey: U8Array32(workerKeyBytes),
+    );
+    workerKeyBytes.fillRange(0, workerKeyBytes.length, 0);
     session.selectBucket(name: args.bucket);
     session.setFastMode(enabled: args.isFastMode);
 
@@ -216,8 +219,8 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
     // Register any empty folder markers after all files have uploaded
     final createdEmptyFolders = <Map<String, dynamic>>[];
     for (final emptyKey in args.emptyFolderKeys) {
+      final cleanEmptyKey = emptyKey.endsWith('/') ? emptyKey : '$emptyKey/';
       try {
-        final cleanEmptyKey = emptyKey.endsWith('/') ? emptyKey : '$emptyKey/';
         if (await session.createFolder(
           folderPath: cleanEmptyKey,
           bucket: args.bucket,
@@ -235,7 +238,15 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
             });
           }
         }
-      } catch (_) {}
+      } catch (e) {
+        lastError = e;
+        args.sendPort.send({
+          'type': 'file_error',
+          'key': cleanEmptyKey,
+          'fileName': cleanEmptyKey,
+          'error': e.toString(),
+        });
+      }
     }
 
     args.sendPort.send({
@@ -284,10 +295,11 @@ Future<bool> runDirectoryUploadIsolatePool({
     });
   });
 
-  final workerCount =
+  final desiredWorkers =
       filePaths.isEmpty ? 1 : maxUploadWorkers.clamp(1, filePaths.length);
   final isolates = <Isolate>[];
   int pendingWorkers = 0;
+  int heldWorkerSlots = 0;
   bool isShutDown = false;
   bool isolateRan = false;
 
@@ -295,7 +307,16 @@ Future<bool> runDirectoryUploadIsolatePool({
     if (isShutDown) return;
     isShutDown = true;
     unregisterCancel(shutdownAll);
+    if (heldWorkerSlots > 0) {
+      TransferWorkerPoolLimiter.releaseWorkerSlots(heldWorkerSlots);
+      heldWorkerSlots = 0;
+    }
     derivedVaultKey?.fillRange(0, derivedVaultKey.length, 0);
+    if (pendingWorkers > 0 && isolates.isNotEmpty && RustLib.instance.initialized) {
+      try {
+        S3NomiSession(config: config).cancelActiveTransfers();
+      } catch (_) {}
+    }
     receivePort.close();
     errorPort.close();
     for (final iso in isolates) {
@@ -306,6 +327,23 @@ Future<bool> runDirectoryUploadIsolatePool({
   registerCancel(shutdownAll);
 
   try {
+    final acquiredSlots = await TransferWorkerPoolLimiter.acquireWorkerSlots(
+      desiredWorkers,
+      shouldAbort: () => isShutDown || shouldAbort(),
+    );
+    if (acquiredSlots <= 0 || isShutDown || shouldAbort()) {
+      if (acquiredSlots > 0) {
+        TransferWorkerPoolLimiter.releaseWorkerSlots(acquiredSlots);
+      }
+      shutdownAll();
+      return false;
+    }
+    final workerCount = acquiredSlots.clamp(1, desiredWorkers);
+    if (acquiredSlots > workerCount) {
+      TransferWorkerPoolLimiter.releaseWorkerSlots(acquiredSlots - workerCount);
+    }
+    heldWorkerSlots = workerCount;
+
     for (int w = 0; w < workerCount; w++) {
       final slicePaths = <String>[];
       final sliceKeys = <String>[];
@@ -341,7 +379,13 @@ Future<bool> runDirectoryUploadIsolatePool({
         break;
       }
       if (msg is Map) {
-        onMessage(msg, shutdownAll, () => --pendingWorkers <= 0);
+        onMessage(msg, shutdownAll, () {
+          if (heldWorkerSlots > 0) {
+            heldWorkerSlots--;
+            TransferWorkerPoolLimiter.releaseWorkerSlots(1);
+          }
+          return --pendingWorkers <= 0;
+        });
         if (isShutDown) {
           break;
         }

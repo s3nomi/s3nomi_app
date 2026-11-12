@@ -2,6 +2,110 @@ import 'dart:async';
 import 'dart:typed_data';
 import '../rust/api/client.dart';
 
+/// Returns `true` when two S3 folder prefixes are identical or have an
+/// ancestor/descendant relationship (e.g. `'project/'` and `'project/sub/'`),
+/// while returning `false` for sibling prefixes that merely share a text
+/// prefix (e.g. `'project/'` and `'project_v2/'`).
+bool doTransferPrefixesOverlap(String prefixA, String prefixB) {
+  String normalizePrefix(String p) {
+    var clean = p;
+    while (clean.startsWith('/')) {
+      clean = clean.substring(1);
+    }
+    if (clean.isEmpty) return '';
+    if (!clean.endsWith('/')) {
+      clean = '$clean/';
+    }
+    return clean;
+  }
+
+  final cleanA = normalizePrefix(prefixA);
+  final cleanB = normalizePrefix(prefixB);
+  if (cleanA.isEmpty || cleanB.isEmpty) return false;
+  return cleanA.startsWith(cleanB) || cleanB.startsWith(cleanA);
+}
+
+/// Returns `true` when an S3 object key or folder marker falls inside
+/// [folderPrefix] (e.g. `'docs/sub/a.txt'` inside `'docs/'`).
+bool doesKeyFallUnderPrefix(String key, String folderPrefix) {
+  var cleanKey = key;
+  while (cleanKey.startsWith('/')) {
+    cleanKey = cleanKey.substring(1);
+  }
+  var cleanPrefix = folderPrefix;
+  while (cleanPrefix.startsWith('/')) {
+    cleanPrefix = cleanPrefix.substring(1);
+  }
+  if (cleanKey.isEmpty || cleanPrefix.isEmpty) return false;
+  if (!cleanPrefix.endsWith('/')) {
+    cleanPrefix = '$cleanPrefix/';
+  }
+  return cleanKey == cleanPrefix || cleanKey.startsWith(cleanPrefix);
+}
+
+/// Process-wide concurrency limiter capping the total number of active folder
+/// transfer workers (across concurrent folder uploads and downloads) to
+/// [maxGlobalWorkers] (default 4).
+class TransferWorkerPoolLimiter {
+  static int maxGlobalWorkers = 4;
+  static int _activeWorkers = 0;
+  static final List<Completer<void>> _waitQueue = <Completer<void>>[];
+
+  static int get activeWorkers => _activeWorkers;
+
+  static int get waitingJobsCount => _waitQueue.length;
+
+  /// Acquires between `1` and `requested` worker slots, waiting asynchronously
+  /// if all [maxGlobalWorkers] slots are currently in use.
+  static Future<int> acquireWorkerSlots(
+    int requested, {
+    bool Function()? shouldAbort,
+  }) async {
+    final target = requested.clamp(1, maxGlobalWorkers);
+    while (_activeWorkers >= maxGlobalWorkers) {
+      if (shouldAbort != null && shouldAbort()) {
+        return 0;
+      }
+      final completer = Completer<void>();
+      _waitQueue.add(completer);
+      await completer.future;
+    }
+    if (shouldAbort != null && shouldAbort()) {
+      _notifyWaiters();
+      return 0;
+    }
+    final available = (maxGlobalWorkers - _activeWorkers).clamp(1, target);
+    _activeWorkers += available;
+    return available;
+  }
+
+  static void releaseWorkerSlots([int count = 1]) {
+    if (count <= 0) return;
+    _activeWorkers = (_activeWorkers - count).clamp(0, maxGlobalWorkers);
+    _notifyWaiters();
+  }
+
+  static void _notifyWaiters() {
+    while (_activeWorkers < maxGlobalWorkers && _waitQueue.isNotEmpty) {
+      final next = _waitQueue.removeAt(0);
+      if (!next.isCompleted) {
+        next.complete();
+        break;
+      }
+    }
+  }
+
+  static void resetForTesting() {
+    _activeWorkers = 0;
+    while (_waitQueue.isNotEmpty) {
+      final next = _waitQueue.removeAt(0);
+      if (!next.isCompleted) {
+        next.complete();
+      }
+    }
+  }
+}
+
 typedef DirectoryUploadPoolRunner = Future<bool> Function({
   required ConnectionConfig config,
   required String bucket,

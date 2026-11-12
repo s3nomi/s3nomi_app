@@ -1,11 +1,15 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'test_helpers/async_pump.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:s3nomi_app/src/models/folder_transfer_models.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
+import 'package:s3nomi_app/src/utils/folder_transfer_workers_io.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'test_helpers/mock_s3_server.dart';
 
@@ -352,6 +356,118 @@ void main() {
         await tester.pumpAndSettleAsync();
 
         expect(find.byKey(const Key('snackbar_drop_success')), findsOneWidget);
+      },
+    );
+
+    test(
+      'doTransferPrefixesOverlap, doesKeyFallUnderPrefix, and TransferWorkerPoolLimiter enforce prefix hierarchy and global 4-worker cap',
+      () async {
+        expect(doTransferPrefixesOverlap('project/', 'project/'), isTrue);
+        expect(doTransferPrefixesOverlap('project/', 'project/sub/'), isTrue);
+        expect(doTransferPrefixesOverlap('project/sub/deep', 'project'), isTrue);
+        expect(doTransferPrefixesOverlap('project/', 'project_v2/'), isFalse);
+        expect(doTransferPrefixesOverlap('alpha/', 'beta/'), isFalse);
+
+        expect(doesKeyFallUnderPrefix('docs/sub/a.txt', 'docs/'), isTrue);
+        expect(doesKeyFallUnderPrefix('docs/', 'docs/'), isTrue);
+        expect(doesKeyFallUnderPrefix('docs_v2/a.txt', 'docs/'), isFalse);
+
+        TransferWorkerPoolLimiter.resetForTesting();
+        addTearDown(TransferWorkerPoolLimiter.resetForTesting);
+
+        // Job 1 acquires 3 of 4 global slots
+        final job1Slots = await TransferWorkerPoolLimiter.acquireWorkerSlots(3);
+        expect(job1Slots, equals(3));
+        expect(TransferWorkerPoolLimiter.activeWorkers, equals(3));
+
+        // Job 2 requests 4 slots, immediately receives the 1 remaining slot so total active == 4
+        final job2Slots = await TransferWorkerPoolLimiter.acquireWorkerSlots(4);
+        expect(job2Slots, equals(1));
+        expect(TransferWorkerPoolLimiter.activeWorkers, equals(4));
+
+        // Job 3 requests 4 slots while all 4 are busy -> waits until a slot is released
+        var job3Completed = false;
+        final job3Future = TransferWorkerPoolLimiter.acquireWorkerSlots(4).then((slots) {
+          job3Completed = true;
+          return slots;
+        });
+        await Future<void>.delayed(Duration.zero);
+        expect(job3Completed, isFalse);
+        expect(TransferWorkerPoolLimiter.waitingJobsCount, equals(1));
+
+        // Release 2 slots from Job 1 -> Job 3 wakes up and claims 2 slots
+        TransferWorkerPoolLimiter.releaseWorkerSlots(2);
+        final job3Slots = await job3Future;
+        expect(job3Completed, isTrue);
+        expect(job3Slots, equals(2));
+        expect(TransferWorkerPoolLimiter.activeWorkers, equals(4));
+
+        TransferWorkerPoolLimiter.releaseWorkerSlots(4);
+        expect(TransferWorkerPoolLimiter.activeWorkers, equals(0));
+      },
+    );
+
+    test(
+      'directoryUploadWorkerEntryPoint rejects null derivedKey and surfaces emptyFolderKeys creation errors via file_error',
+      () async {
+        // 1. Null derivedKey must emit fatal_error instead of falling back to an unkeyed session
+        final nullKeyPort = ReceivePort();
+        addTearDown(nullKeyPort.close);
+        directoryUploadWorkerEntryPoint(
+          DirectoryUploadWorkerArgs(
+            sendPort: nullKeyPort.sendPort,
+            endpoint: 'http://127.0.0.1:9000',
+            tenant: 'default',
+            bucket: 'b1',
+            accessKey: 'ak',
+            secretKey: 'sk',
+            derivedKey: null,
+            filePaths: const [],
+            fileKeys: const [],
+            emptyFolderKeys: const ['empty_sub/'],
+            isFastMode: true,
+          ),
+        );
+        final nullKeyMsg = await nullKeyPort.first as Map;
+        expect(nullKeyMsg['type'], equals('fatal_error'));
+        expect(
+          nullKeyMsg['error'].toString(),
+          contains('Vault passphrase is required for zero-knowledge encryption/decryption'),
+        );
+
+        // 2. Empty folder creation against an unreachable port must emit file_error and populate lastError
+        final errPort = ReceivePort();
+        addTearDown(errPort.close);
+        directoryUploadWorkerEntryPoint(
+          DirectoryUploadWorkerArgs(
+            sendPort: errPort.sendPort,
+            endpoint: 'http://127.0.0.1:1',
+            tenant: 'default',
+            bucket: 'b1',
+            accessKey: 'ak',
+            secretKey: 'sk',
+            derivedKey: Uint8List(32),
+            filePaths: const [],
+            fileKeys: const [],
+            emptyFolderKeys: const ['pkg/empty_dir/'],
+            isFastMode: true,
+          ),
+        );
+        final messages = <Map>[];
+        await for (final m in errPort) {
+          if (m is Map) {
+            messages.add(m);
+            if (m['type'] == 'done' || m['type'] == 'fatal_error') {
+              break;
+            }
+          }
+        }
+        expect(
+          messages.any((m) => m['type'] == 'file_error' && m['key'] == 'pkg/empty_dir/'),
+          isTrue,
+        );
+        final doneMsg = messages.firstWhere((m) => m['type'] == 'done');
+        expect(doneMsg['lastError'], isNotNull);
       },
     );
   });

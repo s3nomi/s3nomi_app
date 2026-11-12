@@ -18,12 +18,75 @@ pub use crate::s3_utils::{
 };
 
 #[cfg(not(target_arch = "wasm32"))]
-fn sleep_duration(dur: Duration) {
-    std::thread::sleep(dur);
+fn sleep_cancellable(dur: Duration, cancel_flag: &std::sync::atomic::AtomicBool) -> bool {
+    use std::sync::atomic::Ordering;
+    if cancel_flag.load(Ordering::Relaxed) {
+        return true;
+    }
+    let step = Duration::from_millis(20);
+    let mut remaining = dur;
+    while !remaining.is_zero() {
+        let slice = remaining.min(step);
+        std::thread::sleep(slice);
+        if cancel_flag.load(Ordering::Relaxed) {
+            return true;
+        }
+        remaining = remaining.saturating_sub(slice);
+    }
+    false
 }
 
 #[cfg(target_arch = "wasm32")]
-fn sleep_duration(_dur: Duration) {}
+fn sleep_cancellable(_dur: Duration, cancel_flag: &std::sync::atomic::AtomicBool) -> bool {
+    cancel_flag.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn endpoint_cancel_registry(
+) -> &'static std::sync::Mutex<BTreeMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>> {
+    static REGISTRY: std::sync::OnceLock<
+        std::sync::Mutex<BTreeMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>>,
+    > = std::sync::OnceLock::new();
+    REGISTRY.get_or_init(|| std::sync::Mutex::new(BTreeMap::new()))
+}
+
+pub fn current_endpoint_cancel_flag(
+    endpoint: &str,
+) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let clean = endpoint.trim().trim_end_matches('/').to_string();
+    if clean.is_empty() {
+        return std::sync::Arc::new(AtomicBool::new(false));
+    }
+    let mut guard = endpoint_cancel_registry()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if let Some(existing) = guard.get(&clean) {
+        if !existing.load(Ordering::Relaxed) {
+            return existing.clone();
+        }
+    }
+    let fresh = std::sync::Arc::new(AtomicBool::new(false));
+    guard.insert(clean, fresh.clone());
+    fresh
+}
+
+pub fn cancel_endpoint_transfers(
+    endpoint: &str,
+) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let clean = endpoint.trim().trim_end_matches('/').to_string();
+    let fresh = std::sync::Arc::new(AtomicBool::new(false));
+    if clean.is_empty() {
+        return fresh;
+    }
+    let mut guard = endpoint_cancel_registry()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if let Some(prev) = guard.insert(clean, fresh.clone()) {
+        prev.store(true, Ordering::Relaxed);
+    }
+    fresh
+}
 
 #[cfg(target_arch = "wasm32")]
 pub mod wasm_http {
@@ -1027,6 +1090,8 @@ pub struct S3HttpClient {
     #[zeroize(skip)]
     pub data_transfer_timeout: Duration,
     #[zeroize(skip)]
+    pub cancel_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    #[zeroize(skip)]
     client: ReqwestClient,
 }
 
@@ -1039,6 +1104,12 @@ impl std::fmt::Debug for S3HttpClient {
             .field("region", &self.region)
             .field("control_plane_timeout", &self.control_plane_timeout)
             .field("data_transfer_timeout", &self.data_transfer_timeout)
+            .field(
+                "cancelled",
+                &self
+                    .cancel_flag
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            )
             .finish()
     }
 }
@@ -1048,6 +1119,7 @@ impl S3HttpClient {
         let clean_endpoint = endpoint.trim().trim_end_matches('/').to_string();
         let clean_secret = Zeroizing::new(secret_key.trim().to_string());
         secret_key.zeroize();
+        let cancel_flag = current_endpoint_cancel_flag(&clean_endpoint);
         Self {
             endpoint: clean_endpoint,
             access_key: access_key.trim().to_string(),
@@ -1055,8 +1127,34 @@ impl S3HttpClient {
             region: "us-east-1".to_string(),
             control_plane_timeout: DEFAULT_CONTROL_PLANE_TIMEOUT,
             data_transfer_timeout: DEFAULT_DATA_TRANSFER_TIMEOUT,
+            cancel_flag,
             client: get_shared_client(),
         }
+    }
+
+    pub fn with_cancel_flag(
+        mut self,
+        cancel_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        self.cancel_flag = cancel_flag;
+        self
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel_flag.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn set_cancelled(&self, cancelled: bool) {
+        self.cancel_flag
+            .store(cancelled, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn cancel_and_reset(&mut self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.cancel_flag
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let fresh = cancel_endpoint_transfers(&self.endpoint);
+        self.cancel_flag = fresh.clone();
+        fresh
     }
 
     pub fn with_timeouts(
@@ -1283,6 +1381,9 @@ impl S3HttpClient {
         let max_retries = 6;
         let mut attempt = 0;
         let resp = loop {
+            if self.is_cancelled() {
+                return Err("Transfer cancelled".to_string());
+            }
             attempt += 1;
             let headers = self.sign_request_with_payload_hash(
                 "PUT",
@@ -1340,7 +1441,12 @@ impl S3HttpClient {
                     if is_slow_down && attempt < max_retries {
                         let base_ms = 100u64 * (1 << (attempt - 1));
                         let jitter_ms = (Utc::now().timestamp_subsec_nanos() % 50) as u64;
-                        sleep_duration(Duration::from_millis(base_ms + jitter_ms));
+                        if sleep_cancellable(
+                            Duration::from_millis(base_ms + jitter_ms),
+                            &self.cancel_flag,
+                        ) {
+                            return Err("Transfer cancelled".to_string());
+                        }
                         continue;
                     }
 
@@ -1349,7 +1455,9 @@ impl S3HttpClient {
                 Err(e) => {
                     if attempt < max_retries {
                         let base_ms = 100u64 * (1 << (attempt - 1));
-                        sleep_duration(Duration::from_millis(base_ms));
+                        if sleep_cancellable(Duration::from_millis(base_ms), &self.cancel_flag) {
+                            return Err("Transfer cancelled".to_string());
+                        }
                         continue;
                     }
                     let mut msg = format!("S3 PUT failed: {}", e);
@@ -1409,6 +1517,9 @@ impl S3HttpClient {
         let max_retries = 4;
         let mut attempt = 0;
         let resp = loop {
+            if self.is_cancelled() {
+                return Err("Transfer cancelled".to_string());
+            }
             attempt += 1;
             let headers = self.sign_request("HEAD", &path, "", &[], &[], None);
             match self
@@ -1431,7 +1542,9 @@ impl S3HttpClient {
                         || err_text.contains("Server busy");
                     if is_slow_down && attempt < max_retries {
                         let base_ms = 100u64 * (1 << (attempt - 1));
-                        sleep_duration(Duration::from_millis(base_ms));
+                        if sleep_cancellable(Duration::from_millis(base_ms), &self.cancel_flag) {
+                            return Err("Transfer cancelled".to_string());
+                        }
                         continue;
                     }
                     return Err(format!("S3 HEAD returned status {}: {}", status, err_text));
@@ -1439,7 +1552,9 @@ impl S3HttpClient {
                 Err(e) => {
                     if attempt < max_retries && (e.is_connect() || e.is_timeout() || e.is_request()) {
                         let base_ms = 100u64 * (1 << (attempt - 1));
-                        sleep_duration(Duration::from_millis(base_ms));
+                        if sleep_cancellable(Duration::from_millis(base_ms), &self.cancel_flag) {
+                            return Err("Transfer cancelled".to_string());
+                        }
                         continue;
                     }
                     return Err(format!("S3 HEAD failed: {}", e));
@@ -1502,6 +1617,9 @@ impl S3HttpClient {
         let max_retries = 4;
         let mut attempt = 0;
         loop {
+            if self.is_cancelled() {
+                return Err("Transfer cancelled".to_string());
+            }
             attempt += 1;
             let headers = self.sign_request("GET", &path, "", &[], &[], None);
             match self
@@ -1538,7 +1656,12 @@ impl S3HttpClient {
                                     if (buf.len() as u64) < expected_len {
                                         if attempt < max_retries {
                                             let base_ms = 100u64 * (1 << (attempt - 1));
-                                            sleep_duration(Duration::from_millis(base_ms));
+                                            if sleep_cancellable(
+                                                Duration::from_millis(base_ms),
+                                                &self.cancel_flag,
+                                            ) {
+                                                return Err("Transfer cancelled".to_string());
+                                            }
                                             continue;
                                         }
                                         return Err(format!(
@@ -1553,7 +1676,12 @@ impl S3HttpClient {
                             Err(e) => {
                                 if attempt < max_retries {
                                     let base_ms = 100u64 * (1 << (attempt - 1));
-                                    sleep_duration(Duration::from_millis(base_ms));
+                                    if sleep_cancellable(
+                                        Duration::from_millis(base_ms),
+                                        &self.cancel_flag,
+                                    ) {
+                                        return Err("Transfer cancelled".to_string());
+                                    }
                                     continue;
                                 }
                                 return Err(format!("Failed to read response body: {}", e));
@@ -1568,7 +1696,9 @@ impl S3HttpClient {
                         || err_text.contains("Server busy");
                     if is_slow_down && attempt < max_retries {
                         let base_ms = 100u64 * (1 << (attempt - 1));
-                        sleep_duration(Duration::from_millis(base_ms));
+                        if sleep_cancellable(Duration::from_millis(base_ms), &self.cancel_flag) {
+                            return Err("Transfer cancelled".to_string());
+                        }
                         continue;
                     }
                     return Err(format!("S3 GET returned status {}: {}", status, err_text));
@@ -1576,7 +1706,9 @@ impl S3HttpClient {
                 Err(e) => {
                     if attempt < max_retries && (e.is_connect() || e.is_timeout() || e.is_request()) {
                         let base_ms = 100u64 * (1 << (attempt - 1));
-                        sleep_duration(Duration::from_millis(base_ms));
+                        if sleep_cancellable(Duration::from_millis(base_ms), &self.cancel_flag) {
+                            return Err("Transfer cancelled".to_string());
+                        }
                         continue;
                     }
                     return Err(format!("S3 GET failed: {}", e));
@@ -1593,6 +1725,9 @@ impl S3HttpClient {
         let max_retries = 5;
         let mut attempt = 0;
         loop {
+            if self.is_cancelled() {
+                return Err("Transfer cancelled".to_string());
+            }
             attempt += 1;
             let headers = self.sign_request("DELETE", &path, "", &[], &[], None);
 
@@ -1621,7 +1756,12 @@ impl S3HttpClient {
                     if is_slow_down && attempt < max_retries {
                         let base_ms = 100u64 * (1 << (attempt - 1));
                         let jitter_ms = (Utc::now().timestamp_subsec_nanos() % 50) as u64;
-                        sleep_duration(Duration::from_millis(base_ms + jitter_ms));
+                        if sleep_cancellable(
+                            Duration::from_millis(base_ms + jitter_ms),
+                            &self.cancel_flag,
+                        ) {
+                            return Err("Transfer cancelled".to_string());
+                        }
                         continue;
                     }
 
@@ -1630,7 +1770,9 @@ impl S3HttpClient {
                 Err(e) => {
                     if attempt < max_retries {
                         let base_ms = 100u64 * (1 << (attempt - 1));
-                        sleep_duration(Duration::from_millis(base_ms));
+                        if sleep_cancellable(Duration::from_millis(base_ms), &self.cancel_flag) {
+                            return Err("Transfer cancelled".to_string());
+                        }
                         continue;
                     }
                     let mut msg = format!("S3 DELETE failed: {}", e);
@@ -1694,6 +1836,9 @@ impl S3HttpClient {
         const MAX_RETRIES: u32 = 3;
         let mut attempt = 0u32;
         let xml = loop {
+            if self.is_cancelled() {
+                return Err("Transfer cancelled".to_string());
+            }
             // Re-sign on each attempt so the timestamp stays fresh.
             let headers = self.sign_request("GET", &path, &query, &[], &[], None);
             let result = self
@@ -1708,7 +1853,12 @@ impl S3HttpClient {
                     let transient = e.is_connect() || e.is_timeout() || e.is_request();
                     if transient && attempt < MAX_RETRIES {
                         attempt += 1;
-                        sleep_duration(Duration::from_millis(100 * (1 << (attempt - 1))));
+                        if sleep_cancellable(
+                            Duration::from_millis(100 * (1 << (attempt - 1))),
+                            &self.cancel_flag,
+                        ) {
+                            return Err("Transfer cancelled".to_string());
+                        }
                         continue;
                     }
                     return Err(format!("S3 ListObjectsV2 failed: {}", e));
@@ -1735,7 +1885,12 @@ impl S3HttpClient {
                     || err_text.contains("Server busy");
                 if is_slow_down && attempt < MAX_RETRIES {
                     attempt += 1;
-                    sleep_duration(Duration::from_millis(100 * (1 << (attempt - 1))));
+                    if sleep_cancellable(
+                        Duration::from_millis(100 * (1 << (attempt - 1))),
+                        &self.cancel_flag,
+                    ) {
+                        return Err("Transfer cancelled".to_string());
+                    }
                     continue;
                 }
                 return Err(format!("S3 ListObjectsV2 returned status {}: {}", status, err_text));
@@ -1746,7 +1901,12 @@ impl S3HttpClient {
                 Err(e) => {
                     if attempt < MAX_RETRIES {
                         attempt += 1;
-                        sleep_duration(Duration::from_millis(100 * (1 << (attempt - 1))));
+                        if sleep_cancellable(
+                            Duration::from_millis(100 * (1 << (attempt - 1))),
+                            &self.cancel_flag,
+                        ) {
+                            return Err("Transfer cancelled".to_string());
+                        }
                         continue;
                     }
                     return Err(format!("Failed to parse response: {}", e));
@@ -1775,6 +1935,9 @@ impl S3HttpClient {
         const MAX_PAGES: usize = 100_000;
 
         for _ in 0..MAX_PAGES {
+            if self.is_cancelled() {
+                return Err("Transfer cancelled".to_string());
+            }
             let Some(page) = self.fetch_list_objects_page(bucket, prefix, continuation.as_deref(), 0)? else {
                 return Ok(());
             };
@@ -1814,6 +1977,9 @@ impl S3HttpClient {
         let max_retries = 4;
         let mut attempt = 0;
         let xml = loop {
+            if self.is_cancelled() {
+                return Err("Transfer cancelled".to_string());
+            }
             attempt += 1;
             let headers = self.sign_request("GET", path, "", &[], &[], None);
             match self
@@ -1831,7 +1997,12 @@ impl S3HttpClient {
                             Err(e) => {
                                 if attempt < max_retries {
                                     let base_ms = 100u64 * (1 << (attempt - 1));
-                                    sleep_duration(Duration::from_millis(base_ms));
+                                    if sleep_cancellable(
+                                        Duration::from_millis(base_ms),
+                                        &self.cancel_flag,
+                                    ) {
+                                        return Err("Transfer cancelled".to_string());
+                                    }
                                     continue;
                                 }
                                 return Err(format!("Failed to parse response: {}", e));
@@ -1846,7 +2017,9 @@ impl S3HttpClient {
                         || err_text.contains("Server busy");
                     if is_slow_down && attempt < max_retries {
                         let base_ms = 100u64 * (1 << (attempt - 1));
-                        sleep_duration(Duration::from_millis(base_ms));
+                        if sleep_cancellable(Duration::from_millis(base_ms), &self.cancel_flag) {
+                            return Err("Transfer cancelled".to_string());
+                        }
                         continue;
                     }
                     return Err(format!("S3 ListBuckets returned status {}: {}", status, err_text));
@@ -1854,7 +2027,9 @@ impl S3HttpClient {
                 Err(e) => {
                     if attempt < max_retries && (e.is_connect() || e.is_timeout() || e.is_request()) {
                         let base_ms = 100u64 * (1 << (attempt - 1));
-                        sleep_duration(Duration::from_millis(base_ms));
+                        if sleep_cancellable(Duration::from_millis(base_ms), &self.cancel_flag) {
+                            return Err("Transfer cancelled".to_string());
+                        }
                         continue;
                     }
                     return Err(format!("S3 ListBuckets failed: {}", e));
@@ -1881,6 +2056,9 @@ impl S3HttpClient {
         let max_retries = 4;
         let mut attempt = 0;
         let json_body = loop {
+            if self.is_cancelled() {
+                return Err("Transfer cancelled".to_string());
+            }
             attempt += 1;
             let headers = self.sign_request("GET", &path, query, &[], &[], None);
             match self
@@ -1898,7 +2076,12 @@ impl S3HttpClient {
                             Err(e) => {
                                 if attempt < max_retries {
                                     let base_ms = 100u64 * (1 << (attempt - 1));
-                                    sleep_duration(Duration::from_millis(base_ms));
+                                    if sleep_cancellable(
+                                        Duration::from_millis(base_ms),
+                                        &self.cancel_flag,
+                                    ) {
+                                        return Err("Transfer cancelled".to_string());
+                                    }
                                     continue;
                                 }
                                 return Err(format!("Failed to read manifest response: {}", e));
@@ -1919,7 +2102,9 @@ impl S3HttpClient {
                         || err_text.contains("Server busy");
                     if is_slow_down && attempt < max_retries {
                         let base_ms = 100u64 * (1 << (attempt - 1));
-                        sleep_duration(Duration::from_millis(base_ms));
+                        if sleep_cancellable(Duration::from_millis(base_ms), &self.cancel_flag) {
+                            return Err("Transfer cancelled".to_string());
+                        }
                         continue;
                     }
                     return Err(format!("S3 GET manifest returned status {}: {}", status, err_text));
@@ -1927,7 +2112,9 @@ impl S3HttpClient {
                 Err(e) => {
                     if attempt < max_retries && (e.is_connect() || e.is_timeout() || e.is_request()) {
                         let base_ms = 100u64 * (1 << (attempt - 1));
-                        sleep_duration(Duration::from_millis(base_ms));
+                        if sleep_cancellable(Duration::from_millis(base_ms), &self.cancel_flag) {
+                            return Err("Transfer cancelled".to_string());
+                        }
                         continue;
                     }
                     return Err(format!("S3 GET manifest failed: {}", e));
@@ -1982,6 +2169,9 @@ impl S3HttpClient {
         #[cfg(target_arch = "wasm32")]
         {
             for key in &keys {
+                if self.is_cancelled() {
+                    return Err("Transfer cancelled".to_string());
+                }
                 self.delete_object(bucket, key)?;
             }
             return Ok(keys.len());
@@ -1989,26 +2179,40 @@ impl S3HttpClient {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            use std::sync::atomic::{AtomicUsize, Ordering};
+            use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
             const MAX_WORKERS: usize = 8;
             let workers = keys.len().min(MAX_WORKERS);
             let next = AtomicUsize::new(0);
+            let abort = AtomicBool::new(false);
             let first_err: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
             let keys_ref = &keys;
+            let abort_ref = &abort;
             let err_ref = &first_err;
 
             std::thread::scope(|scope| {
                 for _ in 0..workers {
                     scope.spawn(|| loop {
+                        if abort_ref.load(Ordering::Relaxed) || self.is_cancelled() {
+                            if self.is_cancelled() {
+                                abort_ref.store(true, Ordering::Relaxed);
+                                let mut guard = err_ref.lock().unwrap_or_else(|p| p.into_inner());
+                                if guard.is_none() {
+                                    *guard = Some("Transfer cancelled".to_string());
+                                }
+                            }
+                            break;
+                        }
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(key) = keys_ref.get(i) else {
                             break;
                         };
                         if let Err(e) = self.delete_object(bucket, key) {
+                            abort_ref.store(true, Ordering::Relaxed);
                             let mut guard = err_ref.lock().unwrap_or_else(|p| p.into_inner());
                             if guard.is_none() {
                                 *guard = Some(e);
                             }
+                            break;
                         }
                     });
                 }
@@ -3324,6 +3528,75 @@ pub(crate) mod tests {
             err.contains("Incomplete response body") || err.contains("Failed to read response body"),
             "Unexpected error message: {err}"
         );
+
+        let _ = server_handle.join();
+    }
+
+    #[test]
+    fn test_s3_client_cancel_flag_aborts_retry_loops_and_batch_delete() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let req_count = Arc::new(AtomicUsize::new(0));
+        let req_count_server = req_count.clone();
+
+        let endpoint = format!("http://{addr}");
+        let mut client = S3HttpClient::new(endpoint.clone(), "ak".into(), "sk".into());
+        let cancel_flag = client.cancel_flag.clone();
+
+        let server_handle = std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let c = req_count_server.fetch_add(1, Ordering::SeqCst) + 1;
+            if c == 1 {
+                // Flip cancel_flag while client enters 503 SlowDown backoff
+                cancel_flag.store(true, Ordering::Relaxed);
+            }
+            let _ = stream.write_all(
+                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 8\r\nConnection: close\r\n\r\nSlowDown",
+            );
+            let _ = stream.flush();
+        });
+
+        let err = client
+            .put_object("b1", "cancel_test.bin", b"hello".to_vec(), false)
+            .expect_err("put_object should abort immediately when cancel_flag is set");
+        assert!(
+            err.contains("Transfer cancelled"),
+            "Expected Transfer cancelled error, got: {err}"
+        );
+        assert_eq!(
+            req_count.load(Ordering::SeqCst),
+            1,
+            "Client must abort during first retry sleep without issuing remaining 5 retries"
+        );
+
+        // Pre-cancelled operations return Err("Transfer cancelled") without touching network
+        assert_eq!(
+            client.get_object("b1", "k").unwrap_err(),
+            "Transfer cancelled"
+        );
+        assert_eq!(
+            client.head_object("b1", "k").unwrap_err(),
+            "Transfer cancelled"
+        );
+        assert_eq!(
+            client.delete_object("b1", "k").unwrap_err(),
+            "Transfer cancelled"
+        );
+
+        // cancel_and_reset installs a fresh uncancelled flag while keeping old clones cancelled
+        let stale_clone = client.clone();
+        client.cancel_and_reset();
+        assert!(stale_clone.is_cancelled());
+        assert!(!client.is_cancelled());
 
         let _ = server_handle.join();
     }

@@ -82,7 +82,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   final List<DownloadingFolderItem> _downloadingFolders = [];
   final List<DeletingFolderItem> _deletingFolders = [];
   final Set<String> _scanningFolders = {};
+  final Set<String> _activeUploadRootPrefixes = {};
   final Set<String> _inFlightDownloadKeys = {};
+  final Set<String> _reservedDownloadTargetDirs = {};
+  final Set<String> _inFlightObjectDownloadKeys = {};
+  final Set<String> _inFlightObjectDeleteKeys = {};
   final List<VoidCallback> _activeTransferCancels = [];
   int _syncGeneration = 0;
   bool _syncInProgress = false;
@@ -216,6 +220,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     }
     final nextBucket = widget.selectedBucket ?? widget.session.currentBucket();
     if (nextBucket.isNotEmpty && nextBucket != _selectedBucket) {
+      widget.session.cancelActiveTransfers();
       for (final cancel in List<VoidCallback>.from(_activeTransferCancels)) {
         cancel();
       }
@@ -230,7 +235,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       _downloadingFolders.clear();
       _deletingFolders.clear();
       _scanningFolders.clear();
+      _activeUploadRootPrefixes.clear();
       _inFlightDownloadKeys.clear();
+      _reservedDownloadTargetDirs.clear();
+      _inFlightObjectDownloadKeys.clear();
+      _inFlightObjectDeleteKeys.clear();
       if (widget.session.currentBucket() != nextBucket) {
         widget.session.selectBucket(name: nextBucket);
       }
@@ -274,6 +283,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   void dispose() {
     _syncGeneration++;
     _datamapPollingTimer?.cancel();
+    widget.session.cancelActiveTransfers();
     for (final cancel in List<VoidCallback>.from(_activeTransferCancels)) {
       cancel();
     }
@@ -288,7 +298,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     _downloadingFolders.clear();
     _deletingFolders.clear();
     _scanningFolders.clear();
+    _activeUploadRootPrefixes.clear();
     _inFlightDownloadKeys.clear();
+    _reservedDownloadTargetDirs.clear();
+    _inFlightObjectDownloadKeys.clear();
+    _inFlightObjectDeleteKeys.clear();
     _explorerFocusNode.dispose();
     _fabUploadFocusNode.dispose();
     _newFolderFocusNode.dispose();
@@ -348,6 +362,27 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     if (!fileKey.startsWith(cleanPrefix)) return false;
     final rel = fileKey.substring(cleanPrefix.length);
     return !rel.contains('/');
+  }
+
+  bool _hasOverlappingUpload(String folderPrefix) {
+    return _scanningFolders.any((p) => doTransferPrefixesOverlap(p, folderPrefix)) ||
+        _activeUploadRootPrefixes.any((p) => doTransferPrefixesOverlap(p, folderPrefix)) ||
+        _uploadingFolders.any((u) => doTransferPrefixesOverlap(u.key, folderPrefix));
+  }
+
+  bool _hasOverlappingDownload(String folderPrefix) {
+    return _inFlightDownloadKeys.any((p) => doTransferPrefixesOverlap(p, folderPrefix)) ||
+        _downloadingFolders.any((d) => doTransferPrefixesOverlap(d.key, folderPrefix));
+  }
+
+  bool _hasOverlappingDelete(String folderPrefix) {
+    return _deletingFolders.any((d) => doTransferPrefixesOverlap(d.key, folderPrefix));
+  }
+
+  bool _hasAnyOverlappingFolderTransfer(String folderPrefix) {
+    return _hasOverlappingUpload(folderPrefix) ||
+        _hasOverlappingDownload(folderPrefix) ||
+        _hasOverlappingDelete(folderPrefix);
   }
 
   void _refreshFromSession() {
@@ -513,6 +548,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   void _navigateIntoFolder(String folder) {
+    if (_hasOverlappingDelete(folder)) return;
     _focusedFolderPrefix = null;
     _focusedObjectKey = null;
     setState(() {
@@ -623,7 +659,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     if (cleanPath.trim().isEmpty) return;
 
     if (_subfolders.contains(cleanPath) ||
-        _uploadingFolders.any((u) => u.key == cleanPath)) {
+        _hasOverlappingUpload(cleanPath) ||
+        _hasOverlappingDelete(cleanPath)) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(context.l10n.folderAlreadyExistsSnackbar)),
@@ -756,7 +793,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     if (clean.replaceAll('/', '').trim().isEmpty) return;
     final normalizedPrefix = clean.endsWith('/') ? clean : '$clean/';
 
-    if (_deletingFolders.any((d) => d.key == normalizedPrefix)) {
+    // Prevent deleting a folder when it or any parent/child folder has an
+    // active upload, download, or delete in flight.
+    if (_hasAnyOverlappingFolderTransfer(normalizedPrefix)) {
       return;
     }
 
@@ -887,6 +926,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         final l10n = context.l10n;
         setState(() {
           _deletingFolders.remove(deleteItem);
+          if (doesKeyFallUnderPrefix(_currentPrefix, normalizedPrefix)) {
+            final stripped = normalizedPrefix.substring(0, normalizedPrefix.length - 1);
+            final lastSlash = stripped.lastIndexOf('/');
+            _currentPrefix = lastSlash >= 0 ? stripped.substring(0, lastSlash + 1) : '';
+          }
         });
         _loadStateFromRust();
 
@@ -1013,18 +1057,24 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     String? bucket,
   }) async {
     if (!localDirectoryExistsSync(dirPath)) return 0;
+    if (!widget.session.hasVaultKey()) {
+      throw StateError(
+        'Vault passphrase is required for zero-knowledge encryption/decryption',
+      );
+    }
 
     final rootFolderKey = '$_currentPrefix$baseDirName/';
     final initialBucket = bucket ?? widget.session.currentBucket();
 
-    // Prevent concurrent duplicate uploads of the same target folder.
-    if (_scanningFolders.contains(rootFolderKey) ||
-        _uploadingFolders.any((u) => u.key == rootFolderKey)) {
+    // Prevent concurrent duplicate or overlapping parent/child folder uploads or deletes.
+    if (_hasOverlappingUpload(rootFolderKey) ||
+        _hasOverlappingDelete(rootFolderKey)) {
       return 0;
     }
 
     setState(() {
       _scanningFolders.add(rootFolderKey);
+      _activeUploadRootPrefixes.add(rootFolderKey);
     });
     if (mounted) {
       AppAccessibility.announce(context, context.l10n.scanningAndIndexingFolderAnnouncement(baseDirName));
@@ -1061,7 +1111,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       }
     }
 
-    if (!mounted || widget.session.currentBucket() != initialBucket) return 0;
+    if (!mounted || widget.session.currentBucket() != initialBucket) {
+      _activeUploadRootPrefixes.remove(rootFolderKey);
+      return 0;
+    }
 
     final fileKeys = scanResult.fileKeys;
     final filePaths = scanResult.filePaths;
@@ -1112,11 +1165,15 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
     // If completely empty directory (0 files anywhere)
     if (fileKeys.isEmpty) {
-      await widget.session.createFolder(
-        folderPath: rootFolderKey,
-        bucket: initialBucket,
-      );
-      _loadStateFromRust(syncGateway: false);
+      try {
+        await widget.session.createFolder(
+          folderPath: rootFolderKey,
+          bucket: initialBucket,
+        );
+        _loadStateFromRust(syncGateway: false);
+      } finally {
+        _activeUploadRootPrefixes.remove(rootFolderKey);
+      }
       return 0;
     }
 
@@ -1266,7 +1323,13 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           maxUploadWorkers: _maxUploadWorkers,
           registerCancel: _activeTransferCancels.add,
           unregisterCancel: _activeTransferCancels.remove,
-          shouldAbort: () => !mounted || widget.session.currentBucket() != initialBucket,
+          shouldAbort: () {
+            final abort = !mounted || widget.session.currentBucket() != initialBucket;
+            if (abort) {
+              widget.session.cancelActiveTransfers();
+            }
+            return abort;
+          },
           onMessage: (msg, shutdownAll, decrementAndCheckDone) {
             final type = msg['type'];
             if (type == 'starting') {
@@ -1422,7 +1485,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                 folderPath: emptyKey,
                 bucket: initialBucket,
               );
-            } catch (_) {}
+            } catch (e) {
+              lastError = e;
+              errorCount++;
+            }
           }
         }
       }
@@ -1471,6 +1537,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     } finally {
       trailingUiTimer?.cancel();
       trailingRustSyncTimer?.cancel();
+      _activeUploadRootPrefixes.remove(rootFolderKey);
       if (mounted) {
         setState(() {
           for (final item in newFolderItems) {
@@ -1798,6 +1865,14 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   Future<void> _downloadObject(String key) async {
+    final cleanKey = key.replaceAll(RegExp(r'^/+'), '');
+    if (cleanKey.isEmpty) return;
+    if (_inFlightObjectDownloadKeys.contains(cleanKey) ||
+        _inFlightObjectDeleteKeys.contains(cleanKey) ||
+        _deletingFolders.any((d) => doesKeyFallUnderPrefix(cleanKey, d.key))) {
+      return;
+    }
+    _inFlightObjectDownloadKeys.add(cleanKey);
     final initialBucket = widget.session.currentBucket();
     try {
       final savedPath = await widget.session.downloadObjectToDownloadsFolder(
@@ -1832,6 +1907,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         );
         AppAccessibility.announce(context, l10n.downloadFailedForObjectAnnouncement(key, '$e'));
       }
+    } finally {
+      _inFlightObjectDownloadKeys.remove(cleanKey);
     }
   }
 
@@ -1840,14 +1917,17 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     final normalizedPrefix = cleanPrefix.endsWith('/') ? cleanPrefix : '$cleanPrefix/';
     final initialBucket = widget.session.currentBucket();
 
-    // Prevent concurrent duplicate downloads of the same remote folder.
-    if (_inFlightDownloadKeys.contains(normalizedPrefix) ||
-        _downloadingFolders.any((d) => d.key == normalizedPrefix)) {
+    // Prevent concurrent duplicate or overlapping parent/child folder transfers.
+    if (_hasOverlappingDownload(normalizedPrefix) ||
+        _hasOverlappingDelete(normalizedPrefix) ||
+        _hasOverlappingUpload(normalizedPrefix)) {
       return;
     }
     _inFlightDownloadKeys.add(normalizedPrefix);
 
     DownloadingFolderItem? downloadItem;
+    String? reservedTargetDir;
+    VoidCallback? cancelDownload;
     try {
       final selectedDirectory = widget.onPickDirectory != null
           ? await widget.onPickDirectory!()
@@ -1863,11 +1943,14 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           folderDirName.isNotEmpty ? '$selectedDirectory/$folderDirName' : selectedDirectory;
       if (folderDirName.isNotEmpty) {
         var counter = 1;
-        while (localDirectoryExistsSync(targetBaseDirPath)) {
+        while (localDirectoryExistsSync(targetBaseDirPath) ||
+            _reservedDownloadTargetDirs.contains(targetBaseDirPath)) {
           targetBaseDirPath = '$selectedDirectory/$folderDirName ($counter)';
           counter++;
         }
       }
+      reservedTargetDir = targetBaseDirPath;
+      _reservedDownloadTargetDirs.add(reservedTargetDir);
 
       var allObjects = widget.session.listObjects();
       var folderObjects = allObjects.where((o) => o.key.startsWith(normalizedPrefix)).toList();
@@ -1959,57 +2042,98 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       int failedFiles = 0;
       String? lastError;
       int lastUiUpdateMs = 0;
+      bool isDownloadCancelled = false;
 
-      for (int i = 0; i < filesToDownload.length; i++) {
-        if (!mounted || widget.session.currentBucket() != initialBucket) break;
-        final obj = filesToDownload[i];
-        final relPath = obj.key.substring(normalizedPrefix.length).replaceAll('\\', '/');
-        final fileName = relPath.substring(relPath.lastIndexOf('/') + 1);
-        final targetFilePath = '$targetBaseDirPath/$relPath';
+      cancelDownload = () {
+        if (isDownloadCancelled) return;
+        isDownloadCancelled = true;
+        widget.session.cancelActiveTransfers();
+      };
+      _activeTransferCancels.add(cancelDownload);
 
-        downloadItem.currentFileName = fileName;
-        final currentCount = downloadedFiles + failedFiles;
-        final currentPct = filesToDownload.isNotEmpty
-            ? ((currentCount / filesToDownload.length) * 100).toInt()
-            : 0;
-        downloadItem.status = '$currentCount of ${filesToDownload.length} files downloaded ($currentPct%)';
+      if (filesToDownload.isNotEmpty) {
+        final desiredWorkers = filesToDownload.length.clamp(1, _maxUploadWorkers);
+        final acquiredSlots = await TransferWorkerPoolLimiter.acquireWorkerSlots(
+          desiredWorkers,
+          shouldAbort: () =>
+              isDownloadCancelled || !mounted || widget.session.currentBucket() != initialBucket,
+        );
+        if (acquiredSlots > 0) {
+          final workerCount = acquiredSlots.clamp(1, desiredWorkers);
+          if (acquiredSlots > workerCount) {
+            TransferWorkerPoolLimiter.releaseWorkerSlots(acquiredSlots - workerCount);
+          }
+          int nextFileIndex = 0;
+          final activeDownloadItem = downloadItem;
 
-        final now = DateTime.now().millisecondsSinceEpoch;
-        if (now - lastUiUpdateMs >= 80) {
-          lastUiUpdateMs = now;
-          if (mounted) setState(() {});
-        }
+          Future<void> runDownloadWorker() async {
+            try {
+              while (!isDownloadCancelled &&
+                  mounted &&
+                  widget.session.currentBucket() == initialBucket) {
+                final i = nextFileIndex++;
+                if (i >= filesToDownload.length) break;
+                final obj = filesToDownload[i];
+                final relPath =
+                    obj.key.substring(normalizedPrefix.length).replaceAll('\\', '/');
+                final fileName = relPath.substring(relPath.lastIndexOf('/') + 1);
+                final targetFilePath = '$targetBaseDirPath/$relPath';
 
-        try {
-          createLocalParentDirectorySync(targetFilePath);
-          await widget.session.downloadObjectToPath(
-            key: obj.key,
-            targetPath: targetFilePath,
-            overwrite: overwriteExisting,
-            bucket: initialBucket,
+                activeDownloadItem.currentFileName = fileName;
+                final currentCount = downloadedFiles + failedFiles;
+                final currentPct =
+                    ((currentCount / filesToDownload.length) * 100).toInt();
+                activeDownloadItem.status =
+                    '$currentCount of ${filesToDownload.length} files downloaded ($currentPct%)';
+
+                final now = DateTime.now().millisecondsSinceEpoch;
+                if (now - lastUiUpdateMs >= 80) {
+                  lastUiUpdateMs = now;
+                  if (mounted) setState(() {});
+                }
+
+                try {
+                  createLocalParentDirectorySync(targetFilePath);
+                  await widget.session.downloadObjectToPath(
+                    key: obj.key,
+                    targetPath: targetFilePath,
+                    overwrite: overwriteExisting,
+                    bucket: initialBucket,
+                  );
+                  downloadedFiles++;
+                } catch (e) {
+                  failedFiles++;
+                  lastError = e.toString();
+                  debugPrint('Failed to download ${obj.key}: $e');
+                }
+
+                activeDownloadItem.completedFiles = downloadedFiles + failedFiles;
+                activeDownloadItem.progress =
+                    (activeDownloadItem.completedFiles / filesToDownload.length)
+                        .clamp(0.0, 1.0);
+                final percent = (activeDownloadItem.progress * 100).toInt();
+                activeDownloadItem.status =
+                    '${activeDownloadItem.completedFiles} of ${filesToDownload.length} files downloaded ($percent%)';
+
+                final afterMs = DateTime.now().millisecondsSinceEpoch;
+                if (afterMs - lastUiUpdateMs >= 80 ||
+                    activeDownloadItem.completedFiles == filesToDownload.length) {
+                  lastUiUpdateMs = afterMs;
+                  if (mounted) setState(() {});
+                }
+
+                if (i > 0 && i % 5 == 0) {
+                  await Future<void>.delayed(Duration.zero);
+                }
+              }
+            } finally {
+              TransferWorkerPoolLimiter.releaseWorkerSlots(1);
+            }
+          }
+
+          await Future.wait(
+            List<Future<void>>.generate(workerCount, (_) => runDownloadWorker()),
           );
-          downloadedFiles++;
-        } catch (e) {
-          failedFiles++;
-          lastError = e.toString();
-          debugPrint('Failed to download ${obj.key}: $e');
-        }
-
-        downloadItem.completedFiles = downloadedFiles + failedFiles;
-        downloadItem.progress = filesToDownload.isNotEmpty
-            ? (downloadItem.completedFiles / filesToDownload.length).clamp(0.0, 1.0)
-            : 1.0;
-        final percent = (downloadItem.progress * 100).toInt();
-        downloadItem.status = '${downloadItem.completedFiles} of ${filesToDownload.length} files downloaded ($percent%)';
-
-        final afterMs = DateTime.now().millisecondsSinceEpoch;
-        if (afterMs - lastUiUpdateMs >= 80 || i == filesToDownload.length - 1) {
-          lastUiUpdateMs = afterMs;
-          if (mounted) setState(() {});
-        }
-
-        if (i > 0 && i % 5 == 0) {
-          await Future<void>.delayed(Duration.zero);
         }
       }
 
@@ -2104,6 +2228,12 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         AppAccessibility.announce(context, 'Download folder failed: $e');
       }
     } finally {
+      if (cancelDownload != null) {
+        _activeTransferCancels.remove(cancelDownload);
+      }
+      if (reservedTargetDir != null) {
+        _reservedDownloadTargetDirs.remove(reservedTargetDir);
+      }
       _inFlightDownloadKeys.remove(normalizedPrefix);
     }
   }
@@ -2430,7 +2560,16 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   Future<void> _deleteObject(String objectKey, {String? bucket}) async {
-    if (objectKey.trim().isEmpty) return;
+    final cleanKey = objectKey.replaceAll(RegExp(r'^/+'), '');
+    if (cleanKey.trim().isEmpty) return;
+    if (_inFlightObjectDeleteKeys.contains(cleanKey) ||
+        _inFlightObjectDownloadKeys.contains(cleanKey) ||
+        _deletingFolders.any((d) => doesKeyFallUnderPrefix(cleanKey, d.key)) ||
+        _downloadingFolders.any((d) => doesKeyFallUnderPrefix(cleanKey, d.key)) ||
+        _inFlightDownloadKeys.any((k) => doesKeyFallUnderPrefix(cleanKey, k))) {
+      return;
+    }
+    _inFlightObjectDeleteKeys.add(cleanKey);
     final targetBucket = bucket ?? widget.session.currentBucket();
     try {
       final deleted = await widget.session.removeObject(
@@ -2483,6 +2622,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           ),
         );
       }
+    } finally {
+      _inFlightObjectDeleteKeys.remove(cleanKey);
     }
   }
 

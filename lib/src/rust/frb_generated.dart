@@ -208,6 +208,10 @@ abstract class RustLibApi extends BaseApi {
     required S3NomiSession that,
   });
 
+  void crateApiClientS3NomiSessionCancelActiveTransfers({
+    required S3NomiSession that,
+  });
+
   Future<bool> crateApiClientS3NomiSessionCreateFolder({
     required S3NomiSession that,
     required String folderPath,
@@ -1404,6 +1408,37 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(
         debugName: "S3NomiSession_add_objects_batch",
         argNames: ["that", "items", "bucket"],
+      );
+
+  @override
+  void crateApiClientS3NomiSessionCancelActiveTransfers({
+    required S3NomiSession that,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiSession(
+            that,
+            serializer,
+          );
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 115)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClientS3NomiSessionCancelActiveTransfersConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClientS3NomiSessionCancelActiveTransfersConstMeta =>
+      const TaskConstMeta(
+        debugName: "S3NomiSession_cancel_active_transfers",
+        argNames: ["that"],
       );
 
   @override
@@ -6625,6 +6660,11 @@ class S3NomiSessionImpl extends RustOpaque implements S3NomiSession {
         that: this,
         items: items,
         bucket: bucket,
+      );
+
+  void cancelActiveTransfers() =>
+      RustLib.instance.api.crateApiClientS3NomiSessionCancelActiveTransfers(
+        that: this,
       );
 
   /// Local-state phase; fast, so the write lock is held briefly.
