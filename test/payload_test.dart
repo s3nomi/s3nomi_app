@@ -2077,5 +2077,129 @@ void main() {
         expect(File(savedBetaPath).readAsBytesSync(), equals(betaBytes));
       },
     );
+
+    test(
+      'fetchPendingDatamaps, applyDatamapUpdates, listObjects, and renderDrmViewportFromS3Object accept explicit bucket and survive active bucket switch',
+      () async {
+        final storedBodies = <String, Uint8List>{};
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() async => server.close(force: true));
+
+        server.listen((HttpRequest req) async {
+          final path = req.uri.path;
+          if (path.startsWith('/_s3nomi/manifest/')) {
+            req.response.statusCode = 501;
+            await req.response.close();
+            return;
+          }
+          if (req.method == 'PUT') {
+            final builder = BytesBuilder(copy: false);
+            await for (final chunk in req) {
+              builder.add(chunk);
+            }
+            storedBodies[path] = builder.takeBytes();
+            req.response.statusCode = 200;
+            req.response.headers.set('etag', '"etag-1"');
+            await req.response.close();
+          } else if (req.method == 'HEAD') {
+            if (path == '/bucket-alpha/pending.rs') {
+              req.response.statusCode = 200;
+              req.response.headers.set(
+                'x-amz-meta-datamap',
+                'autonomi://confirmed-alpha-datamap',
+              );
+              req.response.headers.set('x-amz-meta-batch-offset', '32');
+              req.response.headers.set('x-amz-meta-file-length', '96');
+            } else {
+              req.response.statusCode = 404;
+            }
+            await req.response.close();
+          } else if (req.method == 'GET') {
+            final body = storedBodies[path];
+            if (body != null) {
+              req.response.statusCode = 200;
+              req.response.contentLength = body.length;
+              req.response.add(body);
+            } else {
+              req.response.statusCode = 404;
+            }
+            await req.response.close();
+          } else {
+            req.response.statusCode = 200;
+            await req.response.close();
+          }
+        });
+
+        const passphrase = 'BucketScopeTestPass!2026';
+        final session = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: 'http://127.0.0.1:${server.port}',
+            tenant: 'tenant-scope',
+            bucket: 'bucket-alpha',
+            accessKey: 'AKIA_TEST',
+            secretKey: 'SECRET_TEST',
+            passphrase: passphrase,
+          ),
+        );
+
+        await session.uploadPayload(
+          key: 'pending.rs',
+          payload: S3NomiPayload(
+            data: Uint8List.fromList('fn alpha_only() {}\n'.codeUnits),
+          ),
+          bucket: 'bucket-alpha',
+        );
+        await session.uploadPayload(
+          key: 'pending.rs',
+          payload: S3NomiPayload(
+            data: Uint8List.fromList(
+              'fn beta_line_1() {}\nfn beta_line_2() {}\nfn beta_line_3() {}\n'
+                  .codeUnits,
+            ),
+          ),
+          bucket: 'bucket-beta',
+        );
+
+        // Switch active bucket to bucket-beta before fetching/applying datamaps and rendering DRM for bucket-alpha.
+        session.selectBucket(name: 'bucket-beta');
+        expect(session.currentBucket(), equals('bucket-beta'));
+
+        final updates = await session.fetchPendingDatamaps(
+          bucket: 'bucket-alpha',
+        );
+        expect(updates.length, equals(1));
+        expect(
+          updates.first.dataMap,
+          equals('autonomi://confirmed-alpha-datamap'),
+        );
+
+        final updatedCount = session.applyDatamapUpdates(
+          updates: updates,
+          bucket: 'bucket-alpha',
+        );
+        expect(updatedCount, equals(BigInt.one));
+
+        final alphaObjects = session.listObjects(bucket: 'bucket-alpha');
+        final betaObjects = session.listObjects(bucket: 'bucket-beta');
+        expect(
+          alphaObjects.single.dataMap,
+          equals('autonomi://confirmed-alpha-datamap'),
+        );
+        expect(betaObjects.single.dataMap, equals('spooled'));
+
+        final drmFrame = await renderDrmViewportFromS3Object(
+          session: session,
+          objectKey: 'pending.rs',
+          tenantId: 'tenant-scope',
+          lineOffset: BigInt.zero,
+          viewportWidth: 640,
+          viewportHeight: 360,
+          fontSize: 14.0,
+          bucket: 'bucket-alpha',
+        );
+        expect(drmFrame.totalLines, equals(BigInt.one));
+        expect(drmFrame.watermarkDetected, isTrue);
+      },
+    );
   });
 }

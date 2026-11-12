@@ -352,8 +352,8 @@ pub fn tokenize_line(line: &str) -> Vec<SyntaxSpan<'_>> {
 
 /// Fast zero-allocation state scanner for lines preceding the visible viewport (`0..start_line`).
 ///
-/// Only lines that contain `"/*"` (when outside a block comment) or `"*/"` (when inside a block comment)
-/// can transition `in_block_comment`, avoiding `Vec<char>` and `Vec<SyntaxSpan>` allocations on 99%+ of lines.
+/// Scans raw UTF-8 bytes directly without allocating `Vec<char>` or `Vec<SyntaxSpan>`, while
+/// respecting line comments, string literals, raw string literals, and byte/char literals.
 #[inline]
 pub fn advance_block_comment_state(line: &str, in_block_comment: &mut bool) {
     if *in_block_comment {
@@ -363,7 +363,104 @@ pub fn advance_block_comment_state(line: &str, in_block_comment: &mut bool) {
     } else if !line.contains("/*") {
         return;
     }
-    let _ = tokenize_line_with_state(line, in_block_comment);
+
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        if *in_block_comment {
+            if bytes[i] == b'*' && i + 1 < len && bytes[i + 1] == b'/' {
+                *in_block_comment = false;
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+
+        if bytes[i] == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            break;
+        }
+
+        if bytes[i] == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            *in_block_comment = true;
+            i += 2;
+            continue;
+        }
+
+        let at_token_boundary =
+            i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+
+        if at_token_boundary
+            && (bytes[i] == b'r' || (bytes[i] == b'b' && i + 1 < len && bytes[i + 1] == b'r'))
+        {
+            let r_idx = if bytes[i] == b'b' { i + 1 } else { i };
+            let mut hash_end = r_idx + 1;
+            while hash_end < len && bytes[hash_end] == b'#' {
+                hash_end += 1;
+            }
+            if hash_end < len && bytes[hash_end] == b'"' {
+                let hash_count = hash_end - (r_idx + 1);
+                i = hash_end + 1;
+                while i < len {
+                    if bytes[i] == b'"' {
+                        let hashes_match = i + hash_count < len
+                            && (0..hash_count).all(|h| bytes[i + 1 + h] == b'#');
+                        if hashes_match {
+                            i += 1 + hash_count;
+                            break;
+                        }
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+        }
+
+        if bytes[i] == b'"'
+            || (at_token_boundary && bytes[i] == b'b' && i + 1 < len && bytes[i + 1] == b'"')
+        {
+            i += if bytes[i] == b'b' { 2 } else { 1 };
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+
+        if bytes[i] == b'\''
+            || (at_token_boundary && bytes[i] == b'b' && i + 1 < len && bytes[i + 1] == b'\'')
+        {
+            let q = if bytes[i] == b'b' { i + 1 } else { i };
+            if q + 2 < len && bytes[q + 1] != b'\\' && bytes[q + 1] != b'\'' && bytes[q + 2] == b'\''
+            {
+                i = q + 3;
+                continue;
+            } else if q + 3 < len && bytes[q + 1] == b'\\' {
+                let max_end = len.min(q + 12);
+                if let Some(close_idx) = ((q + 3)..max_end)
+                    .find(|&idx| bytes[idx] == b'\'')
+                    .filter(|&close_idx| {
+                        bytes[(q + 3)..close_idx].iter().all(|b| {
+                            b.is_ascii_hexdigit() || *b == b'{' || *b == b'}' || *b == b'_'
+                        })
+                    })
+                {
+                    i = close_idx + 1;
+                    continue;
+                }
+            }
+        }
+
+        i += 1;
+    }
 }
 
 pub fn tokenize_line_with_state<'a>(
@@ -457,8 +554,13 @@ pub fn tokenize_line_with_state<'a>(
             continue;
         }
 
+        let at_token_boundary =
+            i == 0 || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '_');
+
         // Rust raw string literal `r"..."`, `r#"..."#`, `br"..."`, `br#"..."#`
-        if chars[i] == 'r' || (chars[i] == 'b' && i + 1 < len && chars[i + 1] == 'r') {
+        if at_token_boundary
+            && (chars[i] == 'r' || (chars[i] == 'b' && i + 1 < len && chars[i + 1] == 'r'))
+        {
             let start = i;
             let r_idx = if chars[i] == 'b' { i + 1 } else { i };
             let mut hash_end = r_idx + 1;
@@ -487,10 +589,12 @@ pub fn tokenize_line_with_state<'a>(
             }
         }
 
-        // String literal
-        if chars[i] == '"' {
+        // String literal `"..."` or byte string literal `b"..."`
+        if chars[i] == '"'
+            || (at_token_boundary && chars[i] == 'b' && i + 1 < len && chars[i + 1] == '"')
+        {
             let start = i;
-            i += 1;
+            i += if chars[i] == 'b' { 2 } else { 1 };
             while i < len {
                 if chars[i] == '\\' && i + 1 < len {
                     i += 2;
@@ -506,6 +610,38 @@ pub fn tokenize_line_with_state<'a>(
                 kind: SyntaxKind::StringLiteral,
             });
             continue;
+        }
+
+        // Byte char literal `b'x'`, `b'\n'`, `b'\x7f'`
+        if at_token_boundary && chars[i] == 'b' && i + 1 < len && chars[i + 1] == '\'' {
+            let q = i + 1;
+            let char_end = if q + 2 < len
+                && chars[q + 1] != '\\'
+                && chars[q + 1] != '\''
+                && chars[q + 2] == '\''
+            {
+                Some(q + 3)
+            } else if q + 3 < len && chars[q + 1] == '\\' {
+                let max_end = len.min(q + 12);
+                ((q + 3)..max_end)
+                    .find(|&idx| chars[idx] == '\'')
+                    .filter(|&close_idx| {
+                        chars[(q + 3)..close_idx]
+                            .iter()
+                            .all(|c| c.is_ascii_hexdigit() || *c == '{' || *c == '}' || *c == '_')
+                    })
+                    .map(|close_idx| close_idx + 1)
+            } else {
+                None
+            };
+            if let Some(end) = char_end {
+                spans.push(SyntaxSpan {
+                    text: get_slice(i, end),
+                    kind: SyntaxKind::StringLiteral,
+                });
+                i = end;
+                continue;
+            }
         }
 
         // Char literal (single char `'x'` or escape `'\\''`, `'\n'`, `'\x7f'`, `'\u{1F600}'`) or Rust lifetime (`'a`, `'static`)
@@ -846,5 +982,54 @@ mod tests {
         let unclosed_lits: Vec<_> = spans_unclosed.iter().filter(|s| s.kind == SyntaxKind::StringLiteral).collect();
         assert_eq!(unclosed_lits.len(), 1);
         assert_eq!(unclosed_lits[0].text, "'y'");
+    }
+
+    #[test]
+    fn test_byte_literals_token_boundaries_and_fast_block_comment_scanner() {
+        // Byte string and byte char literals must tokenize as StringLiteral
+        let byte_line = "let bs = b\"hello /* not comment */\"; let bc = b'x'; let be = b'\\x7f';";
+        let spans = tokenize_line(byte_line);
+        let str_spans: Vec<_> = spans
+            .iter()
+            .filter(|s| s.kind == SyntaxKind::StringLiteral)
+            .map(|s| s.text)
+            .collect();
+        assert_eq!(
+            str_spans,
+            vec!["b\"hello /* not comment */\"", "b'x'", "b'\\x7f'"]
+        );
+
+        // An identifier ending in 'r' or 'br' followed by a string must not swallow the identifier as a raw string prefix
+        let ident_line = "foo_r\"quoted\"; bar_br\"also_quoted\";";
+        let ident_spans = tokenize_line(ident_line);
+        assert!(ident_spans
+            .iter()
+            .any(|s| s.text == "foo_r" && s.kind == SyntaxKind::Plain));
+        assert!(ident_spans
+            .iter()
+            .any(|s| s.text == "\"quoted\"" && s.kind == SyntaxKind::StringLiteral));
+
+        // Verify zero-allocation advance_block_comment_state matches full tokenizer across tricky lines
+        let tricky_lines = [
+            "let a = \"/* not a comment\";",
+            "let b = b\"/* not a byte string comment\";",
+            "let c = r#\"/* not a raw string comment\"#;",
+            "let d = br#\"/* not a raw byte comment\"#;",
+            "// line comment with /* open block",
+            "/* real multi-line block comment start",
+            "inside block comment with \"*/\" in quotes that still closes block comment",
+            "let after = /* inline */ 123; /* open again",
+            "still open */ let done = b'\\n';",
+        ];
+        let mut state_fast = false;
+        let mut state_full = false;
+        for line in tricky_lines {
+            advance_block_comment_state(line, &mut state_fast);
+            let _ = tokenize_line_with_state(line, &mut state_full);
+            assert_eq!(
+                state_fast, state_full,
+                "Block comment state mismatch on line: {line}"
+            );
+        }
     }
 }

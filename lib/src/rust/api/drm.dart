@@ -72,6 +72,7 @@ Future<DrmViewportFrame> renderDrmViewportFromS3Object({
   required double fontSize,
   AppColorPreset? preset,
   bool? isDark,
+  String? bucket,
 }) => RustLib.instance.api.crateApiDrmRenderDrmViewportFromS3Object(
   session: session,
   objectKey: objectKey,
@@ -82,6 +83,7 @@ Future<DrmViewportFrame> renderDrmViewportFromS3Object({
   fontSize: fontSize,
   preset: preset,
   isDark: isDark,
+  bucket: bucket,
 );
 
 ForensicVerificationResult verifyForensicWatermark({

@@ -135,7 +135,10 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   /// Local-state phase; fast, so the write lock is held briefly.
   /// Returns the number of objects updated.
-  BigInt applyDatamapUpdates({required List<ObjectMetadata> updates});
+  BigInt applyDatamapUpdates({
+    required List<ObjectMetadata> updates,
+    String? bucket,
+  });
 
   /// Local-state phase of a gateway sync; fast, so the write lock is held briefly.
   /// Returns the resulting number of known objects.
@@ -206,7 +209,7 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   /// Network phase: HEADs every object lacking a real datamap. Takes `&self` so
   /// flutter_rust_bridge only holds a shared read lock during the HTTP calls.
-  Future<List<ObjectMetadata>> fetchPendingDatamaps();
+  Future<List<ObjectMetadata>> fetchPendingDatamaps({String? bucket});
 
   /// Ends a streamed object sync. Prunes local objects absent from the remote
   /// listing only when `complete` is true (i.e. the stream finished without error).
@@ -237,7 +240,7 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   S3FolderListing listFoldersAndFiles({required String prefix});
 
-  List<ObjectMetadata> listObjects();
+  List<ObjectMetadata> listObjects({String? bucket});
 
   factory S3NomiSession({required ConnectionConfig config}) =>
       RustLib.instance.api.crateApiClientS3NomiSessionNew(config: config);

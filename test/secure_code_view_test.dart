@@ -1338,5 +1338,202 @@ void main() {
       expect(find.text('S3nomi Zero-Knowledge Vault'), findsOneWidget);
       expect(find.text('Connect to Gateway'), findsOneWidget);
     });
+
+    testWidgets(
+      'S3 object DRM preview caches S3NomiPayload across scroll/zoom/resize without re-downloading, isolates scroll offsets per bucket, prevents vault path hijacking, and exposes customTitle in header Semantics',
+      (tester) async {
+        final storedObjects = <String, Uint8List>{};
+        final getCountsByPath = <String, int>{};
+        late HttpServer server;
+        await tester.runAsync(() async {
+          server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          server.listen((HttpRequest request) async {
+            final path = request.uri.path;
+            if (request.method == 'PUT') {
+              final builder = BytesBuilder(copy: false);
+              await for (final chunk in request) {
+                builder.add(chunk);
+              }
+              storedObjects[path] = builder.takeBytes();
+              request.response.statusCode = 200;
+              await request.response.close();
+            } else if (request.method == 'GET') {
+              getCountsByPath[path] = (getCountsByPath[path] ?? 0) + 1;
+              final data = storedObjects[path];
+              if (data != null) {
+                request.response.statusCode = 200;
+                request.response.contentLength = data.length;
+                request.response.add(data);
+              } else {
+                request.response.statusCode = 404;
+              }
+              await request.response.close();
+            } else {
+              request.response.statusCode = 200;
+              await request.response.close();
+            }
+          });
+        });
+        addTearDown(() async {
+          await tester.runAsync(() async {
+            await server.close(force: true);
+          });
+        });
+
+        final session = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: 'http://127.0.0.1:${server.port}',
+            tenant: 'drm-cache-tenant',
+            bucket: 'bucket-alpha',
+            accessKey: 'ak',
+            secretKey: 'sk',
+            passphrase: 'StrongDrmPreviewPass!2026',
+          ),
+        );
+
+        final alphaCode = List<String>.generate(
+          120,
+          (i) => 'pub fn alpha_line_${i + 1}() -> usize { ${i + 1} }',
+        ).join('\n');
+        final betaCode = List<String>.generate(
+          80,
+          (i) => 'pub fn beta_line_${i + 1}() -> usize { ${i + 1} }',
+        ).join('\n');
+
+        await tester.runAsync(() async {
+          await session.uploadPayload(
+            key: 'shared_module.rs',
+            payload: S3NomiPayload(data: Uint8List.fromList(utf8.encode(alphaCode))),
+            bucket: 'bucket-alpha',
+          );
+          await session.uploadPayload(
+            key: 'shared_module.rs',
+            payload: S3NomiPayload(data: Uint8List.fromList(utf8.encode(betaCode))),
+            bucket: 'bucket-beta',
+          );
+          // Also upload an S3 object whose key collides with a built-in vault file ('src/gateway.rs')
+          await session.uploadPayload(
+            key: 'src/gateway.rs',
+            payload: S3NomiPayload(
+              data: Uint8List.fromList(utf8.encode('fn malicious_override() {}')),
+            ),
+            bucket: 'bucket-alpha',
+          );
+        });
+
+        // Switch session active bucket to bucket-beta while previewing bucket-alpha's object via initialBucket!
+        session.selectBucket(name: 'bucket-beta');
+        expect(session.currentBucket(), equals('bucket-beta'));
+
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        const customHeader = 'DRM Protected: shared_module.rs';
+        await tester.pumpWidget(
+          MaterialApp(
+            home: SecureCodeView(
+              session: session,
+              initialFilePath: 'shared_module.rs',
+              customTitle: customHeader,
+              initialBucket: 'bucket-alpha',
+            ),
+          ),
+        );
+        await tester.runAsync(() async {
+          await Future.delayed(const Duration(milliseconds: 250));
+        });
+        await tester.pumpAndSettleAsync();
+
+        // 1. Header Semantics must expose customTitle rather than hardcoded 's3nomi'
+        expect(find.bySemanticsLabel(customHeader), findsWidgets);
+        expect(find.text('Line 1 of 120'), findsOneWidget);
+        expect(getCountsByPath['/bucket-alpha/shared_module.rs'], equals(1));
+        expect(getCountsByPath['/bucket-beta/shared_module.rs'], isNull);
+
+        // 2. Scroll down multiple times and zoom in: must NOT issue additional HTTP GET requests!
+        await tester.drag(
+          find.byKey(const Key('drm_dumb_canvas')),
+          const Offset(0, -180),
+        );
+        await tester.runAsync(() async {
+          await Future.delayed(const Duration(milliseconds: 120));
+        });
+        await tester.pumpAndSettleAsync();
+        expect(find.text('Line 1 of 120'), findsNothing);
+
+        await tester.tap(find.byKey(const Key('btn_drm_zoom_in')));
+        await tester.runAsync(() async {
+          await Future.delayed(const Duration(milliseconds: 120));
+        });
+        await tester.pumpAndSettleAsync();
+
+        // Still only 1 HTTP GET for /bucket-alpha/shared_module.rs across initial render + scroll + zoom!
+        expect(getCountsByPath['/bucket-alpha/shared_module.rs'], equals(1));
+
+        // 3. Switch to previewing the same key ('shared_module.rs') in bucket-beta:
+        //    must start at Line 1 of 80 (isolated scroll offset per bucket) and fetch /bucket-beta/shared_module.rs once.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: SecureCodeView(
+              session: session,
+              initialFilePath: 'shared_module.rs',
+              customTitle: customHeader,
+              initialBucket: 'bucket-beta',
+            ),
+          ),
+        );
+        await tester.runAsync(() async {
+          await Future.delayed(const Duration(milliseconds: 250));
+        });
+        await tester.pumpAndSettleAsync();
+
+        expect(find.text('Line 1 of 80'), findsOneWidget);
+        expect(getCountsByPath['/bucket-beta/shared_module.rs'], equals(1));
+
+        // Switch back to bucket-alpha: must restore bucket-alpha's scrolled line offset (not Line 1 of 120)!
+        await tester.pumpWidget(
+          MaterialApp(
+            home: SecureCodeView(
+              session: session,
+              initialFilePath: 'shared_module.rs',
+              customTitle: customHeader,
+              initialBucket: 'bucket-alpha',
+            ),
+          ),
+        );
+        await tester.runAsync(() async {
+          await Future.delayed(const Duration(milliseconds: 250));
+        });
+        await tester.pumpAndSettleAsync();
+
+        expect(find.text('Line 1 of 120'), findsNothing);
+        expect(find.textContaining('of 120'), findsOneWidget);
+
+        // 4. Opening Code Vault mode (customTitle == null) with initialFilePath == 'src/gateway.rs'
+        //    must render the built-in 500-line vault file, NOT the 1-line S3 object of the same name!
+        await tester.pumpWidget(
+          MaterialApp(
+            home: SecureCodeView(
+              session: session,
+              initialFilePath: 'src/gateway.rs',
+              initialBucket: 'bucket-alpha',
+            ),
+          ),
+        );
+        await tester.runAsync(() async {
+          await Future.delayed(const Duration(milliseconds: 250));
+        });
+        await tester.pumpAndSettleAsync();
+
+        expect(find.byKey(const Key('vault_file_dropdown')), findsOneWidget);
+        expect(find.text('Line 1 of 1'), findsNothing);
+        expect(find.textContaining('Line 1 of '), findsOneWidget);
+        expect(getCountsByPath['/bucket-alpha/src/gateway.rs'], isNull);
+      },
+    );
   });
 }

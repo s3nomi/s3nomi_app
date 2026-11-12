@@ -1213,6 +1213,7 @@ fn wire__crate__api__client__S3NomiSession_apply_datamap_updates_impl(
             >>::sse_decode(&mut deserializer);
             let api_updates =
                 <Vec<crate::api::client::ObjectMetadata>>::sse_decode(&mut deserializer);
+            let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             transform_result_sse::<_, ()>((move || {
                 let mut api_that_guard = None;
@@ -1230,9 +1231,10 @@ fn wire__crate__api__client__S3NomiSession_apply_datamap_updates_impl(
                 }
                 let api_that_guard = api_that_guard.unwrap();
                 let output_ok =
-                    Ok::<_, ()>(crate::api::client::S3nomiSession::apply_datamap_updates(
+                    Ok::<_, ()>(crate::api::client::S3nomiSession::apply_datamap_updates_in_bucket(
                         &*api_that_guard,
                         api_updates,
+                        api_bucket,
                     ))?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -2064,6 +2066,7 @@ fn wire__crate__api__client__S3NomiSession_fetch_pending_datamaps_impl(
             let api_that = <RustOpaqueMoi<
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>,
             >>::sse_decode(&mut deserializer);
+            let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, ()>((move || {
@@ -2082,7 +2085,10 @@ fn wire__crate__api__client__S3NomiSession_fetch_pending_datamaps_impl(
                     }
                     let api_that_guard = api_that_guard.unwrap();
                     let output_ok = Ok::<_, ()>(
-                        crate::api::client::S3nomiSession::fetch_pending_datamaps(&*api_that_guard),
+                        crate::api::client::S3nomiSession::fetch_pending_datamaps_in_bucket(
+                            &*api_that_guard,
+                            api_bucket,
+                        ),
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -2746,6 +2752,7 @@ fn wire__crate__api__client__S3NomiSession_list_objects_impl(
             let api_that = <RustOpaqueMoi<
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>,
             >>::sse_decode(&mut deserializer);
+            let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             transform_result_sse::<_, ()>((move || {
                 let mut api_that_guard = None;
@@ -2762,8 +2769,9 @@ fn wire__crate__api__client__S3NomiSession_list_objects_impl(
                     }
                 }
                 let api_that_guard = api_that_guard.unwrap();
-                let output_ok = Ok::<_, ()>(crate::api::client::S3nomiSession::list_objects(
+                let output_ok = Ok::<_, ()>(crate::api::client::S3nomiSession::list_objects_in_bucket(
                     &*api_that_guard,
+                    api_bucket,
                 ))?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -4880,6 +4888,7 @@ fn wire__crate__api__drm__render_drm_viewport_from_s3_object_impl(
             let api_preset =
                 <Option<crate::api::client::AppColorPreset>>::sse_decode(&mut deserializer);
             let api_is_dark = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
@@ -4899,7 +4908,7 @@ fn wire__crate__api__drm__render_drm_viewport_from_s3_object_impl(
                         }
                     }
                     let api_session_guard = api_session_guard.unwrap();
-                    let output_ok = crate::api::drm::render_drm_viewport_from_s3_object(
+                    let output_ok = crate::api::drm::render_drm_viewport_from_s3_object_in_bucket(
                         &*api_session_guard,
                         api_object_key,
                         api_tenant_id,
@@ -4909,6 +4918,7 @@ fn wire__crate__api__drm__render_drm_viewport_from_s3_object_impl(
                         api_font_size,
                         api_preset,
                         api_is_dark,
+                        api_bucket,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())

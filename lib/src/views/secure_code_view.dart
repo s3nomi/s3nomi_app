@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
 import '../rust/api/drm.dart';
+import '../rust/api/payload.dart';
 import '../utils/accessibility.dart';
 import '../utils/theme_colors.dart';
 
@@ -16,6 +17,7 @@ class SecureCodeView extends StatefulWidget {
   final S3NomiSession session;
   final String? initialFilePath;
   final String? customTitle;
+  final String? initialBucket;
   final VoidCallback? onBack;
 
   const SecureCodeView({
@@ -23,6 +25,7 @@ class SecureCodeView extends StatefulWidget {
     required this.session,
     this.initialFilePath,
     this.customTitle,
+    this.initialBucket,
     this.onBack,
   });
 
@@ -94,6 +97,11 @@ class _SecureCodeViewState extends State<SecureCodeView> {
   List<VaultFileInfo> _vaultFiles = [];
   String _selectedFilePath = 'src/gateway.rs';
   bool _isS3ObjectPreview = false;
+  String _s3PreviewBucket = '';
+  S3NomiPayload? _cachedS3Payload;
+  String? _cachedS3PayloadKey;
+  String? _cachedS3PayloadBucket;
+  S3NomiSession? _cachedS3PayloadSession;
   int _lineOffset = 0;
   DrmViewportFrame? _currentFrame;
   ui.Image? _decodedImage;
@@ -130,7 +138,55 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     _initVaultListAndSelection();
   }
 
-  bool _detectS3ObjectPreview(String? candidatePath) {
+  String _resolveTargetBucket() {
+    final explicit = widget.initialBucket?.trim();
+    if (explicit != null && explicit.isNotEmpty) {
+      return explicit;
+    }
+    try {
+      return widget.session.currentBucket();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  String _s3ScrollOffsetKey(String bucket, String path) =>
+      's3::$bucket::$path';
+
+  void _disposeCachedS3Payload() {
+    try {
+      _cachedS3Payload?.dispose();
+    } catch (_) {}
+    _cachedS3Payload = null;
+    _cachedS3PayloadKey = null;
+    _cachedS3PayloadBucket = null;
+    _cachedS3PayloadSession = null;
+  }
+
+  bool _matchesAnyVaultFile(String candidate, List<VaultFileInfo> files) {
+    if (files.isEmpty) return false;
+    final clean = candidate.trim().replaceAll(RegExp(r'^/+'), '');
+    if (clean.isEmpty) return false;
+    if (files.any((f) => f.path == clean)) {
+      return true;
+    }
+    for (final f in files) {
+      if (f.path.endsWith('/$clean') || clean.endsWith('/${f.path}')) {
+        return true;
+      }
+    }
+    final baseName = clean.split('/').last;
+    if (baseName.isNotEmpty) {
+      for (final f in files) {
+        if (f.path == baseName || f.path.endsWith('/$baseName')) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  bool _detectS3ObjectPreview(String? candidatePath, String targetBucket) {
     if (candidatePath == null || candidatePath.trim().isEmpty) {
       return false;
     }
@@ -139,8 +195,13 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     if (widget.customTitle != null) {
       return true;
     }
+    if (_matchesAnyVaultFile(clean, _vaultFiles)) {
+      return false;
+    }
     try {
-      final objects = widget.session.listObjects();
+      final objects = widget.session.listObjects(
+        bucket: targetBucket.isNotEmpty ? targetBucket : null,
+      );
       if (objects.any((o) => o.key == candidatePath || o.key == clean)) {
         return true;
       }
@@ -177,33 +238,55 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     final newTenant = cfg.tenant.trim().isNotEmpty ? cfg.tenant.trim() : 's3nomi-licensed-tenant';
     final pathChanged = widget.initialFilePath != oldWidget.initialFilePath;
     final titleChanged = widget.customTitle != oldWidget.customTitle;
+    final bucketChanged = widget.initialBucket != oldWidget.initialBucket;
     final sessionChanged = widget.session != oldWidget.session;
     final tenantChanged = newTenant != _tenantId;
-    if (pathChanged || titleChanged || sessionChanged || tenantChanged) {
+    if (pathChanged || titleChanged || bucketChanged || sessionChanged || tenantChanged) {
       _tenantId = newTenant;
       final wasS3Preview = _isS3ObjectPreview;
+      final oldBucket = _s3PreviewBucket;
       final oldSessionState =
           _sessionViewState[oldWidget.session] ??= _DrmSessionViewState();
       if (!wasS3Preview) {
         oldSessionState.rememberedScrollOffsets[_selectedFilePath] = _lineOffset;
       } else {
-        oldSessionState.rememberedScrollOffsets['s3::$_selectedFilePath'] = _lineOffset;
+        oldSessionState.rememberedScrollOffsets[
+          _s3ScrollOffsetKey(oldBucket, _selectedFilePath)
+        ] = _lineOffset;
       }
-      _isS3ObjectPreview = _detectS3ObjectPreview(widget.initialFilePath);
+      final nextTargetBucket = _resolveTargetBucket();
+      _isS3ObjectPreview = _detectS3ObjectPreview(
+        widget.initialFilePath,
+        nextTargetBucket,
+      );
       if (_isS3ObjectPreview) {
-        _selectedFilePath = widget.initialFilePath!.replaceAll(RegExp(r'^/+'), '');
-        _lineOffset = _sessionState.rememberedScrollOffsets['s3::$_selectedFilePath'] ?? 0;
-      } else if (widget.initialFilePath != null) {
-        _selectedFilePath = _resolveVaultFilePath(widget.initialFilePath!, _vaultFiles);
-        _sessionState.rememberedFilePath = _selectedFilePath;
-        _lineOffset = _sessionState.rememberedScrollOffsets[_selectedFilePath] ?? 0;
-      } else if (_vaultFiles.isNotEmpty) {
-        final fallback = (wasS3Preview || sessionChanged)
-            ? (_sessionState.rememberedFilePath ?? 'src/gateway.rs')
-            : _selectedFilePath;
-        _selectedFilePath = _resolveVaultFilePath(fallback, _vaultFiles);
-        _sessionState.rememberedFilePath = _selectedFilePath;
-        _lineOffset = _sessionState.rememberedScrollOffsets[_selectedFilePath] ?? 0;
+        final nextPath = widget.initialFilePath!.replaceAll(RegExp(r'^/+'), '');
+        if (nextPath != _selectedFilePath ||
+            nextTargetBucket != _s3PreviewBucket ||
+            sessionChanged) {
+          _disposeCachedS3Payload();
+        }
+        _selectedFilePath = nextPath;
+        _s3PreviewBucket = nextTargetBucket;
+        _lineOffset = _sessionState.rememberedScrollOffsets[
+              _s3ScrollOffsetKey(_s3PreviewBucket, _selectedFilePath)
+            ] ??
+            0;
+      } else {
+        _disposeCachedS3Payload();
+        _s3PreviewBucket = '';
+        if (widget.initialFilePath != null) {
+          _selectedFilePath = _resolveVaultFilePath(widget.initialFilePath!, _vaultFiles);
+          _sessionState.rememberedFilePath = _selectedFilePath;
+          _lineOffset = _sessionState.rememberedScrollOffsets[_selectedFilePath] ?? 0;
+        } else if (_vaultFiles.isNotEmpty) {
+          final fallback = (wasS3Preview || sessionChanged)
+              ? (_sessionState.rememberedFilePath ?? 'src/gateway.rs')
+              : _selectedFilePath;
+          _selectedFilePath = _resolveVaultFilePath(fallback, _vaultFiles);
+          _sessionState.rememberedFilePath = _selectedFilePath;
+          _lineOffset = _sessionState.rememberedScrollOffsets[_selectedFilePath] ?? 0;
+        }
       }
       _isLoading = true;
       _errorMessage = null;
@@ -391,6 +474,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
 
   @override
   void dispose() {
+    _disposeCachedS3Payload();
     _focusNode.dispose();
     _decodedImage?.dispose();
     for (final pane in _extraPanes) {
@@ -404,10 +488,18 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       final files = listVaultFiles();
       _vaultFiles = files;
       _fontSize = _sessionState.rememberedFontSize.clamp(_minFontSize, _maxFontSize);
-      _isS3ObjectPreview = _detectS3ObjectPreview(widget.initialFilePath);
+      final targetBucket = _resolveTargetBucket();
+      _isS3ObjectPreview = _detectS3ObjectPreview(
+        widget.initialFilePath,
+        targetBucket,
+      );
       if (_isS3ObjectPreview) {
         _selectedFilePath = widget.initialFilePath!.replaceAll(RegExp(r'^/+'), '');
-        _lineOffset = _sessionState.rememberedScrollOffsets['s3::$_selectedFilePath'] ?? 0;
+        _s3PreviewBucket = targetBucket;
+        _lineOffset = _sessionState.rememberedScrollOffsets[
+              _s3ScrollOffsetKey(_s3PreviewBucket, _selectedFilePath)
+            ] ??
+            0;
       } else {
         if (widget.initialFilePath != null) {
           _selectedFilePath = widget.initialFilePath!;
@@ -481,9 +573,32 @@ class _SecureCodeViewState extends State<SecureCodeView> {
 
         DrmViewportFrame frame;
         if (_isS3ObjectPreview) {
-          frame = await renderDrmViewportFromS3Object(
-            session: widget.session,
-            objectKey: _selectedFilePath,
+          final targetBucket = _s3PreviewBucket.isNotEmpty
+              ? _s3PreviewBucket
+              : _resolveTargetBucket();
+          var payload = _cachedS3Payload;
+          if (payload == null ||
+              payload.isDisposed ||
+              _cachedS3PayloadKey != _selectedFilePath ||
+              _cachedS3PayloadBucket != targetBucket ||
+              !identical(_cachedS3PayloadSession, widget.session)) {
+            _disposeCachedS3Payload();
+            final downloaded = await widget.session.downloadObjectToPayload(
+              key: _selectedFilePath,
+              bucket: targetBucket.isNotEmpty ? targetBucket : null,
+            );
+            if (!mounted || requestId != _renderSeq) {
+              downloaded.dispose();
+              return;
+            }
+            _cachedS3Payload = downloaded;
+            _cachedS3PayloadKey = _selectedFilePath;
+            _cachedS3PayloadBucket = targetBucket;
+            _cachedS3PayloadSession = widget.session;
+            payload = downloaded;
+          }
+          frame = await renderDrmViewportFromPayload(
+            payload: payload,
             tenantId: _tenantId,
             lineOffset: BigInt.from(currentOffset),
             viewportWidth: width,
@@ -527,7 +642,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         final clampedOffset = frame.lineOffset.toInt();
         final effectiveOffset = _hasPendingRender ? (_pendingOffset ?? clampedOffset) : clampedOffset;
         if (_isS3ObjectPreview) {
-          _sessionState.rememberedScrollOffsets['s3::$_selectedFilePath'] = effectiveOffset;
+          _sessionState.rememberedScrollOffsets[
+            _s3ScrollOffsetKey(_s3PreviewBucket, _selectedFilePath)
+          ] = effectiveOffset;
         } else {
           _sessionState.rememberedScrollOffsets[_selectedFilePath] = effectiveOffset;
         }
@@ -709,7 +826,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
 
     _lineOffset = targetOffset;
     if (_isS3ObjectPreview) {
-      _sessionState.rememberedScrollOffsets['s3::$_selectedFilePath'] = targetOffset;
+      _sessionState.rememberedScrollOffsets[
+        _s3ScrollOffsetKey(_s3PreviewBucket, _selectedFilePath)
+      ] = targetOffset;
     } else {
       _sessionState.rememberedScrollOffsets[_selectedFilePath] = targetOffset;
     }
@@ -743,13 +862,21 @@ class _SecureCodeViewState extends State<SecureCodeView> {
   }
 
   void _onSelectFile(String path) {
-    _sessionState.rememberedScrollOffsets[_selectedFilePath] = _lineOffset;
+    if (_isS3ObjectPreview) {
+      _sessionState.rememberedScrollOffsets[
+        _s3ScrollOffsetKey(_s3PreviewBucket, _selectedFilePath)
+      ] = _lineOffset;
+    } else {
+      _sessionState.rememberedScrollOffsets[_selectedFilePath] = _lineOffset;
+    }
+    _disposeCachedS3Payload();
     _sessionState.rememberedFilePath = path;
     final restoredOffset = _sessionState.rememberedScrollOffsets[path] ?? 0;
     _resetRenderQueue();
     setState(() {
       _selectedFilePath = path;
       _isS3ObjectPreview = false;
+      _s3PreviewBucket = '';
       _lineOffset = restoredOffset;
       _isLoading = true;
       _activePaneIndex = 0;
@@ -875,7 +1002,8 @@ class _SecureCodeViewState extends State<SecureCodeView> {
             : Icon(Icons.shield_outlined, color: theme.colorScheme.primary),
         title: Semantics(
           header: true,
-          label: 's3nomi',
+          label: widget.customTitle ?? 's3nomi',
+          excludeSemantics: true,
           child: Text(
             widget.customTitle ?? 's3nomi',
             style: TextStyle(
@@ -953,7 +1081,8 @@ class _SecureCodeViewState extends State<SecureCodeView> {
           Center(
             child: Semantics(
               header: true,
-              label: 's3nomi',
+              label: widget.customTitle ?? 's3nomi',
+              excludeSemantics: true,
               child: Text(
                 widget.customTitle ?? 's3nomi',
                 style: TextStyle(
@@ -996,7 +1125,8 @@ class _SecureCodeViewState extends State<SecureCodeView> {
           const SizedBox(width: 10),
           Semantics(
             header: true,
-            label: 's3nomi',
+            label: widget.customTitle ?? 's3nomi',
+            excludeSemantics: true,
             child: Text(
               widget.customTitle ?? 's3nomi',
               style: TextStyle(

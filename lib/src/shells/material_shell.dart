@@ -31,6 +31,7 @@ class _MaterialShellState extends State<MaterialShell> {
   ObjectMetadata? _inspectingItem;
   String? _drmFilePath;
   String? _drmTitle;
+  String? _drmBucket;
   final FocusNode _settingsButtonFocusNode = FocusNode(debugLabel: 'open_settings_button');
 
   void _openSettings(BuildContext context) {
@@ -75,6 +76,7 @@ class _MaterialShellState extends State<MaterialShell> {
       _inspectingItem = null;
       _drmFilePath = null;
       _drmTitle = null;
+      _drmBucket = null;
       _selectedBucket = widget.session.currentBucket();
       _currentIndex = index;
     });
@@ -146,10 +148,11 @@ class _MaterialShellState extends State<MaterialShell> {
                     _inspectingItem = item;
                   });
                 },
-                onOpenCodeVault: ({String? filePath, String? title}) {
+                onOpenCodeVault: ({String? filePath, String? title, String? bucket}) {
                   setState(() {
                     _drmFilePath = filePath;
                     _drmTitle = title;
+                    _drmBucket = bucket ?? widget.session.currentBucket();
                     _inspectingItem = null;
                     _currentIndex = 2;
                   });
@@ -159,10 +162,12 @@ class _MaterialShellState extends State<MaterialShell> {
                 session: widget.session,
                 initialFilePath: _drmFilePath,
                 customTitle: _drmTitle,
+                initialBucket: _drmBucket,
                 onBack: () {
                   setState(() {
                     _drmFilePath = null;
                     _drmTitle = null;
+                    _drmBucket = null;
                     _currentIndex = 1;
                   });
                 },

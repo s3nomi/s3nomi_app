@@ -233,7 +233,35 @@ pub fn render_drm_viewport_from_s3_object(
     preset: Option<AppColorPreset>,
     is_dark: Option<bool>,
 ) -> Result<DrmViewportFrame, String> {
-    let payload = session.download_object_to_payload(object_key)?;
+    render_drm_viewport_from_s3_object_in_bucket(
+        session,
+        object_key,
+        tenant_id,
+        line_offset,
+        viewport_width,
+        viewport_height,
+        font_size,
+        preset,
+        is_dark,
+        None,
+    )
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+#[allow(clippy::too_many_arguments)]
+pub fn render_drm_viewport_from_s3_object_in_bucket(
+    session: &S3nomiSession,
+    object_key: String,
+    tenant_id: String,
+    line_offset: usize,
+    viewport_width: u32,
+    viewport_height: u32,
+    font_size: f32,
+    preset: Option<AppColorPreset>,
+    is_dark: Option<bool>,
+    bucket: Option<String>,
+) -> Result<DrmViewportFrame, String> {
+    let payload = session.download_object_to_payload_in_bucket(object_key, bucket)?;
     let effective_tenant = if tenant_id.trim().is_empty() {
         let cfg = session.get_config();
         let cfg_tenant = cfg.tenant.trim();
@@ -701,5 +729,78 @@ mod tests {
             1000.0 / hd_ms,
         );
         let _ = Duration::ZERO;
+    }
+
+    #[test]
+    fn test_render_drm_viewport_from_s3_object_in_bucket_survives_bucket_switch() {
+        let mut enc_payload =
+            S3nomiPayload::new(b"fn cross_bucket_drm() -> usize {\n    777\n}".to_vec());
+        enc_payload
+            .encrypt_envelope("StrongVaultPass!2026")
+            .expect("encrypt envelope");
+        let body_bytes = enc_payload.into_bytes();
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock S3");
+        let port = listener.local_addr().unwrap().port();
+
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req_buf = [0u8; 2048];
+                let n = stream.read(&mut req_buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&req_buf[..n]);
+                assert!(
+                    req.starts_with("GET /bucket-origin/src/lib.rs "),
+                    "Expected GET request for bucket-origin, got: {req}"
+                );
+                let resp_header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body_bytes.len()
+                );
+                let _ = stream.write_all(resp_header.as_bytes());
+                let _ = stream.write_all(&body_bytes);
+                let _ = stream.flush();
+            }
+        });
+
+        let session = S3nomiSession::new(ConnectionConfig {
+            endpoint: format!("http://127.0.0.1:{port}"),
+            tenant: "tenant-alpha".to_string(),
+            bucket: "bucket-origin".to_string(),
+            access_key: "ak".to_string(),
+            secret_key: "sk".to_string(),
+            passphrase: "StrongVaultPass!2026".to_string(),
+        });
+        // Add an object in bucket-other and switch active bucket to it before rendering
+        session.add_object_in_bucket(
+            crate::api::client::ObjectMetadata {
+                key: "other.rs".to_string(),
+                size_bytes: 10,
+                last_modified_epoch_ms: 0,
+                data_map: "spooled".to_string(),
+                batch_offset: 0,
+                file_length: 0,
+            },
+            Some("bucket-other".to_string()),
+        );
+        session.select_bucket("bucket-other".to_string());
+        assert_eq!(session.current_bucket(), "bucket-other");
+
+        let frame = render_drm_viewport_from_s3_object_in_bucket(
+            &session,
+            "src/lib.rs".to_string(),
+            "tenant-alpha".to_string(),
+            0,
+            640,
+            360,
+            14.0,
+            Some(AppColorPreset::OceanBlue),
+            Some(true),
+            Some("bucket-origin".to_string()),
+        )
+        .expect("render from explicit bucket");
+        assert_eq!(frame.total_lines, 3);
+        assert!(frame.watermark_detected);
+
+        let _ = handle.join();
     }
 }

@@ -192,6 +192,7 @@ abstract class RustLibApi extends BaseApi {
   BigInt crateApiClientS3NomiSessionApplyDatamapUpdates({
     required S3NomiSession that,
     required List<ObjectMetadata> updates,
+    String? bucket,
   });
 
   BigInt crateApiClientS3NomiSessionApplyGatewaySnapshot({
@@ -280,6 +281,7 @@ abstract class RustLibApi extends BaseApi {
 
   Future<List<ObjectMetadata>> crateApiClientS3NomiSessionFetchPendingDatamaps({
     required S3NomiSession that,
+    String? bucket,
   });
 
   BigInt crateApiClientS3NomiSessionFinishObjectSync({
@@ -335,6 +337,7 @@ abstract class RustLibApi extends BaseApi {
 
   List<ObjectMetadata> crateApiClientS3NomiSessionListObjects({
     required S3NomiSession that,
+    String? bucket,
   });
 
   S3NomiSession crateApiClientS3NomiSessionNew({
@@ -570,6 +573,7 @@ abstract class RustLibApi extends BaseApi {
     required double fontSize,
     AppColorPreset? preset,
     bool? isDark,
+    String? bucket,
   });
 
   Future<DrmViewportFrame> crateApiDrmRenderDrmViewportFromVault({
@@ -1445,6 +1449,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   BigInt crateApiClientS3NomiSessionApplyDatamapUpdates({
     required S3NomiSession that,
     required List<ObjectMetadata> updates,
+    String? bucket,
   }) {
     return handler.executeSync(
       SyncTask(
@@ -1455,6 +1460,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_list_object_metadata(updates, serializer);
+          sse_encode_opt_String(bucket, serializer);
           return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 24)!;
         },
         codec: SseCodec(
@@ -1462,7 +1468,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: null,
         ),
         constMeta: kCrateApiClientS3NomiSessionApplyDatamapUpdatesConstMeta,
-        argValues: [that, updates],
+        argValues: [that, updates, bucket],
         apiImpl: this,
       ),
     );
@@ -1471,7 +1477,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiClientS3NomiSessionApplyDatamapUpdatesConstMeta =>
       const TaskConstMeta(
         debugName: "S3NomiSession_apply_datamap_updates",
-        argNames: ["that", "updates"],
+        argNames: ["that", "updates", "bucket"],
       );
 
   @override
@@ -2035,6 +2041,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @override
   Future<List<ObjectMetadata>> crateApiClientS3NomiSessionFetchPendingDatamaps({
     required S3NomiSession that,
+    String? bucket,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -2044,6 +2051,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
+          sse_encode_opt_String(bucket, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -2056,7 +2064,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: null,
         ),
         constMeta: kCrateApiClientS3NomiSessionFetchPendingDatamapsConstMeta,
-        argValues: [that],
+        argValues: [that, bucket],
         apiImpl: this,
       ),
     );
@@ -2065,7 +2073,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiClientS3NomiSessionFetchPendingDatamapsConstMeta =>
       const TaskConstMeta(
         debugName: "S3NomiSession_fetch_pending_datamaps",
-        argNames: ["that"],
+        argNames: ["that", "bucket"],
       );
 
   @override
@@ -2477,6 +2485,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @override
   List<ObjectMetadata> crateApiClientS3NomiSessionListObjects({
     required S3NomiSession that,
+    String? bucket,
   }) {
     return handler.executeSync(
       SyncTask(
@@ -2486,6 +2495,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
+          sse_encode_opt_String(bucket, serializer);
           return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 54)!;
         },
         codec: SseCodec(
@@ -2493,7 +2503,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: null,
         ),
         constMeta: kCrateApiClientS3NomiSessionListObjectsConstMeta,
-        argValues: [that],
+        argValues: [that, bucket],
         apiImpl: this,
       ),
     );
@@ -2502,7 +2512,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiClientS3NomiSessionListObjectsConstMeta =>
       const TaskConstMeta(
         debugName: "S3NomiSession_list_objects",
-        argNames: ["that"],
+        argNames: ["that", "bucket"],
       );
 
   @override
@@ -4086,6 +4096,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required double fontSize,
     AppColorPreset? preset,
     bool? isDark,
+    String? bucket,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -4103,6 +4114,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_f_32(fontSize, serializer);
           sse_encode_opt_box_autoadd_app_color_preset(preset, serializer);
           sse_encode_opt_box_autoadd_bool(isDark, serializer);
+          sse_encode_opt_String(bucket, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -4125,6 +4137,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           fontSize,
           preset,
           isDark,
+          bucket,
         ],
         apiImpl: this,
       ),
@@ -4144,6 +4157,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "fontSize",
           "preset",
           "isDark",
+          "bucket",
         ],
       );
 
@@ -6669,11 +6683,14 @@ class S3NomiSessionImpl extends RustOpaque implements S3NomiSession {
 
   /// Local-state phase; fast, so the write lock is held briefly.
   /// Returns the number of objects updated.
-  BigInt applyDatamapUpdates({required List<ObjectMetadata> updates}) =>
-      RustLib.instance.api.crateApiClientS3NomiSessionApplyDatamapUpdates(
-        that: this,
-        updates: updates,
-      );
+  BigInt applyDatamapUpdates({
+    required List<ObjectMetadata> updates,
+    String? bucket,
+  }) => RustLib.instance.api.crateApiClientS3NomiSessionApplyDatamapUpdates(
+    that: this,
+    updates: updates,
+    bucket: bucket,
+  );
 
   /// Local-state phase of a gateway sync; fast, so the write lock is held briefly.
   /// Returns the resulting number of known objects.
@@ -6791,8 +6808,11 @@ class S3NomiSessionImpl extends RustOpaque implements S3NomiSession {
 
   /// Network phase: HEADs every object lacking a real datamap. Takes `&self` so
   /// flutter_rust_bridge only holds a shared read lock during the HTTP calls.
-  Future<List<ObjectMetadata>> fetchPendingDatamaps() => RustLib.instance.api
-      .crateApiClientS3NomiSessionFetchPendingDatamaps(that: this);
+  Future<List<ObjectMetadata>> fetchPendingDatamaps({String? bucket}) =>
+      RustLib.instance.api.crateApiClientS3NomiSessionFetchPendingDatamaps(
+        that: this,
+        bucket: bucket,
+      );
 
   /// Ends a streamed object sync. Prunes local objects absent from the remote
   /// listing only when `complete` is true (i.e. the stream finished without error).
@@ -6842,8 +6862,8 @@ class S3NomiSessionImpl extends RustOpaque implements S3NomiSession {
         prefix: prefix,
       );
 
-  List<ObjectMetadata> listObjects() =>
-      RustLib.instance.api.crateApiClientS3NomiSessionListObjects(that: this);
+  List<ObjectMetadata> listObjects({String? bucket}) => RustLib.instance.api
+      .crateApiClientS3NomiSessionListObjects(that: this, bucket: bucket);
 
   /// Snapshot of what is needed to stream the current bucket's listing. Owned, so
   /// the stream does not hold a lock on the session while pages are applied.

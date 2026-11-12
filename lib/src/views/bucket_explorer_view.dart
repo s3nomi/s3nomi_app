@@ -42,7 +42,7 @@ class ExplorerRefreshIntent extends Intent {
 class StorageExplorerView extends StatefulWidget {
   final S3NomiSession session;
   final Function(ObjectMetadata item) onInspectDurability;
-  final Function({String? filePath, String? title})? onOpenCodeVault;
+  final Function({String? filePath, String? title, String? bucket})? onOpenCodeVault;
   final Future<String?> Function()? onPickDirectory;
   final DirectoryUploadPoolRunner? directoryUploadPoolRunner;
   final String? selectedBucket;
@@ -322,11 +322,14 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     try {
       final generation = _syncGeneration;
       final initialBucket = widget.session.currentBucket();
-      final pending = await widget.session.fetchPendingDatamaps();
+      final pending = await widget.session.fetchPendingDatamaps(bucket: initialBucket);
       if (!mounted || generation != _syncGeneration || widget.session.currentBucket() != initialBucket) {
         return;
       }
-      final updated = (widget.session.applyDatamapUpdates(updates: pending)).toInt();
+      final updated = (widget.session.applyDatamapUpdates(
+        updates: pending,
+        bucket: initialBucket,
+      )).toInt();
       if (updated > 0 && mounted) {
         final l10n = context.l10n;
         setState(() {});
@@ -461,11 +464,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
               generation == _syncGeneration &&
               widget.session.currentBucket() == syncBucket) {
             _gatewaySyncError = null;
-            final pending = await widget.session.fetchPendingDatamaps();
+            final pending = await widget.session.fetchPendingDatamaps(bucket: syncBucket);
             if (mounted &&
                 generation == _syncGeneration &&
                 widget.session.currentBucket() == syncBucket) {
-              widget.session.applyDatamapUpdates(updates: pending);
+              widget.session.applyDatamapUpdates(updates: pending, bucket: syncBucket);
             }
           }
         } catch (e) {
@@ -532,7 +535,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       if (!mounted || widget.session.currentBucket() != expectedBucket) {
         return;
       }
-      final existingKeys = widget.session.listObjects().map((o) => o.key).toSet();
+      final existingKeys = widget.session
+          .listObjects(bucket: expectedBucket)
+          .map((o) => o.key)
+          .toSet();
       final missing = page
           .where(
             (item) =>
@@ -611,9 +617,14 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     }
   }
 
-  void _openSecureCodeVault({String? filePath, String? title}) {
+  void _openSecureCodeVault({String? filePath, String? title, String? bucket}) {
+    final targetBucket = bucket ?? widget.session.currentBucket();
     if (widget.onOpenCodeVault != null) {
-      widget.onOpenCodeVault!(filePath: filePath, title: title);
+      widget.onOpenCodeVault!(
+        filePath: filePath,
+        title: title,
+        bucket: targetBucket,
+      );
       return;
     }
     Navigator.of(context)
@@ -623,6 +634,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
               session: widget.session,
               initialFilePath: filePath,
               customTitle: title,
+              initialBucket: targetBucket,
               onBack: () => Navigator.of(ctx).pop(),
             ),
           ),
@@ -638,6 +650,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     _openSecureCodeVault(
       filePath: item.key,
       title: context.l10n.drmSecurePreviewTitle(item.key),
+      bucket: widget.session.currentBucket(),
     );
   }
 
@@ -800,7 +813,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     }
 
     final initialBucket = widget.session.currentBucket();
-    final allObjects = widget.session.listObjects();
+    final allObjects = widget.session.listObjects(bucket: initialBucket);
     final keysToDelete = allObjects
         .where((o) => o.key.startsWith(normalizedPrefix) || o.key == normalizedPrefix)
         .map((o) => o.key)
@@ -829,7 +842,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         } catch (_) {}
         if (!mounted || widget.session.currentBucket() != initialBucket) return;
         final knownKeys = keysToDelete.toSet();
-        for (final obj in widget.session.listObjects()) {
+        for (final obj in widget.session.listObjects(bucket: initialBucket)) {
           if ((obj.key.startsWith(normalizedPrefix) ||
                   obj.key == normalizedPrefix) &&
               knownKeys.add(obj.key)) {
@@ -1380,7 +1393,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
               }
               final createdEmpty = msg['createdEmptyFolders'];
               if (createdEmpty is List && createdEmpty.isNotEmpty) {
-                final existingKeys = widget.session.listObjects().map((o) => o.key).toSet();
+                final existingKeys = widget.session
+                    .listObjects(bucket: initialBucket)
+                    .map((o) => o.key)
+                    .toSet();
                 final emptyBatch = <ObjectMetadata>[];
                 for (final entry in createdEmpty) {
                   if (entry is Map) {
@@ -1952,7 +1968,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       reservedTargetDir = targetBaseDirPath;
       _reservedDownloadTargetDirs.add(reservedTargetDir);
 
-      var allObjects = widget.session.listObjects();
+      var allObjects = widget.session.listObjects(bucket: initialBucket);
       var folderObjects = allObjects.where((o) => o.key.startsWith(normalizedPrefix)).toList();
 
       bool isSafeRelPath(String rel) {
@@ -1970,7 +1986,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           await _syncRemotePrefixIntoSession(normalizedPrefix, initialBucket);
         } catch (_) {}
         if (!mounted || widget.session.currentBucket() != initialBucket) return;
-        allObjects = widget.session.listObjects();
+        allObjects = widget.session.listObjects(bucket: initialBucket);
         folderObjects = allObjects.where((o) => o.key.startsWith(normalizedPrefix)).toList();
         filesToDownload = folderObjects.where((o) {
           final relPath = o.key.substring(normalizedPrefix.length);

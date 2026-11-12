@@ -2045,6 +2045,17 @@ impl S3nomiSessionInner {
         }
     }
 
+    fn existing_objects_in_bucket_mut(
+        &mut self,
+        target_bucket: &str,
+    ) -> Option<&mut Vec<ObjectMetadata>> {
+        if self.current_bucket == target_bucket {
+            Some(&mut self.objects)
+        } else {
+            self.bucket_objects.get_mut(target_bucket)
+        }
+    }
+
     fn objects_in_bucket_mut(&mut self, target_bucket: &str) -> &mut Vec<ObjectMetadata> {
         if self.current_bucket == target_bucket {
             &mut self.objects
@@ -2555,14 +2566,37 @@ impl S3nomiSession {
     /// Convenience wrapper (not exposed over FFI) running fetch + apply back to back.
     #[flutter_rust_bridge::frb(ignore)]
     pub fn update_pending_datamaps(&self) -> Result<usize, String> {
-        let updates = self.fetch_pending_datamaps();
-        Ok(self.apply_datamap_updates(updates))
+        self.update_pending_datamaps_in_bucket(None)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn update_pending_datamaps_in_bucket(
+        &self,
+        bucket: Option<String>,
+    ) -> Result<usize, String> {
+        let target_bucket = {
+            let inner = self.read_inner();
+            inner.resolve_target_bucket(bucket)
+        };
+        if target_bucket.trim().is_empty() {
+            return Ok(0);
+        }
+        let updates = self.fetch_pending_datamaps_in_bucket(Some(target_bucket.clone()));
+        Ok(self.apply_datamap_updates_in_bucket(updates, Some(target_bucket)))
     }
 
     /// Network phase: HEADs every object lacking a real datamap. Takes `&self` so
     /// flutter_rust_bridge only holds a shared read lock during the HTTP calls.
     pub fn fetch_pending_datamaps(&self) -> Vec<ObjectMetadata> {
-        self.collect_datamap_updates()
+        self.fetch_pending_datamaps_in_bucket(None)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn fetch_pending_datamaps_in_bucket(
+        &self,
+        bucket: Option<String>,
+    ) -> Vec<ObjectMetadata> {
+        self.collect_datamap_updates(bucket)
     }
 
     #[flutter_rust_bridge::frb(ignore)]
@@ -2576,19 +2610,23 @@ impl S3nomiSession {
     }
 
     #[flutter_rust_bridge::frb(ignore)]
-    fn collect_datamap_updates(&self) -> Vec<ObjectMetadata> {
-        let (http_client, endpoint, current_bucket, pending, overwritten_datamaps) = {
+    fn collect_datamap_updates(&self, bucket: Option<String>) -> Vec<ObjectMetadata> {
+        let (http_client, endpoint, target_bucket, pending, overwritten_datamaps) = {
             let inner = self.read_inner();
+            let target_bucket = inner.resolve_target_bucket(bucket);
             let pending: Vec<ObjectMetadata> = inner
-                .objects
-                .iter()
-                .filter(|o| !Self::is_committed_datamap(&o.data_map))
-                .cloned()
-                .collect();
+                .objects_in_bucket(&target_bucket)
+                .map(|objs| {
+                    objs.iter()
+                        .filter(|o| !Self::is_committed_datamap(&o.data_map))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
             (
                 inner.http_client.clone(),
                 inner.config.endpoint.clone(),
-                inner.current_bucket.clone(),
+                target_bucket,
                 pending,
                 inner.overwritten_datamaps.clone(),
             )
@@ -2596,13 +2634,13 @@ impl S3nomiSession {
 
         if !http_client.is_configured()
             || !is_endpoint_secure(&endpoint)
-            || current_bucket.trim().is_empty()
+            || target_bucket.trim().is_empty()
             || pending.is_empty()
         {
             return Vec::new();
         }
 
-        if let Ok(manifest_entries) = http_client.get_bucket_manifest(&current_bucket) {
+        if let Ok(manifest_entries) = http_client.get_bucket_manifest(&target_bucket) {
             let mut by_key: std::collections::HashMap<String, crate::s3_client::ManifestEntry> =
                 std::collections::HashMap::with_capacity(manifest_entries.len());
             for entry in manifest_entries {
@@ -2619,7 +2657,7 @@ impl S3nomiSession {
                     if Self::is_committed_datamap(&normalized) {
                         let size_matches = entry.size == obj.size_bytes;
                         let was_overwritten = overwritten_datamaps
-                            .contains_key(&(current_bucket.clone(), obj.key.clone()));
+                            .contains_key(&(target_bucket.clone(), obj.key.clone()));
                         if (entry.is_latest == Some(true) || was_overwritten) && !size_matches {
                             continue;
                         }
@@ -2640,7 +2678,7 @@ impl S3nomiSession {
 
         Self::collect_datamap_updates_via_head(
             &http_client,
-            &current_bucket,
+            &target_bucket,
             &pending,
             &overwritten_datamaps,
         )
@@ -2766,34 +2804,52 @@ impl S3nomiSession {
     /// Returns the number of objects updated.
     #[flutter_rust_bridge::frb(sync)]
     pub fn apply_datamap_updates(&self, updates: Vec<ObjectMetadata>) -> usize {
+        self.apply_datamap_updates_in_bucket(updates, None)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn apply_datamap_updates_in_bucket(
+        &self,
+        updates: Vec<ObjectMetadata>,
+        bucket: Option<String>,
+    ) -> usize {
         let mut inner = self.write_inner();
+        let target_bucket = inner.resolve_target_bucket(bucket);
+        if target_bucket.trim().is_empty() {
+            return 0;
+        }
         let before_pending = inner.local_multi_bucket_pending_uploads();
-        let current_bucket = inner.current_bucket.clone();
         let mut updated_count = 0;
-        for upd in updates {
-            let clean_key = normalize_object_key(&upd.key).to_string();
-            if let Some(obj) = inner.objects.iter_mut().find(|o| o.key == clean_key) {
-                if (upd.size_bytes > 0 && obj.size_bytes != upd.size_bytes)
-                    || (upd.last_modified_epoch_ms > 0
-                        && obj.last_modified_epoch_ms > upd.last_modified_epoch_ms)
-                {
-                    continue;
+        let mut cleared_overwritten: Vec<String> = Vec::new();
+        if let Some(target_objects) = inner.existing_objects_in_bucket_mut(&target_bucket) {
+            for upd in updates {
+                let clean_key = normalize_object_key(&upd.key).to_string();
+                if let Some(obj) = target_objects.iter_mut().find(|o| o.key == clean_key) {
+                    if (upd.size_bytes > 0 && obj.size_bytes != upd.size_bytes)
+                        || (upd.last_modified_epoch_ms > 0
+                            && obj.last_modified_epoch_ms > upd.last_modified_epoch_ms)
+                    {
+                        continue;
+                    }
+                    obj.data_map = upd.data_map;
+                    if upd.batch_offset > 0 {
+                        obj.batch_offset = upd.batch_offset;
+                    }
+                    if upd.file_length > 0 {
+                        obj.file_length = upd.file_length;
+                    }
+                    let now_committed = Self::is_committed_datamap(&obj.data_map);
+                    if now_committed {
+                        cleared_overwritten.push(clean_key);
+                    }
+                    updated_count += 1;
                 }
-                obj.data_map = upd.data_map;
-                if upd.batch_offset > 0 {
-                    obj.batch_offset = upd.batch_offset;
-                }
-                if upd.file_length > 0 {
-                    obj.file_length = upd.file_length;
-                }
-                let now_committed = Self::is_committed_datamap(&obj.data_map);
-                if now_committed {
-                    inner
-                        .overwritten_datamaps
-                        .remove(&(current_bucket.clone(), clean_key));
-                }
-                updated_count += 1;
             }
+        }
+        for clean_key in cleared_overwritten {
+            inner
+                .overwritten_datamaps
+                .remove(&(target_bucket.clone(), clean_key));
         }
         let after_pending = inner.local_multi_bucket_pending_uploads();
         inner.adjust_local_pending_delta(before_pending, after_pending);
@@ -3469,7 +3525,17 @@ impl S3nomiSession {
 
     #[flutter_rust_bridge::frb(sync)]
     pub fn list_objects(&self) -> Vec<ObjectMetadata> {
-        self.read_inner().objects.clone()
+        self.list_objects_in_bucket(None)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn list_objects_in_bucket(&self, bucket: Option<String>) -> Vec<ObjectMetadata> {
+        let inner = self.read_inner();
+        let target_bucket = inner.resolve_target_bucket(bucket);
+        inner
+            .objects_in_bucket(&target_bucket)
+            .cloned()
+            .unwrap_or_default()
     }
 
     #[flutter_rust_bridge::frb(sync)]
@@ -11450,6 +11516,111 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
             !session.is_transfer_cancelled(),
             "Main session must immediately reset its own cancel flag for subsequent operations"
         );
+
+        server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn test_datamaps_and_list_objects_in_bucket_survive_active_bucket_switch() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server_thread = std::thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 2048];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("GET /_s3nomi/manifest/bucket-alpha") {
+                        let resp = "HTTP/1.1 501 Not Implemented\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.flush();
+                    } else {
+                        assert!(
+                            req.starts_with("HEAD /bucket-alpha/pending.rs "),
+                            "Expected HEAD request scoped to bucket-alpha, got: {req}"
+                        );
+                        let resp = concat!(
+                            "HTTP/1.1 200 OK\r\n",
+                            "Content-Length: 128\r\n",
+                            "x-amz-meta-datamap: autonomi://confirmed-alpha-datamap\r\n",
+                            "x-amz-meta-batch-offset: 64\r\n",
+                            "x-amz-meta-file-length: 128\r\n",
+                            "Connection: close\r\n\r\n"
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.flush();
+                    }
+                }
+            }
+        });
+
+        let mut cfg = sample_valid_config();
+        cfg.endpoint = format!("http://127.0.0.1:{port}");
+        cfg.bucket = "bucket-alpha".to_string();
+        let session = S3nomiSession::new(cfg);
+
+        session.add_object_in_bucket(
+            ObjectMetadata {
+                key: "pending.rs".to_string(),
+                size_bytes: 128,
+                last_modified_epoch_ms: 1700000000000,
+                data_map: "spooled".to_string(),
+                batch_offset: 0,
+                file_length: 0,
+            },
+            Some("bucket-alpha".to_string()),
+        );
+        session.add_object_in_bucket(
+            ObjectMetadata {
+                key: "pending.rs".to_string(),
+                size_bytes: 256,
+                last_modified_epoch_ms: 1700000000000,
+                data_map: "spooled".to_string(),
+                batch_offset: 0,
+                file_length: 0,
+            },
+            Some("bucket-beta".to_string()),
+        );
+
+        // Switch active bucket to bucket-beta before fetching/applying datamaps for bucket-alpha
+        session.select_bucket("bucket-beta".to_string());
+        assert_eq!(session.current_bucket(), "bucket-beta");
+
+        let alpha_objs = session.list_objects_in_bucket(Some("bucket-alpha".to_string()));
+        assert_eq!(alpha_objs.len(), 1);
+        assert_eq!(alpha_objs[0].size_bytes, 128);
+
+        let updates = session.fetch_pending_datamaps_in_bucket(Some("bucket-alpha".to_string()));
+        assert_eq!(updates.len(), 1);
+        assert_eq!(
+            updates[0].data_map,
+            "autonomi://confirmed-alpha-datamap"
+        );
+        assert_eq!(updates[0].batch_offset, 64);
+        assert_eq!(updates[0].file_length, 128);
+
+        let updated_count = session
+            .apply_datamap_updates_in_bucket(updates.clone(), Some("bucket-alpha".to_string()));
+        assert_eq!(updated_count, 1);
+
+        // Verify bucket-alpha was updated while bucket-beta remained untouched
+        let alpha_after = session.list_objects_in_bucket(Some("bucket-alpha".to_string()));
+        assert_eq!(
+            alpha_after[0].data_map,
+            "autonomi://confirmed-alpha-datamap"
+        );
+        let beta_after = session.list_objects_in_bucket(Some("bucket-beta".to_string()));
+        assert_eq!(beta_after[0].data_map, "spooled");
+
+        // Verify applying updates to a deleted/non-existent bucket does not resurrect it
+        let ghost_updated = session
+            .apply_datamap_updates_in_bucket(updates, Some("deleted-bucket".to_string()));
+        assert_eq!(ghost_updated, 0);
+        assert!(!session.list_buckets().contains(&"deleted-bucket".to_string()));
 
         server_thread.join().unwrap();
     }
