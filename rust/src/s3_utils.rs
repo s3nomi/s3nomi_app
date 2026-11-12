@@ -45,18 +45,26 @@ pub fn normalize_bucket_name(name: &str) -> &str {
     name.trim().trim_matches('/')
 }
 
-/// Normalizes an S3 object key by trimming surrounding whitespace and stripping leading `'/'`.
+/// Normalizes an S3 object key by stripping leading `'/'` characters while preserving
+/// valid leading and trailing spaces in S3 object keys.
 pub fn normalize_object_key(key: &str) -> &str {
-    key.trim().trim_start_matches('/')
+    key.trim_start_matches('/')
 }
 
-/// Normalizes an S3 folder prefix: trims whitespace and leading `'/'`, returns `None`
-/// if empty, and ensures a trailing `'/'`.
+/// Returns `true` if `key` is empty or consists solely of whitespace and `'/'` characters.
+pub fn is_empty_or_slash_only_key(key: &str) -> bool {
+    key.trim_matches(|c: char| c.is_whitespace() || c == '/')
+        .is_empty()
+}
+
+/// Normalizes an S3 folder prefix: strips leading `'/'`, returns `None` if empty or
+/// whitespace/slash-only, and ensures a trailing `'/'` while preserving valid spaces.
 pub fn normalize_folder_prefix(folder_prefix: &str) -> Option<String> {
-    let mut clean = normalize_object_key(folder_prefix).to_string();
-    if clean.is_empty() {
+    let clean_slice = normalize_object_key(folder_prefix);
+    if is_empty_or_slash_only_key(clean_slice) {
         return None;
     }
+    let mut clean = clean_slice.to_string();
     if !clean.ends_with('/') {
         clean.push('/');
     }
@@ -79,10 +87,11 @@ pub fn normalize_etag(etag: &str) -> String {
 
 /// Extracts and sanitizes a safe local download filename from an S3 object key.
 pub fn sanitize_download_filename(key: &str) -> String {
-    let trimmed_key = normalize_object_key(key);
+    let trimmed_key = normalize_object_key(key.trim());
     let safe_filename = std::path::Path::new(trimmed_key)
         .file_name()
         .and_then(|n| n.to_str())
+        .map(str::trim)
         .filter(|n| !n.is_empty() && *n != "." && *n != "..")
         .unwrap_or("downloaded_object");
     safe_filename.replace(['/', '\\'], "_")
@@ -113,19 +122,21 @@ pub fn bucket_manifest_path(bucket: &str) -> String {
 /// Validates a bucket name against `s3nomi::gateway::S3Gateway::validate_s3_bucket_name`.
 pub fn validate_bucket_name(name: &str) -> Result<(), String> {
     let trimmed = name.trim();
-    if trimmed.is_empty() || name.len() > 63 {
+    if trimmed.is_empty() || trimmed.len() > 63 {
         return Err("Bucket name must be between 1 and 63 bytes long".to_string());
     }
     if trimmed == "__batch__" || trimmed == "__system__" {
         return Err(format!("Bucket name '{trimmed}' is reserved by S3nomi"));
     }
-    if trimmed == "." || name.contains("..") {
+    if trimmed == "." || trimmed.contains("..") {
         return Err("Bucket name cannot be '.' or contain '..'".to_string());
     }
-    if name.contains('\0') || name.contains('/') || name.contains('\\') {
+    if trimmed.contains('\0') || trimmed.contains('/') || trimmed.contains('\\') {
         return Err("Bucket name cannot contain path separators or null bytes".to_string());
     }
-    if name.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if name.chars().any(|c| c.is_control())
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
         return Err("Bucket name cannot contain whitespace or control characters".to_string());
     }
     Ok(())
@@ -140,7 +151,7 @@ pub fn validate_object_key(key: &str) -> Result<(), String> {
         return Err("Object key cannot contain control characters".to_string());
     }
     let trimmed = normalize_object_key(key);
-    if trimmed.is_empty() {
+    if is_empty_or_slash_only_key(trimmed) {
         return Err("Object key cannot be empty".to_string());
     }
     if trimmed.len() > 1024 {
@@ -263,8 +274,12 @@ mod tests {
         assert_eq!(uri_encode("a b/c&d~.txt", false), "a%20b%2Fc%26d~.txt");
         assert_eq!(object_path("b", "a b/c&d~.txt"), "/b/a%20b/c%26d~.txt");
         assert_eq!(
-            object_path(" /my_bucket/ ", "  ///nested/file name.bin "),
-            "/my_bucket/nested/file%20name.bin"
+            object_path(" /my_bucket/ ", "///nested/file name.bin "),
+            "/my_bucket/nested/file%20name.bin%20"
+        );
+        assert_eq!(
+            object_path(" /my_bucket/ ", " leading and trailing.txt "),
+            "/my_bucket/%20leading%20and%20trailing.txt%20"
         );
         assert_eq!(bucket_list_path(" /vault_1/ "), "/vault_1");
         assert_eq!(
@@ -276,14 +291,24 @@ mod tests {
     #[test]
     fn test_key_folder_etag_and_filename_normalization() {
         assert_eq!(normalize_bucket_name("  /my-bucket/  "), "my-bucket");
-        assert_eq!(normalize_object_key("  ///folder/item.txt  "), "folder/item.txt");
+        assert_eq!(normalize_object_key("///folder/item.txt"), "folder/item.txt");
+        assert_eq!(
+            normalize_object_key("/// folder/item.txt  "),
+            " folder/item.txt  "
+        );
+        assert_eq!(normalize_object_key("  spaced.txt "), "  spaced.txt ");
         assert_eq!(normalize_object_key("///"), "");
 
         assert_eq!(normalize_folder_prefix(""), None);
+        assert_eq!(normalize_folder_prefix("   "), None);
         assert_eq!(normalize_folder_prefix("   ///   "), None);
         assert_eq!(
-            normalize_folder_prefix("  /docs/reports  "),
+            normalize_folder_prefix("/docs/reports"),
             Some("docs/reports/".to_string())
+        );
+        assert_eq!(
+            normalize_folder_prefix("  docs/reports  "),
+            Some("  docs/reports  /".to_string())
         );
         assert_eq!(
             normalize_folder_prefix("docs/reports/"),
@@ -301,6 +326,10 @@ mod tests {
             sanitize_download_filename("  /folder/sub/report.pdf "),
             "report.pdf"
         );
+        assert_eq!(
+            sanitize_download_filename("folder/sub/ spaced report.pdf "),
+            "spaced report.pdf"
+        );
         assert_eq!(sanitize_download_filename(""), "downloaded_object");
         assert_eq!(sanitize_download_filename("///"), "downloaded_object");
         assert_eq!(sanitize_download_filename("."), "downloaded_object");
@@ -310,15 +339,28 @@ mod tests {
     #[test]
     fn test_validate_and_normalize_key_and_folder_helpers() {
         assert_eq!(
-            validate_and_normalize_object_key("  ///docs/notes.txt "),
+            validate_and_normalize_object_key("///docs/notes.txt"),
             Ok("docs/notes.txt".to_string())
         );
+        assert_eq!(
+            validate_and_normalize_object_key("/// docs/notes.txt "),
+            Ok(" docs/notes.txt ".to_string())
+        );
+        assert_eq!(
+            validate_and_normalize_object_key("  leading and trailing.txt  "),
+            Ok("  leading and trailing.txt  ".to_string())
+        );
+        assert!(validate_and_normalize_object_key("   ").is_err());
         assert!(validate_and_normalize_object_key("   ///  ").is_err());
         assert!(validate_and_normalize_object_key("docs/../secret.txt").is_err());
 
         assert_eq!(
-            validate_and_normalize_folder_key("  /team/archive  "),
+            validate_and_normalize_folder_key("/team/archive"),
             Ok("team/archive/".to_string())
+        );
+        assert_eq!(
+            validate_and_normalize_folder_key("  team/archive  "),
+            Ok("  team/archive  /".to_string())
         );
         assert_eq!(
             validate_and_normalize_folder_key("team/archive/"),
@@ -329,6 +371,13 @@ mod tests {
             Err("Folder path cannot be empty".to_string())
         );
         assert!(validate_and_normalize_folder_key("team/../escape").is_err());
+
+        // validate_bucket_name validates trimmed consistently
+        assert!(validate_bucket_name("  valid-bucket  ").is_ok());
+        assert!(validate_bucket_name(&format!("  {}  ", "a".repeat(63))).is_ok());
+        assert!(validate_bucket_name(&format!("  {}  ", "a".repeat(64))).is_err());
+        assert!(validate_bucket_name("  bad bucket  ").is_err());
+        assert!(validate_bucket_name("\nbucket").is_err());
     }
 
     #[test]

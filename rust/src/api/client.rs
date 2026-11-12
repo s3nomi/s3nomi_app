@@ -3,9 +3,9 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 use crate::s3_client::S3HttpClient;
 use crate::s3_utils::{
     committed_or_spooled_datamap, is_committed_datamap as s3_is_committed_datamap,
-    normalize_folder_prefix as s3_normalize_folder_prefix, normalize_listing_prefix,
-    normalize_manifest_datamap as s3_normalize_manifest_datamap, normalize_object_key,
-    sanitize_download_filename, validate_and_normalize_folder_key,
+    is_empty_or_slash_only_key, normalize_folder_prefix as s3_normalize_folder_prefix,
+    normalize_listing_prefix, normalize_manifest_datamap as s3_normalize_manifest_datamap,
+    normalize_object_key, sanitize_download_filename, validate_and_normalize_folder_key,
     validate_and_normalize_object_key, SPOOLED_DATAMAP,
 };
 
@@ -2968,7 +2968,7 @@ impl S3nomiSession {
         overwrite: bool,
     ) -> Result<String, String> {
         let trimmed_key = normalize_object_key(&key);
-        if trimmed_key.is_empty() {
+        if is_empty_or_slash_only_key(trimmed_key) {
             return Err("Object key cannot be empty".to_string());
         }
         if trimmed_key.ends_with('/') {
@@ -3129,7 +3129,7 @@ impl S3nomiSession {
 
     pub fn download_object_to_payload(&self, key: String) -> Result<crate::api::payload::S3nomiPayload, String> {
         let trimmed_key = normalize_object_key(&key);
-        if trimmed_key.is_empty() {
+        if is_empty_or_slash_only_key(trimmed_key) {
             return Err("Object key cannot be empty".to_string());
         }
         if trimmed_key.ends_with('/') {
@@ -3171,7 +3171,7 @@ impl S3nomiSession {
 
     pub fn download_object_to_downloads_folder(&self, key: String) -> Result<String, String> {
         let trimmed_key = normalize_object_key(&key);
-        if trimmed_key.is_empty() {
+        if is_empty_or_slash_only_key(trimmed_key) {
             return Err("Object key cannot be empty".to_string());
         }
         if trimmed_key.ends_with('/') {
@@ -3224,7 +3224,7 @@ impl S3nomiSession {
     #[flutter_rust_bridge::frb(ignore)]
     pub fn add_object_in_bucket(&self, mut item: ObjectMetadata, bucket: Option<String>) {
         item.key = normalize_object_key(&item.key).to_string();
-        if item.key.is_empty() {
+        if is_empty_or_slash_only_key(&item.key) {
             return;
         }
         let mut inner = self.write_inner();
@@ -3304,7 +3304,7 @@ impl S3nomiSession {
                 .objects_in_bucket(&target_bucket)
                 .map(|objs| objs.iter().any(|o| o.key == clean_key))
                 .unwrap_or(false);
-            if clean_key.is_empty() || !exists {
+            if is_empty_or_slash_only_key(&clean_key) || !exists {
                 return Ok(false);
             }
             (http_client, target_bucket)
@@ -3834,7 +3834,7 @@ impl S3nomiSession {
         {
             for k in &keys {
                 let clean_k = normalize_object_key(k);
-                if !clean_k.is_empty() {
+                if !is_empty_or_slash_only_key(clean_k) {
                     http_client.delete_object(&current_bucket, clean_k)?;
                 }
             }
@@ -3864,7 +3864,7 @@ impl S3nomiSession {
                         match keys_ref.get(i) {
                             Some(k) => {
                                 let clean_k = normalize_object_key(k);
-                                if !clean_k.is_empty() {
+                                if !is_empty_or_slash_only_key(clean_k) {
                                     if let Err(e) = client_ref.delete_object(bucket_ref, clean_k) {
                                         let mut guard = err_ref.lock().unwrap_or_else(|e| e.into_inner());
                                         if guard.is_none() {
@@ -3902,7 +3902,7 @@ impl S3nomiSession {
         let key_set: std::collections::HashSet<String> = keys
             .into_iter()
             .map(|k| normalize_object_key(&k).to_string())
-            .filter(|k| !k.is_empty())
+            .filter(|k| !is_empty_or_slash_only_key(k))
             .collect();
         let mut inner = self.write_inner();
         let target_bucket = inner.resolve_target_bucket(bucket);
@@ -3993,7 +3993,7 @@ impl S3nomiSession {
             http_client.list_objects_paged(&target_bucket, &clean, |page| {
                 for rec in page {
                     let k = normalize_object_key(&rec.key).to_string();
-                    if !k.is_empty() && k.starts_with(&clean) {
+                    if !is_empty_or_slash_only_key(&k) && k.starts_with(&clean) {
                         key_set.insert(k);
                     }
                 }
@@ -5864,11 +5864,15 @@ mod tests {
         assert_eq!(s2.current_bucket(), "updated-bucket");
         assert_eq!(s2.get_config().bucket, "updated-bucket");
 
-        // upload_payload strips leading slashes and trims whitespace
+        // upload_payload strips leading slashes while preserving valid spaces in S3 object keys
         let created = session
-            .upload_payload("  ///dir/item.bin  ".into(), &payload)
-            .expect("upload_payload should strip leading slashes and trim whitespace");
+            .upload_payload("///dir/item.bin".into(), &payload)
+            .expect("upload_payload should strip leading slashes");
         assert_eq!(created.key, "dir/item.bin");
+        let created_spaced = session
+            .upload_payload("///  dir/item.bin  ".into(), &payload)
+            .expect("upload_payload should preserve leading and trailing spaces after leading slashes");
+        assert_eq!(created_spaced.key, "  dir/item.bin  ");
 
         // parse_metrics_response supports Prometheus labels, float format, and trailing timestamps
         let prom_body = r#"
@@ -5906,7 +5910,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         norm_cfg.bucket = "norm-bucket".into();
         let mut session = S3nomiSession::new(norm_cfg);
         session.add_object(ObjectMetadata {
-            key: "  ///docs/readme.txt  ".into(),
+            key: "///docs/readme.txt".into(),
             size_bytes: 12,
             last_modified_epoch_ms: 1000,
             data_map: "autonomi://{\"chunks\":[\"norm\"]}".into(),
@@ -5941,16 +5945,16 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         // Leading slashes in download_object_to_payload match the normalized key in self.objects
         // (and fail at the unconfigured gateway step rather than 'not found in bucket')
         let dl_err = session
-            .download_object_to_payload("  /docs/readme.txt  ".into())
+            .download_object_to_payload("/docs/readme.txt".into())
             .unwrap_err();
         assert!(
             dl_err.contains("Not connected to an S3nomi gateway"),
             "Expected gateway error after matching normalized key, got: {dl_err}"
         );
 
-        // remove_local_objects normalizes leading slashes and whitespace
+        // remove_local_objects normalizes leading slashes
         assert_eq!(
-            session.remove_local_objects(vec!["  //docs/readme.txt  ".into()]),
+            session.remove_local_objects(vec!["//docs/readme.txt".into()]),
             1
         );
         assert!(session.list_objects().is_empty());
@@ -6081,7 +6085,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             ],
             objects: vec![
                 ObjectMetadata {
-                    key: "  ///folder/file.txt  ".into(),
+                    key: "///folder/file.txt".into(),
                     size_bytes: 42,
                     last_modified_epoch_ms: 100,
                     data_map: "spooled".into(),
@@ -6099,7 +6103,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             ],
             objects_listed: true,
             datamap_updates: vec![ObjectMetadata {
-                key: "  /folder/file.txt  ".into(),
+                key: "/folder/file.txt".into(),
                 size_bytes: 42,
                 last_modified_epoch_ms: 100,
                 data_map: "autonomi://{\"chunks\":[\"confirmed\"]}".into(),
@@ -6120,7 +6124,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         empty_bucket_session.begin_object_sync();
         empty_bucket_session.apply_object_page(vec![
             ObjectMetadata {
-                key: "  /folder/file.txt  ".into(),
+                key: "/folder/file.txt".into(),
                 size_bytes: 84,
                 last_modified_epoch_ms: 200,
                 data_map: "autonomi://{\"chunks\":[\"confirmed2\"]}".into(),
@@ -10437,6 +10441,221 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         assert!(session.select_bucket("bucket-main".into()));
         assert!(session.delete_bucket("bucket-temp".into()).unwrap());
         assert_eq!(session.get_quota_info().pending_uploads, 0);
+    }
+
+    #[test]
+    fn test_object_keys_and_folders_preserve_leading_and_trailing_spaces_without_collision() {
+        use std::collections::HashMap;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let request_log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let log_clone = Arc::clone(&request_log);
+        let store: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
+        let store_clone = Arc::clone(&store);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = vec![0u8; 16384];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("").to_string();
+                log_clone.lock().unwrap().push(first_line.clone());
+
+                let parts: Vec<&str> = first_line.split_whitespace().collect();
+                let method = parts.first().copied().unwrap_or("");
+                let target = parts.get(1).copied().unwrap_or("");
+
+                if method == "PUT" {
+                    let body = if let Some(idx) = buf[..n].windows(4).position(|w| w == b"\r\n\r\n") {
+                        buf[idx + 4..n].to_vec()
+                    } else {
+                        Vec::new()
+                    };
+                    let path_only = target.split('?').next().unwrap_or(target).to_string();
+                    store_clone.lock().unwrap().insert(path_only, body);
+                    let resp = "HTTP/1.1 200 OK\r\nETag: \"etag-space\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes());
+                } else if method == "GET" && target.starts_with("/_s3nomi/manifest/space-bucket") {
+                    let manifest_json = br#"[
+                        {"key":"report.txt","size":60,"etag":"\"e1\"","datamap":"{\"chunks\":[\"dm_exact\"]}","batch_offset":0,"file_length":60},
+                        {"key":" report.txt","size":61,"etag":"\"e2\"","datamap":"{\"chunks\":[\"dm_leading\"]}","batch_offset":0,"file_length":61},
+                        {"key":"report.txt ","size":62,"etag":"\"e3\"","datamap":"{\"chunks\":[\"dm_trailing\"]}","batch_offset":0,"file_length":62},
+                        {"key":" report.txt ","size":63,"etag":"\"e4\"","datamap":"{\"chunks\":[\"dm_both\"]}","batch_offset":0,"file_length":63}
+                    ]"#;
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        manifest_json.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(manifest_json);
+                } else if method == "GET" && target.starts_with("/space-bucket?") {
+                    // ListObjectsV2 for delete_folder(" spaced folder ")
+                    let xml = if target.contains("prefix=%20spaced%20folder%20%2F") {
+                        r#"<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key> spaced folder /</Key><Size>0</Size></Contents><Contents><Key> spaced folder / item.bin </Key><Size>12</Size></Contents></ListBucketResult>"#
+                    } else {
+                        r#"<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>"#
+                    };
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        xml.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(xml.as_bytes());
+                } else if method == "GET" {
+                    let path_only = target.split('?').next().unwrap_or(target);
+                    if let Some(body) = store_clone.lock().unwrap().get(path_only).cloned() {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes());
+                        let _ = stream.write_all(&body);
+                    } else {
+                        let err = b"<Error><Code>NoSuchKey</Code></Error>";
+                        let header = format!(
+                            "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            err.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes());
+                        let _ = stream.write_all(err);
+                    }
+                } else if method == "DELETE" {
+                    let path_only = target.split('?').next().unwrap_or(target);
+                    store_clone.lock().unwrap().remove(path_only);
+                    let resp = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+                let _ = stream.flush();
+            }
+        });
+
+        let mut session = S3nomiSession::new(ConnectionConfig {
+            endpoint: format!("http://{addr}"),
+            tenant: "t-space".into(),
+            bucket: "space-bucket".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: "SpacePreservationVault!2026".into(),
+        });
+
+        // 1. Upload 4 distinct keys that differ only by leading/trailing spaces (plus optional leading '/')
+        session
+            .upload_object("report.txt".into(), b"payload-exact".to_vec())
+            .unwrap();
+        session
+            .upload_object(" report.txt".into(), b"payload-leading".to_vec())
+            .unwrap();
+        session
+            .upload_object("report.txt ".into(), b"payload-trailing".to_vec())
+            .unwrap();
+        session
+            .upload_object("/// report.txt ".into(), b"payload-both".to_vec())
+            .unwrap();
+
+        assert_eq!(session.list_objects().len(), 4);
+
+        // 2. Poll manifest and verify each spaced key receives its own distinct datamap
+        let updated = session.update_pending_datamaps().unwrap();
+        assert_eq!(updated, 4);
+        let objs = session.list_objects();
+        assert_eq!(
+            objs.iter().find(|o| o.key == "report.txt").unwrap().data_map,
+            "autonomi://{\"chunks\":[\"dm_exact\"]}"
+        );
+        assert_eq!(
+            objs.iter().find(|o| o.key == " report.txt").unwrap().data_map,
+            "autonomi://{\"chunks\":[\"dm_leading\"]}"
+        );
+        assert_eq!(
+            objs.iter().find(|o| o.key == "report.txt ").unwrap().data_map,
+            "autonomi://{\"chunks\":[\"dm_trailing\"]}"
+        );
+        assert_eq!(
+            objs.iter().find(|o| o.key == " report.txt ").unwrap().data_map,
+            "autonomi://{\"chunks\":[\"dm_both\"]}"
+        );
+
+        // 3. Download each key and verify zero cross-key collision
+        assert_eq!(
+            session
+                .download_object_to_payload("report.txt".into())
+                .unwrap()
+                .into_bytes(),
+            b"payload-exact"
+        );
+        assert_eq!(
+            session
+                .download_object_to_payload(" report.txt".into())
+                .unwrap()
+                .into_bytes(),
+            b"payload-leading"
+        );
+        assert_eq!(
+            session
+                .download_object_to_payload("report.txt ".into())
+                .unwrap()
+                .into_bytes(),
+            b"payload-trailing"
+        );
+        assert_eq!(
+            session
+                .download_object_to_payload(" report.txt ".into())
+                .unwrap()
+                .into_bytes(),
+            b"payload-both"
+        );
+
+        // 4. Deleting `" report.txt "` must ONLY delete `/space-bucket/%20report.txt%20`
+        //    and MUST NOT delete `"report.txt"`, `" report.txt"`, or `"report.txt "`.
+        assert!(session.remove_object(" report.txt ".into()).unwrap());
+        let remaining_keys: Vec<String> = session.list_objects().into_iter().map(|o| o.key).collect();
+        assert_eq!(remaining_keys.len(), 3);
+        assert!(remaining_keys.contains(&"report.txt".to_string()));
+        assert!(remaining_keys.contains(&" report.txt".to_string()));
+        assert!(remaining_keys.contains(&"report.txt ".to_string()));
+        assert!(!remaining_keys.contains(&" report.txt ".to_string()));
+
+        // `"report.txt"` is still intact on the server and downloadable!
+        assert_eq!(
+            session
+                .download_object_to_payload("report.txt".into())
+                .unwrap()
+                .into_bytes(),
+            b"payload-exact"
+        );
+
+        // 5. Folder creation and remote/local deletion preserve leading/trailing spaces in folder names
+        assert!(session.create_folder(" spaced folder /".into()).unwrap());
+        assert!(session.create_folder("spaced folder/".into()).unwrap());
+        let removed_local = session
+            .delete_folder(" spaced folder ".into())
+            .unwrap();
+        assert_eq!(removed_local, 1);
+        // Unspaced `"spaced folder/"` must remain untouched in local state!
+        assert!(session
+            .list_objects()
+            .iter()
+            .any(|o| o.key == "spaced folder/"));
+        assert!(!session
+            .list_objects()
+            .iter()
+            .any(|o| o.key.starts_with(" spaced folder /")));
+
+        let logged = request_log.lock().unwrap().clone();
+        assert!(logged.iter().any(|l| l.starts_with("PUT /space-bucket/report.txt ")));
+        assert!(logged.iter().any(|l| l.starts_with("PUT /space-bucket/%20report.txt ")));
+        assert!(logged.iter().any(|l| l.starts_with("PUT /space-bucket/report.txt%20 ")));
+        assert!(logged.iter().any(|l| l.starts_with("PUT /space-bucket/%20report.txt%20 ")));
+        assert!(logged.iter().any(|l| l.starts_with("DELETE /space-bucket/%20report.txt%20 ")));
+        assert!(!logged.iter().any(|l| l.starts_with("DELETE /space-bucket/report.txt ")));
+        assert!(logged.iter().any(|l| l.starts_with("DELETE /space-bucket/%20spaced%20folder%20/%20item.bin%20 ")));
     }
 }
 

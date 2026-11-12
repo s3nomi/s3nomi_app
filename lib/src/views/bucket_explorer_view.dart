@@ -726,8 +726,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   Future<void> _deleteFolder(String folderPrefix) async {
-    final clean = folderPrefix.trim();
-    if (clean.isEmpty) return;
+    final clean = folderPrefix.replaceAll(RegExp(r'^/+'), '');
+    if (clean.replaceAll('/', '').trim().isEmpty) return;
     final normalizedPrefix = clean.endsWith('/') ? clean : '$clean/';
 
     if (_deletingFolders.any((d) => d.key == normalizedPrefix)) {
@@ -1761,7 +1761,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   Future<void> _downloadFolder(String folderPrefix) async {
-    final normalizedPrefix = folderPrefix.endsWith('/') ? folderPrefix : '$folderPrefix/';
+    final cleanPrefix = folderPrefix.replaceAll(RegExp(r'^/+'), '');
+    final normalizedPrefix = cleanPrefix.endsWith('/') ? cleanPrefix : '$cleanPrefix/';
     final initialBucket = widget.session.currentBucket();
 
     // Prevent concurrent duplicate downloads of the same remote folder.
@@ -1780,8 +1781,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         return;
       }
 
-      final segments = normalizedPrefix.split('/').where((s) => s.isNotEmpty).toList();
-      final folderDirName = segments.isNotEmpty ? segments.last : 'downloaded_folder';
+      final segments = normalizedPrefix.split('/').where((s) => s.trim().isNotEmpty).toList();
+      final folderDirName = segments.isNotEmpty ? segments.last.trim() : 'downloaded_folder';
 
       var targetBaseDirPath =
           folderDirName.isNotEmpty ? '$selectedDirectory/$folderDirName' : selectedDirectory;

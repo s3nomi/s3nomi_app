@@ -301,7 +301,7 @@ class _UploadDialogState extends State<UploadDialog> {
     }
 
     final rawKey = _keyCtrl.text;
-    final key = rawKey.trim();
+    final key = rawKey.replaceFirst(RegExp(r'^/+'), '');
     try {
       validateObjectKey(key: rawKey);
       validateObjectKey(key: key);

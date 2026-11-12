@@ -1078,7 +1078,7 @@ void main() {
           req.response.statusCode = 200;
           req.response.headers.contentType = ContentType.json;
           req.response.write(
-            '[{"key":"  ///shared_dir/sub/file name.bin  ","size":48,"etag":"\\"etag-m\\"","datamap":"{\\"chunks\\":[\\"c_shared\\"]}","batch_offset":32,"file_length":48}]',
+            '[{"key":"///shared_dir/sub/file name.bin  ","size":48,"etag":"\\"etag-m\\"","datamap":"{\\"chunks\\":[\\"c_shared\\"]}","batch_offset":32,"file_length":48}]',
           );
           await req.response.close();
         } else if (req.method == 'GET') {
@@ -1112,26 +1112,26 @@ void main() {
       );
       expect(session.currentBucket(), equals('vault_shared'));
 
-      // 1. Folder creation normalizes surrounding whitespace, leading slashes, and trailing slash
-      expect(await session.createFolder(folderPath: '  ///shared_dir/sub  '), isTrue);
+      // 1. Folder creation normalizes leading slashes and trailing slash while preserving valid spaces
+      expect(await session.createFolder(folderPath: '///shared_dir/sub'), isTrue);
       expect(recordedRequests.last, equals('PUT /vault_shared/shared_dir/sub/'));
       expect(
         session.listObjects().any((o) => o.key == 'shared_dir/sub/' && o.dataMap == 'spooled'),
         isTrue,
       );
 
-      // 2. Upload normalizes leading slashes/whitespace and RFC 3986 URI-encodes spaces in request path
+      // 2. Upload normalizes leading slashes, preserves trailing spaces, and RFC 3986 URI-encodes spaces in request path
       final pt = Uint8List.fromList([10, 20, 30, 40]);
       final uploaded = await session.uploadPayloadMode(
-        key: '  ///shared_dir/sub/file name.bin  ',
+        key: '///shared_dir/sub/file name.bin  ',
         payload: S3NomiPayload(data: pt),
         isSync: false,
       );
-      expect(uploaded.key, equals('shared_dir/sub/file name.bin'));
+      expect(uploaded.key, equals('shared_dir/sub/file name.bin  '));
       expect(uploaded.dataMap, equals('spooled'));
       expect(
         recordedRequests.last,
-        equals('PUT /vault_shared/shared_dir/sub/file%20name.bin'),
+        equals('PUT /vault_shared/shared_dir/sub/file%20name.bin%20%20'),
       );
 
       // 3. Listing prefix normalization treats "/" as root and strips leading slashes on nested prefixes
@@ -1141,23 +1141,23 @@ void main() {
 
       final subListing = session.listFoldersAndFiles(prefix: '///shared_dir/sub/');
       expect(subListing.currentPrefix, equals('shared_dir/sub/'));
-      expect(subListing.files.map((f) => f.key).toList(), equals(['shared_dir/sub/file name.bin']));
+      expect(subListing.files.map((f) => f.key).toList(), equals(['shared_dir/sub/file name.bin  ']));
 
       // 4. Manifest polling normalizes raw JSON datamap to canonical autonomi:// URI and matches normalized keys
       final updates = await session.fetchPendingDatamaps();
       expect(updates.length, equals(1));
-      expect(updates.first.key, equals('shared_dir/sub/file name.bin'));
+      expect(updates.first.key, equals('shared_dir/sub/file name.bin  '));
       expect(updates.first.dataMap, equals('autonomi://{"chunks":["c_shared"]}'));
       expect(session.applyDatamapUpdates(updates: updates), equals(BigInt.one));
 
-      // 5. Download normalizes leading slashes/whitespace on requested key and decrypts roundtrip
+      // 5. Download normalizes leading slashes on requested key (preserving trailing spaces) and decrypts roundtrip
       final downloaded = await session.downloadObjectToPayload(
-        key: '  ///shared_dir/sub/file name.bin  ',
+        key: '///shared_dir/sub/file name.bin  ',
       );
       expect(downloaded.intoBytes(), equals(pt));
 
       // 6. Folder deletion normalizes prefix and deletes all matching remote objects
-      final deletedCount = await session.deleteFolder(folderPrefix: '  ///shared_dir  ');
+      final deletedCount = await session.deleteFolder(folderPrefix: '///shared_dir');
       expect(deletedCount, equals(BigInt.from(2)));
       expect(session.listObjects(), isEmpty);
 
@@ -1753,6 +1753,78 @@ void main() {
         expect(session.getQuotaInfo().pendingUploads, equals(BigInt.one));
         expect(await session.deleteBucket(name: 'temp-vault'), isTrue);
         expect(session.getQuotaInfo().pendingUploads, equals(BigInt.zero));
+      },
+    );
+
+    test(
+      'object keys and folder prefixes preserve leading and trailing spaces without colliding with trimmed keys',
+      () async {
+        final store = <String, List<int>>{};
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+
+        server.listen((HttpRequest req) async {
+          final bodyBytes = await req.fold<List<int>>(
+            <int>[],
+            (prev, chunk) => prev..addAll(chunk),
+          );
+          final rawPath = req.requestedUri.path;
+          if (req.method == 'PUT') {
+            store[rawPath] = bodyBytes;
+            req.response.statusCode = 200;
+            req.response.headers.set('etag', '"etag-space"');
+            await req.response.close();
+          } else if (req.method == 'GET' && store.containsKey(rawPath)) {
+            final payload = store[rawPath]!;
+            req.response.statusCode = 200;
+            req.response.contentLength = payload.length;
+            req.response.add(payload);
+            await req.response.close();
+          } else if (req.method == 'DELETE') {
+            store.remove(rawPath);
+            req.response.statusCode = 204;
+            await req.response.close();
+          } else {
+            req.response.statusCode = 404;
+            await req.response.close();
+          }
+        });
+
+        final session = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: 'http://127.0.0.1:${server.port}',
+            tenant: 'space-tenant',
+            bucket: 'space-vault',
+            accessKey: 'AKIA_SPACE',
+            secretKey: 'SECRET_SPACE',
+            passphrase: 'SpacePreservationVault!2026',
+          ),
+        );
+
+        await session.uploadObject(
+          key: 'report.txt',
+          rawBytes: utf8.encode('exact-report'),
+        );
+        await session.uploadObject(
+          key: ' report.txt ',
+          rawBytes: utf8.encode('spaced-report'),
+        );
+        expect(session.listObjects().length, equals(2));
+
+        // Both keys decrypt to their own distinct payloads.
+        final decExact = await session.downloadObjectToPayload(key: 'report.txt');
+        final decSpaced = await session.downloadObjectToPayload(key: ' report.txt ');
+        expect(utf8.decode(decExact.intoBytes()), equals('exact-report'));
+        expect(utf8.decode(decSpaced.intoBytes()), equals('spaced-report'));
+
+        // Deleting `' report.txt '` must NOT delete `'report.txt'`.
+        expect(await session.removeObject(key: ' report.txt '), isTrue);
+        expect(
+          session.listObjects().map((o) => o.key).toList(),
+          equals(['report.txt']),
+        );
+        final decExactAfter = await session.downloadObjectToPayload(key: 'report.txt');
+        expect(utf8.decode(decExactAfter.intoBytes()), equals('exact-report'));
       },
     );
   });

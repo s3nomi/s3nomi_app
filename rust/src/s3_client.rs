@@ -11,9 +11,10 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 pub use crate::s3_utils::{
-    bucket_list_path, bucket_manifest_path, hex_encode, normalize_bucket_name, normalize_etag,
-    normalize_object_key, object_path, resolve_put_response_datamap, sha256_hex, uri_encode,
-    validate_bucket_name, validate_object_key, SPOOLED_DATAMAP,
+    bucket_list_path, bucket_manifest_path, hex_encode, is_empty_or_slash_only_key,
+    normalize_bucket_name, normalize_etag, normalize_object_key, object_path,
+    resolve_put_response_datamap, sha256_hex, uri_encode, validate_bucket_name,
+    validate_object_key, SPOOLED_DATAMAP,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1834,7 +1835,7 @@ impl S3HttpClient {
         self.list_objects_paged(bucket, "", |page| {
             for rec in page {
                 let k = normalize_object_key(&rec.key).to_string();
-                if !k.is_empty() {
+                if !is_empty_or_slash_only_key(&k) {
                     key_set.insert(k);
                 }
             }
@@ -1842,7 +1843,7 @@ impl S3HttpClient {
         })?;
         for k in extra_keys {
             let clean = normalize_object_key(k).to_string();
-            if !clean.is_empty() {
+            if !is_empty_or_slash_only_key(&clean) {
                 key_set.insert(clean);
             }
         }

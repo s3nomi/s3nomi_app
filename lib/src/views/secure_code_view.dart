@@ -134,8 +134,8 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     if (candidatePath == null || candidatePath.trim().isEmpty) {
       return false;
     }
-    final clean = candidatePath.trim().replaceAll(RegExp(r'^/+'), '');
-    if (clean.isEmpty) return false;
+    final clean = candidatePath.replaceAll(RegExp(r'^/+'), '');
+    if (clean.trim().isEmpty) return false;
     if (widget.customTitle != null) {
       return true;
     }
@@ -191,7 +191,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       }
       _isS3ObjectPreview = _detectS3ObjectPreview(widget.initialFilePath);
       if (_isS3ObjectPreview) {
-        _selectedFilePath = widget.initialFilePath!.trim().replaceAll(RegExp(r'^/+'), '');
+        _selectedFilePath = widget.initialFilePath!.replaceAll(RegExp(r'^/+'), '');
         _lineOffset = _sessionState.rememberedScrollOffsets['s3::$_selectedFilePath'] ?? 0;
       } else if (widget.initialFilePath != null) {
         _selectedFilePath = _resolveVaultFilePath(widget.initialFilePath!, _vaultFiles);
@@ -406,7 +406,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       _fontSize = _sessionState.rememberedFontSize.clamp(_minFontSize, _maxFontSize);
       _isS3ObjectPreview = _detectS3ObjectPreview(widget.initialFilePath);
       if (_isS3ObjectPreview) {
-        _selectedFilePath = widget.initialFilePath!.trim().replaceAll(RegExp(r'^/+'), '');
+        _selectedFilePath = widget.initialFilePath!.replaceAll(RegExp(r'^/+'), '');
         _lineOffset = _sessionState.rememberedScrollOffsets['s3::$_selectedFilePath'] ?? 0;
       } else {
         if (widget.initialFilePath != null) {

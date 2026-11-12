@@ -132,7 +132,7 @@ fn decrypt_vault_entry_bytes(
 pub fn decrypt_vault_file(path: &str) -> Result<Zeroizing<String>, String> {
     verify_runtime_integrity()?;
 
-    let normalized = crate::s3_utils::normalize_object_key(path);
+    let normalized = crate::s3_utils::normalize_object_key(path.trim());
     let entry = VAULT_FILES
         .iter()
         .find(|f| f.path == normalized)
