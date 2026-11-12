@@ -257,7 +257,7 @@ This document tracks all remaining bugs, `s3nomi` server alignment fixes, securi
   - **Impact:** Any file or folder uploaded while a gateway refresh is in flight vanishes from the UI as soon as pagination finishes.
   - **Fix:** In `upload_payload_internal`, `add_object`, and `create_folder` (`rust/src/api/client.rs`), if `self.sync_seen_keys` is `Some(ref mut seen)` and `self.sync_bucket == self.current_bucket`, insert the normalized key into `seen`; also wrap `self.objects.retain(...)` in `finish_object_sync` and `apply_gateway_snapshot` with `before_local`/`after_local` calls to `adjust_local_quota_delta`.
 
-- [ ] **7.3: Inconsistent `pending_uploads` Accounting Across Upload Overwrites, Folder Creation, Batch/Folder Deletes, and Bucket Deletes (`rust/src/api/client.rs:2405-2409, 2546-2585, 2780-2793, 3015, 3071-3099, 3163-3175, 3213-3223`)**
+- [x] **7.3: Inconsistent `pending_uploads` Accounting Across Upload Overwrites, Folder Creation, Batch/Folder Deletes, and Bucket Deletes (`rust/src/api/client.rs:2405-2409, 2546-2585, 2780-2793, 3015, 3071-3099, 3163-3175, 3213-3223`)** *(Resolved)*
   - **Root Cause:**
     1. In `upload_payload_internal` (`client.rs:2397-2409`), if an existing spooled object (`was_spooled == true`) is overwritten by a synchronous upload returning a committed `autonomi://` datamap, `self.pending_uploads` is not decremented.
     2. In `add_object` (`client.rs:2780-2793`) and `create_folder` (`client.rs:3071-3099`), uncommitted objects (`data_map == "spooled"`) are inserted or replaced in `self.objects` without updating `self.pending_uploads`.

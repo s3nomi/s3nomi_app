@@ -1621,5 +1621,139 @@ void main() {
         expect(workerSession.deriveVaultKey(), equals(rawKey));
       },
     );
+
+    test(
+      'pendingUploads accounting stays exact across overwrites, folder creation, batch/folder deletes, and bucket deletes',
+      () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+
+        server.listen((HttpRequest req) async {
+          await req.drain<void>();
+          final isSync = req.headers.value('x-s3nomi-sync') == 'true';
+          if (req.method == 'PUT') {
+            req.response.statusCode = 200;
+            req.response.headers.set('etag', '"etag-7-3"');
+            if (isSync) {
+              req.response.headers.set(
+                'x-amz-meta-datamap',
+                'autonomi://{"chunks":["sync-chunk-7-3"]}',
+              );
+            }
+            await req.response.close();
+          } else if (req.method == 'DELETE') {
+            req.response.statusCode = 204;
+            await req.response.close();
+          } else if (req.method == 'GET' &&
+              req.uri.queryParameters['list-type'] == '2') {
+            final xml =
+                '<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>';
+            req.response.statusCode = 200;
+            req.response.headers.contentType = ContentType('application', 'xml');
+            req.response.write(xml);
+            await req.response.close();
+          } else {
+            req.response.statusCode = 404;
+            await req.response.close();
+          }
+        });
+
+        final session = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: 'http://127.0.0.1:${server.port}',
+            tenant: 'pending-7-3-tenant',
+            bucket: 'pending-vault',
+            accessKey: 'AKIA_P73',
+            secretKey: 'SECRET_P73',
+            passphrase: 'PendingVaultPass!2026',
+          ),
+        );
+
+        // Restricted /metrics fallback (pending_uploads == None) tracks local uncommitted count.
+        expect(session.getQuotaInfo().pendingUploads, equals(BigInt.zero));
+        expect(await session.createFolder(folderPath: 'reports/'), isTrue);
+        expect(session.getQuotaInfo().pendingUploads, equals(BigInt.one));
+
+        // Seed baseline from /metrics (1 pending).
+        session.applyGatewaySnapshot(
+          snapshot: GatewaySnapshot(
+            buckets: const ['pending-vault'],
+            objects: const [],
+            objectsListed: false,
+            datamapUpdates: const [],
+            pendingUploads: BigInt.one,
+          ),
+        );
+
+        // Fast-mode upload adds 1 spooled object -> 2 pending.
+        final fastObj = await session.uploadObject(
+          key: 'reports/q1.bin',
+          rawBytes: const [1, 2, 3, 4],
+        );
+        expect(fastObj.dataMap, equals('spooled'));
+        expect(session.getQuotaInfo().pendingUploads, equals(BigInt.from(2)));
+
+        // Overwriting spooled `reports/q1.bin` via Sync Mode commits immediately -> 1 pending.
+        final syncObj = await session.uploadObjectSync(
+          key: 'reports/q1.bin',
+          rawBytes: const [5, 6, 7, 8, 9],
+        );
+        expect(syncObj.dataMap, startsWith('autonomi://'));
+        expect(session.getQuotaInfo().pendingUploads, equals(BigInt.one));
+
+        // Add two spooled objects via addObject -> 3 pending, then batch-remove one -> 2 pending.
+        session.addObject(
+          item: ObjectMetadata(
+            key: 'reports/q2.bin',
+            sizeBytes: BigInt.from(128),
+            lastModifiedEpochMs: 2000,
+            dataMap: 'spooled',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(128),
+          ),
+        );
+        session.addObject(
+          item: ObjectMetadata(
+            key: 'scratch.bin',
+            sizeBytes: BigInt.from(64),
+            lastModifiedEpochMs: 2100,
+            dataMap: 'spooled',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(64),
+          ),
+        );
+        expect(session.getQuotaInfo().pendingUploads, equals(BigInt.from(3)));
+
+        expect(
+          session.removeLocalObjects(keys: const ['scratch.bin']),
+          equals(BigInt.one),
+        );
+        expect(session.getQuotaInfo().pendingUploads, equals(BigInt.from(2)));
+
+        // Removing folder `reports/` removes `reports/` (spooled), `reports/q2.bin` (spooled),
+        // and `reports/q1.bin` (committed) -> 0 pending.
+        expect(
+          session.removeLocalFolder(folderPrefix: 'reports/'),
+          equals(BigInt.from(3)),
+        );
+        expect(session.getQuotaInfo().pendingUploads, equals(BigInt.zero));
+
+        // Deleting a bucket containing spooled objects decrements pendingUploads back to 0.
+        expect(await session.addBucket(name: 'temp-vault'), isTrue);
+        session.addObject(
+          item: ObjectMetadata(
+            key: 'temp.bin',
+            sizeBytes: BigInt.from(256),
+            lastModifiedEpochMs: 3000,
+            dataMap: 'spooled',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(256),
+          ),
+        );
+        expect(session.getQuotaInfo().pendingUploads, equals(BigInt.one));
+        expect(await session.deleteBucket(name: 'temp-vault'), isTrue);
+        expect(session.getQuotaInfo().pendingUploads, equals(BigInt.zero));
+      },
+    );
   });
 }

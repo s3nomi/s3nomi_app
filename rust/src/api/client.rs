@@ -1864,6 +1864,22 @@ impl S3nomiSessionInner {
         active_used.saturating_add(inactive_used)
     }
 
+    fn local_multi_bucket_pending_uploads(&self) -> u64 {
+        let active_pending = self
+            .objects
+            .iter()
+            .filter(|o| !S3nomiSession::is_committed_datamap(&o.data_map))
+            .count() as u64;
+        let inactive_pending = self
+            .bucket_objects
+            .iter()
+            .filter(|(b, _)| *b != &self.current_bucket)
+            .flat_map(|(_, objs)| objs.iter())
+            .filter(|o| !S3nomiSession::is_committed_datamap(&o.data_map))
+            .count() as u64;
+        active_pending.saturating_add(inactive_pending)
+    }
+
     fn adjust_local_quota_delta(&mut self, before_local: u64, after_local: u64) {
         if after_local > before_local {
             let added = after_local - before_local;
@@ -1880,6 +1896,20 @@ impl S3nomiSessionInner {
             }
             if let Some(monthly) = self.monthly_used_bytes {
                 self.monthly_used_bytes = Some(monthly.saturating_sub(removed));
+            }
+        }
+    }
+
+    fn adjust_local_pending_delta(&mut self, before_pending: u64, after_pending: u64) {
+        if after_pending > before_pending {
+            let added = after_pending - before_pending;
+            if let Some(pending) = self.pending_uploads {
+                self.pending_uploads = Some(pending.saturating_add(added));
+            }
+        } else if before_pending > after_pending {
+            let removed = before_pending - after_pending;
+            if let Some(pending) = self.pending_uploads {
+                self.pending_uploads = Some(pending.saturating_sub(removed));
             }
         }
     }
@@ -2589,6 +2619,7 @@ impl S3nomiSession {
     #[flutter_rust_bridge::frb(sync)]
     pub fn apply_datamap_updates(&self, updates: Vec<ObjectMetadata>) -> usize {
         let mut inner = self.write_inner();
+        let before_pending = inner.local_multi_bucket_pending_uploads();
         let current_bucket = inner.current_bucket.clone();
         let mut updated_count = 0;
         for upd in updates {
@@ -2600,7 +2631,6 @@ impl S3nomiSession {
                 {
                     continue;
                 }
-                let was_pending = !Self::is_committed_datamap(&obj.data_map);
                 obj.data_map = upd.data_map;
                 if upd.batch_offset > 0 {
                     obj.batch_offset = upd.batch_offset;
@@ -2613,15 +2643,12 @@ impl S3nomiSession {
                     inner
                         .overwritten_datamaps
                         .remove(&(current_bucket.clone(), clean_key));
-                    if was_pending {
-                        if let Some(pending) = inner.pending_uploads {
-                            inner.pending_uploads = Some(pending.saturating_sub(1));
-                        }
-                    }
                 }
                 updated_count += 1;
             }
         }
+        let after_pending = inner.local_multi_bucket_pending_uploads();
+        inner.adjust_local_pending_delta(before_pending, after_pending);
         updated_count
     }
 
@@ -2661,18 +2688,16 @@ impl S3nomiSession {
 
         let mut inner = self.write_inner();
         let before_local = inner.local_multi_bucket_used_bytes();
-        let (prev_committed_dm, was_spooled) = {
+        let before_pending = inner.local_multi_bucket_pending_uploads();
+        let prev_committed_dm = {
             let target_objects = inner.objects_in_bucket_mut(&target_bucket);
             let prev_committed_dm = target_objects
                 .iter()
                 .find(|o| o.key == meta.key && Self::is_committed_datamap(&o.data_map))
                 .map(|o| o.data_map.clone());
-            let was_spooled = target_objects
-                .iter()
-                .any(|o| o.key == meta.key && !Self::is_committed_datamap(&o.data_map));
             target_objects.retain(|o| o.key != meta.key);
             target_objects.push(meta.clone());
-            (prev_committed_dm, was_spooled)
+            prev_committed_dm
         };
         if Self::is_committed_datamap(&meta.data_map) {
             inner
@@ -2689,16 +2714,9 @@ impl S3nomiSession {
             }
         }
         let after_local = inner.local_multi_bucket_used_bytes();
+        let after_pending = inner.local_multi_bucket_pending_uploads();
         inner.adjust_local_quota_delta(before_local, after_local);
-        if meta.data_map == SPOOLED_DATAMAP && !was_spooled {
-            if let Some(pending) = inner.pending_uploads {
-                inner.pending_uploads = Some(pending.saturating_add(1));
-            }
-        } else if Self::is_committed_datamap(&meta.data_map) && was_spooled {
-            if let Some(pending) = inner.pending_uploads {
-                inner.pending_uploads = Some(pending.saturating_sub(1));
-            }
-        }
+        inner.adjust_local_pending_delta(before_pending, after_pending);
         Ok(meta)
     }
 
@@ -2918,6 +2936,7 @@ impl S3nomiSession {
         }
         if let Some(pos) = inner.buckets.iter().position(|b| b == trimmed) {
             let before_local = inner.local_multi_bucket_used_bytes();
+            let before_pending = inner.local_multi_bucket_pending_uploads();
             inner.deleted_buckets.insert(trimmed.to_string());
             inner.buckets.remove(pos);
             inner.bucket_objects.remove(trimmed);
@@ -2931,7 +2950,9 @@ impl S3nomiSession {
                 inner.config.bucket = inner.current_bucket.clone();
             }
             let after_local = inner.local_multi_bucket_used_bytes();
+            let after_pending = inner.local_multi_bucket_pending_uploads();
             inner.adjust_local_quota_delta(before_local, after_local);
+            inner.adjust_local_pending_delta(before_pending, after_pending);
             Ok(true)
         } else {
             Ok(false)
@@ -3231,6 +3252,7 @@ impl S3nomiSession {
         let item_key = item.key.clone();
         let item_committed = Self::is_committed_datamap(&item.data_map);
         let before_local = inner.local_multi_bucket_used_bytes();
+        let before_pending = inner.local_multi_bucket_pending_uploads();
         let mut prev_committed_dm = None;
         {
             let target_objects = inner.objects_in_bucket_mut(&target_bucket);
@@ -3258,7 +3280,9 @@ impl S3nomiSession {
             }
         }
         let after_local = inner.local_multi_bucket_used_bytes();
+        let after_pending = inner.local_multi_bucket_pending_uploads();
         inner.adjust_local_quota_delta(before_local, after_local);
+        inner.adjust_local_pending_delta(before_pending, after_pending);
     }
 
     pub fn remove_object(&self, key: String) -> Result<bool, String> {
@@ -3287,9 +3311,10 @@ impl S3nomiSession {
         };
         http_client.delete_object(&target_bucket, &clean_key)?;
         let mut inner = self.write_inner();
+        let before_local = inner.local_multi_bucket_used_bytes();
+        let before_pending = inner.local_multi_bucket_pending_uploads();
         let removed_opt = if inner.current_bucket == target_bucket {
             if let Some(pos) = inner.objects.iter().position(|o| o.key == clean_key) {
-                let before_local = inner.local_multi_bucket_used_bytes();
                 let removed = inner.objects.remove(pos);
                 inner
                     .overwritten_datamaps
@@ -3299,8 +3324,6 @@ impl S3nomiSession {
                         seen.remove(&clean_key);
                     }
                 }
-                let after_local = inner.local_multi_bucket_used_bytes();
-                inner.adjust_local_quota_delta(before_local, after_local);
                 Some(removed)
             } else {
                 None
@@ -3310,7 +3333,6 @@ impl S3nomiSession {
             .get(&target_bucket)
             .and_then(|objs| objs.iter().position(|o| o.key == clean_key))
         {
-            let before_local = inner.local_multi_bucket_used_bytes();
             let removed = inner
                 .bucket_objects
                 .get_mut(&target_bucket)
@@ -3323,19 +3345,16 @@ impl S3nomiSession {
                     seen.remove(&clean_key);
                 }
             }
-            let after_local = inner.local_multi_bucket_used_bytes();
-            inner.adjust_local_quota_delta(before_local, after_local);
             removed
         } else {
             None
         };
 
-        if let Some(removed) = removed_opt {
-            if !Self::is_committed_datamap(&removed.data_map) {
-                if let Some(pending) = inner.pending_uploads {
-                    inner.pending_uploads = Some(pending.saturating_sub(1));
-                }
-            }
+        if removed_opt.is_some() {
+            let after_local = inner.local_multi_bucket_used_bytes();
+            let after_pending = inner.local_multi_bucket_pending_uploads();
+            inner.adjust_local_quota_delta(before_local, after_local);
+            inner.adjust_local_pending_delta(before_pending, after_pending);
             Ok(true)
         } else {
             Ok(false)
@@ -3428,6 +3447,7 @@ impl S3nomiSession {
             // a failed/skipped listing must never wipe local state.
             if snapshot.objects_listed {
                 let before_local = inner.local_multi_bucket_used_bytes();
+                let before_pending = inner.local_multi_bucket_pending_uploads();
                 let remote_keys: std::collections::HashSet<&str> =
                     normalized_objects.iter().map(|o| o.key.as_str()).collect();
                 let active_bucket = inner.current_bucket.clone();
@@ -3436,7 +3456,11 @@ impl S3nomiSession {
                     .overwritten_datamaps
                     .retain(|(b, k), _| b != &active_bucket || remote_keys.contains(k.as_str()));
                 let after_local = inner.local_multi_bucket_used_bytes();
+                let after_pending = inner.local_multi_bucket_pending_uploads();
                 inner.adjust_local_quota_delta(before_local, after_local);
+                if snapshot.pending_uploads.is_none() {
+                    inner.adjust_local_pending_delta(before_pending, after_pending);
+                }
             }
 
             let active_bucket = inner.current_bucket.clone();
@@ -3651,12 +3675,15 @@ impl S3nomiSession {
             // Never prune if the active bucket changed mid-sync.
             if complete && sync_bucket == inner.current_bucket {
                 let before_local = inner.local_multi_bucket_used_bytes();
+                let before_pending = inner.local_multi_bucket_pending_uploads();
                 inner.objects.retain(|o| seen.contains(&o.key));
                 inner
                     .overwritten_datamaps
                     .retain(|(b, k), _| b != &sync_bucket || seen.contains(k));
                 let after_local = inner.local_multi_bucket_used_bytes();
+                let after_pending = inner.local_multi_bucket_pending_uploads();
                 inner.adjust_local_quota_delta(before_local, after_local);
+                inner.adjust_local_pending_delta(before_pending, after_pending);
             }
         }
         inner.objects.len()
@@ -3670,12 +3697,14 @@ impl S3nomiSession {
             .tenant_used_bytes
             .map(|u| u.max(local_used))
             .unwrap_or(local_used);
+        let local_pending = inner.local_multi_bucket_pending_uploads();
+        let total_pending = inner.pending_uploads.unwrap_or(local_pending);
         calculate_tenant_quota(
             total_used,
             inner.total_quota_bytes,
             inner.monthly_used_bytes.unwrap_or(0),
             inner.monthly_quota_bytes.unwrap_or(0),
-            inner.pending_uploads.unwrap_or(0),
+            total_pending,
         )
     }
 
@@ -3743,11 +3772,7 @@ impl S3nomiSession {
 
         let res =
             http_client.put_object_advanced(&target_bucket, &clean, bytes::Bytes::new(), false)?;
-        let data_map = if res.data_map.is_empty() {
-            SPOOLED_DATAMAP.to_string()
-        } else {
-            res.data_map
-        };
+        let data_map = committed_or_spooled_datamap(&res.data_map);
 
         let folder_marker = ObjectMetadata {
             key: clean.clone(),
@@ -3758,6 +3783,7 @@ impl S3nomiSession {
             file_length: 0,
         };
         let mut inner = self.write_inner();
+        let before_pending = inner.local_multi_bucket_pending_uploads();
         let target_objects = inner.objects_in_bucket_mut(&target_bucket);
         if !target_objects.iter().any(|o| o.key == clean) {
             target_objects.push(folder_marker);
@@ -3767,6 +3793,8 @@ impl S3nomiSession {
                 seen.insert(clean);
             }
         }
+        let after_pending = inner.local_multi_bucket_pending_uploads();
+        inner.adjust_local_pending_delta(before_pending, after_pending);
         Ok(true)
     }
 
@@ -3879,6 +3907,7 @@ impl S3nomiSession {
         let mut inner = self.write_inner();
         let target_bucket = inner.resolve_target_bucket(bucket);
         let before_local = inner.local_multi_bucket_used_bytes();
+        let before_pending = inner.local_multi_bucket_pending_uploads();
         let removed_count = if inner.current_bucket == target_bucket {
             let initial_len = inner.objects.len();
             inner.objects.retain(|o| !key_set.contains(&o.key));
@@ -3899,7 +3928,9 @@ impl S3nomiSession {
             }
         }
         let after_local = inner.local_multi_bucket_used_bytes();
+        let after_pending = inner.local_multi_bucket_pending_uploads();
         inner.adjust_local_quota_delta(before_local, after_local);
+        inner.adjust_local_pending_delta(before_pending, after_pending);
         removed_count
     }
 
@@ -3997,6 +4028,7 @@ impl S3nomiSession {
         let mut inner = self.write_inner();
         let target_bucket = inner.resolve_target_bucket(bucket);
         let before_local = inner.local_multi_bucket_used_bytes();
+        let before_pending = inner.local_multi_bucket_pending_uploads();
         let removed_count = if inner.current_bucket == target_bucket {
             let initial_len = inner.objects.len();
             inner.objects.retain(|o| !o.key.starts_with(&clean));
@@ -4017,7 +4049,9 @@ impl S3nomiSession {
             }
         }
         let after_local = inner.local_multi_bucket_used_bytes();
+        let after_pending = inner.local_multi_bucket_pending_uploads();
         inner.adjust_local_quota_delta(before_local, after_local);
+        inner.adjust_local_pending_delta(before_pending, after_pending);
         removed_count
     }
 }
@@ -7021,11 +7055,6 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             secret_key: "sk".into(),
             passphrase: "VaultPassphrase!Test".into(),
         });
-        session.apply_gateway_snapshot(GatewaySnapshot {
-            pending_uploads: Some(2),
-            ..GatewaySnapshot::default()
-        });
-
         session.add_object(ObjectMetadata {
             key: "spooled_keep.bin".into(),
             size_bytes: 256,
@@ -7041,6 +7070,10 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             data_map: "autonomi://{\"chunks\":[\"nested\"]}".into(),
             batch_offset: 0,
             file_length: 512,
+        });
+        session.apply_gateway_snapshot(GatewaySnapshot {
+            pending_uploads: Some(2),
+            ..GatewaySnapshot::default()
         });
 
         // 1. remove_object propagates gateway error and preserves local object & quota
@@ -9206,7 +9239,7 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         });
 
         session.apply_gateway_snapshot(GatewaySnapshot {
-            pending_uploads: Some(3),
+            pending_uploads: Some(0),
             ..GatewaySnapshot::default()
         });
 
@@ -9220,6 +9253,7 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
                 file_length: size,
             });
         }
+        assert_eq!(session.get_quota_info().pending_uploads, 3);
 
         // Start a sync and mutate the object vector before remove_object executes:
         // remove alpha.bin (shifting beta_target.bin from index 1 to 0 and gamma.bin to 1)
@@ -9252,6 +9286,7 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
             },
         ]);
         session.remove_local_objects(vec!["alpha.bin".into()]);
+        assert_eq!(session.get_quota_info().pending_uploads, 2);
 
         // Delete beta_target.bin by key (with leading slash normalization) and verify
         // gamma.bin and 00_prepended.bin are never touched.
@@ -9259,7 +9294,7 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         let remaining: Vec<String> = session.list_objects().into_iter().map(|o| o.key).collect();
         assert_eq!(remaining, vec!["gamma.bin", "00_prepended.bin"]);
         assert_eq!(session.get_quota_info().used_bytes, 350);
-        assert_eq!(session.get_quota_info().pending_uploads, 2);
+        assert_eq!(session.get_quota_info().pending_uploads, 1);
 
         // Finishing the active sync must not resurrect beta_target.bin because remove_object
         // also pruned it from sync_seen_keys.
@@ -9271,7 +9306,7 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         assert!(session.remove_object_by_key("gamma.bin".into()).unwrap());
         assert!(!session.remove_object_by_key("gamma.bin".into()).unwrap());
         assert_eq!(session.get_quota_info().used_bytes, 50);
-        assert_eq!(session.get_quota_info().pending_uploads, 1);
+        assert_eq!(session.get_quota_info().pending_uploads, 0);
 
         let paths = deleted_paths.lock().unwrap().clone();
         assert_eq!(
@@ -9612,7 +9647,7 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
             batch_offset: 0,
             file_length: 240,
         });
-        assert_eq!(session.get_quota_info().pending_uploads, 1);
+        assert_eq!(session.get_quota_info().pending_uploads, 2);
 
         // Phase 1 poll: manifest still returns old v1 committed records; neither spooled object
         // may be overwritten with the stale v1 datamap/offset/length.
@@ -9628,7 +9663,7 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         assert_eq!(rep_p1.batch_offset, 0);
         assert_eq!(fld_p1.data_map, "spooled");
         assert_eq!(fld_p1.size_bytes, 240);
-        assert_eq!(session.get_quota_info().pending_uploads, 1);
+        assert_eq!(session.get_quota_info().pending_uploads, 2);
 
         // Also verify apply_datamap_updates rejects an in-flight stale update captured before overwrite
         let stale_applied = session.apply_datamap_updates(vec![ObjectMetadata {
@@ -10181,6 +10216,227 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         keyed_session.update_config(diff_tenant_cfg);
         assert!(!keyed_session.has_vault_key());
         assert!(keyed_session.derive_vault_key().is_err());
+    }
+
+    #[test]
+    fn test_pending_uploads_accounting_across_overwrites_folders_batch_deletes_and_restricted_metrics() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first_line = String::new();
+                if reader.read_line(&mut first_line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let mut content_len: usize = 0;
+                let mut is_sync_put = false;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    let lower = line.to_ascii_lowercase();
+                    if let Some(rest) = lower.strip_prefix("content-length:") {
+                        content_len = rest.trim().parse().unwrap_or(0);
+                    }
+                    if lower.starts_with("x-s3nomi-sync:") && lower.contains("true") {
+                        is_sync_put = true;
+                    }
+                }
+                if content_len > 0 {
+                    let mut body_buf = vec![0u8; content_len];
+                    let _ = reader.read_exact(&mut body_buf);
+                }
+                let fl = first_line.trim();
+                if fl.starts_with("PUT /") {
+                    if is_sync_put {
+                        let resp = concat!(
+                            "HTTP/1.1 200 OK\r\n",
+                            "etag: \"sync-etag\"\r\n",
+                            "x-amz-meta-datamap: autonomi://{\"chunks\":[\"sync_commit_7_3\"]}\r\n",
+                            "Content-Length: 0\r\n",
+                            "Connection: close\r\n\r\n"
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    } else {
+                        let resp = "HTTP/1.1 200 OK\r\netag: \"fast-etag\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                } else if fl.starts_with("DELETE /") {
+                    let resp = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes());
+                } else if fl.starts_with("GET /") && fl.contains("list-type=2") {
+                    let xml = b"<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        xml.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(xml);
+                } else {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+                let _ = stream.flush();
+            }
+        });
+
+        let session = S3nomiSession::new(ConnectionConfig {
+            endpoint: format!("http://{addr}"),
+            tenant: "t-pending-7-3".into(),
+            bucket: "bucket-main".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: "PendingAccountingVault!2026".into(),
+        });
+
+        // Phase 1: Restricted /metrics mode (`pending_uploads == None`) derives pending count
+        // dynamically across all local state transitions and buckets.
+        assert_eq!(session.get_quota_info().pending_uploads, 0);
+
+        assert!(session.create_folder("docs/".into()).unwrap());
+        assert_eq!(session.get_quota_info().pending_uploads, 1);
+
+        session.add_object(ObjectMetadata {
+            key: "docs/a.bin".into(),
+            size_bytes: 120,
+            last_modified_epoch_ms: 1_000,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 120,
+        });
+        assert_eq!(session.get_quota_info().pending_uploads, 2);
+
+        // Phase 2: /metrics becomes available and reports authoritative baseline (2 pending).
+        session.apply_gateway_snapshot(GatewaySnapshot {
+            buckets: vec!["bucket-main".into()],
+            pending_uploads: Some(2),
+            ..GatewaySnapshot::default()
+        });
+        assert_eq!(session.get_quota_info().pending_uploads, 2);
+
+        // Fast-mode upload of `fast.bin` increments pending_uploads to 3.
+        let fast_meta = session
+            .upload_object("fast.bin".into(), vec![1, 2, 3, 4])
+            .unwrap();
+        assert_eq!(fast_meta.data_map, "spooled");
+        assert_eq!(session.get_quota_info().pending_uploads, 3);
+
+        // Overwriting existing spooled `fast.bin` via Sync Mode (`upload_object_sync`)
+        // commits immediately (`autonomi://...`) and MUST decrement pending_uploads back to 2.
+        let sync_meta = session
+            .upload_object_sync("fast.bin".into(), vec![5, 6, 7, 8, 9])
+            .unwrap();
+        assert!(sync_meta.data_map.starts_with("autonomi://"));
+        assert_eq!(session.get_quota_info().pending_uploads, 2);
+
+        // Overwriting committed `fast.bin` with a spooled `add_object` increments pending_uploads to 3;
+        // overwriting spooled with spooled leaves it at 3; overwriting spooled with committed decrements to 2.
+        session.add_object(ObjectMetadata {
+            key: "fast.bin".into(),
+            size_bytes: 200,
+            last_modified_epoch_ms: 2_000,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 200,
+        });
+        assert_eq!(session.get_quota_info().pending_uploads, 3);
+
+        session.add_object(ObjectMetadata {
+            key: "fast.bin".into(),
+            size_bytes: 250,
+            last_modified_epoch_ms: 2_500,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 250,
+        });
+        assert_eq!(session.get_quota_info().pending_uploads, 3);
+
+        session.add_object(ObjectMetadata {
+            key: "fast.bin".into(),
+            size_bytes: 250,
+            last_modified_epoch_ms: 3_000,
+            data_map: "autonomi://{\"chunks\":[\"manual_commit\"]}".into(),
+            batch_offset: 0,
+            file_length: 250,
+        });
+        assert_eq!(session.get_quota_info().pending_uploads, 2);
+
+        // Add batch spooled objects and verify `remove_local_objects` decrements pending_uploads.
+        session.add_object(ObjectMetadata {
+            key: "batch_1.bin".into(),
+            size_bytes: 64,
+            last_modified_epoch_ms: 3_100,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 64,
+        });
+        session.add_object(ObjectMetadata {
+            key: "batch_2.bin".into(),
+            size_bytes: 64,
+            last_modified_epoch_ms: 3_200,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 64,
+        });
+        assert_eq!(session.get_quota_info().pending_uploads, 4);
+
+        assert_eq!(
+            session.remove_local_objects(vec![
+                "batch_1.bin".into(),
+                "batch_2.bin".into(),
+                "fast.bin".into(), // committed object: removing it must not decrement pending_uploads
+            ]),
+            3
+        );
+        assert_eq!(session.get_quota_info().pending_uploads, 2);
+
+        // `remove_local_folder` (and `delete_folder`) removes `docs/` and `docs/a.bin` (both spooled),
+        // decrementing pending_uploads from 2 to 0.
+        assert_eq!(session.remove_local_folder("docs/".into()), 2);
+        assert_eq!(session.get_quota_info().pending_uploads, 0);
+
+        // `finish_object_sync(true)` pruning stale spooled objects must decrement pending_uploads.
+        session.add_object(ObjectMetadata {
+            key: "stale_spooled.bin".into(),
+            size_bytes: 512,
+            last_modified_epoch_ms: 4_000,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 512,
+        });
+        assert_eq!(session.get_quota_info().pending_uploads, 1);
+        session.begin_object_sync();
+        // Remote listing returns 0 objects, so `stale_spooled.bin` is pruned on finish.
+        assert_eq!(session.finish_object_sync(true), 0);
+        assert_eq!(session.get_quota_info().pending_uploads, 0);
+
+        // `delete_bucket` on a bucket containing uncommitted objects must decrement pending_uploads
+        // whether the deleted bucket is active or inactive.
+        assert!(session.add_bucket("bucket-temp".into()).unwrap());
+        assert_eq!(session.current_bucket(), "bucket-temp");
+        session.add_object(ObjectMetadata {
+            key: "temp_1.bin".into(),
+            size_bytes: 100,
+            last_modified_epoch_ms: 5_000,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 100,
+        });
+        assert!(session.create_folder("temp_dir/".into()).unwrap());
+        assert_eq!(session.get_quota_info().pending_uploads, 2);
+
+        // Switch back to `bucket-main` so `bucket-temp` is in `bucket_objects`, then delete `bucket-temp`.
+        assert!(session.select_bucket("bucket-main".into()));
+        assert!(session.delete_bucket("bucket-temp".into()).unwrap());
+        assert_eq!(session.get_quota_info().pending_uploads, 0);
     }
 }
 
