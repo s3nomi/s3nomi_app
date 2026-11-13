@@ -142,6 +142,68 @@ pub fn validate_bucket_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Validates a tenant identifier against `s3nomi-onboard` / `QuotaActor::onboard_subscriber_sync` rules
+/// and safe CLI/shell identifier constraints.
+pub fn validate_tenant_name(name: &str) -> Result<(), String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.len() > 63 {
+        return Err("Tenant name must be between 1 and 63 bytes long".to_string());
+    }
+    if trimmed == "__batch__" || trimmed == "__system__" || trimmed == "__autonomi_batch__" {
+        return Err(format!("Tenant name '{trimmed}' is reserved by S3nomi"));
+    }
+    if trimmed == "." || trimmed.contains("..") {
+        return Err("Tenant name cannot be '.' or contain '..'".to_string());
+    }
+    if trimmed.starts_with('-') {
+        return Err("Tenant name cannot start with a hyphen".to_string());
+    }
+    if name.chars().any(|c| c.is_control())
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(
+            "Tenant name may only contain ASCII alphanumeric characters, hyphens, underscores, or dots"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// Escapes special characters (`\`, `"`, `$`, `` ` ``) for safe interpolation inside double-quoted POSIX shell `export` statements.
+pub fn escape_shell_double_quoted(val: &str) -> String {
+    let mut out = String::with_capacity(val.len());
+    for c in val.chars() {
+        match c {
+            '\\' | '"' | '$' | '`' => {
+                out.push('\\');
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Unescapes a double-quoted POSIX shell value produced by `escape_shell_double_quoted`.
+pub fn unescape_shell_double_quoted(val: &str) -> String {
+    let mut out = String::with_capacity(val.len());
+    let mut chars = val.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(next) = chars.next() {
+                out.push(next);
+            } else {
+                out.push('\\');
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Validates an S3 object key against `s3nomi::gateway::validate_and_sanitize_s3_key`.
 pub fn validate_object_key(key: &str) -> Result<(), String> {
     if key.contains('\0') {
@@ -424,5 +486,26 @@ mod tests {
             "spooled"
         );
         assert_eq!(resolve_put_response_datamap(None, "file.bin", true), "");
+    }
+
+    #[test]
+    fn test_validate_tenant_name_and_shell_double_quoted_escaping() {
+        assert!(validate_tenant_name("dev-tenant").is_ok());
+        assert!(validate_tenant_name("tenant_01.prod").is_ok());
+        assert!(validate_tenant_name(&"a".repeat(63)).is_ok());
+
+        assert!(validate_tenant_name("").is_err());
+        assert!(validate_tenant_name("   ").is_err());
+        assert!(validate_tenant_name(&"a".repeat(64)).is_err());
+        assert!(validate_tenant_name("__system__").is_err());
+        assert!(validate_tenant_name("-leading-hyphen").is_err());
+        assert!(validate_tenant_name("bad\"$(id)\"").is_err());
+        assert!(validate_tenant_name("bad;rm -rf").is_err());
+        assert!(validate_tenant_name("bad/slash").is_err());
+
+        let raw = "secret\"with\\special$chars`and`quotes";
+        let escaped = escape_shell_double_quoted(raw);
+        assert_eq!(escaped, "secret\\\"with\\\\special\\$chars\\`and\\`quotes");
+        assert_eq!(unescape_shell_double_quoted(&escaped), raw);
     }
 }

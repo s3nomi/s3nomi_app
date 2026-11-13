@@ -144,6 +144,7 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(&manifest_dir).join("../../s3nomi"));
 
+    println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=S3NOMI_DIR");
     println!("cargo:rerun-if-env-changed=S3NOMI_ALLOW_FALLBACK_VAULT");
     println!("cargo:rerun-if-changed={}/src", s3nomi_dir.display());
@@ -241,6 +242,7 @@ fn main() {
 
     let mut used_nonces = std::collections::HashSet::new();
     for file_path in &files {
+        println!("cargo:rerun-if-changed={}", file_path.display());
         let rel_path = file_path
             .strip_prefix(&base_dir)
             .unwrap()

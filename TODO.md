@@ -585,5 +585,144 @@ This document tracks all remaining bugs, `s3nomi` server alignment fixes, securi
   - **Impact:** High cognitive load, merge conflicts, slow incremental compilation, and inconsistent shell behavior when updating bucket or navigation logic.
   - **Fix:** Split `rust/src/api/client.rs` into focused submodules (`config`, `local_server`, `metrics`, `session`, `transfers`, and externalized tests), extract transfer orchestration from `bucket_explorer_view.dart`, extract shared bucket-management/navigation controller logic across the three shells (using native Cupertino/Fluent bucket pickers), move shared test helpers into `test/test_helpers/` (re-exported by `integration_test/`), and delete `/home/jabell/Desktop/s3nomi_app/nots`.
 
+---
 
+## 17. RustSec Supply-Chain & Dependency Vulnerability Remediation (`cargo audit`)
+
+- [x] **17.1: TLS Stack Vulnerabilities in `rustls 0.23.45`, `rustls-webpki 0.103.15`, and `webpki-roots 1.0.9` (`rust/Cargo.lock`)** *(Resolved)*
+  - **Root Cause:** `reqwest 0.12.28` (`features = ["blocking", "rustls-tls"]` via `hyper-rustls 0.27.10` and `tokio-rustls 0.26.6`) locked vulnerable versions of the `rustls` TLS stack (`RUSTSEC-2026-0346`, `0347`, `0348`, `0349`, `0381`, `0382`) in `rust/Cargo.lock`.
+  - **Resolution:** Upgraded `rustls` (`0.23.45 -> 0.23.46`), `rustls-webpki` (`0.103.15 -> 0.103.17`), and `webpki-roots` (`1.0.9 -> 1.0.12`) in `rust/Cargo.lock`.
+
+- [x] **17.2: `tokio::io::unix::AsyncFd` I/O Safety Unsoundness Warning in `tokio 1.53.2` (`RUSTSEC-2026-0386`, `rust/Cargo.lock`)** *(Resolved)*
+  - **Root Cause:** `tokio 1.53.2` in `rust/Cargo.lock` triggered `RUSTSEC-2026-0386` (`tokio::io::unix::AsyncFd` unsound safe constructors).
+  - **Resolution:** Upgraded `tokio` from `1.53.2` to `1.54.1` in `rust/Cargo.lock`.
+
+- [x] **17.3: Unmaintained `ttf-parser 0.25.1` Transitive Dependency via `fontdue` (`RUSTSEC-2026-0192`, `rust/Cargo.toml`, `rust/src/drm/rasterizer.rs`)** *(Resolved)*
+  - **Root Cause:** `fontdue` depended on `ttf-parser 0.25.1` (`RUSTSEC-2026-0192` unmaintained).
+  - **Resolution:** Replaced `fontdue` with Google Fonts' `skrifa = "0.40"` and `ab_glyph_rasterizer = "0.1.8"` in `rust/Cargo.toml` and `rust/src/drm/rasterizer.rs`. Verified `cargo audit --deny warnings` passes with 0 vulnerabilities and 0 warnings across 231 dependencies.
+
+---
+
+## 18. Web / WASM Runtime, Browser Downloads, Folder Transfers & Chrome Test Harness Bugs
+
+- [x] **18.1: Stale Pre-Compiled Web/WASM Bundle (`web/pkg/*`) Retains Purged Backdoors and Outdated FFI Exports (`web/pkg/rust_lib_s3nomi_app_bg.wasm`, `web/pkg/rust_lib_s3nomi_app.js`)** *(Resolved)*
+  - **Root Cause:** `web/pkg/rust_lib_s3nomi_app_bg.wasm` and `web/pkg/rust_lib_s3nomi_app.js` had not been rebuilt since `e27f421`, leaving `wasm-ctl://`, `wasm-write://`, and `x-s3nomi-bad-sig` symbols in the pre-compiled `.wasm` binary.
+  - **Resolution:** Rebuilt `web/pkg/rust_lib_s3nomi_app_bg.wasm` and `web/pkg/rust_lib_s3nomi_app.js` via `flutter_rust_bridge_codegen build-web` and verified with `strings` that zero `wasm-ctl`, `wasm-write`, or `x-s3nomi-bad-sig` symbols remain.
+
+- [ ] **18.2: Web Integration Test Helpers Point to Dead Localhost Ports (`39100`, `39200`, `39300`, `9000`) With No Listening HTTP Server and No-Op Control Methods (`integration_test/test_helpers/mock_s3_server_web.dart:15-60`, `integration_test/test_helpers/mock_s3_timeout_server_web.dart:10-25`, `integration_test/test_helpers/s3nomi_fixture_web.dart:43-58`, `lib/src/utils/live_driver_walkthrough_web.dart:4-16`, `tool/drive_chrome.sh:26-45`)**
+  - **Root Cause:** When commit `ceb6fb9` removed the in-WASM `WASM_TEST_STATE` mock handler from `rust/src/s3_client.rs`, `MockS3Server` (`http://127.0.0.1:39100`), `MockS3TimeoutServer` (`http://127.0.0.1:39200`), `S3nomiTestFixture` (`http://127.0.0.1:39300`), and `startWalkthroughGateway` (`http://127.0.0.1:9000`) were left returning hardcoded localhost ports with no HTTP server listening on them. In addition, `start()`, `reset()`, `registerKey()`, and `setMode()` in `mock_s3_server_web.dart` and `mock_s3_timeout_server_web.dart` are empty no-ops `{}`, and `seedObject()` only calls `session.addObject(item: item)` locally without seeding any remote server.
+  - **Impact:** All 7 Chrome Web integration test suites in `tool/drive_chrome.sh` and `./tool/drive_chrome.sh walkthrough` fail on the first S3 HTTP request with `XHR network error (status 0)`, and server state resets, key registrations, object seeding, and timeout toggles are non-functional on Web.
+  - **Fix:** Start real host-side loopback HTTP mock/fixture servers (including CORS headers `Access-Control-Allow-Origin: *`, `Access-Control-Allow-Methods: GET, PUT, HEAD, DELETE, POST, OPTIONS`, `Access-Control-Allow-Headers: *`, and `Access-Control-Expose-Headers: etag, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length`) in `test_driver/integration_test.dart` / `tool/drive_chrome.sh`, and wire `mock_s3_server_web.dart` and `mock_s3_timeout_server_web.dart` to HTTP control endpoints on the test server outside production `rust/` code.
+
+- [ ] **18.3: Web Folder Uploads Completely Non-Functional End-to-End & Unzeroized `workerKeyCopy` in Web Upload Worker (`lib/src/views/bucket_explorer_view.dart:1158, 1194-1195, 1422-1423, 1750-1763, 3609`, `lib/src/utils/platform_io_web.dart:88-90`, `lib/src/utils/folder_transfer_workers_web.dart:8-16, 36-57, 68-91, 119-124, 217-222, 246, 323-325`, `lib/src/utils/folder_transfer_workers_io.dart:110-133, 259-264`)**
+  - **Root Cause:**
+    1. `localDirectoryExistsSync` and `localDirectoryExists` in `lib/src/utils/platform_io_web.dart:88-90` are hardcoded to return `false`, causing `_pickFolder` (`bucket_explorer_view.dart:1755`), `_uploadDirectoryRecursive` (`line 1158`), and drag-and-drop directory detection (`line 3609`) to immediately abort or misclassify dropped directories on Web.
+    2. `scanDirectoryWorker` (`folder_transfer_workers_web.dart:8-16`) is a stub that ignores `args.dirPath` and always returns empty `filePaths` and `fileKeys`.
+    3. `bucket_explorer_view.dart:1422-1423` disables `runDirectoryUploadIsolatePool` when `kIsWeb` is true (`(!isTestEnv && !kIsWeb) ? runDirectoryUploadIsolatePool : null`).
+    4. Both `_runUploadWorkerSlice` (`folder_transfer_workers_web.dart:119-124`) and the fallback loop in `bucket_explorer_view.dart:1563` call `session.uploadFileFromPathMode`, which invokes `S3nomiPayload::from_file` (`rust/src/api/payload.rs:589-593`) and unconditionally returns `Err("Direct host file system paths are not accessible in WebAssembly...")` on `wasm32`.
+    5. `directoryUploadWorkerEntryPoint` (`folder_transfer_workers_web.dart:246`) hardcodes `shouldStop: () => false`, `_runUploadWorkerSlice` (`lines 36-57, 323-325`) zeroes `workerKeyBytes` but leaves `workerKeyCopy` (`derivedKey`) unzeroed in the JS heap, and neither `folder_transfer_workers_io.dart:259-264` nor `folder_transfer_workers_web.dart:217-222` cancels `flushTimer` in the `catch` block before emitting `'fatal_error'`.
+  - **Impact:** Folder uploads on Web fail across all UI and worker code paths, `workerKeyCopy` remains unzeroed in JS memory, and a pending `flushTimer` can fire after a fatal worker error.
+  - **Fix:** Support in-memory file byte slices (`Uint8List` / `XFile` bytes) for Web folder uploads, call `session.uploadObjectMode` instead of `session.uploadFileFromPathMode` on Web, enable `runDirectoryUploadIsolatePool` on Web, wire `shouldStop`, zero `derivedKey` in `_runUploadWorkerSlice`, and cancel `flushTimer` in a `finally` block in both IO and Web workers.
+
+- [ ] **18.4: Web Browser Downloads Silently No-Op in FRB Web Workers, Prematurely Revoke Blob URLs Synchronously, and Ignore `triggerBrowserDownload` Return Value (`rust/src/api/client.rs:2112-2220, 3442-3489`, `lib/src/utils/platform_io_web.dart:27-60, 62-105`, `lib/src/views/bucket_explorer_view.dart:2007-2019, 2228-2235`)**
+  - **Root Cause:**
+    1. `download_object_to_path` and `download_object_to_downloads_folder` (`rust/src/api/client.rs:3442-3489`) are async FRB methods that execute inside `flutter_rust_bridge`'s Web Worker (`DedicatedWorkerGlobalScope`), where `global.document` is `undefined`. `trigger_wasm_browser_download` (`client.rs:2162-2218`) checks `if doc.is_object() && !doc.is_null() && !doc.is_undefined()`, silently skips creating/clicking the `<a download>` element inside a Web Worker, revokes the Blob URL, and returns `Ok(())`.
+    2. Both `triggerBrowserDownload` (`lib/src/utils/platform_io_web.dart:50-56`) and `trigger_wasm_browser_download` (`rust/src/api/client.rs:2195-2217`) invoke `URL.revokeObjectURL(objectUrl)` synchronously on the line immediately after `anchor.click()`, revoking the `blob:` URL before the browser's asynchronous download task starts reading the Blob.
+    3. `_downloadObject` (`bucket_explorer_view.dart:2017`) and `_downloadFolder` (`bucket_explorer_view.dart:2235`) ignore the `bool` return value of `triggerBrowserDownload(fileName, bytes)` and do not place `payload.dispose()` inside a `try/finally`, reporting download success even when `triggerBrowserDownload` returns `false`.
+    4. `writeLocalFileStringSync` / `writeLocalFileBytesSync` (`lib/src/utils/platform_io_web.dart:78-84`) call `triggerBrowserDownload(path, bytes)` while `localFileExistsSync` (`line 62`) returns `false` and `readLocalFileStringSync` / `readLocalFileBytesSync` (`lines 70-76`) throw `UnsupportedError`, breaking Web integration tests (`simple_test.dart`, `view_coverage_test.dart`, `error_handling_driver_test.dart`, `folder_upload_timeout_driver_test.dart`).
+  - **Impact:** Direct calls to `downloadObjectToPath` / `downloadObjectToDownloadsFolder` on Web silently discard downloads; `triggerBrowserDownload` races `anchor.click()` against synchronous `revokeObjectURL`; failed browser downloads show success snackbars; and staging test files on Web triggers unwanted browser downloads and `UnsupportedError` exceptions.
+  - **Fix:** Defer `URL.revokeObjectURL(objectUrl)` asynchronously (e.g., after a 30s delay), check the `bool` return value of `triggerBrowserDownload` in `_downloadObject` and `_downloadFolder` (throwing on `false` and disposing `payload` in `try/finally`), return an explicit error (or message the main window) when `trigger_wasm_browser_download` runs without `document`, and back `platform_io_web.dart` file helpers with a Dart-side in-memory store (and guard OS-only filesystem/symlink assertions in `integration_test/*.dart` with `if (!kIsWeb)`).
+
+- [ ] **18.5: Unchecked `js_sys::SharedArrayBuffer::new(4)` in `sleep_cancellable`, `web/mini-coi.js` Service Worker `204`/`4xx`/`5xx` Response Bugs, and Unrecovered Stale Lock in `tool/drive_chrome.sh` (`rust/src/s3_client.rs:59-76`, `web/mini-coi.js:25-35`, `tool/drive_chrome.sh:21-24, 57-68`)**
+  - **Root Cause:**
+    1. `sleep_cancellable` (`rust/src/s3_client.rs:59-74`) checks that `Atomics.wait` is a function in a worker, then calls `js_sys::SharedArrayBuffer::new(4)` directly without checking if `SharedArrayBuffer` is defined on `globalThis`, throwing `ReferenceError: SharedArrayBuffer is not defined` if `crossOriginIsolated` is `false`.
+    2. `web/mini-coi.js:25-35` passes a non-null `body` stream to `new Response(body, { status: 204, ... })` (which throws `TypeError` on `204 No Content` from S3 `DELETE`), returns early on `status > 399` without adding `Cross-Origin-Resource-Policy: cross-origin` (which can block `4xx`/`5xx` S3 error XML bodies under `require-corp`), and lacks a `.catch()` handler on `fetch(r)`.
+    3. `tool/drive_chrome.sh:21-24, 57-68` acquires `/tmp/s3nomi_drive_chrome.lock` via `mkdir` without recording `$$` or checking `kill -0`, leaving a stale lock on `SIGKILL` that stalls subsequent runs for 120 seconds.
+  - **Impact:** Retry backoff crashes WASM workers when `SharedArrayBuffer` is unavailable, `204`/`4xx`/`5xx` S3 responses can fail under `mini-coi.js`, and a killed `drive_chrome.sh` process blocks future runs for 2 minutes.
+  - **Fix:** Check `js_sys::Reflect::get(&global, &"SharedArrayBuffer".into())` before constructing `SharedArrayBuffer` in `s3_client.rs`, restrict `web/mini-coi.js` to same-origin navigation/asset requests (or pass `null` body for `204`/`205`/`304`), and write/check `$LOCK_DIR/pid` with `kill -0` in `tool/drive_chrome.sh`.
+
+---
+
+## 19. Rust Core, S3 Protocol, DRM Security & `s3nomi` Server Alignment Bugs
+
+- [x] **19.1: Anti-Debugging and Library Injection Checks (`verify_runtime_integrity`) Bypassed on S3 Object and Payload DRM Rendering (`rust/src/api/drm.rs`, `rust/src/drm/vault.rs`)** *(Resolved)*
+  - **Resolution:** Added `crate::drm::vault::verify_runtime_integrity()?;` at the start of `render_zeroizing_code_to_frame`, `render_drm_viewport_from_payload`, and `render_drm_viewport_from_s3_object_in_bucket` in `rust/src/api/drm.rs`.
+
+- [x] **19.2: `is_local_s3nomi_running` Health Check & `scripts/test_server.sh` Fail When `S3NOMI_METRICS_TOKEN` Is Configured (`rust/src/api/client.rs`, `scripts/test_server.sh`)** *(Resolved)*
+  - **Resolution:** Updated `is_local_s3nomi_running` in `rust/src/api/client.rs` (with multi-chunk TCP read loop) and `scripts/test_server.sh` to send `Authorization: Bearer <S3NOMI_METRICS_TOKEN>` when set and recognize `# Unauthorized: Invalid or missing metrics token` as a live `s3nomi` server.
+
+- [x] **19.3: `S3nomiPayload` Client-Side Entropy & Pre-Entropy Inspection Diverges from `s3nomi` Server Inspection (`rust/src/api/payload.rs`)** *(Resolved)*
+  - **Resolution:** Capped payload inspection at `MAX_INSPECTION_BYTES = 262_144` (256 KiB), ported encrypted container ciphertext extraction (`extract_encrypted_container_payload`: PDF, 7z, RAR4/RAR5, OLE2, ZIP/WinZip AES, PKCS#7/CMS, `age`) and comprehensive magic-header detection from `s3nomi/src/gateway/inspection.rs`, and removed the `self.encrypted` bypass.
+
+- [x] **19.4: SigV4 Host Header Mismatch When Endpoint Has an Explicit Default Port (`:80` / `:443`) (`rust/src/s3_client.rs`)** *(Resolved)*
+  - **Resolution:** Updated `sign_request_with_payload_hash` in `rust/src/s3_client.rs` to strip default `:80` (for `http://`) and `:443` (for `https://`) from the `host` header so SigV4 signatures match normalized HTTP/XHR `Host` headers.
+
+- [x] **19.5: Unvalidated/Unescaped `tenant` & `bucket` in `start_local_s3nomi_gateway` and Stale Credential Reuse Across Tenants (`rust/src/api/client.rs`, `rust/src/s3_utils.rs`, `scripts/test_server.sh`)** *(Resolved)*
+  - **Resolution:** Added `validate_tenant_name`, `escape_shell_double_quoted`, and `unescape_shell_double_quoted` in `rust/src/s3_utils.rs`; updated `start_local_s3nomi_gateway` to validate `tenant_clean`, re-run `s3nomi-onboard` when the requested tenant or bucket differs from `credentials.env`, and escape double-quoted exports in `credentials.env` and `scripts/test_server.sh`.
+
+- [x] **19.6: Streamed Object Sync (`sync_seen_keys`) State Corruption on Bucket Switch (`A -> B -> A`), Snapshot Apply, Concurrent Folder Creation, and Unconditional PUT/DELETE Retries (`rust/src/api/client.rs`, `rust/src/s3_client.rs`)** *(Resolved)*
+  - **Resolution:** Poisoned `sync_bucket` in `switch_active_bucket` when a sync is in flight so round-trip bucket switches (`A -> B -> A`) never prune `A` with an incomplete `seen` set; recorded snapshot keys in `sync_seen_keys` during `apply_gateway_snapshot`; delegated folder marker insertion in `create_folder_in_bucket` to `add_object_in_bucket` for atomic upsert; and guarded `put_object_advanced` and `delete_object` retry loops with `!self.is_cancelled() && (e.is_connect() || e.is_timeout() || e.is_request())`.
+
+- [x] **19.7: `rust/build.rs` Missing `cargo:rerun-if-changed` for Individual Vault Source Files & `build.rs` (`rust/build.rs`)** *(Resolved)*
+  - **Resolution:** Emitted `println!("cargo:rerun-if-changed=build.rs");` and per-file `println!("cargo:rerun-if-changed={}", file_path.display());` directives inside `rust/build.rs`.
+
+---
+
+## 20. Flutter UI, Shells, Concurrency, Memory Leaks, Accessibility & Localization Bugs
+
+- [ ] **20.1: `FluentShell` Unmounts `BucketExplorerView` on Tab Switch, DRM Preview, or Durability Inspection, Aborting Active Transfers & Resetting Explorer State (`lib/src/shells/fluent_shell.dart:182-297`, `lib/src/views/bucket_explorer_view.dart:350-389`)**
+  - **Root Cause:** Unlike `MaterialShell` and `CupertinoShell` (which keep `ConnectionView`, `BucketExplorerView`, `SecureCodeView`, and `DurabilityInspectorView` mounted inside a single persistent `IndexedStack`), `FluentShell` (`lib/src/shells/fluent_shell.dart:182-297`) passes each view as a separate `PaneItem.body`. When `NavigationPane.selected` changes (e.g., when previewing an object in `SecureCodeView` or switching tabs), `fluent_ui` unmounts the inactive `PaneItem.body`, triggering `_StorageExplorerViewState.dispose()` (`bucket_explorer_view.dart:350-389`), which calls `widget.session.cancelActiveTransfers()` and resets `_currentPrefix` to root.
+  - **Impact:** On Windows / Fluent Design System, previewing any object in DRM Code Vault or switching tabs immediately aborts all in-progress uploads/downloads and loses the user's current folder navigation path.
+  - **Fix:** Refactor `FluentShell` to keep `ConnectionView`, `BucketExplorerView`, `SecureCodeView`, and `DurabilityInspectorView` mounted in a single persistent `IndexedStack` (e.g., via `NavigationView.paneBodyBuilder`), matching `MaterialShell` and `CupertinoShell`.
+
+- [ ] **20.2: `TransferWorkerPoolLimiter` Deadlocks Queued Transfer Jobs When Multiple Jobs Wait in `_waitQueue` (`lib/src/models/folder_transfer_models.dart:60-96`)**
+  - **Root Cause:** `TransferWorkerPoolLimiter._notifyWaiters()` (`folder_transfer_models.dart:88-96`) wakes only a single waiter (`break;`) when worker slots are released, and `acquireWorkerSlots()` (`lines 60-80`) never calls `_notifyWaiters()` after claiming `available` slots. When 4 slots are released and Job B wakes and claims only 2 slots, the remaining 2 free slots never wake Job C waiting in `_waitQueue`.
+  - **Impact:** Starting 3 or more concurrent folder uploads/downloads can leave queued folder transfer jobs permanently deadlocked at 0% even when global worker slots are available.
+  - **Fix:** In `TransferWorkerPoolLimiter.acquireWorkerSlots`, call `if (_activeWorkers < maxGlobalWorkers && _waitQueue.isNotEmpty) _notifyWaiters();` after incrementing `_activeWorkers += available`.
+
+- [ ] **20.3: `UploadDialog` Leaks Native Rust `S3NomiPayload` Heap Buffers & Double-Encrypts Random 4KB Test Payloads (`lib/src/views/upload_dialog.dart:39, 64-126, 174-205, 257-269, 290-296`)**
+  - **Root Cause:**
+    1. `UploadDialog` allocates `S3NomiPayload` opaque handles (which hold `Zeroizing<Vec<u8>>` up to 100 MB on the Rust heap / WASM linear memory) in `_recomputePayload` (called on every keystroke in `_contentCtrl`), `_generateRandomPayload`, `_loadLocalFile`, and `_sliceChunkTest` (`final chunk = _payload!.sliceChunk(...)`), but never calls `.dispose()` on replaced `_payload` instances, on `chunk`, or in `_UploadDialogState.dispose()`.
+    2. `_generateRandomPayload()` (`lines 111-112`) calls `S3NomiPayload.randomBytes(length: BigInt.from(4096))` (which already sets `encrypted: true` in Rust) and then wraps it again with `_encryptPayloadEnvelope(payload)`, requiring a configured passphrase and inflating the "4096 bytes" test payload to 4140 bytes (`_rawBytesCount = 4140`).
+  - **Impact:** Native Rust/WASM heap buffers up to 100 MB per file load are leaked in `UploadDialog` until Dart GC finalizers run, and clicking "Random 4KB" produces a 4140-byte double-wrapped payload (or fails if no passphrase is set).
+  - **Fix:** Dispose previous `_payload` handles before reassigning `_payload`, dispose `chunk` in `_sliceChunkTest()`, call `_payload?.dispose()` in `_UploadDialogState.dispose()`, and avoid double-wrapping `S3NomiPayload.randomBytes` in `_generateRandomPayload()`.
+
+- [ ] **20.4: `ConnectionView.didUpdateWidget` Overwrites Unsaved User Input in Bucket Field & `_startLocalServer` Triggers 5 Re-Entrant `setState` Calls (`lib/src/views/connection_view.dart:36-57, 133-146`)**
+  - **Root Cause:**
+    1. `ConnectionView.didUpdateWidget` (`connection_view.dart:48-54`) overwrites `_bucketCtrl.text = activeBucket` whenever `_bucketCtrl.text.trim() != activeBucket`, wiping out unsaved user edits in the Target Bucket field on any parent shell rebuild (e.g., opening/closing Settings or changing theme/layout).
+    2. `_startLocalServer` (`connection_view.dart:133-146`) mutates `.text` on 5 `TextEditingController`s inside `setState(() { ... })`, each of which has `_onFieldChanged` (`setState(() {})`) attached, triggering 5 synchronous re-entrant `setState` calls.
+  - **Impact:** Unsaved edits to the Target Bucket input field are lost whenever the parent shell rebuilds.
+  - **Fix:** Track `_lastSyncedBucket` in `_ConnectionViewState` and only update `_bucketCtrl.text` in `didUpdateWidget` when `widget.session.currentBucket()` changed from `_lastSyncedBucket`; assign controller `.text` values outside `setState` in `_startLocalServer`.
+
+- [ ] **20.5: `SecureCodeView` Hidden Split-Pane Re-Rendering, Wrong Active Line Telemetry, Missing Secondary Pane Retry Button, and Unrestored Trigger Focus (`lib/src/views/secure_code_view.dart:258-302, 1005, 1060, 1126, 1662-1676, 2068, 2100`, `lib/src/views/bucket_explorer_view.dart:2611`)**
+  - **Root Cause:**
+    1. When `SecureCodeView` enters S3 object preview mode (`_isS3ObjectPreview == true`), `didUpdateWidget` (`secure_code_view.dart:299-301`) still calls `_renderExtraPane(i)` on hidden split panes.
+    2. `_buildDrmSecurityBar` (`lines 2068, 2100`) always displays `_lineOffset + 1` and `_currentFrame!.totalLines` from Pane 0 even when a secondary split pane (`_activePaneIndex > 0`) is active.
+    3. Secondary split pane error states (`lines 1662-1676`) render only `Text(pane.errorMessage!)` with no retry button (unlike the primary pane at `lines 1336-1352`).
+    4. `BucketExplorerView` (`line 2611`) calls `AppAccessibility.recordTriggerFocus` before opening `SecureCodeView`, but `SecureCodeView` never calls `AppAccessibility.consumeTriggerFocus()` or `AppAccessibility.restoreFocus(...)` when `onBack` is invoked.
+  - **Impact:** Unnecessary FFI rasterization during S3 object preview, inaccurate line counter for split panes 2–4, unrecoverable transient errors in secondary panes, and lost keyboard focus when returning from DRM preview to Storage Explorer.
+  - **Fix:** Skip `_renderExtraPane` when `_isS3ObjectPreview` is true, read active pane line metrics in `_buildDrmSecurityBar`, add a retry button to `_buildSecondarySplitPaneColumn`, and consume/restore `AppAccessibility.consumeTriggerFocus()` in `SecureCodeView`.
+
+- [ ] **20.6: Shell Bucket Dialog Re-Entrancy, Missing Focus Restoration, `ErrorWidget.builder` Missing `Directionality`, and Loopback Walkthrough Fast-Mode Bug (`lib/src/shells/material_shell.dart:411-627`, `lib/src/shells/cupertino_shell.dart:476-689`, `lib/src/shells/fluent_shell.dart:394-605`, `lib/main.dart:96-137`, `lib/src/utils/live_driver_walkthrough_io.dart:195-210`)**
+  - **Root Cause:**
+    1. `_showAddBucketDialog` across all 3 shells awaits `widget.session.addBucket(name: candidate)` without an `isSubmitting` guard, allowing double-clicks to call `Navigator.of(ctx).pop()` twice; neither `_showAddBucketDialog` nor `_deleteSelectedBucket` restores keyboard focus to `btn_add_bucket` / `btn_delete_bucket` on close; and `FluentShell`'s `btn_confirm_delete_bucket` (`fluent_shell.dart:532`) lacks destructive red styling.
+    2. `ErrorWidget.builder` (`lib/main.dart:96-137`) renders `Material` -> `Icon` & `Text` without an enclosing `Directionality`, throwing `No Directionality widget found` if triggered above the app shell.
+    3. `_LoopbackS3Gateway` (`lib/src/utils/live_driver_walkthrough_io.dart:195-210`) unconditionally sets `x-amz-meta-datamap` on every `PUT` response even when neither `x-s3nomi-sync: true` nor `?sync=true` was sent, preventing Fast Mode uploads from starting in the `"spooled"` state during walkthroughs without the external `s3nomi` binary.
+  - **Impact:** Double-clicking "Add" in the Add Bucket dialog can double-pop the navigator stack; root build errors crash `ErrorWidget.builder`; and the loopback walkthrough gateway fails to demonstrate `spooled` -> committed datamap transitions.
+  - **Fix:** Guard `btn_confirm_add_bucket` with `isSubmitting` and restore focus to the trigger `FocusNode` on dialog close; wrap `ErrorWidget.builder` in `Directionality(textDirection: TextDirection.ltr, ...)`; and only return `x-amz-meta-datamap` on `PUT` in `_LoopbackS3Gateway` when `x-s3nomi-sync: true` or `?sync=true` is present.
+
+- [ ] **20.7: WCAG 2.5.5 Touch Target (< 48×48 dp), Missing Screen-Reader Semantics, Hardcoded Low-Contrast Colors, and Untranslated Strings (`lib/src/views/secure_code_view.dart`, `lib/src/shells/cupertino_shell.dart`, `lib/src/views/explorer/explorer_breadcrumbs.dart`, `lib/src/views/bucket_explorer_view.dart`, `lib/src/views/connection_view.dart`, `lib/src/views/upload_dialog.dart`, `lib/src/views/durability_inspector_view.dart`, `lib/src/views/settings_view.dart`, `lib/src/shells/adaptive_settings_dialog.dart`, `lib/src/models/folder_transfer_models.dart`)**
+  - **Root Cause:**
+    1. **Touch Targets (< 48×48 dp) & Missing Semantics:**
+       - `SecureCodeView` (`secure_code_view.dart:1057-1076, 1114-1127, 1613-1627, 1941-2048`): `btn_drm_zoom_out`, `btn_drm_zoom_reset`, `btn_drm_zoom_in`, `btn_drm_split_add`, `btn_drm_split_remove`, `btn_drm_close_pane_$paneNumber`, and Cupertino/Fluent `btn_drm_back` are 19×19 dp to 44×44 dp and lack `Semantics(button: true, label: ...)` and `Tooltip`.
+       - `CupertinoShell` (`cupertino_shell.dart:258, 358, 441, 460`): `open_settings_button`, `_buildSidebarItem`, `btn_add_bucket`, and `btn_delete_bucket` use `Size(44, 44)` instead of `Size(48, 48)`, and `_buildSidebarItem` lacks `Semantics(button: true, selected: isSelected)`.
+       - `ExplorerBreadcrumbBar` (`explorer_breadcrumbs.dart:217-261`), `btn_toggle_fast_mode` (`bucket_explorer_view.dart:3320-3420`, where Cupertino sets `minimumSize: Size.zero`), `btn_retry_gateway_sync` & `btn_dismiss_gateway_sync_error` (`bucket_explorer_view.dart:3858-3875`), and `close_settings_button` (`settings_view.dart:161-180`, plus duplicate close button in Fluent `adaptive_settings_dialog.dart:115-128`) lack 48×48 dp minimum constraints.
+    2. **WCAG AA/AAA Contrast Failures:**
+       - `ConnectionView` (`connection_view.dart:374-393, 491-539, 606-625`): `status_banner` hardcodes `Colors.green.shade900` / `Colors.red.shade900` in Dark Mode (~1.9:1–2.3:1 contrast on `#121212`), `insecure_endpoint_warning` uses `Colors.amber.shade800`/`900` in Dark Mode (~3.1:1), and `passphrase_strength_badge` uses `Colors.orange` / `Colors.lightGreen` / `Colors.green` in Light Mode (~2.1:1–2.8:1) and `Colors.grey.shade700` in Dark Mode (~3.0:1).
+       - Cupertino `btn_toggle_fast_mode` (`bucket_explorer_view.dart:3325-3348`) uses `CupertinoColors.systemYellow` text in Light Mode (~1.4:1 contrast).
+       - `UploadDialog` (`upload_dialog.dart:504-572, 644`), `DurabilityInspectorView` (`durability_inspector_view.dart:121, 220, 260-270, 328`), `SettingsView` (`settings_view.dart:497, 834, 857, 867, 905, 930, 936`), and the shells' `devnetActiveBadge` (`material_shell.dart:230`, `cupertino_shell.dart:238`, `fluent_shell.dart:151`) use bare `Colors.green`, `Colors.teal`, `Colors.deepOrange`, and `Colors.grey` in Light/Dark modes (~2.2:1–3.5:1 contrast).
+    3. **Untranslated Hardcoded English Strings:**
+       - `bucket_explorer_view.dart:915, 940, 957, 986, 1160-1162, 1243, 1254, 1321, 1460, 1489, 1555, 1589, 2164-2165, 2219, 2258, 2287-2290, 3669`, `folder_transfer_models.dart:198, 221, 241`, `transfer_folder_tiles.dart:379`, `secure_code_view.dart:541`, `connection_view.dart:519, 530` (Rust `strength.feedback`), and `settings_view.dart:491, 513` (Rust `preset.name`/`description`) render hardcoded English strings when the app locale is Spanish (`es`).
+  - **Impact:** Violates project mandates for 48×48 dp touch targets, WCAG AA/AAA contrast ratios across Light and Dark modes, screen-reader button labeling, and complete `en`/`es` localization.
+  - **Fix:** Enforce `BoxConstraints(minWidth: 48, minHeight: 48)` and `Semantics(button: true, label: ...)` across all listed controls, replace hardcoded non-adaptive colors with brightness-aware high-contrast shades (`.shade900` in Light Mode, `.shade200`/`.shade300` in Dark Mode), and route all remaining hardcoded strings through `app_en.arb` / `app_es.arb`.
 

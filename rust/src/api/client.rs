@@ -8,6 +8,11 @@ use crate::s3_utils::{
     normalize_object_key, sanitize_download_filename, validate_and_normalize_folder_key,
     validate_and_normalize_object_key, SPOOLED_DATAMAP,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use crate::s3_utils::{
+    escape_shell_double_quoted, unescape_shell_double_quoted,
+    validate_tenant_name as s3_validate_tenant_name,
+};
 
 #[flutter_rust_bridge::frb(init)]
 pub fn init_app() {
@@ -788,16 +793,39 @@ pub fn is_local_s3nomi_running(port: u16) -> bool {
     if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) {
         let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
         let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-        let req = format!(
-            "GET /metrics HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
-            port
-        );
+        let auth_header = std::env::var("S3NOMI_METRICS_TOKEN")
+            .ok()
+            .map(|mut s| {
+                let trimmed = s.trim().to_string();
+                s.zeroize();
+                trimmed
+            })
+            .filter(|s| !s.is_empty())
+            .map(|tok| Zeroizing::new(format!("Authorization: Bearer {}\r\n", tok)))
+            .unwrap_or_default();
+        let req = Zeroizing::new(format!(
+            "GET /metrics HTTP/1.0\r\nHost: 127.0.0.1:{}\r\n{}Connection: close\r\n\r\n",
+            port,
+            auth_header.as_str()
+        ));
         if stream.write_all(req.as_bytes()).is_ok() {
             let mut buf = [0u8; 1024];
-            if let Ok(n) = stream.read(&mut buf) {
-                if n > 0 {
-                    let resp = String::from_utf8_lossy(&buf[..n]);
-                    return resp.contains("200 OK") || resp.contains("s3nomi_spool_max_bytes");
+            let mut total = 0usize;
+            while total < buf.len() {
+                match stream.read(&mut buf[total..]) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        total += n;
+                        let partial = String::from_utf8_lossy(&buf[..total]);
+                        if partial.contains("200 OK")
+                            || partial.contains("s3nomi_spool_max_bytes")
+                            || partial.contains("# Unauthorized: Invalid or missing metrics token")
+                        {
+                            return true;
+                        }
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
                 }
             }
         }
@@ -1339,6 +1367,7 @@ pub fn start_local_s3nomi_gateway(
         bucket.trim().to_string()
     };
 
+    s3_validate_tenant_name(&tenant_clean)?;
     validate_bucket_name(&bucket_clean)?;
 
     let endpoint = format!("http://127.0.0.1:{}", port);
@@ -1380,13 +1409,13 @@ pub fn start_local_s3nomi_gateway(
                 let mut bk_found = String::new();
                 for line in content.lines() {
                     if let Some(ak) = line.strip_prefix("export AWS_ACCESS_KEY_ID=\"") {
-                        ak_found = ak.trim_end_matches('"').trim().to_string();
+                        ak_found = unescape_shell_double_quoted(ak.trim_end_matches('"').trim());
                     } else if let Some(sk) = line.strip_prefix("export AWS_SECRET_ACCESS_KEY=\"") {
-                        sk_found = sk.trim_end_matches('"').trim().to_string();
+                        sk_found = unescape_shell_double_quoted(sk.trim_end_matches('"').trim());
                     } else if let Some(tn) = line.strip_prefix("export S3NOMI_TEST_TENANT=\"") {
-                        tn_found = tn.trim_end_matches('"').trim().to_string();
+                        tn_found = unescape_shell_double_quoted(tn.trim_end_matches('"').trim());
                     } else if let Some(bk) = line.strip_prefix("export S3NOMI_TEST_BUCKET=\"") {
-                        bk_found = bk.trim_end_matches('"').trim().to_string();
+                        bk_found = unescape_shell_double_quoted(bk.trim_end_matches('"').trim());
                     }
                 }
                 if !ak_found.is_empty() && !sk_found.is_empty() {
@@ -1402,8 +1431,18 @@ pub fn start_local_s3nomi_gateway(
 
         let has_fjall_db = active_dir.join("s3nomi.db").join("version").exists()
             || std::path::Path::new(&db_path).join("version").exists();
-        let tenant_matches = env_tenant.is_empty() || env_tenant == tenant_clean;
-        let bucket_matches = env_bucket.is_empty() || env_bucket == bucket_clean;
+        let effective_env_tenant = if env_tenant.is_empty() {
+            "dev-tenant"
+        } else {
+            env_tenant.as_str()
+        };
+        let effective_env_bucket = if env_bucket.is_empty() {
+            "dev-bucket"
+        } else {
+            env_bucket.as_str()
+        };
+        let tenant_matches = effective_env_tenant == tenant_clean;
+        let bucket_matches = effective_env_bucket == bucket_clean;
         let can_reuse =
             !access_key.is_empty() && !secret_key.is_empty() && tenant_matches && bucket_matches;
 
@@ -1515,7 +1554,11 @@ pub fn start_local_s3nomi_gateway(
 
     let env_content = zeroize::Zeroizing::new(format!(
         "export AWS_ACCESS_KEY_ID=\"{}\"\nexport AWS_SECRET_ACCESS_KEY=\"{}\"\nexport AWS_ENDPOINT_URL=\"{}\"\nexport S3NOMI_TEST_BUCKET=\"{}\"\nexport S3NOMI_TEST_TENANT=\"{}\"\n",
-        access_key, secret_key, endpoint, bucket_clean, tenant_clean
+        escape_shell_double_quoted(&access_key),
+        escape_shell_double_quoted(&secret_key),
+        escape_shell_double_quoted(&endpoint),
+        escape_shell_double_quoted(&bucket_clean),
+        escape_shell_double_quoted(&tenant_clean)
     ));
     write_secure_server_file(std::path::Path::new(&env_path), env_content.as_bytes())?;
 
@@ -2335,6 +2378,11 @@ impl S3nomiSessionInner {
 
     fn switch_active_bucket(&mut self, new_bucket: String) {
         if self.current_bucket != new_bucket {
+            if self.sync_seen_keys.is_some() {
+                // Poison sync_bucket so in-flight pages from the previous bucket are ignored
+                // even if the user later switches back to the original bucket before finish_object_sync.
+                self.sync_bucket = "\0".to_string();
+            }
             let prev_bucket = std::mem::replace(&mut self.current_bucket, new_bucket);
             let prev_objects = std::mem::take(&mut self.objects);
             if !prev_bucket.is_empty() || !prev_objects.is_empty() {
@@ -4248,6 +4296,11 @@ impl S3nomiSession {
                     now_committed = Self::is_committed_datamap(&rec.data_map);
                     inner.objects.push(rec);
                 }
+                if inner.sync_bucket == active_bucket {
+                    if let Some(seen) = inner.sync_seen_keys.as_mut() {
+                        seen.insert(rec_key.clone());
+                    }
+                }
                 if now_committed {
                     inner
                         .overwritten_datamaps
@@ -4516,26 +4569,14 @@ impl S3nomiSession {
         let data_map = committed_or_spooled_datamap(&res.data_map);
 
         let folder_marker = ObjectMetadata {
-            key: clean.clone(),
+            key: clean,
             size_bytes: 0,
             last_modified_epoch_ms: chrono::Utc::now().timestamp_millis(),
             data_map,
             batch_offset: 0,
             file_length: 0,
         };
-        let mut inner = self.write_inner();
-        let before_pending = inner.local_multi_bucket_pending_uploads();
-        let target_objects = inner.objects_in_bucket_mut(&target_bucket);
-        if !target_objects.iter().any(|o| o.key == clean) {
-            target_objects.push(folder_marker);
-        }
-        if inner.sync_bucket == target_bucket {
-            if let Some(seen) = inner.sync_seen_keys.as_mut() {
-                seen.insert(clean);
-            }
-        }
-        let after_pending = inner.local_multi_bucket_pending_uploads();
-        inner.adjust_local_pending_delta(before_pending, after_pending);
+        self.add_object_in_bucket(folder_marker, Some(target_bucket));
         Ok(true)
     }
 
@@ -12210,6 +12251,86 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
             );
             assert!(!is_endpoint_secure(bad_uri));
         }
+    }
+
+    #[test]
+    fn test_metrics_token_health_check_and_roundtrip_bucket_switch_sync_isolation() {
+        // 1. is_local_s3nomi_running recognizes a token-protected s3nomi /metrics endpoint
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let body = b"# Unauthorized: Invalid or missing metrics token\n";
+                let resp = format!(
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(body);
+                let _ = stream.flush();
+            }
+        });
+        assert!(
+            is_local_s3nomi_running(port),
+            "is_local_s3nomi_running must detect live s3nomi gateway even when /metrics requires a bearer token"
+        );
+        let _ = handle.join();
+
+        // 2. Round-trip bucket switch (A -> B -> A) mid-sync must poison the sync and never prune A
+        let obj = |k: &str, ts: i64| ObjectMetadata {
+            key: k.into(),
+            size_bytes: 10,
+            last_modified_epoch_ms: ts,
+            data_map: "autonomi://{\"c\":1}".into(),
+            batch_offset: 0,
+            file_length: 10,
+        };
+        let mut cfg = sample_valid_config();
+        cfg.bucket = "bucket-a".to_string();
+        let session = S3nomiSession::new(cfg);
+        session.add_bucket("bucket-b".to_string()).unwrap();
+        session.select_bucket("bucket-a".to_string());
+        session.add_object(obj("keep-a1", 1));
+        session.add_object(obj("keep-a2", 2));
+        assert_eq!(session.list_objects().len(), 2);
+
+        session.begin_object_sync();
+        session.select_bucket("bucket-b".to_string());
+        // Page arriving while on bucket-b is ignored
+        assert_eq!(session.apply_object_page(vec![obj("keep-a1", 1)]), 0);
+        // Switching back to bucket-a before finish_object_sync must still ignore stale pages and skip pruning
+        session.select_bucket("bucket-a".to_string());
+        assert_eq!(session.apply_object_page(vec![obj("keep-a1", 1)]), 2);
+        assert_eq!(session.finish_object_sync(true), 2);
+        assert_eq!(session.list_objects().len(), 2);
+
+        // 3. apply_gateway_snapshot mid-sync records snapshot keys into sync_seen_keys
+        session.begin_object_sync();
+        session.apply_object_page(vec![obj("keep-a1", 1), obj("keep-a2", 2)]);
+        session.apply_gateway_snapshot(GatewaySnapshot {
+            buckets: vec!["bucket-a".to_string(), "bucket-b".to_string()],
+            objects: vec![obj("keep-a1", 1), obj("keep-a2", 2), obj("from-snapshot", 3)],
+            objects_listed: true,
+            datamap_updates: Vec::new(),
+            ..GatewaySnapshot::default()
+        });
+        assert_eq!(session.finish_object_sync(true), 3);
+        assert!(session.list_objects().iter().any(|o| o.key == "from-snapshot"));
+
+        // 4. start_local_s3nomi_gateway rejects invalid tenant names with shell metacharacters
+        let bad_tenant_err = start_local_s3nomi_gateway(
+            port,
+            "bad\"$(id)\"".to_string(),
+            "valid-bucket".to_string(),
+        )
+        .unwrap_err();
+        assert!(
+            bad_tenant_err.contains("Tenant name"),
+            "Expected tenant validation error, got: {bad_tenant_err}"
+        );
     }
 }
 

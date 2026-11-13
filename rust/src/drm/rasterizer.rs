@@ -2,17 +2,206 @@ use crate::drm::syntax::{
     advance_block_comment_state, tokenize_line_with_state, DrmCodePalette, RgbaColor,
 };
 use crate::drm::watermark::apply_forensic_watermark;
-use fontdue::{Font, FontSettings, Metrics};
+use ab_glyph_rasterizer::{point, Point, Rasterizer};
+use skrifa::instance::{LocationRef, Size};
+use skrifa::outline::{DrawSettings, OutlinePen};
+use skrifa::{FontRef, MetadataProvider};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, RwLock};
 use zeroize::Zeroize;
 
 const FONT_BYTES: &[u8] = include_bytes!("../../assets/LiberationMono-Regular.ttf");
-static EMBEDDED_FONT: OnceLock<Font> = OnceLock::new();
+static EMBEDDED_FONT: OnceLock<FontRef<'static>> = OnceLock::new();
 static GLYPH_TABLES: OnceLock<RwLock<HashMap<u32, Arc<FontSizeGlyphTable>>>> = OnceLock::new();
 
+#[derive(Clone, Copy, Debug, Default)]
+struct GlyphMetrics {
+    width: usize,
+    height: usize,
+    xmin: i32,
+    ymin: i32,
+    advance_width: f32,
+}
+
+#[derive(Clone, Copy)]
+enum OutlineSegment {
+    Line(Point, Point),
+    Quad(Point, Point, Point),
+    Cubic(Point, Point, Point, Point),
+}
+
+struct OutlineCollector {
+    start: Point,
+    current: Point,
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+    segments: Vec<OutlineSegment>,
+}
+
+impl OutlineCollector {
+    fn new() -> Self {
+        Self {
+            start: point(0.0, 0.0),
+            current: point(0.0, 0.0),
+            min_x: f32::INFINITY,
+            min_y: f32::INFINITY,
+            max_x: f32::NEG_INFINITY,
+            max_y: f32::NEG_INFINITY,
+            segments: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn include_point(&mut self, x: f32, y: f32) {
+        self.min_x = self.min_x.min(x);
+        self.min_y = self.min_y.min(y);
+        self.max_x = self.max_x.max(x);
+        self.max_y = self.max_y.max(y);
+    }
+}
+
+impl OutlinePen for OutlineCollector {
+    fn move_to(&mut self, x: f32, y: f32) {
+        let p = point(x, y);
+        self.include_point(x, y);
+        self.start = p;
+        self.current = p;
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        let p = point(x, y);
+        self.include_point(x, y);
+        if (p.x - self.current.x).abs() > f32::EPSILON
+            || (p.y - self.current.y).abs() > f32::EPSILON
+        {
+            self.segments.push(OutlineSegment::Line(self.current, p));
+            self.current = p;
+        }
+    }
+
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        let c0 = point(cx0, cy0);
+        let p = point(x, y);
+        self.include_point(cx0, cy0);
+        self.include_point(x, y);
+        self.segments.push(OutlineSegment::Quad(self.current, c0, p));
+        self.current = p;
+    }
+
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        let c0 = point(cx0, cy0);
+        let c1 = point(cx1, cy1);
+        let p = point(x, y);
+        self.include_point(cx0, cy0);
+        self.include_point(cx1, cy1);
+        self.include_point(x, y);
+        self.segments
+            .push(OutlineSegment::Cubic(self.current, c0, c1, p));
+        self.current = p;
+    }
+
+    fn close(&mut self) {
+        if (self.current.x - self.start.x).abs() > f32::EPSILON
+            || (self.current.y - self.start.y).abs() > f32::EPSILON
+        {
+            self.segments
+                .push(OutlineSegment::Line(self.current, self.start));
+            self.current = self.start;
+        }
+    }
+}
+
+fn rasterize_glyph(font: &FontRef<'static>, c: char, font_size: f32) -> (GlyphMetrics, Box<[u8]>) {
+    let size = Size::new(font_size);
+    let location = LocationRef::default();
+    let charmap = font.charmap();
+    let glyph_id = charmap.map(c).unwrap_or_default();
+    let advance_width = font
+        .glyph_metrics(size, location)
+        .advance_width(glyph_id)
+        .unwrap_or(font_size * 0.6);
+
+    let Some(outline) = font.outline_glyphs().get(glyph_id) else {
+        return (
+            GlyphMetrics {
+                advance_width,
+                ..GlyphMetrics::default()
+            },
+            Box::new([]),
+        );
+    };
+
+    let mut collector = OutlineCollector::new();
+    if outline
+        .draw(DrawSettings::unhinted(size, location), &mut collector)
+        .is_err()
+        || collector.segments.is_empty()
+        || !collector.min_x.is_finite()
+        || !collector.min_y.is_finite()
+    {
+        return (
+            GlyphMetrics {
+                advance_width,
+                ..GlyphMetrics::default()
+            },
+            Box::new([]),
+        );
+    }
+
+    let xmin = collector.min_x.floor() as i32;
+    let ymin = collector.min_y.floor() as i32;
+    let xmax = collector.max_x.ceil() as i32;
+    let ymax = collector.max_y.ceil() as i32;
+    let width = (xmax - xmin).max(0) as usize;
+    let height = (ymax - ymin).max(0) as usize;
+    if width == 0 || height == 0 {
+        return (
+            GlyphMetrics {
+                advance_width,
+                ..GlyphMetrics::default()
+            },
+            Box::new([]),
+        );
+    }
+
+    let map_pt = |p: Point| point(p.x - xmin as f32, ymax as f32 - p.y);
+    let mut rasterizer = Rasterizer::new(width, height);
+    for seg in collector.segments {
+        match seg {
+            OutlineSegment::Line(a, b) => rasterizer.draw_line(map_pt(a), map_pt(b)),
+            OutlineSegment::Quad(a, b, c) => {
+                rasterizer.draw_quad(map_pt(a), map_pt(b), map_pt(c));
+            }
+            OutlineSegment::Cubic(a, b, c, d) => {
+                rasterizer.draw_cubic(map_pt(a), map_pt(b), map_pt(c), map_pt(d));
+            }
+        }
+    }
+
+    let mut bitmap = vec![0u8; width * height];
+    rasterizer.for_each_pixel_2d(|x, y, alpha| {
+        let idx = (y as usize) * width + (x as usize);
+        if let Some(slot) = bitmap.get_mut(idx) {
+            *slot = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+        }
+    });
+
+    (
+        GlyphMetrics {
+            width,
+            height,
+            xmin,
+            ymin,
+            advance_width,
+        },
+        bitmap.into_boxed_slice(),
+    )
+}
+
 struct CachedGlyph {
-    metrics: Metrics,
+    metrics: GlyphMetrics,
     bitmap: Box<[u8]>,
 }
 
@@ -22,15 +211,12 @@ struct FontSizeGlyphTable {
 }
 
 impl FontSizeGlyphTable {
-    fn new(font: &'static Font, font_size: f32) -> Self {
+    fn new(font: &'static FontRef<'static>, font_size: f32) -> Self {
         let ascii_vec: Vec<CachedGlyph> = (0u8..128u8)
             .map(|b| {
                 let c = b as char;
-                let (metrics, bitmap) = font.rasterize(c, font_size);
-                CachedGlyph {
-                    metrics,
-                    bitmap: bitmap.into_boxed_slice(),
-                }
+                let (metrics, bitmap) = rasterize_glyph(font, c, font_size);
+                CachedGlyph { metrics, bitmap }
             })
             .collect();
         let ascii: Box<[CachedGlyph; 128]> = ascii_vec
@@ -44,17 +230,19 @@ impl FontSizeGlyphTable {
     }
 
     #[inline]
-    fn get_non_ascii(&self, font: &'static Font, c: char, font_size: f32) -> Arc<CachedGlyph> {
+    fn get_non_ascii(
+        &self,
+        font: &'static FontRef<'static>,
+        c: char,
+        font_size: f32,
+    ) -> Arc<CachedGlyph> {
         if let Ok(guard) = self.non_ascii.read() {
             if let Some(existing) = guard.get(&c) {
                 return Arc::clone(existing);
             }
         }
-        let (metrics, bitmap) = font.rasterize(c, font_size);
-        let cached = Arc::new(CachedGlyph {
-            metrics,
-            bitmap: bitmap.into_boxed_slice(),
-        });
+        let (metrics, bitmap) = rasterize_glyph(font, c, font_size);
+        let cached = Arc::new(CachedGlyph { metrics, bitmap });
         if let Ok(mut guard) = self.non_ascii.write() {
             guard.insert(c, Arc::clone(&cached));
         }
@@ -62,7 +250,7 @@ impl FontSizeGlyphTable {
     }
 }
 
-fn get_glyph_table(font: &'static Font, font_size: f32) -> Arc<FontSizeGlyphTable> {
+fn get_glyph_table(font: &'static FontRef<'static>, font_size: f32) -> Arc<FontSizeGlyphTable> {
     let key = font_size.to_bits();
     let cache = GLYPH_TABLES.get_or_init(|| RwLock::new(HashMap::new()));
     if let Ok(guard) = cache.read() {
@@ -89,13 +277,13 @@ pub struct DrmRasterOutput {
 }
 
 pub struct DrmRasterizer {
-    font: &'static Font,
+    font: &'static FontRef<'static>,
 }
 
 impl DrmRasterizer {
     pub fn new() -> Self {
         let font = EMBEDDED_FONT.get_or_init(|| {
-            Font::from_bytes(FONT_BYTES, FontSettings::default())
+            FontRef::from_index(FONT_BYTES, 0)
                 .expect("Failed to load embedded LiberationMono font")
         });
         Self { font }

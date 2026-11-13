@@ -143,6 +143,7 @@ fn render_zeroizing_code_to_frame(
     preset: Option<AppColorPreset>,
     is_dark: Option<bool>,
 ) -> Result<DrmViewportFrame, String> {
+    crate::drm::vault::verify_runtime_integrity()?;
     let now = chrono::Utc::now().timestamp() as u64;
     let rasterizer = crate::drm::rasterizer::DrmRasterizer::new();
     let palette = crate::drm::syntax::DrmCodePalette::for_preset(preset, is_dark.unwrap_or(true));
@@ -208,6 +209,7 @@ pub fn render_drm_viewport_from_payload(
     preset: Option<AppColorPreset>,
     is_dark: Option<bool>,
 ) -> Result<DrmViewportFrame, String> {
+    crate::drm::vault::verify_runtime_integrity()?;
     let formatted = format_payload_for_drm(payload.get_data());
     render_zeroizing_code_to_frame(
         formatted,
@@ -261,6 +263,7 @@ pub fn render_drm_viewport_from_s3_object_in_bucket(
     is_dark: Option<bool>,
     bucket: Option<String>,
 ) -> Result<DrmViewportFrame, String> {
+    crate::drm::vault::verify_runtime_integrity()?;
     let payload = session.download_object_to_payload_in_bucket(object_key, bucket)?;
     let effective_tenant = if tenant_id.trim().is_empty() {
         let cfg = session.get_config();

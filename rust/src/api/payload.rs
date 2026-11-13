@@ -10,6 +10,10 @@ pub const ENVELOPE_HEADER_LEN: usize = ENVELOPE_SALT_LEN + ENVELOPE_NONCE_LEN;
 pub const ENVELOPE_TAG_LEN: usize = 16;
 pub const ENVELOPE_OVERHEAD_LEN: usize = ENVELOPE_HEADER_LEN + ENVELOPE_TAG_LEN;
 
+/// Maximum number of leading bytes inspected for magic headers and Shannon entropy,
+/// matching `s3nomi::gateway::MAX_INSPECTION_BYTES` (256 KiB).
+pub const MAX_INSPECTION_BYTES: usize = 262_144;
+
 /// In-memory payload buffer held entirely on the Rust heap (or WASM linear memory).
 /// Wrapped as RustAutoOpaque so that large file chunks, ciphertexts, and buffers
 /// never get duplicated or moved across the Web/WASM FFI boundary by value.
@@ -21,30 +25,1284 @@ pub struct S3nomiPayload {
     envelope_encrypted: bool,
 }
 
-fn has_unencrypted_magic_header(slice: &[u8]) -> bool {
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack.len() >= needle.len()
+        && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        None
+    } else {
+        haystack.windows(needle.len()).position(|w| w == needle)
+    }
+}
+
+fn starts_with_pdf_magic(slice: &[u8]) -> bool {
+    let s = slice.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(slice);
+    let s = s
+        .strip_prefix(b"\r\n")
+        .or_else(|| s.strip_prefix(b"\n"))
+        .or_else(|| s.strip_prefix(b"\r"))
+        .unwrap_or(s);
+    s.starts_with(b"%PDF-")
+}
+
+fn parse_pdf_u32(token: &[u8]) -> Option<u32> {
+    if token.is_empty() || token.len() > 10 || !token.iter().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    std::str::from_utf8(token).ok()?.parse::<u32>().ok()
+}
+
+fn has_pdf_encryption_filter(tokens: &[&[u8]]) -> bool {
+    tokens.windows(2).any(|w| {
+        (w[0] == b"/Filter" && matches!(w[1], b"/Standard" | b"/Adobe.PubSec"))
+            || (w[0] == b"/SubFilter" && w[1].starts_with(b"/"))
+    })
+}
+
+fn is_standalone_pdf_encrypt_obj_dict(tokens: &[&[u8]]) -> bool {
+    if !has_pdf_encryption_filter(tokens) {
+        return false;
+    }
+    const ENCRYPT_PARAM_KEYS: [&[u8]; 12] = [
+        b"/V",
+        b"/R",
+        b"/O",
+        b"/U",
+        b"/P",
+        b"/CF",
+        b"/StmF",
+        b"/StrF",
+        b"/OE",
+        b"/UE",
+        b"/Perms",
+        b"/Recipients",
+    ];
+    let param_count = ENCRYPT_PARAM_KEYS
+        .iter()
+        .filter(|&&k| tokens.contains(&k))
+        .count();
+    param_count >= 2
+}
+
+fn inspect_pdf_trailer_or_xref_dict(
+    is_trailer_kw: bool,
+    tokens: &[&[u8]],
+    trailer_encrypt_refs: &mut Vec<(u32, u32)>,
+    has_inline_encrypt_dict: &mut bool,
+) {
+    let is_xref_stream = tokens.windows(2).any(|w| w == [b"/Type", b"/XRef"]);
+    let has_non_xref_type = tokens
+        .windows(2)
+        .any(|w| w[0] == b"/Type" && w[1] != b"/XRef");
+    let has_root_or_size = tokens.windows(4).any(|w| {
+        w[0] == b"/Root"
+            && parse_pdf_u32(w[1]).is_some()
+            && parse_pdf_u32(w[2]).is_some()
+            && w[3] == b"R"
+    }) || tokens
+        .windows(2)
+        .any(|w| w[0] == b"/Size" && parse_pdf_u32(w[1]).is_some());
+
+    if has_non_xref_type || !(is_trailer_kw || is_xref_stream || has_root_or_size) {
+        return;
+    }
+
+    let mut nesting = 0usize;
+    let mut i = 0usize;
+    while i < tokens.len() {
+        match tokens[i] {
+            b"<<" => {
+                nesting += 1;
+                i += 1;
+            }
+            b">>" => {
+                nesting = nesting.saturating_sub(1);
+                i += 1;
+            }
+            b"/Encrypt" if nesting == 1 => {
+                let prev_is_name_key = i > 0
+                    && matches!(
+                        tokens[i - 1],
+                        b"/Type"
+                            | b"/Subtype"
+                            | b"/Filter"
+                            | b"/S"
+                            | b"/N"
+                            | b"/StmF"
+                            | b"/StrF"
+                            | b"/EFF"
+                    );
+                if !prev_is_name_key {
+                    if let (Some(&t1), Some(&t2), Some(&b"R")) =
+                        (tokens.get(i + 1), tokens.get(i + 2), tokens.get(i + 3))
+                    {
+                        if let (Some(obj_num), Some(gen_num)) =
+                            (parse_pdf_u32(t1), parse_pdf_u32(t2))
+                        {
+                            if obj_num > 0 {
+                                trailer_encrypt_refs.push((obj_num, gen_num));
+                                i += 4;
+                                continue;
+                            }
+                        }
+                    }
+                    if tokens.get(i + 1) == Some(&b"<<".as_slice()) {
+                        let mut sub_depth = 1usize;
+                        let mut j = i + 2;
+                        while j < tokens.len() && sub_depth > 0 {
+                            if tokens[j] == b"<<" {
+                                sub_depth += 1;
+                            } else if tokens[j] == b">>" {
+                                sub_depth -= 1;
+                            }
+                            j += 1;
+                        }
+                        if has_pdf_encryption_filter(&tokens[i + 1..j]) {
+                            *has_inline_encrypt_dict = true;
+                        }
+                        i = j;
+                        continue;
+                    }
+                }
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+}
+
+fn is_unencrypted_pdf_stream(stream_dict_tokens: &[&[u8]], stream_bytes: &[u8]) -> bool {
+    if stream_dict_tokens.windows(2).any(|w| {
+        (w[0] == b"/Type" && matches!(w[1], b"/XRef" | b"/Metadata"))
+            || (w[0] == b"/Subtype" && w[1] == b"/XML")
+            || (w[0] == b"/Name" && w[1] == b"/Identity")
+    }) {
+        return true;
+    }
+    if stream_bytes.starts_with(b"<?xpacket") || stream_bytes.starts_with(b"<x:xmpmeta") {
+        return true;
+    }
+    if is_valid_jpeg_header(stream_bytes, true)
+        || stream_bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        || stream_bytes.starts_with(b"GIF87a")
+        || stream_bytes.starts_with(b"GIF89a")
+    {
+        return true;
+    }
+    if stream_dict_tokens.contains(&b"/FlateDecode".as_slice())
+        && stream_bytes.len() >= 2
+        && stream_bytes[0] == 0x78
+        && (stream_bytes[1] & 0x20) == 0
+        && u16::from_be_bytes([stream_bytes[0], stream_bytes[1]]).is_multiple_of(31)
+    {
+        return true;
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_pdf_top_dict(
+    dict_clean: &[u8],
+    is_trailer_kw: bool,
+    current_obj_id: Option<(u32, u32)>,
+    obj_dicts: &mut std::collections::HashMap<(u32, u32), bool>,
+    trailer_encrypt_refs: &mut Vec<(u32, u32)>,
+    has_inline_encrypt_dict: &mut bool,
+    has_standalone_encrypt_obj: &mut bool,
+    has_identity_stream_filter: &mut bool,
+    has_obj_stm: &mut bool,
+) {
+    let tokens: Vec<&[u8]> = dict_clean
+        .split(|&b| b == b' ')
+        .filter(|t| !t.is_empty())
+        .collect();
+    if tokens
+        .windows(2)
+        .any(|w| w[0] == b"/StmF" && w[1] == b"/Identity")
+    {
+        *has_identity_stream_filter = true;
+    }
+    if tokens
+        .windows(2)
+        .any(|w| w[0] == b"/Type" && w[1] == b"/ObjStm")
+    {
+        *has_obj_stm = true;
+    }
+    if let Some(obj_id) = current_obj_id {
+        if has_pdf_encryption_filter(&tokens) {
+            obj_dicts.insert(obj_id, true);
+        }
+        if is_standalone_pdf_encrypt_obj_dict(&tokens) {
+            *has_standalone_encrypt_obj = true;
+        }
+    }
+    inspect_pdf_trailer_or_xref_dict(
+        is_trailer_kw,
+        &tokens,
+        trailer_encrypt_refs,
+        has_inline_encrypt_dict,
+    );
+}
+
+fn extract_pdf_ciphertext(slice: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
+    if !starts_with_pdf_magic(slice) {
+        return None;
+    }
+
+    let mut pos = find_subslice(slice, b"%PDF-").unwrap_or(0);
+    let mut dict_depth = 0usize;
+    let mut recent_top_tokens: Vec<Vec<u8>> = Vec::with_capacity(4);
+    let mut active_obj_id: Option<(u32, u32)> = None;
+    let mut current_dict_is_trailer = false;
+    let mut current_dict_obj_id: Option<(u32, u32)> = None;
+    let mut current_dict_clean: Vec<u8> = Vec::new();
+    let mut last_closed_dict_clean: Option<Vec<u8>> = None;
+
+    let mut obj_dicts: std::collections::HashMap<(u32, u32), bool> =
+        std::collections::HashMap::new();
+    let mut trailer_encrypt_refs: Vec<(u32, u32)> = Vec::new();
+    let mut has_inline_encrypt_dict = false;
+    let mut has_standalone_encrypt_obj = false;
+    let mut has_identity_stream_filter = false;
+    let mut has_obj_stm = false;
+    let mut collected = Vec::new();
+
+    while pos < slice.len() {
+        let b = slice[pos];
+        if b == b'%' {
+            while pos < slice.len() && !matches!(slice[pos], b'\n' | b'\r') {
+                pos += 1;
+            }
+            if dict_depth > 0 && current_dict_clean.last() != Some(&b' ') {
+                current_dict_clean.push(b' ');
+            }
+            continue;
+        }
+        if b == b'(' {
+            pos += 1;
+            let mut p_depth = 1usize;
+            while pos < slice.len() && p_depth > 0 {
+                if slice[pos] == b'\\' {
+                    pos = (pos + 2).min(slice.len());
+                } else if slice[pos] == b'(' {
+                    p_depth += 1;
+                    pos += 1;
+                } else if slice[pos] == b')' {
+                    p_depth -= 1;
+                    pos += 1;
+                } else {
+                    pos += 1;
+                }
+            }
+            if dict_depth > 0 {
+                current_dict_clean.extend_from_slice(b" () ");
+            } else {
+                last_closed_dict_clean = None;
+                recent_top_tokens.clear();
+            }
+            continue;
+        }
+        if slice.get(pos..pos + 2) == Some(b"<<") {
+            if dict_depth == 0 {
+                current_dict_is_trailer =
+                    recent_top_tokens.last().is_some_and(|t| t == b"trailer");
+                current_dict_obj_id = if recent_top_tokens.last().is_some_and(|t| t == b"obj") {
+                    active_obj_id
+                } else {
+                    None
+                };
+                current_dict_clean.clear();
+                last_closed_dict_clean = None;
+            }
+            dict_depth += 1;
+            current_dict_clean.extend_from_slice(b" << ");
+            pos += 2;
+            continue;
+        }
+        if slice.get(pos..pos + 2) == Some(b">>") {
+            if dict_depth > 0 {
+                current_dict_clean.extend_from_slice(b" >> ");
+                dict_depth -= 1;
+                if dict_depth == 0 {
+                    evaluate_pdf_top_dict(
+                        &current_dict_clean,
+                        current_dict_is_trailer,
+                        current_dict_obj_id,
+                        &mut obj_dicts,
+                        &mut trailer_encrypt_refs,
+                        &mut has_inline_encrypt_dict,
+                        &mut has_standalone_encrypt_obj,
+                        &mut has_identity_stream_filter,
+                        &mut has_obj_stm,
+                    );
+                    last_closed_dict_clean = Some(std::mem::take(&mut current_dict_clean));
+                    recent_top_tokens.clear();
+                }
+            }
+            pos += 2;
+            continue;
+        }
+        if b == b'<' {
+            pos += 1;
+            while pos < slice.len() && slice[pos] != b'>' {
+                pos += 1;
+            }
+            if pos < slice.len() {
+                pos += 1;
+            }
+            if dict_depth > 0 {
+                current_dict_clean.extend_from_slice(b" <> ");
+            } else {
+                last_closed_dict_clean = None;
+                recent_top_tokens.clear();
+            }
+            continue;
+        }
+        if matches!(b, 0 | b'\t' | b'\n' | 0x0C | b'\r' | b' ') {
+            if dict_depth > 0 && current_dict_clean.last() != Some(&b' ') {
+                current_dict_clean.push(b' ');
+            }
+            pos += 1;
+            continue;
+        }
+        if matches!(b, b'[' | b']' | b'{' | b'}' | b'/' | b')' | b'>') {
+            if dict_depth > 0 {
+                if b == b'/' {
+                    current_dict_clean.push(b' ');
+                    current_dict_clean.push(b'/');
+                } else {
+                    current_dict_clean.push(b' ');
+                    current_dict_clean.push(b);
+                    current_dict_clean.push(b' ');
+                }
+            } else {
+                last_closed_dict_clean = None;
+                recent_top_tokens.clear();
+            }
+            pos += 1;
+            continue;
+        }
+
+        let mut tok_end = pos + 1;
+        while tok_end < slice.len()
+            && !matches!(
+                slice[tok_end],
+                0 | b'\t'
+                    | b'\n'
+                    | 0x0C
+                    | b'\r'
+                    | b' '
+                    | b'('
+                    | b')'
+                    | b'<'
+                    | b'>'
+                    | b'['
+                    | b']'
+                    | b'{'
+                    | b'}'
+                    | b'/'
+                    | b'%'
+            )
+        {
+            tok_end += 1;
+        }
+        let token = &slice[pos..tok_end];
+        if dict_depth > 0 {
+            current_dict_clean.extend_from_slice(token);
+            pos = tok_end;
+            continue;
+        }
+
+        if token == b"stream" && last_closed_dict_clean.is_some() {
+            let mut after_stream = tok_end;
+            while after_stream < slice.len() && matches!(slice[after_stream], b' ' | b'\t') {
+                after_stream += 1;
+            }
+            let data_start = if slice.get(after_stream..after_stream + 2) == Some(b"\r\n") {
+                Some(after_stream + 2)
+            } else if matches!(slice.get(after_stream), Some(&b'\n' | &b'\r')) {
+                Some(after_stream + 1)
+            } else {
+                None
+            };
+            if let Some(start) = data_start {
+                let mut search_pos = start;
+                let mut found_end = None;
+                while let Some(rel) = find_subslice(&slice[search_pos..], b"endstream") {
+                    let e = search_pos + rel;
+                    let prev_ok =
+                        e == start || matches!(slice[e - 1], b'\n' | b'\r' | b' ' | b'\t');
+                    let after_e = e + 9;
+                    let next_ok = after_e >= slice.len()
+                        || matches!(
+                            slice[after_e],
+                            0 | b'\t'
+                                | b'\n'
+                                | 0x0C
+                                | b'\r'
+                                | b' '
+                                | b'/'
+                                | b'<'
+                                | b'>'
+                                | b'('
+                                | b')'
+                                | b'['
+                                | b']'
+                                | b'%'
+                        );
+                    if prev_ok && next_ok {
+                        found_end = Some((e, after_e));
+                        break;
+                    }
+                    search_pos = e + 1;
+                }
+                let (mut end, next_pos) = found_end.unwrap_or((slice.len(), slice.len()));
+                if end >= start + 2 && &slice[end - 2..end] == b"\r\n" {
+                    end -= 2;
+                } else if end > start && (slice[end - 1] == b'\n' || slice[end - 1] == b'\r') {
+                    end -= 1;
+                }
+                if end > start {
+                    let stream_bytes = &slice[start..end];
+                    let stream_dict = last_closed_dict_clean.as_deref().unwrap_or(&[]);
+                    let stream_dict_tokens: Vec<&[u8]> = stream_dict
+                        .split(|&b| b == b' ')
+                        .filter(|t| !t.is_empty())
+                        .collect();
+                    if !is_unencrypted_pdf_stream(&stream_dict_tokens, stream_bytes) {
+                        collected.extend_from_slice(stream_bytes);
+                    }
+                }
+                last_closed_dict_clean = None;
+                recent_top_tokens.clear();
+                pos = next_pos;
+                continue;
+            }
+        }
+
+        last_closed_dict_clean = None;
+        if token == b"obj" && recent_top_tokens.len() >= 2 {
+            let n = recent_top_tokens.len();
+            if let (Some(obj_num), Some(gen_num)) = (
+                parse_pdf_u32(&recent_top_tokens[n - 2]),
+                parse_pdf_u32(&recent_top_tokens[n - 1]),
+            ) {
+                if obj_num > 0 {
+                    active_obj_id = Some((obj_num, gen_num));
+                    obj_dicts.entry((obj_num, gen_num)).or_insert(false);
+                } else {
+                    active_obj_id = None;
+                }
+            } else {
+                active_obj_id = None;
+            }
+        } else if token == b"endobj" {
+            active_obj_id = None;
+        }
+        if recent_top_tokens.len() == 4 {
+            recent_top_tokens.remove(0);
+        }
+        recent_top_tokens.push(token.to_vec());
+        pos = tok_end;
+    }
+
+    if dict_depth > 0 && !current_dict_clean.is_empty() {
+        evaluate_pdf_top_dict(
+            &current_dict_clean,
+            current_dict_is_trailer,
+            current_dict_obj_id,
+            &mut obj_dicts,
+            &mut trailer_encrypt_refs,
+            &mut has_inline_encrypt_dict,
+            &mut has_standalone_encrypt_obj,
+            &mut has_identity_stream_filter,
+            &mut has_obj_stm,
+        );
+    }
+
+    if has_identity_stream_filter || collected.is_empty() {
+        return None;
+    }
+
+    let allow_missing_ref = slice.len() >= 65_536 || has_obj_stm;
+    let has_valid_encrypt = has_inline_encrypt_dict
+        || has_standalone_encrypt_obj
+        || trailer_encrypt_refs
+            .iter()
+            .any(|id| obj_dicts.get(id).copied().unwrap_or(allow_missing_ref));
+
+    if !has_valid_encrypt {
+        return None;
+    }
+
+    Some(std::borrow::Cow::Owned(collected))
+}
+
+fn extract_7z_ciphertext(slice: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
+    if !slice.starts_with(&[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]) || slice.len() <= 32 {
+        return None;
+    }
+    let next_header_offset = u64::from_le_bytes(slice[12..20].try_into().ok()?);
+    let next_header_size = u64::from_le_bytes(slice[20..28].try_into().ok()?);
+    let nh_pos_u64 = 32u64.saturating_add(next_header_offset);
+
+    if next_header_offset > 0 && nh_pos_u64 < slice.len() as u64 {
+        let nh_pos = nh_pos_u64 as usize;
+        let nh_end = if next_header_size > 0 {
+            nh_pos
+                .saturating_add(next_header_size.min(slice.len() as u64) as usize)
+                .min(slice.len())
+        } else {
+            slice.len()
+        };
+        let header_has_aes = contains_subslice(&slice[nh_pos..nh_end], &[0x06, 0xF1, 0x07, 0x01]);
+        if matches!(slice[nh_pos], 0x01 | 0x17) && header_has_aes {
+            return Some(std::borrow::Cow::Borrowed(&slice[32..nh_pos]));
+        }
+        return None;
+    }
+
+    if contains_subslice(&slice[32..], &[0x06, 0xF1, 0x07, 0x01]) {
+        return Some(std::borrow::Cow::Borrowed(&slice[32..]));
+    }
+
+    None
+}
+
+fn read_rar5_vint(slice: &[u8], mut pos: usize) -> Option<(u64, usize)> {
+    let mut val = 0u64;
+    let mut shift = 0u32;
+    for _ in 0..10 {
+        let b = *slice.get(pos)?;
+        pos += 1;
+        val |= u64::from(b & 0x7F).checked_shl(shift)?;
+        if (b & 0x80) == 0 {
+            return Some((val, pos));
+        }
+        shift += 7;
+    }
+    None
+}
+
+fn extract_rar_ciphertext(slice: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
+    if slice.starts_with(b"Rar!\x1A\x07\x00") {
+        if slice.len() < 14 {
+            return None;
+        }
+        if slice[9] == 0x73 {
+            let flags = u16::from_le_bytes([slice[10], slice[11]]);
+            let head_size = usize::from(u16::from_le_bytes([slice[12], slice[13]])).max(7);
+            if (flags & 0x0080) != 0 {
+                let start = (7 + head_size).min(slice.len());
+                let mut end = slice.len();
+                if end >= start + 7
+                    && slice[end - 7..] == [0xC4, 0x3D, 0x7B, 0x00, 0x40, 0x07, 0x00]
+                {
+                    end -= 7;
+                }
+                return (end > start).then(|| std::borrow::Cow::Borrowed(&slice[start..end]));
+            }
+        }
+        let mut pos = 7usize;
+        let mut encrypted_data = Vec::new();
+        while pos + 7 <= slice.len() {
+            let head_type = slice[pos + 2];
+            let head_flags = u16::from_le_bytes([slice[pos + 3], slice[pos + 4]]);
+            let head_size = usize::from(u16::from_le_bytes([slice[pos + 5], slice[pos + 6]]));
+            if head_size < 7 || pos + head_size > slice.len() {
+                break;
+            }
+            let add_size = if (head_flags & 0x8000) != 0 || head_type == 0x74 {
+                if pos + 11 <= slice.len() {
+                    u32::from_le_bytes(slice[pos + 7..pos + 11].try_into().ok()?) as usize
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+            let data_start = pos + head_size;
+            let data_end = if add_size > 0 {
+                data_start.saturating_add(add_size).min(slice.len())
+            } else {
+                slice.len()
+            };
+            if head_type == 0x74 {
+                let is_dir = (head_flags & 0x00E0) == 0x00E0;
+                if (head_flags & 0x0004) != 0 {
+                    if data_end > data_start {
+                        encrypted_data.extend_from_slice(&slice[data_start..data_end]);
+                    }
+                    if add_size == 0 {
+                        break;
+                    }
+                } else if !is_dir && add_size > 0 {
+                    return None;
+                }
+            }
+            pos = pos.saturating_add(head_size).saturating_add(add_size);
+        }
+        return (!encrypted_data.is_empty()).then_some(std::borrow::Cow::Owned(encrypted_data));
+    }
+
+    if slice.starts_with(b"Rar!\x1A\x07\x01\x00") {
+        let mut pos = 8usize;
+        let mut encrypted_data = Vec::new();
+        while pos + 7 <= slice.len() {
+            let Some((header_size, h_start)) = read_rar5_vint(slice, pos + 4) else {
+                break;
+            };
+            if header_size == 0 {
+                break;
+            }
+            let header_end = h_start.saturating_add(header_size as usize);
+            let Some((header_type, p1)) = read_rar5_vint(slice, h_start) else {
+                break;
+            };
+            let Some((header_flags, mut p2)) = read_rar5_vint(slice, p1) else {
+                break;
+            };
+            if header_type == 4 {
+                let start = header_end.min(slice.len());
+                return (slice.len() > start).then(|| std::borrow::Cow::Borrowed(&slice[start..]));
+            }
+            let extra_size = if (header_flags & 0x0001) != 0 {
+                let Some((es, next)) = read_rar5_vint(slice, p2) else {
+                    break;
+                };
+                p2 = next;
+                es as usize
+            } else {
+                0
+            };
+            let data_size = if (header_flags & 0x0002) != 0 {
+                let Some((ds, next)) = read_rar5_vint(slice, p2) else {
+                    break;
+                };
+                p2 = next;
+                ds as usize
+            } else {
+                0
+            };
+            if header_type == 2 {
+                let file_flags = read_rar5_vint(slice, p2).map(|(f, _)| f).unwrap_or(0);
+                let is_dir = (file_flags & 0x0001) != 0;
+                let mut file_encrypted = false;
+                if extra_size > 0
+                    && header_end <= slice.len()
+                    && extra_size <= header_end.saturating_sub(h_start)
+                {
+                    let mut epos = header_end - extra_size;
+                    while epos < header_end {
+                        let Some((rec_size, r_start)) = read_rar5_vint(slice, epos) else {
+                            break;
+                        };
+                        if rec_size == 0 {
+                            break;
+                        }
+                        if let Some((rec_type, _)) = read_rar5_vint(slice, r_start) {
+                            if rec_type == 1 {
+                                file_encrypted = true;
+                                break;
+                            }
+                        }
+                        epos = r_start.saturating_add(rec_size as usize);
+                    }
+                }
+                let data_start = header_end.min(slice.len());
+                let data_end = if data_size > 0 {
+                    data_start.saturating_add(data_size).min(slice.len())
+                } else {
+                    slice.len()
+                };
+                if file_encrypted {
+                    if data_end > data_start {
+                        encrypted_data.extend_from_slice(&slice[data_start..data_end]);
+                    }
+                    if data_size == 0 {
+                        break;
+                    }
+                } else if !is_dir && data_size > 0 {
+                    return None;
+                }
+            }
+            if header_end >= slice.len() {
+                break;
+            }
+            pos = header_end.saturating_add(data_size);
+        }
+        return (!encrypted_data.is_empty()).then_some(std::borrow::Cow::Owned(encrypted_data));
+    }
+
+    None
+}
+
+fn is_encrypted_ole2(slice: &[u8]) -> bool {
+    if !slice.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
+        return false;
+    }
+    contains_subslice(slice, b"E\0n\0c\0r\0y\0p\0t\0i\0o\0n\0I\0n\0f\0o")
+        || contains_subslice(slice, b"E\0n\0c\0r\0y\0p\0t\0e\0d\0P\0a\0c\0k\0a\0g\0e")
+        || contains_subslice(slice, b"EncryptionInfo")
+        || contains_subslice(slice, b"EncryptedPackage")
+        || contains_subslice(
+            slice,
+            b"http://schemas.microsoft.com/office/2006/encryption",
+        )
+        || contains_subslice(slice, b"E\0n\0c\0r\0y\0p\0t\0e\0d\0S\0u\0m\0m\0a\0r\0y")
+        || contains_subslice(slice, b"C\0r\0y\0p\0t\0")
+        || contains_subslice(slice, &[0x2F, 0x00, 0x36, 0x00])
+        || contains_subslice(slice, &[0x2F, 0x00, 0x06, 0x00])
+        || contains_subslice(slice, &[0x2F, 0x00, 0x04, 0x01])
+}
+
+fn extract_ole2_ciphertext(slice: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
+    if !is_encrypted_ole2(slice) || slice.len() <= 512 {
+        return None;
+    }
+    let body = &slice[512..];
+    let mut filtered = Vec::new();
+    for sector in body.chunks(512) {
+        if contains_subslice(sector, b"R\0o\0o\0t\0 \0E\0n\0t\0r\0y")
+            || contains_subslice(sector, b"E\0n\0c\0r\0y\0p\0t\0")
+            || contains_subslice(sector, b"EncryptionInfo")
+            || contains_subslice(sector, b"EncryptedPackage")
+            || contains_subslice(sector, b"<encryption")
+            || contains_subslice(sector, b"<?xml")
+        {
+            continue;
+        }
+        let pad_count = sector.iter().filter(|&&b| b == 0x00 || b == 0xFF).count();
+        if pad_count * 10 > sector.len() {
+            continue;
+        }
+        filtered.extend_from_slice(sector);
+    }
+    if !filtered.is_empty() {
+        Some(std::borrow::Cow::Owned(filtered))
+    } else {
+        Some(std::borrow::Cow::Borrowed(body))
+    }
+}
+
+fn find_next_zip_sig(slice: &[u8], start: usize) -> Option<usize> {
+    if start + 4 > slice.len() {
+        return None;
+    }
+    for (off, w) in slice[start..].windows(4).enumerate() {
+        if w == [0x50, 0x4B, 0x03, 0x04]
+            || w == [0x50, 0x4B, 0x01, 0x02]
+            || w == [0x50, 0x4B, 0x05, 0x06]
+            || w == [0x50, 0x4B, 0x07, 0x08]
+        {
+            return Some(start + off);
+        }
+    }
+    None
+}
+
+fn has_winzip_aes_extra(extra: &[u8]) -> bool {
+    let mut pos = 0usize;
+    while pos + 4 <= extra.len() {
+        let header_id = u16::from_le_bytes([extra[pos], extra[pos + 1]]);
+        let data_size = usize::from(u16::from_le_bytes([extra[pos + 2], extra[pos + 3]]));
+        if header_id == 0x9901 {
+            return true;
+        }
+        pos = pos.saturating_add(4).saturating_add(data_size);
+    }
+    contains_subslice(extra, &[0x01, 0x99, 0x07, 0x00])
+}
+
+fn inspect_zip_container(slice: &[u8]) -> (bool, Option<std::borrow::Cow<'_, [u8]>>) {
+    if !slice.starts_with(&[0x50, 0x4B, 0x03, 0x04]) {
+        return (false, None);
+    }
+    if slice.len() < 30 {
+        let flags = u16::from_le_bytes([slice[6], slice[7]]);
+        let method = u16::from_le_bytes([slice[8], slice[9]]);
+        let enc = (flags & 0x0001) != 0 || (flags & 0x0040) != 0 || method == 99;
+        return (enc, None);
+    }
+
+    let has_odf_epub_manifest_enc = contains_subslice(slice, b"encryption-data")
+        || contains_subslice(slice, b"META-INF/encryption.xml")
+        || contains_subslice(slice, b"EncryptedData")
+        || contains_subslice(slice, b"xmlenc#");
+
+    let mut pos = 0usize;
+    let mut saw_leading_mimetype = false;
+    let mut found_encrypted = false;
+    let mut found_unencrypted_file = false;
+    let mut encrypted_payload = Vec::new();
+
+    while pos + 30 <= slice.len() && slice[pos..].starts_with(&[0x50, 0x4B, 0x03, 0x04]) {
+        let flags = u16::from_le_bytes([slice[pos + 6], slice[pos + 7]]);
+        let method = u16::from_le_bytes([slice[pos + 8], slice[pos + 9]]);
+        let comp_size = u32::from_le_bytes([
+            slice[pos + 18],
+            slice[pos + 19],
+            slice[pos + 20],
+            slice[pos + 21],
+        ]) as usize;
+        let uncomp_size = u32::from_le_bytes([
+            slice[pos + 22],
+            slice[pos + 23],
+            slice[pos + 24],
+            slice[pos + 25],
+        ]) as usize;
+        let name_len = usize::from(u16::from_le_bytes([slice[pos + 26], slice[pos + 27]]));
+        let extra_len = usize::from(u16::from_le_bytes([slice[pos + 28], slice[pos + 29]]));
+        let header_end = pos
+            .saturating_add(30)
+            .saturating_add(name_len)
+            .saturating_add(extra_len);
+
+        if header_end > slice.len() {
+            if (flags & 0x0001) != 0 || (flags & 0x0040) != 0 || method == 99 {
+                found_encrypted = true;
+            }
+            break;
+        }
+
+        let name = &slice[pos + 30..pos + 30 + name_len];
+        let extra = &slice[pos + 30 + name_len..header_end];
+        let is_first_mimetype = pos == 0 && name == b"mimetype" && comp_size <= 128;
+        if is_first_mimetype {
+            saw_leading_mimetype = true;
+        }
+        let is_meta_inf_xml = saw_leading_mimetype
+            && has_odf_epub_manifest_enc
+            && name.starts_with(b"META-INF/")
+            && name.ends_with(b".xml");
+        let is_dir_name = name.ends_with(b"/");
+
+        let entry_encrypted = (flags & 0x0001) != 0
+            || (flags & 0x0040) != 0
+            || method == 99
+            || has_winzip_aes_extra(extra)
+            || (saw_leading_mimetype
+                && has_odf_epub_manifest_enc
+                && !is_first_mimetype
+                && !is_meta_inf_xml
+                && !is_dir_name);
+
+        let next_sig = find_next_zip_sig(slice, header_end);
+        let data_end = if !entry_encrypted
+            && comp_size == 0
+            && (uncomp_size == 0 || is_dir_name)
+            && (flags & 0x0008) == 0
+        {
+            header_end
+        } else if comp_size > 0 && comp_size < 0xFFFF_FFFF {
+            let nominal = header_end.saturating_add(comp_size);
+            if nominal <= slice.len()
+                && (nominal == slice.len() || slice[nominal..].starts_with(b"PK"))
+            {
+                nominal
+            } else {
+                next_sig.unwrap_or_else(|| nominal.min(slice.len()))
+            }
+        } else {
+            next_sig.unwrap_or(slice.len())
+        };
+
+        let is_dir = is_dir_name
+            || (comp_size == 0
+                && uncomp_size == 0
+                && data_end == header_end
+                && !entry_encrypted);
+
+        if entry_encrypted {
+            found_encrypted = true;
+            if data_end > header_end {
+                encrypted_payload.extend_from_slice(&slice[header_end..data_end]);
+            }
+        } else if !is_dir && !is_first_mimetype && !is_meta_inf_xml {
+            found_unencrypted_file = true;
+            break;
+        }
+
+        let mut next_pos = data_end;
+        if slice.get(next_pos..next_pos + 4) == Some(&[0x50, 0x4B, 0x07, 0x08]) {
+            if slice.get(next_pos + 16..next_pos + 18) == Some(b"PK") {
+                next_pos += 16;
+            } else if slice.get(next_pos + 12..next_pos + 14) == Some(b"PK") {
+                next_pos += 12;
+            } else {
+                next_pos = find_next_zip_sig(slice, next_pos + 4).unwrap_or(slice.len());
+            }
+        }
+        if next_pos <= pos {
+            break;
+        }
+        pos = next_pos;
+    }
+
+    if found_encrypted && !found_unencrypted_file {
+        (
+            true,
+            (!encrypted_payload.is_empty()).then_some(std::borrow::Cow::Owned(encrypted_payload)),
+        )
+    } else {
+        (false, None)
+    }
+}
+
+fn parse_der_header(slice: &[u8], pos: usize) -> Option<(u8, usize, usize)> {
+    let tag = *slice.get(pos)?;
+    let len_byte = *slice.get(pos + 1)?;
+    if (len_byte & 0x80) == 0 {
+        Some((tag, usize::from(len_byte), pos + 2))
+    } else {
+        let num_octets = usize::from(len_byte & 0x7F);
+        if num_octets == 0 {
+            Some((tag, slice.len().saturating_sub(pos + 2), pos + 2))
+        } else if num_octets > 4 || pos + 2 + num_octets > slice.len() {
+            None
+        } else {
+            let mut len = 0usize;
+            for &b in &slice[pos + 2..pos + 2 + num_octets] {
+                len = (len << 8) | usize::from(b);
+            }
+            Some((tag, len, pos + 2 + num_octets))
+        }
+    }
+}
+
+fn is_encrypted_cms(slice: &[u8]) -> bool {
+    let head = &slice[..slice.len().min(96)];
+    contains_subslice(
+        head,
+        &[0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x03],
+    ) || contains_subslice(
+        head,
+        &[0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x04],
+    ) || contains_subslice(
+        head,
+        &[0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x06],
+    ) || contains_subslice(
+        head,
+        &[
+            0x06, 0x0B, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x10, 0x01, 0x17,
+        ],
+    )
+}
+
+fn extract_cms_ciphertext(slice: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
+    if !is_encrypted_cms(slice) {
+        return None;
+    }
+    let id_data_oid = [0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x01];
+    if let Some(data_oid_pos) = find_subslice(slice, &id_data_oid) {
+        let alg_pos = data_oid_pos + id_data_oid.len();
+        if let Some((0x30, alg_len, alg_body_start)) = parse_der_header(slice, alg_pos) {
+            let enc_pos = alg_body_start.saturating_add(alg_len);
+            if let Some((tag, _enc_len, mut cipher_start)) = parse_der_header(slice, enc_pos) {
+                if matches!(tag, 0x80 | 0xA0 | 0x04) {
+                    if tag == 0xA0 {
+                        if let Some((0x04, _, inner_start)) = parse_der_header(slice, cipher_start)
+                        {
+                            cipher_start = inner_start;
+                        }
+                    }
+                    if cipher_start < slice.len() {
+                        return Some(std::borrow::Cow::Borrowed(&slice[cipher_start..]));
+                    }
+                }
+            }
+            if enc_pos < slice.len() {
+                return Some(std::borrow::Cow::Borrowed(&slice[enc_pos..]));
+            }
+        }
+    }
+    let head = &slice[..slice.len().min(96)];
+    let cms_oids: [&[u8]; 4] = [
+        &[0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x03],
+        &[0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x04],
+        &[0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x06],
+        &[
+            0x06, 0x0B, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x10, 0x01, 0x17,
+        ],
+    ];
+    for oid in cms_oids {
+        if let Some(pos) = find_subslice(head, oid) {
+            let mut start = pos + oid.len();
+            if let Some((tag, _, body_start)) = parse_der_header(slice, start) {
+                if matches!(tag, 0xA0 | 0x80 | 0x04) {
+                    start = body_start;
+                }
+            }
+            if start < slice.len() {
+                return Some(std::borrow::Cow::Borrowed(&slice[start..]));
+            }
+        }
+    }
+    None
+}
+
+fn extract_age_ciphertext(slice: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
+    if !slice.starts_with(b"age-encryption.org/v1\n")
+        && !slice.starts_with(b"age-encryption.org/v1\r\n")
+    {
+        return None;
+    }
+    let dash_pos = find_subslice(slice, b"\n---")?;
+    let after_dash = dash_pos + 4;
+    let rel_nl = slice.get(after_dash..)?.iter().position(|&b| b == b'\n')?;
+    let body_start = after_dash + rel_nl + 1;
+    (body_start < slice.len()).then(|| std::borrow::Cow::Borrowed(&slice[body_start..]))
+}
+
+pub fn extract_encrypted_container_payload(slice: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
+    if slice.len() < 10 {
+        return None;
+    }
+    if starts_with_pdf_magic(slice) {
+        return extract_pdf_ciphertext(slice);
+    }
+    match slice[0] {
+        0x37 => extract_7z_ciphertext(slice),
+        b'R' => extract_rar_ciphertext(slice),
+        0xD0 => extract_ole2_ciphertext(slice),
+        0x50 => inspect_zip_container(slice).1,
+        0x30 => extract_cms_ciphertext(slice),
+        b'a' => extract_age_ciphertext(slice),
+        _ => None,
+    }
+}
+
+fn is_valid_gzip_header(slice: &[u8]) -> bool {
+    slice.len() >= 10
+        && slice[0..2] == [0x1F, 0x8B]
+        && slice[2] == 0x08
+        && (slice[3] & 0xE0) == 0
+        && matches!(slice[8], 0 | 2 | 4)
+}
+
+fn is_valid_jpeg_header(slice: &[u8], high_entropy: bool) -> bool {
+    if slice.len() < 10 || !slice.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return false;
+    }
+    let marker = slice[3];
+    let valid_marker = matches!(
+        marker,
+        0xC0..=0xC4 | 0xC9..=0xCB | 0xDB | 0xDD | 0xE0..=0xEF | 0xFE
+    );
+    if !valid_marker {
+        return false;
+    }
+    if !high_entropy {
+        return true;
+    }
+    let seg_len = u16::from_be_bytes([slice[4], slice[5]]) as usize;
+    if seg_len < 2 {
+        return false;
+    }
+    match marker {
+        0xE0 => slice.len() >= 11 && (&slice[6..11] == b"JFIF\0" || &slice[6..11] == b"JFXX\0"),
+        0xE1 => {
+            slice.len() >= 12
+                && (&slice[6..12] == b"Exif\0\0" || slice[6..].starts_with(b"http://ns.adobe.com/"))
+        }
+        0xDB => seg_len >= 67 && matches!(slice[6] & 0xF0, 0x00 | 0x10) && (slice[6] & 0x0F) <= 3,
+        0xDD => seg_len == 4,
+        0xC0..=0xC4 | 0xC9..=0xCB => seg_len >= 8,
+        0xEE => slice.len() >= 11 && &slice[6..11] == b"Adobe",
+        _ => (2..=4096).contains(&seg_len),
+    }
+}
+
+fn is_valid_id3_header(slice: &[u8], high_entropy: bool) -> bool {
+    if slice.len() < 10 || !slice.starts_with(b"ID3") {
+        return false;
+    }
+    let version_ok = if high_entropy {
+        (2..=4).contains(&slice[3]) && slice[4] <= 9 && (slice[5] & 0x0F) == 0
+    } else {
+        slice[3] < 0xFF && slice[4] < 0xFF
+    };
+    version_ok && slice[6..10].iter().all(|&b| (b & 0x80) == 0)
+}
+
+fn is_valid_bzip2_header(slice: &[u8]) -> bool {
+    slice.len() >= 10
+        && slice.starts_with(b"BZh")
+        && matches!(slice[3], b'1'..=b'9')
+        && (&slice[4..10] == b"1AY&SY" || slice[4..10] == [0x17, 0x72, 0x45, 0x38, 0x50, 0x90])
+}
+
+fn is_valid_ftyp_header(slice: &[u8], high_entropy: bool) -> bool {
+    if slice.len() < 12 || &slice[4..8] != b"ftyp" {
+        return false;
+    }
+    let brand_ok = slice[8..12]
+        .iter()
+        .all(|&b| b.is_ascii_alphanumeric() || b == b' ' || b == b'-' || b == b'_');
+    if !brand_ok {
+        return false;
+    }
+    if !high_entropy {
+        return true;
+    }
+    let box_size = u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]);
+    (16..=4096).contains(&box_size) && box_size.is_multiple_of(4)
+}
+
+fn is_valid_swf_header(slice: &[u8]) -> bool {
+    if slice.len() < 12 {
+        return false;
+    }
+    let version = slice[3];
+    let file_len = u32::from_le_bytes([slice[4], slice[5], slice[6], slice[7]]);
+    if !(21..=512 * 1024 * 1024).contains(&file_len) {
+        return false;
+    }
+    if slice.starts_with(b"FWS") {
+        (1..=50).contains(&version) && (file_len as usize) >= slice.len()
+    } else if slice.starts_with(b"CWS") {
+        (6..=50).contains(&version)
+            && (slice[8] & 0x0F) == 0x08
+            && (slice[8] >> 4) <= 7
+            && u16::from_be_bytes([slice[8], slice[9]]).is_multiple_of(31)
+    } else if slice.starts_with(b"ZWS") {
+        slice.len() >= 17 && (13..=50).contains(&version) && slice[12] == 0x5D
+    } else {
+        false
+    }
+}
+
+fn is_valid_marc21(slice: &[u8]) -> bool {
+    slice.len() >= 24
+        && &slice[20..24] == b"4500"
+        && slice[..5].iter().all(|b| b.is_ascii_digit())
+        && slice[12..17].iter().all(|b| b.is_ascii_digit())
+        && slice[..2048.min(slice.len())].contains(&0x1E)
+}
+
+fn has_unencrypted_magic_header(slice: &[u8], entropy: f64, effective_threshold: f64) -> bool {
     if slice.len() < 10 {
         return false;
     }
-    let trimmed = slice
-        .strip_prefix(&[0xEF, 0xBB, 0xBF])
-        .unwrap_or(slice)
-        .trim_ascii_start();
-    if trimmed.starts_with(b"%PDF-") {
+    let high_entropy = entropy >= effective_threshold && (slice.len() >= 16 || entropy >= 4.0);
+
+    if starts_with_pdf_magic(slice) {
+        return extract_pdf_ciphertext(slice).is_none();
+    }
+    if slice.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
         return true;
     }
-    slice.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
-        || slice.starts_with(&[0xFF, 0xD8, 0xFF])
-        || slice.starts_with(b"GIF87a")
-        || slice.starts_with(b"GIF89a")
-        || slice.starts_with(b"RIFF")
-        || slice.starts_with(b"ID3")
-        || slice.starts_with(&[0x1F, 0x8B, 0x08])
-        || (slice.starts_with(b"BZh") && matches!(slice[3], b'1'..=b'9'))
-        || slice.starts_with(&[0x28, 0xB5, 0x2F, 0xFD])
-        || slice.starts_with(&[0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00])
-        || slice.starts_with(&[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C])
-        || slice.starts_with(&[0x50, 0x4B, 0x03, 0x04])
-        || (slice.len() >= 12 && &slice[4..8] == b"ftyp")
+    if is_valid_jpeg_header(slice, high_entropy) {
+        return true;
+    }
+    if slice.starts_with(b"GIF87a") || slice.starts_with(b"GIF89a") {
+        return true;
+    }
+    if is_valid_ftyp_header(slice, high_entropy) {
+        return true;
+    }
+    if is_valid_id3_header(slice, high_entropy)
+        || (slice.starts_with(&[0xFF, 0xFB]) && !high_entropy)
+    {
+        return true;
+    }
+    if slice.starts_with(b"RIFF") {
+        return true;
+    }
+    if slice.starts_with(&[0x1F, 0x8B]) && (!high_entropy || is_valid_gzip_header(slice)) {
+        return true;
+    }
+    if is_valid_bzip2_header(slice) {
+        return true;
+    }
+    if slice.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
+        return true;
+    }
+    if slice.starts_with(&[0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00]) {
+        return true;
+    }
+    if slice.starts_with(&[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]) {
+        return extract_7z_ciphertext(slice).is_none();
+    }
+    if slice.starts_with(&[0x50, 0x4B, 0x03, 0x04]) {
+        let (is_encrypted_zip, _) = inspect_zip_container(slice);
+        return !is_encrypted_zip;
+    }
+    if slice.starts_with(b"Rar!\x1A\x07\x00") || slice.starts_with(b"Rar!\x1A\x07\x01\x00") {
+        return extract_rar_ciphertext(slice).is_none();
+    }
+    if slice.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
+        return !is_encrypted_ole2(slice);
+    }
+    if is_encrypted_cms(slice) {
+        return false;
+    }
+    if is_valid_marc21(slice) && !high_entropy {
+        return true;
+    }
+
+    // Additional binary/archive/executable/media magic signatures matching s3nomi mimetype detection
+    if slice.starts_with(b"\x7FELF")
+        && matches!(slice[4], 1 | 2)
+        && matches!(slice[5], 1 | 2)
+        && slice[6] == 1
+    {
+        return true;
+    }
+    if slice.starts_with(b"MZ")
+        && (!high_entropy || u16::from_le_bytes([slice[2], slice[3]]) <= 512)
+        && slice.len() >= 64
+    {
+        let pe_off = u32::from_le_bytes([slice[60], slice[61], slice[62], slice[63]]) as usize;
+        if (slice.get(pe_off..pe_off + 4) == Some(b"PE\0\0"))
+            || contains_subslice(&slice[..slice.len().min(256)], b"This program")
+        {
+            return true;
+        }
+    }
+    if slice.starts_with(&[0xFE, 0xED, 0xFA, 0xCE])
+        || slice.starts_with(&[0xCE, 0xFA, 0xED, 0xFE])
+        || slice.starts_with(&[0xFE, 0xED, 0xFA, 0xCF])
+        || slice.starts_with(&[0xCF, 0xFA, 0xED, 0xFE])
+        || slice.starts_with(b"\0asm\x01\x00\x00\x00")
+        || slice.starts_with(b"SQLite format 3\0")
+        || slice.starts_with(b"OggS")
+        || slice.starts_with(b"fLaC")
+        || slice.starts_with(&[0x1A, 0x45, 0xDF, 0xA3])
+        || slice.starts_with(b"\x00\x00\x00\x0cJXL\x20\x0d\x0a\x87\x0a")
+        || (slice.starts_with(b"BM") && (!high_entropy || slice[6..10] == [0, 0, 0, 0]))
+        || is_valid_swf_header(slice)
+        || (slice.len() >= 262 && &slice[257..262] == b"ustar")
+    {
+        return true;
+    }
+
+    false
+}
+
+fn calculate_entropy_slice(slice: &[u8]) -> f64 {
+    if slice.is_empty() {
+        return 0.0;
+    }
+    let mut counts = [0usize; 256];
+    for &b in slice {
+        counts[b as usize] += 1;
+    }
+    let total = slice.len() as f64;
+    let mut entropy = 0.0;
+    for &c in &counts {
+        if c > 0 {
+            let p = c as f64 / total;
+            entropy -= p * p.log2();
+        }
+    }
+    entropy
 }
 
 impl S3nomiPayload {
@@ -108,88 +1366,114 @@ impl S3nomiPayload {
         }
     }
 
+    #[frb(ignore)]
+    fn inspection_slice(&self) -> &[u8] {
+        &self.data[..self.data.len().min(MAX_INSPECTION_BYTES)]
+    }
+
     /// Calculates Shannon entropy of the payload in bits/byte,
     /// matching `s3nomi::gateway::inspection::calculate_content_entropy`.
     #[frb(sync)]
     pub fn compute_entropy(&self) -> f64 {
-        if self.data.is_empty() {
+        let bytes = self.inspection_slice();
+        if bytes.is_empty() {
             return 0.0;
+        }
+
+        if let Some(payload) = extract_encrypted_container_payload(bytes) {
+            return calculate_entropy_slice(&payload);
         }
 
         // Inspection buffer strategy matching s3nomi/src/gateway/inspection.rs:
         // Skip first 512 bytes if >= 768 bytes (to ignore any headers).
-        let slice = if self.data.len() >= 768 {
-            &self.data[512..]
+        let slice = if bytes.len() >= 768 {
+            &bytes[512..]
         } else {
-            &self.data[..]
+            bytes
         };
 
-        let mut counts = [0usize; 256];
-        for &b in slice {
-            counts[b as usize] += 1;
-        }
-
-        let total = slice.len() as f64;
-        let mut entropy = 0.0;
-        for &c in &counts {
-            if c > 0 {
-                let p = c as f64 / total;
-                entropy -= p * p.log2();
-            }
-        }
-        entropy
-    }
-
-    #[frb(ignore)]
-    fn passes_pre_entropy_checks(&self) -> bool {
-        if self.data.len() < 10 {
-            return false;
-        }
-
-        if !self.encrypted {
-            if self.data.len() < 256
-                && self
-                    .data
-                    .iter()
-                    .all(|&b| b.is_ascii_graphic() || b.is_ascii_whitespace())
-            {
-                return false;
-            }
-            if std::str::from_utf8(&self.data).is_ok() {
-                return false;
-            }
-            if has_unencrypted_magic_header(&self.data) {
-                return false;
-            }
-        }
-        true
+        calculate_entropy_slice(slice)
     }
 
     #[frb(ignore)]
     pub fn is_entropy_valid_for_entropy(&self, entropy: f64) -> bool {
-        if !self.passes_pre_entropy_checks() {
+        let bytes = self.inspection_slice();
+        if bytes.len() < 10 {
             return false;
         }
-        let eval_len = if self.data.len() < 768 {
-            self.data.len()
+
+        let extracted_payload = extract_encrypted_container_payload(bytes);
+        let eval_len = if let Some(ref payload) = extracted_payload {
+            if payload.len() < 10 {
+                return false;
+            }
+            payload.len()
+        } else if bytes.len() < 768 {
+            bytes.len()
         } else {
-            self.data.len() - 512
+            bytes.len() - 512
         };
-        entropy >= Self::effective_entropy_threshold(eval_len)
+
+        let effective_threshold = Self::effective_entropy_threshold(eval_len);
+        if has_unencrypted_magic_header(bytes, entropy, effective_threshold) {
+            return false;
+        }
+
+        let ascii_check_slice = extracted_payload.as_deref().unwrap_or(bytes);
+        if ascii_check_slice.len() < 256
+            && ascii_check_slice
+                .iter()
+                .all(|&b| b.is_ascii_graphic() || b.is_ascii_whitespace())
+        {
+            return false;
+        }
+
+        entropy >= effective_threshold
     }
 
     /// Returns whether this payload satisfies S3nomi's zero-knowledge encryption and entropy inspection rules.
     #[frb(sync)]
     pub fn is_entropy_valid(&self) -> bool {
-        if !self.passes_pre_entropy_checks() {
+        let bytes = self.inspection_slice();
+        if bytes.len() < 10 {
             return false;
         }
-        let eval_len = if self.data.len() < 768 {
-            self.data.len()
+
+        let extracted_payload = extract_encrypted_container_payload(bytes);
+        let eval_len = if let Some(ref payload) = extracted_payload {
+            if payload.len() < 10 {
+                return false;
+            }
+            payload.len()
+        } else if bytes.len() < 768 {
+            bytes.len()
         } else {
-            self.data.len() - 512
+            bytes.len() - 512
         };
-        self.compute_entropy() >= Self::effective_entropy_threshold(eval_len)
+
+        let effective_threshold = Self::effective_entropy_threshold(eval_len);
+        let entropy = if let Some(ref payload) = extracted_payload {
+            calculate_entropy_slice(payload)
+        } else if bytes.len() < 768 {
+            calculate_entropy_slice(bytes)
+        } else {
+            calculate_entropy_slice(&bytes[512..])
+        };
+
+        if has_unencrypted_magic_header(bytes, entropy, effective_threshold) {
+            return false;
+        }
+
+        let ascii_check_slice = extracted_payload.as_deref().unwrap_or(bytes);
+        if ascii_check_slice.len() < 256
+            && ascii_check_slice
+                .iter()
+                .all(|&b| b.is_ascii_graphic() || b.is_ascii_whitespace())
+        {
+            return false;
+        }
+
+        entropy >= effective_threshold
     }
 
     /// Computes BLAKE3 cryptographic hash of the payload in hex format.
@@ -1457,6 +2741,80 @@ mod tests {
             res.is_err(),
             "from_file must reject wasm-write:// test RPC URIs"
         );
+    }
+
+    #[test]
+    fn test_inspection_256kib_window_container_extraction_and_magic_headers() {
+        let high_entropy_block: Vec<u8> = (0..4096usize)
+            .map(|i| ((i.wrapping_mul(197).wrapping_add(53)) & 0xFF) as u8)
+            .collect();
+
+        // 1. 256 KiB (MAX_INSPECTION_BYTES) window cap:
+        //    High entropy in first 256 KiB + low-entropy tail passes, while low entropy in first 256 KiB fails.
+        let mut high_head_low_tail = Vec::with_capacity(MAX_INSPECTION_BYTES + 65_536);
+        while high_head_low_tail.len() < MAX_INSPECTION_BYTES {
+            let mut blk = high_entropy_block.clone();
+            let seed = (high_head_low_tail.len() / 4096) as u8;
+            for b in &mut blk {
+                *b ^= seed;
+            }
+            high_head_low_tail.extend_from_slice(&blk);
+        }
+        high_head_low_tail.extend(std::iter::repeat_n(0u8, 65_536));
+        let p_high_head = S3nomiPayload::new(high_head_low_tail);
+        assert!(p_high_head.is_entropy_valid());
+
+        let mut low_head_high_tail = vec![0u8; MAX_INSPECTION_BYTES];
+        low_head_high_tail.extend_from_slice(&high_entropy_block);
+        let p_low_head = S3nomiPayload::new(low_head_high_tail);
+        assert!(!p_low_head.is_entropy_valid());
+
+        // 2. Encrypted vs unencrypted containers (ZIP, 7z, age)
+        // Encrypted ZIP (general purpose bit 0 = 0x0001, method = 99 WinZip AES)
+        let mut enc_zip = vec![
+            0x50, 0x4B, 0x03, 0x04, // Local file header signature
+            0x33, 0x00, // Version needed
+            0x01, 0x00, // Flags: bit 0 (encrypted)
+            0x63, 0x00, // Compression method: 99 (WinZip AES)
+            0x00, 0x00, 0x00, 0x00, // Mod time/date
+            0x00, 0x00, 0x00, 0x00, // CRC32
+        ];
+        let comp_len = (high_entropy_block.len() as u32).to_le_bytes();
+        enc_zip.extend_from_slice(&comp_len);
+        enc_zip.extend_from_slice(&comp_len);
+        enc_zip.extend_from_slice(&[0x05, 0x00, 0x00, 0x00]); // file name len = 5, extra len = 0
+        enc_zip.extend_from_slice(b"a.bin");
+        enc_zip.extend_from_slice(&high_entropy_block);
+        let p_enc_zip = S3nomiPayload::new(enc_zip);
+        assert!(p_enc_zip.is_entropy_valid(), "Encrypted ZIP must pass inspection");
+
+        //Encrypted age container
+        let mut age_buf =
+            b"age-encryption.org/v1\n-> X25519 abc\ndef\n--- mac123\n".to_vec();
+        age_buf.extend_from_slice(&high_entropy_block);
+        let p_age = S3nomiPayload::new(age_buf);
+        assert!(p_age.is_entropy_valid(), "age encrypted container must pass inspection");
+
+        // 3. Additional unencrypted magic headers (ELF, WASM, SQLite, Ogg, FLAC, WebM, JXL) must be rejected
+        let extra_magics: &[&[u8]] = &[
+            b"\x7FELF\x02\x01\x01\x00\x00\x00",
+            b"\0asm\x01\x00\x00\x00\x00\x00",
+            b"SQLite format 3\0",
+            b"OggS\x00\x02\x00\x00\x00\x00",
+            b"fLaC\x00\x00\x00\x22\x10\x00",
+            &[0x1A, 0x45, 0xDF, 0xA3, 0x93, 0x42, 0x82, 0x88, b'm', b'a'],
+            b"\x00\x00\x00\x0cJXL\x20\x0d\x0a\x87\x0a",
+        ];
+        for magic in extra_magics {
+            let mut buf = magic.to_vec();
+            buf.extend_from_slice(&high_entropy_block);
+            let p = S3nomiPayload::new(buf);
+            assert!(
+                !p.is_entropy_valid(),
+                "Unencrypted magic {:?} must be rejected",
+                &magic[..magic.len().min(8)]
+            );
+        }
     }
 }
 

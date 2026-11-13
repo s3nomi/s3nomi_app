@@ -798,17 +798,31 @@ impl S3HttpClient {
         let date_iso = now.format("%Y%m%dT%H%M%SZ").to_string();
         let date_stamp = now.format("%Y%m%d").to_string();
 
-        let without_scheme = self
-            .endpoint
-            .strip_prefix("http://")
-            .or_else(|| self.endpoint.strip_prefix("https://"))
-            .unwrap_or(&self.endpoint);
-        // Host is authority only (RFC 7230): drop any base path, query or fragment.
-        let host = without_scheme
+        let is_https = self.endpoint.len() >= 8
+            && self.endpoint[..8].eq_ignore_ascii_case("https://");
+        let is_http = !is_https
+            && self.endpoint.len() >= 7
+            && self.endpoint[..7].eq_ignore_ascii_case("http://");
+        let without_scheme = if is_https {
+            &self.endpoint[8..]
+        } else if is_http {
+            &self.endpoint[7..]
+        } else {
+            self.endpoint.as_str()
+        };
+        let raw_host = without_scheme
             .split(|c| c == '/' || c == '?' || c == '#')
             .next()
-            .unwrap_or("")
-            .to_string();
+            .unwrap_or("");
+        // Strip default port (:80 for http, :443 for https) to match HTTP client Host header normalization.
+        let host = if is_http {
+            raw_host.strip_suffix(":80").unwrap_or(raw_host)
+        } else if is_https {
+            raw_host.strip_suffix(":443").unwrap_or(raw_host)
+        } else {
+            raw_host
+        }
+        .to_string();
 
         let mut headers_map: BTreeMap<String, String> = BTreeMap::new();
         headers_map.insert("host".to_string(), host);
@@ -831,11 +845,9 @@ impl S3HttpClient {
             .collect::<String>();
 
         let canonical_uri = if path.is_empty() {
-            "/".to_string()
-        } else if path.starts_with('/') {
-            path.to_string()
+            "/"
         } else {
-            format!("/{}", path)
+            path
         };
 
         let canonical_request = format!(
@@ -992,12 +1004,16 @@ impl S3HttpClient {
                     return Err(format!("S3 PUT returned status {}: {}", status, err_text));
                 }
                 Err(e) => {
-                    if attempt < max_retries {
+                    let transient = e.is_connect() || e.is_timeout() || e.is_request();
+                    if !self.is_cancelled() && transient && attempt < max_retries {
                         let base_ms = 100u64 * (1 << (attempt - 1));
                         if sleep_cancellable(Duration::from_millis(base_ms), &self.cancel_flag) {
                             return Err("Transfer cancelled".to_string());
                         }
                         continue;
+                    }
+                    if self.is_cancelled() {
+                        return Err("Transfer cancelled".to_string());
                     }
                     let mut msg = format!("S3 PUT failed: {}", e);
                     let mut curr: &dyn std::error::Error = &e;
@@ -1307,12 +1323,16 @@ impl S3HttpClient {
                     return Err(format!("S3 DELETE returned status {}: {}", status, err_text));
                 }
                 Err(e) => {
-                    if attempt < max_retries {
+                    let transient = e.is_connect() || e.is_timeout() || e.is_request();
+                    if !self.is_cancelled() && transient && attempt < max_retries {
                         let base_ms = 100u64 * (1 << (attempt - 1));
                         if sleep_cancellable(Duration::from_millis(base_ms), &self.cancel_flag) {
                             return Err("Transfer cancelled".to_string());
                         }
                         continue;
+                    }
+                    if self.is_cancelled() {
+                        return Err("Transfer cancelled".to_string());
                     }
                     let mut msg = format!("S3 DELETE failed: {}", e);
                     let mut curr: &dyn std::error::Error = &e;
@@ -3188,6 +3208,62 @@ pub(crate) mod tests {
             .unwrap();
         assert!(!auth_wrong.contains("SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-s3nomi-bad-sig"));
         assert_ne!(auth_wrong, auth_right);
+    }
+
+    #[test]
+    fn test_sign_request_strips_default_ports_and_cancel_aborts_transport_retries() {
+        let fixed_dt = chrono::DateTime::parse_from_rfc3339("2026-03-29T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        let http_default = S3HttpClient::new(
+            "http://s3.example.com:80".to_string(),
+            "ak".to_string(),
+            "sk".to_string(),
+        );
+        let http_implicit = S3HttpClient::new(
+            "http://s3.example.com".to_string(),
+            "ak".to_string(),
+            "sk".to_string(),
+        );
+        let http_custom = S3HttpClient::new(
+            "http://s3.example.com:8080".to_string(),
+            "ak".to_string(),
+            "sk".to_string(),
+        );
+        let h_http_def = http_default.sign_request("GET", "/b/k", "", &[], &[], Some(fixed_dt));
+        let h_http_imp = http_implicit.sign_request("GET", "/b/k", "", &[], &[], Some(fixed_dt));
+        let h_http_cus = http_custom.sign_request("GET", "/b/k", "", &[], &[], Some(fixed_dt));
+        assert_eq!(h_http_def.get("authorization"), h_http_imp.get("authorization"));
+        assert_ne!(h_http_def.get("authorization"), h_http_cus.get("authorization"));
+
+        let https_default = S3HttpClient::new(
+            "https://s3.example.com:443".to_string(),
+            "ak".to_string(),
+            "sk".to_string(),
+        );
+        let https_implicit = S3HttpClient::new(
+            "https://s3.example.com".to_string(),
+            "ak".to_string(),
+            "sk".to_string(),
+        );
+        let h_https_def = https_default.sign_request("GET", "/b/k", "", &[], &[], Some(fixed_dt));
+        let h_https_imp = https_implicit.sign_request("GET", "/b/k", "", &[], &[], Some(fixed_dt));
+        assert_eq!(h_https_def.get("authorization"), h_https_imp.get("authorization"));
+
+        // Cancelled client must abort put_object_advanced and delete_object immediately on transport error
+        let dead_client = S3HttpClient::new(
+            "http://127.0.0.1:1".to_string(),
+            "ak".to_string(),
+            "sk".to_string(),
+        );
+        cancel_endpoint_transfers("http://127.0.0.1:1");
+        let put_err = dead_client
+            .put_object_advanced("b", "k", bytes::Bytes::from_static(b"x"), false)
+            .unwrap_err();
+        assert_eq!(put_err, "Transfer cancelled");
+        let del_err = dead_client.delete_object("b", "k").unwrap_err();
+        assert_eq!(del_err, "Transfer cancelled");
     }
 }
 

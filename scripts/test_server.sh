@@ -126,13 +126,22 @@ if [[ -z "$ACCESS_KEY" || -z "$SECRET_KEY" ]]; then
     exit 1
 fi
 
+escape_dq() {
+    local val="$1"
+    val="${val//\\/\\\\}"
+    val="${val//\"/\\\"}"
+    val="${val//\$/\\\$}"
+    val="${val//\`/\\\`}"
+    printf '%s' "$val"
+}
+
 cat <<EOF > "$ENV_FILE"
-export AWS_ACCESS_KEY_ID="$ACCESS_KEY"
-export AWS_SECRET_ACCESS_KEY="$SECRET_KEY"
+export AWS_ACCESS_KEY_ID="$(escape_dq "$ACCESS_KEY")"
+export AWS_SECRET_ACCESS_KEY="$(escape_dq "$SECRET_KEY")"
 export AWS_ENDPOINT_URL="http://127.0.0.1:${PORT}"
 export AWS_DEFAULT_REGION="us-east-1"
-export S3NOMI_TEST_BUCKET="$BUCKET"
-export S3NOMI_TEST_TENANT="$TENANT"
+export S3NOMI_TEST_BUCKET="$(escape_dq "$BUCKET")"
+export S3NOMI_TEST_TENANT="$(escape_dq "$TENANT")"
 EOF
 chmod 600 "$ENV_FILE"
 
@@ -170,7 +179,11 @@ while [[ $(($(date +%s) - START_WAIT)) -lt 30 ]]; do
         force_kill_tree "$SERVER_PID"
         exit 1
     fi
-    if curl -s "http://127.0.0.1:${PORT}/metrics" | grep -q "s3nomi_spool_max_bytes"; then
+    METRICS_CURL_ARGS=(-s)
+    if [[ -n "${S3NOMI_METRICS_TOKEN:-}" ]]; then
+        METRICS_CURL_ARGS+=(-H "Authorization: Bearer ${S3NOMI_METRICS_TOKEN}")
+    fi
+    if curl "${METRICS_CURL_ARGS[@]}" "http://127.0.0.1:${PORT}/metrics" | grep -qE "s3nomi_spool_max_bytes|# Unauthorized: Invalid or missing metrics token"; then
         HEALTHY=true
         break
     fi
