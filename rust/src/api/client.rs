@@ -2165,6 +2165,17 @@ fn trigger_wasm_browser_download(payload_bytes: &[u8], target_path: &str) -> Res
     let download_name = sanitize_download_filename(raw_name);
 
     let global = js_sys::global();
+    let doc = js_sys::Reflect::get(&global, &JsValue::from_str("document"))
+        .ok()
+        .filter(|d| d.is_object() && !d.is_null() && !d.is_undefined())
+        .ok_or_else(|| {
+            "Browser DOM document is unavailable in Worker context; use downloadObjectToPayload and triggerBrowserDownload on the main UI thread".to_string()
+        })?;
+    let create_el_fn = js_sys::Reflect::get(&doc, &JsValue::from_str("createElement"))
+        .ok()
+        .and_then(|v| v.dyn_into::<js_sys::Function>().ok())
+        .ok_or_else(|| "document.createElement is unavailable".to_string())?;
+
     let u8_array = js_sys::Uint8Array::new_with_length(payload_bytes.len() as u32);
     u8_array.copy_from(payload_bytes);
 
@@ -2202,61 +2213,72 @@ fn trigger_wasm_browser_download(payload_bytes: &[u8], target_path: &str) -> Res
         .call1(&url_obj, &blob)
         .map_err(|_| "URL.createObjectURL failed".to_string())?;
 
-    if let Ok(doc) = js_sys::Reflect::get(&global, &JsValue::from_str("document")) {
-        if doc.is_object() && !doc.is_null() && !doc.is_undefined() {
-            if let Ok(create_el) = js_sys::Reflect::get(&doc, &JsValue::from_str("createElement")) {
-                if let Some(create_el_fn) = create_el.dyn_ref::<js_sys::Function>() {
-                    if let Ok(anchor) = create_el_fn.call1(&doc, &JsValue::from_str("a")) {
-                        let _ = js_sys::Reflect::set(
-                            &anchor,
-                            &JsValue::from_str("href"),
-                            &object_url,
-                        );
-                        let _ = js_sys::Reflect::set(
-                            &anchor,
-                            &JsValue::from_str("download"),
-                            &JsValue::from_str(&download_name),
-                        );
-                        let body = js_sys::Reflect::get(&doc, &JsValue::from_str("body")).ok();
-                        let appended = if let Some(ref b) = body {
-                            if b.is_object() && !b.is_null() {
-                                js_sys::Reflect::get(b, &JsValue::from_str("appendChild"))
-                                    .ok()
-                                    .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
-                                    .and_then(|f| f.call1(b, &anchor).ok())
-                                    .is_some()
-                            } else {
-                                false
-                            }
-                        } else {
-                            false
-                        };
-                        if let Ok(click_val) =
-                            js_sys::Reflect::get(&anchor, &JsValue::from_str("click"))
-                        {
-                            if let Some(click_fn) = click_val.dyn_ref::<js_sys::Function>() {
-                                let _ = click_fn.call0(&anchor);
-                            }
-                        }
-                        if appended {
-                            if let Some(ref b) = body {
-                                if let Some(remove_fn) =
-                                    js_sys::Reflect::get(b, &JsValue::from_str("removeChild"))
-                                        .ok()
-                                        .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
-                                {
-                                    let _ = remove_fn.call1(b, &anchor);
-                                }
-                            }
-                        }
-                    }
+    let click_result: Result<(), String> = (|| {
+        let anchor = create_el_fn
+            .call1(&doc, &JsValue::from_str("a"))
+            .map_err(|_| "Failed to create download anchor element".to_string())?;
+        let _ = js_sys::Reflect::set(&anchor, &JsValue::from_str("href"), &object_url);
+        let _ = js_sys::Reflect::set(
+            &anchor,
+            &JsValue::from_str("download"),
+            &JsValue::from_str(&download_name),
+        );
+        let body = js_sys::Reflect::get(&doc, &JsValue::from_str("body")).ok();
+        let appended = if let Some(ref b) = body {
+            if b.is_object() && !b.is_null() {
+                js_sys::Reflect::get(b, &JsValue::from_str("appendChild"))
+                    .ok()
+                    .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
+                    .and_then(|f| f.call1(b, &anchor).ok())
+                    .is_some()
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let click_fn = js_sys::Reflect::get(&anchor, &JsValue::from_str("click"))
+            .ok()
+            .and_then(|v| v.dyn_into::<js_sys::Function>().ok())
+            .ok_or_else(|| "Anchor click method is unavailable".to_string())?;
+        let click_res = click_fn
+            .call0(&anchor)
+            .map(|_| ())
+            .map_err(|_| "Anchor click invocation failed".to_string());
+        if appended {
+            if let Some(ref b) = body {
+                if let Some(remove_fn) = js_sys::Reflect::get(b, &JsValue::from_str("removeChild"))
+                    .ok()
+                    .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
+                {
+                    let _ = remove_fn.call1(b, &anchor);
                 }
             }
         }
+        click_res
+    })();
+
+    if let Err(err) = click_result {
+        if let Some(revoke_fn) = revoke_obj_url {
+            let _ = revoke_fn.call1(&url_obj, &object_url);
+        }
+        return Err(err);
     }
 
     if let Some(revoke_fn) = revoke_obj_url {
-        let _ = revoke_fn.call1(&url_obj, &object_url);
+        let scheduled = js_sys::Reflect::get(&global, &JsValue::from_str("setTimeout"))
+            .ok()
+            .and_then(|v| v.dyn_into::<js_sys::Function>().ok())
+            .and_then(|set_timeout_fn| {
+                let bound_revoke = revoke_fn.bind1(&url_obj, &object_url);
+                set_timeout_fn
+                    .call2(&global, &bound_revoke, &JsValue::from_f64(30_000.0))
+                    .ok()
+            })
+            .is_some();
+        if !scheduled {
+            let _ = revoke_fn.call1(&url_obj, &object_url);
+        }
     }
 
     Ok(())

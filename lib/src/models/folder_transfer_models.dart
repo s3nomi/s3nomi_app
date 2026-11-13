@@ -167,6 +167,7 @@ class DirectoryUploadWorkerArgs {
   final List<String> fileKeys;
   final List<String> emptyFolderKeys;
   final bool isFastMode;
+  final bool Function()? shouldStop;
 
   DirectoryUploadWorkerArgs({
     required this.sendPort,
@@ -180,6 +181,7 @@ class DirectoryUploadWorkerArgs {
     required this.fileKeys,
     this.emptyFolderKeys = const [],
     required this.isFastMode,
+    this.shouldStop,
   }) : derivedKey = derivedKey != null ? Uint8List.fromList(derivedKey) : null;
 }
 

@@ -66,8 +66,19 @@ fn sleep_cancellable(dur: Duration, cancel_flag: &std::sync::atomic::AtomicBool)
                 if !wait_val.is_function() {
                     return None;
                 }
+                let sab_ctor = js_sys::Reflect::get(
+                    &global,
+                    &wasm_bindgen::JsValue::from_str("SharedArrayBuffer"),
+                )
+                .ok()?;
+                if !sab_ctor.is_function() {
+                    return None;
+                }
+                let sab_ctor_fn: js_sys::Function = sab_ctor.into();
+                let sab_args = js_sys::Array::of1(&wasm_bindgen::JsValue::from_f64(4.0));
+                let sab_val = js_sys::Reflect::construct(&sab_ctor_fn, &sab_args).ok()?;
+                let sab: js_sys::SharedArrayBuffer = sab_val.into();
                 let wait_fn: js_sys::Function = wait_val.into();
-                let sab = js_sys::SharedArrayBuffer::new(4);
                 let i32_arr = js_sys::Int32Array::new(&sab);
                 Some((atomics, wait_fn, i32_arr))
             })

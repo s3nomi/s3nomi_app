@@ -1,7 +1,23 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 import 'dart:typed_data';
+
+final Map<String, Uint8List> _webInMemoryFiles = <String, Uint8List>{};
+final Set<String> _webInMemoryDirectories = <String>{};
+
+String _normalizeWebPath(String path) {
+  if (path.isEmpty) return '';
+  var norm = path.replaceAll(r'\', '/').trim();
+  while (norm.contains('//')) {
+    norm = norm.replaceAll('//', '/');
+  }
+  while (norm.length > 1 && norm.endsWith('/')) {
+    norm = norm.substring(0, norm.length - 1);
+  }
+  return norm;
+}
 
 BigInt toPlatformInt64(int value) => BigInt.from(value);
 
@@ -21,11 +37,13 @@ String _sanitizeDownloadFileName(String pathOrKey) {
   return cleaned.isEmpty ? 'download.bin' : cleaned;
 }
 
-/// Triggers an immediate browser file download via `Blob` + `URL.createObjectURL`
-/// + `<a download>` and revokes the object URL immediately so the payload buffer
-/// is not retained in memory.
+/// Triggers a browser file download via `Blob` + `URL.createObjectURL` +
+/// `<a download>` and defers `URL.revokeObjectURL` asynchronously so the
+/// browser's download manager can finish reading the Blob stream.
 bool triggerBrowserDownload(String fileName, Uint8List bytes) {
   try {
+    final doc = globalContext.getProperty<JSObject?>('document'.toJS);
+    if (doc == null) return false;
     final safeName = _sanitizeDownloadFileName(fileName);
     final jsBytes = bytes.toJS;
     final parts = <JSAny?>[jsBytes].toJS;
@@ -38,8 +56,7 @@ bool triggerBrowserDownload(String fileName, Uint8List bytes) {
     if (urlObj == null) return false;
     final objectUrl =
         urlObj.callMethod<JSString>('createObjectURL'.toJS, blob);
-    final doc = globalContext.getProperty<JSObject?>('document'.toJS);
-    if (doc != null) {
+    try {
       final anchor = doc.callMethod<JSObject>('createElement'.toJS, 'a'.toJS);
       anchor.setProperty('href'.toJS, objectUrl);
       anchor.setProperty('download'.toJS, safeName.toJS);
@@ -51,28 +68,54 @@ bool triggerBrowserDownload(String fileName, Uint8List bytes) {
       if (body != null) {
         body.callMethod<JSAny?>('removeChild'.toJS, anchor);
       }
+    } catch (_) {
+      try {
+        urlObj.callMethod<JSAny?>('revokeObjectURL'.toJS, objectUrl);
+      } catch (_) {}
+      return false;
     }
-    urlObj.callMethod<JSAny?>('revokeObjectURL'.toJS, objectUrl);
+
+    final storedCopy = Uint8List.fromList(bytes);
+    writeLocalFileBytesSync('Downloads/$safeName', storedCopy);
+    writeLocalFileBytesSync('/wasm_downloads/$safeName', storedCopy);
+    if (fileName.contains('/') || fileName.contains(r'\')) {
+      writeLocalFileBytesSync(fileName, storedCopy);
+    }
+
+    Future<void>.delayed(const Duration(seconds: 30), () {
+      try {
+        urlObj.callMethod<JSAny?>('revokeObjectURL'.toJS, objectUrl);
+      } catch (_) {}
+    });
     return true;
   } catch (_) {
     return false;
   }
 }
 
-bool localFileExistsSync(String path) => false;
+bool localFileExistsSync(String path) {
+  final norm = _normalizeWebPath(path);
+  if (norm.isEmpty) return false;
+  return _webInMemoryFiles.containsKey(norm);
+}
 
-int localFileLengthSync(String path) => 0;
+int localFileLengthSync(String path) {
+  final norm = _normalizeWebPath(path);
+  if (norm.isEmpty) return 0;
+  return _webInMemoryFiles[norm]?.length ?? 0;
+}
 
 String readLocalFileStringSync(String path) {
-  throw UnsupportedError(
-    'Direct host file system access is not supported in browser environments ($path)',
-  );
+  return utf8.decode(readLocalFileBytesSync(path));
 }
 
 Uint8List readLocalFileBytesSync(String path) {
-  throw UnsupportedError(
-    'Direct host file system access is not supported in browser environments ($path)',
-  );
+  final norm = _normalizeWebPath(path);
+  final data = _webInMemoryFiles[norm];
+  if (data == null) {
+    throw StateError('File does not exist in Web memory store: $path');
+  }
+  return Uint8List.fromList(data);
 }
 
 void writeLocalFileStringSync(String path, String content) {
@@ -80,14 +123,29 @@ void writeLocalFileStringSync(String path, String content) {
 }
 
 void writeLocalFileBytesSync(String path, Uint8List bytes) {
-  triggerBrowserDownload(path, bytes);
+  final norm = _normalizeWebPath(path);
+  if (norm.isEmpty) return;
+  createLocalParentDirectorySync(norm);
+  _webInMemoryFiles[norm] = Uint8List.fromList(bytes);
 }
 
-void deleteLocalFileSync(String path) {}
+void deleteLocalFileSync(String path) {
+  final norm = _normalizeWebPath(path);
+  if (norm.isEmpty) return;
+  _webInMemoryFiles.remove(norm);
+}
 
-bool localDirectoryExistsSync(String path) => false;
+bool localDirectoryExistsSync(String path) {
+  final norm = _normalizeWebPath(path);
+  if (norm.isEmpty) return false;
+  if (_webInMemoryDirectories.contains(norm)) return true;
+  final prefix = norm == '/' ? '/' : '$norm/';
+  return _webInMemoryFiles.keys.any((k) => k.startsWith(prefix)) ||
+      _webInMemoryDirectories.any((d) => d.startsWith(prefix));
+}
 
-Future<bool> localDirectoryExists(String path) async => false;
+Future<bool> localDirectoryExists(String path) async =>
+    localDirectoryExistsSync(path);
 
 String localDirectoryLeafName(String path, {String fallback = 'folder'}) {
   final segs =
@@ -95,12 +153,59 @@ String localDirectoryLeafName(String path, {String fallback = 'folder'}) {
   return segs.isNotEmpty ? segs.last : fallback;
 }
 
-void createLocalDirectorySync(String path) {}
+void createLocalDirectorySync(String path) {
+  final norm = _normalizeWebPath(path);
+  if (norm.isEmpty) return;
+  _webInMemoryDirectories.add(norm);
+  int slash = norm.indexOf('/', 1);
+  while (slash != -1) {
+    final parent = norm.substring(0, slash);
+    if (parent.isNotEmpty) {
+      _webInMemoryDirectories.add(parent);
+    }
+    slash = norm.indexOf('/', slash + 1);
+  }
+}
 
-void deleteLocalDirectorySync(String path) {}
+void deleteLocalDirectorySync(String path) {
+  final norm = _normalizeWebPath(path);
+  if (norm.isEmpty) return;
+  _webInMemoryDirectories.remove(norm);
+  final prefix = norm == '/' ? '/' : '$norm/';
+  _webInMemoryDirectories.removeWhere((d) => d.startsWith(prefix));
+  _webInMemoryFiles.removeWhere((k, _) => k.startsWith(prefix));
+}
 
-void createLocalParentDirectorySync(String filePath) {}
+void createLocalParentDirectorySync(String filePath) {
+  final norm = _normalizeWebPath(filePath);
+  if (norm.isEmpty) return;
+  final slash = norm.lastIndexOf('/');
+  if (slash > 0) {
+    createLocalDirectorySync(norm.substring(0, slash));
+  }
+}
 
 void createLocalSymlinkSync(String linkPath, String targetPath) {}
 
 void clearLocalSymlinksSync() {}
+
+List<String> listLocalDirectoryFilesSync(String dirPath) {
+  final norm = _normalizeWebPath(dirPath);
+  if (norm.isEmpty) return const <String>[];
+  final prefix = norm == '/' ? '/' : '$norm/';
+  final files =
+      _webInMemoryFiles.keys.where((k) => k.startsWith(prefix)).toList()
+        ..sort();
+  return files;
+}
+
+List<String> listLocalDirectorySubdirsSync(String dirPath) {
+  final norm = _normalizeWebPath(dirPath);
+  if (norm.isEmpty) return const <String>[];
+  final prefix = norm == '/' ? '/' : '$norm/';
+  final subdirs = _webInMemoryDirectories
+      .where((d) => d.startsWith(prefix))
+      .toList()
+    ..sort();
+  return subdirs;
+}

@@ -4,14 +4,80 @@ import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
 import '../rust/api/payload.dart';
 import '../rust/frb_generated.dart';
+import 'platform_io.dart';
 
 DirectoryScanResult scanDirectoryWorker(DirectoryScanArgs args) {
   final rootFolderKey = '${args.currentPrefix}${args.baseDirName}/';
+  final filePaths = <String>[];
+  final fileKeys = <String>[];
+  final discoveredFolders = <String>{rootFolderKey};
+
+  var cleanDirPath = args.dirPath.replaceAll(r'\', '/').trim();
+  while (cleanDirPath.length > 1 && cleanDirPath.endsWith('/')) {
+    cleanDirPath = cleanDirPath.substring(0, cleanDirPath.length - 1);
+  }
+
+  if (!localDirectoryExistsSync(cleanDirPath)) {
+    return DirectoryScanResult(
+      filePaths: filePaths,
+      fileKeys: fileKeys,
+      discoveredFolders: discoveredFolders.toList(),
+      folderCountMap: const <String, int>{},
+    );
+  }
+
+  try {
+    final files = listLocalDirectoryFilesSync(cleanDirPath);
+    for (final path in files) {
+      if (!path.startsWith(cleanDirPath)) continue;
+      final relPath = path.substring(cleanDirPath.length).replaceAll(r'\', '/');
+      final cleanRelPath =
+          relPath.startsWith('/') ? relPath.substring(1) : relPath;
+      if (cleanRelPath.isEmpty) continue;
+
+      final fileKey = '${args.currentPrefix}${args.baseDirName}/$cleanRelPath';
+      filePaths.add(path);
+      fileKeys.add(fileKey);
+
+      int slashIdx = fileKey.indexOf('/');
+      while (slashIdx != -1) {
+        discoveredFolders.add(fileKey.substring(0, slashIdx + 1));
+        slashIdx = fileKey.indexOf('/', slashIdx + 1);
+      }
+    }
+
+    final subdirs = listLocalDirectorySubdirsSync(cleanDirPath);
+    for (final subdir in subdirs) {
+      if (!subdir.startsWith(cleanDirPath)) continue;
+      final relPath =
+          subdir.substring(cleanDirPath.length).replaceAll(r'\', '/');
+      final cleanRelPath =
+          relPath.startsWith('/') ? relPath.substring(1) : relPath;
+      if (cleanRelPath.isEmpty) continue;
+      final folderKey = cleanRelPath.endsWith('/')
+          ? '${args.currentPrefix}${args.baseDirName}/$cleanRelPath'
+          : '${args.currentPrefix}${args.baseDirName}/$cleanRelPath/';
+      discoveredFolders.add(folderKey);
+    }
+  } catch (e) {
+    debugPrint('Web directory scan warning: $e');
+  }
+
+  final folderCountMap = <String, int>{};
+  for (final fileKey in fileKeys) {
+    int slashIdx = fileKey.indexOf('/');
+    while (slashIdx != -1) {
+      final prefix = fileKey.substring(0, slashIdx + 1);
+      folderCountMap[prefix] = (folderCountMap[prefix] ?? 0) + 1;
+      slashIdx = fileKey.indexOf('/', slashIdx + 1);
+    }
+  }
+
   return DirectoryScanResult(
-    filePaths: const <String>[],
-    fileKeys: const <String>[],
-    discoveredFolders: <String>[rootFolderKey],
-    folderCountMap: <String, int>{rootFolderKey: 0},
+    filePaths: filePaths,
+    fileKeys: fileKeys,
+    discoveredFolders: discoveredFolders.toList(),
+    folderCountMap: folderCountMap,
   );
 }
 
@@ -100,6 +166,7 @@ Future<void> _runUploadWorkerSlice({
       final path = filePaths[i];
       final key = fileKeys[i];
       final fileName = key.substring(key.lastIndexOf('/') + 1);
+      final fileSize = localFileLengthSync(path);
 
       final startNowMs = DateTime.now().millisecondsSinceEpoch;
       if (pendingSuccesses.isNotEmpty && startNowMs - lastFlushMs >= 60) {
@@ -111,15 +178,16 @@ Future<void> _runUploadWorkerSlice({
           'type': 'starting',
           'key': key,
           'fileName': fileName,
-          'fileSize': 0,
+          'fileSize': fileSize,
           'index': i,
         });
       }
 
       try {
-        final meta = await session.uploadFileFromPathMode(
+        final rawBytes = readLocalFileBytesSync(path);
+        final meta = await session.uploadObjectMode(
           key: key,
-          filePath: path,
+          rawBytes: rawBytes,
           isSync: !isFastMode,
           bucket: bucket,
         );
@@ -248,7 +316,7 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) {
       fileKeys: args.fileKeys,
       emptyFolderKeys: args.emptyFolderKeys,
       isFastMode: args.isFastMode,
-      shouldStop: () => false,
+      shouldStop: args.shouldStop ?? () => false,
     ),
   );
 }
@@ -351,6 +419,7 @@ Future<bool> runDirectoryUploadIsolatePool({
         ),
       );
     }
+    derivedVaultKey?.fillRange(0, derivedVaultKey.length, 0);
 
     await for (final msg in controller.stream) {
       if (shouldAbort()) {

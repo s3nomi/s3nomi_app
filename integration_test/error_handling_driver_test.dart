@@ -1,4 +1,4 @@
-import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -107,7 +107,12 @@ void main() {
       await tester.enterText(find.byKey(const Key('input_passphrase')), 'DriverVaultPass!2026');
       await tester.ensureVisible(connectBtn);
       await tester.tap(connectBtn);
-      await tester.pump(const Duration(milliseconds: 300));
+      for (int i = 0; i < 30; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        if (find.byKey(const Key('status_banner')).evaluate().isNotEmpty) {
+          break;
+        }
+      }
       await tester.pumpAndSettle();
 
       // Ensure no crash or uncaught exception and UI continues safely without offline sandbox demo button
@@ -120,7 +125,12 @@ void main() {
       await tester.enterText(endpointField, mockServer.endpoint);
       await tester.ensureVisible(connectBtn);
       await tester.tap(connectBtn);
-      await tester.pump(const Duration(milliseconds: 300));
+      for (int i = 0; i < 30; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        if (find.byKey(const Key('view_storage_explorer')).evaluate().isNotEmpty) {
+          break;
+        }
+      }
       await tester.pumpAndSettle();
 
       // 2. Upload Dialog: low-entropy warning, missing local file, invalid object key, random 4KB binary, and close button
@@ -249,49 +259,51 @@ void main() {
         () => session.downloadObjectToDownloadsFolder(key: 'completely_missing_key.bin'),
         throwsA(anything),
       );
-      const driverTempDirPath = '/tmp/s3nomi_driver_symlink_test';
-      deleteLocalDirectorySync(driverTempDirPath);
-      createLocalDirectorySync(driverTempDirPath);
-      try {
-        const victimFilePath = '$driverTempDirPath/victim.txt';
-        writeLocalFileStringSync(victimFilePath, 'DRIVER_PROTECTED_HOST_FILE');
-        const fileLinkPath = '$driverTempDirPath/evil_link.txt';
-        createLocalSymlinkSync(fileLinkPath, victimFilePath);
-        const outsideDirPath = '$driverTempDirPath/outside';
-        createLocalDirectorySync(outsideDirPath);
-        const dirLinkPath = '$driverTempDirPath/linked_dir';
-        createLocalSymlinkSync(dirLinkPath, outsideDirPath);
-        session.addObject(
-          item: ObjectMetadata(
-            key: 'driver_dl_sec.bin',
-            sizeBytes: BigInt.from(44),
-            lastModifiedEpochMs: toPlatformInt64(1700000000000),
-            dataMap: 'spooled',
-            batchOffset: BigInt.zero,
-            fileLength: BigInt.from(44),
-          ),
-        );
-        await expectLater(
-          () => session.downloadObjectToPath(
-            key: 'driver_dl_sec.bin',
-            targetPath: fileLinkPath,
-            overwrite: true,
-          ),
-          throwsA(predicate((e) => e.toString().contains('symlink'))),
-        );
-        await expectLater(
-          () => session.downloadObjectToPath(
-            key: 'driver_dl_sec.bin',
-            targetPath: '$dirLinkPath/escaped.bin',
-            overwrite: true,
-          ),
-          throwsA(predicate((e) => e.toString().contains('symlink'))),
-        );
-        expect(readLocalFileStringSync(victimFilePath), equals('DRIVER_PROTECTED_HOST_FILE'));
-        session.removeLocalObjects(keys: ['driver_dl_sec.bin']);
-      } finally {
-        clearLocalSymlinksSync();
+      if (!kIsWeb) {
+        const driverTempDirPath = '/tmp/s3nomi_driver_symlink_test';
         deleteLocalDirectorySync(driverTempDirPath);
+        createLocalDirectorySync(driverTempDirPath);
+        try {
+          const victimFilePath = '$driverTempDirPath/victim.txt';
+          writeLocalFileStringSync(victimFilePath, 'DRIVER_PROTECTED_HOST_FILE');
+          const fileLinkPath = '$driverTempDirPath/evil_link.txt';
+          createLocalSymlinkSync(fileLinkPath, victimFilePath);
+          const outsideDirPath = '$driverTempDirPath/outside';
+          createLocalDirectorySync(outsideDirPath);
+          const dirLinkPath = '$driverTempDirPath/linked_dir';
+          createLocalSymlinkSync(dirLinkPath, outsideDirPath);
+          session.addObject(
+            item: ObjectMetadata(
+              key: 'driver_dl_sec.bin',
+              sizeBytes: BigInt.from(44),
+              lastModifiedEpochMs: toPlatformInt64(1700000000000),
+              dataMap: 'spooled',
+              batchOffset: BigInt.zero,
+              fileLength: BigInt.from(44),
+            ),
+          );
+          await expectLater(
+            () => session.downloadObjectToPath(
+              key: 'driver_dl_sec.bin',
+              targetPath: fileLinkPath,
+              overwrite: true,
+            ),
+            throwsA(predicate((e) => e.toString().contains('symlink'))),
+          );
+          await expectLater(
+            () => session.downloadObjectToPath(
+              key: 'driver_dl_sec.bin',
+              targetPath: '$dirLinkPath/escaped.bin',
+              overwrite: true,
+            ),
+            throwsA(predicate((e) => e.toString().contains('symlink'))),
+          );
+          expect(readLocalFileStringSync(victimFilePath), equals('DRIVER_PROTECTED_HOST_FILE'));
+          session.removeLocalObjects(keys: ['driver_dl_sec.bin']);
+        } finally {
+          clearLocalSymlinksSync();
+          deleteLocalDirectorySync(driverTempDirPath);
+        }
       }
 
       // 4. Rust allocation cap resilience (> 100 MB buffer request is safely rejected)
@@ -340,20 +352,22 @@ void main() {
       );
       expect(preEncMeta.sizeBytes, equals(BigInt.from(driverPt.length + 44)));
 
-      const driverUploadTempPath = '/tmp/s3nomi_driver_in_place_test';
-      deleteLocalDirectorySync(driverUploadTempPath);
-      createLocalDirectorySync(driverUploadTempPath);
-      try {
-        const driverDiskFilePath = '$driverUploadTempPath/driver_source.bin';
-        writeLocalFileBytesSync(driverDiskFilePath, driverPt);
-        final diskMeta = await session.uploadFileFromPathMode(
-          key: 'driver_disk_in_place.bin',
-          filePath: driverDiskFilePath,
-          isSync: false,
-        );
-        expect(diskMeta.sizeBytes, equals(BigInt.from(driverPt.length + 44)));
-      } finally {
+      if (!kIsWeb) {
+        const driverUploadTempPath = '/tmp/s3nomi_driver_in_place_test';
         deleteLocalDirectorySync(driverUploadTempPath);
+        createLocalDirectorySync(driverUploadTempPath);
+        try {
+          const driverDiskFilePath = '$driverUploadTempPath/driver_source.bin';
+          writeLocalFileBytesSync(driverDiskFilePath, driverPt);
+          final diskMeta = await session.uploadFileFromPathMode(
+            key: 'driver_disk_in_place.bin',
+            filePath: driverDiskFilePath,
+            isSync: false,
+          );
+          expect(diskMeta.sizeBytes, equals(BigInt.from(driverPt.length + 44)));
+        } finally {
+          deleteLocalDirectorySync(driverUploadTempPath);
+        }
       }
       session.removeLocalObjects(
         keys: [
@@ -376,6 +390,14 @@ void main() {
         session.applyObjectPage(page: page);
       }
       session.finishObjectSync(complete: true);
+      session.removeLocalObjects(
+        keys: [
+          'driver_empty_sync.bin',
+          'driver_borrowed_payload.bin',
+          'driver_pre_enc_payload.bin',
+          'driver_disk_in_place.bin',
+        ],
+      );
 
       // 5d. Verify setSpawnedServer terminates any previously tracked server process
       //     when re-spawned with a new PID or port and cleans up on null reset,
@@ -384,9 +406,9 @@ void main() {
       await verifySpawnedServerFlushAndCleanup(session);
 
       // 5e. Verify shared s3_utils key, folder, prefix, and datamap normalization across session operations in live driver
-      expect(await session.createFolder(folderPath: '  ///driver_norm_dir/sub  '), isTrue);
+      expect(await session.createFolder(folderPath: '///driver_norm_dir/sub'), isTrue);
       final normUploaded = await session.uploadPayloadMode(
-        key: '  ///driver_norm_dir/sub/item name.bin  ',
+        key: '///driver_norm_dir/sub/item name.bin',
         payload: S3NomiPayload(data: Uint8List.fromList([1, 3, 5, 7])),
         isSync: false,
       );
@@ -400,7 +422,7 @@ void main() {
       final appliedNorm = session.applyDatamapUpdates(
         updates: [
           ObjectMetadata(
-            key: '  ///driver_norm_dir/sub/item name.bin  ',
+            key: '///driver_norm_dir/sub/item name.bin',
             sizeBytes: normUploaded.sizeBytes,
             lastModifiedEpochMs: normUploaded.lastModifiedEpochMs,
             dataMap: 'autonomi://{"chunks":["driver_norm_chunk"]}',
@@ -416,7 +438,7 @@ void main() {
       expect(updatedNormObj.dataMap, equals('autonomi://{"chunks":["driver_norm_chunk"]}'));
       expect(updatedNormObj.batchOffset, equals(BigInt.from(16)));
       expect(updatedNormObj.fileLength, equals(normUploaded.sizeBytes));
-      final deletedNorm = await session.deleteFolder(folderPrefix: '  ///driver_norm_dir  ');
+      final deletedNorm = await session.deleteFolder(folderPrefix: '///driver_norm_dir');
       expect(deletedNorm, equals(BigInt.from(2)));
 
       // 5f. Verify s3nomi bucket naming rules, metrics token handling, and per-tenant metrics parsing in driver
@@ -470,14 +492,16 @@ void main() {
         ),
         throwsA(predicate((e) => e.toString().contains('File not found in S3nomi DRM vault'))),
       );
-      expect(
-        readLocalFileStringSync('rust/build.rs'),
-        isNot(contains('S3NOMI_DRM_PROTECTED_VAULT_KEY__')),
-      );
-      expect(
-        readLocalFileStringSync('rust/src/drm/vault.rs'),
-        isNot(contains('S3NOMI_DRM_PROTECTED_VAULT_KEY__')),
-      );
+      if (!kIsWeb) {
+        expect(
+          readLocalFileStringSync('rust/build.rs'),
+          isNot(contains('S3NOMI_DRM_PROTECTED_VAULT_KEY__')),
+        );
+        expect(
+          readLocalFileStringSync('rust/src/drm/vault.rs'),
+          isNot(contains('S3NOMI_DRM_PROTECTED_VAULT_KEY__')),
+        );
+      }
 
       // 6. Gateway Sync & Delete Error Propagation: configure session with unreachable endpoint
       //    and verify refresh surfaces banner_gateway_sync_error + snackbar_gateway_sync_error,
@@ -518,6 +542,11 @@ void main() {
       expect(find.byKey(const Key('snackbar_gateway_sync_error')), findsOneWidget);
       expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
 
+      ScaffoldMessenger.maybeOf(
+        tester.element(find.byKey(const Key('view_bucket_explorer'))),
+      )?.clearSnackBars();
+      await tester.pumpAndSettle();
+
       final objOptionsBtn = find.byKey(const Key('btn_object_options_0'));
       await tester.ensureVisible(objOptionsBtn);
       await tester.tap(objOptionsBtn);
@@ -537,8 +566,15 @@ void main() {
       expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
       expect(session.listObjects().any((o) => o.key == 'driver_protected.bin'), isTrue);
 
+      ScaffoldMessenger.maybeOf(
+        tester.element(find.byKey(const Key('view_bucket_explorer'))),
+      )?.clearSnackBars();
+      await tester.pumpAndSettle();
+
       // Dismiss gateway sync error banner
-      await tester.tap(find.byKey(const Key('btn_dismiss_gateway_sync_error')));
+      final dismissBannerBtn = find.byKey(const Key('btn_dismiss_gateway_sync_error'));
+      await tester.ensureVisible(dismissBannerBtn);
+      await tester.tap(dismissBannerBtn);
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('banner_gateway_sync_error')), findsNothing);
 

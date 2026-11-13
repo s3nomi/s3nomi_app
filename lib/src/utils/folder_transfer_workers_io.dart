@@ -373,9 +373,11 @@ Future<bool> runDirectoryUploadIsolatePool({
         workerArgs,
         onError: errorPort.sendPort,
       ));
+      workerArgs.derivedKey?.fillRange(0, workerArgs.derivedKey!.length, 0);
       pendingWorkers++;
       isolateRan = true;
     }
+    derivedVaultKey?.fillRange(0, derivedVaultKey.length, 0);
 
     await for (final msg in receivePort) {
       if (shouldAbort()) {

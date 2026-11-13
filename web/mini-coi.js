@@ -16,6 +16,11 @@
     addEventListener('fetch', e => {
       const { request: r } = e;
       if (r.cache === 'only-if-cached' && r.mode !== 'same-origin') return;
+      try {
+        if (new URL(r.url).origin !== self.location.origin) return;
+      } catch (_) {
+        return;
+      }
       e.respondWith(fetch(r).then(r => {
         const { body, status, statusText } = r;
         if (!status || status < 200 || status > 599) return r;
@@ -23,8 +28,9 @@
         h.set('Cross-Origin-Opener-Policy', 'same-origin');
         h.set('Cross-Origin-Embedder-Policy', 'require-corp');
         h.set('Cross-Origin-Resource-Policy', 'cross-origin');
-        return new Response(status == 204 ? null : body, { status, statusText, headers: h });
-      }));
+        const nullBody = status === 204 || status === 205 || status === 304;
+        return new Response(nullBody ? null : body, { status, statusText, headers: h });
+      }).catch(() => Response.error()));
     });
   }
 })(self);

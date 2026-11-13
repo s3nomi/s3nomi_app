@@ -14,6 +14,10 @@ Future<WalkthroughGatewayHandle> startWalkthroughGateway({
   );
 }
 
+void registerWebDriverWalkthroughExtension(
+  Future<Map<String, Object?>> Function(Map<String, String> parameters) handler,
+) {}
+
 String _xmlEscape(String input) {
   return input
       .replaceAll('&', '&amp;')

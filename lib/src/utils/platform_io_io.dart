@@ -138,3 +138,39 @@ void clearLocalSymlinksSync() {}
 
 bool triggerBrowserDownload(String fileName, Uint8List bytes) => false;
 
+List<String> listLocalDirectoryFilesSync(String dirPath) {
+  if (dirPath.isEmpty) return const <String>[];
+  try {
+    final dir = Directory(dirPath);
+    if (!dir.existsSync()) return const <String>[];
+    final files = <String>[];
+    for (final entity in dir.listSync(recursive: true, followLinks: false)) {
+      if (entity is File) {
+        files.add(entity.path);
+      }
+    }
+    files.sort();
+    return files;
+  } catch (_) {
+    return const <String>[];
+  }
+}
+
+List<String> listLocalDirectorySubdirsSync(String dirPath) {
+  if (dirPath.isEmpty) return const <String>[];
+  try {
+    final dir = Directory(dirPath);
+    if (!dir.existsSync()) return const <String>[];
+    final dirs = <String>[];
+    for (final entity in dir.listSync(recursive: true, followLinks: false)) {
+      if (entity is Directory) {
+        dirs.add(entity.path);
+      }
+    }
+    dirs.sort();
+    return dirs;
+  } catch (_) {
+    return const <String>[];
+  }
+}
+

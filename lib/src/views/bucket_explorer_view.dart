@@ -551,7 +551,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             final cleanErr = e
                 .toString()
                 .replaceAll('AnyhowException(', '')
-                .replaceAll(')', '');
+                .replaceAll(')', '')
+                .split('\n')
+                .first
+                .trim();
             final changed = _gatewaySyncError != cleanErr;
             setState(() {
               _gatewaySyncError = cleanErr;
@@ -568,7 +571,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
               messenger?.showSnackBar(
                 SnackBar(
                   key: const Key('snackbar_gateway_sync_error'),
-                  content: Text(context.l10n.gatewaySyncFailedMessage(cleanErr)),
+                  content: Text(
+                    context.l10n.gatewaySyncFailedMessage(cleanErr),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                   backgroundColor: Colors.red.shade800,
                 ),
               );
@@ -1138,6 +1145,15 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     String? bucket,
   }) async {
     validateObjectKey(key: targetKey);
+    if (kIsWeb) {
+      final rawBytes = readLocalFileBytesSync(filePath);
+      return await _uploadBytes(
+        targetKey,
+        rawBytes,
+        isSync: isSync,
+        bucket: bucket,
+      );
+    }
     if (isSync != null) {
       return await widget.session.uploadFileFromPathMode(
         key: targetKey,
@@ -1423,7 +1439,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     try {
       bool isolateRan = false;
       final poolRunner = widget.directoryUploadPoolRunner ??
-          ((!isTestEnv && !kIsWeb) ? runDirectoryUploadIsolatePool : null);
+          (!isTestEnv ? runDirectoryUploadIsolatePool : null);
       if (poolRunner != null) {
         final cfg = widget.session.getConfig();
         final Uint8List? derivedVaultKey = widget.session.hasVaultKey()
@@ -2012,12 +2028,18 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           key: key,
           bucket: initialBucket,
         );
-        final bytes = payload.intoBytes();
-        payload.dispose();
+        final Uint8List bytes;
+        try {
+          bytes = payload.intoBytes();
+        } finally {
+          payload.dispose();
+        }
         final leafName = cleanKey.contains('/')
             ? cleanKey.substring(cleanKey.lastIndexOf('/') + 1)
             : cleanKey;
-        triggerBrowserDownload(leafName, bytes);
+        if (!triggerBrowserDownload(leafName, bytes)) {
+          throw StateError('Browser download failed for $leafName');
+        }
         savedPath = 'Downloads/$leafName';
       } else {
         savedPath = await widget.session.downloadObjectToDownloadsFolder(
@@ -2233,9 +2255,17 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                       key: obj.key,
                       bucket: initialBucket,
                     );
-                    final bytes = payload.intoBytes();
-                    payload.dispose();
-                    triggerBrowserDownload(fileName, bytes);
+                    final Uint8List bytes;
+                    try {
+                      bytes = payload.intoBytes();
+                    } finally {
+                      payload.dispose();
+                    }
+                    if (!triggerBrowserDownload(fileName, bytes)) {
+                      throw StateError('Browser download failed for $fileName');
+                    }
+                    createLocalParentDirectorySync(targetFilePath);
+                    writeLocalFileBytesSync(targetFilePath, bytes);
                   } else {
                     createLocalParentDirectorySync(targetFilePath);
                     await widget.session.downloadObjectToPath(
@@ -3629,6 +3659,43 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                             bucket: initialBucket,
                           );
                           uploadedCount += count;
+                        } else if (xfile is DropItemDirectory) {
+                          final baseDirName = xfile.name.isNotEmpty
+                              ? xfile.name
+                              : localDirectoryLeafName(xfile.path, fallback: 'folder');
+                          final stagedDirPath =
+                              '/web_drop/${DateTime.now().microsecondsSinceEpoch}_$baseDirName';
+                          Future<void> stageDropDir(
+                            DropItemDirectory dirItem,
+                            String targetDir,
+                          ) async {
+                            createLocalDirectorySync(targetDir);
+                            for (final child in dirItem.children) {
+                              final childName = child.name.isNotEmpty
+                                  ? child.name
+                                  : localDirectoryLeafName(child.path, fallback: 'item');
+                              final childPath = '$targetDir/$childName';
+                              if (child is DropItemDirectory) {
+                                await stageDropDir(child, childPath);
+                              } else {
+                                final childBytes = await child.readAsBytes();
+                                writeLocalFileBytesSync(childPath, childBytes);
+                              }
+                            }
+                          }
+
+                          try {
+                            await stageDropDir(xfile, stagedDirPath);
+                            if (!mounted || widget.session.currentBucket() != initialBucket) break;
+                            final count = await _uploadDirectoryRecursive(
+                              stagedDirPath,
+                              baseDirName,
+                              bucket: initialBucket,
+                            );
+                            uploadedCount += count;
+                          } finally {
+                            deleteLocalDirectorySync(stagedDirPath);
+                          }
                         } else {
                           final targetKey = '$initialPrefix${xfile.name}';
                           if (localFileExistsSync(xfile.path)) {
@@ -3871,6 +3938,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                                   child: Text(
                                                     l10n.gatewaySyncFailedMessage(_gatewaySyncError!),
                                                     key: const Key('text_gateway_sync_error'),
+                                                    maxLines: 2,
+                                                    overflow: TextOverflow.ellipsis,
                                                     style: TextStyle(color: errFg, fontSize: 13),
                                                   ),
                                                 ),

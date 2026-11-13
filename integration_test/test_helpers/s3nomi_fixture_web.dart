@@ -1,4 +1,33 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
 import 'package:s3nomi_app/src/utils/platform_io.dart';
+
+bool _sendFixtureControlSync(int port, String action, Map<String, Object?> payload) {
+  try {
+    final xhrCtor = globalContext.getProperty<JSAny?>('XMLHttpRequest'.toJS);
+    if (xhrCtor == null || !xhrCtor.isA<JSFunction>()) return false;
+    final xhr = (xhrCtor as JSFunction).callAsConstructor<JSObject>();
+    final url = 'http://127.0.0.1:$port/__test_control/$action';
+    xhr.callMethodVarArgs<JSAny?>(
+      'open'.toJS,
+      <JSAny?>['POST'.toJS, url.toJS, false.toJS],
+    );
+    xhr.callMethodVarArgs<JSAny?>(
+      'setRequestHeader'.toJS,
+      <JSAny?>['Content-Type'.toJS, 'application/json'.toJS],
+    );
+    xhr.callMethodVarArgs<JSAny?>(
+      'send'.toJS,
+      <JSAny?>[jsonEncode(payload).toJS],
+    );
+    final status = xhr.getProperty<JSNumber?>('status'.toJS)?.toDartInt ?? 0;
+    return status == 200;
+  } catch (_) {
+    return false;
+  }
+}
 
 class WebDirectoryRef {
   final String path;
@@ -46,6 +75,18 @@ class S3nomiTestFixture {
 
   Future<void> start() async {
     createLocalDirectorySync('${runDir.path}/s3nomi.db');
+    for (int i = 0; i < 50; i++) {
+      if (_sendFixtureControlSync(port, 'ping', const <String, Object?>{})) {
+        break;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    _sendFixtureControlSync(port, 'init_fixture', <String, Object?>{
+      'bucket': bucket,
+      'tenant': tenant,
+      'accessKey': 'AKIA_FIXTURE_S3NOMI',
+      'secretKey': 'SECRET_FIXTURE_KEY_S3NOMI',
+    });
     _credentials = S3nomiCredentials(
       accessKey: 'AKIA_FIXTURE_S3NOMI',
       secretKey: 'SECRET_FIXTURE_KEY_S3NOMI',
@@ -55,5 +96,8 @@ class S3nomiTestFixture {
     );
   }
 
-  Future<void> stop() async {}
+  Future<void> stop() async {
+    _sendFixtureControlSync(port, 'reset', const <String, Object?>{});
+    deleteLocalDirectorySync(runDir.path);
+  }
 }

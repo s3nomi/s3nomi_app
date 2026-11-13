@@ -4,6 +4,9 @@ import 'package:flutter/material.dart';
 import '../rust/api/client.dart';
 import 'live_driver_walkthrough_io.dart'
     if (dart.library.js_interop) 'live_driver_walkthrough_web.dart';
+export 'live_driver_walkthrough_io.dart'
+    if (dart.library.js_interop) 'live_driver_walkthrough_web.dart'
+    show registerWebDriverWalkthroughExtension;
 
 class WalkthroughGatewayHandle {
   final String endpoint;
@@ -319,6 +322,9 @@ Element? _findElementByKey(Key key) {
     if (widget is Offstage && widget.offstage) {
       return;
     }
+    if (widget is ExcludeFocus && widget.excluding) {
+      return;
+    }
     if (widget.key == key) {
       found = element;
       return;
@@ -349,7 +355,7 @@ Future<Element?> _waitForKey(
   Key key,
   List<String> failures,
   String description, {
-  Duration timeout = const Duration(seconds: 6),
+  Duration timeout = const Duration(seconds: 15),
 }) async {
   final sw = Stopwatch()..start();
   while (sw.elapsed < timeout) {

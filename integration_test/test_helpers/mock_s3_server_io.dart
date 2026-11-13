@@ -176,6 +176,25 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
 
   server.listen((HttpRequest req) async {
     try {
+      final reqHeaders = req.headers.value('access-control-request-headers');
+      final allowHeaders = (reqHeaders != null && reqHeaders.isNotEmpty)
+          ? '$reqHeaders, authorization, x-amz-date, x-amz-content-sha256, x-s3nomi-sync, x-amz-meta-sync, content-type'
+          : 'authorization, x-amz-date, x-amz-content-sha256, x-s3nomi-sync, x-amz-meta-sync, content-type, *';
+      req.response.headers
+        ..set('Access-Control-Allow-Origin', '*')
+        ..set('Access-Control-Allow-Methods', 'GET, PUT, HEAD, DELETE, POST, OPTIONS')
+        ..set('Access-Control-Allow-Headers', allowHeaders)
+        ..set(
+          'Access-Control-Expose-Headers',
+          'etag, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, content-length, x-amz-request-id',
+        )
+        ..set('Cross-Origin-Resource-Policy', 'cross-origin');
+      if (req.method == 'OPTIONS') {
+        req.response.statusCode = 204;
+        await req.response.close();
+        return;
+      }
+
       final path = req.uri.path;
       final segments = req.uri.pathSegments.where((s) => s.isNotEmpty).toList();
 
@@ -198,7 +217,15 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
             's3nomi_tenant_used_bytes{tenant_id="test-tenant"} $totalUsedBytes\n'
             's3nomi_tenant_quota_bytes{tenant_id="test-tenant"} 107374182400\n'
             's3nomi_tenant_monthly_used_bytes{tenant_id="test-tenant"} $totalUsedBytes\n'
-            's3nomi_tenant_monthly_quota_bytes{tenant_id="test-tenant"} 107374182400\n';
+            's3nomi_tenant_monthly_quota_bytes{tenant_id="test-tenant"} 107374182400\n'
+            's3nomi_tenant_used_bytes{tenant_id="driver-tenant"} $totalUsedBytes\n'
+            's3nomi_tenant_quota_bytes{tenant_id="driver-tenant"} 107374182400\n'
+            's3nomi_tenant_monthly_used_bytes{tenant_id="driver-tenant"} $totalUsedBytes\n'
+            's3nomi_tenant_monthly_quota_bytes{tenant_id="driver-tenant"} 107374182400\n'
+            's3nomi_tenant_used_bytes{tenant_id="shell-tenant"} $totalUsedBytes\n'
+            's3nomi_tenant_quota_bytes{tenant_id="shell-tenant"} 107374182400\n'
+            's3nomi_tenant_monthly_used_bytes{tenant_id="shell-tenant"} $totalUsedBytes\n'
+            's3nomi_tenant_monthly_quota_bytes{tenant_id="shell-tenant"} 107374182400\n';
         req.response.statusCode = 200;
         req.response.headers.contentType = ContentType.text;
         req.response.write(body);
@@ -472,8 +499,13 @@ class MockS3Server {
     final defaultPayload = S3NomiPayload(
       data: Uint8List.fromList(utf8.encode('Mock decrypted S3nomi object')),
     );
-    defaultPayload.encryptEnvelope(passphrase: defaultPassphrase);
-    final defaultEnvelopeBytes = defaultPayload.intoBytes();
+    final Uint8List defaultEnvelopeBytes;
+    try {
+      defaultPayload.encryptEnvelope(passphrase: defaultPassphrase);
+      defaultEnvelopeBytes = defaultPayload.intoBytes();
+    } finally {
+      defaultPayload.dispose();
+    }
 
     final receivePort = ReceivePort();
     final isolate = await Isolate.spawn(
