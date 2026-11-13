@@ -65,12 +65,27 @@ class _UploadDialogState extends State<UploadDialog> {
   void dispose() {
     final returnNode = widget.returnFocusNode;
     final prevNode = _previousFocusNode;
+    if (!_isUploading) {
+      final prev = _payload;
+      _payload = null;
+      if (prev != null && !prev.isDisposed) {
+        prev.dispose();
+      }
+    }
     _keyCtrl.dispose();
     _keyFocusNode.dispose();
     _contentCtrl.dispose();
     _localFileCtrl.dispose();
     super.dispose();
     AppAccessibility.restoreFocus(returnNode, prevNode);
+  }
+
+  void _replacePayload(S3NomiPayload nextPayload) {
+    final prev = _payload;
+    _payload = nextPayload;
+    if (prev != null && !identical(prev, nextPayload) && !prev.isDisposed) {
+      prev.dispose();
+    }
   }
 
   void _encryptPayloadEnvelope(S3NomiPayload payload) {
@@ -87,7 +102,7 @@ class _UploadDialogState extends State<UploadDialog> {
     final hash = payload.blake3Digest();
 
     setState(() {
-      _payload = payload;
+      _replacePayload(payload);
       _entropy = entropy;
       _isEncrypted = false;
       _isEntropyValid = valid;
@@ -107,15 +122,18 @@ class _UploadDialogState extends State<UploadDialog> {
   void _generateRandomPayload() {
     if (_isUploading) return;
     final l10n = context.l10n;
+    S3NomiPayload? payload;
     try {
-      final payload = S3NomiPayload.randomBytes(len: BigInt.from(4096));
+      payload = S3NomiPayload.randomBytes(len: BigInt.from(4096));
       _encryptPayloadEnvelope(payload);
       final entropy = payload.computeEntropy();
       final valid = payload.isEntropyValid();
       final hash = payload.blake3Digest();
+      final committed = payload;
+      payload = null;
 
       setState(() {
-        _payload = payload;
+        _replacePayload(committed);
         _isExternalPayloadLoaded = true;
         _contentCtrl.text = l10n.randomPayloadPlaceholder;
         _entropy = entropy;
@@ -130,6 +148,9 @@ class _UploadDialogState extends State<UploadDialog> {
         );
       }
     } catch (e) {
+      if (payload != null && !payload.isDisposed) {
+        payload.dispose();
+      }
       if (mounted) {
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
@@ -178,7 +199,7 @@ class _UploadDialogState extends State<UploadDialog> {
       final hash = payload.blake3Digest();
 
       setState(() {
-        _payload = payload;
+        _replacePayload(payload);
         _isExternalPayloadLoaded = true;
         _keyCtrl.text = fullKey;
         _contentCtrl.text = l10n.zeroCopyFileLoadedPlaceholder(len, fileName);
@@ -261,12 +282,15 @@ class _UploadDialogState extends State<UploadDialog> {
   void _sliceChunkTest() {
     if (_isUploading || _payload == null) return;
     final l10n = context.l10n;
+    S3NomiPayload? chunk;
     try {
-      final chunk = _payload!.sliceChunk(
+      chunk = _payload!.sliceChunk(
         offset: BigInt.from(0),
         length: BigInt.from(256),
       );
       final chunkHash = chunk.blake3Digest();
+      chunk.dispose();
+      chunk = null;
       final prefix = chunkHash.length > 12 ? chunkHash.substring(0, 12) : chunkHash;
       final info = l10n.createdOpaqueChunkInfo(prefix);
       setState(() {
@@ -279,6 +303,9 @@ class _UploadDialogState extends State<UploadDialog> {
         );
       }
     } catch (e) {
+      if (chunk != null && !chunk.isDisposed) {
+        chunk.dispose();
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(l10n.chunkSlicingError('$e')), backgroundColor: Colors.red),
@@ -340,6 +367,7 @@ class _UploadDialogState extends State<UploadDialog> {
 
       widget.onUploaded(item);
       if (mounted) {
+        _isUploading = false;
         _closeDialog();
       }
     } catch (e) {
@@ -354,6 +382,15 @@ class _UploadDialogState extends State<UploadDialog> {
             backgroundColor: Colors.red,
           ),
         );
+      }
+    } finally {
+      if (!mounted) {
+        _isUploading = false;
+        final prev = _payload;
+        _payload = null;
+        if (prev != null && !prev.isDisposed) {
+          prev.dispose();
+        }
       }
     }
   }
@@ -487,93 +524,100 @@ class _UploadDialogState extends State<UploadDialog> {
                 const SizedBox(height: 16),
 
                 // Live Entropy Meter
-                Semantics(
-                  container: true,
-                  liveRegion: true,
-                  label: l10n.entropyInspectionSemantic(
-                    _entropy.toStringAsFixed(4),
-                    _isEntropyValid
-                        ? l10n.entropyCompliantSemanticSuffix
-                        : l10n.entropyWarningSemanticSuffix,
-                  ),
-                  child: Container(
-                    key: const Key('entropy_gauge'),
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: _isEntropyValid
-                          ? Colors.green.withAlpha(25)
-                          : Colors.orange.withAlpha(25),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: _isEntropyValid ? Colors.green : Colors.orange,
+                Builder(
+                  builder: (gaugeCtx) {
+                    final isDark = Theme.of(gaugeCtx).brightness == Brightness.dark;
+                    final validFg = isDark ? Colors.greenAccent.shade200 : Colors.green.shade900;
+                    final warnFg = isDark ? Colors.orangeAccent.shade100 : Colors.deepOrange.shade900;
+                    return Semantics(
+                      container: true,
+                      liveRegion: true,
+                      label: l10n.entropyInspectionSemantic(
+                        _entropy.toStringAsFixed(4),
+                        _isEntropyValid
+                            ? l10n.entropyCompliantSemanticSuffix
+                            : l10n.entropyWarningSemanticSuffix,
                       ),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Wrap(
-                          alignment: WrapAlignment.spaceBetween,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          runSpacing: 4,
+                      child: Container(
+                        key: const Key('entropy_gauge'),
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: _isEntropyValid
+                              ? Colors.green.withAlpha(25)
+                              : Colors.orange.withAlpha(25),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: _isEntropyValid ? validFg : warnFg,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              l10n.shannonEntropyInspectionLabel,
-                              style: const TextStyle(fontWeight: FontWeight.bold),
+                            Wrap(
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              runSpacing: 4,
+                              children: [
+                                Text(
+                                  l10n.shannonEntropyInspectionLabel,
+                                  style: const TextStyle(fontWeight: FontWeight.bold),
+                                ),
+                                Text(
+                                  l10n.entropyBitsPerByteValue(_entropy.toStringAsFixed(4)),
+                                  key: const Key('entropy_value_text'),
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    color: _isEntropyValid ? validFg : warnFg,
+                                  ),
+                                ),
+                              ],
                             ),
-                            Text(
-                              l10n.entropyBitsPerByteValue(_entropy.toStringAsFixed(4)),
-                              key: const Key('entropy_value_text'),
-                              style: TextStyle(
-                                fontWeight: FontWeight.bold,
-                                color: _isEntropyValid ? Colors.green : Colors.deepOrange,
+                            const SizedBox(height: 8),
+                            Semantics(
+                              label: l10n.entropyProgressMeterSemantic,
+                              value: '${((_entropy / 8.0) * 100).toStringAsFixed(0)}%',
+                              child: LinearProgressIndicator(
+                                key: const Key('entropy_progress_bar'),
+                                value: (_entropy / 8.0).clamp(0.0, 1.0),
+                                backgroundColor: Colors.grey.shade300,
+                                color: _isEntropyValid ? validFg : warnFg,
+                                minHeight: 10,
                               ),
                             ),
+                            const SizedBox(height: 12),
+                            if (!_isEntropyValid)
+                              Row(
+                                key: const Key('entropy_warning_badge'),
+                                children: [
+                                  Icon(Icons.warning_amber_rounded, color: warnFg),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      l10n.entropyBelowThresholdWarning,
+                                      style: TextStyle(color: warnFg, fontSize: 12),
+                                    ),
+                                  ),
+                                ],
+                              )
+                            else
+                              Row(
+                                key: const Key('entropy_success_badge'),
+                                children: [
+                                  Icon(Icons.check_circle, color: validFg),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      l10n.entropyCompliantSuccess,
+                                      style: TextStyle(color: validFg, fontSize: 12),
+                                    ),
+                                  ),
+                                ],
+                              ),
                           ],
                         ),
-                        const SizedBox(height: 8),
-                        Semantics(
-                          label: l10n.entropyProgressMeterSemantic,
-                          value: '${((_entropy / 8.0) * 100).toStringAsFixed(0)}%',
-                          child: LinearProgressIndicator(
-                            key: const Key('entropy_progress_bar'),
-                            value: (_entropy / 8.0).clamp(0.0, 1.0),
-                            backgroundColor: Colors.grey.shade300,
-                            color: _isEntropyValid ? Colors.green : Colors.deepOrange,
-                            minHeight: 10,
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        if (!_isEntropyValid)
-                          Row(
-                            key: const Key('entropy_warning_badge'),
-                            children: [
-                              const Icon(Icons.warning_amber_rounded, color: Colors.deepOrange),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  l10n.entropyBelowThresholdWarning,
-                                  style: const TextStyle(color: Colors.deepOrange, fontSize: 12),
-                                ),
-                              ),
-                            ],
-                          )
-                        else
-                          Row(
-                            key: const Key('entropy_success_badge'),
-                            children: [
-                              const Icon(Icons.check_circle, color: Colors.green),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  l10n.entropyCompliantSuccess,
-                                  style: const TextStyle(color: Colors.green, fontSize: 12),
-                                ),
-                              ),
-                            ],
-                          ),
-                      ],
-                    ),
-                  ),
+                      ),
+                    );
+                  },
                 ),
                 const SizedBox(height: 16),
 
@@ -630,7 +674,13 @@ class _UploadDialogState extends State<UploadDialog> {
                     child: Text(
                       _sliceInfo!,
                       key: const Key('text_slice_chunk_info'),
-                      style: const TextStyle(fontSize: 12, color: Colors.teal, fontWeight: FontWeight.w600),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Theme.of(context).brightness == Brightness.dark
+                            ? Colors.tealAccent.shade200
+                            : Colors.teal.shade800,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ],
@@ -641,7 +691,13 @@ class _UploadDialogState extends State<UploadDialog> {
                     child: Text(
                       l10n.blake3HashLabel(_blake3Hash!),
                       key: const Key('text_blake3_hash'),
-                      style: const TextStyle(fontSize: 11, fontFamily: 'monospace', color: Colors.grey),
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontFamily: 'monospace',
+                        color: Theme.of(context).brightness == Brightness.dark
+                            ? Colors.grey.shade300
+                            : Colors.grey.shade800,
+                      ),
                     ),
                   ),
                 const SizedBox(height: 16),

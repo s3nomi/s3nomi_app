@@ -1394,4 +1394,151 @@ class AppLocalizationsEn extends AppLocalizations {
   String dropUploadSuccessAnnouncement(int count, String target) {
     return 'Uploaded $count item(s) via drag-and-drop into $target';
   }
+
+  @override
+  String get transferStatusPaused => 'Paused';
+
+  @override
+  String get transferStatusCancelled => 'Cancelled';
+
+  @override
+  String transferStatusCompletedWithErrors(int failedCount) {
+    return 'Completed ($failedCount failed)';
+  }
+
+  @override
+  String get transferStatusCompleted => 'Completed';
+
+  @override
+  String get transferStatusPreparing => 'Preparing...';
+
+  @override
+  String get transferDirectionUploading => 'Uploading';
+
+  @override
+  String get transferDirectionDownloading => 'Downloading';
+
+  @override
+  String transferCancelConfirmTitle(String direction) {
+    return 'Cancel $direction?';
+  }
+
+  @override
+  String transferCancelConfirmBody(String directionLower, String folderName) {
+    return 'Stop $directionLower \"$folderName\"? Completed files will remain, and remaining files will be skipped.';
+  }
+
+  @override
+  String get keepRunningButton => 'Keep Running';
+
+  @override
+  String get cancelTransferButton => 'Cancel Transfer';
+
+  @override
+  String get pauseTooltip => 'Pause';
+
+  @override
+  String get resumeTooltip => 'Resume';
+
+  @override
+  String get cancelTooltip => 'Cancel';
+
+  @override
+  String get dismissTooltip => 'Dismiss';
+
+  @override
+  String get drmOpenSplitPaneTooltip => 'Open Split View Pane';
+
+  @override
+  String get drmCloseSplitPaneTooltip => 'Close Split View Pane';
+
+  @override
+  String get drmSyntaxHighlightedLabel => 'Syntax Highlighted';
+
+  @override
+  String get drmBinaryHexDumpLabel => 'Binary / Hex Dump';
+
+  @override
+  String get drmOverlayProtected => 'DRM PROTECTED';
+
+  @override
+  String get drmOverlayZeroPlaintext => 'ZERO PLAINTEXT';
+
+  @override
+  String drmSplitPaneLabel(int index) {
+    return 'Split #$index';
+  }
+
+  @override
+  String get drmClosePaneTooltip => 'Close Split Pane';
+
+  @override
+  String get drmZoomOutTooltip => 'Zoom out';
+
+  @override
+  String get drmZoomInTooltip => 'Zoom in';
+
+  @override
+  String get drmZoomResetTooltip => 'Reset zoom';
+
+  @override
+  String get passphraseFeedbackEmpty =>
+      'Passphrase is empty. Zero-knowledge encryption requires a strong passphrase.';
+
+  @override
+  String get passphraseFeedbackWeak =>
+      'Weak: Passphrase should be at least 12 characters with mixed letters, numbers, and symbols.';
+
+  @override
+  String get passphraseFeedbackFair =>
+      'Fair: Moderate protection. Recommended: 12+ characters with symbols.';
+
+  @override
+  String get passphraseFeedbackGood =>
+      'Good: Strong zero-knowledge protection for your vault.';
+
+  @override
+  String get passphraseFeedbackStrong =>
+      'Strong: Excellent high-entropy cryptographic passphrase.';
+
+  @override
+  String get presetOceanBlueName => 'Ocean Blue (Autonomi Default)';
+
+  @override
+  String get presetOceanBlueDesc =>
+      'S3nomi signature deep blue and cyan with high readability';
+
+  @override
+  String get presetForestEmeraldName => 'Forest Emerald';
+
+  @override
+  String get presetForestEmeraldDesc =>
+      'Deep forest green with tranquil high contrast';
+
+  @override
+  String get presetNordicSlateName => 'Nordic Slate';
+
+  @override
+  String get presetNordicSlateDesc =>
+      'Neutral architectural slate and cool steel';
+
+  @override
+  String get presetSunsetAmberName => 'Sunset Amber';
+
+  @override
+  String get presetSunsetAmberDesc =>
+      'Rich bronze and amber with high contrast';
+
+  @override
+  String get presetRoyalPurpleName => 'Royal Purple';
+
+  @override
+  String get presetRoyalPurpleDesc => 'Regal deep violet and lavender';
+
+  @override
+  String get presetHighContrastMonoName => 'High Contrast Monochrome';
+
+  @override
+  String get presetHighContrastMonoDesc =>
+      'Maximum black and white contrast for extreme accessibility';
 }

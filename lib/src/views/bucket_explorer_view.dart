@@ -906,13 +906,14 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         .toList();
 
     var totalCount = keysToDelete.isEmpty ? 1 : keysToDelete.length;
+    final initialL10n = context.l10n;
 
     final deleteItem = DeletingFolderItem(
       key: normalizedPrefix,
       totalFiles: totalCount,
       deletedFiles: 0,
       progress: 0.0,
-      status: '0 of $totalCount items deleted (0%)',
+      status: initialL10n.itemsDeletedProgress(0, totalCount, 0),
     );
 
     setState(() {
@@ -937,7 +938,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         }
         totalCount = keysToDelete.isEmpty ? 1 : keysToDelete.length;
         deleteItem.totalFiles = totalCount;
-        deleteItem.status = '0 of $totalCount items deleted (0%)';
+        deleteItem.status = context.l10n.itemsDeletedProgress(0, totalCount, 0);
         if (mounted) setState(() {});
       }
 
@@ -954,7 +955,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         totalRemoved = removed.toInt();
         deleteItem.deletedFiles = 1;
         deleteItem.progress = 1.0;
-        deleteItem.status = '1 of 1 items deleted (100%)';
+        deleteItem.status = context.l10n.itemsDeletedProgress(1, 1, 100);
         if (mounted) setState(() {});
       } else {
         const chunkSize = 16;
@@ -983,7 +984,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           deleteItem.deletedFiles = end;
           deleteItem.progress = (end / totalCount).clamp(0.0, 1.0);
           final pct = (deleteItem.progress * 100).toInt();
-          deleteItem.status = '$end of $totalCount items deleted ($pct%)';
+          if (mounted) {
+            deleteItem.status = context.l10n.itemsDeletedProgress(end, totalCount, pct);
+          }
 
           final now = DateTime.now().millisecondsSinceEpoch;
           if (now - lastUiUpdateMs >= 80 || end == keysToDelete.length) {
@@ -3310,6 +3313,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     }
 
     if (_isCupertino) {
+      final isDark = Theme.of(context).brightness == Brightness.dark ||
+          cupertino.CupertinoTheme.of(context).brightness == Brightness.dark;
+      final cupFastFg = _fastMode
+          ? (isDark ? Colors.amber.shade200 : const Color(0xFF78350F))
+          : (isDark ? Colors.tealAccent.shade200 : Colors.teal.shade900);
       return Tooltip(
         message: tooltipMsg,
         child: Semantics(
@@ -3321,7 +3329,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
               key: const Key('btn_toggle_fast_mode'),
               focusNode: _fastModeFocusNode,
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              minimumSize: Size.zero,
+              minimumSize: const Size(48, 48),
               color: _fastMode
                   ? cupertino.CupertinoColors.systemYellow.withAlpha(45)
                   : cupertino.CupertinoColors.systemTeal.withAlpha(45),
@@ -3333,7 +3341,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                   Icon(
                     _fastMode ? cupertino.CupertinoIcons.bolt_fill : cupertino.CupertinoIcons.cloud_fill,
                     size: 14,
-                    color: _fastMode ? cupertino.CupertinoColors.systemYellow : cupertino.CupertinoColors.systemTeal,
+                    color: cupFastFg,
                   ),
                   const SizedBox(width: 5),
                   Text(
@@ -3341,7 +3349,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
-                      color: _fastMode ? cupertino.CupertinoColors.systemYellow : cupertino.CupertinoColors.systemTeal,
+                      color: cupFastFg,
                       fontFamily: '.SF Pro Text',
                     ),
                   ),
@@ -3359,24 +3367,27 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           label: semanticLabel,
           child: Focus(
             skipTraversal: true,
-            child: fluent.Button(
-              key: const Key('btn_toggle_fast_mode'),
-              focusNode: _fastModeFocusNode,
-              onPressed: toggle,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    _fastMode ? fluent.FluentIcons.lightning_bolt : fluent.FluentIcons.cloud,
-                    size: 14,
-                    color: _fastMode ? Colors.amber.shade800 : Colors.teal,
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    _fastMode ? l10n.fastModeLabel : l10n.syncModeLabel,
-                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, fontFamily: 'Segoe UI'),
-                  ),
-                ],
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              child: fluent.Button(
+                key: const Key('btn_toggle_fast_mode'),
+                focusNode: _fastModeFocusNode,
+                onPressed: toggle,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      _fastMode ? fluent.FluentIcons.lightning_bolt : fluent.FluentIcons.cloud,
+                      size: 14,
+                      color: _fastMode ? Colors.amber.shade800 : Colors.teal,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      _fastMode ? l10n.fastModeLabel : l10n.syncModeLabel,
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, fontFamily: 'Segoe UI'),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -3390,30 +3401,34 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           label: semanticLabel,
           child: Focus(
             skipTraversal: true,
-            child: FilterChip(
-              key: const Key('btn_toggle_fast_mode'),
-              focusNode: _fastModeFocusNode,
-              selected: _fastMode,
-              avatar: Icon(
-                _fastMode ? Icons.bolt : Icons.cloud_done,
-                size: 18,
-                color: _fastMode ? Colors.amber.shade800 : Colors.teal,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              child: FilterChip(
+                key: const Key('btn_toggle_fast_mode'),
+                focusNode: _fastModeFocusNode,
+                materialTapTargetSize: MaterialTapTargetSize.padded,
+                selected: _fastMode,
+                avatar: Icon(
+                  _fastMode ? Icons.bolt : Icons.cloud_done,
+                  size: 18,
+                  color: _fastMode ? Colors.amber.shade800 : Colors.teal,
+                ),
+                label: Text(_fastMode ? l10n.fastModeLabel : l10n.syncModeLabel),
+                onSelected: (val) {
+                  setState(() {
+                    _fastMode = val;
+                  });
+                  widget.session.setFastMode(enabled: _fastMode);
+                  if (mounted) {
+                    AppAccessibility.announce(
+                      context,
+                      _fastMode
+                          ? context.l10n.fastModeEnabledAnnouncement
+                          : context.l10n.syncModeEnabledAnnouncement,
+                    );
+                  }
+                },
               ),
-              label: Text(_fastMode ? l10n.fastModeLabel : l10n.syncModeLabel),
-              onSelected: (val) {
-                setState(() {
-                  _fastMode = val;
-                });
-                widget.session.setFastMode(enabled: _fastMode);
-                if (mounted) {
-                  AppAccessibility.announce(
-                    context,
-                    _fastMode
-                        ? context.l10n.fastModeEnabledAnnouncement
-                        : context.l10n.syncModeEnabledAnnouncement,
-                  );
-                }
-              },
             ),
           ),
         ),
@@ -3832,50 +3847,60 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                   ),
                                   const Divider(),
                                   if (_gatewaySyncError != null)
-                                    Semantics(
-                                      liveRegion: true,
-                                      label: l10n.gatewaySyncFailedMessage(_gatewaySyncError!),
-                                      child: Container(
-                                        key: const Key('banner_gateway_sync_error'),
-                                        margin: const EdgeInsets.only(bottom: 12),
-                                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                                        decoration: BoxDecoration(
-                                          color: Colors.red.withAlpha(28),
-                                          borderRadius: BorderRadius.circular(8),
-                                          border: Border.all(color: Colors.redAccent),
-                                        ),
-                                        child: Row(
-                                          children: [
-                                            const Icon(Icons.error_outline, color: Colors.redAccent, size: 20),
-                                            const SizedBox(width: 10),
-                                            Expanded(
-                                              child: Text(
-                                                l10n.gatewaySyncFailedMessage(_gatewaySyncError!),
-                                                key: const Key('text_gateway_sync_error'),
-                                                style: const TextStyle(color: Colors.redAccent, fontSize: 13),
-                                              ),
+                                    Builder(
+                                      builder: (errBannerCtx) {
+                                        final isDark = Theme.of(errBannerCtx).brightness == Brightness.dark;
+                                        final errFg = isDark ? Colors.redAccent.shade100 : Colors.red.shade900;
+                                        return Semantics(
+                                          liveRegion: true,
+                                          label: l10n.gatewaySyncFailedMessage(_gatewaySyncError!),
+                                          child: Container(
+                                            key: const Key('banner_gateway_sync_error'),
+                                            margin: const EdgeInsets.only(bottom: 12),
+                                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                            decoration: BoxDecoration(
+                                              color: Colors.red.withAlpha(28),
+                                              borderRadius: BorderRadius.circular(8),
+                                              border: Border.all(color: errFg),
                                             ),
-                                            TextButton(
-                                              key: const Key('btn_retry_gateway_sync'),
-                                              onPressed: () => _loadStateFromRust(
-                                                syncGateway: true,
-                                                showSyncErrorSnackBar: true,
-                                              ),
-                                              child: Text(l10n.retryUpper),
+                                            child: Row(
+                                              children: [
+                                                Icon(Icons.error_outline, color: errFg, size: 20),
+                                                const SizedBox(width: 10),
+                                                Expanded(
+                                                  child: Text(
+                                                    l10n.gatewaySyncFailedMessage(_gatewaySyncError!),
+                                                    key: const Key('text_gateway_sync_error'),
+                                                    style: TextStyle(color: errFg, fontSize: 13),
+                                                  ),
+                                                ),
+                                                TextButton(
+                                                  key: const Key('btn_retry_gateway_sync'),
+                                                  style: TextButton.styleFrom(
+                                                    minimumSize: const Size(48, 48),
+                                                  ),
+                                                  onPressed: () => _loadStateFromRust(
+                                                    syncGateway: true,
+                                                    showSyncErrorSnackBar: true,
+                                                  ),
+                                                  child: Text(l10n.retryUpper),
+                                                ),
+                                                IconButton(
+                                                  key: const Key('btn_dismiss_gateway_sync_error'),
+                                                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                                                  icon: Icon(Icons.close, size: 18, color: errFg),
+                                                  tooltip: l10n.dismissGatewaySyncErrorTooltip,
+                                                  onPressed: () {
+                                                    setState(() {
+                                                      _gatewaySyncError = null;
+                                                    });
+                                                  },
+                                                ),
+                                              ],
                                             ),
-                                            IconButton(
-                                              key: const Key('btn_dismiss_gateway_sync_error'),
-                                              icon: const Icon(Icons.close, size: 18, color: Colors.redAccent),
-                                              tooltip: l10n.dismissGatewaySyncErrorTooltip,
-                                              onPressed: () {
-                                                setState(() {
-                                                  _gatewaySyncError = null;
-                                                });
-                                              },
-                                            ),
-                                          ],
-                                        ),
-                                      ),
+                                          ),
+                                        );
+                                      },
                                     ),
 
                                   if (visibleSubfolders.isEmpty &&

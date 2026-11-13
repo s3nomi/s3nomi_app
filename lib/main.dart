@@ -94,45 +94,52 @@ Future<void> main() async {
 
   // Accessible fallback widget if a component fails to render
   ErrorWidget.builder = (FlutterErrorDetails errorDetails) {
-    return Builder(
-      builder: (context) {
-        final l10n = context.l10n;
-        return Material(
-          color: const Color(0xFF1E1E1E),
-          child: Center(
-            child: Padding(
-              padding: const EdgeInsets.all(24.0),
-              child: Semantics(
-                container: true,
-                label: l10n.componentErrorSemanticLabel,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.warning_amber_rounded, color: Colors.amber, size: 48),
-                    const SizedBox(height: 12),
-                    Text(
-                      l10n.componentDisplayNoticeTitle,
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.white,
+    return Directionality(
+      textDirection: TextDirection.ltr,
+      child: Builder(
+        builder: (context) {
+          final l10n = AppLocalizations.of(context);
+          final semanticLabel =
+              l10n?.componentErrorSemanticLabel ?? 'Component rendering notice';
+          final noticeTitle =
+              l10n?.componentDisplayNoticeTitle ?? 'Component Display Notice';
+          return Material(
+            color: const Color(0xFF1E1E1E),
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24.0),
+                child: Semantics(
+                  container: true,
+                  label: semanticLabel,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.warning_amber_rounded, color: Colors.amber, size: 48),
+                      const SizedBox(height: 12),
+                      Text(
+                        noticeTitle,
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      errorDetails.exceptionAsString(),
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.white70, fontSize: 13),
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
+                      const SizedBox(height: 8),
+                      Text(
+                        errorDetails.exceptionAsString(),
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: Colors.white70, fontSize: 13),
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   };
 

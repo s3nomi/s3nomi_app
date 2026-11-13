@@ -2136,6 +2136,264 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Uploaded {count} item(s) via drag-and-drop into {target}'**
   String dropUploadSuccessAnnouncement(int count, String target);
+
+  /// No description provided for @transferStatusPaused.
+  ///
+  /// In en, this message translates to:
+  /// **'Paused'**
+  String get transferStatusPaused;
+
+  /// No description provided for @transferStatusCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancelled'**
+  String get transferStatusCancelled;
+
+  /// No description provided for @transferStatusCompletedWithErrors.
+  ///
+  /// In en, this message translates to:
+  /// **'Completed ({failedCount} failed)'**
+  String transferStatusCompletedWithErrors(int failedCount);
+
+  /// No description provided for @transferStatusCompleted.
+  ///
+  /// In en, this message translates to:
+  /// **'Completed'**
+  String get transferStatusCompleted;
+
+  /// No description provided for @transferStatusPreparing.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing...'**
+  String get transferStatusPreparing;
+
+  /// No description provided for @transferDirectionUploading.
+  ///
+  /// In en, this message translates to:
+  /// **'Uploading'**
+  String get transferDirectionUploading;
+
+  /// No description provided for @transferDirectionDownloading.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloading'**
+  String get transferDirectionDownloading;
+
+  /// No description provided for @transferCancelConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel {direction}?'**
+  String transferCancelConfirmTitle(String direction);
+
+  /// No description provided for @transferCancelConfirmBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop {directionLower} \"{folderName}\"? Completed files will remain, and remaining files will be skipped.'**
+  String transferCancelConfirmBody(String directionLower, String folderName);
+
+  /// No description provided for @keepRunningButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep Running'**
+  String get keepRunningButton;
+
+  /// No description provided for @cancelTransferButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel Transfer'**
+  String get cancelTransferButton;
+
+  /// No description provided for @pauseTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Pause'**
+  String get pauseTooltip;
+
+  /// No description provided for @resumeTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Resume'**
+  String get resumeTooltip;
+
+  /// No description provided for @cancelTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel'**
+  String get cancelTooltip;
+
+  /// No description provided for @dismissTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Dismiss'**
+  String get dismissTooltip;
+
+  /// No description provided for @drmOpenSplitPaneTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Split View Pane'**
+  String get drmOpenSplitPaneTooltip;
+
+  /// No description provided for @drmCloseSplitPaneTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Close Split View Pane'**
+  String get drmCloseSplitPaneTooltip;
+
+  /// No description provided for @drmSyntaxHighlightedLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Syntax Highlighted'**
+  String get drmSyntaxHighlightedLabel;
+
+  /// No description provided for @drmBinaryHexDumpLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Binary / Hex Dump'**
+  String get drmBinaryHexDumpLabel;
+
+  /// No description provided for @drmOverlayProtected.
+  ///
+  /// In en, this message translates to:
+  /// **'DRM PROTECTED'**
+  String get drmOverlayProtected;
+
+  /// No description provided for @drmOverlayZeroPlaintext.
+  ///
+  /// In en, this message translates to:
+  /// **'ZERO PLAINTEXT'**
+  String get drmOverlayZeroPlaintext;
+
+  /// No description provided for @drmSplitPaneLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Split #{index}'**
+  String drmSplitPaneLabel(int index);
+
+  /// No description provided for @drmClosePaneTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Close Split Pane'**
+  String get drmClosePaneTooltip;
+
+  /// No description provided for @drmZoomOutTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Zoom out'**
+  String get drmZoomOutTooltip;
+
+  /// No description provided for @drmZoomInTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Zoom in'**
+  String get drmZoomInTooltip;
+
+  /// No description provided for @drmZoomResetTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset zoom'**
+  String get drmZoomResetTooltip;
+
+  /// No description provided for @passphraseFeedbackEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'Passphrase is empty. Zero-knowledge encryption requires a strong passphrase.'**
+  String get passphraseFeedbackEmpty;
+
+  /// No description provided for @passphraseFeedbackWeak.
+  ///
+  /// In en, this message translates to:
+  /// **'Weak: Passphrase should be at least 12 characters with mixed letters, numbers, and symbols.'**
+  String get passphraseFeedbackWeak;
+
+  /// No description provided for @passphraseFeedbackFair.
+  ///
+  /// In en, this message translates to:
+  /// **'Fair: Moderate protection. Recommended: 12+ characters with symbols.'**
+  String get passphraseFeedbackFair;
+
+  /// No description provided for @passphraseFeedbackGood.
+  ///
+  /// In en, this message translates to:
+  /// **'Good: Strong zero-knowledge protection for your vault.'**
+  String get passphraseFeedbackGood;
+
+  /// No description provided for @passphraseFeedbackStrong.
+  ///
+  /// In en, this message translates to:
+  /// **'Strong: Excellent high-entropy cryptographic passphrase.'**
+  String get passphraseFeedbackStrong;
+
+  /// No description provided for @presetOceanBlueName.
+  ///
+  /// In en, this message translates to:
+  /// **'Ocean Blue (Autonomi Default)'**
+  String get presetOceanBlueName;
+
+  /// No description provided for @presetOceanBlueDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'S3nomi signature deep blue and cyan with high readability'**
+  String get presetOceanBlueDesc;
+
+  /// No description provided for @presetForestEmeraldName.
+  ///
+  /// In en, this message translates to:
+  /// **'Forest Emerald'**
+  String get presetForestEmeraldName;
+
+  /// No description provided for @presetForestEmeraldDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Deep forest green with tranquil high contrast'**
+  String get presetForestEmeraldDesc;
+
+  /// No description provided for @presetNordicSlateName.
+  ///
+  /// In en, this message translates to:
+  /// **'Nordic Slate'**
+  String get presetNordicSlateName;
+
+  /// No description provided for @presetNordicSlateDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Neutral architectural slate and cool steel'**
+  String get presetNordicSlateDesc;
+
+  /// No description provided for @presetSunsetAmberName.
+  ///
+  /// In en, this message translates to:
+  /// **'Sunset Amber'**
+  String get presetSunsetAmberName;
+
+  /// No description provided for @presetSunsetAmberDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Rich bronze and amber with high contrast'**
+  String get presetSunsetAmberDesc;
+
+  /// No description provided for @presetRoyalPurpleName.
+  ///
+  /// In en, this message translates to:
+  /// **'Royal Purple'**
+  String get presetRoyalPurpleName;
+
+  /// No description provided for @presetRoyalPurpleDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Regal deep violet and lavender'**
+  String get presetRoyalPurpleDesc;
+
+  /// No description provided for @presetHighContrastMonoName.
+  ///
+  /// In en, this message translates to:
+  /// **'High Contrast Monochrome'**
+  String get presetHighContrastMonoName;
+
+  /// No description provided for @presetHighContrastMonoDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Maximum black and white contrast for extreme accessibility'**
+  String get presetHighContrastMonoDesc;
 }
 
 class _AppLocalizationsDelegate

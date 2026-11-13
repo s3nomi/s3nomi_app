@@ -29,13 +29,15 @@ Future<void> _runUploadWorkerSlice({
   required bool isFastMode,
   required bool Function() shouldStop,
 }) async {
+  Timer? flushTimer;
+  Uint8List? workerKeyBytes;
   try {
     if (!RustLib.instance.initialized) {
       await RustLib.init();
     }
-    Uint8List? workerKeyBytes;
     if (derivedKey != null && derivedKey.length == 32) {
       workerKeyBytes = Uint8List.fromList(derivedKey);
+      derivedKey.fillRange(0, derivedKey.length, 0);
     }
     if (workerKeyBytes == null) {
       throw StateError(
@@ -65,7 +67,6 @@ Future<void> _runUploadWorkerSlice({
     int lastStartingSentMs = 0;
     int lastFlushMs = DateTime.now().millisecondsSinceEpoch;
     final pendingSuccesses = <Map<String, dynamic>>[];
-    Timer? flushTimer;
 
     void flushSuccesses() {
       flushTimer?.cancel();
@@ -219,6 +220,10 @@ Future<void> _runUploadWorkerSlice({
       'type': 'fatal_error',
       'error': '$e\n$st',
     });
+  } finally {
+    flushTimer?.cancel();
+    workerKeyBytes?.fillRange(0, workerKeyBytes.length, 0);
+    derivedKey?.fillRange(0, derivedKey.length, 0);
   }
 }
 

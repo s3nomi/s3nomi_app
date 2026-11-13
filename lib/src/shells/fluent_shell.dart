@@ -45,6 +45,8 @@ class _FluentShellState extends State<FluentShell> {
   String? _drmTitle;
   String? _drmBucket;
   final FocusNode _settingsButtonFocusNode = FocusNode(debugLabel: 'open_settings_button');
+  final FocusNode _addBucketFocusNode = FocusNode(debugLabel: 'btn_add_bucket');
+  final FocusNode _deleteBucketFocusNode = FocusNode(debugLabel: 'btn_delete_bucket');
 
   @override
   void initState() {
@@ -55,6 +57,8 @@ class _FluentShellState extends State<FluentShell> {
   @override
   void dispose() {
     _settingsButtonFocusNode.dispose();
+    _addBucketFocusNode.dispose();
+    _deleteBucketFocusNode.dispose();
     super.dispose();
   }
 
@@ -108,9 +112,81 @@ class _FluentShellState extends State<FluentShell> {
               final isGatewayActive = cfg.endpoint.trim().isNotEmpty &&
                   cfg.accessKey.trim().isNotEmpty &&
                   cfg.secretKey.trim().isNotEmpty;
+              final devnetFg = brightness == Brightness.dark
+                  ? const Color(0xFF69F0AE)
+                  : const Color(0xFF1B5E20);
+
+              final bodyContent = Material(
+                type: MaterialType.transparency,
+                child: IndexedStack(
+                  index: _inspectingItem != null ? 3 : _currentIndex,
+                  children: [
+                    ConnectionView(
+                      session: widget.session,
+                      onConnected: () {
+                        setState(() {
+                          _selectedBucket = widget.session.currentBucket();
+                          _connectionRevision++;
+                          _currentIndex = 1;
+                        });
+                      },
+                    ),
+                    BucketExplorerView(
+                      key: ValueKey('explorer_$_connectionRevision'),
+                      session: widget.session,
+                      isActive: _inspectingItem == null && _currentIndex == 1,
+                      selectedBucket: _selectedBucket.isNotEmpty ? _selectedBucket : null,
+                      onBucketsUpdated: () {
+                        if (mounted) {
+                          setState(() {
+                            _selectedBucket = widget.session.currentBucket();
+                          });
+                        }
+                      },
+                      onInspectDurability: (item) {
+                        setState(() {
+                          _inspectingItem = item;
+                        });
+                      },
+                      onOpenCodeVault: ({String? filePath, String? title, String? bucket}) {
+                        setState(() {
+                          _drmFilePath = filePath;
+                          _drmTitle = title;
+                          _drmBucket = bucket ?? widget.session.currentBucket();
+                          _inspectingItem = null;
+                          _currentIndex = 2;
+                        });
+                      },
+                    ),
+                    SecureCodeView(
+                      session: widget.session,
+                      initialFilePath: _drmFilePath,
+                      customTitle: _drmTitle,
+                      initialBucket: _drmBucket,
+                      onBack: () {
+                        setState(() {
+                          _drmFilePath = null;
+                          _drmTitle = null;
+                          _drmBucket = null;
+                          _currentIndex = 1;
+                        });
+                      },
+                    ),
+                    if (_inspectingItem != null)
+                      DurabilityInspectorView(
+                        item: _inspectingItem,
+                        onBack: () {
+                          setState(() {
+                            _inspectingItem = null;
+                          });
+                        },
+                      ),
+                  ],
+                ),
+              );
 
               return NavigationView(
-                  titleBar: Container(
+                titleBar: Container(
                   height: 48,
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Row(
@@ -143,12 +219,12 @@ class _FluentShellState extends State<FluentShell> {
                             decoration: BoxDecoration(
                               color: Colors.green.withAlpha(30),
                               borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: Colors.green),
+                              border: Border.all(color: devnetFg),
                             ),
                             child: Text(
                               l10n.devnetActiveBadge,
                               style: TextStyle(
-                                color: Colors.green,
+                                color: devnetFg,
                                 fontSize: 11,
                                 fontWeight: FontWeight.bold,
                               ),
@@ -179,6 +255,7 @@ class _FluentShellState extends State<FluentShell> {
                     ],
                   ),
                 ),
+                paneBodyBuilder: (item, body) => bodyContent,
                 pane: NavigationPane(
                   selected: _inspectingItem != null ? 1 : _currentIndex,
                   onChanged: (index) {
@@ -208,90 +285,19 @@ class _FluentShellState extends State<FluentShell> {
                       key: const Key('nav_connection'),
                       icon: const Icon(FluentIcons.lock),
                       title: Text(l10n.navConnectionVault),
-                      body: Material(
-                        type: MaterialType.transparency,
-                        child: ConnectionView(
-                          session: widget.session,
-                          onConnected: () {
-                            setState(() {
-                              _selectedBucket = widget.session.currentBucket();
-                              _connectionRevision++;
-                              _currentIndex = 1;
-                            });
-                          },
-                        ),
-                      ),
+                      body: const SizedBox.shrink(),
                     ),
                     PaneItem(
                       key: const Key('nav_explorer'),
                       icon: const Icon(FluentIcons.folder),
                       title: Text(l10n.navStorageExplorer),
-                      body: Material(
-                        type: MaterialType.transparency,
-                        child: IndexedStack(
-                          index: _inspectingItem != null ? 1 : 0,
-                          children: [
-                            BucketExplorerView(
-                              key: ValueKey('explorer_$_connectionRevision'),
-                              session: widget.session,
-                              isActive: _inspectingItem == null && _currentIndex == 1,
-                              selectedBucket: _selectedBucket.isNotEmpty ? _selectedBucket : null,
-                              onBucketsUpdated: () {
-                                if (mounted) {
-                                  setState(() {
-                                    _selectedBucket = widget.session.currentBucket();
-                                  });
-                                }
-                              },
-                              onInspectDurability: (item) {
-                                setState(() {
-                                  _inspectingItem = item;
-                                });
-                              },
-                              onOpenCodeVault: ({String? filePath, String? title, String? bucket}) {
-                                setState(() {
-                                  _drmFilePath = filePath;
-                                  _drmTitle = title;
-                                  _drmBucket = bucket ?? widget.session.currentBucket();
-                                  _inspectingItem = null;
-                                  _currentIndex = 2;
-                                });
-                              },
-                            ),
-                            if (_inspectingItem != null)
-                              DurabilityInspectorView(
-                                item: _inspectingItem,
-                                onBack: () {
-                                  setState(() {
-                                    _inspectingItem = null;
-                                  });
-                                },
-                              ),
-                          ],
-                        ),
-                      ),
+                      body: const SizedBox.shrink(),
                     ),
                     PaneItem(
                       key: const Key('nav_code_vault'),
                       icon: const Icon(FluentIcons.security_group),
                       title: Text(l10n.navCodeVault),
-                      body: Material(
-                        type: MaterialType.transparency,
-                        child: SecureCodeView(
-                          session: widget.session,
-                          initialFilePath: _drmFilePath,
-                          customTitle: _drmTitle,
-                          initialBucket: _drmBucket,
-                          onBack: () {
-                            setState(() {
-                              _drmFilePath = null;
-                              _drmTitle = null;
-                              _drmBucket = null;
-                              _currentIndex = 1;
-                            });
-                          },
-                        ),
-                      ),
+                      body: const SizedBox.shrink(),
                     ),
                   ],
                 ),
@@ -362,6 +368,7 @@ class _FluentShellState extends State<FluentShell> {
                 constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                 child: IconButton(
                   key: const Key('btn_add_bucket'),
+                  focusNode: _addBucketFocusNode,
                   icon: const Icon(FluentIcons.add, size: 16),
                   onPressed: () => _showAddBucketDialog(homeContext),
                 ),
@@ -379,6 +386,7 @@ class _FluentShellState extends State<FluentShell> {
                   constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                   child: IconButton(
                     key: const Key('btn_delete_bucket'),
+                    focusNode: _deleteBucketFocusNode,
                     icon: Icon(FluentIcons.delete, color: Colors.red, size: 16),
                     onPressed: () => _deleteSelectedBucket(homeContext, selected),
                   ),
@@ -396,6 +404,7 @@ class _FluentShellState extends State<FluentShell> {
     final controller = resources.controller;
     final inputFocusNode = resources.focusNode;
     String? errorMessage;
+    bool isSubmitting = false;
     showDialog<void>(
       context: homeContext,
       builder: (ctx) => DialogResourceScope(
@@ -443,6 +452,7 @@ class _FluentShellState extends State<FluentShell> {
                 FilledButton(
                   key: const Key('btn_confirm_add_bucket'),
                   onPressed: () async {
+                    if (isSubmitting) return;
                     final candidate = controller.text.trim();
                     try {
                       validateBucketName(name: candidate);
@@ -460,9 +470,11 @@ class _FluentShellState extends State<FluentShell> {
                       inputFocusNode.requestFocus();
                       return;
                     }
+                    isSubmitting = true;
                     try {
                       final added = await widget.session.addBucket(name: candidate);
                       if (!added) {
+                        isSubmitting = false;
                         if (ctx.mounted) {
                           setDialogState(() {
                             errorMessage = l10n.bucketAlreadyExistsError(candidate);
@@ -472,6 +484,7 @@ class _FluentShellState extends State<FluentShell> {
                         return;
                       }
                     } catch (e) {
+                      isSubmitting = false;
                       if (ctx.mounted) {
                         setDialogState(() {
                           errorMessage = e.toString().replaceAll('AnyhowException(', '').replaceAll(')', '');
@@ -511,10 +524,16 @@ class _FluentShellState extends State<FluentShell> {
           },
         ),
       ),
-    ).whenComplete(resources.disposeIfNeverMounted);
+    ).whenComplete(() {
+      resources.disposeIfNeverMounted();
+      if (mounted) {
+        AppAccessibility.restoreFocus(_addBucketFocusNode);
+      }
+    });
   }
 
   void _deleteSelectedBucket(BuildContext homeContext, String bucketName) {
+    bool isSubmitting = false;
     showDialog(
       context: homeContext,
       builder: (ctx) {
@@ -531,7 +550,12 @@ class _FluentShellState extends State<FluentShell> {
             ),
             FilledButton(
               key: const Key('btn_confirm_delete_bucket'),
+              style: ButtonStyle(
+                backgroundColor: WidgetStatePropertyAll(Colors.red),
+              ),
               onPressed: () async {
+                if (isSubmitting) return;
+                isSubmitting = true;
                 Navigator.of(ctx).pop();
                 try {
                   final deleted = await widget.session.deleteBucket(name: bucketName);
@@ -596,11 +620,15 @@ class _FluentShellState extends State<FluentShell> {
                   }
                 }
               },
-              child: Text(l10n.deleteUpper),
+              child: Text(l10n.deleteUpper, style: const TextStyle(color: Colors.white)),
             ),
           ],
         );
       },
-    );
+    ).whenComplete(() {
+      if (mounted) {
+        AppAccessibility.restoreFocus(_deleteBucketFocusNode, _addBucketFocusNode);
+      }
+    });
   }
 }

@@ -118,7 +118,12 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                           Text(
                             l10n.noObjectSelectedDescription,
                             textAlign: TextAlign.center,
-                            style: TextStyle(color: Colors.grey.shade600, fontSize: 14),
+                            style: TextStyle(
+                              color: Theme.of(context).brightness == Brightness.dark
+                                  ? Colors.grey.shade300
+                                  : Colors.grey.shade800,
+                              fontSize: 14,
+                            ),
                           ),
                           const SizedBox(height: 24),
                           FilledButton.icon(
@@ -256,17 +261,22 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                               decoration: BoxDecoration(
                                 color: Colors.teal.withAlpha(20),
                                 borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: Colors.teal),
+                                border: Border.all(
+                                  color: isDark ? Colors.tealAccent.shade200 : Colors.teal.shade900,
+                                ),
                               ),
                               child: Row(
                                 children: [
-                                  const Icon(Icons.verified, color: Colors.teal),
+                                  Icon(
+                                    Icons.verified,
+                                    color: isDark ? Colors.tealAccent.shade200 : Colors.teal.shade900,
+                                  ),
                                   const SizedBox(width: 10),
                                   Expanded(
                                     child: Text(
                                       l10n.swarmVerifiedBanner,
-                                      style: const TextStyle(
-                                        color: Colors.teal,
+                                      style: TextStyle(
+                                        color: isDark ? Colors.tealAccent.shade200 : Colors.teal.shade900,
                                         fontWeight: FontWeight.w600,
                                       ),
                                     ),
@@ -316,6 +326,7 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
   }
 
   Widget _buildCoordinateRow(String label, String value, Key key) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Semantics(
       key: key,
       label: '$label $value',
@@ -325,7 +336,11 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
         children: [
           Text(
             label,
-            style: const TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.w600),
+            style: TextStyle(
+              fontSize: 12,
+              color: isDark ? Colors.grey.shade300 : Colors.grey.shade800,
+              fontWeight: FontWeight.w600,
+            ),
           ),
           const SizedBox(height: 4),
           SelectableText(

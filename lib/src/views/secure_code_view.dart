@@ -127,10 +127,21 @@ class _SecureCodeViewState extends State<SecureCodeView> {
   AppColorPreset? _lastPreset;
   bool? _lastIsDark;
   Size? _lastSize;
+  FocusNode? _previousFocusNode;
+
+  void _handleBack() {
+    final target = AppAccessibility.consumeTriggerFocus() ?? _previousFocusNode;
+    _previousFocusNode = null;
+    widget.onBack?.call();
+    AppAccessibility.restoreFocus(target);
+  }
 
   @override
   void initState() {
     super.initState();
+    if (widget.initialFilePath != null || widget.customTitle != null) {
+      _previousFocusNode = AppAccessibility.consumeTriggerFocus() ?? _previousFocusNode;
+    }
     _tenantId = widget.session.getConfig().tenant.trim();
     if (_tenantId.isEmpty) {
       _tenantId = 's3nomi-licensed-tenant';
@@ -243,6 +254,10 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     final sessionChanged = widget.session != oldWidget.session;
     final tenantChanged = newTenant != _tenantId;
     if (pathChanged || titleChanged || bucketChanged || sessionChanged || tenantChanged) {
+      if ((pathChanged || titleChanged) &&
+          (widget.initialFilePath != null || widget.customTitle != null)) {
+        _previousFocusNode = AppAccessibility.consumeTriggerFocus() ?? _previousFocusNode;
+      }
       _tenantId = newTenant;
       final wasS3Preview = _isS3ObjectPreview;
       final oldBucket = _s3PreviewBucket;
@@ -296,8 +311,10 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         pane.resetQueue();
       }
       _renderCurrentViewport(newOffset: _lineOffset, size: _lastSize);
-      for (var i = 0; i < _extraPanes.length; i++) {
-        _renderExtraPane(i);
+      if (!_isS3ObjectPreview) {
+        for (var i = 0; i < _extraPanes.length; i++) {
+          _renderExtraPane(i);
+        }
       }
     }
   }
@@ -697,7 +714,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     AppColorPreset? preset,
     bool? isDark,
   }) async {
-    if (extraIndex < 0 || extraIndex >= _extraPanes.length) return;
+    if (_isS3ObjectPreview || extraIndex < 0 || extraIndex >= _extraPanes.length) return;
     final pane = _extraPanes[extraIndex];
     if (size != null) pane.lastSize = size;
 
@@ -1002,7 +1019,8 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                 key: const Key('btn_drm_back'),
                 icon: Icon(Icons.arrow_back, color: textColor),
                 tooltip: l10n.backButton,
-                onPressed: widget.onBack,
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                onPressed: _handleBack,
               )
             : Icon(Icons.shield_outlined, color: theme.colorScheme.primary),
         title: Semantics(
@@ -1054,24 +1072,29 @@ class _SecureCodeViewState extends State<SecureCodeView> {
           if (widget.onBack != null)
             Align(
               alignment: Alignment.centerLeft,
-              child: cupertino.CupertinoButton(
-                key: const Key('btn_drm_back'),
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                onPressed: widget.onBack,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(cupertino.CupertinoIcons.chevron_left, size: 20, color: textColor),
-                    const SizedBox(width: 4),
-                    Text(
-                      l10n.backButton,
-                      style: TextStyle(
-                        color: textColor,
-                        fontSize: 15,
-                        fontFamily: '.SF Pro Text',
+              child: Semantics(
+                button: true,
+                label: l10n.backButton,
+                child: cupertino.CupertinoButton(
+                  key: const Key('btn_drm_back'),
+                  minimumSize: const Size(48, 48),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  onPressed: _handleBack,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(cupertino.CupertinoIcons.chevron_left, size: 20, color: textColor),
+                      const SizedBox(width: 4),
+                      Text(
+                        l10n.backButton,
+                        style: TextStyle(
+                          color: textColor,
+                          fontSize: 15,
+                          fontFamily: '.SF Pro Text',
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             )
@@ -1110,8 +1133,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     required Color textColor,
     required ThemeData theme,
   }) {
+    final l10n = context.l10n;
     return Container(
-      height: 44,
+      height: 48,
       padding: const EdgeInsets.symmetric(horizontal: 12),
       decoration: BoxDecoration(
         color: barBg,
@@ -1120,10 +1144,20 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       child: Row(
         children: [
           if (widget.onBack != null)
-            fluent.IconButton(
-              key: const Key('btn_drm_back'),
-              icon: Icon(fluent.FluentIcons.back, size: 14, color: textColor),
-              onPressed: widget.onBack,
+            Semantics(
+              button: true,
+              label: l10n.backButton,
+              child: Tooltip(
+                message: l10n.backButton,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                  child: fluent.IconButton(
+                    key: const Key('btn_drm_back'),
+                    icon: Icon(fluent.FluentIcons.back, size: 14, color: textColor),
+                    onPressed: _handleBack,
+                  ),
+                ),
+              ),
             )
           else
             Icon(fluent.FluentIcons.security_group, size: 16, color: theme.colorScheme.primary),
@@ -1323,7 +1357,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
               ),
               const SizedBox(height: 12),
               Text(
-                _errorMessage!,
+                _vaultListLoadError != null
+                    ? context.l10n.failedToLoadVaultFilesError('$_vaultListLoadError')
+                    : _errorMessage!,
                 textAlign: TextAlign.center,
                 maxLines: 8,
                 overflow: TextOverflow.ellipsis,
@@ -1610,18 +1646,25 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                 ),
               ),
               const SizedBox(width: 4),
-              InkWell(
-                key: Key('btn_drm_close_pane_$paneNumber'),
-                borderRadius: BorderRadius.circular(4),
-                onTap: () => _removeSplitPaneAt(extraIndex),
-                child: Padding(
-                  padding: const EdgeInsets.all(3.0),
-                  child: Icon(
-                    isCupertino
-                        ? cupertino.CupertinoIcons.xmark
-                        : (isFluent ? fluent.FluentIcons.chrome_close : Icons.close),
-                    size: 13,
-                    color: subtextColor,
+              Semantics(
+                button: true,
+                label: context.l10n.drmClosePaneTooltip,
+                child: Tooltip(
+                  message: context.l10n.drmClosePaneTooltip,
+                  child: InkWell(
+                    key: Key('btn_drm_close_pane_$paneNumber'),
+                    borderRadius: BorderRadius.circular(4),
+                    onTap: () => _removeSplitPaneAt(extraIndex),
+                    child: Padding(
+                      padding: const EdgeInsets.all(3.0),
+                      child: Icon(
+                        isCupertino
+                            ? cupertino.CupertinoIcons.xmark
+                            : (isFluent ? fluent.FluentIcons.chrome_close : Icons.close),
+                        size: 13,
+                        color: subtextColor,
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -1661,15 +1704,32 @@ class _SecureCodeViewState extends State<SecureCodeView> {
 
               if (pane.errorMessage != null) {
                 return Center(
-                  child: Padding(
+                  child: SingleChildScrollView(
                     padding: const EdgeInsets.all(12.0),
-                    child: Text(
-                      pane.errorMessage!,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: isDark ? Colors.white70 : Colors.black87,
-                        fontSize: 12,
-                      ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          pane.errorMessage!,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: isDark ? Colors.white70 : Colors.black87,
+                            fontSize: 12,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        ElevatedButton(
+                          key: Key('btn_drm_retry_pane_$paneNumber'),
+                          onPressed: () {
+                            setState(() {
+                              pane.isLoading = true;
+                              pane.errorMessage = null;
+                            });
+                            _renderExtraPane(extraIndex, size: paneSize);
+                          },
+                          child: Text(context.l10n.retryRenderButton),
+                        ),
+                      ],
                     ),
                   ),
                 );
@@ -1917,6 +1977,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     required bool isFluent,
     required bool showSplitControls,
   }) {
+    final l10n = context.l10n;
     final monoFont = isCupertino ? 'Menlo' : (isFluent ? 'Cascadia Code' : 'monospace');
     final canZoomOut = _fontSize > _minFontSize + 0.05;
     final canZoomIn = _fontSize < _maxFontSize - 0.05;
@@ -1938,51 +1999,74 @@ class _SecureCodeViewState extends State<SecureCodeView> {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              InkWell(
-                key: const Key('btn_drm_zoom_out'),
-                borderRadius: BorderRadius.circular(4),
-                onTap: canZoomOut ? () => _adjustZoom(-1) : null,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                  child: Icon(
-                    isCupertino
-                        ? cupertino.CupertinoIcons.zoom_out
-                        : (isFluent ? fluent.FluentIcons.remove : Icons.zoom_out),
-                    size: 15,
-                    color: canZoomOut ? textColor : subtextColor.withAlpha(100),
-                  ),
-                ),
-              ),
-              InkWell(
-                key: const Key('btn_drm_zoom_reset'),
-                borderRadius: BorderRadius.circular(4),
-                onTap: _resetZoom,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                  child: Text(
-                    '$_zoomPercent%',
-                    key: const Key('drm_zoom_percentage_label'),
-                    style: TextStyle(
-                      color: textColor,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      fontFamily: monoFont,
+              Semantics(
+                button: true,
+                enabled: canZoomOut,
+                label: l10n.drmZoomOutTooltip,
+                child: Tooltip(
+                  message: l10n.drmZoomOutTooltip,
+                  child: InkWell(
+                    key: const Key('btn_drm_zoom_out'),
+                    borderRadius: BorderRadius.circular(4),
+                    onTap: canZoomOut ? () => _adjustZoom(-1) : null,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                      child: Icon(
+                        isCupertino
+                            ? cupertino.CupertinoIcons.zoom_out
+                            : (isFluent ? fluent.FluentIcons.remove : Icons.zoom_out),
+                        size: 15,
+                        color: canZoomOut ? textColor : subtextColor.withAlpha(100),
+                      ),
                     ),
                   ),
                 ),
               ),
-              InkWell(
-                key: const Key('btn_drm_zoom_in'),
-                borderRadius: BorderRadius.circular(4),
-                onTap: canZoomIn ? () => _adjustZoom(1) : null,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                  child: Icon(
-                    isCupertino
-                        ? cupertino.CupertinoIcons.zoom_in
-                        : (isFluent ? fluent.FluentIcons.add : Icons.zoom_in),
-                    size: 15,
-                    color: canZoomIn ? textColor : subtextColor.withAlpha(100),
+              Semantics(
+                button: true,
+                label: l10n.drmZoomResetTooltip,
+                child: Tooltip(
+                  message: l10n.drmZoomResetTooltip,
+                  child: InkWell(
+                    key: const Key('btn_drm_zoom_reset'),
+                    borderRadius: BorderRadius.circular(4),
+                    onTap: _resetZoom,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                      child: Text(
+                        '$_zoomPercent%',
+                        key: const Key('drm_zoom_percentage_label'),
+                        style: TextStyle(
+                          color: textColor,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          fontFamily: monoFont,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Semantics(
+                button: true,
+                enabled: canZoomIn,
+                label: l10n.drmZoomInTooltip,
+                child: Tooltip(
+                  message: l10n.drmZoomInTooltip,
+                  child: InkWell(
+                    key: const Key('btn_drm_zoom_in'),
+                    borderRadius: BorderRadius.circular(4),
+                    onTap: canZoomIn ? () => _adjustZoom(1) : null,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                      child: Icon(
+                        isCupertino
+                            ? cupertino.CupertinoIcons.zoom_in
+                            : (isFluent ? fluent.FluentIcons.add : Icons.zoom_in),
+                        size: 15,
+                        color: canZoomIn ? textColor : subtextColor.withAlpha(100),
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -2001,18 +2085,26 @@ class _SecureCodeViewState extends State<SecureCodeView> {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                InkWell(
-                  key: const Key('btn_drm_split_add'),
-                  borderRadius: BorderRadius.circular(4),
-                  onTap: canSplitMore ? _addSplitPane : null,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                    child: Icon(
-                      isCupertino
-                          ? cupertino.CupertinoIcons.rectangle_split_3x1
-                          : Icons.vertical_split,
-                      size: 15,
-                      color: canSplitMore ? primaryColor : subtextColor.withAlpha(100),
+                Semantics(
+                  button: true,
+                  enabled: canSplitMore,
+                  label: l10n.drmOpenSplitPaneTooltip,
+                  child: Tooltip(
+                    message: l10n.drmOpenSplitPaneTooltip,
+                    child: InkWell(
+                      key: const Key('btn_drm_split_add'),
+                      borderRadius: BorderRadius.circular(4),
+                      onTap: canSplitMore ? _addSplitPane : null,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                        child: Icon(
+                          isCupertino
+                              ? cupertino.CupertinoIcons.rectangle_split_3x1
+                              : Icons.vertical_split,
+                          size: 15,
+                          color: canSplitMore ? primaryColor : subtextColor.withAlpha(100),
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -2030,18 +2122,25 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                   ),
                 ),
                 if (canUnsplit)
-                  InkWell(
-                    key: const Key('btn_drm_split_remove'),
-                    borderRadius: BorderRadius.circular(4),
-                    onTap: () => _removeSplitPaneAt(_extraPanes.length - 1),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                      child: Icon(
-                        isCupertino
-                            ? cupertino.CupertinoIcons.xmark_rectangle
-                            : (isFluent ? fluent.FluentIcons.chrome_close : Icons.close_fullscreen),
-                        size: 14,
-                        color: textColor,
+                  Semantics(
+                    button: true,
+                    label: l10n.drmCloseSplitPaneTooltip,
+                    child: Tooltip(
+                      message: l10n.drmCloseSplitPaneTooltip,
+                      child: InkWell(
+                        key: const Key('btn_drm_split_remove'),
+                        borderRadius: BorderRadius.circular(4),
+                        onTap: () => _removeSplitPaneAt(_extraPanes.length - 1),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                          child: Icon(
+                            isCupertino
+                                ? cupertino.CupertinoIcons.xmark_rectangle
+                                : (isFluent ? fluent.FluentIcons.chrome_close : Icons.close_fullscreen),
+                            size: 14,
+                            color: textColor,
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -2064,6 +2163,17 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     required bool isDark,
   }) {
     if (_currentFrame == null) return const SizedBox.shrink();
+    final activeExtraPane = (!_isS3ObjectPreview &&
+            _activePaneIndex > 0 &&
+            _activePaneIndex - 1 < _extraPanes.length)
+        ? _extraPanes[_activePaneIndex - 1]
+        : null;
+    final activeExtraFrame = activeExtraPane?.currentFrame;
+    final extraDisplayLine = (activeExtraPane != null &&
+            activeExtraFrame != null &&
+            activeExtraFrame.totalLines > BigInt.zero)
+        ? activeExtraPane.lineOffset + 1
+        : 0;
     final monoFont = isCupertino ? 'Menlo' : (isFluent ? 'Cascadia Code' : 'monospace');
     final displayLine = _currentFrame!.totalLines > BigInt.zero ? _lineOffset + 1 : 0;
     final borderRadius = isCupertino
@@ -2096,6 +2206,18 @@ class _SecureCodeViewState extends State<SecureCodeView> {
               showSplitControls: false,
             ),
           const Spacer(),
+          if (activeExtraPane != null && activeExtraFrame != null) ...[
+            Text(
+              '${context.l10n.drmSplitPaneLabel(_activePaneIndex + 1)}: L$extraDisplayLine/${activeExtraFrame.totalLines}',
+              key: const Key('drm_security_bar_active_pane_line'),
+              style: TextStyle(
+                color: secondaryTextColor,
+                fontSize: isCupertino || isFluent ? 11 : 12,
+                fontFamily: monoFont,
+              ),
+            ),
+            const SizedBox(width: 12),
+          ],
           Text(
             context.l10n.drmLinePosition(displayLine, '${_currentFrame!.totalLines}'),
             style: TextStyle(

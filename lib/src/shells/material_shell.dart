@@ -33,6 +33,8 @@ class _MaterialShellState extends State<MaterialShell> {
   String? _drmTitle;
   String? _drmBucket;
   final FocusNode _settingsButtonFocusNode = FocusNode(debugLabel: 'open_settings_button');
+  final FocusNode _addBucketFocusNode = FocusNode(debugLabel: 'btn_add_bucket');
+  final FocusNode _deleteBucketFocusNode = FocusNode(debugLabel: 'btn_delete_bucket');
 
   void _openSettings(BuildContext context) {
     showAdaptiveSettingsSheet(
@@ -67,6 +69,8 @@ class _MaterialShellState extends State<MaterialShell> {
   @override
   void dispose() {
     _settingsButtonFocusNode.dispose();
+    _addBucketFocusNode.dispose();
+    _deleteBucketFocusNode.dispose();
     super.dispose();
   }
 
@@ -216,20 +220,26 @@ class _MaterialShellState extends State<MaterialShell> {
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 4.0),
                     child: Center(
-                      child: Semantics(
-                        label: l10n.devnetStatusSemantic,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: Colors.green.withAlpha(30),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: Colors.green),
-                          ),
-                          child: Text(
-                            l10n.devnetActiveBadge,
-                            style: const TextStyle(color: Colors.green, fontSize: 12, fontWeight: FontWeight.bold),
-                          ),
-                        ),
+                      child: Builder(
+                        builder: (badgeCtx) {
+                          final isDark = Theme.of(badgeCtx).brightness == Brightness.dark;
+                          final devnetFg = isDark ? Colors.greenAccent.shade200 : Colors.green.shade900;
+                          return Semantics(
+                            label: l10n.devnetStatusSemantic,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: Colors.green.withAlpha(30),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: devnetFg),
+                              ),
+                              child: Text(
+                                l10n.devnetActiveBadge,
+                                style: TextStyle(color: devnetFg, fontSize: 12, fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                          );
+                        },
                       ),
                     ),
                   ),
@@ -384,6 +394,7 @@ class _MaterialShellState extends State<MaterialShell> {
           label: l10n.addNewBucketTooltip,
           child: IconButton(
             key: const Key('btn_add_bucket'),
+            focusNode: _addBucketFocusNode,
             icon: const Icon(Icons.add_circle_outline, size: 20),
             tooltip: l10n.addNewBucketTooltip,
             constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
@@ -397,6 +408,7 @@ class _MaterialShellState extends State<MaterialShell> {
             label: l10n.deleteBucketTooltip(selected),
             child: IconButton(
               key: const Key('btn_delete_bucket'),
+              focusNode: _deleteBucketFocusNode,
               icon: const Icon(Icons.delete_sweep_outlined, color: Colors.redAccent, size: 20),
               tooltip: l10n.deleteBucketTooltip(selected),
               constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
@@ -413,6 +425,7 @@ class _MaterialShellState extends State<MaterialShell> {
     final controller = resources.controller;
     final inputFocusNode = resources.focusNode;
     String? errorMessage;
+    bool isSubmitting = false;
     showDialog<void>(
       context: homeContext,
       builder: (ctx) => DialogResourceScope(
@@ -464,6 +477,7 @@ class _MaterialShellState extends State<MaterialShell> {
                 ElevatedButton(
                   key: const Key('btn_confirm_add_bucket'),
                   onPressed: () async {
+                    if (isSubmitting) return;
                     final candidate = controller.text.trim();
                     try {
                       validateBucketName(name: candidate);
@@ -481,9 +495,11 @@ class _MaterialShellState extends State<MaterialShell> {
                       inputFocusNode.requestFocus();
                       return;
                     }
+                    isSubmitting = true;
                     try {
                       final added = await widget.session.addBucket(name: candidate);
                       if (!added) {
+                        isSubmitting = false;
                         if (ctx.mounted) {
                           setDialogState(() {
                             errorMessage = l10n.bucketAlreadyExistsError(candidate);
@@ -493,6 +509,7 @@ class _MaterialShellState extends State<MaterialShell> {
                         return;
                       }
                     } catch (e) {
+                      isSubmitting = false;
                       if (ctx.mounted) {
                         setDialogState(() {
                           errorMessage = e.toString().replaceAll('AnyhowException(', '').replaceAll(')', '');
@@ -532,10 +549,16 @@ class _MaterialShellState extends State<MaterialShell> {
           },
         ),
       ),
-    ).whenComplete(resources.disposeIfNeverMounted);
+    ).whenComplete(() {
+      resources.disposeIfNeverMounted();
+      if (mounted) {
+        AppAccessibility.restoreFocus(_addBucketFocusNode);
+      }
+    });
   }
 
   void _deleteSelectedBucket(BuildContext homeContext, String bucketName) {
+    bool isSubmitting = false;
     showDialog(
       context: homeContext,
       builder: (ctx) {
@@ -554,6 +577,8 @@ class _MaterialShellState extends State<MaterialShell> {
               key: const Key('btn_confirm_delete_bucket'),
               style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
               onPressed: () async {
+                if (isSubmitting) return;
+                isSubmitting = true;
                 Navigator.of(ctx).pop();
                 try {
                   final deleted = await widget.session.deleteBucket(name: bucketName);
@@ -623,6 +648,10 @@ class _MaterialShellState extends State<MaterialShell> {
           ],
         );
       },
-    );
+    ).whenComplete(() {
+      if (mounted) {
+        AppAccessibility.restoreFocus(_deleteBucketFocusNode, _addBucketFocusNode);
+      }
+    });
   }
 }

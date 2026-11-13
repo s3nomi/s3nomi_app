@@ -1528,5 +1528,79 @@
         "type": "String"
       }
     }
-  }
+  },
+  "transferStatusPaused": "Paused",
+  "transferStatusCancelled": "Cancelled",
+  "transferStatusCompletedWithErrors": "Completed ({failedCount} failed)",
+  "@transferStatusCompletedWithErrors": {
+    "placeholders": {
+      "failedCount": {
+        "type": "int"
+      }
+    }
+  },
+  "transferStatusCompleted": "Completed",
+  "transferStatusPreparing": "Preparing...",
+  "transferDirectionUploading": "Uploading",
+  "transferDirectionDownloading": "Downloading",
+  "transferCancelConfirmTitle": "Cancel {direction}?",
+  "@transferCancelConfirmTitle": {
+    "placeholders": {
+      "direction": {
+        "type": "String"
+      }
+    }
+  },
+  "transferCancelConfirmBody": "Stop {directionLower} \"{folderName}\"? Completed files will remain, and remaining files will be skipped.",
+  "@transferCancelConfirmBody": {
+    "placeholders": {
+      "directionLower": {
+        "type": "String"
+      },
+      "folderName": {
+        "type": "String"
+      }
+    }
+  },
+  "keepRunningButton": "Keep Running",
+  "cancelTransferButton": "Cancel Transfer",
+  "pauseTooltip": "Pause",
+  "resumeTooltip": "Resume",
+  "cancelTooltip": "Cancel",
+  "dismissTooltip": "Dismiss",
+  "drmOpenSplitPaneTooltip": "Open Split View Pane",
+  "drmCloseSplitPaneTooltip": "Close Split View Pane",
+  "drmSyntaxHighlightedLabel": "Syntax Highlighted",
+  "drmBinaryHexDumpLabel": "Binary / Hex Dump",
+  "drmOverlayProtected": "DRM PROTECTED",
+  "drmOverlayZeroPlaintext": "ZERO PLAINTEXT",
+  "drmSplitPaneLabel": "Split #{index}",
+  "@drmSplitPaneLabel": {
+    "placeholders": {
+      "index": {
+        "type": "int"
+      }
+    }
+  },
+  "drmClosePaneTooltip": "Close Split Pane",
+  "drmZoomOutTooltip": "Zoom out",
+  "drmZoomInTooltip": "Zoom in",
+  "drmZoomResetTooltip": "Reset zoom",
+  "passphraseFeedbackEmpty": "Passphrase is empty. Zero-knowledge encryption requires a strong passphrase.",
+  "passphraseFeedbackWeak": "Weak: Passphrase should be at least 12 characters with mixed letters, numbers, and symbols.",
+  "passphraseFeedbackFair": "Fair: Moderate protection. Recommended: 12+ characters with symbols.",
+  "passphraseFeedbackGood": "Good: Strong zero-knowledge protection for your vault.",
+  "passphraseFeedbackStrong": "Strong: Excellent high-entropy cryptographic passphrase.",
+  "presetOceanBlueName": "Ocean Blue (Autonomi Default)",
+  "presetOceanBlueDesc": "S3nomi signature deep blue and cyan with high readability",
+  "presetForestEmeraldName": "Forest Emerald",
+  "presetForestEmeraldDesc": "Deep forest green with tranquil high contrast",
+  "presetNordicSlateName": "Nordic Slate",
+  "presetNordicSlateDesc": "Neutral architectural slate and cool steel",
+  "presetSunsetAmberName": "Sunset Amber",
+  "presetSunsetAmberDesc": "Rich bronze and amber with high contrast",
+  "presetRoyalPurpleName": "Royal Purple",
+  "presetRoyalPurpleDesc": "Regal deep violet and lavender",
+  "presetHighContrastMonoName": "High Contrast Monochrome",
+  "presetHighContrastMonoDesc": "Maximum black and white contrast for extreme accessibility"
 }

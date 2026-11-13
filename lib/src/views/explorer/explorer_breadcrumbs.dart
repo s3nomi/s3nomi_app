@@ -214,47 +214,65 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  InkWell(
-                    key: const Key('crumb_root'),
-                    onTap: () => onNavigateToPrefix(''),
-                    borderRadius: BorderRadius.circular(4),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          rootIcon,
-                          const SizedBox(width: 4),
-                          Text(
-                            selectedBucket.isNotEmpty ? selectedBucket : l10n.rootCrumbLabel,
-                            style: TextStyle(
-                              fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
-                              fontWeight: currentPrefix.isEmpty ? FontWeight.bold : FontWeight.normal,
-                              color: currentPrefix.isEmpty
-                                  ? (isCupertino ? cupertino.CupertinoColors.activeBlue : Theme.of(context).colorScheme.primary)
-                                  : Theme.of(context).colorScheme.onSurface,
-                            ),
+                  Semantics(
+                    button: true,
+                    selected: currentPrefix.isEmpty,
+                    label: selectedBucket.isNotEmpty ? selectedBucket : l10n.rootCrumbLabel,
+                    child: InkWell(
+                      key: const Key('crumb_root'),
+                      onTap: () => onNavigateToPrefix(''),
+                      borderRadius: BorderRadius.circular(4),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              rootIcon,
+                              const SizedBox(width: 4),
+                              Text(
+                                selectedBucket.isNotEmpty ? selectedBucket : l10n.rootCrumbLabel,
+                                style: TextStyle(
+                                  fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                                  fontWeight: currentPrefix.isEmpty ? FontWeight.bold : FontWeight.normal,
+                                  color: currentPrefix.isEmpty
+                                      ? (isCupertino ? cupertino.CupertinoColors.activeBlue : Theme.of(context).colorScheme.primary)
+                                      : Theme.of(context).colorScheme.onSurface,
+                                ),
+                              ),
+                            ],
                           ),
-                        ],
+                        ),
                       ),
                     ),
                   ),
                   for (final seg in segments) ...[
                     chevronIcon,
-                    InkWell(
-                      key: Key(seenSegmentNames.add(seg.key) ? 'crumb_${seg.key}' : 'crumb_${seg.value}'),
-                      onTap: () => onNavigateToPrefix(seg.value),
-                      borderRadius: BorderRadius.circular(4),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                        child: Text(
-                          seg.key,
-                          style: TextStyle(
-                            fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
-                            fontWeight: seg.value == currentPrefix ? FontWeight.bold : FontWeight.normal,
-                            color: seg.value == currentPrefix
-                                ? (isCupertino ? cupertino.CupertinoColors.activeBlue : Theme.of(context).colorScheme.primary)
-                                : Theme.of(context).colorScheme.onSurface,
+                    Semantics(
+                      button: true,
+                      selected: seg.value == currentPrefix,
+                      label: seg.key,
+                      child: InkWell(
+                        key: Key(seenSegmentNames.add(seg.key) ? 'crumb_${seg.key}' : 'crumb_${seg.value}'),
+                        onTap: () => onNavigateToPrefix(seg.value),
+                        borderRadius: BorderRadius.circular(4),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                            child: Center(
+                              child: Text(
+                                seg.key,
+                                style: TextStyle(
+                                  fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                                  fontWeight: seg.value == currentPrefix ? FontWeight.bold : FontWeight.normal,
+                                  color: seg.value == currentPrefix
+                                      ? (isCupertino ? cupertino.CupertinoColors.activeBlue : Theme.of(context).colorScheme.primary)
+                                      : Theme.of(context).colorScheme.onSurface,
+                                ),
+                              ),
+                            ),
                           ),
                         ),
                       ),

@@ -44,6 +44,8 @@ class _CupertinoShellState extends State<CupertinoShell> {
   String? _drmTitle;
   String? _drmBucket;
   final FocusNode _settingsButtonFocusNode = FocusNode(debugLabel: 'open_settings_button');
+  final FocusNode _addBucketFocusNode = FocusNode(debugLabel: 'btn_add_bucket');
+  final FocusNode _deleteBucketFocusNode = FocusNode(debugLabel: 'btn_delete_bucket');
 
   void _openSettings(BuildContext context) {
     showAdaptiveSettingsSheet(
@@ -68,6 +70,8 @@ class _CupertinoShellState extends State<CupertinoShell> {
   @override
   void dispose() {
     _settingsButtonFocusNode.dispose();
+    _addBucketFocusNode.dispose();
+    _deleteBucketFocusNode.dispose();
     super.dispose();
   }
 
@@ -230,12 +234,18 @@ class _CupertinoShellState extends State<CupertinoShell> {
                             decoration: BoxDecoration(
                               color: CupertinoColors.activeGreen.withAlpha(30),
                               borderRadius: BorderRadius.circular(10),
-                              border: Border.all(color: CupertinoColors.activeGreen),
+                              border: Border.all(
+                                color: brightness == Brightness.dark
+                                    ? const Color(0xFF69F0AE)
+                                    : const Color(0xFF1B5E20),
+                              ),
                             ),
                             child: Text(
                               l10n.devnetActiveShortBadge,
-                              style: const TextStyle(
-                                color: CupertinoColors.activeGreen,
+                              style: TextStyle(
+                                color: brightness == Brightness.dark
+                                    ? const Color(0xFF69F0AE)
+                                    : const Color(0xFF1B5E20),
                                 fontSize: 11,
                                 fontWeight: FontWeight.bold,
                               ),
@@ -255,7 +265,7 @@ class _CupertinoShellState extends State<CupertinoShell> {
                               key: const Key('open_settings_button'),
                               focusNode: _settingsButtonFocusNode,
                               padding: EdgeInsets.zero,
-                              minimumSize: const Size(44, 44),
+                              minimumSize: const Size(48, 48),
                               onPressed: () => _openSettings(homeContext),
                               child: const Icon(CupertinoIcons.settings, size: 22),
                             ),
@@ -355,28 +365,34 @@ class _CupertinoShellState extends State<CupertinoShell> {
     required bool isSelected,
     required VoidCallback onTap,
   }) {
-    return CupertinoButton(
-      key: key,
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      onPressed: onTap,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            icon,
-            size: 26,
-            color: isSelected ? CupertinoTheme.of(context).primaryColor : CupertinoColors.inactiveGray,
-          ),
-          const SizedBox(height: 4),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+    return Semantics(
+      button: true,
+      selected: isSelected,
+      label: label,
+      child: CupertinoButton(
+        key: key,
+        minimumSize: const Size(48, 48),
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        onPressed: onTap,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 26,
               color: isSelected ? CupertinoTheme.of(context).primaryColor : CupertinoColors.inactiveGray,
             ),
-          ),
-        ],
+            const SizedBox(height: 4),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                color: isSelected ? CupertinoTheme.of(context).primaryColor : CupertinoColors.inactiveGray,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -437,8 +453,9 @@ class _CupertinoShellState extends State<CupertinoShell> {
               message: l10n.addNewBucketTooltip,
               child: CupertinoButton(
                 key: const Key('btn_add_bucket'),
+                focusNode: _addBucketFocusNode,
                 padding: const EdgeInsets.all(4),
-                minimumSize: const Size(44, 44),
+                minimumSize: const Size(48, 48),
                 onPressed: () => _showAddBucketDialog(homeContext),
                 child: const Icon(
                   CupertinoIcons.add_circled,
@@ -456,8 +473,9 @@ class _CupertinoShellState extends State<CupertinoShell> {
                 message: l10n.deleteBucketTooltip(selected),
                 child: CupertinoButton(
                   key: const Key('btn_delete_bucket'),
+                  focusNode: _deleteBucketFocusNode,
                   padding: const EdgeInsets.all(4),
-                  minimumSize: const Size(44, 44),
+                  minimumSize: const Size(48, 48),
                   onPressed: () => _deleteSelectedBucket(homeContext, selected),
                   child: const Icon(
                     CupertinoIcons.trash,
@@ -478,6 +496,7 @@ class _CupertinoShellState extends State<CupertinoShell> {
     final controller = resources.controller;
     final inputFocusNode = resources.focusNode;
     String? errorMessage;
+    bool isSubmitting = false;
     showCupertinoDialog<void>(
       context: homeContext,
       builder: (ctx) => DialogResourceScope(
@@ -526,6 +545,7 @@ class _CupertinoShellState extends State<CupertinoShell> {
                   key: const Key('btn_confirm_add_bucket'),
                   isDefaultAction: true,
                   onPressed: () async {
+                    if (isSubmitting) return;
                     final candidate = controller.text.trim();
                     try {
                       validateBucketName(name: candidate);
@@ -543,9 +563,11 @@ class _CupertinoShellState extends State<CupertinoShell> {
                       inputFocusNode.requestFocus();
                       return;
                     }
+                    isSubmitting = true;
                     try {
                       final added = await widget.session.addBucket(name: candidate);
                       if (!added) {
+                        isSubmitting = false;
                         if (ctx.mounted) {
                           setDialogState(() {
                             errorMessage = l10n.bucketAlreadyExistsError(candidate);
@@ -555,6 +577,7 @@ class _CupertinoShellState extends State<CupertinoShell> {
                         return;
                       }
                     } catch (e) {
+                      isSubmitting = false;
                       if (ctx.mounted) {
                         setDialogState(() {
                           errorMessage = e.toString().replaceAll('AnyhowException(', '').replaceAll(')', '');
@@ -594,10 +617,16 @@ class _CupertinoShellState extends State<CupertinoShell> {
           },
         ),
       ),
-    ).whenComplete(resources.disposeIfNeverMounted);
+    ).whenComplete(() {
+      resources.disposeIfNeverMounted();
+      if (mounted) {
+        AppAccessibility.restoreFocus(_addBucketFocusNode);
+      }
+    });
   }
 
   void _deleteSelectedBucket(BuildContext homeContext, String bucketName) {
+    bool isSubmitting = false;
     showCupertinoDialog(
       context: homeContext,
       builder: (ctx) {
@@ -616,6 +645,8 @@ class _CupertinoShellState extends State<CupertinoShell> {
               key: const Key('btn_confirm_delete_bucket'),
               isDestructiveAction: true,
               onPressed: () async {
+                if (isSubmitting) return;
+                isSubmitting = true;
                 Navigator.of(ctx).pop();
                 try {
                   final deleted = await widget.session.deleteBucket(name: bucketName);
@@ -685,6 +716,10 @@ class _CupertinoShellState extends State<CupertinoShell> {
           ],
         );
       },
-    );
+    ).whenComplete(() {
+      if (mounted) {
+        AppAccessibility.restoreFocus(_deleteBucketFocusNode, _addBucketFocusNode);
+      }
+    });
   }
 }

@@ -6,10 +6,8 @@ import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'test_helpers/async_pump.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:s3nomi_app/src/models/folder_transfer_models.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
-import 'package:s3nomi_app/src/utils/folder_transfer_workers_io.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'test_helpers/mock_s3_server.dart';
 
@@ -400,6 +398,35 @@ void main() {
         final job3Slots = await job3Future;
         expect(job3Completed, isTrue);
         expect(job3Slots, equals(2));
+        expect(TransferWorkerPoolLimiter.activeWorkers, equals(4));
+
+        // Queue two waiters (job4 requesting 1 slot, job5 requesting 2 slots) while all 4 slots are active.
+        // Releasing 3 slots at once must cascade-wake BOTH job4 and job5 without deadlocking job5.
+        final job4Future = TransferWorkerPoolLimiter.acquireWorkerSlots(1);
+        final job5Future = TransferWorkerPoolLimiter.acquireWorkerSlots(2);
+        await Future<void>.delayed(Duration.zero);
+        expect(TransferWorkerPoolLimiter.waitingJobsCount, equals(2));
+
+        TransferWorkerPoolLimiter.releaseWorkerSlots(3);
+        final results = await Future.wait([job4Future, job5Future]);
+        expect(results, equals([1, 2]));
+        expect(TransferWorkerPoolLimiter.activeWorkers, equals(4));
+        expect(TransferWorkerPoolLimiter.waitingJobsCount, equals(0));
+
+        // Also verify an aborted head waiter cascades wake-up to the next waiter in line.
+        var abortJob6 = false;
+        final job6Future = TransferWorkerPoolLimiter.acquireWorkerSlots(
+          2,
+          shouldAbort: () => abortJob6,
+        );
+        final job7Future = TransferWorkerPoolLimiter.acquireWorkerSlots(2);
+        await Future<void>.delayed(Duration.zero);
+        expect(TransferWorkerPoolLimiter.waitingJobsCount, equals(2));
+
+        abortJob6 = true;
+        TransferWorkerPoolLimiter.releaseWorkerSlots(2);
+        expect(await job6Future, equals(0));
+        expect(await job7Future, equals(2));
         expect(TransferWorkerPoolLimiter.activeWorkers, equals(4));
 
         TransferWorkerPoolLimiter.releaseWorkerSlots(4);

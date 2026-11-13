@@ -69,11 +69,12 @@ DirectoryScanResult scanDirectoryWorker(DirectoryScanArgs args) {
 }
 
 void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
+  Timer? flushTimer;
+  Uint8List? workerKeyBytes;
   try {
     if (!RustLib.instance.initialized) {
       await RustLib.init();
     }
-    Uint8List? workerKeyBytes;
     final incomingKey = args.derivedKey;
     if (incomingKey != null && incomingKey.length == 32) {
       workerKeyBytes = Uint8List.fromList(incomingKey);
@@ -107,7 +108,6 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
     int lastStartingSentMs = 0;
     int lastFlushMs = DateTime.now().millisecondsSinceEpoch;
     final pendingSuccesses = <Map<String, dynamic>>[];
-    Timer? flushTimer;
 
     void flushSuccesses() {
       flushTimer?.cancel();
@@ -261,6 +261,10 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
       'type': 'fatal_error',
       'error': '$e\n$st',
     });
+  } finally {
+    flushTimer?.cancel();
+    workerKeyBytes?.fillRange(0, workerKeyBytes.length, 0);
+    args.derivedKey?.fillRange(0, args.derivedKey!.length, 0);
   }
 }
 

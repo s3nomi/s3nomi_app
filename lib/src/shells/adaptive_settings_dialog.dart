@@ -102,11 +102,9 @@ Future<void> showAdaptiveSettingsSheet({
         context: context,
         builder: (dialogCtx) {
           final dialogTheme = resolveDialogTheme(dialogCtx);
-          final dialogL10n = dialogCtx.l10n;
           return Theme(
             data: dialogTheme,
             child: fluent.ContentDialog(
-              title: Text(dialogL10n.settingsAndAppearanceTitle),
               content: SizedBox(
                 width: 540,
                 height: 520,
@@ -114,19 +112,13 @@ Future<void> showAdaptiveSettingsSheet({
                   type: MaterialType.transparency,
                   child: SettingsView(
                     session: session,
-                    showHeader: false,
+                    showHeader: true,
                     onThemeChanged: onThemeChanged,
                     returnFocusNode: previousFocus,
                     onClose: () => Navigator.of(dialogCtx).pop(),
                   ),
                 ),
               ),
-              actions: [
-                fluent.Button(
-                  child: Text(dialogL10n.doneButton),
-                  onPressed: () => Navigator.of(dialogCtx).pop(),
-                ),
-              ],
             ),
           );
         },

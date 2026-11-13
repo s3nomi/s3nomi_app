@@ -16,9 +16,11 @@ import 'package:s3nomi_app/src/rust/api/payload.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/shells/cupertino_shell.dart';
 import 'package:s3nomi_app/src/shells/fluent_shell.dart';
+import 'package:s3nomi_app/src/utils/accessibility.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
 import 'package:s3nomi_app/src/views/durability_inspector_view.dart';
 import 'package:s3nomi_app/src/views/secure_code_view.dart';
+import 'package:s3nomi_app/src/views/settings_view.dart';
 import 'package:s3nomi_app/src/views/upload_dialog.dart';
 
 void main() {
@@ -1533,6 +1535,154 @@ void main() {
         expect(find.text('Line 1 of 1'), findsNothing);
         expect(find.textContaining('Line 1 of '), findsOneWidget);
         expect(getCountsByPath['/bucket-alpha/src/gateway.rs'], isNull);
+      },
+    );
+
+    testWidgets(
+      'FluentShell preserves explorer state across tab switches, ConnectionView preserves unsaved bucket edits, SecureCodeView restores trigger focus, and Spanish localizes presets/passphrase feedback',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final session = S3NomiSession(
+          config: mockServer.config(passphrase: 'StrongVaultPass!2026'),
+        );
+        final initialBucket = session.currentBucket();
+        await tester.runAsync(() async {
+          await session.addBucket(name: 'second-bucket');
+          session.selectBucket(name: initialBucket);
+          await session.createFolder(folderPath: 'nested_dir/');
+        });
+        session.setDesignSystem(system: AppDesignSystem.fluent);
+
+        // 1. FluentShell keeps BucketExplorerView mounted via IndexedStack across tab switches
+        await tester.pumpWidget(
+          S3nomiApp(
+            key: const ValueKey('app_es_fluent_state'),
+            session: session,
+            locale: const Locale('es'),
+          ),
+        );
+        await tester.runAsync(() async {
+          await Future.delayed(const Duration(milliseconds: 150));
+        });
+        await tester.pumpAndSettleAsync();
+
+        // Switch to Explorer tab and navigate into nested_dir/ inside BucketExplorerView
+        await tester.tap(find.byKey(const Key('nav_explorer')));
+        await tester.runAsync(() async {
+          await Future.delayed(const Duration(milliseconds: 150));
+        });
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(const Key('tile_folder_0')));
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(const Key('crumb_nested_dir')), findsOneWidget);
+
+        // Switch to Connection tab and back to Explorer tab: crumb_nested_dir must still be active!
+        await tester.tap(find.byKey(const Key('nav_connection')));
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(const Key('nav_explorer')));
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(const Key('crumb_nested_dir')), findsOneWidget);
+
+        // 2. ConnectionView preserves unsaved user edits in input_bucket on parent rebuild,
+        //    and localizes passphrase strength feedback in Spanish
+        await tester.tap(find.byKey(const Key('nav_connection')));
+        await tester.pumpAndSettleAsync();
+
+        expect(find.textContaining('Fuerte: Excelente frase'), findsOneWidget);
+
+        await tester.enterText(
+          find.byKey(const Key('input_bucket')),
+          'unsaved-custom-bucket',
+        );
+        await tester.pump();
+
+        // Trigger a parent rebuild of ConnectionView without changing session.currentBucket()
+        await tester.pumpWidget(
+          S3nomiApp(
+            key: const ValueKey('app_es_fluent_state'),
+            session: session,
+            locale: const Locale('es'),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('unsaved-custom-bucket'), findsOneWidget);
+
+        // Now genuinely switch the active bucket in session -> input_bucket syncs to 'second-bucket'
+        session.selectBucket(name: 'second-bucket');
+        await tester.pumpWidget(
+          S3nomiApp(
+            key: const ValueKey('app_es_fluent_state'),
+            session: session,
+            locale: const Locale('es'),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('unsaved-custom-bucket'), findsNothing);
+
+        // 3. SettingsView localizes color preset names in Spanish
+        session.setDesignSystem(system: AppDesignSystem.material);
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            locale: const Locale('es'),
+            home: Scaffold(
+              body: SettingsView(
+                session: session,
+                onThemeChanged: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        expect(find.text('Azul océano (predeterminado de Autonomi)'), findsOneWidget);
+
+        // 4. SecureCodeView consumes and restores recorded trigger focus when btn_drm_back is pressed
+        final triggerFocus = FocusNode(debugLabel: 'test_drm_trigger');
+        addTearDown(triggerFocus.dispose);
+        var backCalled = false;
+
+        AppAccessibility.recordTriggerFocus(triggerFocus);
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: Column(
+                children: [
+                  Focus(
+                    focusNode: triggerFocus,
+                    child: const SizedBox(width: 48, height: 48),
+                  ),
+                  Expanded(
+                    child: SecureCodeView(
+                      session: session,
+                      customTitle: 'DRM Preview Focus Test',
+                      onBack: () {
+                        backCalled = true;
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.runAsync(() async {
+          await Future.delayed(const Duration(milliseconds: 200));
+        });
+        await tester.pumpAndSettleAsync();
+
+        await tester.tap(find.byKey(const Key('btn_drm_back')));
+        await tester.pumpAndSettleAsync();
+        expect(backCalled, isTrue);
+        expect(triggerFocus.hasFocus, isTrue);
       },
     );
   });

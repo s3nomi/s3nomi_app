@@ -100,6 +100,40 @@ class _SettingsViewState extends State<SettingsView> {
     widget.onThemeChanged?.call();
   }
 
+  String _localizedPresetName(AppLocalizations l10n, ColorPresetDetails preset) {
+    switch (preset.preset) {
+      case AppColorPreset.oceanBlue:
+        return l10n.presetOceanBlueName;
+      case AppColorPreset.forestEmerald:
+        return l10n.presetForestEmeraldName;
+      case AppColorPreset.nordicSlate:
+        return l10n.presetNordicSlateName;
+      case AppColorPreset.sunsetAmber:
+        return l10n.presetSunsetAmberName;
+      case AppColorPreset.royalPurple:
+        return l10n.presetRoyalPurpleName;
+      case AppColorPreset.highContrastMono:
+        return l10n.presetHighContrastMonoName;
+    }
+  }
+
+  String _localizedPresetDescription(AppLocalizations l10n, ColorPresetDetails preset) {
+    switch (preset.preset) {
+      case AppColorPreset.oceanBlue:
+        return l10n.presetOceanBlueDesc;
+      case AppColorPreset.forestEmerald:
+        return l10n.presetForestEmeraldDesc;
+      case AppColorPreset.nordicSlate:
+        return l10n.presetNordicSlateDesc;
+      case AppColorPreset.sunsetAmber:
+        return l10n.presetSunsetAmberDesc;
+      case AppColorPreset.royalPurple:
+        return l10n.presetRoyalPurpleDesc;
+      case AppColorPreset.highContrastMono:
+        return l10n.presetHighContrastMonoDesc;
+    }
+  }
+
   void _selectColorPreset(AppColorPreset preset) {
     final l10n = context.l10n;
     setState(() {
@@ -109,7 +143,7 @@ class _SettingsViewState extends State<SettingsView> {
     final details = getPresetDetails(preset: preset);
     AppAccessibility.announce(
       context,
-      l10n.appliedPresetThemeAnnouncement(details.name, details.wcagRating),
+      l10n.appliedPresetThemeAnnouncement(_localizedPresetName(l10n, details), details.wcagRating),
     );
     widget.onThemeChanged?.call();
   }
@@ -160,6 +194,8 @@ class _SettingsViewState extends State<SettingsView> {
                         button: true,
                         child: IconButton(
                           key: const Key('close_settings_button'),
+                          tooltip: l10n.closeSettingsSemantic,
+                          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                           icon: const Icon(Icons.close),
                           onPressed: _handleClose,
                         ),
@@ -175,6 +211,8 @@ class _SettingsViewState extends State<SettingsView> {
                     button: true,
                     child: IconButton(
                       key: const Key('close_settings_button'),
+                      tooltip: l10n.closeSettingsSemantic,
+                      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                       icon: const Icon(Icons.close),
                       onPressed: _handleClose,
                     ),
@@ -426,14 +464,19 @@ class _SettingsViewState extends State<SettingsView> {
     final l10n = context.l10n;
     final isSelected = _currentColorPreset == preset.preset;
     final primaryColor = ThemeColors.parseHex(preset.primaryHexLight);
+    final presetName = _localizedPresetName(l10n, preset);
+    final presetDesc = _localizedPresetDescription(l10n, preset);
+    final wcagFg = theme.brightness == Brightness.dark
+        ? Colors.greenAccent.shade200
+        : Colors.green.shade900;
 
     return Semantics(
       key: Key('preset_${preset.preset.name}'),
       button: true,
       selected: isSelected,
       label: l10n.presetOptionSemantic(
-        preset.name,
-        preset.description,
+        presetName,
+        presetDesc,
         preset.wcagRating,
         isSelected ? l10n.selectedState : l10n.notSelectedState,
       ),
@@ -473,7 +516,7 @@ class _SettingsViewState extends State<SettingsView> {
                         children: [
                           Expanded(
                             child: Text(
-                              preset.name,
+                              presetName,
                               style: theme.textTheme.titleSmall?.copyWith(
                                 fontWeight: FontWeight.bold,
                                 color: isSelected
@@ -487,14 +530,14 @@ class _SettingsViewState extends State<SettingsView> {
                             decoration: BoxDecoration(
                               color: Colors.green.withAlpha(30),
                               borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: Colors.green),
+                              border: Border.all(color: wcagFg),
                             ),
                             child: Text(
                               preset.wcagRating,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 10,
                                 fontWeight: FontWeight.bold,
-                                color: Colors.green,
+                                color: wcagFg,
                               ),
                             ),
                           ),
@@ -502,7 +545,7 @@ class _SettingsViewState extends State<SettingsView> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        preset.description,
+                        presetDesc,
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: isSelected
                               ? theme.colorScheme.onPrimaryContainer.withAlpha(200)
@@ -809,6 +852,9 @@ class _SettingsViewState extends State<SettingsView> {
         ),
       );
     } else if (isFluent) {
+      final mutedFg = theme.brightness == Brightness.dark
+          ? Colors.grey.shade300
+          : Colors.grey.shade800;
       return Semantics(
         container: true,
         label: fullSemanticsLabel,
@@ -831,7 +877,7 @@ class _SettingsViewState extends State<SettingsView> {
                   Text(
                     '${quota.usedDisplay} / ${quota.totalDisplay}',
                     key: const Key('text_quota_stats'),
-                    style: const TextStyle(color: Colors.grey, fontSize: 12, fontFamily: 'Segoe UI'),
+                    style: TextStyle(color: mutedFg, fontSize: 12, fontFamily: 'Segoe UI'),
                   ),
                 ],
               ),
@@ -853,8 +899,8 @@ class _SettingsViewState extends State<SettingsView> {
                       Text(
                         l10n.monthlyQuotaLabel(quota.monthlyUsedDisplay, quota.monthlyTotalDisplay),
                         key: const Key('text_monthly_quota_stats'),
-                        style: const TextStyle(
-                          color: Colors.grey,
+                        style: TextStyle(
+                          color: mutedFg,
                           fontSize: 11,
                           fontFamily: 'Segoe UI',
                         ),
@@ -863,8 +909,8 @@ class _SettingsViewState extends State<SettingsView> {
                       Text(
                         l10n.pendingSpoolUploadsLabel('${quota.pendingUploads}'),
                         key: const Key('text_pending_uploads'),
-                        style: const TextStyle(
-                          color: Colors.grey,
+                        style: TextStyle(
+                          color: mutedFg,
                           fontSize: 11,
                           fontFamily: 'Segoe UI',
                         ),
@@ -877,6 +923,9 @@ class _SettingsViewState extends State<SettingsView> {
         ),
       );
     } else {
+      final mutedFg = theme.brightness == Brightness.dark
+          ? Colors.grey.shade300
+          : Colors.grey.shade800;
       return Semantics(
         container: true,
         label: fullSemanticsLabel,
@@ -902,7 +951,7 @@ class _SettingsViewState extends State<SettingsView> {
                     Text(
                       '${quota.usedDisplay} / ${quota.totalDisplay}',
                       key: const Key('text_quota_stats'),
-                      style: const TextStyle(color: Colors.grey, fontSize: 12),
+                      style: TextStyle(color: mutedFg, fontSize: 12),
                     ),
                   ],
                 ),
@@ -927,13 +976,13 @@ class _SettingsViewState extends State<SettingsView> {
                         Text(
                           l10n.monthlyQuotaLabel(quota.monthlyUsedDisplay, quota.monthlyTotalDisplay),
                           key: const Key('text_monthly_quota_stats'),
-                          style: const TextStyle(color: Colors.grey, fontSize: 11),
+                          style: TextStyle(color: mutedFg, fontSize: 11),
                         ),
                       if (hasPendingUploads)
                         Text(
                           l10n.pendingSpoolUploadsLabel('${quota.pendingUploads}'),
                           key: const Key('text_pending_uploads'),
-                          style: const TextStyle(color: Colors.grey, fontSize: 11),
+                          style: TextStyle(color: mutedFg, fontSize: 11),
                         ),
                     ],
                   ),

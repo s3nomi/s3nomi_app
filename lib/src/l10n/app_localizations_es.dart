@@ -1412,4 +1412,150 @@ class AppLocalizationsEs extends AppLocalizations {
   String dropUploadSuccessAnnouncement(int count, String target) {
     return 'Se subieron $count elemento(s) mediante arrastrar y soltar en $target';
   }
+
+  @override
+  String get transferStatusPaused => 'En pausa';
+
+  @override
+  String get transferStatusCancelled => 'Cancelado';
+
+  @override
+  String transferStatusCompletedWithErrors(int failedCount) {
+    return 'Completado ($failedCount fallidos)';
+  }
+
+  @override
+  String get transferStatusCompleted => 'Completado';
+
+  @override
+  String get transferStatusPreparing => 'Preparando...';
+
+  @override
+  String get transferDirectionUploading => 'Subiendo';
+
+  @override
+  String get transferDirectionDownloading => 'Descargando';
+
+  @override
+  String transferCancelConfirmTitle(String direction) {
+    return '¿Cancelar $direction?';
+  }
+
+  @override
+  String transferCancelConfirmBody(String directionLower, String folderName) {
+    return '¿Detener $directionLower de \"$folderName\"? Los archivos completados permanecerán y los restantes se omitirán.';
+  }
+
+  @override
+  String get keepRunningButton => 'Seguir ejecutando';
+
+  @override
+  String get cancelTransferButton => 'Cancelar transferencia';
+
+  @override
+  String get pauseTooltip => 'Pausar';
+
+  @override
+  String get resumeTooltip => 'Reanudar';
+
+  @override
+  String get cancelTooltip => 'Cancelar';
+
+  @override
+  String get dismissTooltip => 'Descartar';
+
+  @override
+  String get drmOpenSplitPaneTooltip => 'Abrir panel de vista dividida';
+
+  @override
+  String get drmCloseSplitPaneTooltip => 'Cerrar panel de vista dividida';
+
+  @override
+  String get drmSyntaxHighlightedLabel => 'Resaltado de sintaxis';
+
+  @override
+  String get drmBinaryHexDumpLabel => 'Volcado binario / hexadecimal';
+
+  @override
+  String get drmOverlayProtected => 'PROTEGIDO POR DRM';
+
+  @override
+  String get drmOverlayZeroPlaintext => 'CERO TEXTO PLANO';
+
+  @override
+  String drmSplitPaneLabel(int index) {
+    return 'División #$index';
+  }
+
+  @override
+  String get drmClosePaneTooltip => 'Cerrar panel dividido';
+
+  @override
+  String get drmZoomOutTooltip => 'Alejar';
+
+  @override
+  String get drmZoomInTooltip => 'Acercar';
+
+  @override
+  String get drmZoomResetTooltip => 'Restablecer zoom';
+
+  @override
+  String get passphraseFeedbackEmpty =>
+      'La frase de contraseña está vacía. El cifrado de conocimiento cero requiere una frase fuerte.';
+
+  @override
+  String get passphraseFeedbackWeak =>
+      'Débil: La frase debe tener al menos 12 caracteres combinando letras, números y símbolos.';
+
+  @override
+  String get passphraseFeedbackFair =>
+      'Regular: Protección moderada. Recomendado: 12+ caracteres con símbolos.';
+
+  @override
+  String get passphraseFeedbackGood =>
+      'Buena: Protección fuerte de conocimiento cero para su bóveda.';
+
+  @override
+  String get passphraseFeedbackStrong =>
+      'Fuerte: Excelente frase criptográfica de alta entropía.';
+
+  @override
+  String get presetOceanBlueName => 'Azul océano (predeterminado de Autonomi)';
+
+  @override
+  String get presetOceanBlueDesc =>
+      'Azul profundo y cian característicos de S3nomi con alta legibilidad';
+
+  @override
+  String get presetForestEmeraldName => 'Esmeralda del bosque';
+
+  @override
+  String get presetForestEmeraldDesc =>
+      'Verde bosque profundo con alto contraste tranquilo';
+
+  @override
+  String get presetNordicSlateName => 'Pizarra nórdica';
+
+  @override
+  String get presetNordicSlateDesc =>
+      'Pizarra arquitectónica neutra y acero frío';
+
+  @override
+  String get presetSunsetAmberName => 'Ámbar del atardecer';
+
+  @override
+  String get presetSunsetAmberDesc => 'Bronce rico y ámbar con alto contraste';
+
+  @override
+  String get presetRoyalPurpleName => 'Púrpura real';
+
+  @override
+  String get presetRoyalPurpleDesc => 'Violeta profundo real y lavanda';
+
+  @override
+  String get presetHighContrastMonoName => 'Monocromo de alto contraste';
+
+  @override
+  String get presetHighContrastMonoDesc =>
+      'Contraste máximo en blanco y negro para accesibilidad extrema';
 }

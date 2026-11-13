@@ -29,11 +29,13 @@ class _ConnectionViewState extends State<ConnectionView> {
   bool _isStartingServer = false;
   String? _statusMessage;
   bool _isSuccess = false;
+  String _lastSyncedBucket = '';
 
   @override
   void initState() {
     super.initState();
     final cfg = widget.session.getConfig();
+    _lastSyncedBucket = cfg.bucket.isNotEmpty ? cfg.bucket : widget.session.currentBucket();
     _endpointCtrl = TextEditingController(text: cfg.endpoint);
     _tenantCtrl = TextEditingController(text: cfg.tenant);
     _bucketCtrl = TextEditingController(text: cfg.bucket);
@@ -48,8 +50,11 @@ class _ConnectionViewState extends State<ConnectionView> {
   void didUpdateWidget(ConnectionView oldWidget) {
     super.didUpdateWidget(oldWidget);
     final activeBucket = widget.session.currentBucket();
-    if (activeBucket.isNotEmpty && _bucketCtrl.text.trim() != activeBucket) {
-      _bucketCtrl.text = activeBucket;
+    if (activeBucket.isNotEmpty && activeBucket != _lastSyncedBucket) {
+      _lastSyncedBucket = activeBucket;
+      if (_bucketCtrl.text.trim() != activeBucket) {
+        _bucketCtrl.text = activeBucket;
+      }
     }
   }
 
@@ -130,13 +135,15 @@ class _ConnectionViewState extends State<ConnectionView> {
       if (!mounted) return;
       final l10n = context.l10n;
 
+      _endpointCtrl.text = info.endpoint;
+      _tenantCtrl.text = info.tenant;
+      _bucketCtrl.text = info.bucket;
+      _lastSyncedBucket = info.bucket;
+      _accessKeyCtrl.text = info.accessKey;
+      _secretKeyCtrl.text = info.secretKey;
+      if (!mounted) return;
       setState(() {
         _isStartingServer = false;
-        _endpointCtrl.text = info.endpoint;
-        _tenantCtrl.text = info.tenant;
-        _bucketCtrl.text = info.bucket;
-        _accessKeyCtrl.text = info.accessKey;
-        _secretKeyCtrl.text = info.secretKey;
         _statusMessage = l10n.localServerSetupSuccessStatus(
           info.message,
           info.tenant,
@@ -180,6 +187,7 @@ class _ConnectionViewState extends State<ConnectionView> {
       passphrase: _passphraseCtrl.text.trim(),
     );
     if (persistToSession) {
+      _lastSyncedBucket = cfg.bucket;
       widget.session.updateConfig(config: cfg);
     }
     return cfg;
@@ -348,7 +356,11 @@ class _ConnectionViewState extends State<ConnectionView> {
                     Text(
                       l10n.connectionHeaderSubtitle,
                       textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.grey),
+                      style: TextStyle(
+                        color: Theme.of(context).brightness == Brightness.dark
+                            ? Colors.grey.shade300
+                            : Colors.grey.shade800,
+                      ),
                     ),
                   ],
                 ),
@@ -370,26 +382,32 @@ class _ConnectionViewState extends State<ConnectionView> {
               ),
               if (!isEndpointSecure(endpoint: _endpointCtrl.text) && _endpointCtrl.text.isNotEmpty) ...[
                 const SizedBox(height: 8),
-                Container(
-                  key: const Key('insecure_endpoint_warning'),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: Colors.amber.withAlpha(25),
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: Colors.amber.shade700),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(Icons.warning_amber_rounded, color: Colors.amber.shade800, size: 20),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          l10n.insecureEndpointWarning,
-                          style: TextStyle(fontSize: 12, color: Colors.amber.shade900, fontWeight: FontWeight.w500),
-                        ),
+                Builder(
+                  builder: (warnCtx) {
+                    final isDark = Theme.of(warnCtx).brightness == Brightness.dark;
+                    final warnFg = isDark ? Colors.amber.shade200 : Colors.amber.shade900;
+                    return Container(
+                      key: const Key('insecure_endpoint_warning'),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: Colors.amber.withAlpha(25),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: warnFg),
                       ),
-                    ],
-                  ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.warning_amber_rounded, color: warnFg, size: 20),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              l10n.insecureEndpointWarning,
+                              style: TextStyle(fontSize: 12, color: warnFg, fontWeight: FontWeight.w500),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
                 ),
               ],
               const SizedBox(height: 16),
@@ -484,25 +502,34 @@ class _ConnectionViewState extends State<ConnectionView> {
               const SizedBox(height: 8),
               Builder(
                 builder: (context) {
+                  final isDark = Theme.of(context).brightness == Brightness.dark;
+                  final mutedText = isDark ? Colors.grey.shade300 : Colors.grey.shade800;
                   final strength = evaluatePassphraseStrength(passphrase: _passphraseCtrl.text);
                   Color color;
                   String label;
+                  String localizedFeedback;
                   switch (strength.rating) {
                     case PassphraseRating.weak:
-                      color = Colors.red;
+                      color = isDark ? Colors.redAccent.shade100 : Colors.red.shade900;
                       label = l10n.passphraseStrengthWeak;
+                      localizedFeedback = _passphraseCtrl.text.isEmpty
+                          ? l10n.passphraseFeedbackEmpty
+                          : l10n.passphraseFeedbackWeak;
                       break;
                     case PassphraseRating.fair:
-                      color = Colors.amber.shade800;
+                      color = isDark ? Colors.amber.shade200 : Colors.amber.shade900;
                       label = l10n.passphraseStrengthFair;
+                      localizedFeedback = l10n.passphraseFeedbackFair;
                       break;
                     case PassphraseRating.good:
-                      color = Colors.blue.shade700;
+                      color = isDark ? Colors.lightBlueAccent.shade100 : Colors.blue.shade900;
                       label = l10n.passphraseStrengthGood;
+                      localizedFeedback = l10n.passphraseFeedbackGood;
                       break;
                     case PassphraseRating.strong:
-                      color = Colors.green.shade700;
+                      color = isDark ? Colors.greenAccent.shade200 : Colors.green.shade900;
                       label = l10n.passphraseStrengthStrong;
+                      localizedFeedback = l10n.passphraseFeedbackStrong;
                       break;
                   }
                   return Column(
@@ -526,8 +553,8 @@ class _ConnectionViewState extends State<ConnectionView> {
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              strength.feedback,
-                              style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                              localizedFeedback,
+                              style: TextStyle(fontSize: 12, color: mutedText),
                             ),
                           ),
                         ],
@@ -535,7 +562,7 @@ class _ConnectionViewState extends State<ConnectionView> {
                       const SizedBox(height: 6),
                       Text(
                         l10n.zeroKnowledgeNotice,
-                        style: TextStyle(fontSize: 11, fontStyle: FontStyle.italic, color: Colors.grey.shade600),
+                        style: TextStyle(fontSize: 11, fontStyle: FontStyle.italic, color: mutedText),
                       ),
                     ],
                   );
@@ -596,38 +623,46 @@ class _ConnectionViewState extends State<ConnectionView> {
               ),
               if (_statusMessage != null) ...[
                 const SizedBox(height: 20),
-                Semantics(
-                  liveRegion: true,
-                  label: l10n.gatewayConnectionStatusSemantic(_statusMessage!),
-                  child: Container(
-                    key: const Key('status_banner'),
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: _isSuccess ? Colors.green.withAlpha(30) : Colors.red.withAlpha(30),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(
-                        color: _isSuccess ? Colors.green : Colors.red,
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          _isSuccess ? Icons.check_circle : Icons.error_outline,
-                          color: _isSuccess ? Colors.green : Colors.red,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Text(
-                            _statusMessage!,
-                            style: TextStyle(
-                              color: _isSuccess ? Colors.green.shade900 : Colors.red.shade900,
-                              fontWeight: FontWeight.w600,
-                            ),
+                Builder(
+                  builder: (statusCtx) {
+                    final isDark = Theme.of(statusCtx).brightness == Brightness.dark;
+                    final statusFg = _isSuccess
+                        ? (isDark ? Colors.greenAccent.shade200 : Colors.green.shade900)
+                        : (isDark ? Colors.redAccent.shade100 : Colors.red.shade900);
+                    return Semantics(
+                      liveRegion: true,
+                      label: l10n.gatewayConnectionStatusSemantic(_statusMessage!),
+                      child: Container(
+                        key: const Key('status_banner'),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: _isSuccess ? Colors.green.withAlpha(30) : Colors.red.withAlpha(30),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: statusFg,
                           ),
                         ),
-                      ],
-                    ),
-                  ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              _isSuccess ? Icons.check_circle : Icons.error_outline,
+                              color: statusFg,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                _statusMessage!,
+                                style: TextStyle(
+                                  color: statusFg,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
                 ),
               ],
             ],

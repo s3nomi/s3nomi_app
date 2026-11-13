@@ -64,6 +64,7 @@ class TransferWorkerPoolLimiter {
     final target = requested.clamp(1, maxGlobalWorkers);
     while (_activeWorkers >= maxGlobalWorkers) {
       if (shouldAbort != null && shouldAbort()) {
+        _notifyWaiters();
         return 0;
       }
       final completer = Completer<void>();
@@ -76,6 +77,9 @@ class TransferWorkerPoolLimiter {
     }
     final available = (maxGlobalWorkers - _activeWorkers).clamp(1, target);
     _activeWorkers += available;
+    if (_activeWorkers < maxGlobalWorkers && _waitQueue.isNotEmpty) {
+      _notifyWaiters();
+    }
     return available;
   }
 

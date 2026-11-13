@@ -338,6 +338,8 @@ class DownloadingFolderTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final tealFg = isDark ? Colors.tealAccent.shade200 : Colors.teal.shade800;
     final displayName = item.key.startsWith(currentPrefix)
         ? item.key.substring(currentPrefix.length)
         : item.key;
@@ -349,27 +351,27 @@ class DownloadingFolderTile extends StatelessWidget {
     final downloadIcon = isCupertino
         ? const Icon(cupertino.CupertinoIcons.cloud_download, color: cupertino.CupertinoColors.systemTeal, size: 28)
         : (isFluent
-            ? const Icon(fluent.FluentIcons.download, color: Colors.teal, size: 28)
-            : const Icon(Icons.downloading, color: Colors.teal, size: 28));
+            ? Icon(fluent.FluentIcons.download, color: tealFg, size: 28)
+            : Icon(Icons.downloading, color: tealFg, size: 28));
 
     final spinner = isCupertino
         ? const cupertino.CupertinoActivityIndicator(radius: 6)
         : (isFluent
             ? const SizedBox(width: 12, height: 12, child: fluent.ProgressRing(strokeWidth: 2))
-            : const SizedBox(
+            : SizedBox(
                 width: 12,
                 height: 12,
                 child: CircularProgressIndicator(
                   strokeWidth: 2,
-                  valueColor: AlwaysStoppedAnimation<Color>(Colors.teal),
+                  valueColor: AlwaysStoppedAnimation<Color>(tealFg),
                 ),
               ));
 
     final checkIcon = isCupertino
         ? const Icon(cupertino.CupertinoIcons.check_mark_circled_solid, size: 14, color: cupertino.CupertinoColors.systemTeal)
         : (isFluent
-            ? const Icon(fluent.FluentIcons.completed_solid, size: 14, color: Colors.teal)
-            : const Icon(Icons.check_circle, size: 14, color: Colors.teal));
+            ? Icon(fluent.FluentIcons.completed_solid, size: 14, color: tealFg)
+            : Icon(Icons.check_circle, size: 14, color: tealFg));
 
     return Semantics(
       container: true,
@@ -436,7 +438,7 @@ class DownloadingFolderTile extends StatelessWidget {
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
-                            color: Colors.teal,
+                            color: tealFg,
                             fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
                           ),
                         ),
@@ -476,7 +478,7 @@ class DownloadingFolderTile extends StatelessWidget {
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.bold,
-                            color: Colors.teal,
+                            color: tealFg,
                             fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
                           ),
                         ),
@@ -493,7 +495,7 @@ class DownloadingFolderTile extends StatelessWidget {
                   value: item.progress,
                   minHeight: 6,
                   backgroundColor: Colors.teal.withAlpha(30),
-                  valueColor: const AlwaysStoppedAnimation<Color>(Colors.teal),
+                  valueColor: AlwaysStoppedAnimation<Color>(tealFg),
                 ),
               ),
             ],
@@ -522,6 +524,8 @@ class DeletingFolderTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final redFg = isDark ? Colors.redAccent.shade100 : Colors.red.shade800;
     final displayName = item.key.startsWith(currentPrefix)
         ? item.key.substring(currentPrefix.length)
         : item.key;
@@ -533,19 +537,19 @@ class DeletingFolderTile extends StatelessWidget {
     final deleteIcon = isCupertino
         ? const Icon(cupertino.CupertinoIcons.trash, color: cupertino.CupertinoColors.systemRed, size: 28)
         : (isFluent
-            ? const Icon(fluent.FluentIcons.delete, color: Colors.redAccent, size: 28)
-            : const Icon(Icons.delete_sweep_outlined, color: Colors.redAccent, size: 28));
+            ? Icon(fluent.FluentIcons.delete, color: redFg, size: 28)
+            : Icon(Icons.delete_sweep_outlined, color: redFg, size: 28));
 
     final spinner = isCupertino
         ? const cupertino.CupertinoActivityIndicator(radius: 6)
         : (isFluent
             ? const SizedBox(width: 12, height: 12, child: fluent.ProgressRing(strokeWidth: 2))
-            : const SizedBox(
+            : SizedBox(
                 width: 12,
                 height: 12,
                 child: CircularProgressIndicator(
                   strokeWidth: 2,
-                  valueColor: AlwaysStoppedAnimation<Color>(Colors.redAccent),
+                  valueColor: AlwaysStoppedAnimation<Color>(redFg),
                 ),
               ));
 
@@ -588,7 +592,7 @@ class DeletingFolderTile extends StatelessWidget {
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
-                          color: Colors.redAccent,
+                          color: redFg,
                           fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
                         ),
                       ),
@@ -623,7 +627,7 @@ class DeletingFolderTile extends StatelessWidget {
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.bold,
-                          color: Colors.redAccent,
+                          color: redFg,
                           fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
                         ),
                       ),
@@ -640,7 +644,7 @@ class DeletingFolderTile extends StatelessWidget {
                 value: item.progress,
                 minHeight: 6,
                 backgroundColor: Colors.red.withAlpha(30),
-                valueColor: const AlwaysStoppedAnimation<Color>(Colors.redAccent),
+                valueColor: AlwaysStoppedAnimation<Color>(redFg),
               ),
             ),
           ],
