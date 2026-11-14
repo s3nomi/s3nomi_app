@@ -4,9 +4,11 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 #[cfg(not(target_arch = "wasm32"))]
-use reqwest::blocking::Client as ReqwestClient;
+use reqwest::blocking::{Client as ReqwestClient, Response as HttpResponse};
+#[cfg(not(target_arch = "wasm32"))]
+type HttpTransportError = reqwest::Error;
 #[cfg(target_arch = "wasm32")]
-use wasm_http::ReqwestClient;
+use wasm_http::{HttpError as HttpTransportError, ReqwestClient, Response as HttpResponse};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
@@ -855,10 +857,12 @@ impl S3HttpClient {
             .map(|(k, v)| format!("{}:{}\n", k, v))
             .collect::<String>();
 
-        let canonical_uri = if path.is_empty() {
-            "/"
+        let canonical_uri: Cow<'_, str> = if path.is_empty() {
+            Cow::Borrowed("/")
+        } else if path.starts_with('/') {
+            Cow::Borrowed(path)
         } else {
-            path
+            Cow::Owned(format!("/{}", path))
         };
 
         let canonical_request = format!(
@@ -903,6 +907,79 @@ impl S3HttpClient {
         req_headers
     }
 
+    fn is_slow_down_response(status: u16, err_text: &str) -> bool {
+        status == 503
+            || status == 429
+            || err_text.contains("SlowDown")
+            || err_text.contains("Rate limit")
+            || err_text.contains("Server busy")
+    }
+
+    fn format_transport_error(op_label: &str, err: &dyn std::error::Error) -> String {
+        let mut msg = format!("{} failed: {}", op_label, err);
+        let mut curr = err;
+        while let Some(src) = curr.source() {
+            msg.push_str(&format!(" (caused by: {})", src));
+            curr = src;
+        }
+        msg
+    }
+
+    fn execute_with_retry<T, F, H>(
+        &self,
+        op_label: &str,
+        max_attempts: u32,
+        mut send_attempt: F,
+        mut handle_response: H,
+    ) -> Result<T, String>
+    where
+        F: FnMut(u32) -> Result<HttpResponse, HttpTransportError>,
+        H: FnMut(u32, u32, HttpResponse) -> RetryDecision<T>,
+    {
+        let mut attempt = 0u32;
+        loop {
+            if self.is_cancelled() {
+                return Err("Transfer cancelled".to_string());
+            }
+            attempt += 1;
+
+            match send_attempt(attempt) {
+                Ok(resp) => match handle_response(attempt, max_attempts, resp) {
+                    RetryDecision::Done(val) => return Ok(val),
+                    RetryDecision::Fail(err) => return Err(err),
+                    RetryDecision::Retry => {
+                        if attempt < max_attempts {
+                            let base_ms = 100u64 * (1 << (attempt - 1));
+                            let jitter_ms = (Utc::now().timestamp_subsec_nanos() % 50) as u64;
+                            if sleep_cancellable(
+                                Duration::from_millis(base_ms + jitter_ms),
+                                &self.cancel_flag,
+                            ) {
+                                return Err("Transfer cancelled".to_string());
+                            }
+                            continue;
+                        }
+                        return Err(format!("{} exceeded maximum retry attempts", op_label));
+                    }
+                },
+                Err(e) => {
+                    let transient = e.is_connect() || e.is_timeout() || e.is_request();
+                    if !self.is_cancelled() && transient && attempt < max_attempts {
+                        let base_ms = 100u64 * (1 << (attempt - 1));
+                        if sleep_cancellable(Duration::from_millis(base_ms), &self.cancel_flag) {
+                            return Err("Transfer cancelled".to_string());
+                        }
+                        continue;
+                    }
+                    if self.is_cancelled() {
+                        return Err("Transfer cancelled".to_string());
+                    }
+                    return Err(Self::format_transport_error(op_label, &e));
+                }
+            }
+        }
+    }
+
     pub fn put_object(
         &self,
         bucket: &str,
@@ -940,139 +1017,95 @@ impl S3HttpClient {
         }
 
         let payload_hash = sha256_hex(&payload_bytes);
-        let max_retries = 6;
-        let mut attempt = 0;
-        let resp = loop {
-            if self.is_cancelled() {
-                return Err("Transfer cancelled".to_string());
-            }
-            attempt += 1;
-            let headers = self.sign_request_with_payload_hash(
-                "PUT",
-                &path,
-                "",
-                &extra_headers,
-                &payload_hash,
-                None,
-            );
+        let req_timeout = self.upload_timeout_for(payload_len, is_sync);
 
-            let req_timeout = self.upload_timeout_for(payload_len, is_sync);
-            let res = self
-                .client
-                .put(&url)
-                .headers(headers)
-                .body(payload_bytes.clone())
-                .timeout(req_timeout)
-                .send();
-
-            match res {
-                Ok(resp) => {
-                    let status = resp.status();
-                    if status.is_success() {
-                        break resp;
-                    }
-
+        self.execute_with_retry(
+            "S3 PUT",
+            6,
+            |_| {
+                let headers = self.sign_request_with_payload_hash(
+                    "PUT",
+                    &path,
+                    "",
+                    &extra_headers,
+                    &payload_hash,
+                    None,
+                );
+                self.client
+                    .put(&url)
+                    .headers(headers)
+                    .body(payload_bytes.clone())
+                    .timeout(req_timeout)
+                    .send()
+            },
+            |attempt, max_attempts, resp| {
+                let status = resp.status();
+                if status.is_success() {
+                    let resp_headers = resp.headers();
                     let etag = normalize_etag(
-                        resp.headers()
+                        resp_headers
                             .get("etag")
                             .and_then(|v| v.to_str().ok())
                             .unwrap_or(""),
                     );
-                    let err_text = resp.text().unwrap_or_default();
-                    let is_sync_commit_timeout = is_sync
-                        && (status.as_u16() == 400 || status.as_u16() == 408)
-                        && (err_text.contains("RequestTimeout")
-                            || err_text.contains("Upload spooled but timed out")
-                            || err_text.contains("timed out waiting for decentralized Autonomi commit"));
-                    if is_sync_commit_timeout {
-                        return Ok(PutObjectResult {
-                            key: clean_key.to_string(),
-                            etag,
-                            data_map: SPOOLED_DATAMAP.to_string(),
-                            batch_offset: 0,
-                            file_length: payload_len,
-                        });
-                    }
+                    let data_map = resolve_put_response_datamap(
+                        resp_headers
+                            .get("x-amz-meta-datamap")
+                            .and_then(|v| v.to_str().ok()),
+                        clean_key,
+                        is_sync,
+                    );
+                    let batch_offset = resp_headers
+                        .get("x-amz-meta-batch-offset")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(0);
+                    let file_length = resp_headers
+                        .get("x-amz-meta-file-length")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(payload_len);
 
-                    let is_slow_down = status.as_u16() == 503
-                        || status.as_u16() == 429
-                        || err_text.contains("SlowDown")
-                        || err_text.contains("Rate limit")
-                        || err_text.contains("Server busy");
-
-                    if is_slow_down && attempt < max_retries {
-                        let base_ms = 100u64 * (1 << (attempt - 1));
-                        let jitter_ms = (Utc::now().timestamp_subsec_nanos() % 50) as u64;
-                        if sleep_cancellable(
-                            Duration::from_millis(base_ms + jitter_ms),
-                            &self.cancel_flag,
-                        ) {
-                            return Err("Transfer cancelled".to_string());
-                        }
-                        continue;
-                    }
-
-                    return Err(format!("S3 PUT returned status {}: {}", status, err_text));
+                    return RetryDecision::Done(PutObjectResult {
+                        key: clean_key.to_string(),
+                        etag,
+                        data_map,
+                        batch_offset,
+                        file_length,
+                    });
                 }
-                Err(e) => {
-                    let transient = e.is_connect() || e.is_timeout() || e.is_request();
-                    if !self.is_cancelled() && transient && attempt < max_retries {
-                        let base_ms = 100u64 * (1 << (attempt - 1));
-                        if sleep_cancellable(Duration::from_millis(base_ms), &self.cancel_flag) {
-                            return Err("Transfer cancelled".to_string());
-                        }
-                        continue;
-                    }
-                    if self.is_cancelled() {
-                        return Err("Transfer cancelled".to_string());
-                    }
-                    let mut msg = format!("S3 PUT failed: {}", e);
-                    let mut curr: &dyn std::error::Error = &e;
-                    while let Some(src) = curr.source() {
-                        msg.push_str(&format!(" (caused by: {})", src));
-                        curr = src;
-                    }
-                    return Err(msg);
+
+                let etag = normalize_etag(
+                    resp.headers()
+                        .get("etag")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or(""),
+                );
+                let err_text = resp.text().unwrap_or_default();
+                let is_sync_commit_timeout = is_sync
+                    && (status.as_u16() == 400 || status.as_u16() == 408)
+                    && (err_text.contains("RequestTimeout")
+                        || err_text.contains("Upload spooled but timed out")
+                        || err_text
+                            .contains("timed out waiting for decentralized Autonomi commit"));
+                if is_sync_commit_timeout {
+                    return RetryDecision::Done(PutObjectResult {
+                        key: clean_key.to_string(),
+                        etag,
+                        data_map: SPOOLED_DATAMAP.to_string(),
+                        batch_offset: 0,
+                        file_length: payload_len,
+                    });
                 }
-            }
-        };
 
-        let resp_headers = resp.headers();
+                if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
+                {
+                    return RetryDecision::Retry;
+                }
 
-        let etag = normalize_etag(
-            resp_headers
-                .get("etag")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or(""),
-        );
-
-        let data_map = resolve_put_response_datamap(
-            resp_headers
-                .get("x-amz-meta-datamap")
-                .and_then(|v| v.to_str().ok()),
-            clean_key,
-            is_sync,
-        );
-
-        let batch_offset = resp_headers
-            .get("x-amz-meta-batch-offset")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(0);
-
-        let file_length = resp_headers
-            .get("x-amz-meta-file-length")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(payload_len);
-
-        Ok(PutObjectResult {
-            key: clean_key.to_string(),
-            etag,
-            data_map,
-            batch_offset,
-            file_length,
-        })
+                RetryDecision::Fail(format!("S3 PUT returned status {}: {}", status, err_text))
+            },
+        )
     }
 
     pub fn head_object(&self, bucket: &str, key: &str) -> Result<HeadObjectResult, String> {
@@ -1080,88 +1113,60 @@ impl S3HttpClient {
         let path = object_path(bucket, clean_key);
         let url = format!("{}{}", self.endpoint, path);
 
-        let max_retries = 4;
-        let mut attempt = 0;
-        let resp = loop {
-            if self.is_cancelled() {
-                return Err("Transfer cancelled".to_string());
-            }
-            attempt += 1;
-            let headers = self.sign_request("HEAD", &path, "", &[], &[], None);
-            match self
-                .client
-                .head(&url)
-                .headers(headers)
-                .timeout(self.control_plane_timeout)
-                .send()
-            {
-                Ok(resp) => {
-                    let status = resp.status();
-                    if status.is_success() {
-                        break resp;
-                    }
-                    let err_text = resp.text().unwrap_or_default();
-                    let is_slow_down = status.as_u16() == 503
-                        || status.as_u16() == 429
-                        || err_text.contains("SlowDown")
-                        || err_text.contains("Rate limit")
-                        || err_text.contains("Server busy");
-                    if is_slow_down && attempt < max_retries {
-                        let base_ms = 100u64 * (1 << (attempt - 1));
-                        if sleep_cancellable(Duration::from_millis(base_ms), &self.cancel_flag) {
-                            return Err("Transfer cancelled".to_string());
-                        }
-                        continue;
-                    }
-                    return Err(format!("S3 HEAD returned status {}: {}", status, err_text));
+        self.execute_with_retry(
+            "S3 HEAD",
+            4,
+            |_| {
+                let headers = self.sign_request("HEAD", &path, "", &[], &[], None);
+                self.client
+                    .head(&url)
+                    .headers(headers)
+                    .timeout(self.control_plane_timeout)
+                    .send()
+            },
+            |attempt, max_attempts, resp| {
+                let status = resp.status();
+                if status.is_success() {
+                    let resp_headers = resp.headers();
+                    let etag = normalize_etag(
+                        resp_headers
+                            .get("etag")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or(""),
+                    );
+                    let data_map = resp_headers
+                        .get("x-amz-meta-datamap")
+                        .and_then(|v| v.to_str().ok())
+                        .map(|s| s.to_string())
+                        .unwrap_or_default();
+                    let batch_offset = resp_headers
+                        .get("x-amz-meta-batch-offset")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(0);
+                    let file_length = resp_headers
+                        .get("x-amz-meta-file-length")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(0);
+
+                    return RetryDecision::Done(HeadObjectResult {
+                        key: clean_key.to_string(),
+                        etag,
+                        data_map,
+                        batch_offset,
+                        file_length,
+                    });
                 }
-                Err(e) => {
-                    if attempt < max_retries && (e.is_connect() || e.is_timeout() || e.is_request()) {
-                        let base_ms = 100u64 * (1 << (attempt - 1));
-                        if sleep_cancellable(Duration::from_millis(base_ms), &self.cancel_flag) {
-                            return Err("Transfer cancelled".to_string());
-                        }
-                        continue;
-                    }
-                    return Err(format!("S3 HEAD failed: {}", e));
+
+                let err_text = resp.text().unwrap_or_default();
+                if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
+                {
+                    return RetryDecision::Retry;
                 }
-            }
-        };
-
-        let resp_headers = resp.headers();
-
-        let etag = normalize_etag(
-            resp_headers
-                .get("etag")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or(""),
-        );
-
-        let data_map = resp_headers
-            .get("x-amz-meta-datamap")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_string())
-            .unwrap_or_default();
-
-        let batch_offset = resp_headers
-            .get("x-amz-meta-batch-offset")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(0);
-
-        let file_length = resp_headers
-            .get("x-amz-meta-file-length")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(0);
-
-        Ok(HeadObjectResult {
-            key: clean_key.to_string(),
-            etag,
-            data_map,
-            batch_offset,
-            file_length,
-        })
+                RetryDecision::Fail(format!("S3 HEAD returned status {}: {}", status, err_text))
+            },
+        )
     }
 
     pub fn get_object(&self, bucket: &str, key: &str) -> Result<Vec<u8>, String> {
@@ -1180,107 +1185,74 @@ impl S3HttpClient {
         let url = format!("{}{}", self.endpoint, path);
         let req_timeout = self.download_timeout_for(expected_size_bytes);
 
-        let max_retries = 4;
-        let mut attempt = 0;
-        loop {
-            if self.is_cancelled() {
-                return Err("Transfer cancelled".to_string());
-            }
-            attempt += 1;
-            let headers = self.sign_request("GET", &path, "", &[], &[], None);
-            match self
-                .client
-                .get(&url)
-                .headers(headers)
-                .timeout(req_timeout)
-                .send()
-            {
-                Ok(resp) => {
-                    let status = resp.status();
-                    if status.is_success() {
-                        let declared = resp.content_length();
-                        if let Some(len) = declared {
-                            if len > MAX_OBJECT_BYTES {
-                                return Err(format!(
-                                    "Object too large to buffer in memory ({} bytes, limit {})",
-                                    len, MAX_OBJECT_BYTES
+        self.execute_with_retry(
+            "S3 GET",
+            4,
+            |_| {
+                let headers = self.sign_request("GET", &path, "", &[], &[], None);
+                self.client
+                    .get(&url)
+                    .headers(headers)
+                    .timeout(req_timeout)
+                    .send()
+            },
+            |attempt, max_attempts, resp| {
+                let status = resp.status();
+                if status.is_success() {
+                    let declared = resp.content_length();
+                    if let Some(len) = declared {
+                        if len > MAX_OBJECT_BYTES {
+                            return RetryDecision::Fail(format!(
+                                "Object too large to buffer in memory ({} bytes, limit {})",
+                                len, MAX_OBJECT_BYTES
+                            ));
+                        }
+                    }
+                    let mut buf = Vec::with_capacity(
+                        declared.unwrap_or(0).min(MAX_OBJECT_BYTES).min(64 << 20) as usize,
+                    );
+                    match resp.take(MAX_OBJECT_BYTES + 1).read_to_end(&mut buf) {
+                        Ok(_) => {
+                            if buf.len() as u64 > MAX_OBJECT_BYTES {
+                                return RetryDecision::Fail(format!(
+                                    "Object too large to buffer in memory (limit {} bytes)",
+                                    MAX_OBJECT_BYTES
                                 ));
                             }
-                        }
-                        let mut buf = Vec::with_capacity(
-                            declared.unwrap_or(0).min(MAX_OBJECT_BYTES).min(64 << 20) as usize,
-                        );
-                        match resp.take(MAX_OBJECT_BYTES + 1).read_to_end(&mut buf) {
-                            Ok(_) => {
-                                if buf.len() as u64 > MAX_OBJECT_BYTES {
-                                    return Err(format!(
-                                        "Object too large to buffer in memory (limit {} bytes)",
-                                        MAX_OBJECT_BYTES
+                            if let Some(expected_len) = declared {
+                                if (buf.len() as u64) < expected_len {
+                                    if attempt < max_attempts {
+                                        return RetryDecision::Retry;
+                                    }
+                                    return RetryDecision::Fail(format!(
+                                        "Incomplete response body: received {} of {} bytes",
+                                        buf.len(),
+                                        expected_len
                                     ));
                                 }
-                                if let Some(expected_len) = declared {
-                                    if (buf.len() as u64) < expected_len {
-                                        if attempt < max_retries {
-                                            let base_ms = 100u64 * (1 << (attempt - 1));
-                                            if sleep_cancellable(
-                                                Duration::from_millis(base_ms),
-                                                &self.cancel_flag,
-                                            ) {
-                                                return Err("Transfer cancelled".to_string());
-                                            }
-                                            continue;
-                                        }
-                                        return Err(format!(
-                                            "Incomplete response body: received {} of {} bytes",
-                                            buf.len(),
-                                            expected_len
-                                        ));
-                                    }
-                                }
-                                return Ok(buf);
                             }
-                            Err(e) => {
-                                if attempt < max_retries {
-                                    let base_ms = 100u64 * (1 << (attempt - 1));
-                                    if sleep_cancellable(
-                                        Duration::from_millis(base_ms),
-                                        &self.cancel_flag,
-                                    ) {
-                                        return Err("Transfer cancelled".to_string());
-                                    }
-                                    continue;
-                                }
-                                return Err(format!("Failed to read response body: {}", e));
+                            return RetryDecision::Done(buf);
+                        }
+                        Err(e) => {
+                            if attempt < max_attempts {
+                                return RetryDecision::Retry;
                             }
+                            return RetryDecision::Fail(format!(
+                                "Failed to read response body: {}",
+                                e
+                            ));
                         }
                     }
-                    let err_text = resp.text().unwrap_or_default();
-                    let is_slow_down = status.as_u16() == 503
-                        || status.as_u16() == 429
-                        || err_text.contains("SlowDown")
-                        || err_text.contains("Rate limit")
-                        || err_text.contains("Server busy");
-                    if is_slow_down && attempt < max_retries {
-                        let base_ms = 100u64 * (1 << (attempt - 1));
-                        if sleep_cancellable(Duration::from_millis(base_ms), &self.cancel_flag) {
-                            return Err("Transfer cancelled".to_string());
-                        }
-                        continue;
-                    }
-                    return Err(format!("S3 GET returned status {}: {}", status, err_text));
                 }
-                Err(e) => {
-                    if attempt < max_retries && (e.is_connect() || e.is_timeout() || e.is_request()) {
-                        let base_ms = 100u64 * (1 << (attempt - 1));
-                        if sleep_cancellable(Duration::from_millis(base_ms), &self.cancel_flag) {
-                            return Err("Transfer cancelled".to_string());
-                        }
-                        continue;
-                    }
-                    return Err(format!("S3 GET failed: {}", e));
+
+                let err_text = resp.text().unwrap_or_default();
+                if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
+                {
+                    return RetryDecision::Retry;
                 }
-            }
-        }
+                RetryDecision::Fail(format!("S3 GET returned status {}: {}", status, err_text))
+            },
+        )
     }
 
     pub fn delete_object(&self, bucket: &str, key: &str) -> Result<(), String> {
@@ -1288,73 +1260,36 @@ impl S3HttpClient {
         let path = object_path(bucket, clean_key);
         let url = format!("{}{}", self.endpoint, path);
 
-        let max_retries = 5;
-        let mut attempt = 0;
-        loop {
-            if self.is_cancelled() {
-                return Err("Transfer cancelled".to_string());
-            }
-            attempt += 1;
-            let headers = self.sign_request("DELETE", &path, "", &[], &[], None);
-
-            let res = self
-                .client
-                .delete(&url)
-                .headers(headers)
-                .timeout(self.control_plane_timeout)
-                .send();
-
-            match res {
-                Ok(resp) => {
-                    let status = resp.status();
-                    if status.is_success() || status.as_u16() == 404 || status.as_u16() == 204 {
-                        let _ = resp.bytes();
-                        return Ok(());
-                    }
-
-                    let err_text = resp.text().unwrap_or_default();
-                    let is_slow_down = status.as_u16() == 503
-                        || status.as_u16() == 429
-                        || err_text.contains("SlowDown")
-                        || err_text.contains("Rate limit")
-                        || err_text.contains("Server busy");
-
-                    if is_slow_down && attempt < max_retries {
-                        let base_ms = 100u64 * (1 << (attempt - 1));
-                        let jitter_ms = (Utc::now().timestamp_subsec_nanos() % 50) as u64;
-                        if sleep_cancellable(
-                            Duration::from_millis(base_ms + jitter_ms),
-                            &self.cancel_flag,
-                        ) {
-                            return Err("Transfer cancelled".to_string());
-                        }
-                        continue;
-                    }
-
-                    return Err(format!("S3 DELETE returned status {}: {}", status, err_text));
+        self.execute_with_retry(
+            "S3 DELETE",
+            5,
+            |_| {
+                let headers = self.sign_request("DELETE", &path, "", &[], &[], None);
+                self.client
+                    .delete(&url)
+                    .headers(headers)
+                    .timeout(self.control_plane_timeout)
+                    .send()
+            },
+            |attempt, max_attempts, resp| {
+                let status = resp.status();
+                if status.is_success() || status.as_u16() == 404 || status.as_u16() == 204 {
+                    let _ = resp.bytes();
+                    return RetryDecision::Done(());
                 }
-                Err(e) => {
-                    let transient = e.is_connect() || e.is_timeout() || e.is_request();
-                    if !self.is_cancelled() && transient && attempt < max_retries {
-                        let base_ms = 100u64 * (1 << (attempt - 1));
-                        if sleep_cancellable(Duration::from_millis(base_ms), &self.cancel_flag) {
-                            return Err("Transfer cancelled".to_string());
-                        }
-                        continue;
-                    }
-                    if self.is_cancelled() {
-                        return Err("Transfer cancelled".to_string());
-                    }
-                    let mut msg = format!("S3 DELETE failed: {}", e);
-                    let mut curr: &dyn std::error::Error = &e;
-                    while let Some(src) = curr.source() {
-                        msg.push_str(&format!(" (caused by: {})", src));
-                        curr = src;
-                    }
-                    return Err(msg);
+
+                let err_text = resp.text().unwrap_or_default();
+                if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
+                {
+                    return RetryDecision::Retry;
                 }
-            }
-        }
+
+                RetryDecision::Fail(format!(
+                    "S3 DELETE returned status {}: {}",
+                    status, err_text
+                ))
+            },
+        )
     }
 
     pub fn list_objects(&self, bucket: &str, prefix: &str) -> Result<Vec<S3ObjectRecord>, String> {
@@ -1401,95 +1336,60 @@ impl S3HttpClient {
         let query = parts.join("&");
         let url = format!("{}{}?{}", self.endpoint, path, query);
 
-        // Retry transient network failures (interface switch, reset, timeout, SlowDown)
-        // for the current page, resuming from the last successful token.
-        const MAX_RETRIES: u32 = 3;
-        let mut attempt = 0u32;
-        let xml = loop {
-            if self.is_cancelled() {
-                return Err("Transfer cancelled".to_string());
-            }
-            // Re-sign on each attempt so the timestamp stays fresh.
-            let headers = self.sign_request("GET", &path, &query, &[], &[], None);
-            let result = self
-                .client
-                .get(&url)
-                .headers(headers)
-                .timeout(self.control_plane_timeout)
-                .send();
-            let resp = match result {
-                Ok(r) => r,
-                Err(e) => {
-                    let transient = e.is_connect() || e.is_timeout() || e.is_request();
-                    if transient && attempt < MAX_RETRIES {
-                        attempt += 1;
-                        if sleep_cancellable(
-                            Duration::from_millis(100 * (1 << (attempt - 1))),
-                            &self.cancel_flag,
-                        ) {
-                            return Err("Transfer cancelled".to_string());
-                        }
-                        continue;
+        let xml_opt = self.execute_with_retry(
+            "S3 ListObjectsV2",
+            4,
+            |_| {
+                let headers = self.sign_request("GET", &path, &query, &[], &[], None);
+                self.client
+                    .get(&url)
+                    .headers(headers)
+                    .timeout(self.control_plane_timeout)
+                    .send()
+            },
+            |attempt, max_attempts, resp| {
+                let status = resp.status();
+                if !status.is_success() {
+                    let err_text = resp.text().unwrap_or_default();
+                    if status.as_u16() == 404
+                        || err_text.contains("NoSuchBucket")
+                        || (status.as_u16() == 400
+                            && err_text.contains("InvalidBucketName")
+                            && validate_bucket_name(bucket).is_ok())
+                    {
+                        // s3nomi provisions buckets lazily on first PutObject; an unmaterialized
+                        // bucket returns 404 NoSuchBucket on ListObjectsV2 and has no objects.
+                        return RetryDecision::Done(None);
                     }
-                    return Err(format!("S3 ListObjectsV2 failed: {}", e));
+                    if Self::is_slow_down_response(status.as_u16(), &err_text)
+                        && attempt < max_attempts
+                    {
+                        return RetryDecision::Retry;
+                    }
+                    return RetryDecision::Fail(format!(
+                        "S3 ListObjectsV2 returned status {}: {}",
+                        status, err_text
+                    ));
                 }
-            };
 
-            let status = resp.status();
-            if !status.is_success() {
-                let err_text = resp.text().unwrap_or_default();
-                if status.as_u16() == 404
-                    || err_text.contains("NoSuchBucket")
-                    || (status.as_u16() == 400
-                        && err_text.contains("InvalidBucketName")
-                        && validate_bucket_name(bucket).is_ok())
-                {
-                    // s3nomi provisions buckets lazily on first PutObject; an unmaterialized
-                    // bucket returns 404 NoSuchBucket on ListObjectsV2 and has no objects.
-                    return Ok(None);
-                }
-                let is_slow_down = status.as_u16() == 503
-                    || status.as_u16() == 429
-                    || err_text.contains("SlowDown")
-                    || err_text.contains("Rate limit")
-                    || err_text.contains("Server busy");
-                if is_slow_down && attempt < MAX_RETRIES {
-                    attempt += 1;
-                    if sleep_cancellable(
-                        Duration::from_millis(100 * (1 << (attempt - 1))),
-                        &self.cancel_flag,
-                    ) {
-                        return Err("Transfer cancelled".to_string());
-                    }
-                    continue;
-                }
-                return Err(format!("S3 ListObjectsV2 returned status {}: {}", status, err_text));
-            }
-
-            match resp.text() {
-                Ok(t) => break t,
-                Err(e) => {
-                    if attempt < MAX_RETRIES {
-                        attempt += 1;
-                        if sleep_cancellable(
-                            Duration::from_millis(100 * (1 << (attempt - 1))),
-                            &self.cancel_flag,
-                        ) {
-                            return Err("Transfer cancelled".to_string());
+                match resp.text() {
+                    Ok(t) => RetryDecision::Done(Some(t)),
+                    Err(e) => {
+                        if attempt < max_attempts {
+                            RetryDecision::Retry
+                        } else {
+                            RetryDecision::Fail(format!("Failed to parse response: {}", e))
                         }
-                        continue;
                     }
-                    return Err(format!("Failed to parse response: {}", e));
                 }
-            }
+            },
+        )?;
+
+        let Some(xml) = xml_opt else {
+            return Ok(None);
         };
-
-        let objects = parse_list_objects_xml(&xml, bucket)?;
-        let next_continuation_token = parse_next_continuation_token(&xml);
-        Ok(Some(S3ObjectPage {
-            objects,
-            next_continuation_token,
-        }))
+        let page = parse_list_objects_page_xml(&xml, bucket)?;
+        Ok(Some(page))
     }
 
     /// Lists objects one ListObjectsV2 page at a time, handing each parsed page to
@@ -1544,68 +1444,42 @@ impl S3HttpClient {
         let path = "/";
         let url = format!("{}{}", self.endpoint, path);
 
-        let max_retries = 4;
-        let mut attempt = 0;
-        let xml = loop {
-            if self.is_cancelled() {
-                return Err("Transfer cancelled".to_string());
-            }
-            attempt += 1;
-            let headers = self.sign_request("GET", path, "", &[], &[], None);
-            match self
-                .client
-                .get(&url)
-                .headers(headers)
-                .timeout(self.control_plane_timeout)
-                .send()
-            {
-                Ok(resp) => {
-                    let status = resp.status();
-                    if status.is_success() {
-                        match resp.text() {
-                            Ok(body) => break body,
-                            Err(e) => {
-                                if attempt < max_retries {
-                                    let base_ms = 100u64 * (1 << (attempt - 1));
-                                    if sleep_cancellable(
-                                        Duration::from_millis(base_ms),
-                                        &self.cancel_flag,
-                                    ) {
-                                        return Err("Transfer cancelled".to_string());
-                                    }
-                                    continue;
-                                }
-                                return Err(format!("Failed to parse response: {}", e));
+        let xml = self.execute_with_retry(
+            "S3 ListBuckets",
+            4,
+            |_| {
+                let headers = self.sign_request("GET", path, "", &[], &[], None);
+                self.client
+                    .get(&url)
+                    .headers(headers)
+                    .timeout(self.control_plane_timeout)
+                    .send()
+            },
+            |attempt, max_attempts, resp| {
+                let status = resp.status();
+                if status.is_success() {
+                    return match resp.text() {
+                        Ok(body) => RetryDecision::Done(body),
+                        Err(e) => {
+                            if attempt < max_attempts {
+                                RetryDecision::Retry
+                            } else {
+                                RetryDecision::Fail(format!("Failed to parse response: {}", e))
                             }
                         }
-                    }
-                    let err_text = resp.text().unwrap_or_default();
-                    let is_slow_down = status.as_u16() == 503
-                        || status.as_u16() == 429
-                        || err_text.contains("SlowDown")
-                        || err_text.contains("Rate limit")
-                        || err_text.contains("Server busy");
-                    if is_slow_down && attempt < max_retries {
-                        let base_ms = 100u64 * (1 << (attempt - 1));
-                        if sleep_cancellable(Duration::from_millis(base_ms), &self.cancel_flag) {
-                            return Err("Transfer cancelled".to_string());
-                        }
-                        continue;
-                    }
-                    return Err(format!("S3 ListBuckets returned status {}: {}", status, err_text));
+                    };
                 }
-                Err(e) => {
-                    if attempt < max_retries && (e.is_connect() || e.is_timeout() || e.is_request()) {
-                        let base_ms = 100u64 * (1 << (attempt - 1));
-                        if sleep_cancellable(Duration::from_millis(base_ms), &self.cancel_flag) {
-                            return Err("Transfer cancelled".to_string());
-                        }
-                        continue;
-                    }
-                    return Err(format!("S3 ListBuckets failed: {}", e));
+                let err_text = resp.text().unwrap_or_default();
+                if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
+                {
+                    return RetryDecision::Retry;
                 }
-            }
-        };
+                RetryDecision::Fail(format!(
+                    "S3 ListBuckets returned status {}: {}",
+                    status, err_text
+                ))
+            },
+        )?;
 
         parse_list_buckets_xml(&xml)
     }
@@ -1623,73 +1497,54 @@ impl S3HttpClient {
         let query = "versions=true";
         let url = format!("{}{}?{}", self.endpoint, path, query);
 
-        let max_retries = 4;
-        let mut attempt = 0;
-        let json_body = loop {
-            if self.is_cancelled() {
-                return Err("Transfer cancelled".to_string());
-            }
-            attempt += 1;
-            let headers = self.sign_request("GET", &path, query, &[], &[], None);
-            match self
-                .client
-                .get(&url)
-                .headers(headers)
-                .timeout(self.control_plane_timeout)
-                .send()
-            {
-                Ok(resp) => {
-                    let status = resp.status();
-                    if status.is_success() {
-                        match resp.text() {
-                            Ok(body) => break body,
-                            Err(e) => {
-                                if attempt < max_retries {
-                                    let base_ms = 100u64 * (1 << (attempt - 1));
-                                    if sleep_cancellable(
-                                        Duration::from_millis(base_ms),
-                                        &self.cancel_flag,
-                                    ) {
-                                        return Err("Transfer cancelled".to_string());
-                                    }
-                                    continue;
-                                }
-                                return Err(format!("Failed to read manifest response: {}", e));
+        let json_body_opt = self.execute_with_retry(
+            "S3 GET manifest",
+            4,
+            |_| {
+                let headers = self.sign_request("GET", &path, query, &[], &[], None);
+                self.client
+                    .get(&url)
+                    .headers(headers)
+                    .timeout(self.control_plane_timeout)
+                    .send()
+            },
+            |attempt, max_attempts, resp| {
+                let status = resp.status();
+                if status.is_success() {
+                    return match resp.text() {
+                        Ok(body) => RetryDecision::Done(Some(body)),
+                        Err(e) => {
+                            if attempt < max_attempts {
+                                RetryDecision::Retry
+                            } else {
+                                RetryDecision::Fail(format!(
+                                    "Failed to read manifest response: {}",
+                                    e
+                                ))
                             }
                         }
-                    }
-                    let err_text = resp.text().unwrap_or_default();
-                    if status.as_u16() == 404
-                        || err_text.contains("NoSuchBucket")
-                        || err_text.contains("not found for tenant")
-                    {
-                        return Ok(Vec::new());
-                    }
-                    let is_slow_down = status.as_u16() == 503
-                        || status.as_u16() == 429
-                        || err_text.contains("SlowDown")
-                        || err_text.contains("Rate limit")
-                        || err_text.contains("Server busy");
-                    if is_slow_down && attempt < max_retries {
-                        let base_ms = 100u64 * (1 << (attempt - 1));
-                        if sleep_cancellable(Duration::from_millis(base_ms), &self.cancel_flag) {
-                            return Err("Transfer cancelled".to_string());
-                        }
-                        continue;
-                    }
-                    return Err(format!("S3 GET manifest returned status {}: {}", status, err_text));
+                    };
                 }
-                Err(e) => {
-                    if attempt < max_retries && (e.is_connect() || e.is_timeout() || e.is_request()) {
-                        let base_ms = 100u64 * (1 << (attempt - 1));
-                        if sleep_cancellable(Duration::from_millis(base_ms), &self.cancel_flag) {
-                            return Err("Transfer cancelled".to_string());
-                        }
-                        continue;
-                    }
-                    return Err(format!("S3 GET manifest failed: {}", e));
+                let err_text = resp.text().unwrap_or_default();
+                if status.as_u16() == 404
+                    || err_text.contains("NoSuchBucket")
+                    || err_text.contains("not found for tenant")
+                {
+                    return RetryDecision::Done(None);
                 }
-            }
+                if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
+                {
+                    return RetryDecision::Retry;
+                }
+                RetryDecision::Fail(format!(
+                    "S3 GET manifest returned status {}: {}",
+                    status, err_text
+                ))
+            },
+        )?;
+
+        let Some(json_body) = json_body_opt else {
+            return Ok(Vec::new());
         };
 
         let entries: Vec<ManifestEntry> = serde_json::from_str(&json_body)
@@ -1797,151 +1652,336 @@ impl S3HttpClient {
     }
 }
 
-pub fn parse_list_objects_xml(xml: &str, _bucket: &str) -> Result<Vec<S3ObjectRecord>, String> {
+enum RetryDecision<T> {
+    Done(T),
+    Retry,
+    Fail(String),
+}
+
+fn append_xml_general_ref(buf: &mut String, r: &quick_xml::events::BytesRef<'_>) {
+    if let Ok(Some(ch)) = r.resolve_char_ref() {
+        buf.push(ch);
+    } else if let Some(entity) = quick_xml::escape::resolve_xml_entity(r.as_ref()) {
+        buf.push_str(entity);
+    } else {
+        buf.push('&');
+        buf.push_str(r.as_ref());
+        buf.push(';');
+    }
+}
+
+pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectPage, String> {
+    use quick_xml::events::Event;
+    use quick_xml::Reader;
+
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(false);
+
     let mut records = Vec::new();
-    let mut pos = 0;
+    let mut is_truncated = false;
+    let mut next_token: Option<String> = None;
 
-    while let Some(start_idx) = xml[pos..].find("<Contents>") {
-        let abs_start = pos + start_idx;
-        let end_idx = match xml[abs_start..].find("</Contents>") {
-            Some(e) => abs_start + e + 11,
-            None => break,
-        };
-        let chunk = &xml[abs_start..end_idx];
-        pos = end_idx;
+    // Depth inside `<Contents>`:
+    // 0 = outside `<Contents>`
+    // 1 = directly inside `<Contents>`
+    // 2 = inside a direct child of `<Contents>` (`Key`, `Size`, `ETag`, `LastModified`, etc.)
+    // >2 = inside nested descendants (e.g. `<Owner><ID>`)
+    let mut contents_depth: usize = 0;
+    // Depth inside `<CommonPrefixes>` so nested tags are never mistaken for top-level fields.
+    let mut common_prefixes_depth: usize = 0;
 
-        let raw_key = extract_tag_value(chunk, "Key").unwrap_or_default();
-        let key = normalize_object_key(&raw_key);
-        let size_str = extract_tag_value(chunk, "Size").unwrap_or_default();
-        let size_bytes = size_str.parse::<u64>().unwrap_or(0);
-        let etag = normalize_etag(&extract_tag_value(chunk, "ETag").unwrap_or_default());
-        let last_modified = extract_tag_value(chunk, "LastModified")
-            .and_then(|s| DateTime::parse_from_rfc3339(s.trim()).ok())
-            .map(|dt| dt.with_timezone(&Utc).timestamp_millis())
-            .unwrap_or_else(|| Utc::now().timestamp_millis());
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ActiveField {
+        None,
+        ContentsKey,
+        ContentsSize,
+        ContentsETag,
+        ContentsLastModified,
+        TopIsTruncated,
+        TopNextContinuationToken,
+    }
 
-        let data_map = SPOOLED_DATAMAP.to_string();
+    let mut active_field = ActiveField::None;
+    let mut cur_key = String::new();
+    let mut cur_size = String::new();
+    let mut cur_etag = String::new();
+    let mut cur_last_modified = String::new();
+    let mut cur_top_text = String::new();
 
-        if validate_object_key(&raw_key).is_ok() {
-            records.push(S3ObjectRecord {
-                key: key.to_string(),
-                size_bytes,
-                last_modified,
-                etag,
-                data_map,
-                batch_offset: 0,
-                file_length: size_bytes,
-            });
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let local = e.local_name();
+                let name = local.as_ref();
+                if contents_depth == 0 && common_prefixes_depth == 0 {
+                    if name == "Contents" {
+                        contents_depth = 1;
+                        active_field = ActiveField::None;
+                        cur_key.clear();
+                        cur_size.clear();
+                        cur_etag.clear();
+                        cur_last_modified.clear();
+                    } else if name == "CommonPrefixes" {
+                        common_prefixes_depth = 1;
+                        active_field = ActiveField::None;
+                    } else if name == "IsTruncated" {
+                        active_field = ActiveField::TopIsTruncated;
+                        cur_top_text.clear();
+                    } else if name == "NextContinuationToken" {
+                        active_field = ActiveField::TopNextContinuationToken;
+                        cur_top_text.clear();
+                    } else {
+                        active_field = ActiveField::None;
+                    }
+                } else if contents_depth > 0 {
+                    contents_depth += 1;
+                    if contents_depth == 2 {
+                        active_field = match name {
+                            "Key" => {
+                                cur_key.clear();
+                                ActiveField::ContentsKey
+                            }
+                            "Size" => {
+                                cur_size.clear();
+                                ActiveField::ContentsSize
+                            }
+                            "ETag" => {
+                                cur_etag.clear();
+                                ActiveField::ContentsETag
+                            }
+                            "LastModified" => {
+                                cur_last_modified.clear();
+                                ActiveField::ContentsLastModified
+                            }
+                            _ => ActiveField::None,
+                        };
+                    } else {
+                        active_field = ActiveField::None;
+                    }
+                } else if common_prefixes_depth > 0 {
+                    common_prefixes_depth += 1;
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                let local = e.local_name();
+                let name = local.as_ref();
+                if contents_depth == 1 {
+                    match name {
+                        "Key" => cur_key.clear(),
+                        "Size" => cur_size.clear(),
+                        "ETag" => cur_etag.clear(),
+                        "LastModified" => cur_last_modified.clear(),
+                        _ => {}
+                    }
+                } else if contents_depth == 0 && common_prefixes_depth == 0 {
+                    if name == "IsTruncated" {
+                        is_truncated = false;
+                    } else if name == "NextContinuationToken" {
+                        next_token = None;
+                    }
+                }
+            }
+            Ok(Event::Text(t)) => {
+                let target = match active_field {
+                    ActiveField::ContentsKey if contents_depth == 2 => Some(&mut cur_key),
+                    ActiveField::ContentsSize if contents_depth == 2 => Some(&mut cur_size),
+                    ActiveField::ContentsETag if contents_depth == 2 => Some(&mut cur_etag),
+                    ActiveField::ContentsLastModified if contents_depth == 2 => {
+                        Some(&mut cur_last_modified)
+                    }
+                    ActiveField::TopIsTruncated | ActiveField::TopNextContinuationToken
+                        if contents_depth == 0 && common_prefixes_depth == 0 =>
+                    {
+                        Some(&mut cur_top_text)
+                    }
+                    _ => None,
+                };
+                if let Some(buf) = target {
+                    buf.push_str(&t.xml10_content());
+                }
+            }
+            Ok(Event::CData(c)) => {
+                let target = match active_field {
+                    ActiveField::ContentsKey if contents_depth == 2 => Some(&mut cur_key),
+                    ActiveField::ContentsSize if contents_depth == 2 => Some(&mut cur_size),
+                    ActiveField::ContentsETag if contents_depth == 2 => Some(&mut cur_etag),
+                    ActiveField::ContentsLastModified if contents_depth == 2 => {
+                        Some(&mut cur_last_modified)
+                    }
+                    ActiveField::TopIsTruncated | ActiveField::TopNextContinuationToken
+                        if contents_depth == 0 && common_prefixes_depth == 0 =>
+                    {
+                        Some(&mut cur_top_text)
+                    }
+                    _ => None,
+                };
+                if let Some(buf) = target {
+                    buf.push_str(&c);
+                }
+            }
+            Ok(Event::GeneralRef(r)) => {
+                let target = match active_field {
+                    ActiveField::ContentsKey if contents_depth == 2 => Some(&mut cur_key),
+                    ActiveField::ContentsSize if contents_depth == 2 => Some(&mut cur_size),
+                    ActiveField::ContentsETag if contents_depth == 2 => Some(&mut cur_etag),
+                    ActiveField::ContentsLastModified if contents_depth == 2 => {
+                        Some(&mut cur_last_modified)
+                    }
+                    ActiveField::TopIsTruncated | ActiveField::TopNextContinuationToken
+                        if contents_depth == 0 && common_prefixes_depth == 0 =>
+                    {
+                        Some(&mut cur_top_text)
+                    }
+                    _ => None,
+                };
+                if let Some(buf) = target {
+                    append_xml_general_ref(buf, &r);
+                }
+            }
+            Ok(Event::End(e)) => {
+                let local = e.local_name();
+                let name = local.as_ref();
+                if contents_depth > 0 {
+                    if contents_depth == 2 {
+                        active_field = ActiveField::None;
+                    } else if contents_depth == 1 && name == "Contents" {
+                        contents_depth = 0;
+                        active_field = ActiveField::None;
+                        if validate_object_key(&cur_key).is_ok() {
+                            let key = normalize_object_key(&cur_key).to_string();
+                            let size_bytes = cur_size.trim().parse::<u64>().unwrap_or(0);
+                            let etag = normalize_etag(&cur_etag);
+                            let last_modified = DateTime::parse_from_rfc3339(cur_last_modified.trim())
+                                .ok()
+                                .map(|dt| dt.with_timezone(&Utc).timestamp_millis())
+                                .unwrap_or_else(|| DateTime::<Utc>::UNIX_EPOCH.timestamp_millis());
+                            records.push(S3ObjectRecord {
+                                key,
+                                size_bytes,
+                                last_modified,
+                                etag,
+                                data_map: SPOOLED_DATAMAP.to_string(),
+                                batch_offset: 0,
+                                file_length: size_bytes,
+                            });
+                        }
+                        continue;
+                    }
+                    contents_depth = contents_depth.saturating_sub(1);
+                } else if common_prefixes_depth > 0 {
+                    common_prefixes_depth = common_prefixes_depth.saturating_sub(1);
+                } else if active_field == ActiveField::TopIsTruncated && name == "IsTruncated" {
+                    is_truncated = cur_top_text.trim().eq_ignore_ascii_case("true");
+                    active_field = ActiveField::None;
+                } else if active_field == ActiveField::TopNextContinuationToken
+                    && name == "NextContinuationToken"
+                {
+                    if !cur_top_text.is_empty() {
+                        next_token = Some(cur_top_text.clone());
+                    }
+                    active_field = ActiveField::None;
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
         }
     }
 
-    Ok(records)
+    let next_continuation_token = if is_truncated {
+        next_token.filter(|t| !t.is_empty())
+    } else {
+        None
+    };
+
+    Ok(S3ObjectPage {
+        objects: records,
+        next_continuation_token,
+    })
+}
+
+pub fn parse_list_objects_xml(xml: &str, bucket: &str) -> Result<Vec<S3ObjectRecord>, String> {
+    Ok(parse_list_objects_page_xml(xml, bucket)?.objects)
 }
 
 /// Returns the `NextContinuationToken` if the listing is truncated, else `None`.
-fn parse_next_continuation_token(xml: &str) -> Option<String> {
-    let truncated = extract_tag_value(xml, "IsTruncated")?;
-    if !truncated.trim().eq_ignore_ascii_case("true") {
-        return None;
-    }
-    extract_tag_value(xml, "NextContinuationToken")
-        .map(|t| t.to_string())
-        .filter(|t| !t.is_empty())
+pub fn parse_next_continuation_token(xml: &str) -> Option<String> {
+    parse_list_objects_page_xml(xml, "")
+        .ok()
+        .and_then(|page| page.next_continuation_token)
 }
 
 pub fn parse_list_buckets_xml(xml: &str) -> Result<Vec<String>, String> {
+    use quick_xml::events::Event;
+    use quick_xml::Reader;
+
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(false);
+
     let mut buckets = Vec::new();
-    let mut pos = 0;
+    let mut bucket_depth: usize = 0;
+    let mut in_name = false;
+    let mut cur_name = String::new();
 
-    const CLOSE: &str = "</Bucket>";
-    while let Some(start_idx) = xml[pos..].find("<Bucket>") {
-        let abs_start = pos + start_idx;
-        let end_idx = match xml[abs_start..].find(CLOSE) {
-            Some(e) => abs_start + e + CLOSE.len(),
-            None => break,
-        };
-        let chunk = match xml.get(abs_start..end_idx) {
-            Some(c) => c,
-            None => break,
-        };
-        pos = end_idx;
-
-        if let Some(name) = extract_tag_value(chunk, "Name") {
-            if !name.trim().is_empty() {
-                buckets.push(name.trim().to_string());
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let local = e.local_name();
+                let name = local.as_ref();
+                if bucket_depth == 0 {
+                    if name == "Bucket" {
+                        bucket_depth = 1;
+                        in_name = false;
+                        cur_name.clear();
+                    }
+                } else {
+                    bucket_depth += 1;
+                    if bucket_depth == 2 && name == "Name" {
+                        in_name = true;
+                        cur_name.clear();
+                    } else {
+                        in_name = false;
+                    }
+                }
             }
+            Ok(Event::Empty(e)) => {
+                if bucket_depth == 1 && e.local_name().as_ref() == "Name" {
+                    cur_name.clear();
+                }
+            }
+            Ok(Event::Text(t)) if in_name && bucket_depth == 2 => {
+                cur_name.push_str(&t.xml10_content());
+            }
+            Ok(Event::CData(c)) if in_name && bucket_depth == 2 => {
+                cur_name.push_str(&c);
+            }
+            Ok(Event::GeneralRef(r)) if in_name && bucket_depth == 2 => {
+                append_xml_general_ref(&mut cur_name, &r);
+            }
+            Ok(Event::End(e)) => {
+                let local = e.local_name();
+                let name = local.as_ref();
+                if bucket_depth > 0 {
+                    if bucket_depth == 2 {
+                        in_name = false;
+                        bucket_depth = 1;
+                    } else if bucket_depth == 1 && name == "Bucket" {
+                        bucket_depth = 0;
+                        in_name = false;
+                        let trimmed = cur_name.trim();
+                        if !trimmed.is_empty() {
+                            buckets.push(trimmed.to_string());
+                        }
+                    } else {
+                        bucket_depth = bucket_depth.saturating_sub(1);
+                    }
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
         }
     }
 
     Ok(buckets)
-}
-
-/// Finds the byte index of `<tag>` (or `</tag>` when `closing`) in `xml`
-/// without allocating. Returns (start_of_marker, end_of_marker).
-fn find_tag_marker(xml: &str, tag: &str, closing: bool) -> Option<(usize, usize)> {
-    let bytes = xml.as_bytes();
-    for (i, _) in xml.match_indices('<') {
-        let mut j = i + 1;
-        if closing {
-            if bytes.get(j) != Some(&b'/') {
-                continue;
-            }
-            j += 1;
-        }
-        if xml[j..].starts_with(tag) && bytes.get(j + tag.len()) == Some(&b'>') {
-            return Some((i, j + tag.len() + 1));
-        }
-    }
-    None
-}
-
-fn unescape_xml(s: &str) -> Cow<'_, str> {
-    if !s.contains('&') {
-        return Cow::Borrowed(s);
-    }
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(amp) = rest.find('&') {
-        out.push_str(&rest[..amp]);
-        rest = &rest[amp..];
-        let decoded = rest.find(';').and_then(|semi| {
-            let ent = &rest[1..semi];
-            let ch = match ent {
-                "amp" => Some('&'),
-                "lt" => Some('<'),
-                "gt" => Some('>'),
-                "quot" => Some('"'),
-                "apos" => Some('\''),
-                _ => ent.strip_prefix('#').and_then(|n| {
-                    let code = if let Some(hex) = n.strip_prefix('x').or_else(|| n.strip_prefix('X')) {
-                        u32::from_str_radix(hex, 16).ok()
-                    } else {
-                        n.parse::<u32>().ok()
-                    };
-                    code.and_then(char::from_u32)
-                }),
-            };
-            ch.map(|c| (c, semi + 1))
-        });
-        match decoded {
-            Some((c, consumed)) => {
-                out.push(c);
-                rest = &rest[consumed..];
-            }
-            None => {
-                out.push('&');
-                rest = &rest[1..];
-            }
-        }
-    }
-    out.push_str(rest);
-    Cow::Owned(out)
-}
-
-fn extract_tag_value<'a>(xml: &'a str, tag: &str) -> Option<Cow<'a, str>> {
-    let (_, start) = find_tag_marker(xml, tag, false)?;
-    let (end, _) = find_tag_marker(&xml[start..], tag, true)?;
-    Some(unescape_xml(&xml[start..start + end]))
 }
 
 #[cfg(test)]
@@ -2058,17 +2098,81 @@ pub(crate) mod tests {
             <Contents><Key>c.txt</Key><LastModified>not-a-date</LastModified><Size>1</Size></Contents>
             <Contents><Key>d.txt</Key><Size>1</Size></Contents>
         </ListBucketResult>"#;
-        let before = Utc::now().timestamp_millis();
         let recs = parse_list_objects_xml(xml, "b").unwrap();
-        let after = Utc::now().timestamp_millis();
 
         assert_eq!(recs[0].last_modified, 1_704_164_645_000);
         // +02:00 offset is normalised to UTC (two hours earlier).
         assert_eq!(recs[1].last_modified, 1_704_164_645_000 - 2 * 3_600_000);
-        // Malformed / missing tags fall back to "now".
+        // Malformed / missing tags fall back to UNIX_EPOCH (0) instead of fabricating Utc::now().
         for rec in &recs[2..] {
-            assert!(rec.last_modified >= before && rec.last_modified <= after);
+            assert_eq!(
+                rec.last_modified,
+                DateTime::<Utc>::UNIX_EPOCH.timestamp_millis()
+            );
+            assert_eq!(rec.last_modified, 0);
         }
+    }
+
+    #[test]
+    fn test_quick_xml_namespaces_attributes_cdata_comments_and_nested_scopes() {
+        let namespaced_objects_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <s3:ListBucketResult xmlns:s3="http://s3.amazonaws.com/doc/2006-03-01/" version="2">
+            <!-- <s3:Contents><s3:Key>commented_out.txt</s3:Key><s3:Size>999</s3:Size></s3:Contents> -->
+            <s3:IsTruncated attr="flag">true</s3:IsTruncated>
+            <s3:NextContinuationToken encoding="url"><![CDATA[token/with<special>&chars]]></s3:NextContinuationToken>
+            <s3:CommonPrefixes>
+                <s3:Prefix>sub/</s3:Prefix>
+                <s3:IsTruncated>false</s3:IsTruncated>
+                <s3:NextContinuationToken>wrong-nested-token</s3:NextContinuationToken>
+            </s3:CommonPrefixes>
+            <s3:Contents xmlns="http://s3.amazonaws.com/doc/2006-03-01/" id="item-1">
+                <s3:Owner>
+                    <s3:ID>owner-id</s3:ID>
+                    <s3:Key>nested-owner-key-must-be-ignored.txt</s3:Key>
+                    <s3:Size>999999</s3:Size>
+                </s3:Owner>
+                <s3:Key type="str"><![CDATA[folder/cdata </Key> & <Contents> name.bin]]></s3:Key>
+                <s3:Size unit="bytes">4096</s3:Size>
+                <s3:ETag>&quot;cdata-etag-1&quot;</s3:ETag>
+                <s3:LastModified>2026-03-29T12:00:00Z</s3:LastModified>
+            </s3:Contents>
+        </s3:ListBucketResult>"#;
+
+        let page = parse_list_objects_page_xml(namespaced_objects_xml, "b").unwrap();
+        assert_eq!(
+            page.next_continuation_token.as_deref(),
+            Some("token/with<special>&chars")
+        );
+        assert_eq!(page.objects.len(), 1);
+        assert_eq!(
+            page.objects[0].key,
+            "folder/cdata </Key> & <Contents> name.bin"
+        );
+        assert_eq!(page.objects[0].size_bytes, 4096);
+        assert_eq!(page.objects[0].etag, "cdata-etag-1");
+        assert_eq!(page.objects[0].last_modified, 1_774_785_600_000);
+
+        let namespaced_buckets_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <ns:ListAllMyBucketsResult xmlns:ns="http://s3.amazonaws.com/doc/2006-03-01/">
+            <!-- <ns:Bucket><ns:Name>commented_bucket</ns:Name></ns:Bucket> -->
+            <ns:Owner>
+                <ns:ID>owner-1</ns:ID>
+                <ns:Name>owner_name_outside_bucket</ns:Name>
+            </ns:Owner>
+            <ns:Buckets>
+                <ns:Bucket region="us-east-1">
+                    <ns:Metadata><ns:Name>nested_meta_name</ns:Name></ns:Metadata>
+                    <ns:Name><![CDATA[alpha_vault]]></ns:Name>
+                    <ns:CreationDate>2026-03-29T00:00:00Z</ns:CreationDate>
+                </ns:Bucket>
+                <ns:Bucket id="2">
+                    <ns:Name>beta_vault</ns:Name>
+                </ns:Bucket>
+            </ns:Buckets>
+        </ns:ListAllMyBucketsResult>"#;
+
+        let buckets = parse_list_buckets_xml(namespaced_buckets_xml).unwrap();
+        assert_eq!(buckets, vec!["alpha_vault", "beta_vault"]);
     }
 
     #[test]
@@ -3262,7 +3366,7 @@ pub(crate) mod tests {
         let h_https_imp = https_implicit.sign_request("GET", "/b/k", "", &[], &[], Some(fixed_dt));
         assert_eq!(h_https_def.get("authorization"), h_https_imp.get("authorization"));
 
-        // Cancelled client must abort put_object_advanced and delete_object immediately on transport error
+        // Cancelled client must abort all S3 operations immediately on transport error
         let dead_client = S3HttpClient::new(
             "http://127.0.0.1:1".to_string(),
             "ak".to_string(),
@@ -3275,6 +3379,26 @@ pub(crate) mod tests {
         assert_eq!(put_err, "Transfer cancelled");
         let del_err = dead_client.delete_object("b", "k").unwrap_err();
         assert_eq!(del_err, "Transfer cancelled");
+        assert_eq!(
+            dead_client.head_object("b", "k").unwrap_err(),
+            "Transfer cancelled"
+        );
+        assert_eq!(
+            dead_client.get_object("b", "k").unwrap_err(),
+            "Transfer cancelled"
+        );
+        assert_eq!(
+            dead_client.list_objects_page("b", None, 10).unwrap_err(),
+            "Transfer cancelled"
+        );
+        assert_eq!(
+            dead_client.list_buckets().unwrap_err(),
+            "Transfer cancelled"
+        );
+        assert_eq!(
+            dead_client.get_bucket_manifest("b").unwrap_err(),
+            "Transfer cancelled"
+        );
     }
 }
 

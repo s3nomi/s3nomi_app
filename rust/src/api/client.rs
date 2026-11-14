@@ -3053,6 +3053,10 @@ impl S3nomiSession {
             return Vec::new();
         }
 
+        if http_client.is_cancelled() {
+            return Vec::new();
+        }
+
         if let Ok(manifest_entries) = http_client.get_bucket_manifest(&target_bucket) {
             let mut by_key: std::collections::HashMap<String, crate::s3_client::ManifestEntry> =
                 std::collections::HashMap::with_capacity(manifest_entries.len());
@@ -3060,7 +3064,16 @@ impl S3nomiSession {
                 if entry.is_latest == Some(false) {
                     continue;
                 }
-                by_key.entry(entry.key.clone()).or_insert(entry);
+                match by_key.entry(entry.key.clone()) {
+                    std::collections::hash_map::Entry::Vacant(v) => {
+                        v.insert(entry);
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut o) => {
+                        if entry.is_latest == Some(true) && o.get().is_latest != Some(true) {
+                            o.insert(entry);
+                        }
+                    }
+                }
             }
 
             let mut updates = Vec::new();
@@ -3087,6 +3100,10 @@ impl S3nomiSession {
                 }
             }
             return updates;
+        }
+
+        if http_client.is_cancelled() {
+            return Vec::new();
         }
 
         Self::collect_datamap_updates_via_head(
@@ -4308,8 +4325,11 @@ impl S3nomiSession {
                     if rec.file_length > 0 {
                         existing.file_length = rec.file_length;
                     }
+                    let size_changed = existing.size_bytes != rec.size_bytes;
                     existing.size_bytes = rec.size_bytes;
-                    existing.last_modified_epoch_ms = rec.last_modified_epoch_ms;
+                    if rec.last_modified_epoch_ms > 0 || size_changed {
+                        existing.last_modified_epoch_ms = rec.last_modified_epoch_ms;
+                    }
                     now_committed = Self::is_committed_datamap(&existing.data_map);
                 } else {
                     if rec.data_map.is_empty() {
@@ -4451,8 +4471,11 @@ impl S3nomiSession {
                 if rec.file_length > 0 {
                     existing.file_length = rec.file_length;
                 }
+                let size_changed = existing.size_bytes != rec.size_bytes;
                 existing.size_bytes = rec.size_bytes;
-                existing.last_modified_epoch_ms = rec.last_modified_epoch_ms;
+                if rec.last_modified_epoch_ms > 0 || size_changed {
+                    existing.last_modified_epoch_ms = rec.last_modified_epoch_ms;
+                }
                 let now_committed = Self::is_committed_datamap(&existing.data_map);
                 if now_committed {
                     inner
@@ -12353,6 +12376,87 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
             bad_tenant_err.contains("Tenant name"),
             "Expected tenant validation error, got: {bad_tenant_err}"
         );
+    }
+
+    #[test]
+    fn test_missing_last_modified_preserves_existing_timestamp_and_manifest_prefers_is_latest_true() {
+        let mut cfg = sample_valid_config();
+        cfg.bucket = "bucket-ts".to_string();
+        let session = S3nomiSession::new(cfg);
+
+        session.add_object(ObjectMetadata {
+            key: "doc.bin".to_string(),
+            size_bytes: 128,
+            last_modified_epoch_ms: 1_700_000_005_000,
+            data_map: "spooled".to_string(),
+            batch_offset: 0,
+            file_length: 128,
+        });
+
+        // A ListObjectsV2 page without <LastModified> (0) and same size must NOT clobber 1_700_000_005_000
+        session.apply_object_page(vec![ObjectMetadata {
+            key: "doc.bin".to_string(),
+            size_bytes: 128,
+            last_modified_epoch_ms: 0,
+            data_map: "spooled".to_string(),
+            batch_offset: 0,
+            file_length: 128,
+        }]);
+        assert_eq!(
+            session.list_objects()[0].last_modified_epoch_ms,
+            1_700_000_005_000
+        );
+
+        // A snapshot without <LastModified> (0) and same size must also preserve 1_700_000_005_000
+        session.apply_gateway_snapshot(GatewaySnapshot {
+            buckets: vec!["bucket-ts".to_string()],
+            objects: vec![ObjectMetadata {
+                key: "doc.bin".to_string(),
+                size_bytes: 128,
+                last_modified_epoch_ms: 0,
+                data_map: "spooled".to_string(),
+                batch_offset: 0,
+                file_length: 128,
+            }],
+            objects_listed: true,
+            ..GatewaySnapshot::default()
+        });
+        assert_eq!(
+            session.list_objects()[0].last_modified_epoch_ms,
+            1_700_000_005_000
+        );
+
+        // Manifest returning an unflagged version before `is_latest: Some(true)` selects `is_latest: Some(true)`
+        let manifest_json = r#"[
+            {"key":"doc.bin","size":128,"etag":"\"e-old\"","datamap":"{\"chunks\":[\"old\"]}","batch_offset":1,"file_length":128,"is_latest":null},
+            {"key":"doc.bin","size":128,"etag":"\"e-new\"","datamap":"{\"chunks\":[\"latest\"]}","batch_offset":64,"file_length":128,"is_latest":true}
+        ]"#;
+        let (ep, _tx) = crate::s3_client::tests::spawn_mock_s3_server(vec![(
+            200,
+            vec![("content-type", "application/json")],
+            manifest_json.as_bytes().to_vec(),
+        )]);
+        let mut live_cfg = sample_valid_config();
+        live_cfg.endpoint = ep;
+        live_cfg.bucket = "bucket-ts".to_string();
+        session.update_config(live_cfg);
+        session.add_object(ObjectMetadata {
+            key: "doc.bin".to_string(),
+            size_bytes: 128,
+            last_modified_epoch_ms: 1_700_000_005_000,
+            data_map: "spooled".to_string(),
+            batch_offset: 0,
+            file_length: 128,
+        });
+
+        let updates = session.fetch_pending_datamaps();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].data_map, "autonomi://{\"chunks\":[\"latest\"]}");
+        assert_eq!(updates[0].batch_offset, 64);
+
+        // Cancelled session skips manifest/HEAD network calls immediately
+        session.cancel_active_transfers();
+        assert!(session.fetch_pending_datamaps().is_empty());
     }
 }
 
