@@ -114,18 +114,28 @@ fn emit_share_fn(code: &mut String, fn_name: &str, share: &[u8; 32]) {
 }
 
 fn collect_s3nomi_files(dir: &Path, base: &Path, list: &mut Vec<PathBuf>) {
+    let is_root = dir == base;
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                if name != "target" && name != ".git" {
+                let should_traverse = if is_root {
+                    matches!(name, "src" | "tests" | "benches")
+                } else {
+                    !matches!(
+                        name,
+                        "target" | ".git" | "patches" | "spool" | "s3nomi_inspection"
+                    )
+                };
+                if should_traverse {
                     collect_s3nomi_files(&path, base, list);
                 }
             } else if path.is_file() {
-                let is_rs = path.extension().and_then(|e| e.to_str()) == Some("rs");
-                let is_cargo = path.file_name().and_then(|n| n.to_str()) == Some("Cargo.toml");
-                if is_rs || is_cargo {
+                let is_rs = !is_root && path.extension().and_then(|e| e.to_str()) == Some("rs");
+                let is_root_cargo =
+                    is_root && path.file_name().and_then(|n| n.to_str()) == Some("Cargo.toml");
+                if is_rs || is_root_cargo {
                     list.push(path);
                 }
             }

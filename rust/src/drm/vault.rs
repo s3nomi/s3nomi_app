@@ -198,6 +198,20 @@ mod tests {
         );
         for entry in &list {
             assert!(
+                !entry.path.starts_with("patches/")
+                    && !entry.path.starts_with("s3nomi_inspection/"),
+                "Vault must not embed third-party patch or subcrate files: {}",
+                entry.path
+            );
+            assert!(
+                entry.path == "Cargo.toml"
+                    || entry.path.starts_with("src/")
+                    || entry.path.starts_with("tests/")
+                    || entry.path.starts_with("benches/"),
+                "Unexpected vault file path outside s3nomi source directories: {}",
+                entry.path
+            );
+            assert!(
                 !entry.summary.to_ascii_lowercase().contains("sqlite"),
                 "Vault file summary for {} must not reference legacy SQLite: {}",
                 entry.path,
@@ -218,6 +232,10 @@ mod tests {
         let normalized_content =
             decrypt_vault_file("  /src/lib.rs  ").expect("Failed to decrypt /src/lib.rs");
         assert_eq!(&*content, &*normalized_content);
+
+        let lib_basename_content =
+            decrypt_vault_file("lib.rs").expect("Failed to decrypt unique basename lib.rs");
+        assert_eq!(&*content, &*lib_basename_content);
 
         let basename_content =
             decrypt_vault_file("gateway.rs").expect("Failed to decrypt unique basename gateway.rs");

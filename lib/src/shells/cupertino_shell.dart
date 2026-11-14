@@ -298,7 +298,7 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
           child: CupertinoButton(
             key: const Key('dropdown_bucket'),
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            minimumSize: const Size(48, 36),
+            minimumSize: const Size(48, 48),
             onPressed: () {
               showCupertinoModalPopup<String>(
                 context: homeContext,

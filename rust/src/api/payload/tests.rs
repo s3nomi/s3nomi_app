@@ -764,7 +764,8 @@ fn test_inspection_256kib_window_container_extraction_and_magic_headers() {
         b"SQLite format 3\0",
         b"OggS\x00\x02\x00\x00\x00\x00",
         b"fLaC\x00\x00\x00\x22\x10\x00",
-        &[0x1A, 0x45, 0xDF, 0xA3, 0x93, 0x42, 0x82, 0x88, b'm', b'a'],
+        b"\x1A\x45\xDF\xA3\x93\x42\x82\x88matroska",
+        b"\x1A\x45\xDF\xA3\x93\x42\x82\x84webm",
         b"\x00\x00\x00\x0cJXL\x20\x0d\x0a\x87\x0a",
     ];
     for magic in extra_magics {
@@ -777,4 +778,143 @@ fn test_inspection_256kib_window_container_extraction_and_magic_headers() {
             &magic[..magic.len().min(8)]
         );
     }
+}
+
+#[test]
+fn test_shared_s3nomi_inspection_container_bypass_and_detector_parity() {
+    let high_entropy_block: Vec<u8> = (0..4096usize)
+        .map(|i| ((i.wrapping_mul(197).wrapping_add(53)) & 0xFF) as u8)
+        .collect();
+
+    // 1. RAR4 0-byte encrypted file entry followed by unencrypted high-entropy file entry must be rejected,
+    //    while RAR4 with an encrypted file entry of high-entropy ciphertext is accepted.
+    let build_rar4_file_block = |encrypted: bool, pack_data: &[u8]| -> Vec<u8> {
+        let flags: u16 = 0x8000 | if encrypted { 0x0004 } else { 0x0000 };
+        let head_size: u16 = 32 + 5; // 7 base + 25 file header fields + 5-byte filename
+        let mut blk = Vec::new();
+        blk.extend_from_slice(&[0x00, 0x00]); // HEAD_CRC
+        blk.push(0x74); // HEAD_TYPE = FILE_HEAD
+        blk.extend_from_slice(&flags.to_le_bytes());
+        blk.extend_from_slice(&head_size.to_le_bytes());
+        blk.extend_from_slice(&(pack_data.len() as u32).to_le_bytes()); // PACK_SIZE
+        blk.extend_from_slice(&(pack_data.len() as u32).to_le_bytes()); // UNP_SIZE
+        blk.push(0); // HOST_OS
+        blk.extend_from_slice(&[0u8; 4]); // FILE_CRC
+        blk.extend_from_slice(&[0u8; 4]); // FTIME
+        blk.push(29); // UNP_VER
+        blk.push(0x30); // METHOD
+        blk.extend_from_slice(&5u16.to_le_bytes()); // NAME_SIZE = 5
+        blk.extend_from_slice(&[0u8; 4]); // ATTR
+        blk.extend_from_slice(b"a.bin");
+        blk.extend_from_slice(pack_data);
+        blk
+    };
+
+    let rar4_header_prefix: &[u8] = &[
+        0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00, // RAR4 magic (7 bytes)
+        0xCF, 0x90, 0x73, 0x00, 0x00, 0x0D, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // Archive header (13 bytes)
+    ];
+
+    let mut rar4_mixed_bypass = rar4_header_prefix.to_vec();
+    rar4_mixed_bypass.extend_from_slice(&build_rar4_file_block(true, &[])); // 0-byte encrypted decoy
+    rar4_mixed_bypass.extend_from_slice(&build_rar4_file_block(false, &high_entropy_block)); // unencrypted payload
+    let p_rar4_bypass = S3nomiPayload::new(rar4_mixed_bypass);
+    assert!(
+        !p_rar4_bypass.is_entropy_valid(),
+        "RAR4 starting with 0-byte encrypted decoy + unencrypted file entry must be rejected"
+    );
+
+    let mut rar4_valid_enc = rar4_header_prefix.to_vec();
+    rar4_valid_enc.extend_from_slice(&build_rar4_file_block(true, &[]));
+    rar4_valid_enc.extend_from_slice(&build_rar4_file_block(true, &high_entropy_block));
+    let p_rar4_enc = S3nomiPayload::new(rar4_valid_enc);
+    assert!(
+        p_rar4_enc.is_entropy_valid(),
+        "RAR4 with all file entries encrypted must pass inspection"
+    );
+
+    // 2. Unencrypted OLE2 Compound Document with spoofed "EncryptionInfo" in body content must be rejected.
+    let mut spoofed_ole2 = vec![0u8; 2048];
+    spoofed_ole2[..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+    spoofed_ole2[512..512 + 14].copy_from_slice(b"EncryptionInfo");
+    spoofed_ole2.extend_from_slice(&high_entropy_block);
+    let p_spoofed_ole2 = S3nomiPayload::new(spoofed_ole2);
+    assert!(
+        !p_spoofed_ole2.is_entropy_valid(),
+        "Unencrypted OLE2 document with spoofed EncryptionInfo substring must be rejected"
+    );
+
+    // 3. Unencrypted ODF ZIP archive with spoofed "EncryptedData" in body must be rejected.
+    let mut spoofed_odf = vec![
+        0x50, 0x4B, 0x03, 0x04, // Local file header signature
+        0x14, 0x00, // Version
+        0x00, 0x00, // Flags = 0 (unencrypted)
+        0x00, 0x00, // Method = 0 (stored)
+        0x00, 0x00, 0x00, 0x00, // Mod time/date
+        0x00, 0x00, 0x00, 0x00, // CRC32
+        0x27, 0x00, 0x00, 0x00, // Comp size = 39
+        0x27, 0x00, 0x00, 0x00, // Uncomp size = 39
+        0x08, 0x00, 0x00, 0x00, // Name len = 8 ("mimetype"), extra = 0
+    ];
+    spoofed_odf.extend_from_slice(b"mimetypeapplication/vnd.oasis.opendocument.text");
+    spoofed_odf.extend_from_slice(b"EncryptedData");
+    spoofed_odf.extend_from_slice(&high_entropy_block);
+    let p_spoofed_odf = S3nomiPayload::new(spoofed_odf);
+    assert!(
+        !p_spoofed_odf.is_entropy_valid(),
+        "Unencrypted ODF container with spoofed EncryptedData marker must be rejected"
+    );
+
+    // 4. Unencrypted DER PKCS#7 signedData containing spoofed CMS envelopedData OID in body must be rejected,
+    //    whereas a genuine DER CMS envelopedData container is accepted.
+    let mut spoofed_cms = vec![
+        0x30, 0x82, 0x10, 0x20, // SEQUENCE
+        0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02, // signedData OID (.2)
+        0xA0, 0x82, 0x10, 0x11, // [0] EXPLICIT
+    ];
+    // Spoof envelopedData OID (.3) inside body
+    spoofed_cms.extend_from_slice(&[
+        0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x03,
+    ]);
+    spoofed_cms.extend_from_slice(&high_entropy_block);
+    let p_spoofed_cms = S3nomiPayload::new(spoofed_cms);
+    assert!(
+        !p_spoofed_cms.is_entropy_valid(),
+        "Unencrypted PKCS#7 signedData with spoofed envelopedData OID must be rejected"
+    );
+
+    // Genuine DER CMS envelopedData with encryptedContent [0] IMPLICIT OCTET STRING
+    let ct_len = high_entropy_block.len() as u16;
+    let mut valid_cms = vec![
+        0x30, 0x82, 0x10, 0x20, // ContentInfo SEQUENCE
+        0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x03, // envelopedData OID (.3)
+        0xA0, 0x82, 0x10, 0x11, // [0] EXPLICIT
+        0x30, 0x82, 0x10, 0x0D, // EnvelopedData SEQUENCE
+        0x02, 0x01, 0x00, // version = 0
+        0x31, 0x02, 0x30, 0x00, // recipientInfos SET
+        0x30, 0x82, 0x10, 0x02, // encryptedContentInfo SEQUENCE
+        0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x01, // data OID
+        0x30, 0x0B, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2A, // AlgId
+        0x80, 0x82, // [0] IMPLICIT encryptedContent (2-byte length)
+    ];
+    valid_cms.extend_from_slice(&ct_len.to_be_bytes());
+    valid_cms.extend_from_slice(&high_entropy_block);
+    let p_valid_cms = S3nomiPayload::new(valid_cms);
+    assert!(
+        p_valid_cms.is_entropy_valid(),
+        "Valid DER CMS envelopedData container must pass inspection"
+    );
+
+    // 5. Unencrypted DjVu document (> 16 bytes with high-entropy body) must be detected and rejected.
+    let mut djvu = b"AT&TFORM\x00\x00\x10\x04DJVU".to_vec();
+    djvu.extend_from_slice(&high_entropy_block);
+    assert_eq!(
+        detect_unencrypted_format_slice(&djvu, 8.0, 7.9),
+        Some("image/vnd.djvu")
+    );
+    let p_djvu = S3nomiPayload::new(djvu);
+    assert!(
+        !p_djvu.is_entropy_valid(),
+        "Unencrypted DjVu document with high-entropy body must be rejected"
+    );
 }
