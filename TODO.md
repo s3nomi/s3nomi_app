@@ -569,12 +569,12 @@ This document tracks all remaining bugs, `s3nomi` server alignment fixes, securi
   - **Impact:** Updating payload entropy inspection rules requires synchronized edits across 2 repositories, risking silent client/gateway divergence.
   - **Fix:** Share the payload entropy/magic-header inspection logic via a common crate between `s3nomi` and `s3nomi_app`.
 
-- [ ] **16.3: Non-Virtualized Object/Folder List Rendering & Artificial `Future.delayed` Latency in `StorageExplorerView` (`lib/src/views/bucket_explorer_view.dart:580-609, 634, 3187-3355`)**
+- [x] **16.3: Non-Virtualized Object/Folder List Rendering & Artificial `Future.delayed` Latency in `StorageExplorerView` (`lib/src/views/bucket_explorer_view.dart:580-609, 634, 3187-3355`)** *(Resolved)*
   - **Root Cause:**
     1. `StorageExplorerView.build` (`bucket_explorer_view.dart:3187-3355`) renders all subfolders and files inside a `SingleChildScrollView` + `Column` using eager `for` loops (`lines 3337-3346`) instead of a lazy virtualized `CustomScrollView` / `SliverList.builder` (`ListView.builder`).
     2. `_startSyncFolderUpload` (`bucket_explorer_view.dart:580-609, 634`) runs a fake 50 ms periodic progress timer (`+0.06`, `+0.03`, `+0.015`, `+0.004` capped at `0.92`) and injects `await Future.delayed(const Duration(milliseconds: 350))` before `uploadObject` plus `180ms` afterward.
   - **Impact:** Buckets with thousands of objects instantiate thousands of widget subtrees on every `setState`, causing severe UI frame drops, and creating a new folder incurs 530 ms of artificial sleep latency with simulated progress.
-  - **Fix:** Replace `SingleChildScrollView` + `Column` in `StorageExplorerView` with a virtualized `CustomScrollView` + `SliverList.builder`, and remove the fake progress timer and `Future.delayed` sleeps from `_startSyncFolderUpload`.
+  - **Resolution:** Replaced `SingleChildScrollView` + `Column` in `StorageExplorerView.build` with a virtualized `CustomScrollView` + `SliverList.builder` (with `ValueKey` + `findChildIndexCallback` index remapping for subfolders and files); removed the fake 50 ms periodic progress timer and the 350 ms + 180 ms `Future.delayed` sleeps from `_startSyncFolderUpload` (along with checking bucket-wide folder existence, overlapping downloads, and the `bool` return value of `session.createFolder`); and added widget regression coverage in `test/folder_sync_progress_test.dart`.
 
 - [ ] **16.4: Monolithic God-Files, 3-Way Shell Duplication, Inverted Test Helper Shims, and Stray Root Scratch File (`rust/src/api/client.rs`, `rust/src/s3_client.rs`, `lib/src/views/bucket_explorer_view.dart`, `lib/src/shells/*.dart`, `test/test_helpers/*.dart`, `nots`)**
   - **Root Cause:**

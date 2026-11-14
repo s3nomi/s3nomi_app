@@ -188,7 +188,7 @@ void main() {
 
       expect(find.byKey(const Key('tile_uploading_folder_alpha-only/')), findsOneWidget);
 
-      // Switch active bucket mid-flight before the 350ms delay completes
+      // Switch active bucket mid-flight before the upload completes
       session.selectBucket(name: 'beta-vault');
 
       await tester.pump(const Duration(milliseconds: 400));
@@ -197,5 +197,81 @@ void main() {
       expect(find.byKey(const Key('tile_uploading_folder_alpha-only/')), findsNothing);
       expect(session.listObjects().any((o) => o.key == 'alpha-only/'), isFalse);
     });
+
+    testWidgets(
+      'StorageExplorerView lazily virtualizes large subfolder and object lists via CustomScrollView + SliverList.builder',
+      (tester) async {
+        final session = S3NomiSession(
+          config: const ConnectionConfig(
+            endpoint: '',
+            tenant: 'default',
+            bucket: 'virtualized-vault',
+            accessKey: '',
+            secretKey: '',
+            passphrase: 'VirtualizedPass!2026',
+          ),
+        );
+        final seeded = <ObjectMetadata>[
+          for (int i = 0; i < 200; i++)
+            ObjectMetadata(
+              key: 'dir_${i.toString().padLeft(3, '0')}/',
+              sizeBytes: BigInt.zero,
+              lastModifiedEpochMs: 1700000000000 + i,
+              dataMap: 'spooled',
+              batchOffset: BigInt.zero,
+              fileLength: BigInt.zero,
+            ),
+          for (int i = 0; i < 300; i++)
+            ObjectMetadata(
+              key: 'file_${i.toString().padLeft(3, '0')}.bin',
+              sizeBytes: BigInt.from(1024 + i),
+              lastModifiedEpochMs: 1700000010000 + i,
+              dataMap: 'spooled',
+              batchOffset: BigInt.zero,
+              fileLength: BigInt.from(1024 + i),
+            ),
+        ];
+        session.addObjectsBatch(items: seeded, bucket: 'virtualized-vault');
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: StorageExplorerView(
+                session: session,
+                onInspectDurability: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final scrollViewFinder = find.byKey(const Key('view_bucket_explorer'));
+        expect(scrollViewFinder, findsOneWidget);
+        expect(tester.widget(scrollViewFinder), isA<CustomScrollView>());
+        expect(find.byType(SliverList, skipOffstage: false), findsNWidgets(2));
+
+        // First folder tile is mounted, while distant folder/file tiles are lazily unbuilt
+        expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
+        expect(find.byKey(const Key('tile_folder_199')), findsNothing);
+        expect(find.byKey(const Key('tile_object_299')), findsNothing);
+        expect(find.byType(ListTile).evaluate().length, lessThan(40));
+
+        // Scroll to the bottom of the 500-item list and verify distant tiles build on demand
+        final scrollableFinder = find.descendant(
+          of: scrollViewFinder,
+          matching: find.byType(Scrollable),
+        );
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('tile_object_299')),
+          600.0,
+          scrollable: scrollableFinder,
+          maxScrolls: 100,
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('tile_object_299')), findsOneWidget);
+        expect(find.byKey(const Key('tile_folder_0')), findsNothing);
+      },
+    );
   });
 }

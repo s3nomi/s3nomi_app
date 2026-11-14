@@ -752,8 +752,16 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     final cleanPath = fullPath.endsWith('/') ? fullPath : '$fullPath/';
     if (cleanPath.trim().isEmpty) return;
 
+    final cleanNormalized = cleanPath.replaceAll(RegExp(r'^/+'), '');
+    final initialBucket = widget.session.currentBucket();
+    final alreadyExistsInBucket = widget.session
+        .listObjects(bucket: initialBucket)
+        .any((o) => o.key == cleanNormalized || o.key.startsWith(cleanNormalized));
+
     if (_subfolders.contains(cleanPath) ||
+        alreadyExistsInBucket ||
         _hasOverlappingUpload(cleanPath) ||
+        _hasOverlappingDownload(cleanPath) ||
         _hasOverlappingDelete(cleanPath)) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -763,35 +771,17 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       return;
     }
 
-    final initialBucket = widget.session.currentBucket();
     final item = UploadingFolderItem(key: cleanPath);
     setState(() {
       _uploadingFolders.add(item);
     });
 
-    item.timer = Timer.periodic(const Duration(milliseconds: 50), (timer) {
-      if (!mounted) {
-        timer.cancel();
-        return;
-      }
-      setState(() {
-        if (item.progress < 0.50) {
-          item.progress += 0.06;
-        } else if (item.progress < 0.75) {
-          item.progress += 0.03;
-        } else if (item.progress < 0.88) {
-          item.progress += 0.015;
-        } else if (item.progress < 0.92) {
-          item.progress += 0.004;
-        }
-      });
-    });
-
     try {
-      await Future.delayed(const Duration(milliseconds: 350));
+      final created = await widget.session.createFolder(
+        folderPath: cleanPath,
+        bucket: initialBucket,
+      );
       if (!mounted || widget.session.currentBucket() != initialBucket) {
-        item.timer?.cancel();
-        item.timer = null;
         if (mounted) {
           setState(() {
             _uploadingFolders.remove(item);
@@ -799,13 +789,17 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         }
         return;
       }
+      if (!created) {
+        setState(() {
+          _uploadingFolders.remove(item);
+        });
+        _loadStateFromRust(syncGateway: false);
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(content: Text(context.l10n.folderAlreadyExistsSnackbar)),
+        );
+        return;
+      }
 
-      await widget.session.createFolder(
-        folderPath: cleanPath,
-        bucket: initialBucket,
-      );
-
-      final cleanNormalized = cleanPath.replaceAll(RegExp(r'^/+'), '');
       final meta = widget.session
           .listObjects(bucket: initialBucket)
           .firstWhere(
@@ -822,10 +816,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             ),
           );
 
-      item.timer?.cancel();
-      item.timer = null;
-
-      if (mounted && widget.session.currentBucket() == initialBucket) {
+      if (mounted) {
         final l10n = context.l10n;
         setState(() {
           item.progress = 1.0;
@@ -833,14 +824,6 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
               ? l10n.folderSpooledStatus
               : l10n.datamapConfirmedStatus(meta.dataMap);
           item.resultMeta = meta;
-        });
-      }
-
-      await Future.delayed(const Duration(milliseconds: 180));
-
-      if (mounted) {
-        final l10n = context.l10n;
-        setState(() {
           _uploadingFolders.remove(item);
         });
         _loadStateFromRust();
@@ -854,8 +837,6 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         }
       }
     } catch (e) {
-      item.timer?.cancel();
-      item.timer = null;
       if (mounted) {
         final l10n = context.l10n;
         setState(() {
@@ -3825,207 +3806,307 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
               Expanded(
                 child: LayoutBuilder(
                   builder: (context, viewportConstraints) {
-                    final minContentHeight = (viewportConstraints.maxHeight - 108).clamp(0.0, double.infinity);
-                    return SingleChildScrollView(
-                      key: const Key('view_bucket_explorer'),
-                      padding: const EdgeInsets.fromLTRB(24, 8, 24, 100),
-                      child: Center(
-                        child: ConstrainedBox(
-                          constraints: BoxConstraints(
-                            maxWidth: isDesktop ? 1000 : 700,
-                            minHeight: minContentHeight,
-                          ),
-                          child: Builder(
-                          builder: (context) {
-                              final l10n = context.l10n;
-                              final uploadingKeySet = _uploadingFolders.map((u) => u.key).toSet();
-                              final downloadingKeySet = _downloadingFolders.map((d) => d.key).toSet();
-                              final deletingKeySet = _deletingFolders.map((d) => d.key).toSet();
-                              final visibleScanningFolders = _scanningFolders
-                                  .where((k) => _isDirectChildFolder(k, _currentPrefix))
-                                  .map((k) {
-                                    final rel = k.substring(_currentPrefix.length);
-                                    return rel.endsWith('/') ? rel.substring(0, rel.length - 1) : rel;
-                                  })
-                                  .toList();
-                              final visibleUploadingFolders = _uploadingFolders
-                                  .where((u) => _isDirectChildFolder(u.key, _currentPrefix))
-                                  .toList();
-                              final visibleDownloadingFolders = _downloadingFolders
-                                  .where((d) => _isDirectChildFolder(d.key, _currentPrefix) || d.key == _currentPrefix)
-                                  .toList();
-                              final visibleDeletingFolders = _deletingFolders
-                                  .where((d) => _isDirectChildFolder(d.key, _currentPrefix) || d.key == _currentPrefix)
-                                  .toList();
-                              final visibleSubfolders = _subfolders
-                                  .where(
-                                    (f) =>
-                                        !uploadingKeySet.contains(f) &&
-                                        !downloadingKeySet.contains(f) &&
-                                        !deletingKeySet.contains(f),
-                                  )
-                                  .toList();
-                              final directChildDownloadingCount = _downloadingFolders
-                                  .where((d) => _isDirectChildFolder(d.key, _currentPrefix))
-                                  .length;
-                              final directChildDeletingCount = _deletingFolders
-                                  .where((d) => _isDirectChildFolder(d.key, _currentPrefix))
-                                  .length;
-                              final totalFolderCount = visibleSubfolders.length +
-                                  visibleUploadingFolders.length +
-                                  directChildDownloadingCount +
-                                  directChildDeletingCount;
+                    final maxContentWidth = isDesktop ? 1000.0 : 700.0;
+                    final availableWidth = viewportConstraints.maxWidth.isFinite
+                        ? (viewportConstraints.maxWidth - 48.0).clamp(0.0, double.infinity)
+                        : maxContentWidth;
+                    final extraHorizontal =
+                        (availableWidth - maxContentWidth).clamp(0.0, double.infinity);
+                    final horizontalPadding = 24.0 + extraHorizontal / 2.0;
 
-                              return Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  Semantics(
-                                    header: true,
-                                    child: Row(
-                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                      children: [
-                                        Expanded(
-                                          child: Text(
-                                            _currentPrefix.isEmpty
-                                                ? l10n.rootContentsHeader(
-                                                    _selectedBucket,
-                                                    totalFolderCount,
-                                                    _files.length,
-                                                  )
-                                                : l10n.prefixContentsHeader(
-                                                    _selectedBucket,
-                                                    _currentPrefix,
-                                                    totalFolderCount,
-                                                    _files.length,
-                                                  ),
-                                            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                    final l10n = context.l10n;
+                    final uploadingKeySet = _uploadingFolders.map((u) => u.key).toSet();
+                    final downloadingKeySet = _downloadingFolders.map((d) => d.key).toSet();
+                    final deletingKeySet = _deletingFolders.map((d) => d.key).toSet();
+                    final visibleScanningFolders = _scanningFolders
+                        .where((k) => _isDirectChildFolder(k, _currentPrefix))
+                        .map((k) {
+                          final rel = k.substring(_currentPrefix.length);
+                          return rel.endsWith('/') ? rel.substring(0, rel.length - 1) : rel;
+                        })
+                        .toList();
+                    final visibleUploadingFolders = _uploadingFolders
+                        .where((u) => _isDirectChildFolder(u.key, _currentPrefix))
+                        .toList();
+                    final visibleDownloadingFolders = _downloadingFolders
+                        .where((d) =>
+                            _isDirectChildFolder(d.key, _currentPrefix) ||
+                            d.key == _currentPrefix)
+                        .toList();
+                    final visibleDeletingFolders = _deletingFolders
+                        .where((d) =>
+                            _isDirectChildFolder(d.key, _currentPrefix) ||
+                            d.key == _currentPrefix)
+                        .toList();
+                    final visibleSubfolders = _subfolders
+                        .where(
+                          (f) =>
+                              !uploadingKeySet.contains(f) &&
+                              !downloadingKeySet.contains(f) &&
+                              !deletingKeySet.contains(f),
+                        )
+                        .toList();
+                    final directChildDownloadingCount = _downloadingFolders
+                        .where((d) => _isDirectChildFolder(d.key, _currentPrefix))
+                        .length;
+                    final directChildDeletingCount = _deletingFolders
+                        .where((d) => _isDirectChildFolder(d.key, _currentPrefix))
+                        .length;
+                    final totalFolderCount = visibleSubfolders.length +
+                        visibleUploadingFolders.length +
+                        directChildDownloadingCount +
+                        directChildDeletingCount;
+
+                    final hasTransferTiles = visibleScanningFolders.isNotEmpty ||
+                        visibleUploadingFolders.isNotEmpty ||
+                        visibleDownloadingFolders.isNotEmpty ||
+                        visibleDeletingFolders.isNotEmpty;
+                    final hasFoldersOrTransferTiles =
+                        hasTransferTiles || visibleSubfolders.isNotEmpty;
+                    final isEmpty = !hasFoldersOrTransferTiles && _files.isEmpty;
+
+                    final subfolderIndexByKey = <String, int>{
+                      for (int i = 0; i < visibleSubfolders.length; i++)
+                        'subfolder_item_${visibleSubfolders[i]}': i,
+                    };
+                    final fileIndexByKey = <String, int>{
+                      for (int i = 0; i < _files.length; i++)
+                        'file_item_${_files[i].key}': i,
+                    };
+
+                    return CustomScrollView(
+                      key: const Key('view_bucket_explorer'),
+                      slivers: [
+                        SliverPadding(
+                          padding: EdgeInsets.fromLTRB(
+                            horizontalPadding,
+                            8,
+                            horizontalPadding,
+                            (visibleSubfolders.isEmpty && _files.isEmpty) ? 100 : 0,
+                          ),
+                          sliver: SliverToBoxAdapter(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Semantics(
+                                  header: true,
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          _currentPrefix.isEmpty
+                                              ? l10n.rootContentsHeader(
+                                                  _selectedBucket,
+                                                  totalFolderCount,
+                                                  _files.length,
+                                                )
+                                              : l10n.prefixContentsHeader(
+                                                  _selectedBucket,
+                                                  _currentPrefix,
+                                                  totalFolderCount,
+                                                  _files.length,
+                                                ),
+                                          style: const TextStyle(
+                                            fontSize: 18,
+                                            fontWeight: FontWeight.bold,
                                           ),
                                         ),
-                                        Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            _buildFastModeToggle(),
-                                            const SizedBox(width: 8),
-                                            _buildRefreshButton(),
-                                          ],
+                                      ),
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          _buildFastModeToggle(),
+                                          const SizedBox(width: 8),
+                                          _buildRefreshButton(),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const Divider(),
+                                if (_gatewaySyncError != null)
+                                  Builder(
+                                    builder: (errBannerCtx) {
+                                      final isDark =
+                                          Theme.of(errBannerCtx).brightness == Brightness.dark;
+                                      final errFg = isDark
+                                          ? Colors.redAccent.shade100
+                                          : Colors.red.shade900;
+                                      return Semantics(
+                                        liveRegion: true,
+                                        label:
+                                            l10n.gatewaySyncFailedMessage(_gatewaySyncError!),
+                                        child: Container(
+                                          key: const Key('banner_gateway_sync_error'),
+                                          margin: const EdgeInsets.only(bottom: 12),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 14,
+                                            vertical: 10,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: Colors.red.withAlpha(28),
+                                            borderRadius: BorderRadius.circular(8),
+                                            border: Border.all(color: errFg),
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              Icon(Icons.error_outline, color: errFg, size: 20),
+                                              const SizedBox(width: 10),
+                                              Expanded(
+                                                child: Text(
+                                                  l10n.gatewaySyncFailedMessage(
+                                                    _gatewaySyncError!,
+                                                  ),
+                                                  key: const Key('text_gateway_sync_error'),
+                                                  maxLines: 2,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: TextStyle(color: errFg, fontSize: 13),
+                                                ),
+                                              ),
+                                              TextButton(
+                                                key: const Key('btn_retry_gateway_sync'),
+                                                style: TextButton.styleFrom(
+                                                  minimumSize: const Size(48, 48),
+                                                ),
+                                                onPressed: () => _loadStateFromRust(
+                                                  syncGateway: true,
+                                                  showSyncErrorSnackBar: true,
+                                                ),
+                                                child: Text(l10n.retryUpper),
+                                              ),
+                                              IconButton(
+                                                key: const Key(
+                                                  'btn_dismiss_gateway_sync_error',
+                                                ),
+                                                constraints: const BoxConstraints(
+                                                  minWidth: 48,
+                                                  minHeight: 48,
+                                                ),
+                                                icon: Icon(
+                                                  Icons.close,
+                                                  size: 18,
+                                                  color: errFg,
+                                                ),
+                                                tooltip: l10n.dismissGatewaySyncErrorTooltip,
+                                                onPressed: () {
+                                                  setState(() {
+                                                    _gatewaySyncError = null;
+                                                  });
+                                                },
+                                              ),
+                                            ],
+                                          ),
                                         ),
-                                      ],
+                                      );
+                                    },
+                                  ),
+                                if (isEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.all(32.0),
+                                    child: Center(
+                                      child: Text(l10n.emptyFolderMessage),
                                     ),
                                   ),
-                                  const Divider(),
-                                  if (_gatewaySyncError != null)
-                                    Builder(
-                                      builder: (errBannerCtx) {
-                                        final isDark = Theme.of(errBannerCtx).brightness == Brightness.dark;
-                                        final errFg = isDark ? Colors.redAccent.shade100 : Colors.red.shade900;
-                                        return Semantics(
-                                          liveRegion: true,
-                                          label: l10n.gatewaySyncFailedMessage(_gatewaySyncError!),
-                                          child: Container(
-                                            key: const Key('banner_gateway_sync_error'),
-                                            margin: const EdgeInsets.only(bottom: 12),
-                                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                                            decoration: BoxDecoration(
-                                              color: Colors.red.withAlpha(28),
-                                              borderRadius: BorderRadius.circular(8),
-                                              border: Border.all(color: errFg),
-                                            ),
-                                            child: Row(
-                                              children: [
-                                                Icon(Icons.error_outline, color: errFg, size: 20),
-                                                const SizedBox(width: 10),
-                                                Expanded(
-                                                  child: Text(
-                                                    l10n.gatewaySyncFailedMessage(_gatewaySyncError!),
-                                                    key: const Key('text_gateway_sync_error'),
-                                                    maxLines: 2,
-                                                    overflow: TextOverflow.ellipsis,
-                                                    style: TextStyle(color: errFg, fontSize: 13),
-                                                  ),
-                                                ),
-                                                TextButton(
-                                                  key: const Key('btn_retry_gateway_sync'),
-                                                  style: TextButton.styleFrom(
-                                                    minimumSize: const Size(48, 48),
-                                                  ),
-                                                  onPressed: () => _loadStateFromRust(
-                                                    syncGateway: true,
-                                                    showSyncErrorSnackBar: true,
-                                                  ),
-                                                  child: Text(l10n.retryUpper),
-                                                ),
-                                                IconButton(
-                                                  key: const Key('btn_dismiss_gateway_sync_error'),
-                                                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                                                  icon: Icon(Icons.close, size: 18, color: errFg),
-                                                  tooltip: l10n.dismissGatewaySyncErrorTooltip,
-                                                  onPressed: () {
-                                                    setState(() {
-                                                      _gatewaySyncError = null;
-                                                    });
-                                                  },
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                        );
-                                      },
-                                    ),
-
-                                  if (visibleSubfolders.isEmpty &&
-                                      _files.isEmpty &&
-                                      visibleUploadingFolders.isEmpty &&
-                                      visibleDownloadingFolders.isEmpty &&
-                                      visibleDeletingFolders.isEmpty &&
-                                      visibleScanningFolders.isEmpty)
-                                    Padding(
-                                      padding: const EdgeInsets.all(32.0),
-                                      child: Center(
-                                        child: Text(l10n.emptyFolderMessage),
-                                      ),
-                                    )
-                                  else
-                                    Column(
-                                      children: [
-                                        for (final scanningName in visibleScanningFolders) ...[
-                                          _buildScanningFolderTile(scanningName),
-                                          const SizedBox(height: 6),
-                                        ],
-                                        for (int idx = 0; idx < visibleUploadingFolders.length; idx++) ...[
-                                          _buildUploadingFolderTile(
-                                            visibleUploadingFolders[idx],
-                                            indicatorKey: idx == 0
-                                                ? const Key('progress_sync_upload')
-                                                : Key('progress_sync_upload_${visibleUploadingFolders[idx].key}'),
-                                          ),
-                                          const SizedBox(height: 6),
-                                        ],
-                                        for (final downloading in visibleDownloadingFolders) ...[
-                                          _buildDownloadingFolderTile(downloading),
-                                          const SizedBox(height: 6),
-                                        ],
-                                        for (final deleting in visibleDeletingFolders) ...[
-                                          _buildDeletingFolderTile(deleting),
-                                          const SizedBox(height: 6),
-                                        ],
-                                        for (int idx = 0; idx < visibleSubfolders.length; idx++) ...[
-                                          if (idx > 0 || visibleUploadingFolders.isNotEmpty || visibleDownloadingFolders.isNotEmpty || visibleDeletingFolders.isNotEmpty || visibleScanningFolders.isNotEmpty) const Divider(height: 1),
-                                          _buildFolderTile(idx, visibleSubfolders[idx]),
-                                        ],
-                                        if ((visibleSubfolders.isNotEmpty || visibleUploadingFolders.isNotEmpty || visibleDownloadingFolders.isNotEmpty || visibleDeletingFolders.isNotEmpty || visibleScanningFolders.isNotEmpty) && _files.isNotEmpty)
-                                          const Divider(height: 8, thickness: 1),
-                                        for (int idx = 0; idx < _files.length; idx++) ...[
-                                          if (idx > 0 || visibleSubfolders.isNotEmpty || visibleUploadingFolders.isNotEmpty || visibleDownloadingFolders.isNotEmpty || visibleDeletingFolders.isNotEmpty || visibleScanningFolders.isNotEmpty) const Divider(height: 1),
-                                          _buildObjectTile(idx),
-                                        ],
-                                      ],
-                                    ),
+                                for (final scanningName in visibleScanningFolders) ...[
+                                  _buildScanningFolderTile(scanningName),
+                                  const SizedBox(height: 6),
                                 ],
-                              );
-                            },
+                                for (int idx = 0;
+                                    idx < visibleUploadingFolders.length;
+                                    idx++) ...[
+                                  _buildUploadingFolderTile(
+                                    visibleUploadingFolders[idx],
+                                    indicatorKey: idx == 0
+                                        ? const Key('progress_sync_upload')
+                                        : Key(
+                                            'progress_sync_upload_${visibleUploadingFolders[idx].key}',
+                                          ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                ],
+                                for (final downloading in visibleDownloadingFolders) ...[
+                                  _buildDownloadingFolderTile(downloading),
+                                  const SizedBox(height: 6),
+                                ],
+                                for (final deleting in visibleDeletingFolders) ...[
+                                  _buildDeletingFolderTile(deleting),
+                                  const SizedBox(height: 6),
+                                ],
+                              ],
+                            ),
                           ),
                         ),
-                      ),
+                        if (visibleSubfolders.isNotEmpty)
+                          SliverPadding(
+                            padding: EdgeInsets.fromLTRB(
+                              horizontalPadding,
+                              0,
+                              horizontalPadding,
+                              _files.isEmpty ? 100 : 0,
+                            ),
+                            sliver: SliverList.builder(
+                              itemCount: visibleSubfolders.length,
+                              findChildIndexCallback: (Key key) {
+                                if (key is ValueKey<String>) {
+                                  return subfolderIndexByKey[key.value];
+                                }
+                                return null;
+                              },
+                              itemBuilder: (context, idx) {
+                                final folder = visibleSubfolders[idx];
+                                final showDivider = idx > 0 || hasTransferTiles;
+                                return Column(
+                                  key: ValueKey<String>('subfolder_item_$folder'),
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    if (showDivider) const Divider(height: 1),
+                                    _buildFolderTile(idx, folder),
+                                  ],
+                                );
+                              },
+                            ),
+                          ),
+                        if (hasFoldersOrTransferTiles && _files.isNotEmpty)
+                          SliverPadding(
+                            padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
+                            sliver: const SliverToBoxAdapter(
+                              child: Divider(height: 8, thickness: 1),
+                            ),
+                          ),
+                        if (_files.isNotEmpty)
+                          SliverPadding(
+                            padding: EdgeInsets.fromLTRB(
+                              horizontalPadding,
+                              0,
+                              horizontalPadding,
+                              100,
+                            ),
+                            sliver: SliverList.builder(
+                              itemCount: _files.length,
+                              findChildIndexCallback: (Key key) {
+                                if (key is ValueKey<String>) {
+                                  return fileIndexByKey[key.value];
+                                }
+                                return null;
+                              },
+                              itemBuilder: (context, idx) {
+                                final item = _files[idx];
+                                final showDivider = idx > 0 || hasFoldersOrTransferTiles;
+                                return Column(
+                                  key: ValueKey<String>('file_item_${item.key}'),
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    if (showDivider) const Divider(height: 1),
+                                    _buildObjectTile(idx),
+                                  ],
+                                );
+                              },
+                            ),
+                          ),
+                      ],
                     );
                   },
                 ),
