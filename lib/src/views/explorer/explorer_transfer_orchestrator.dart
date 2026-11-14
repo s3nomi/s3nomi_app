@@ -676,116 +676,123 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           (!isTestEnv ? runDirectoryUploadIsolatePool : null);
       if (poolRunner != null) {
         final cfg = widget.session.getConfig();
-        final Uint8List? derivedVaultKey = widget.session.hasVaultKey()
-            ? Uint8List.fromList(widget.session.deriveVaultKey())
-            : null;
-        isolateRan = await poolRunner(
-          config: cfg,
-          bucket: initialBucket,
-          derivedVaultKey: derivedVaultKey,
-          filePaths: filePaths,
-          fileKeys: fileKeys,
-          emptyFolderKeys: emptyFolderKeys,
-          isFastMode: _fastMode,
-          maxUploadWorkers: _maxUploadWorkers,
-          registerCancel: _activeTransferCancels.add,
-          unregisterCancel: _activeTransferCancels.remove,
-          shouldAbort: () {
-            final abort = !mounted || widget.session.currentBucket() != initialBucket;
-            if (abort) {
-              widget.session.cancelActiveTransfers();
-            }
-            return abort;
-          },
-          onMessage: (msg, shutdownAll, decrementAndCheckDone) {
-            final type = msg['type'];
-            if (type == 'starting') {
-              final fileKey = msg['key'] as String;
-              final fileName = msg['fileName'] as String;
-              final fileSize = msg['fileSize'] as int? ?? 0;
-              final sizeStr = fileSize > 0 ? ' (${formatBytes(bytes: BigInt.from(fileSize))})' : '';
-              int statusSlash = fileKey.indexOf('/');
-              while (statusSlash != -1) {
-                final prefix = fileKey.substring(0, statusSlash + 1);
-                final item = folderItemMap[prefix];
-                if (item != null) {
-                  item.currentFileName = '$fileName$sizeStr';
-                  item.status = 'Uploading $fileName$sizeStr (${item.completedFiles}/${item.totalFiles})...';
-                }
-                statusSlash = fileKey.indexOf('/', statusSlash + 1);
+        Uint8List? derivedVaultKey;
+        if (widget.session.hasVaultKey()) {
+          final rawKey = widget.session.deriveVaultKey();
+          derivedVaultKey = Uint8List.fromList(rawKey);
+          rawKey.fillRange(0, rawKey.length, 0);
+        }
+        try {
+          isolateRan = await poolRunner(
+            config: cfg,
+            bucket: initialBucket,
+            derivedVaultKey: derivedVaultKey,
+            filePaths: filePaths,
+            fileKeys: fileKeys,
+            emptyFolderKeys: emptyFolderKeys,
+            isFastMode: _fastMode,
+            maxUploadWorkers: _maxUploadWorkers,
+            registerCancel: _activeTransferCancels.add,
+            unregisterCancel: _activeTransferCancels.remove,
+            shouldAbort: () {
+              final abort = !mounted || widget.session.currentBucket() != initialBucket;
+              if (abort) {
+                widget.session.cancelActiveTransfers();
               }
-              scheduleThrottledUiUpdate(includeRustSync: false);
-            } else if (type == 'success') {
-              final meta = parseWorkerSuccessMap(msg);
-              widget.session.addObjectsBatch(items: [meta], bucket: initialBucket);
-              scheduleThrottledUiUpdate(includeRustSync: true);
-            } else if (type == 'batch_success') {
-              final items = msg['items'];
-              if (items is List) {
-                final batch = <ObjectMetadata>[];
-                for (final item in items) {
-                  if (item is Map) {
-                    batch.add(parseWorkerSuccessMap(item));
+              return abort;
+            },
+            onMessage: (msg, shutdownAll, decrementAndCheckDone) {
+              final type = msg['type'];
+              if (type == 'starting') {
+                final fileKey = msg['key'] as String;
+                final fileName = msg['fileName'] as String;
+                final fileSize = msg['fileSize'] as int? ?? 0;
+                final sizeStr = fileSize > 0 ? ' (${formatBytes(bytes: BigInt.from(fileSize))})' : '';
+                int statusSlash = fileKey.indexOf('/');
+                while (statusSlash != -1) {
+                  final prefix = fileKey.substring(0, statusSlash + 1);
+                  final item = folderItemMap[prefix];
+                  if (item != null) {
+                    item.currentFileName = '$fileName$sizeStr';
+                    item.status = 'Uploading $fileName$sizeStr (${item.completedFiles}/${item.totalFiles})...';
                   }
+                  statusSlash = fileKey.indexOf('/', statusSlash + 1);
                 }
-                if (batch.isNotEmpty) {
-                  widget.session.addObjectsBatch(items: batch, bucket: initialBucket);
-                }
-              }
-              scheduleThrottledUiUpdate(includeRustSync: true);
-            } else if (type == 'file_error') {
-              final fileKey = msg['key'] as String;
-              final fileName = msg['fileName'] as String;
-              final errStr = msg['error'] as String;
-              lastError = errStr;
-              errorCount++;
-              updateFolderStatus(fileKey, 'Error on $fileName: $errStr');
-              scheduleThrottledUiUpdate(includeRustSync: false);
-            } else if (type == 'done') {
-              if (msg['lastError'] != null) {
-                lastError = msg['lastError'];
-              }
-              final createdEmpty = msg['createdEmptyFolders'];
-              if (createdEmpty is List && createdEmpty.isNotEmpty) {
-                final existingKeys = widget.session
-                    .listObjects(bucket: initialBucket)
-                    .map((o) => o.key)
-                    .toSet();
-                final emptyBatch = <ObjectMetadata>[];
-                for (final entry in createdEmpty) {
-                  if (entry is Map) {
-                    final folderKey = entry['key'] as String;
-                    if (existingKeys.add(folderKey)) {
-                      emptyBatch.add(
-                        ObjectMetadata(
-                          key: folderKey,
-                          sizeBytes: BigInt.from((entry['sizeBytes'] as int?) ?? 0),
-                          lastModifiedEpochMs: toPlatformInt64(((entry['lastModifiedEpochMs'] as num?) ?? 0).toInt()),
-                          dataMap: (entry['dataMap'] as String?) ?? 'spooled',
-                          batchOffset: BigInt.from((entry['batchOffset'] as int?) ?? 0),
-                          fileLength: BigInt.from((entry['fileLength'] as int?) ?? 0),
-                        ),
-                      );
+                scheduleThrottledUiUpdate(includeRustSync: false);
+              } else if (type == 'success') {
+                final meta = parseWorkerSuccessMap(msg);
+                widget.session.addObjectsBatch(items: [meta], bucket: initialBucket);
+                scheduleThrottledUiUpdate(includeRustSync: true);
+              } else if (type == 'batch_success') {
+                final items = msg['items'];
+                if (items is List) {
+                  final batch = <ObjectMetadata>[];
+                  for (final item in items) {
+                    if (item is Map) {
+                      batch.add(parseWorkerSuccessMap(item));
                     }
                   }
+                  if (batch.isNotEmpty) {
+                    widget.session.addObjectsBatch(items: batch, bucket: initialBucket);
+                  }
                 }
-                if (emptyBatch.isNotEmpty) {
-                  widget.session.addObjectsBatch(items: emptyBatch, bucket: initialBucket);
+                scheduleThrottledUiUpdate(includeRustSync: true);
+              } else if (type == 'file_error') {
+                final fileKey = msg['key'] as String;
+                final fileName = msg['fileName'] as String;
+                final errStr = msg['error'] as String;
+                lastError = errStr;
+                errorCount++;
+                updateFolderStatus(fileKey, 'Error on $fileName: $errStr');
+                scheduleThrottledUiUpdate(includeRustSync: false);
+              } else if (type == 'done') {
+                if (msg['lastError'] != null) {
+                  lastError = msg['lastError'];
+                }
+                final createdEmpty = msg['createdEmptyFolders'];
+                if (createdEmpty is List && createdEmpty.isNotEmpty) {
+                  final existingKeys = widget.session
+                      .listObjects(bucket: initialBucket)
+                      .map((o) => o.key)
+                      .toSet();
+                  final emptyBatch = <ObjectMetadata>[];
+                  for (final entry in createdEmpty) {
+                    if (entry is Map) {
+                      final folderKey = entry['key'] as String;
+                      if (existingKeys.add(folderKey)) {
+                        emptyBatch.add(
+                          ObjectMetadata(
+                            key: folderKey,
+                            sizeBytes: BigInt.from((entry['sizeBytes'] as int?) ?? 0),
+                            lastModifiedEpochMs: toPlatformInt64(((entry['lastModifiedEpochMs'] as num?) ?? 0).toInt()),
+                            dataMap: (entry['dataMap'] as String?) ?? 'spooled',
+                            batchOffset: BigInt.from((entry['batchOffset'] as int?) ?? 0),
+                            fileLength: BigInt.from((entry['fileLength'] as int?) ?? 0),
+                          ),
+                        );
+                      }
+                    }
+                  }
+                  if (emptyBatch.isNotEmpty) {
+                    widget.session.addObjectsBatch(items: emptyBatch, bucket: initialBucket);
+                  }
+                }
+                flushUiUpdate(syncRust: true);
+                if (decrementAndCheckDone()) {
+                  shutdownAll();
+                }
+              } else if (type == 'fatal_error') {
+                lastError = msg['error'];
+                flushUiUpdate(syncRust: true);
+                if (decrementAndCheckDone()) {
+                  shutdownAll();
                 }
               }
-              flushUiUpdate(syncRust: true);
-              if (decrementAndCheckDone()) {
-                shutdownAll();
-              }
-            } else if (type == 'fatal_error') {
-              lastError = msg['error'];
-              flushUiUpdate(syncRust: true);
-              if (decrementAndCheckDone()) {
-                shutdownAll();
-              }
-            }
-          },
-        );
+            },
+          );
+        } finally {
+          derivedVaultKey?.fillRange(0, derivedVaultKey.length, 0);
+        }
       }
 
       if (!isolateRan) {

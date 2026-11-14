@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
+import 'package:s3nomi_app/src/rust/api/payload.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/upload_dialog.dart';
@@ -73,6 +74,7 @@ void main() {
 
       final cfg = mockServer.config(passphrase: 'WorkerVaultPass!2026');
       final session = S3NomiSession(config: cfg);
+      addTearDown(session.dispose);
       final workerArgs = DirectoryUploadWorkerArgs(
         sendPort: receivePort.sendPort,
         endpoint: cfg.endpoint,
@@ -136,6 +138,7 @@ void main() {
 
       final cfg = mockServer.config(passphrase: 'WorkerVaultPass!2026');
       final session = S3NomiSession(config: cfg);
+      addTearDown(session.dispose);
       // 3 missing/unreadable files followed by 1 valid file
       final workerArgs = DirectoryUploadWorkerArgs(
         sendPort: receivePort.sendPort,
@@ -216,6 +219,7 @@ void main() {
 
       final cfg = mockServer.config(passphrase: 'WorkerVaultPass!2026');
       final session = S3NomiSession(config: cfg);
+      addTearDown(session.dispose);
       final workerArgs = DirectoryUploadWorkerArgs(
         sendPort: receivePort.sendPort,
         endpoint: cfg.endpoint,
@@ -274,6 +278,7 @@ void main() {
       final session = S3NomiSession(
         config: mockServer.config(passphrase: 'DialogTestPass!2026'),
       );
+      addTearDown(session.dispose);
 
       await tester.pumpWidget(
         MaterialApp(
@@ -407,6 +412,7 @@ void main() {
       final session = S3NomiSession(
         config: mockServer.config(passphrase: 'DialogTestPass!2026'),
       );
+      addTearDown(session.dispose);
       session.setFastMode(enabled: false);
       ObjectMetadata? uploadedItem;
       await tester.pumpWidget(
@@ -604,6 +610,7 @@ void main() {
           passphrase: 'DialogSessionPassphrase!2026',
         ),
       );
+      addTearDown(session.dispose);
 
       ObjectMetadata? uploadedItem;
       await tester.pumpWidget(
@@ -652,6 +659,7 @@ void main() {
       final downloaded = await tester.runAsync(
         () => session.downloadObjectToPayload(key: 'confidential_document.txt'),
       );
+      addTearDown(() => downloaded?.dispose());
       expect(
         String.fromCharCodes(downloaded!.intoBytes()),
         equals('This is plaintext company data that must never be sent in the clear.'),
@@ -660,6 +668,7 @@ void main() {
 
     test('S3NomiSession.addObject deduplicates re-uploaded keys and updates quota accurately', () {
       final session = S3NomiSession(config: mockServer.config());
+      addTearDown(session.dispose);
       session.addObject(
         item: ObjectMetadata(
           key: 'folder/report.txt',
@@ -689,6 +698,7 @@ void main() {
 
     test('S3NomiSession.addObjectsBatch upserts batches in a single FFI call and tracks quota and pending counts', () {
       final session = S3NomiSession(config: mockServer.config(bucket: 'batch-Bucket'));
+      addTearDown(session.dispose);
       session.applyGatewaySnapshot(
         snapshot: GatewaySnapshot(
           buckets: const ['batch-Bucket', 'secondary-bucket'],
@@ -810,6 +820,7 @@ void main() {
       final session = S3NomiSession(
         config: mockServer.config(passphrase: '   '),
       );
+      addTearDown(session.dispose);
       ObjectMetadata? uploadedItem;
 
       await tester.pumpWidget(
@@ -871,6 +882,7 @@ void main() {
       final parentSession = S3NomiSession(
         config: mockServer.config(passphrase: 'ParentMasterPassphrase!2026'),
       );
+      addTearDown(parentSession.dispose);
       expect(parentSession.hasVaultKey(), isTrue);
       final derivedVaultKey = Uint8List.fromList(parentSession.deriveVaultKey());
       expect(derivedVaultKey.length, equals(32));
@@ -924,6 +936,114 @@ void main() {
 
       final doneMsg = messages.firstWhere((m) => m['type'] == 'done');
       expect(doneMsg['uploadedCount'], equals(1));
+    });
+
+    test('runDirectoryUploadIsolatePool with 4 concurrent workers encrypts all slices with the vault key and round-trip decrypts every file', () async {
+      final tempDir = Directory.systemTemp.createTempSync('s3nomi_4worker_roundtrip_');
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final filePaths = <String>[];
+      final fileKeys = <String>[];
+      final expectedPlaintexts = <String, String>{};
+      for (int i = 0; i < 8; i++) {
+        final f = File('${tempDir.path}/shard_$i.txt');
+        final content = 'Worker shard #$i confidential payload content (worker=${i % 4})!';
+        f.writeAsStringSync(content);
+        final key = 'multi_worker_vault/shard_$i.txt';
+        filePaths.add(f.path);
+        fileKeys.add(key);
+        expectedPlaintexts[key] = content;
+      }
+
+      final parentSession = S3NomiSession(
+        config: mockServer.config(passphrase: 'FourWorkerPoolMasterKey!2026'),
+      );
+      addTearDown(parentSession.dispose);
+      final derivedVaultKey = Uint8List.fromList(parentSession.deriveVaultKey());
+      expect(derivedVaultKey.any((b) => b != 0), isTrue);
+
+      int totalSuccesses = 0;
+      final errors = <String>[];
+      final isolateRan = await runDirectoryUploadIsolatePool(
+        config: parentSession.getConfig(),
+        bucket: parentSession.currentBucket(),
+        derivedVaultKey: derivedVaultKey,
+        filePaths: filePaths,
+        fileKeys: fileKeys,
+        emptyFolderKeys: const ['multi_worker_vault/empty_marker/'],
+        isFastMode: true,
+        maxUploadWorkers: 4,
+        registerCancel: (_) {},
+        unregisterCancel: (_) {},
+        shouldAbort: () => false,
+        onMessage: (msg, shutdownAll, decrementAndCheckDone) {
+          final type = msg['type'];
+          if (type == 'success') {
+            totalSuccesses++;
+          } else if (type == 'batch_success') {
+            totalSuccesses += (msg['items'] as List).length;
+          } else if (type == 'file_error' || type == 'fatal_error') {
+            errors.add('${msg['error']}');
+          }
+          if (type == 'done' || type == 'fatal_error') {
+            if (decrementAndCheckDone()) {
+              shutdownAll();
+            }
+          }
+        },
+      );
+
+      expect(isolateRan, isTrue);
+      expect(errors, isEmpty);
+      expect(totalSuccesses, equals(8));
+      // Parent buffer is zeroized only after all 4 workers were spawned with their own copies
+      expect(derivedVaultKey.every((b) => b == 0), isTrue);
+
+      // Every file across all 4 workers (i % 4 == 0, 1, 2, 3) must decrypt with parentSession's vault key
+      final wrongSession = S3NomiSession(
+        config: mockServer.config(
+          bucket: parentSession.currentBucket(),
+          passphrase: 'WrongPassphrase!2026',
+          reset: false,
+        ),
+      );
+      addTearDown(wrongSession.dispose);
+
+      for (final entry in expectedPlaintexts.entries) {
+        final payload = await parentSession.downloadObjectToPayload(key: entry.key);
+        try {
+          expect(
+            String.fromCharCodes(payload.intoBytes()),
+            equals(entry.value),
+            reason: 'File ${entry.key} must round-trip decrypt with the real vault key',
+          );
+        } finally {
+          payload.dispose();
+        }
+
+        await expectLater(
+          wrongSession.downloadObjectToPayload(key: entry.key),
+          throwsA(anything),
+          reason: 'File ${entry.key} must fail authentication with a wrong passphrase',
+        );
+      }
+
+      // Verify S3NomiSession.withDerivedKey and setDerivedKey reject an all-zero 32-byte key
+      final zeroKeySession = S3NomiSession.withDerivedKey(
+        config: mockServer.config(
+          bucket: parentSession.currentBucket(),
+          passphrase: '',
+          reset: false,
+        ),
+        derivedKey: U8Array32(Uint8List(32)),
+      );
+      addTearDown(zeroKeySession.dispose);
+      expect(zeroKeySession.hasVaultKey(), isFalse);
+      expect(() => zeroKeySession.deriveVaultKey(), throwsA(anything));
     });
   });
 }

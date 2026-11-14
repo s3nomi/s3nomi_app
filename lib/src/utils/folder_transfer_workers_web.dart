@@ -97,6 +97,7 @@ Future<void> _runUploadWorkerSlice({
 }) async {
   Timer? flushTimer;
   Uint8List? workerKeyBytes;
+  S3NomiSession? session;
   try {
     if (!RustLib.instance.initialized) {
       await RustLib.init();
@@ -118,11 +119,16 @@ Future<void> _runUploadWorkerSlice({
       secretKey: secretKey,
       passphrase: '',
     );
-    final session = S3NomiSession.withDerivedKey(
+    session = S3NomiSession.withDerivedKey(
       config: config,
       derivedKey: U8Array32(workerKeyBytes),
     );
     workerKeyBytes.fillRange(0, workerKeyBytes.length, 0);
+    if (filePaths.isNotEmpty && !session.hasVaultKey()) {
+      throw StateError(
+        'Vault passphrase is required for zero-knowledge encryption/decryption',
+      );
+    }
     session.selectBucket(name: bucket);
     session.setFastMode(enabled: isFastMode);
 
@@ -290,6 +296,7 @@ Future<void> _runUploadWorkerSlice({
     });
   } finally {
     flushTimer?.cancel();
+    session?.dispose();
     workerKeyBytes?.fillRange(0, workerKeyBytes.length, 0);
     derivedKey?.fillRange(0, derivedKey.length, 0);
   }
@@ -358,7 +365,12 @@ Future<bool> runDirectoryUploadIsolatePool({
     derivedVaultKey?.fillRange(0, derivedVaultKey.length, 0);
     if (pendingWorkers > 0 && RustLib.instance.initialized) {
       try {
-        S3NomiSession(config: config).cancelActiveTransfers();
+        final cancelSession = S3NomiSession(config: config);
+        try {
+          cancelSession.cancelActiveTransfers();
+        } finally {
+          cancelSession.dispose();
+        }
       } catch (_) {}
     }
     if (!controller.isClosed) {

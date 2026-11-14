@@ -106,7 +106,10 @@ impl ZeroizeOnDrop for S3nomiSession {}
 
 impl S3nomiSessionInner {
     pub(super) fn has_vault_key_configured(&self) -> bool {
-        self.derived_key.is_some() || !self.config.passphrase.trim().is_empty()
+        self.derived_key
+            .as_ref()
+            .is_some_and(|k| k.iter().any(|&b| b != 0))
+            || !self.config.passphrase.trim().is_empty()
     }
 
     pub(super) fn effective_metrics_token(&self) -> Option<Zeroizing<String>> {
@@ -374,11 +377,16 @@ impl S3nomiSession {
     }
 
     /// Updates the session's pre-derived 256-bit vault encryption key in-place.
+    /// Rejects all-zero 32-byte keys (`[0u8; 32]`) so a zeroized buffer can never be installed.
     #[flutter_rust_bridge::frb(sync)]
     pub fn set_derived_key(&self, mut derived_key: [u8; 32]) {
         let mut inner = self.write_inner();
         inner.config.passphrase.zeroize();
-        inner.derived_key = Some(Zeroizing::new(derived_key));
+        if derived_key.iter().any(|&b| b != 0) {
+            inner.derived_key = Some(Zeroizing::new(derived_key));
+        } else {
+            inner.derived_key = None;
+        }
         derived_key.zeroize();
     }
 
@@ -392,7 +400,10 @@ impl S3nomiSession {
     #[cfg(test)]
     #[flutter_rust_bridge::frb(ignore)]
     pub(crate) fn is_derived_key_cached(&self) -> bool {
-        self.read_inner().derived_key.is_some()
+        self.read_inner()
+            .derived_key
+            .as_ref()
+            .is_some_and(|k| k.iter().any(|&b| b != 0))
     }
 
     /// Signals all in-flight S3 HTTP operations associated with this session (and its
@@ -419,7 +430,11 @@ impl S3nomiSession {
     pub fn derive_vault_key(&self) -> Result<[u8; 32], String> {
         let passphrase = {
             let inner = self.read_inner();
-            if let Some(key) = inner.derived_key.as_ref() {
+            if let Some(key) = inner
+                .derived_key
+                .as_ref()
+                .filter(|k| k.iter().any(|&b| b != 0))
+            {
                 return Ok(**key);
             }
             if inner.config.passphrase.trim().is_empty() {
@@ -435,7 +450,11 @@ impl S3nomiSession {
             crate::api::payload::S3nomiPayload::derive_key_from_passphrase(&passphrase),
         );
         let mut inner = self.write_inner();
-        if let Some(existing) = inner.derived_key.as_ref() {
+        if let Some(existing) = inner
+            .derived_key
+            .as_ref()
+            .filter(|k| k.iter().any(|&b| b != 0))
+        {
             return Ok(**existing);
         }
         if inner.config.passphrase.as_str() == passphrase.as_str() {

@@ -6246,6 +6246,29 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         assert!(session.has_vault_key());
         assert_eq!(session.derive_vault_key().unwrap(), second_key);
 
+        // Passing an all-zero 32-byte key ([0u8; 32]) to set_derived_key or with_derived_key
+        // must be rejected (clearing derived_key and passphrase so zero-key encryption cannot occur).
+        session.set_derived_key([0u8; 32]);
+        assert!(!session.has_vault_key());
+        assert!(!session.is_derived_key_cached());
+        assert!(session.derive_vault_key().is_err());
+
+        let zero_key_session = S3nomiSession::with_derived_key(
+            ConnectionConfig {
+                endpoint: "http://127.0.0.1:8080".into(),
+                tenant: "zero-key-tenant".into(),
+                bucket: "vault-zero".into(),
+                access_key: "AKIA_ZERO".into(),
+                secret_key: "SECRET_ZERO".into(),
+                passphrase: "ShouldAlsoBeZeroized".into(),
+            },
+            [0u8; 32],
+        );
+        assert_eq!(zero_key_session.get_config().passphrase, "");
+        assert!(!zero_key_session.has_vault_key());
+        assert!(!zero_key_session.is_derived_key_cached());
+        assert!(zero_key_session.derive_vault_key().is_err());
+
         // Changing tenant/endpoint/credentials with an empty passphrase must clear derived_key.
         let mut diff_tenant_cfg = keyed_session.get_config();
         diff_tenant_cfg.tenant = "other-tenant".into();

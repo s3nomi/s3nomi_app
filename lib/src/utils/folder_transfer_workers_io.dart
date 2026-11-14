@@ -71,6 +71,7 @@ DirectoryScanResult scanDirectoryWorker(DirectoryScanArgs args) {
 void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
   Timer? flushTimer;
   Uint8List? workerKeyBytes;
+  S3NomiSession? session;
   try {
     if (!RustLib.instance.initialized) {
       await RustLib.init();
@@ -93,11 +94,16 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
       secretKey: args.secretKey,
       passphrase: '',
     );
-    final session = S3NomiSession.withDerivedKey(
+    session = S3NomiSession.withDerivedKey(
       config: config,
       derivedKey: U8Array32(workerKeyBytes),
     );
     workerKeyBytes.fillRange(0, workerKeyBytes.length, 0);
+    if (args.filePaths.isNotEmpty && !session.hasVaultKey()) {
+      throw StateError(
+        'Vault passphrase is required for zero-knowledge encryption/decryption',
+      );
+    }
     session.selectBucket(name: args.bucket);
     session.setFastMode(enabled: args.isFastMode);
 
@@ -263,6 +269,7 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
     });
   } finally {
     flushTimer?.cancel();
+    session?.dispose();
     workerKeyBytes?.fillRange(0, workerKeyBytes.length, 0);
     args.derivedKey?.fillRange(0, args.derivedKey!.length, 0);
   }
@@ -318,7 +325,12 @@ Future<bool> runDirectoryUploadIsolatePool({
     derivedVaultKey?.fillRange(0, derivedVaultKey.length, 0);
     if (pendingWorkers > 0 && isolates.isNotEmpty && RustLib.instance.initialized) {
       try {
-        S3NomiSession(config: config).cancelActiveTransfers();
+        final cancelSession = S3NomiSession(config: config);
+        try {
+          cancelSession.cancelActiveTransfers();
+        } finally {
+          cancelSession.dispose();
+        }
       } catch (_) {}
     }
     receivePort.close();
@@ -355,6 +367,9 @@ Future<bool> runDirectoryUploadIsolatePool({
         slicePaths.add(filePaths[i]);
         sliceKeys.add(fileKeys[i]);
       }
+      final workerKeyCopy = derivedVaultKey != null
+          ? Uint8List.fromList(derivedVaultKey)
+          : null;
       final workerArgs = DirectoryUploadWorkerArgs(
         sendPort: receivePort.sendPort,
         endpoint: config.endpoint,
@@ -362,18 +377,21 @@ Future<bool> runDirectoryUploadIsolatePool({
         bucket: bucket,
         accessKey: config.accessKey,
         secretKey: config.secretKey,
-        derivedKey: derivedVaultKey,
+        derivedKey: workerKeyCopy,
         filePaths: slicePaths,
         fileKeys: sliceKeys,
         emptyFolderKeys: w == 0 ? emptyFolderKeys : const [],
         isFastMode: isFastMode,
       );
-      isolates.add(await Isolate.spawn(
-        directoryUploadWorkerEntryPoint,
-        workerArgs,
-        onError: errorPort.sendPort,
-      ));
-      workerArgs.derivedKey?.fillRange(0, workerArgs.derivedKey!.length, 0);
+      try {
+        isolates.add(await Isolate.spawn(
+          directoryUploadWorkerEntryPoint,
+          workerArgs,
+          onError: errorPort.sendPort,
+        ));
+      } finally {
+        workerKeyCopy?.fillRange(0, workerKeyCopy.length, 0);
+      }
       pendingWorkers++;
       isolateRan = true;
     }
