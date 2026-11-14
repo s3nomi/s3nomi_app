@@ -85,11 +85,23 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
     }
   }
 
+  void _clearActiveDrmPreviewOnBucketChange() {
+    if (drmBucket != null || drmFilePath != null || drmTitle != null) {
+      drmFilePath = null;
+      drmTitle = null;
+      drmBucket = null;
+      if (currentIndex == 2) {
+        currentIndex = 1;
+      }
+    }
+  }
+
   void selectBucketFromShell(BuildContext homeContext, String bucketName) {
     final l10n = homeContext.l10n;
     shellSession.selectBucket(name: bucketName);
     setState(() {
       inspectingItem = null;
+      _clearActiveDrmPreviewOnBucketChange();
       selectedBucket = shellSession.currentBucket();
     });
     AppAccessibility.announce(
@@ -106,6 +118,8 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
           session: shellSession,
           onConnected: () {
             setState(() {
+              inspectingItem = null;
+              _clearActiveDrmPreviewOnBucketChange();
               selectedBucket = shellSession.currentBucket();
               connectionRevision++;
               currentIndex = 1;
@@ -167,7 +181,13 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
   }
 
   static String cleanRustError(Object error) {
-    return error.toString().replaceAll('AnyhowException(', '').replaceAll(')', '');
+    var raw = error.toString().trim();
+    if (raw.startsWith('AnyhowException(') && raw.endsWith(')')) {
+      raw = raw.substring('AnyhowException('.length, raw.length - 1);
+    } else if (raw.startsWith('AnyhowException(')) {
+      raw = raw.substring('AnyhowException('.length);
+    }
+    return raw.trim();
   }
 
   /// Validates and submits a new bucket from the shell's Add Bucket dialog.
@@ -220,6 +240,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
     if (!mounted) return;
     setState(() {
       inspectingItem = null;
+      _clearActiveDrmPreviewOnBucketChange();
       selectedBucket = shellSession.currentBucket();
     });
     if (homeContext.mounted) {
@@ -257,6 +278,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
         final nextBucket = shellSession.currentBucket();
         setState(() {
           inspectingItem = null;
+          _clearActiveDrmPreviewOnBucketChange();
           selectedBucket = nextBucket;
         });
         AppAccessibility.restoreFocus(deleteBucketFocusNode, addBucketFocusNode);

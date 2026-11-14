@@ -112,6 +112,11 @@ class _ConnectionViewState extends State<ConnectionView> {
       final tenant = _tenantCtrl.text.trim().isNotEmpty ? _tenantCtrl.text.trim() : 's3nomi-admin';
       final bucket = _bucketCtrl.text.trim().isNotEmpty ? _bucketCtrl.text.trim() : 'vault-primary';
 
+      if (!RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(tenant)) {
+        throw ArgumentError(
+          'Invalid tenant name: must contain only alphanumeric characters, hyphens, or underscores',
+        );
+      }
       validateBucketName(name: bucket);
 
       final prevServer = widget.session.getSpawnedServer();
@@ -294,8 +299,8 @@ class _ConnectionViewState extends State<ConnectionView> {
             _statusMessage = status.message;
           });
           AppAccessibility.announce(context, status.message);
+          widget.onConnected();
         }
-        widget.onConnected();
       } else {
         if (mounted) {
           final errMsg = context.l10n.gatewayErrorStatus(status.message);

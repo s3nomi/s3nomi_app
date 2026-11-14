@@ -46,11 +46,8 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
 
   @override
   void dispose() {
-    final returnNode = widget.returnFocusNode;
-    final prevNode = _previousFocusNode;
     _backButtonFocusNode.dispose();
     super.dispose();
-    AppAccessibility.restoreFocus(returnNode, prevNode);
   }
 
   @override

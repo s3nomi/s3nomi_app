@@ -8,8 +8,8 @@ final Map<String, Uint8List> _webInMemoryFiles = <String, Uint8List>{};
 final Set<String> _webInMemoryDirectories = <String>{};
 
 String _normalizeWebPath(String path) {
-  if (path.isEmpty) return '';
-  var norm = path.replaceAll(r'\', '/').trim();
+  if (path.trim().isEmpty) return '';
+  var norm = path.replaceAll(r'\', '/');
   while (norm.contains('//')) {
     norm = norm.replaceAll('//', '/');
   }
@@ -33,8 +33,8 @@ String _sanitizeDownloadFileName(String pathOrKey) {
       .where((s) => s.isNotEmpty && s != '.' && s != '..')
       .toList();
   final raw = segs.isNotEmpty ? segs.last : 'download.bin';
-  final cleaned = raw.replaceAll(RegExp(r'[\x00-\x1f<>:"|?*]'), '_').trim();
-  return cleaned.isEmpty ? 'download.bin' : cleaned;
+  final cleaned = raw.replaceAll(RegExp(r'[\x00-\x1f<>:"|?*]'), '_');
+  return cleaned.trim().isEmpty ? 'download.bin' : cleaned;
 }
 
 /// Triggers a browser file download via `Blob` + `URL.createObjectURL` +
@@ -76,13 +76,25 @@ bool triggerBrowserDownload(String fileName, Uint8List bytes) {
     }
 
     final storedCopy = Uint8List.fromList(bytes);
-    writeLocalFileBytesSync('Downloads/$safeName', storedCopy);
-    writeLocalFileBytesSync('/wasm_downloads/$safeName', storedCopy);
-    if (fileName.contains('/') || fileName.contains(r'\')) {
-      writeLocalFileBytesSync(fileName, storedCopy);
+    bytes.fillRange(0, bytes.length, 0);
+    final trackedPaths = <String>{
+      _normalizeWebPath('Downloads/$safeName'),
+      _normalizeWebPath('/wasm_downloads/$safeName'),
+      if (fileName.contains('/') || fileName.contains(r'\'))
+        _normalizeWebPath(fileName),
+    }..removeWhere((p) => p.isEmpty);
+    for (final normPath in trackedPaths) {
+      createLocalParentDirectorySync(normPath);
+      _webInMemoryFiles[normPath] = storedCopy;
     }
 
     Future<void>.delayed(const Duration(seconds: 30), () {
+      for (final normPath in trackedPaths) {
+        if (identical(_webInMemoryFiles[normPath], storedCopy)) {
+          _webInMemoryFiles.remove(normPath);
+        }
+      }
+      storedCopy.fillRange(0, storedCopy.length, 0);
       try {
         urlObj.callMethod<JSAny?>('revokeObjectURL'.toJS, objectUrl);
       } catch (_) {}
@@ -132,7 +144,11 @@ void writeLocalFileBytesSync(String path, Uint8List bytes) {
 void deleteLocalFileSync(String path) {
   final norm = _normalizeWebPath(path);
   if (norm.isEmpty) return;
-  _webInMemoryFiles.remove(norm);
+  final removed = _webInMemoryFiles.remove(norm);
+  if (removed != null) {
+    _webInMemoryFiles.removeWhere((_, v) => identical(v, removed));
+    removed.fillRange(0, removed.length, 0);
+  }
 }
 
 bool localDirectoryExistsSync(String path) {

@@ -566,8 +566,11 @@ class MockS3Server {
     S3NomiSession session,
     ObjectMetadata item, {
     String? bucket,
+    bool addToSession = true,
   }) {
-    session.addObject(item: item);
+    if (addToSession) {
+      session.addObject(item: item, bucket: bucket);
+    }
     final targetBucket = bucket ?? session.currentBucket();
     _commandPort.send({
       'cmd': 'seed',

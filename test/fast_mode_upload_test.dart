@@ -9,9 +9,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/main.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
+import 'package:s3nomi_app/src/shells/shell_navigation_mixin.dart';
 import 'package:s3nomi_app/src/utils/theme_colors.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/durability_inspector_view.dart';
+import 'package:s3nomi_app/src/views/upload_dialog.dart';
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
 
@@ -61,6 +63,7 @@ void main() {
           batchOffset: BigInt.zero,
           fileLength: BigInt.from(512),
         ),
+        addToSession: false,
       );
       // Local entry starts as 'spooled' while server manifest holds committed DataMap
       session.addObject(
@@ -73,6 +76,7 @@ void main() {
           fileLength: BigInt.from(512),
         ),
       );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
       final pending = await session.fetchPendingDatamaps();
       expect(pending.length, equals(1));
       final updated = session.applyDatamapUpdates(updates: pending);
@@ -1042,6 +1046,283 @@ void main() {
         await tester.tap(find.byKey(const Key('btn_confirm_delete_folder')));
         await tester.pumpAndSettleAsync();
         expect(find.text('archive/'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'Delete shortcut clears stale target on focus loss, cancel restores focus, and first file row avoids duplicate Divider',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final session = S3NomiSession(
+          config: mockServer.config(bucket: 'focus-divider-bucket'),
+        );
+        mockServer.seedObject(
+          session,
+          ObjectMetadata(
+            key: 'docs/readme.md',
+            sizeBytes: BigInt.from(128),
+            lastModifiedEpochMs: 1775800000000,
+            dataMap: 'autonomi://{"chunks":["d1"]}',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(128),
+          ),
+        );
+        mockServer.seedObject(
+          session,
+          ObjectMetadata(
+            key: 'notes.txt',
+            sizeBytes: BigInt.from(256),
+            lastModifiedEpochMs: 1775800000000,
+            dataMap: 'autonomi://{"chunks":["n1"]}',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(256),
+          ),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: BucketExplorerView(
+              session: session,
+              onInspectDurability: (_) {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        // 1. Verify the first file item Column (file_item_notes.txt) does NOT render an inner Divider
+        // because the section Divider between folders and files is already rendered above it.
+        final firstFileColumn = find.byKey(const ValueKey<String>('file_item_notes.txt'));
+        expect(firstFileColumn, findsOneWidget);
+        expect(
+          find.descendant(of: firstFileColumn, matching: find.byType(Divider)),
+          findsNothing,
+        );
+
+        // 2. Focus the file tile, press Delete, cancel the dialog, and verify focus returns to the file tile
+        final fileTile = find.byKey(const Key('tile_object_0'));
+        Focus.of(tester.element(fileTile)).requestFocus();
+        await tester.pumpAndSettleAsync();
+        expect(Focus.of(tester.element(fileTile)).hasFocus, isTrue);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(const Key('dialog_confirm_delete_file')), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('btn_cancel_delete_file')));
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(const Key('dialog_confirm_delete_file')), findsNothing);
+        expect(
+          Focus.of(tester.element(find.byKey(const Key('tile_object_0')))).hasFocus,
+          isTrue,
+        );
+
+        // 3. Move focus away from the file row to btn_new_folder; pressing Delete must NOT prompt to delete notes.txt
+        final newFolderBtn = find.byKey(const Key('btn_new_folder'));
+        Focus.of(tester.element(newFolderBtn)).requestFocus();
+        await tester.pumpAndSettleAsync();
+        expect(Focus.of(tester.element(newFolderBtn)).hasFocus, isTrue);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(const Key('dialog_confirm_delete_file')), findsNothing);
+        expect(find.byKey(const Key('dialog_confirm_delete_folder')), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'Partial folder upload preserves snackbar_folder_upload_partial without being clobbered by green success SnackBar',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final tempDir = Directory.systemTemp.createTempSync('s3nomi_partial_upload_');
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+        File('${tempDir.path}/ok.txt').writeAsStringSync('Uploaded file 1');
+        File('${tempDir.path}/fail.txt').writeAsStringSync('Failing file 2');
+
+        final session = S3NomiSession(
+          config: mockServer.config(bucket: 'partial-upload-bucket'),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: StorageExplorerView(
+              session: session,
+              onInspectDurability: (_) {},
+              onPickDirectory: () async => tempDir.path,
+              directoryUploadPoolRunner: ({
+                required config,
+                required bucket,
+                required derivedVaultKey,
+                required filePaths,
+                required fileKeys,
+                required emptyFolderKeys,
+                required isFastMode,
+                required maxUploadWorkers,
+                required registerCancel,
+                required unregisterCancel,
+                required shouldAbort,
+                required onMessage,
+              }) async {
+                onMessage(
+                  {
+                    'type': 'success',
+                    'key': fileKeys.first,
+                    'sizeBytes': 15,
+                    'lastModifiedEpochMs': 1775800000000,
+                    'dataMap': 'spooled',
+                    'batchOffset': 0,
+                    'fileLength': 15,
+                  },
+                  () {},
+                  () => false,
+                );
+                onMessage(
+                  {
+                    'type': 'file_error',
+                    'key': fileKeys.last,
+                    'fileName': 'fail.txt',
+                    'error': 'Simulated HTTP 500 InternalError',
+                  },
+                  () {},
+                  () => false,
+                );
+                onMessage(
+                  {
+                    'type': 'done',
+                    'lastError': 'Simulated HTTP 500 InternalError',
+                    'createdEmptyFolders': const <Map<String, Object?>>[],
+                  },
+                  () {},
+                  () => true,
+                );
+                return true;
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        await tester.tap(find.byKey(const Key('fab_upload')));
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(const Key('btn_pick_folder')));
+        await tester.pumpAndSettleAsync();
+
+        expect(find.byKey(const Key('snackbar_folder_upload_partial')), findsOneWidget);
+        expect(find.textContaining('Simulated HTTP 500 InternalError'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Shell bucket switch resets active S3 DRM preview back to Explorer, cleanRustError preserves parentheses, and UploadDialog clears stale slice info',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        // 1. cleanRustError strips outer AnyhowException(...) without stripping inner parentheses
+        expect(
+          ShellNavigationMixin.cleanRustError(
+            'AnyhowException(Gateway error (HTTP 502): Bad Gateway (upstream))',
+          ),
+          equals('Gateway error (HTTP 502): Bad Gateway (upstream)'),
+        );
+
+        // 2. Shell bucket switch while viewing S3 DRM preview resets drmFilePath/drmBucket and returns to Explorer
+        final session = S3NomiSession(
+          config: mockServer.config(bucket: 'drm-bucket-a'),
+        );
+        await tester.runAsync(() => session.addBucket(name: 'drm-bucket-b'));
+        session.selectBucket(name: 'drm-bucket-a');
+        mockServer.seedObject(
+          session,
+          ObjectMetadata(
+            key: 'other.txt',
+            sizeBytes: BigInt.from(64),
+            lastModifiedEpochMs: 1775800000000,
+            dataMap: 'autonomi://{"chunks":["c2"]}',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(64),
+          ),
+          bucket: 'drm-bucket-b',
+        );
+        mockServer.seedObject(
+          session,
+          ObjectMetadata(
+            key: 'secret_notes.txt',
+            sizeBytes: BigInt.from(128),
+            lastModifiedEpochMs: 1775800000000,
+            dataMap: 'autonomi://{"chunks":["c1"]}',
+            batchOffset: BigInt.zero,
+            fileLength: BigInt.from(128),
+          ),
+          bucket: 'drm-bucket-a',
+        );
+
+        await tester.pumpWidget(S3nomiApp(session: session));
+        await tester.pumpAndSettleAsync();
+
+        await tester.tap(find.byKey(const Key('nav_explorer')));
+        await tester.pumpAndSettleAsync();
+
+        // Open secret_notes.txt in DRM Code Vault (index 2) via options menu
+        await tester.tap(find.byKey(const Key('btn_object_options_0')));
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(const Key('menu_item_preview_file')));
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(const Key('btn_drm_back')), findsOneWidget);
+
+        // Switch bucket from the shell's top bar dropdown to drm-bucket-b
+        await tester.tap(find.byKey(const Key('dropdown_bucket')));
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.text('drm-bucket-b').last);
+        await tester.pumpAndSettleAsync();
+
+        // Active view must return to StorageExplorerView (index 1) and clear S3 DRM preview
+        expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
+        expect(find.byKey(const Key('btn_drm_back')), findsNothing);
+
+        // 3. UploadDialog clears _sliceInfo when payload changes
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: UploadDialog(
+                bucket: 'drm-bucket-b',
+                session: session,
+                onUploaded: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        await tester.tap(find.byKey(const Key('btn_slice_chunk')));
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(const Key('text_slice_chunk_info')), findsOneWidget);
+
+        await tester.enterText(
+          find.byKey(const Key('input_payload_content')),
+          'Updated payload content clears stale slice chunk hash',
+        );
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(const Key('text_slice_chunk_info')), findsNothing);
       },
     );
   });

@@ -95,6 +95,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   final List<VoidCallback> _activeTransferCancels = [];
   int _syncGeneration = 0;
   bool _syncInProgress = false;
+  bool _hasCompletedInitialSync = false;
   String? _gatewaySyncError;
 
   final FocusNode _explorerFocusNode = FocusNode(debugLabel: 'storage_explorer');
@@ -128,13 +129,31 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   bool get _isCupertino => _activeDesignSystem == AppDesignSystem.cupertino;
   bool get _isFluent => _activeDesignSystem == AppDesignSystem.fluent;
 
+  bool _doesFolderRowHaveFocus(String folder) {
+    return (_folderScopeFocusNodes[folder]?.hasFocus ?? false) ||
+        (_folderTileFocusNodes[folder]?.hasFocus ?? false) ||
+        (_folderOptionsFocusNodes[folder]?.hasFocus ?? false);
+  }
+
+  bool _doesObjectRowHaveFocus(String key) {
+    return (_objectScopeFocusNodes[key]?.hasFocus ?? false) ||
+        (_objectTileFocusNodes[key]?.hasFocus ?? false) ||
+        (_objectOptionsFocusNodes[key]?.hasFocus ?? false);
+  }
+
   FocusNode _getFolderScopeFocusNode(String folder) {
     return _folderScopeFocusNodes.putIfAbsent(folder, () {
-      final node = FocusNode(debugLabel: 'scope_folder_$folder');
+      final node = FocusNode(
+        debugLabel: 'scope_folder_$folder',
+        skipTraversal: true,
+      );
       node.addListener(() {
         if (node.hasFocus) {
           _focusedFolderPrefix = folder;
           _focusedObjectKey = null;
+        } else if (!_doesFolderRowHaveFocus(folder) &&
+            _focusedFolderPrefix == folder) {
+          _focusedFolderPrefix = null;
         }
       });
       return node;
@@ -148,6 +167,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         if (node.hasFocus) {
           _focusedFolderPrefix = folder;
           _focusedObjectKey = null;
+        } else if (!_doesFolderRowHaveFocus(folder) &&
+            _focusedFolderPrefix == folder) {
+          _focusedFolderPrefix = null;
         }
       });
       return node;
@@ -161,6 +183,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         if (node.hasFocus) {
           _focusedFolderPrefix = folder;
           _focusedObjectKey = null;
+        } else if (!_doesFolderRowHaveFocus(folder) &&
+            _focusedFolderPrefix == folder) {
+          _focusedFolderPrefix = null;
         }
       });
       return node;
@@ -169,11 +194,17 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
   FocusNode _getObjectScopeFocusNode(String key) {
     return _objectScopeFocusNodes.putIfAbsent(key, () {
-      final node = FocusNode(debugLabel: 'scope_object_$key');
+      final node = FocusNode(
+        debugLabel: 'scope_object_$key',
+        skipTraversal: true,
+      );
       node.addListener(() {
         if (node.hasFocus) {
           _focusedObjectKey = key;
           _focusedFolderPrefix = null;
+        } else if (!_doesObjectRowHaveFocus(key) &&
+            _focusedObjectKey == key) {
+          _focusedObjectKey = null;
         }
       });
       return node;
@@ -187,6 +218,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         if (node.hasFocus) {
           _focusedObjectKey = key;
           _focusedFolderPrefix = null;
+        } else if (!_doesObjectRowHaveFocus(key) &&
+            _focusedObjectKey == key) {
+          _focusedObjectKey = null;
         }
       });
       return node;
@@ -200,6 +234,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         if (node.hasFocus) {
           _focusedObjectKey = key;
           _focusedFolderPrefix = null;
+        } else if (!_doesObjectRowHaveFocus(key) &&
+            _focusedObjectKey == key) {
+          _focusedObjectKey = null;
         }
       });
       return node;
@@ -319,10 +356,13 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       _pruneStaleFocusNodes(const <String>{}, const <String>{});
       _syncGeneration++;
       _syncInProgress = false;
+      _hasCompletedInitialSync = false;
       _gatewaySyncError = null;
       _loadStateFromRust();
     } else if (becameActive) {
-      _loadStateFromRust();
+      _loadStateFromRust(
+        syncGateway: !_hasCompletedInitialSync && !_syncInProgress,
+      );
     }
   }
 
@@ -405,19 +445,20 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         bucket: initialBucket,
       )).toInt();
       if (updated > 0 && mounted) {
-        final l10n = context.l10n;
-        setState(() {});
         _loadStateFromRust(syncGateway: false);
-        final messenger = ScaffoldMessenger.of(context);
-        messenger.hideCurrentSnackBar();
-        messenger.showSnackBar(
-          SnackBar(
-            content: Text(l10n.autonomiConfirmedDatamapsSnackbar(updated)),
-            backgroundColor: Colors.teal,
-            duration: const Duration(seconds: 3),
-          ),
-        );
-        AppAccessibility.announce(context, l10n.updatedDatamapsAnnouncement(updated));
+        if (widget.isActive) {
+          final l10n = context.l10n;
+          final messenger = ScaffoldMessenger.of(context);
+          messenger.hideCurrentSnackBar();
+          messenger.showSnackBar(
+            SnackBar(
+              content: Text(l10n.autonomiConfirmedDatamapsSnackbar(updated)),
+              backgroundColor: Colors.teal,
+              duration: const Duration(seconds: 3),
+            ),
+          );
+          AppAccessibility.announce(context, l10n.updatedDatamapsAnnouncement(updated));
+        }
       }
     } catch (e) {
       debugPrint('Datamap polling error: $e');
@@ -541,6 +582,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
               mounted &&
               generation == _syncGeneration &&
               widget.session.currentBucket() == syncBucket) {
+            _hasCompletedInitialSync = true;
             _gatewaySyncError = null;
             final pending = await widget.session.fetchPendingDatamaps(bucket: syncBucket);
             if (mounted &&
@@ -552,13 +594,13 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         } catch (e) {
           debugPrint('Gateway sync error: $e');
           if (mounted && generation == _syncGeneration) {
-            final cleanErr = e
-                .toString()
-                .replaceAll('AnyhowException(', '')
-                .replaceAll(')', '')
-                .split('\n')
-                .first
-                .trim();
+            var rawErr = e.toString().trim();
+            if (rawErr.startsWith('AnyhowException(') && rawErr.endsWith(')')) {
+              rawErr = rawErr.substring('AnyhowException('.length, rawErr.length - 1);
+            } else if (rawErr.startsWith('AnyhowException(')) {
+              rawErr = rawErr.substring('AnyhowException('.length);
+            }
+            final cleanErr = rawErr.split('\n').first.trim();
             final changed = _gatewaySyncError != cleanErr;
             setState(() {
               _gatewaySyncError = cleanErr;
@@ -822,18 +864,20 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                     final initialPrefix = _currentPrefix;
                     final messenger = ScaffoldMessenger.of(context);
                     int uploadedCount = 0;
+                    int partialErrorCount = 0;
                     String? dropError;
                     for (final xfile in detail.files) {
                       if (!mounted || widget.session.currentBucket() != initialBucket) break;
                       try {
                         if (localDirectoryExistsSync(xfile.path)) {
                           final baseDirName = localDirectoryLeafName(xfile.path, fallback: 'folder');
-                          final count = await _uploadDirectoryRecursive(
+                          final result = await _uploadDirectoryRecursive(
                             xfile.path,
                             baseDirName,
                             bucket: initialBucket,
                           );
-                          uploadedCount += count;
+                          uploadedCount += result.uploadedCount;
+                          partialErrorCount += result.errorCount;
                         } else if (xfile is DropItemDirectory) {
                           final baseDirName = xfile.name.isNotEmpty
                               ? xfile.name
@@ -862,12 +906,13 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                           try {
                             await stageDropDir(xfile, stagedDirPath);
                             if (!mounted || widget.session.currentBucket() != initialBucket) break;
-                            final count = await _uploadDirectoryRecursive(
+                            final result = await _uploadDirectoryRecursive(
                               stagedDirPath,
                               baseDirName,
                               bucket: initialBucket,
                             );
-                            uploadedCount += count;
+                            uploadedCount += result.uploadedCount;
+                            partialErrorCount += result.errorCount;
                           } finally {
                             deleteLocalDirectorySync(stagedDirPath);
                           }
@@ -898,13 +943,15 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                         debugPrint('Error reading dropped item: $e');
                       }
                     }
+                    if (!context.mounted || widget.session.currentBucket() != initialBucket) {
+                      return;
+                    }
                     _loadStateFromRust(syncGateway: true);
-                    if (!context.mounted) return;
                     final l10n = context.l10n;
-                    messenger.hideCurrentSnackBar();
                     if (dropError != null) {
                       debugPrint('Drop upload failed: $dropError');
                       logStderr('Drop upload failed: $dropError');
+                      messenger.hideCurrentSnackBar();
                       messenger.showSnackBar(
                         SnackBar(
                           key: const Key('snackbar_drop_error'),
@@ -924,13 +971,16 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                       );
                     } else if (uploadedCount > 0) {
                       final targetLabel = _currentPrefix.isEmpty ? 'root' : _currentPrefix;
-                      messenger.showSnackBar(
-                        SnackBar(
-                          key: const Key('snackbar_drop_success'),
-                          content: Text(l10n.dropUploadSuccessSnackbar(uploadedCount, targetLabel)),
-                          backgroundColor: Colors.green,
-                        ),
-                      );
+                      if (partialErrorCount == 0) {
+                        messenger.hideCurrentSnackBar();
+                        messenger.showSnackBar(
+                          SnackBar(
+                            key: const Key('snackbar_drop_success'),
+                            content: Text(l10n.dropUploadSuccessSnackbar(uploadedCount, targetLabel)),
+                            backgroundColor: Colors.green,
+                          ),
+                        );
+                      }
                       AppAccessibility.announce(
                         context,
                         l10n.dropUploadSuccessAnnouncement(uploadedCount, targetLabel),
@@ -1035,6 +1085,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                     final visibleSubfolders = _subfolders
                         .where(
                           (f) =>
+                              !_scanningFolders.contains(f) &&
                               !uploadingKeySet.contains(f) &&
                               !downloadingKeySet.contains(f) &&
                               !deletingKeySet.contains(f),
@@ -1047,6 +1098,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                         .where((d) => _isDirectChildFolder(d.key, _currentPrefix))
                         .length;
                     final totalFolderCount = visibleSubfolders.length +
+                        visibleScanningFolders.length +
                         visibleUploadingFolders.length +
                         directChildDownloadingCount +
                         directChildDeletingCount;
@@ -1287,7 +1339,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                               },
                               itemBuilder: (context, idx) {
                                 final item = _files[idx];
-                                final showDivider = idx > 0 || hasFoldersOrTransferTiles;
+                                final showDivider = idx > 0;
                                 return Column(
                                   key: ValueKey<String>('file_item_${item.key}'),
                                   mainAxisSize: MainAxisSize.min,

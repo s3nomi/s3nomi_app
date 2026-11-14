@@ -230,7 +230,10 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
     FocusNode? returnFocusNode,
   }) async {
     final initialBucket = widget.session.currentBucket();
-    final confirmed = await _confirmDeleteFolderDialog(folder);
+    final confirmed = await _confirmDeleteFolderDialog(
+      folder,
+      returnFocusNode: returnFocusNode,
+    );
     if (!mounted || widget.session.currentBucket() != initialBucket) return;
     if (confirmed) {
       if (_focusedFolderPrefix == folder) {
@@ -250,7 +253,10 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
     FocusNode? returnFocusNode,
   }) async {
     final initialBucket = widget.session.currentBucket();
-    final confirmed = await _confirmDeleteFileDialog(item.key);
+    final confirmed = await _confirmDeleteFileDialog(
+      item.key,
+      returnFocusNode: returnFocusNode,
+    );
     if (!mounted || widget.session.currentBucket() != initialBucket) return;
     if (confirmed) {
       if (_focusedObjectKey == item.key) {
@@ -274,7 +280,6 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
   }
 
   void _handleRefresh() {
-    _pollDatamapsFromGateway();
     _loadStateFromRust(syncGateway: true, showSyncErrorSnackBar: true);
     if (mounted) {
       AppAccessibility.announce(context, context.l10n.storageObjectsRefreshedAnnouncement);
@@ -534,6 +539,9 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
           if (hasFocus) {
             _focusedFolderPrefix = folder;
             _focusedObjectKey = null;
+          } else if (!_doesFolderRowHaveFocus(folder) &&
+              _focusedFolderPrefix == folder) {
+            _focusedFolderPrefix = null;
           }
         },
         child: GestureDetector(
@@ -720,6 +728,9 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
           if (hasFocus) {
             _focusedObjectKey = item.key;
             _focusedFolderPrefix = null;
+          } else if (!_doesObjectRowHaveFocus(item.key) &&
+              _focusedObjectKey == item.key) {
+            _focusedObjectKey = null;
           }
         },
         child: GestureDetector(

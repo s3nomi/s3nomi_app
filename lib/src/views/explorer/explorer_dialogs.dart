@@ -113,9 +113,7 @@ Future<bool> showAdaptiveConfirmDialog({
     );
     return res ?? false;
   } finally {
-    if (returnFocusNode != null) {
-      AppAccessibility.restoreFocus(returnFocusNode, previousFocus);
-    }
+    AppAccessibility.restoreFocus(returnFocusNode, previousFocus);
   }
 }
 
