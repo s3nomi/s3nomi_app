@@ -36,7 +36,7 @@ fn test_aws_sigv4_signing_determinism() {
 #[test]
 fn test_uri_encoding_and_xml_unescape() {
     assert_eq!(object_path("b", "a b/c&d~.txt"), "/b/a%20b/c%26d~.txt");
-    let xml = "<Contents><Key>file&amp;name &lt;1&gt;.txt</Key><Size>1</Size></Contents>";
+    let xml = "<ListBucketResult><Contents><Key>file&amp;name &lt;1&gt;.txt</Key><Size>1</Size></Contents></ListBucketResult>";
     let recs = parse_list_objects_xml(xml, "b").unwrap();
     assert_eq!(recs[0].key, "file&name <1>.txt");
 }
@@ -87,18 +87,19 @@ fn test_parse_list_objects_and_buckets_xml() {
     let buckets = parse_list_buckets_xml(xml_buckets).unwrap();
     assert_eq!(buckets, vec!["vault-primary", "vault-backup"]);
 
-    // Malformed and edge case XML
-    let malformed_obj_xml = "<Contents><Key>unclosed_content";
-    let empty_obj_records = parse_list_objects_xml(malformed_obj_xml, "b").unwrap();
-    assert_eq!(empty_obj_records.len(), 0);
+    // Malformed, truncated, or wrong-root XML must return Err instead of silently succeeding
+    let malformed_obj_xml = "<ListBucketResult><Contents><Key>unclosed_content";
+    assert!(parse_list_objects_xml(malformed_obj_xml, "b").is_err());
+    assert!(parse_list_objects_xml("<Contents><Key>missing_root.txt</Key><Size>1</Size></Contents>", "b").is_err());
 
-    let empty_key_xml = "<Contents><Key></Key><Size>0</Size></Contents>";
+    let empty_key_xml = "<ListBucketResult><Contents><Key></Key><Size>0</Size></Contents></ListBucketResult>";
     assert_eq!(parse_list_objects_xml(empty_key_xml, "b").unwrap().len(), 0);
 
-    let malformed_b_xml = "<Bucket><Name>unclosed_bucket";
-    assert_eq!(parse_list_buckets_xml(malformed_b_xml).unwrap().len(), 0);
+    let malformed_b_xml = "<ListAllMyBucketsResult><Buckets><Bucket><Name>unclosed_bucket";
+    assert!(parse_list_buckets_xml(malformed_b_xml).is_err());
+    assert!(parse_list_buckets_xml("<Bucket><Name>missing_root</Name></Bucket>").is_err());
 
-    let empty_b_name_xml = "<Bucket><Name>   </Name></Bucket>";
+    let empty_b_name_xml = "<ListAllMyBucketsResult><Buckets><Bucket><Name>   </Name></Bucket></Buckets></ListAllMyBucketsResult>";
     assert_eq!(parse_list_buckets_xml(empty_b_name_xml).unwrap().len(), 0);
 }
 
@@ -505,10 +506,13 @@ fn test_s3_client_list_objects_paginates() {
     assert_eq!(list.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), vec!["a", "b"]);
 
     assert_eq!(
-        parse_next_continuation_token("<IsTruncated>true</IsTruncated><NextContinuationToken>t</NextContinuationToken>"),
+        parse_next_continuation_token("<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>t</NextContinuationToken></ListBucketResult>"),
         Some("t".to_string())
     );
-    assert_eq!(parse_next_continuation_token("<IsTruncated>false</IsTruncated>"), None);
+    assert_eq!(
+        parse_next_continuation_token("<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>"),
+        None
+    );
     assert_eq!(parse_next_continuation_token("<ListBucketResult/>"), None);
 }
 
@@ -1410,5 +1414,194 @@ fn test_sign_request_strips_default_ports_and_cancel_aborts_transport_retries() 
     assert_eq!(
         dead_client.get_bucket_manifest("b").unwrap_err(),
         "Transfer cancelled"
+    );
+}
+
+#[test]
+fn test_xml_parsers_reject_truncation_wrong_roots_and_duplicate_continuation_tokens() {
+    // 1. parse_list_objects_page_xml: empty, whitespace, wrong roots, trailing elements/text
+    assert!(parse_list_objects_page_xml("", "b").is_err());
+    assert!(parse_list_objects_page_xml("   \n\t  ", "b").is_err());
+    assert!(parse_list_objects_page_xml("<?xml version=\"1.0\"?><!-- comment -->", "b").is_err());
+    assert!(
+        parse_list_objects_page_xml("<Error><Code>InternalError</Code></Error>", "b")
+            .unwrap_err()
+            .contains("expected <ListBucketResult>")
+    );
+    assert!(
+        parse_list_objects_page_xml("<Error/>", "b")
+            .unwrap_err()
+            .contains("expected <ListBucketResult>")
+    );
+    assert!(
+        parse_list_objects_page_xml("<html><body>502 Bad Gateway</body></html>", "b")
+            .unwrap_err()
+            .contains("expected <ListBucketResult>")
+    );
+    assert!(
+        parse_list_objects_page_xml("stray text <ListBucketResult/>", "b")
+            .unwrap_err()
+            .contains("unexpected text outside <ListBucketResult>")
+    );
+    assert!(
+        parse_list_objects_page_xml("<![CDATA[stray]]><ListBucketResult/>", "b")
+            .unwrap_err()
+            .contains("unexpected CDATA outside <ListBucketResult>")
+    );
+    assert!(
+        parse_list_objects_page_xml("&amp;<ListBucketResult/>", "b")
+            .unwrap_err()
+            .contains("unexpected entity reference outside <ListBucketResult>")
+    );
+    assert!(
+        parse_list_objects_page_xml("<ListBucketResult/><Extra/>", "b")
+            .unwrap_err()
+            .contains("unexpected element after closing")
+    );
+    assert!(
+        parse_list_objects_page_xml("<ListBucketResult></ListBucketResult><Extra></Extra>", "b")
+            .unwrap_err()
+            .contains("unexpected element after closing")
+    );
+
+    // 2. Truncated mid-stream XML or mismatched tags
+    assert!(
+        parse_list_objects_page_xml(
+            "<ListBucketResult><Contents><Key>a.bin</Key><Size>10</Size></Contents>",
+            "b"
+        )
+        .unwrap_err()
+        .contains("missing or unclosed <ListBucketResult>")
+    );
+    assert!(
+        parse_list_objects_page_xml(
+            "<ListBucketResult><Contents><Key>a.bin</Size></Contents></ListBucketResult>",
+            "b"
+        )
+        .is_err()
+    );
+
+    // 3. <IsTruncated>true</IsTruncated> without a non-empty <NextContinuationToken>
+    assert!(
+        parse_list_objects_page_xml(
+            "<ListBucketResult><IsTruncated>true</IsTruncated><Contents><Key>a.bin</Key><Size>1</Size></Contents></ListBucketResult>",
+            "b"
+        )
+        .unwrap_err()
+        .contains("missing <NextContinuationToken>")
+    );
+    assert!(
+        parse_list_objects_page_xml(
+            "<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken/><Contents><Key>a.bin</Key><Size>1</Size></Contents></ListBucketResult>",
+            "b"
+        )
+        .unwrap_err()
+        .contains("missing <NextContinuationToken>")
+    );
+    assert!(
+        parse_list_objects_page_xml(
+            "<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken></NextContinuationToken></ListBucketResult>",
+            "b"
+        )
+        .unwrap_err()
+        .contains("missing <NextContinuationToken>")
+    );
+    assert!(
+        parse_list_objects_page_xml(
+            "<ListBucketResult><IsTruncated>invalid-bool</IsTruncated></ListBucketResult>",
+            "b"
+        )
+        .unwrap_err()
+        .contains("invalid <IsTruncated> value")
+    );
+
+    // Self-closing <IsTruncated/> and <Key/>/<Size/>/<ETag/>/<LastModified/> inside <Contents>
+    let self_closing_children = r#"<ListBucketResult>
+        <IsTruncated/>
+        <NextContinuationToken/>
+        <Contents><Key/><Size/><ETag/><LastModified/><Extra/></Contents>
+        <Contents><Key>valid.bin</Key><Size/><ETag/><LastModified/></Contents>
+    </ListBucketResult>"#;
+    let parsed_sc = parse_list_objects_page_xml(self_closing_children, "b").unwrap();
+    assert_eq!(parsed_sc.objects.len(), 1);
+    assert_eq!(parsed_sc.objects[0].key, "valid.bin");
+    assert_eq!(parsed_sc.objects[0].size_bytes, 0);
+    assert!(parsed_sc.next_continuation_token.is_none());
+
+    // 4. parse_list_buckets_xml: empty, wrong root, truncated, <Bucket> outside <Buckets>
+    assert!(parse_list_buckets_xml("").is_err());
+    assert!(parse_list_buckets_xml("   ").is_err());
+    assert!(
+        parse_list_buckets_xml("<Error><Code>AccessDenied</Code></Error>")
+            .unwrap_err()
+            .contains("expected <ListAllMyBucketsResult>")
+    );
+    assert!(
+        parse_list_buckets_xml("<Error/>")
+            .unwrap_err()
+            .contains("expected <ListAllMyBucketsResult>")
+    );
+    assert!(
+        parse_list_buckets_xml("text <ListAllMyBucketsResult/>")
+            .unwrap_err()
+            .contains("unexpected text outside <ListAllMyBucketsResult>")
+    );
+    assert!(
+        parse_list_buckets_xml("<![CDATA[x]]><ListAllMyBucketsResult/>")
+            .unwrap_err()
+            .contains("unexpected CDATA outside <ListAllMyBucketsResult>")
+    );
+    assert!(
+        parse_list_buckets_xml("&amp;<ListAllMyBucketsResult/>")
+            .unwrap_err()
+            .contains("unexpected entity reference outside <ListAllMyBucketsResult>")
+    );
+    assert!(
+        parse_list_buckets_xml("<ListAllMyBucketsResult/><Extra/>")
+            .unwrap_err()
+            .contains("unexpected element after closing")
+    );
+    assert!(
+        parse_list_buckets_xml("<ListAllMyBucketsResult></ListAllMyBucketsResult><Extra/>")
+            .unwrap_err()
+            .contains("unexpected element after closing")
+    );
+    assert!(
+        parse_list_buckets_xml("<ListAllMyBucketsResult><Buckets><Bucket><Name>b1</Name></Bucket>")
+            .unwrap_err()
+            .contains("missing or unclosed <ListAllMyBucketsResult>")
+    );
+    assert!(
+        parse_list_buckets_xml("<ListAllMyBucketsResult><Buckets><Bucket><Name>b1</Bucket></Buckets></ListAllMyBucketsResult>")
+            .is_err()
+    );
+    assert!(parse_list_buckets_xml("<ListAllMyBucketsResult/>").unwrap().is_empty());
+
+    let buckets_ancestry_xml = r#"<ListAllMyBucketsResult>
+        <Bucket><Name>direct_child_without_buckets_container</Name></Bucket>
+        <Owner><Bucket><Name>inside_owner_not_buckets</Name></Bucket></Owner>
+        <Buckets>
+            <Bucket><Name/></Bucket>
+            <Bucket><Name>real_bucket_1</Name></Bucket>
+            <NotABucket><Name>ignored_bucket</Name></NotABucket>
+        </Buckets>
+    </ListAllMyBucketsResult>"#;
+    assert_eq!(
+        parse_list_buckets_xml(buckets_ancestry_xml).unwrap(),
+        vec!["real_bucket_1".to_string()]
+    );
+
+    // 5. list_objects_paged must return Err on duplicate/cyclic NextContinuationToken
+    let cyc_page1 = b"<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>dup-tok</NextContinuationToken><Contents><Key>p1.bin</Key><Size>1</Size></Contents></ListBucketResult>".to_vec();
+    let cyc_page2 = b"<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>dup-tok</NextContinuationToken><Contents><Key>p2.bin</Key><Size>2</Size></Contents></ListBucketResult>".to_vec();
+    let (ep, _tx) = spawn_mock_s3_server(vec![
+        (200, vec![], cyc_page1),
+        (200, vec![], cyc_page2),
+    ]);
+    let client = S3HttpClient::new(ep, "ak".to_string(), "sk".to_string());
+    let dup_err = client.list_objects("b1", "").unwrap_err();
+    assert!(
+        dup_err.contains("duplicate continuation token 'dup-tok'"),
+        "Expected duplicate continuation token error, got: {dup_err}"
     );
 }

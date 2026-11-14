@@ -1006,8 +1006,23 @@ impl S3HttpClient {
                     ));
                 }
 
+                let declared = resp.content_length();
                 match resp.text() {
-                    Ok(t) => RetryDecision::Done(Some(t)),
+                    Ok(t) => {
+                        if let Some(expected_len) = declared {
+                            if (t.len() as u64) < expected_len {
+                                if attempt < max_attempts {
+                                    return RetryDecision::Retry;
+                                }
+                                return RetryDecision::Fail(format!(
+                                    "Incomplete response body: received {} of {} bytes",
+                                    t.len(),
+                                    expected_len
+                                ));
+                            }
+                        }
+                        RetryDecision::Done(Some(t))
+                    }
                     Err(e) => {
                         if attempt < max_attempts {
                             RetryDecision::Retry
@@ -1048,8 +1063,16 @@ impl S3HttpClient {
             on_page(page.objects)?;
 
             match page.next_continuation_token {
-                Some(next) if seen_tokens.insert(next.clone()) => continuation = Some(next),
-                _ => return Ok(()),
+                Some(next) => {
+                    if !seen_tokens.insert(next.clone()) {
+                        return Err(format!(
+                            "S3 ListObjectsV2 returned duplicate continuation token '{}'",
+                            next
+                        ));
+                    }
+                    continuation = Some(next);
+                }
+                None => return Ok(()),
             }
         }
         Err("S3 ListObjectsV2 exceeded maximum page count".to_string())
@@ -1092,8 +1115,23 @@ impl S3HttpClient {
             |attempt, max_attempts, resp| {
                 let status = resp.status();
                 if status.is_success() {
+                    let declared = resp.content_length();
                     return match resp.text() {
-                        Ok(body) => RetryDecision::Done(body),
+                        Ok(body) => {
+                            if let Some(expected_len) = declared {
+                                if (body.len() as u64) < expected_len {
+                                    if attempt < max_attempts {
+                                        return RetryDecision::Retry;
+                                    }
+                                    return RetryDecision::Fail(format!(
+                                        "Incomplete response body: received {} of {} bytes",
+                                        body.len(),
+                                        expected_len
+                                    ));
+                                }
+                            }
+                            RetryDecision::Done(body)
+                        }
                         Err(e) => {
                             if attempt < max_attempts {
                                 RetryDecision::Retry
@@ -1145,8 +1183,23 @@ impl S3HttpClient {
             |attempt, max_attempts, resp| {
                 let status = resp.status();
                 if status.is_success() {
+                    let declared = resp.content_length();
                     return match resp.text() {
-                        Ok(body) => RetryDecision::Done(Some(body)),
+                        Ok(body) => {
+                            if let Some(expected_len) = declared {
+                                if (body.len() as u64) < expected_len {
+                                    if attempt < max_attempts {
+                                        return RetryDecision::Retry;
+                                    }
+                                    return RetryDecision::Fail(format!(
+                                        "Incomplete response body: received {} of {} bytes",
+                                        body.len(),
+                                        expected_len
+                                    ));
+                                }
+                            }
+                            RetryDecision::Done(Some(body))
+                        }
                         Err(e) => {
                             if attempt < max_attempts {
                                 RetryDecision::Retry

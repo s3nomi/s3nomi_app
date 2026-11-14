@@ -1173,7 +1173,10 @@ use super::*;
                 let mut req_buf = [0u8; 1024];
                 let n = stream.read(&mut req_buf).unwrap_or(0);
                 let req_str = String::from_utf8_lossy(&req_buf[..n]);
-                let (status, body, extra_headers) = if req_str.starts_with("GET /test-bucket") || req_str.starts_with("GET /remote-b") {
+                let (status, body, extra_headers) = if req_str.starts_with("GET /test-bucket")
+                    || req_str.starts_with("GET /remote-b")
+                    || req_str.starts_with("GET /network-b")
+                {
                     if req_str.contains("?list-type=2") || req_str.contains("prefix=") {
                         ("200 OK", list_xml.as_bytes().to_vec(), vec![])
                     } else {
@@ -7597,6 +7600,67 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         // Cancelled session skips manifest/HEAD network calls immediately
         session.cancel_active_transfers();
         assert!(session.fetch_pending_datamaps().is_empty());
+    }
+
+    #[test]
+    fn test_sync_from_gateway_preserves_objects_on_truncated_xml_or_cyclic_continuation_token() {
+        // 1. Page 2 returns truncated XML: sync_from_gateway must return Err and MUST NOT
+        //    prune `existing_page2.bin` via finish_object_sync.
+        let list_buckets_xml = b"<ListAllMyBucketsResult><Buckets><Bucket><Name>sync-guard-bucket</Name></Bucket></Buckets></ListAllMyBucketsResult>".to_vec();
+        let valid_page1 = b"<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>tok-2</NextContinuationToken><Contents><Key>page1.bin</Key><Size>64</Size></Contents></ListBucketResult>".to_vec();
+        let truncated_page2 = b"<ListBucketResult><Contents><Key>existing_page2.bin</Key><Size>128".to_vec();
+
+        // Next sync attempt: page 1 returns tok-cycle and page 2 repeats tok-cycle
+        let cyclic_page1 = b"<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>tok-cycle</NextContinuationToken><Contents><Key>page1.bin</Key><Size>64</Size></Contents></ListBucketResult>".to_vec();
+        let cyclic_page2 = b"<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>tok-cycle</NextContinuationToken><Contents><Key>page2.bin</Key><Size>128</Size></Contents></ListBucketResult>".to_vec();
+
+        let (ep, _tx) = crate::s3_client::tests::spawn_mock_s3_server(vec![
+            (200, vec![], list_buckets_xml.clone()),
+            (200, vec![], valid_page1),
+            (200, vec![], truncated_page2),
+            (200, vec![], list_buckets_xml),
+            (200, vec![], cyclic_page1),
+            (200, vec![], cyclic_page2),
+        ]);
+
+        let mut cfg = sample_valid_config();
+        cfg.endpoint = ep;
+        cfg.bucket = "sync-guard-bucket".to_string();
+        let session = S3nomiSession::new(cfg);
+        session.add_object(ObjectMetadata {
+            key: "existing_page2.bin".to_string(),
+            size_bytes: 128,
+            last_modified_epoch_ms: 1000,
+            data_map: "autonomi://{\"chunks\":[\"keep\"]}".to_string(),
+            batch_offset: 0,
+            file_length: 128,
+        });
+
+        let err1 = session.sync_from_gateway().unwrap_err();
+        assert!(
+            err1.contains("Invalid ListObjectsV2 XML"),
+            "Expected XML validation error on truncated page 2, got: {err1}"
+        );
+        assert!(
+            session
+                .list_objects()
+                .iter()
+                .any(|o| o.key == "existing_page2.bin"),
+            "existing_page2.bin must not be pruned when page 2 XML is truncated"
+        );
+
+        let err2 = session.sync_from_gateway().unwrap_err();
+        assert!(
+            err2.contains("duplicate continuation token 'tok-cycle'"),
+            "Expected duplicate continuation token error, got: {err2}"
+        );
+        assert!(
+            session
+                .list_objects()
+                .iter()
+                .any(|o| o.key == "existing_page2.bin"),
+            "existing_page2.bin must not be pruned when continuation token loops"
+        );
     }
 
 

@@ -23,14 +23,21 @@ pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectP
     let mut is_truncated = false;
     let mut next_token: Option<String> = None;
 
+    let mut root_seen = false;
+    let mut root_closed = false;
+    // Depth relative to `<ListBucketResult>`:
+    // 0 = outside `<ListBucketResult>`
+    // 1 = directly inside `<ListBucketResult>`
+    // 2 = inside a direct child of `<ListBucketResult>` (`Contents`, `IsTruncated`, `NextContinuationToken`, `CommonPrefixes`, etc.)
+    // >=3 = deeper descendants
+    let mut root_depth: usize = 0;
+
     // Depth inside `<Contents>`:
     // 0 = outside `<Contents>`
     // 1 = directly inside `<Contents>`
     // 2 = inside a direct child of `<Contents>` (`Key`, `Size`, `ETag`, `LastModified`, etc.)
     // >2 = inside nested descendants (e.g. `<Owner><ID>`)
     let mut contents_depth: usize = 0;
-    // Depth inside `<CommonPrefixes>` so nested tags are never mistaken for top-level fields.
-    let mut common_prefixes_depth: usize = 0;
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum ActiveField {
@@ -55,7 +62,24 @@ pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectP
             Ok(Event::Start(e)) => {
                 let local = e.local_name();
                 let name = local.as_ref();
-                if contents_depth == 0 && common_prefixes_depth == 0 {
+                if root_depth == 0 {
+                    if root_closed {
+                        return Err(
+                            "Invalid ListObjectsV2 XML: unexpected element after closing </ListBucketResult>"
+                                .to_string(),
+                        );
+                    }
+                    if name != "ListBucketResult" {
+                        return Err(format!(
+                            "Invalid ListObjectsV2 XML: expected <ListBucketResult> root element, found <{}>",
+                            name
+                        ));
+                    }
+                    root_seen = true;
+                    root_depth = 1;
+                    active_field = ActiveField::None;
+                } else if root_depth == 1 {
+                    root_depth = 2;
                     if name == "Contents" {
                         contents_depth = 1;
                         active_field = ActiveField::None;
@@ -63,9 +87,6 @@ pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectP
                         cur_size.clear();
                         cur_etag.clear();
                         cur_last_modified.clear();
-                    } else if name == "CommonPrefixes" {
-                        common_prefixes_depth = 1;
-                        active_field = ActiveField::None;
                     } else if name == "IsTruncated" {
                         active_field = ActiveField::TopIsTruncated;
                         cur_top_text.clear();
@@ -75,39 +96,57 @@ pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectP
                     } else {
                         active_field = ActiveField::None;
                     }
-                } else if contents_depth > 0 {
-                    contents_depth += 1;
-                    if contents_depth == 2 {
-                        active_field = match name {
-                            "Key" => {
-                                cur_key.clear();
-                                ActiveField::ContentsKey
-                            }
-                            "Size" => {
-                                cur_size.clear();
-                                ActiveField::ContentsSize
-                            }
-                            "ETag" => {
-                                cur_etag.clear();
-                                ActiveField::ContentsETag
-                            }
-                            "LastModified" => {
-                                cur_last_modified.clear();
-                                ActiveField::ContentsLastModified
-                            }
-                            _ => ActiveField::None,
-                        };
+                } else {
+                    root_depth += 1;
+                    if contents_depth > 0 {
+                        contents_depth += 1;
+                        if contents_depth == 2 {
+                            active_field = match name {
+                                "Key" => {
+                                    cur_key.clear();
+                                    ActiveField::ContentsKey
+                                }
+                                "Size" => {
+                                    cur_size.clear();
+                                    ActiveField::ContentsSize
+                                }
+                                "ETag" => {
+                                    cur_etag.clear();
+                                    ActiveField::ContentsETag
+                                }
+                                "LastModified" => {
+                                    cur_last_modified.clear();
+                                    ActiveField::ContentsLastModified
+                                }
+                                _ => ActiveField::None,
+                            };
+                        } else {
+                            active_field = ActiveField::None;
+                        }
                     } else {
                         active_field = ActiveField::None;
                     }
-                } else if common_prefixes_depth > 0 {
-                    common_prefixes_depth += 1;
                 }
             }
             Ok(Event::Empty(e)) => {
                 let local = e.local_name();
                 let name = local.as_ref();
-                if contents_depth == 1 {
+                if root_depth == 0 {
+                    if root_closed {
+                        return Err(
+                            "Invalid ListObjectsV2 XML: unexpected element after closing </ListBucketResult>"
+                                .to_string(),
+                        );
+                    }
+                    if name != "ListBucketResult" {
+                        return Err(format!(
+                            "Invalid ListObjectsV2 XML: expected <ListBucketResult> root element, found <{}/>",
+                            name
+                        ));
+                    }
+                    root_seen = true;
+                    root_closed = true;
+                } else if contents_depth == 1 {
                     match name {
                         "Key" => cur_key.clear(),
                         "Size" => cur_size.clear(),
@@ -115,7 +154,7 @@ pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectP
                         "LastModified" => cur_last_modified.clear(),
                         _ => {}
                     }
-                } else if contents_depth == 0 && common_prefixes_depth == 0 {
+                } else if root_depth == 1 {
                     if name == "IsTruncated" {
                         is_truncated = false;
                     } else if name == "NextContinuationToken" {
@@ -124,6 +163,15 @@ pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectP
                 }
             }
             Ok(Event::Text(t)) => {
+                if root_depth == 0 {
+                    if !t.xml10_content().trim().is_empty() {
+                        return Err(
+                            "Invalid ListObjectsV2 XML: unexpected text outside <ListBucketResult>"
+                                .to_string(),
+                        );
+                    }
+                    continue;
+                }
                 let target = match active_field {
                     ActiveField::ContentsKey if contents_depth == 2 => Some(&mut cur_key),
                     ActiveField::ContentsSize if contents_depth == 2 => Some(&mut cur_size),
@@ -132,7 +180,7 @@ pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectP
                         Some(&mut cur_last_modified)
                     }
                     ActiveField::TopIsTruncated | ActiveField::TopNextContinuationToken
-                        if contents_depth == 0 && common_prefixes_depth == 0 =>
+                        if root_depth == 2 && contents_depth == 0 =>
                     {
                         Some(&mut cur_top_text)
                     }
@@ -143,6 +191,12 @@ pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectP
                 }
             }
             Ok(Event::CData(c)) => {
+                if root_depth == 0 {
+                    return Err(
+                        "Invalid ListObjectsV2 XML: unexpected CDATA outside <ListBucketResult>"
+                            .to_string(),
+                    );
+                }
                 let target = match active_field {
                     ActiveField::ContentsKey if contents_depth == 2 => Some(&mut cur_key),
                     ActiveField::ContentsSize if contents_depth == 2 => Some(&mut cur_size),
@@ -151,7 +205,7 @@ pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectP
                         Some(&mut cur_last_modified)
                     }
                     ActiveField::TopIsTruncated | ActiveField::TopNextContinuationToken
-                        if contents_depth == 0 && common_prefixes_depth == 0 =>
+                        if root_depth == 2 && contents_depth == 0 =>
                     {
                         Some(&mut cur_top_text)
                     }
@@ -162,6 +216,12 @@ pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectP
                 }
             }
             Ok(Event::GeneralRef(r)) => {
+                if root_depth == 0 {
+                    return Err(
+                        "Invalid ListObjectsV2 XML: unexpected entity reference outside <ListBucketResult>"
+                            .to_string(),
+                    );
+                }
                 let target = match active_field {
                     ActiveField::ContentsKey if contents_depth == 2 => Some(&mut cur_key),
                     ActiveField::ContentsSize if contents_depth == 2 => Some(&mut cur_size),
@@ -170,7 +230,7 @@ pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectP
                         Some(&mut cur_last_modified)
                     }
                     ActiveField::TopIsTruncated | ActiveField::TopNextContinuationToken
-                        if contents_depth == 0 && common_prefixes_depth == 0 =>
+                        if root_depth == 2 && contents_depth == 0 =>
                     {
                         Some(&mut cur_top_text)
                     }
@@ -183,9 +243,15 @@ pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectP
             Ok(Event::End(e)) => {
                 let local = e.local_name();
                 let name = local.as_ref();
-                if contents_depth > 0 {
+                if root_depth == 1 {
+                    root_depth = 0;
+                    root_closed = true;
+                    active_field = ActiveField::None;
+                } else if contents_depth > 0 {
+                    root_depth = root_depth.saturating_sub(1);
                     if contents_depth == 2 {
                         active_field = ActiveField::None;
+                        contents_depth = 1;
                     } else if contents_depth == 1 && name == "Contents" {
                         contents_depth = 0;
                         active_field = ActiveField::None;
@@ -193,10 +259,13 @@ pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectP
                             let key = normalize_object_key(&cur_key).to_string();
                             let size_bytes = cur_size.trim().parse::<u64>().unwrap_or(0);
                             let etag = normalize_etag(&cur_etag);
-                            let last_modified = DateTime::parse_from_rfc3339(cur_last_modified.trim())
-                                .ok()
-                                .map(|dt| dt.with_timezone(&Utc).timestamp_millis())
-                                .unwrap_or_else(|| DateTime::<Utc>::UNIX_EPOCH.timestamp_millis());
+                            let last_modified =
+                                DateTime::parse_from_rfc3339(cur_last_modified.trim())
+                                    .ok()
+                                    .map(|dt| dt.with_timezone(&Utc).timestamp_millis())
+                                    .unwrap_or_else(|| {
+                                        DateTime::<Utc>::UNIX_EPOCH.timestamp_millis()
+                                    });
                             records.push(S3ObjectRecord {
                                 key,
                                 size_bytes,
@@ -207,30 +276,58 @@ pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectP
                                 file_length: size_bytes,
                             });
                         }
-                        continue;
+                    } else {
+                        contents_depth = contents_depth.saturating_sub(1);
                     }
-                    contents_depth = contents_depth.saturating_sub(1);
-                } else if common_prefixes_depth > 0 {
-                    common_prefixes_depth = common_prefixes_depth.saturating_sub(1);
-                } else if active_field == ActiveField::TopIsTruncated && name == "IsTruncated" {
-                    is_truncated = cur_top_text.trim().eq_ignore_ascii_case("true");
-                    active_field = ActiveField::None;
-                } else if active_field == ActiveField::TopNextContinuationToken
-                    && name == "NextContinuationToken"
-                {
-                    if !cur_top_text.is_empty() {
-                        next_token = Some(cur_top_text.clone());
+                } else {
+                    root_depth = root_depth.saturating_sub(1);
+                    if root_depth == 1 {
+                        if active_field == ActiveField::TopIsTruncated && name == "IsTruncated" {
+                            let trimmed = cur_top_text.trim();
+                            if trimmed.eq_ignore_ascii_case("true") {
+                                is_truncated = true;
+                            } else if trimmed.eq_ignore_ascii_case("false") || trimmed.is_empty() {
+                                is_truncated = false;
+                            } else {
+                                return Err(format!(
+                                    "Invalid ListObjectsV2 XML: invalid <IsTruncated> value '{}'",
+                                    trimmed
+                                ));
+                            }
+                        } else if active_field == ActiveField::TopNextContinuationToken
+                            && name == "NextContinuationToken"
+                        {
+                            if cur_top_text.is_empty() {
+                                next_token = None;
+                            } else {
+                                next_token = Some(cur_top_text.clone());
+                            }
+                        }
+                        active_field = ActiveField::None;
                     }
-                    active_field = ActiveField::None;
                 }
             }
-            Ok(Event::Eof) | Err(_) => break,
+            Ok(Event::Eof) => break,
+            Err(e) => {
+                return Err(format!("Invalid ListObjectsV2 XML: {}", e));
+            }
             _ => {}
         }
     }
 
+    if !root_seen || !root_closed || root_depth != 0 {
+        return Err(
+            "Invalid ListObjectsV2 XML: missing or unclosed <ListBucketResult> root element"
+                .to_string(),
+        );
+    }
+
     let next_continuation_token = if is_truncated {
-        next_token.filter(|t| !t.is_empty())
+        let token = next_token.filter(|t| !t.is_empty()).ok_or_else(|| {
+            "Invalid ListObjectsV2 XML: <IsTruncated>true</IsTruncated> missing <NextContinuationToken>"
+                .to_string()
+        })?;
+        Some(token)
     } else {
         None
     };
@@ -260,7 +357,18 @@ pub fn parse_list_buckets_xml(xml: &str) -> Result<Vec<String>, String> {
     reader.config_mut().trim_text(false);
 
     let mut buckets = Vec::new();
-    let mut bucket_depth: usize = 0;
+    let mut root_seen = false;
+    let mut root_closed = false;
+    // Depth relative to `<ListAllMyBucketsResult>`:
+    // 0 = outside `<ListAllMyBucketsResult>`
+    // 1 = directly inside `<ListAllMyBucketsResult>`
+    // 2 = inside a direct child of `<ListAllMyBucketsResult>` (`<Buckets>`, `<Owner>`, etc.)
+    // 3 = inside a direct child of `<Buckets>` (`<Bucket>`)
+    // 4 = inside a direct child of `<Bucket>` (`<Name>`, `<CreationDate>`, etc.)
+    // >4 = deeper descendants
+    let mut root_depth: usize = 0;
+    let mut in_buckets_container = false;
+    let mut in_bucket_entry = false;
     let mut in_name = false;
     let mut cur_name = String::new();
 
@@ -269,58 +377,139 @@ pub fn parse_list_buckets_xml(xml: &str) -> Result<Vec<String>, String> {
             Ok(Event::Start(e)) => {
                 let local = e.local_name();
                 let name = local.as_ref();
-                if bucket_depth == 0 {
-                    if name == "Bucket" {
-                        bucket_depth = 1;
+                if root_depth == 0 {
+                    if root_closed {
+                        return Err(
+                            "Invalid ListBuckets XML: unexpected element after closing </ListAllMyBucketsResult>"
+                                .to_string(),
+                        );
+                    }
+                    if name != "ListAllMyBucketsResult" {
+                        return Err(format!(
+                            "Invalid ListBuckets XML: expected <ListAllMyBucketsResult> root element, found <{}>",
+                            name
+                        ));
+                    }
+                    root_seen = true;
+                    root_depth = 1;
+                } else if root_depth == 1 {
+                    root_depth = 2;
+                    in_buckets_container = name == "Buckets";
+                } else if root_depth == 2 {
+                    root_depth = 3;
+                    if in_buckets_container && name == "Bucket" {
+                        in_bucket_entry = true;
                         in_name = false;
                         cur_name.clear();
+                    } else {
+                        in_bucket_entry = false;
                     }
-                } else {
-                    bucket_depth += 1;
-                    if bucket_depth == 2 && name == "Name" {
+                } else if root_depth == 3 {
+                    root_depth = 4;
+                    if in_bucket_entry && name == "Name" {
                         in_name = true;
                         cur_name.clear();
                     } else {
                         in_name = false;
                     }
+                } else {
+                    root_depth += 1;
+                    in_name = false;
                 }
             }
             Ok(Event::Empty(e)) => {
-                if bucket_depth == 1 && e.local_name().as_ref() == "Name" {
+                let local = e.local_name();
+                let name = local.as_ref();
+                if root_depth == 0 {
+                    if root_closed {
+                        return Err(
+                            "Invalid ListBuckets XML: unexpected element after closing </ListAllMyBucketsResult>"
+                                .to_string(),
+                        );
+                    }
+                    if name != "ListAllMyBucketsResult" {
+                        return Err(format!(
+                            "Invalid ListBuckets XML: expected <ListAllMyBucketsResult> root element, found <{}/>",
+                            name
+                        ));
+                    }
+                    root_seen = true;
+                    root_closed = true;
+                } else if root_depth == 3 && in_bucket_entry && name == "Name" {
                     cur_name.clear();
                 }
             }
-            Ok(Event::Text(t)) if in_name && bucket_depth == 2 => {
-                cur_name.push_str(&t.xml10_content());
+            Ok(Event::Text(t)) => {
+                if root_depth == 0 {
+                    if !t.xml10_content().trim().is_empty() {
+                        return Err(
+                            "Invalid ListBuckets XML: unexpected text outside <ListAllMyBucketsResult>"
+                                .to_string(),
+                        );
+                    }
+                } else if in_name && root_depth == 4 {
+                    cur_name.push_str(&t.xml10_content());
+                }
             }
-            Ok(Event::CData(c)) if in_name && bucket_depth == 2 => {
-                cur_name.push_str(&c);
+            Ok(Event::CData(c)) => {
+                if root_depth == 0 {
+                    return Err(
+                        "Invalid ListBuckets XML: unexpected CDATA outside <ListAllMyBucketsResult>"
+                            .to_string(),
+                    );
+                } else if in_name && root_depth == 4 {
+                    cur_name.push_str(&c);
+                }
             }
-            Ok(Event::GeneralRef(r)) if in_name && bucket_depth == 2 => {
-                append_xml_general_ref(&mut cur_name, &r);
+            Ok(Event::GeneralRef(r)) => {
+                if root_depth == 0 {
+                    return Err(
+                        "Invalid ListBuckets XML: unexpected entity reference outside <ListAllMyBucketsResult>"
+                            .to_string(),
+                    );
+                } else if in_name && root_depth == 4 {
+                    append_xml_general_ref(&mut cur_name, &r);
+                }
             }
             Ok(Event::End(e)) => {
                 let local = e.local_name();
                 let name = local.as_ref();
-                if bucket_depth > 0 {
-                    if bucket_depth == 2 {
-                        in_name = false;
-                        bucket_depth = 1;
-                    } else if bucket_depth == 1 && name == "Bucket" {
-                        bucket_depth = 0;
+                if root_depth == 1 {
+                    root_depth = 0;
+                    root_closed = true;
+                } else if root_depth == 2 {
+                    root_depth = 1;
+                    in_buckets_container = false;
+                } else if root_depth == 3 {
+                    root_depth = 2;
+                    if in_bucket_entry && name == "Bucket" {
+                        in_bucket_entry = false;
                         in_name = false;
                         let trimmed = cur_name.trim();
                         if !trimmed.is_empty() {
                             buckets.push(trimmed.to_string());
                         }
-                    } else {
-                        bucket_depth = bucket_depth.saturating_sub(1);
                     }
+                } else if root_depth == 4 {
+                    root_depth = 3;
+                    in_name = false;
+                } else {
+                    root_depth = root_depth.saturating_sub(1);
                 }
             }
-            Ok(Event::Eof) | Err(_) => break,
+            Ok(Event::Eof) => break,
+            Err(e) => {
+                return Err(format!("Invalid ListBuckets XML: {}", e));
+            }
             _ => {}
         }
+    }
+
+    if !root_seen || !root_closed || root_depth != 0 {
+        return Err(
+            "Invalid ListBuckets XML: missing or unclosed <ListAllMyBucketsResult> root element"
+                .to_string(),
+        );
     }
 
     Ok(buckets)
