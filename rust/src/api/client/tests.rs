@@ -4472,6 +4472,19 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         assert_eq!(final_objs.len(), 3);
         assert!(final_objs.iter().all(|o| o.data_map.starts_with("autonomi://")));
         assert!(!final_objs.iter().any(|o| o.key == "stale_removed.bin"));
+        let final_quota = session.get_quota_info();
+        assert_eq!(
+            final_quota.used_bytes, 4096,
+            "pruning pre-metrics stale_removed.bin must not double-subtract from server tenant_used_bytes"
+        );
+        assert_eq!(
+            final_quota.monthly_used_bytes, 2048,
+            "pruning pre-metrics stale_removed.bin must not double-subtract from server monthly_used_bytes"
+        );
+        assert_eq!(
+            final_quota.pending_uploads, 1,
+            "resolving ListObjectsV2-discovered committed objects must not underflow pending_uploads to 0"
+        );
 
         // 4. Verify for_each_gateway_object_page validation & empty-bucket branches
         assert_eq!(
@@ -7662,5 +7675,326 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
             "existing_page2.bin must not be pruned when continuation token loops"
         );
     }
+
+    #[test]
+    fn test_two_stage_gateway_sync_preserves_pending_uploads_and_avoids_pre_metrics_quota_double_subtraction() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let manifest_poll_count = Arc::new(AtomicUsize::new(0));
+        let poll_clone = Arc::clone(&manifest_poll_count);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("").to_string();
+                if first_line.is_empty() {
+                    continue;
+                }
+
+                let (status, headers, body): (&str, Vec<(&str, &str)>, Vec<u8>) =
+                    if first_line.starts_with("GET /_s3nomi/manifest/sync-bucket") {
+                        let poll = poll_clone.fetch_add(1, Ordering::SeqCst);
+                        let manifest = if poll == 0 {
+                            // Poll 1: committed_1..committed_3 are already committed on Autonomi;
+                            // real_spooled.bin is genuinely still spooled in the gateway write-back queue.
+                            r#"[
+                                {"key":"committed_1.bin","size":1000,"etag":"\"e1\"","datamap":"{\"chunks\":[\"c1\"]}","batch_offset":0,"file_length":1000,"is_latest":true},
+                                {"key":"committed_2.bin","size":1000,"etag":"\"e2\"","datamap":"{\"chunks\":[\"c2\"]}","batch_offset":0,"file_length":1000,"is_latest":true},
+                                {"key":"committed_3.bin","size":1000,"etag":"\"e3\"","datamap":"{\"chunks\":[\"c3\"]}","batch_offset":0,"file_length":1000,"is_latest":true},
+                                {"key":"real_spooled.bin","size":500,"etag":"\"es\"","datamap":"","batch_offset":0,"file_length":500,"is_latest":true}
+                            ]"#
+                        } else {
+                            // Poll 2: real_spooled.bin finishes committing to Autonomi.
+                            r#"[
+                                {"key":"committed_1.bin","size":1000,"etag":"\"e1\"","datamap":"{\"chunks\":[\"c1\"]}","batch_offset":0,"file_length":1000,"is_latest":true},
+                                {"key":"committed_2.bin","size":1000,"etag":"\"e2\"","datamap":"{\"chunks\":[\"c2\"]}","batch_offset":0,"file_length":1000,"is_latest":true},
+                                {"key":"committed_3.bin","size":1000,"etag":"\"e3\"","datamap":"{\"chunks\":[\"c3\"]}","batch_offset":0,"file_length":1000,"is_latest":true},
+                                {"key":"real_spooled.bin","size":500,"etag":"\"es\"","datamap":"{\"chunks\":[\"cs\"]}","batch_offset":12,"file_length":500,"is_latest":true}
+                            ]"#
+                        };
+                        (
+                            "200 OK",
+                            vec![("content-type", "application/json")],
+                            manifest.as_bytes().to_vec(),
+                        )
+                    } else {
+                        ("404 Not Found", Vec::new(), Vec::new())
+                    };
+
+                let mut h_str = String::new();
+                for (k, v) in headers {
+                    h_str.push_str(&format!("{k}: {v}\r\n"));
+                }
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{h_str}Connection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
+            }
+        });
+
+        let session = S3nomiSession::new(ConnectionConfig {
+            endpoint: format!("http://{addr}"),
+            tenant: "t-sync".into(),
+            bucket: "sync-bucket".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: "VaultPassphrase!2026".into(),
+        });
+
+        // Pre-populate a stale local object (deleted remotely before /metrics is fetched).
+        session.add_object(ObjectMetadata {
+            key: "deleted_remotely_before_metrics.bin".into(),
+            size_bytes: 2000,
+            last_modified_epoch_ms: 100,
+            data_map: "autonomi://{\"chunks\":[\"old\"]}".into(),
+            batch_offset: 0,
+            file_length: 2000,
+        });
+
+        // Stage 1: Apply /metrics snapshot (3500 bytes used = 3x1000 + 500; 1 pending upload).
+        session.apply_gateway_snapshot(GatewaySnapshot {
+            buckets: vec!["sync-bucket".into()],
+            objects: Vec::new(),
+            objects_listed: false,
+            datamap_updates: Vec::new(),
+            spool_used_bytes: Some(500),
+            spool_max_bytes: Some(1_048_576),
+            pending_uploads: Some(1),
+            tenant_used_bytes: Some(3500),
+            tenant_quota_bytes: Some(10_000_000),
+            tenant_monthly_used_bytes: Some(1500),
+            tenant_monthly_quota_bytes: Some(5_000_000),
+        });
+
+        // Stage 2: Stream ListObjectsV2 page (which has no x-amz-meta-datamap headers)
+        // and finish object sync, pruning `deleted_remotely_before_metrics.bin`.
+        session.begin_object_sync();
+        session.apply_object_page(vec![
+            ObjectMetadata {
+                key: "committed_1.bin".into(),
+                size_bytes: 1000,
+                last_modified_epoch_ms: 200,
+                data_map: String::new(),
+                batch_offset: 0,
+                file_length: 1000,
+            },
+            ObjectMetadata {
+                key: "committed_2.bin".into(),
+                size_bytes: 1000,
+                last_modified_epoch_ms: 200,
+                data_map: String::new(),
+                batch_offset: 0,
+                file_length: 1000,
+            },
+            ObjectMetadata {
+                key: "committed_3.bin".into(),
+                size_bytes: 1000,
+                last_modified_epoch_ms: 200,
+                data_map: String::new(),
+                batch_offset: 0,
+                file_length: 1000,
+            },
+            ObjectMetadata {
+                key: "real_spooled.bin".into(),
+                size_bytes: 500,
+                last_modified_epoch_ms: 200,
+                data_map: String::new(),
+                batch_offset: 0,
+                file_length: 500,
+            },
+        ]);
+        assert_eq!(session.finish_object_sync(true), 4);
+
+        // Quota must remain 3500 / 1500 (not 1500 / 0 from double-subtracting the 2000B stale object).
+        let quota_after_list = session.get_quota_info();
+        assert_eq!(quota_after_list.used_bytes, 3500);
+        assert_eq!(quota_after_list.monthly_used_bytes, 1500);
+        assert_eq!(quota_after_list.pending_uploads, 1);
+
+        // Stage 3 (Poll 1): Resolve datamaps from manifest.
+        // committed_1..3 transition from placeholder "spooled" to "autonomi://...",
+        // while real_spooled.bin remains "spooled".
+        // `pending_uploads` MUST stay 1 (not underflow to 0).
+        let updates_1 = session.fetch_pending_datamaps();
+        assert_eq!(updates_1.len(), 3);
+        assert_eq!(session.apply_datamap_updates(updates_1), 3);
+        assert_eq!(
+            session.get_quota_info().pending_uploads,
+            1,
+            "pending_uploads must remain 1 while real_spooled.bin is still spooled"
+        );
+
+        // Stage 4 (Poll 2): real_spooled.bin commits in the manifest.
+        // Now `pending_uploads` must decrement from 1 to 0!
+        let updates_2 = session.fetch_pending_datamaps();
+        assert_eq!(updates_2.len(), 1);
+        assert_eq!(updates_2[0].key, "real_spooled.bin");
+        assert_eq!(session.apply_datamap_updates(updates_2), 1);
+        assert_eq!(
+            session.get_quota_info().pending_uploads,
+            0,
+            "pending_uploads must decrement to 0 once real_spooled.bin commits"
+        );
+    }
+
+    #[test]
+    fn test_same_size_overwrite_ignores_stale_previous_datamap_across_manifest_head_and_apply() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let old_dm_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let new_dm_hex = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+        let old_committed = format!("autonomi://{old_dm_hex}");
+        let new_committed = format!("autonomi://{new_dm_hex}");
+
+        let step = Arc::new(AtomicUsize::new(0));
+        let step_clone = Arc::clone(&step);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("").to_string();
+                if first_line.is_empty() {
+                    continue;
+                }
+
+                let cur = step_clone.load(Ordering::SeqCst);
+                let (status, headers, body): (&str, Vec<(&str, &str)>, Vec<u8>) = if first_line
+                    .starts_with("GET /_s3nomi/manifest/same-size-bucket")
+                {
+                    if cur == 0 {
+                        // Step 0: Manifest still serves stale old_dm_hex with identical size (256) and is_latest:true
+                        let manifest = format!(
+                            r#"[{{"key":"config.json","size":256,"etag":"\"e-v1\"","datamap":"{old_dm_hex}","batch_offset":0,"file_length":256,"is_latest":true}}]"#
+                        );
+                        (
+                            "200 OK",
+                            vec![("content-type", "application/json")],
+                            manifest.into_bytes(),
+                        )
+                    } else if cur == 1 {
+                        // Step 1: Force fallback to HEAD
+                        ("404 Not Found", Vec::new(), Vec::new())
+                    } else {
+                        // Step 2: Manifest serves the newly committed v2 datamap with identical size (256)
+                        let manifest = format!(
+                            r#"[{{"key":"config.json","size":256,"etag":"\"e-v2\"","datamap":"{new_dm_hex}","batch_offset":0,"file_length":256,"is_latest":true}}]"#
+                        );
+                        (
+                            "200 OK",
+                            vec![("content-type", "application/json")],
+                            manifest.into_bytes(),
+                        )
+                    }
+                } else if first_line.starts_with("HEAD /same-size-bucket/config.json ") {
+                    // Step 1 HEAD fallback: returns stale old_dm_hex with identical file_length (256)
+                    (
+                        "200 OK",
+                        vec![
+                            ("x-amz-meta-datamap", old_dm_hex),
+                            ("x-amz-meta-file-length", "256"),
+                        ],
+                        Vec::new(),
+                    )
+                } else {
+                    ("404 Not Found", Vec::new(), Vec::new())
+                };
+
+                let mut h_str = String::new();
+                for (k, v) in headers {
+                    h_str.push_str(&format!("{k}: {v}\r\n"));
+                }
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{h_str}Connection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
+            }
+        });
+
+        let session = S3nomiSession::new(ConnectionConfig {
+            endpoint: format!("http://{addr}"),
+            tenant: "t-overwrite".into(),
+            bucket: "same-size-bucket".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: "VaultPassphrase!2026".into(),
+        });
+
+        // 1. Seed v1 committed object (256 bytes)
+        session.add_object(ObjectMetadata {
+            key: "config.json".into(),
+            size_bytes: 256,
+            last_modified_epoch_ms: 1000,
+            data_map: old_committed.clone(),
+            batch_offset: 0,
+            file_length: 256,
+        });
+
+        // 2. Overwrite with v2 spooled upload of the EXACT SAME byte length (256 bytes)
+        session.add_object(ObjectMetadata {
+            key: "config.json".into(),
+            size_bytes: 256,
+            last_modified_epoch_ms: 2000,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 256,
+        });
+
+        // Step 0: Manifest returns stale v1 datamap with size 256 -> must be rejected!
+        assert!(
+            session.fetch_pending_datamaps().is_empty(),
+            "Manifest returning previous v1 datamap on same-size overwrite must be ignored"
+        );
+
+        // Direct apply_datamap_updates with stale v1 datamap must also be rejected!
+        assert_eq!(
+            session.apply_datamap_updates(vec![ObjectMetadata {
+                key: "config.json".into(),
+                size_bytes: 256,
+                last_modified_epoch_ms: 2000,
+                data_map: old_committed,
+                batch_offset: 0,
+                file_length: 256,
+            }]),
+            0
+        );
+        assert_eq!(session.list_objects()[0].data_map, "spooled");
+
+        // Step 1: HEAD fallback returns stale v1 datamap with file_length 256 -> must be rejected!
+        step.store(1, Ordering::SeqCst);
+        assert!(
+            session.fetch_pending_datamaps().is_empty(),
+            "HEAD fallback returning previous v1 datamap on same-size overwrite must be ignored"
+        );
+        assert_eq!(session.list_objects()[0].data_map, "spooled");
+
+        // Step 2: Manifest returns new v2 datamap with size 256 -> must be accepted and applied!
+        step.store(2, Ordering::SeqCst);
+        let updates = session.fetch_pending_datamaps();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].data_map, new_committed);
+        assert_eq!(session.apply_datamap_updates(updates), 1);
+        assert_eq!(session.list_objects()[0].data_map, new_committed);
+    }
+
 
 

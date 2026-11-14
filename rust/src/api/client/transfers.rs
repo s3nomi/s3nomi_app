@@ -659,14 +659,21 @@ impl S3nomiSession {
             }
 
             let mut updates = Vec::new();
+            let mut resolved_keys = std::collections::HashSet::new();
             for obj in &pending {
                 if let Some(entry) = by_key.get(&obj.key) {
                     let normalized = Self::normalize_manifest_datamap(&entry.datamap);
                     if Self::is_committed_datamap(&normalized) {
                         let size_matches = entry.size == obj.size_bytes;
-                        let was_overwritten = overwritten_datamaps
-                            .contains_key(&(target_bucket.clone(), obj.key.clone()));
+                        let old_dm =
+                            overwritten_datamaps.get(&(target_bucket.clone(), obj.key.clone()));
+                        let was_overwritten = old_dm.is_some();
                         if (entry.is_latest == Some(true) || was_overwritten) && !size_matches {
+                            continue;
+                        }
+                        if old_dm
+                            .is_some_and(|prev| prev == &normalized || prev == &entry.datamap)
+                        {
                             continue;
                         }
                         let mut updated = obj.clone();
@@ -677,7 +684,18 @@ impl S3nomiSession {
                         if entry.file_length > 0 {
                             updated.file_length = entry.file_length;
                         }
+                        resolved_keys.insert(obj.key.clone());
                         updates.push(updated);
+                    }
+                }
+            }
+            {
+                let mut inner = self.write_inner();
+                for obj in &pending {
+                    if !resolved_keys.contains(&obj.key) {
+                        inner
+                            .unverified_listed_pending
+                            .remove(&(target_bucket.clone(), obj.key.clone()));
                     }
                 }
             }
@@ -688,24 +706,51 @@ impl S3nomiSession {
             return Vec::new();
         }
 
-        Self::collect_datamap_updates_via_head(
+        let (updates, verified_uncommitted) = Self::collect_datamap_updates_via_head_with_verified(
             &http_client,
             &target_bucket,
             &pending,
             &overwritten_datamaps,
-        )
+        );
+        if !verified_uncommitted.is_empty() {
+            let mut inner = self.write_inner();
+            for key in verified_uncommitted {
+                inner
+                    .unverified_listed_pending
+                    .remove(&(target_bucket.clone(), key));
+            }
+        }
+        updates
     }
 
     #[flutter_rust_bridge::frb(ignore)]
+    #[allow(dead_code)]
     pub(super) fn collect_datamap_updates_via_head(
         http_client: &S3HttpClient,
         current_bucket: &str,
         pending: &[ObjectMetadata],
         overwritten_datamaps: &std::collections::HashMap<(String, String), String>,
     ) -> Vec<ObjectMetadata> {
+        Self::collect_datamap_updates_via_head_with_verified(
+            http_client,
+            current_bucket,
+            pending,
+            overwritten_datamaps,
+        )
+        .0
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    fn collect_datamap_updates_via_head_with_verified(
+        http_client: &S3HttpClient,
+        current_bucket: &str,
+        pending: &[ObjectMetadata],
+        overwritten_datamaps: &std::collections::HashMap<(String, String), String>,
+    ) -> (Vec<ObjectMetadata>, Vec<String>) {
         #[cfg(target_arch = "wasm32")]
         {
             let mut updates = Vec::new();
+            let mut verified_uncommitted = Vec::new();
             for obj in pending {
                 if http_client.is_cancelled() {
                     break;
@@ -713,12 +758,19 @@ impl S3nomiSession {
                 match http_client.head_object(current_bucket, &obj.key) {
                     Ok(head_res) => {
                         if Self::is_committed_datamap(&head_res.data_map) {
-                            let was_overwritten = overwritten_datamaps
-                                .contains_key(&(current_bucket.to_string(), obj.key.clone()));
-                            if was_overwritten
+                            let old_dm = overwritten_datamaps
+                                .get(&(current_bucket.to_string(), obj.key.clone()));
+                            let was_overwritten = old_dm.is_some();
+                            let normalized_dm =
+                                Self::normalize_manifest_datamap(&head_res.data_map);
+                            if (was_overwritten
                                 && head_res.file_length > 0
-                                && head_res.file_length != obj.size_bytes
+                                && head_res.file_length != obj.size_bytes)
+                                || old_dm.is_some_and(|prev| {
+                                    prev == &head_res.data_map || prev == &normalized_dm
+                                })
                             {
+                                verified_uncommitted.push(obj.key.clone());
                                 continue;
                             }
                             let mut updated = obj.clone();
@@ -730,6 +782,8 @@ impl S3nomiSession {
                                 updated.file_length = head_res.file_length;
                             }
                             updates.push(updated);
+                        } else {
+                            verified_uncommitted.push(obj.key.clone());
                         }
                     }
                     Err(e) => {
@@ -742,7 +796,7 @@ impl S3nomiSession {
                     }
                 }
             }
-            return updates;
+            return (updates, verified_uncommitted);
         }
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -751,13 +805,15 @@ impl S3nomiSession {
             const MAX_CONCURRENT_HEADS: usize = 16;
             let workers = pending.len().min(MAX_CONCURRENT_HEADS);
             if workers == 0 {
-                return Vec::new();
+                return (Vec::new(), Vec::new());
             }
             let next = AtomicUsize::new(0);
             let abort = AtomicBool::new(false);
             let abort_ref = &abort;
             let bucket = current_bucket;
             let updates_mutex: std::sync::Mutex<Vec<ObjectMetadata>> =
+                std::sync::Mutex::new(Vec::new());
+            let uncommitted_mutex: std::sync::Mutex<Vec<String>> =
                 std::sync::Mutex::new(Vec::new());
 
             std::thread::scope(|scope| {
@@ -774,11 +830,17 @@ impl S3nomiSession {
                         match http_client.head_object(bucket, &obj.key) {
                             Ok(head_res) => {
                                 if Self::is_committed_datamap(&head_res.data_map) {
-                                    let was_overwritten = overwritten_datamaps
-                                        .contains_key(&(bucket.to_string(), obj.key.clone()));
+                                    let old_dm = overwritten_datamaps
+                                        .get(&(bucket.to_string(), obj.key.clone()));
+                                    let was_overwritten = old_dm.is_some();
+                                    let normalized_dm =
+                                        Self::normalize_manifest_datamap(&head_res.data_map);
                                     if !(was_overwritten
                                         && head_res.file_length > 0
                                         && head_res.file_length != obj.size_bytes)
+                                        && !old_dm.is_some_and(|prev| {
+                                            prev == &head_res.data_map || prev == &normalized_dm
+                                        })
                                     {
                                         let mut updated = obj.clone();
                                         updated.data_map = head_res.data_map;
@@ -791,7 +853,11 @@ impl S3nomiSession {
                                         if let Ok(mut guard) = updates_mutex.lock() {
                                             guard.push(updated);
                                         }
+                                    } else if let Ok(mut guard) = uncommitted_mutex.lock() {
+                                        guard.push(obj.key.clone());
                                     }
+                                } else if let Ok(mut guard) = uncommitted_mutex.lock() {
+                                    guard.push(obj.key.clone());
                                 }
                             }
                             Err(e) => {
@@ -808,7 +874,12 @@ impl S3nomiSession {
                 }
             });
 
-            updates_mutex.into_inner().unwrap_or_else(|e| e.into_inner())
+            (
+                updates_mutex.into_inner().unwrap_or_else(|e| e.into_inner()),
+                uncommitted_mutex
+                    .into_inner()
+                    .unwrap_or_else(|e| e.into_inner()),
+            )
         }
     }
 
@@ -830,12 +901,24 @@ impl S3nomiSession {
         if target_bucket.trim().is_empty() {
             return 0;
         }
-        let before_pending = inner.local_multi_bucket_pending_uploads();
+        let before_pending = inner.local_counted_pending_uploads();
         let mut updated_count = 0;
         let mut cleared_overwritten: Vec<String> = Vec::new();
+        let stale_datamaps = inner.overwritten_datamaps.clone();
         if let Some(target_objects) = inner.existing_objects_in_bucket_mut(&target_bucket) {
             for upd in updates {
                 let clean_key = normalize_object_key(&upd.key).to_string();
+                let candidate_dm = if Self::is_committed_datamap(&upd.data_map) {
+                    Self::normalize_manifest_datamap(&upd.data_map)
+                } else {
+                    upd.data_map.clone()
+                };
+                if stale_datamaps
+                    .get(&(target_bucket.clone(), clean_key.clone()))
+                    .is_some_and(|old_dm| old_dm == &candidate_dm || old_dm == &upd.data_map)
+                {
+                    continue;
+                }
                 if let Some(obj) = target_objects.iter_mut().find(|o| o.key == clean_key) {
                     if (upd.size_bytes > 0 && obj.size_bytes != upd.size_bytes)
                         || (upd.last_modified_epoch_ms > 0
@@ -843,7 +926,7 @@ impl S3nomiSession {
                     {
                         continue;
                     }
-                    obj.data_map = upd.data_map;
+                    obj.data_map = candidate_dm;
                     if upd.batch_offset > 0 {
                         obj.batch_offset = upd.batch_offset;
                     }
@@ -861,9 +944,12 @@ impl S3nomiSession {
         for clean_key in cleared_overwritten {
             inner
                 .overwritten_datamaps
+                .remove(&(target_bucket.clone(), clean_key.clone()));
+            inner
+                .unverified_listed_pending
                 .remove(&(target_bucket.clone(), clean_key));
         }
-        let after_pending = inner.local_multi_bucket_pending_uploads();
+        let after_pending = inner.local_counted_pending_uploads();
         inner.adjust_local_pending_delta(before_pending, after_pending);
         updated_count
     }
@@ -904,7 +990,7 @@ impl S3nomiSession {
 
         let mut inner = self.write_inner();
         let before_local = inner.local_multi_bucket_used_bytes();
-        let before_pending = inner.local_multi_bucket_pending_uploads();
+        let before_pending = inner.local_counted_pending_uploads();
         let prev_committed_dm = {
             let target_objects = inner.objects_in_bucket_mut(&target_bucket);
             let prev_committed_dm = target_objects
@@ -924,13 +1010,19 @@ impl S3nomiSession {
                 .overwritten_datamaps
                 .insert((target_bucket.clone(), meta.key.clone()), old_dm);
         }
+        inner
+            .unverified_listed_pending
+            .remove(&(target_bucket.clone(), meta.key.clone()));
+        inner
+            .unverified_pre_metrics_bytes
+            .remove(&(target_bucket.clone(), meta.key.clone()));
         if inner.sync_bucket == target_bucket {
             if let Some(seen) = inner.sync_seen_keys.as_mut() {
                 seen.insert(meta.key.clone());
             }
         }
         let after_local = inner.local_multi_bucket_used_bytes();
-        let after_pending = inner.local_multi_bucket_pending_uploads();
+        let after_pending = inner.local_counted_pending_uploads();
         inner.adjust_local_quota_delta(before_local, after_local);
         inner.adjust_local_pending_delta(before_pending, after_pending);
         Ok(meta)
@@ -1523,7 +1615,7 @@ impl S3nomiSession {
         let mut inner = self.write_inner();
         let target_bucket = inner.resolve_target_bucket(bucket);
         let before_local = inner.local_multi_bucket_used_bytes();
-        let before_pending = inner.local_multi_bucket_pending_uploads();
+        let before_pending = inner.local_counted_pending_uploads();
         let removed_count = if inner.current_bucket == target_bucket {
             let initial_len = inner.objects.len();
             inner.objects.retain(|o| !key_set.contains(&o.key));
@@ -1538,13 +1630,19 @@ impl S3nomiSession {
         inner
             .overwritten_datamaps
             .retain(|(b, k), _| b != &target_bucket || !key_set.contains(k));
+        inner
+            .unverified_listed_pending
+            .retain(|(b, k)| b != &target_bucket || !key_set.contains(k));
+        inner
+            .unverified_pre_metrics_bytes
+            .retain(|(b, k), _| b != &target_bucket || !key_set.contains(k));
         if inner.sync_bucket == target_bucket {
             if let Some(seen) = inner.sync_seen_keys.as_mut() {
                 seen.retain(|k| !key_set.contains(k));
             }
         }
         let after_local = inner.local_multi_bucket_used_bytes();
-        let after_pending = inner.local_multi_bucket_pending_uploads();
+        let after_pending = inner.local_counted_pending_uploads();
         inner.adjust_local_quota_delta(before_local, after_local);
         inner.adjust_local_pending_delta(before_pending, after_pending);
         removed_count
@@ -1644,7 +1742,7 @@ impl S3nomiSession {
         let mut inner = self.write_inner();
         let target_bucket = inner.resolve_target_bucket(bucket);
         let before_local = inner.local_multi_bucket_used_bytes();
-        let before_pending = inner.local_multi_bucket_pending_uploads();
+        let before_pending = inner.local_counted_pending_uploads();
         let removed_count = if inner.current_bucket == target_bucket {
             let initial_len = inner.objects.len();
             inner.objects.retain(|o| !o.key.starts_with(&clean));
@@ -1659,13 +1757,19 @@ impl S3nomiSession {
         inner
             .overwritten_datamaps
             .retain(|(b, k), _| b != &target_bucket || !k.starts_with(&clean));
+        inner
+            .unverified_listed_pending
+            .retain(|(b, k)| b != &target_bucket || !k.starts_with(&clean));
+        inner
+            .unverified_pre_metrics_bytes
+            .retain(|(b, k), _| b != &target_bucket || !k.starts_with(&clean));
         if inner.sync_bucket == target_bucket {
             if let Some(seen) = inner.sync_seen_keys.as_mut() {
                 seen.retain(|k| !k.starts_with(&clean));
             }
         }
         let after_local = inner.local_multi_bucket_used_bytes();
-        let after_pending = inner.local_multi_bucket_pending_uploads();
+        let after_pending = inner.local_counted_pending_uploads();
         inner.adjust_local_quota_delta(before_local, after_local);
         inner.adjust_local_pending_delta(before_pending, after_pending);
         removed_count
