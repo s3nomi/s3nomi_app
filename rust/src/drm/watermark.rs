@@ -40,7 +40,13 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
 
 impl WatermarkPayload {
     pub fn normalize_tenant_id(tenant_id: &str) -> &str {
-        truncate_utf8_bytes(tenant_id, MAX_WATERMARK_TENANT_BYTES)
+        let trimmed = tenant_id.trim();
+        let non_empty = if trimmed.is_empty() {
+            "anonymous-tenant"
+        } else {
+            trimmed
+        };
+        truncate_utf8_bytes(non_empty, MAX_WATERMARK_TENANT_BYTES)
     }
 
     pub fn new(tenant_id: &str, timestamp: u64) -> Self {

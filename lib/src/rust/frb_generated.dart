@@ -609,6 +609,7 @@ abstract class RustLibApi extends BaseApi {
 
   Stream<List<ObjectMetadata>> crateApiClientStreamGatewayObjects({
     required GatewayListSource source,
+    String? prefix,
   });
 
   void crateApiClientValidateBucketName({required String name});
@@ -4394,6 +4395,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @override
   Stream<List<ObjectMetadata>> crateApiClientStreamGatewayObjects({
     required GatewayListSource source,
+    String? prefix,
   }) {
     final sink = RustStreamSink<List<ObjectMetadata>>();
     unawaited(
@@ -4403,6 +4405,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             final serializer = SseSerializer(generalizedFrbRustBinding);
             sse_encode_box_autoadd_gateway_list_source(source, serializer);
             sse_encode_StreamSink_list_object_metadata_Sse(sink, serializer);
+            sse_encode_opt_String(prefix, serializer);
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
@@ -4415,7 +4418,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             decodeErrorData: sse_decode_String,
           ),
           constMeta: kCrateApiClientStreamGatewayObjectsConstMeta,
-          argValues: [source, sink],
+          argValues: [source, sink, prefix],
           apiImpl: this,
         ),
       ),
@@ -4426,7 +4429,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiClientStreamGatewayObjectsConstMeta =>
       const TaskConstMeta(
         debugName: "stream_gateway_objects",
-        argNames: ["source", "sink"],
+        argNames: ["source", "sink", "prefix"],
       );
 
   @override

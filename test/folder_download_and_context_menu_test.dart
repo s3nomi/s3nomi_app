@@ -1000,6 +1000,10 @@ void main() {
         expect(downloadedA.readAsStringSync(), equals('Unpaged payload A'));
         expect(downloadedB.existsSync(), isTrue);
         expect(downloadedB.readAsStringSync(), equals('Unpaged payload B'));
+        expect(
+          session.listObjects().any((o) => o.key == 'other_dir/keep.txt'),
+          isFalse,
+        );
 
         // 2. Evict remote_pkg/nested/unpaged_b.txt from local session.objects so only
         // remote_pkg/unpaged_a.txt is known locally, then delete remote_pkg/.

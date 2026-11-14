@@ -144,12 +144,14 @@ fn render_zeroizing_code_to_frame(
     is_dark: Option<bool>,
 ) -> Result<DrmViewportFrame, String> {
     crate::drm::vault::verify_runtime_integrity()?;
-    let now = chrono::Utc::now().timestamp() as u64;
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    let normalized_tenant =
+        crate::drm::watermark::WatermarkPayload::normalize_tenant_id(&tenant_id).to_string();
     let rasterizer = crate::drm::rasterizer::DrmRasterizer::new();
     let palette = crate::drm::syntax::DrmCodePalette::for_preset(preset, is_dark.unwrap_or(true));
     let output = rasterizer.render_viewport(
         std::mem::take(&mut *code_zeroizing),
-        &tenant_id,
+        &normalized_tenant,
         now,
         line_offset,
         viewport_width,
@@ -168,7 +170,7 @@ fn render_zeroizing_code_to_frame(
         visible_lines: output.visible_lines,
         line_height: output.line_height,
         line_offset: output.line_offset,
-        tenant_id,
+        tenant_id: normalized_tenant,
         timestamp: now,
         watermark_detected,
     })
@@ -403,10 +405,28 @@ mod tests {
             Some(true),
         )
         .expect("Failed to render oversized tenant viewport");
+        assert_eq!(long_frame.tenant_id, "🔐".repeat(64));
         let verified = verify_forensic_watermark(long_frame, long_tenant)
             .expect("Oversized tenant watermark verification must succeed");
         assert!(verified.verified);
         assert_eq!(verified.tenant_id, "🔐".repeat(64));
+
+        // Padded and blank tenant IDs are normalized in DrmViewportFrame.tenant_id and watermark
+        let blank_frame = render_drm_viewport_from_payload(
+            &code_payload,
+            "   ".to_string(),
+            0,
+            800,
+            400,
+            14.0,
+            None,
+            None,
+        )
+        .expect("Failed to render blank tenant viewport");
+        assert_eq!(blank_frame.tenant_id, "anonymous-tenant");
+        let verified_blank = verify_forensic_watermark(blank_frame, "   ".to_string())
+            .expect("Blank tenant watermark verification must succeed");
+        assert_eq!(verified_blank.tenant_id, "anonymous-tenant");
 
         // Empty payload produces 0 lines
         let empty_payload = S3nomiPayload::new(Vec::new());

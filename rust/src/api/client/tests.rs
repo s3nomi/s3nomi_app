@@ -7996,5 +7996,142 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         assert_eq!(session.list_objects()[0].data_map, new_committed);
     }
 
+    #[test]
+    fn test_for_each_gateway_object_page_with_prefix_and_cross_tenant_onboard_collision_recovery() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        // 1. Verify for_each_gateway_object_page_with_prefix sends normalized prefix in ListObjectsV2 query
+        let seen_requests = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_clone = Arc::clone(&seen_requests);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("").to_string();
+                seen_clone.lock().unwrap().push(first_line);
+                let xml = b"<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>reports/2026/q1.pdf</Key><Size>42</Size></Contents></ListBucketResult>";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    xml.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(xml);
+                let _ = stream.flush();
+            }
+        });
+
+        let src = GatewayListSource {
+            endpoint: format!("http://{addr}"),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            bucket: "prefix-bucket".into(),
+        };
+        let mut collected = Vec::new();
+        for_each_gateway_object_page_with_prefix(&src, Some("/reports/2026/"), |page| {
+            collected.extend(page);
+            Ok(())
+        })
+        .expect("for_each_gateway_object_page_with_prefix should succeed");
+        let _ = handle.join();
+        assert_eq!(collected.len(), 1);
+        assert_eq!(collected[0].key, "reports/2026/q1.pdf");
+        let reqs = seen_requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert!(
+            reqs[0].contains("prefix=reports%2F2026%2F"),
+            "Expected ListObjectsV2 query with prefix=reports%2F2026%2F, got: {}",
+            reqs[0]
+        );
+
+        // 2. Verify start_local_s3nomi_gateway wipes stale s3nomi.db and retries when onboard fails
+        //    on an existing DB (e.g. BucketOwnedByAnotherTenant), and unescapes shell-quoted exports.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+            let port_probe = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = port_probe.local_addr().unwrap().port();
+            drop(port_probe);
+
+            let srv_dir = std::env::temp_dir().join(format!("s3nomi_srv_{port}"));
+            let _ = std::fs::remove_dir_all(&srv_dir);
+            ensure_secure_server_dir(&srv_dir).unwrap();
+            let db_dir = srv_dir.join("s3nomi.db");
+            std::fs::create_dir_all(&db_dir).unwrap();
+            // Seed a stale marker file in s3nomi.db along with `version` so first onboard attempt fails
+            std::fs::write(db_dir.join("version"), "2\n").unwrap();
+            std::fs::write(db_dir.join("owned_by_old_tenant"), "dev-tenant\n").unwrap();
+
+            let mock_onboard = std::env::temp_dir().join(format!("mock_onboard_collision_{port}.sh"));
+            let mock_s3nomi = std::env::temp_dir().join(format!("mock_s3nomi_collision_{port}.sh"));
+            std::fs::write(
+                &mock_onboard,
+                "#!/bin/sh\n\
+                 DB_DIR=\"\"\n\
+                 while [ $# -gt 0 ]; do\n\
+                   if [ \"$1\" = \"--db\" ]; then\n\
+                     DB_DIR=\"$2\"\n\
+                     shift 2\n\
+                   else\n\
+                     shift\n\
+                   fi\n\
+                 done\n\
+                 if [ -f \"$DB_DIR/owned_by_old_tenant\" ]; then\n\
+                   echo \"Error: Bucket 'dev-bucket' already exists and is owned by tenant 'dev-tenant'\" >&2\n\
+                   exit 1\n\
+                 fi\n\
+                 mkdir -p \"$DB_DIR\"\n\
+                 echo 2 > \"$DB_DIR/version\"\n\
+                 printf '%s\n' 'Note: Secret Key: Decoy Header: Ignored'\n\
+                 printf '%s\n' 'export AWS_ACCESS_KEY_ID=\"AK_RETRY_\\\\OK\"'\n\
+                 printf '%s\n' 'export AWS_SECRET_ACCESS_KEY=\"SK_RETRY_\\\"QUOTED\\\"\"'\n\
+                 exit 0\n",
+            )
+            .unwrap();
+            std::fs::write(
+                &mock_s3nomi,
+                "#!/bin/sh\n\
+                 PORT=8080\n\
+                 while [ $# -gt 0 ]; do\n\
+                   if [ \"$1\" = \"--bind\" ]; then\n\
+                     PORT=$(echo \"$2\" | cut -d: -f2)\n\
+                     shift 2\n\
+                   else\n\
+                     shift\n\
+                   fi\n\
+                 done\n\
+                 exec python3 -c \"from http.server import HTTPServer, BaseHTTPRequestHandler\nimport sys\nclass H(BaseHTTPRequestHandler):\n    def do_GET(self):\n        self.send_response(200)\n        self.end_headers()\n        self.wfile.write(b's3nomi_spool_max_bytes 50')\n    def log_message(self, format, *args):\n        pass\nHTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()\" \"$PORT\"\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&mock_onboard, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(&mock_s3nomi, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            std::env::set_var("ONBOARD_BIN", &mock_onboard);
+            std::env::set_var("S3NOMI_BIN", &mock_s3nomi);
+
+            let info = start_local_s3nomi_gateway(port, "new-tenant".into(), "dev-bucket".into())
+                .expect("start_local_s3nomi_gateway must wipe colliding s3nomi.db and succeed on retry");
+
+            std::env::remove_var("ONBOARD_BIN");
+            std::env::remove_var("S3NOMI_BIN");
+            let _ = std::fs::remove_file(&mock_onboard);
+            let _ = std::fs::remove_file(&mock_s3nomi);
+
+            assert_eq!(info.tenant, "new-tenant");
+            assert_eq!(info.bucket, "dev-bucket");
+            assert_eq!(info.access_key, "AK_RETRY_\\OK");
+            assert_eq!(info.secret_key, "SK_RETRY_\"QUOTED\"");
+            assert!(!db_dir.join("owned_by_old_tenant").exists());
+
+            let _ = shutdown_and_cleanup_local_server(port, info.pid);
+        }
+    }
+
 
 

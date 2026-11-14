@@ -389,8 +389,10 @@ pub fn advance_block_comment_state(line: &str, in_block_comment: &mut bool) {
             continue;
         }
 
-        let at_token_boundary =
-            i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        let at_token_boundary = i == 0
+            || !(bytes[i - 1].is_ascii_alphanumeric()
+                || bytes[i - 1] == b'_'
+                || bytes[i - 1] == b'\'');
 
         if at_token_boundary
             && (bytes[i] == b'r' || (bytes[i] == b'b' && i + 1 < len && bytes[i + 1] == b'r'))
@@ -554,8 +556,10 @@ pub fn tokenize_line_with_state<'a>(
             continue;
         }
 
-        let at_token_boundary =
-            i == 0 || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '_');
+        let at_token_boundary = i == 0
+            || !(chars[i - 1].is_alphanumeric()
+                || chars[i - 1] == '_'
+                || chars[i - 1] == '\'');
 
         // Rust raw string literal `r"..."`, `r#"..."#`, `br"..."`, `br#"..."#`
         if at_token_boundary
@@ -1020,6 +1024,8 @@ mod tests {
             "inside block comment with \"*/\" in quotes that still closes block comment",
             "let after = /* inline */ 123; /* open again",
             "still open */ let done = b'\\n';",
+            "fn life<'r>() { let _ = 'r#\"not_raw\" /* open comment after lifetime;",
+            "still in comment after 'r lifetime */ let _ = 'b\"str\";",
         ];
         let mut state_fast = false;
         let mut state_full = false;

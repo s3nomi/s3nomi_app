@@ -114,6 +114,7 @@ fn emit_share_fn(code: &mut String, fn_name: &str, share: &[u8; 32]) {
 }
 
 fn collect_s3nomi_files(dir: &Path, base: &Path, list: &mut Vec<PathBuf>) {
+    println!("cargo:rerun-if-changed={}", dir.display());
     let is_root = dir == base;
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {

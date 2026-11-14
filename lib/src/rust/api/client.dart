@@ -121,7 +121,11 @@ AppScreenMode resolveScreenMode({required double widthDp}) =>
 /// whole catalog in Rust. Errors surface as a stream error so the caller can skip pruning.
 Stream<List<ObjectMetadata>> streamGatewayObjects({
   required GatewayListSource source,
-}) => RustLib.instance.api.crateApiClientStreamGatewayObjects(source: source);
+  String? prefix,
+}) => RustLib.instance.api.crateApiClientStreamGatewayObjects(
+  source: source,
+  prefix: prefix,
+);
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>>
 abstract class S3NomiSession implements RustOpaqueInterface {

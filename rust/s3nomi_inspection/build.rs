@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 fn copy_dir_recursive(src: &Path, dst: &Path) {
+    println!("cargo:rerun-if-changed={}", src.display());
     fs::create_dir_all(dst).expect("Failed to create output directory");
     let entries = fs::read_dir(src)
         .unwrap_or_else(|e| panic!("Failed to read directory {}: {e}", src.display()));
@@ -81,13 +82,13 @@ fn main() {
         .collect();
 
     let target_sig = "pub fn detect_unencrypted_format(\n    buffer: &InspectionBuffer,\n    entropy: f64,\n    effective_threshold: f64,\n) -> Option<&'static str> {\n    let slice = buffer.as_slice();";
-    let replacement_sig = "pub fn detect_unencrypted_format(\n    buffer: &InspectionBuffer,\n    entropy: f64,\n    effective_threshold: f64,\n) -> Option<&'static str> {\n    detect_unencrypted_format_slice(buffer.as_slice(), entropy, effective_threshold)\n}\n\n/// Zero-copy slice variant of [`detect_unencrypted_format`].\npub fn detect_unencrypted_format_slice(\n    buffer: &[u8],\n    entropy: f64,\n    effective_threshold: f64,\n) -> Option<&'static str> {\n    let slice = buffer;";
+    let replacement_sig = "pub fn detect_unencrypted_format(\n    buffer: &InspectionBuffer,\n    entropy: f64,\n    effective_threshold: f64,\n) -> Option<&'static str> {\n    detect_unencrypted_format_slice(buffer.as_slice(), entropy, effective_threshold)\n}\n\n/// Zero-copy slice variant of [`detect_unencrypted_format`].\npub fn detect_unencrypted_format_slice(\n    buffer: &[u8],\n    entropy: f64,\n    effective_threshold: f64,\n) -> Option<&'static str> {\n    let slice = &buffer[..buffer.len().min(MAX_INSPECTION_BYTES)];";
 
     let transformed = if raw_inspection.contains(target_sig) {
         raw_inspection.replacen(target_sig, replacement_sig, 1)
     } else {
         format!(
-            "{raw_inspection}\n\npub fn detect_unencrypted_format_slice(\n    slice: &[u8],\n    entropy: f64,\n    effective_threshold: f64,\n) -> Option<&'static str> {{\n    let mut buf = InspectionBuffer::new();\n    buf.extend_from_slice(slice);\n    detect_unencrypted_format(&buf, entropy, effective_threshold)\n}}\n"
+            "{raw_inspection}\n\npub fn detect_unencrypted_format_slice(\n    slice: &[u8],\n    entropy: f64,\n    effective_threshold: f64,\n) -> Option<&'static str> {{\n    let slice = &slice[..slice.len().min(MAX_INSPECTION_BYTES)];\n    let mut buf = InspectionBuffer::new();\n    buf.extend_from_slice(slice);\n    detect_unencrypted_format(&buf, entropy, effective_threshold)\n}}\n"
         )
     };
 

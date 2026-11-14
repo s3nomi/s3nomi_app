@@ -616,7 +616,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         source.secretKey.trim().isNotEmpty;
     if (!isGatewayConfigured) return;
 
-    await for (final page in streamGatewayObjects(source: source)) {
+    await for (final page in streamGatewayObjects(
+      source: source,
+      prefix: normalizedPrefix,
+    )) {
       if (!mounted || widget.session.currentBucket() != expectedBucket) {
         return;
       }

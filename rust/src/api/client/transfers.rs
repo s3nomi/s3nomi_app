@@ -42,10 +42,20 @@ pub fn stream_gateway_objects(
     source: GatewayListSource,
     sink: crate::frb_generated::StreamSink<Vec<ObjectMetadata>>,
 ) -> Result<(), String> {
+    stream_gateway_objects_with_prefix(source, None, sink)
+}
+
+/// Streams the bucket listing (optionally filtered by `prefix`) to Dart one page at a time.
+#[flutter_rust_bridge::frb(ignore)]
+pub fn stream_gateway_objects_with_prefix(
+    source: GatewayListSource,
+    prefix: Option<String>,
+    sink: crate::frb_generated::StreamSink<Vec<ObjectMetadata>>,
+) -> Result<(), String> {
     // Report failures through the stream itself. Returning `Err` from a stream
     // function only rejects its (unawaited) Dart Future, which surfaces as an
     // uncaught async error instead of reaching the caller's `await for`.
-    if let Err(e) = stream_gateway_objects_inner(source, &sink) {
+    if let Err(e) = stream_gateway_objects_inner(source, prefix.as_deref(), &sink) {
         let _ = sink.add_error(e);
     }
     Ok(())
@@ -53,6 +63,17 @@ pub fn stream_gateway_objects(
 
 pub(super) fn for_each_gateway_object_page<F>(
     source: &GatewayListSource,
+    on_page: F,
+) -> Result<(), String>
+where
+    F: FnMut(Vec<ObjectMetadata>) -> Result<(), String>,
+{
+    for_each_gateway_object_page_with_prefix(source, None, on_page)
+}
+
+pub(super) fn for_each_gateway_object_page_with_prefix<F>(
+    source: &GatewayListSource,
+    prefix: Option<&str>,
     mut on_page: F,
 ) -> Result<(), String>
 where
@@ -73,7 +94,8 @@ where
     if bucket.is_empty() {
         return Ok(());
     }
-    http_client.list_objects_paged(bucket, "", |page| {
+    let clean_prefix = prefix.map(normalize_listing_prefix).unwrap_or_default();
+    http_client.list_objects_paged(bucket, &clean_prefix, |page| {
         let metas: Vec<ObjectMetadata> = page
             .into_iter()
             .map(|rec| ObjectMetadata {
@@ -91,9 +113,10 @@ where
 
 pub(super) fn stream_gateway_objects_inner(
     source: GatewayListSource,
+    prefix: Option<&str>,
     sink: &crate::frb_generated::StreamSink<Vec<ObjectMetadata>>,
 ) -> Result<(), String> {
-    for_each_gateway_object_page(&source, |metas| {
+    for_each_gateway_object_page_with_prefix(&source, prefix, |metas| {
         sink.add(metas).map_err(|e| format!("Stream closed: {}", e))
     })
 }

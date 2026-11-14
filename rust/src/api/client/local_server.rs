@@ -738,14 +738,19 @@ pub fn start_local_s3nomi_gateway(
                 let mut tn_found = String::new();
                 let mut bk_found = String::new();
                 for line in content.lines() {
-                    if let Some(ak) = line.strip_prefix("export AWS_ACCESS_KEY_ID=\"") {
-                        ak_found = unescape_shell_double_quoted(ak.trim_end_matches('"').trim());
-                    } else if let Some(sk) = line.strip_prefix("export AWS_SECRET_ACCESS_KEY=\"") {
-                        sk_found = unescape_shell_double_quoted(sk.trim_end_matches('"').trim());
-                    } else if let Some(tn) = line.strip_prefix("export S3NOMI_TEST_TENANT=\"") {
-                        tn_found = unescape_shell_double_quoted(tn.trim_end_matches('"').trim());
-                    } else if let Some(bk) = line.strip_prefix("export S3NOMI_TEST_BUCKET=\"") {
-                        bk_found = unescape_shell_double_quoted(bk.trim_end_matches('"').trim());
+                    let trimmed = line.trim();
+                    if let Some(ak) = trimmed.strip_prefix("export AWS_ACCESS_KEY_ID=\"") {
+                        let ak = ak.strip_suffix('"').unwrap_or(ak).trim();
+                        ak_found = unescape_shell_double_quoted(ak);
+                    } else if let Some(sk) = trimmed.strip_prefix("export AWS_SECRET_ACCESS_KEY=\"") {
+                        let sk = sk.strip_suffix('"').unwrap_or(sk).trim();
+                        sk_found = unescape_shell_double_quoted(sk);
+                    } else if let Some(tn) = trimmed.strip_prefix("export S3NOMI_TEST_TENANT=\"") {
+                        let tn = tn.strip_suffix('"').unwrap_or(tn).trim();
+                        tn_found = unescape_shell_double_quoted(tn);
+                    } else if let Some(bk) = trimmed.strip_prefix("export S3NOMI_TEST_BUCKET=\"") {
+                        let bk = bk.strip_suffix('"').unwrap_or(bk).trim();
+                        bk_found = unescape_shell_double_quoted(bk);
                     }
                 }
                 if !ak_found.is_empty() && !sk_found.is_empty() {
@@ -825,7 +830,8 @@ pub fn start_local_s3nomi_gateway(
         }
     }
 
-    if !std::path::Path::new(&db_path).join("version").exists() {
+    let had_existing_db = std::path::Path::new(&db_path).join("version").exists();
+    if !had_existing_db {
         let _ = std::fs::remove_dir_all(&srv_dir);
     } else {
         let _ = std::fs::remove_file(&pid_path);
@@ -835,46 +841,70 @@ pub fn start_local_s3nomi_gateway(
     ensure_secure_server_dir(std::path::Path::new(&spool_dir))?;
 
     // 1. Provision tenant
-    let onboard_output = match std::process::Command::new(&onboard_bin)
-        .arg("--db")
-        .arg(&db_path)
-        .arg("--tenant")
-        .arg(&tenant_clean)
-        .arg("--bucket")
-        .arg(&bucket_clean)
-        .arg("--quota-gb")
-        .arg("20")
-        .output()
-    {
+    let run_onboard = || {
+        std::process::Command::new(&onboard_bin)
+            .arg("--db")
+            .arg(&db_path)
+            .arg("--tenant")
+            .arg(&tenant_clean)
+            .arg("--bucket")
+            .arg(&bucket_clean)
+            .arg("--quota-gb")
+            .arg("20")
+            .output()
+    };
+
+    let mut onboard_output = match run_onboard() {
         Ok(out) => out,
         Err(e) => return Err(format!("Failed to execute onboard: {}", e)),
     };
 
+    if !onboard_output.status.success() && had_existing_db {
+        // An existing ephemeral s3nomi.db from a prior tenant can reject onboarding the
+        // same default bucket name (QuotaError::BucketOwnedByAnotherTenant). Wipe srv_dir
+        // and retry onboarding against a clean Fjall database.
+        onboard_output.stdout.zeroize();
+        onboard_output.stderr.zeroize();
+        let _ = std::fs::remove_dir_all(&srv_dir);
+        ensure_secure_server_dir(&srv_dir)?;
+        ensure_secure_server_dir(std::path::Path::new(&spool_dir))?;
+        onboard_output = match run_onboard() {
+            Ok(out) => out,
+            Err(e) => return Err(format!("Failed to execute onboard: {}", e)),
+        };
+    }
+
     if !onboard_output.status.success() {
-        let err = String::from_utf8_lossy(&onboard_output.stderr);
+        onboard_output.stdout.zeroize();
+        let err = String::from_utf8_lossy(&onboard_output.stderr).into_owned();
+        onboard_output.stderr.zeroize();
         return Err(format!("Onboard failed: {}", err));
     }
 
-    let onboard_stdout = String::from_utf8_lossy(&onboard_output.stdout);
     let mut access_key = String::new();
     let mut secret_key = String::new();
-
-    for line in onboard_stdout.lines() {
-        let trimmed = line.trim();
-        if let Some(ak) = trimmed.strip_prefix("export AWS_ACCESS_KEY_ID=\"") {
-            access_key = ak.trim_end_matches('"').trim().to_string();
-        } else if let Some(sk) = trimmed.strip_prefix("export AWS_SECRET_ACCESS_KEY=\"") {
-            secret_key = sk.trim_end_matches('"').trim().to_string();
-        } else if let Some((k, v)) = trimmed.split_once(':') {
-            if k.contains("Access Key ID") {
-                access_key = v.trim().to_string();
-            } else if k.contains("Secret Key") {
-                secret_key = v.trim().to_string();
-            } else {
-                // Ignore other lines with colon
+    {
+        let onboard_stdout = String::from_utf8_lossy(&onboard_output.stdout);
+        for line in onboard_stdout.lines() {
+            let trimmed = line.trim();
+            if let Some(ak) = trimmed.strip_prefix("export AWS_ACCESS_KEY_ID=\"") {
+                let ak = ak.strip_suffix('"').unwrap_or(ak).trim();
+                access_key = unescape_shell_double_quoted(ak);
+            } else if let Some(sk) = trimmed.strip_prefix("export AWS_SECRET_ACCESS_KEY=\"") {
+                let sk = sk.strip_suffix('"').unwrap_or(sk).trim();
+                secret_key = unescape_shell_double_quoted(sk);
+            } else if let Some((k, v)) = trimmed.split_once(':') {
+                let k_trimmed = k.trim();
+                if k_trimmed == "Access Key ID" {
+                    access_key = v.trim().to_string();
+                } else if k_trimmed == "Secret Key" {
+                    secret_key = v.trim().to_string();
+                }
             }
         }
     }
+    onboard_output.stdout.zeroize();
+    onboard_output.stderr.zeroize();
 
     if access_key.is_empty() || secret_key.is_empty() {
         return Err(

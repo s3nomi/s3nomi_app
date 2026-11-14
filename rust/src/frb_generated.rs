@@ -5167,11 +5167,15 @@ fn wire__crate__api__client__stream_gateway_objects_impl(
                 Vec<crate::api::client::ObjectMetadata>,
                 flutter_rust_bridge::for_generated::SseCodec,
             >>::sse_decode(&mut deserializer);
+            let api_prefix = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
-                    let output_ok =
-                        crate::api::client::stream_gateway_objects(api_source, api_sink)?;
+                    let output_ok = crate::api::client::stream_gateway_objects_with_prefix(
+                        api_source,
+                        api_prefix,
+                        api_sink,
+                    )?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
