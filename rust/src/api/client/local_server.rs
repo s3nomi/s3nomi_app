@@ -1,0 +1,990 @@
+#![allow(unused_imports)]
+use std::cmp::Ordering;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use crate::s3_client::S3HttpClient;
+use crate::s3_utils::{
+    committed_or_spooled_datamap, is_committed_datamap as s3_is_committed_datamap,
+    is_empty_or_slash_only_key, normalize_folder_prefix as s3_normalize_folder_prefix,
+    normalize_listing_prefix, normalize_manifest_datamap as s3_normalize_manifest_datamap,
+    normalize_object_key, sanitize_download_filename, validate_and_normalize_folder_key,
+    validate_and_normalize_object_key, SPOOLED_DATAMAP,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::s3_utils::{
+    escape_shell_double_quoted, unescape_shell_double_quoted,
+    validate_tenant_name as s3_validate_tenant_name,
+};
+use super::*;
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn get_platform_downloads_dir() -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return "Downloads".to_string();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(dir) = dirs::download_dir() {
+        dir.to_string_lossy().to_string()
+    } else if let Ok(home) = std::env::var("HOME") {
+        let path = std::path::Path::new(&home).join("Downloads");
+        path.to_string_lossy().to_string()
+    } else {
+        std::env::current_dir()
+            .map(|p| p.join("Downloads").to_string_lossy().to_string())
+            .unwrap_or_else(|_| "Downloads".to_string())
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct LocalServerInfo {
+    pub pid: u32,
+    pub port: u16,
+    pub endpoint: String,
+    pub tenant: String,
+    pub bucket: String,
+    pub access_key: String,
+    pub secret_key: String,
+    pub is_running: bool,
+    pub message: String,
+}
+
+impl std::fmt::Debug for LocalServerInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalServerInfo")
+            .field("pid", &self.pid)
+            .field("port", &self.port)
+            .field("endpoint", &self.endpoint)
+            .field("tenant", &self.tenant)
+            .field("bucket", &self.bucket)
+            .field("access_key", &self.access_key)
+            .field("secret_key", &"***REDACTED***")
+            .field("is_running", &self.is_running)
+            .field("message", &self.message)
+            .finish()
+    }
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+pub fn find_s3nomi_binary(name: &str) -> Option<std::path::PathBuf> {
+    if let Ok(disabled) = std::env::var(format!("DISABLE_{}_BIN", name.to_uppercase())) {
+        if disabled == "1" {
+            return None;
+        }
+    }
+
+    if let Ok(env_path) = std::env::var(format!("{}_BIN", name.to_uppercase())) {
+        let p = std::path::PathBuf::from(env_path);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+
+    if let Ok(s3nomi_dir) = std::env::var("S3NOMI_DIR") {
+        let base = std::path::PathBuf::from(s3nomi_dir);
+        for profile in ["release", "debug"] {
+            let p = base.join("target").join(profile).join(name);
+            if p.exists() {
+                return Some(p);
+            }
+        }
+    }
+
+    let candidates = [
+        format!("../s3nomi/target/release/{name}"),
+        format!("../s3nomi/target/debug/{name}"),
+        format!("../../s3nomi/target/release/{name}"),
+        format!("../../s3nomi/target/debug/{name}"),
+    ];
+
+    for candidate in &candidates {
+        let p = std::path::PathBuf::from(candidate);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+
+    None
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn is_local_s3nomi_running(port: u16) -> bool {
+    if port == 0 {
+        return false;
+    }
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpStream};
+    use std::time::Duration;
+
+    let addr: SocketAddr = match format!("127.0.0.1:{}", port).parse() {
+        Ok(a) => a,
+        Err(_) => return false,
+    };
+
+    if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) {
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+        let auth_header = std::env::var("S3NOMI_METRICS_TOKEN")
+            .ok()
+            .map(|mut s| {
+                let trimmed = s.trim().to_string();
+                s.zeroize();
+                trimmed
+            })
+            .filter(|s| !s.is_empty())
+            .map(|tok| Zeroizing::new(format!("Authorization: Bearer {}\r\n", tok)))
+            .unwrap_or_default();
+        let req = Zeroizing::new(format!(
+            "GET /metrics HTTP/1.0\r\nHost: 127.0.0.1:{}\r\n{}Connection: close\r\n\r\n",
+            port,
+            auth_header.as_str()
+        ));
+        if stream.write_all(req.as_bytes()).is_ok() {
+            let mut buf = [0u8; 1024];
+            let mut total = 0usize;
+            while total < buf.len() {
+                match stream.read(&mut buf[total..]) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        total += n;
+                        let partial = String::from_utf8_lossy(&buf[..total]);
+                        if partial.contains("200 OK")
+                            || partial.contains("s3nomi_spool_max_bytes")
+                            || partial.contains("# Unauthorized: Invalid or missing metrics token")
+                        {
+                            return true;
+                        }
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+    false
+}
+
+#[cfg(unix)]
+pub(super) fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    if let Ok(status_str) = std::fs::read_to_string(format!("/proc/{}/status", pid)) {
+        for line in status_str.lines() {
+            if let Some(state) = line.strip_prefix("State:") {
+                if state.trim_start().starts_with('Z') {
+                    return false;
+                }
+            }
+        }
+    }
+    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+}
+
+#[cfg(unix)]
+pub(super) fn send_unix_signal(pid: u32, sig: libc::c_int) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    unsafe { libc::kill(pid as libc::pid_t, sig) == 0 }
+}
+
+#[cfg(unix)]
+pub(super) fn collect_descendant_pids(parent_pid: u32) -> Vec<u32> {
+    let self_pid = std::process::id();
+    if parent_pid == 0 || parent_pid == self_pid {
+        return Vec::new();
+    }
+    let mut descendants = Vec::new();
+    let mut queue = std::collections::VecDeque::new();
+    let mut visited = std::collections::HashSet::new();
+    queue.push_back(parent_pid);
+    visited.insert(parent_pid);
+
+    if let Ok(proc_entries) = std::fs::read_dir("/proc") {
+        let mut procs: Vec<(u32, u32, u32)> = Vec::new();
+        for entry in proc_entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(pid) = file_name.to_str().and_then(|s| s.parse::<u32>().ok()) else {
+                continue;
+            };
+            if pid == 0 {
+                continue;
+            }
+            if let Ok(stat_str) = std::fs::read_to_string(entry.path().join("stat")) {
+                if let Some(end_comm) = stat_str.rfind(')') {
+                    let fields: Vec<&str> = stat_str[end_comm + 1..].split_whitespace().collect();
+                    if fields.len() >= 3 {
+                        let ppid = fields[1].parse::<u32>().unwrap_or(0);
+                        let pgrp = fields[2].parse::<u32>().unwrap_or(0);
+                        procs.push((pid, ppid, pgrp));
+                    }
+                }
+            }
+        }
+
+        let group_pids: Vec<u32> = procs
+            .iter()
+            .filter_map(|&(pid, _, pgrp)| (pgrp == parent_pid && pid > 0).then_some(pid))
+            .collect();
+        if !group_pids.contains(&self_pid) {
+            for gpid in group_pids {
+                if visited.insert(gpid) {
+                    descendants.push(gpid);
+                    queue.push_back(gpid);
+                }
+            }
+        }
+
+        while let Some(ppid) = queue.pop_front() {
+            for &(child_pid, proc_ppid, _) in &procs {
+                if proc_ppid == ppid
+                    && child_pid > 0
+                    && child_pid != self_pid
+                    && visited.insert(child_pid)
+                {
+                    descendants.push(child_pid);
+                    queue.push_back(child_pid);
+                }
+            }
+        }
+        return descendants;
+    }
+
+    if let Ok(out) = std::process::Command::new("pgrep")
+        .arg("-g")
+        .arg(parent_pid.to_string())
+        .output()
+    {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let group_pids: Vec<u32> = stdout
+            .lines()
+            .filter_map(|l| l.trim().parse::<u32>().ok())
+            .filter(|&p| p > 0)
+            .collect();
+        if !group_pids.contains(&self_pid) {
+            for gpid in group_pids {
+                if visited.insert(gpid) {
+                    descendants.push(gpid);
+                    queue.push_back(gpid);
+                }
+            }
+        }
+    }
+
+    while let Some(ppid) = queue.pop_front() {
+        if let Ok(out) = std::process::Command::new("pgrep")
+            .arg("-P")
+            .arg(ppid.to_string())
+            .output()
+        {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            for line in stdout.lines() {
+                if let Ok(child_pid) = line.trim().parse::<u32>() {
+                    if child_pid > 0 && child_pid != self_pid && visited.insert(child_pid) {
+                        descendants.push(child_pid);
+                        queue.push_back(child_pid);
+                    }
+                }
+            }
+        }
+    }
+    descendants
+}
+
+#[cfg(unix)]
+pub(super) fn single_pid_uses_run_dir(pid: u32, run_dir: &str) -> bool {
+    if pid == 0 || pid == std::process::id() || run_dir.trim().is_empty() {
+        return false;
+    }
+    if let Ok(cmdline) = std::fs::read(format!("/proc/{}/cmdline", pid)) {
+        let cmd_str = String::from_utf8_lossy(&cmdline).replace('\0', " ");
+        if cmd_str.contains(run_dir) || cmd_str.contains("s3nomi") {
+            return true;
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(format!("/proc/{}/fd", pid)) {
+        for entry in entries.flatten() {
+            if let Ok(target) = std::fs::read_link(entry.path()) {
+                if target.to_string_lossy().contains(run_dir) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[cfg(unix)]
+pub(super) fn pid_uses_run_dir(pid: u32, run_dir: &str) -> bool {
+    if single_pid_uses_run_dir(pid, run_dir) {
+        return true;
+    }
+    for cpid in collect_descendant_pids(pid) {
+        if single_pid_uses_run_dir(cpid, run_dir) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(unix)]
+pub(super) fn terminate_existing_server_for_dir(run_dir: &str, pid_path: &str) -> bool {
+    let self_pid = std::process::id();
+    let mut stopped_any = false;
+    let mut killed_pids = std::collections::HashSet::new();
+
+    if let Ok(pid_str) = std::fs::read_to_string(pid_path) {
+        if let Ok(old_pid) = pid_str.trim().parse::<u32>() {
+            if old_pid > 0 && old_pid != self_pid && pid_uses_run_dir(old_pid, run_dir) {
+                if let Ok(true) = stop_local_s3nomi_gateway(old_pid) {
+                    stopped_any = true;
+                }
+                killed_pids.insert(old_pid);
+            }
+        }
+    }
+
+    if !run_dir.trim().is_empty() {
+        if let Ok(out) = std::process::Command::new("pgrep")
+            .arg("-f")
+            .arg(run_dir)
+            .output()
+        {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            for line in stdout.lines() {
+                if let Ok(pid) = line.trim().parse::<u32>() {
+                    if pid > 0 && pid != self_pid && !killed_pids.contains(&pid) {
+                        if let Ok(true) = stop_local_s3nomi_gateway(pid) {
+                            stopped_any = true;
+                        }
+                        killed_pids.insert(pid);
+                    }
+                }
+            }
+        }
+    }
+
+    stopped_any
+}
+
+#[cfg(unix)]
+pub(super) const STOP_SERVER_POLL_INTERVAL_MS: u64 = 50;
+#[cfg(unix)]
+pub(super) const STOP_SERVER_GRACE_PERIOD_MS: u64 = 3_000;
+#[cfg(unix)]
+pub(super) const STOP_SERVER_MAX_POLLS: usize =
+    (STOP_SERVER_GRACE_PERIOD_MS / STOP_SERVER_POLL_INTERVAL_MS) as usize;
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn stop_local_s3nomi_gateway(pid: u32) -> Result<bool, String> {
+    if pid == 0 {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    {
+        let descendants = collect_descendant_pids(pid);
+        let signaled_parent = send_unix_signal(pid, libc::SIGTERM);
+        if !signaled_parent && descendants.is_empty() {
+            return Ok(false);
+        }
+        let mut signaled_descendants = false;
+        for poll_idx in 0..=STOP_SERVER_MAX_POLLS {
+            if !is_pid_alive(pid) {
+                if !signaled_descendants {
+                    signaled_descendants = true;
+                    for &cpid in &descendants {
+                        if is_pid_alive(cpid) {
+                            let _ = send_unix_signal(cpid, libc::SIGTERM);
+                        }
+                    }
+                }
+                if descendants.iter().all(|&cpid| !is_pid_alive(cpid)) {
+                    return Ok(true);
+                }
+            }
+            if poll_idx < STOP_SERVER_MAX_POLLS {
+                std::thread::sleep(std::time::Duration::from_millis(
+                    STOP_SERVER_POLL_INTERVAL_MS,
+                ));
+            }
+        }
+        for cpid in collect_descendant_pids(pid) {
+            let _ = send_unix_signal(cpid, libc::SIGKILL);
+        }
+        for &cpid in &descendants {
+            let _ = send_unix_signal(cpid, libc::SIGKILL);
+        }
+        let _ = send_unix_signal(pid, libc::SIGKILL);
+        for _ in 0..20 {
+            if !is_pid_alive(pid) && descendants.iter().all(|&cpid| !is_pid_alive(cpid)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        Ok(true)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = pid;
+        return Ok(false);
+    }
+    #[cfg(all(not(unix), not(target_arch = "wasm32")))]
+    {
+        let status = std::process::Command::new("taskkill")
+            .arg("/F")
+            .arg("/PID")
+            .arg(pid.to_string())
+            .status();
+        match status {
+            Ok(s) => Ok(s.success()),
+            Err(e) => Err(format!("Failed to stop PID {}: {}", pid, e)),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn verify_secure_server_dir_meta(dir: &std::path::Path, meta: &std::fs::Metadata) -> Result<(), String> {
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "Security error: refusing to use symlinked server directory {}",
+            dir.display()
+        ));
+    }
+    if !meta.file_type().is_dir() {
+        return Err(format!(
+            "Security error: server directory path {} is not a directory",
+            dir.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let current_uid = unsafe { libc::geteuid() };
+        if meta.uid() != current_uid {
+            return Err(format!(
+                "Security error: server directory {} is owned by UID {}, expected {}",
+                dir.display(),
+                meta.uid(),
+                current_uid
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn ensure_secure_server_dir(dir: &std::path::Path) -> Result<(), String> {
+    if let Ok(meta) = std::fs::symlink_metadata(dir) {
+        verify_secure_server_dir_meta(dir, &meta)?;
+    } else {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("Failed to create server directory {}: {}", dir.display(), e))?;
+    }
+    let meta = std::fs::symlink_metadata(dir)
+        .map_err(|e| format!("Failed to inspect server directory {}: {}", dir.display(), e))?;
+    verify_secure_server_dir_meta(dir, &meta)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| {
+            format!(
+                "Failed to set 0700 permissions on server directory {}: {}",
+                dir.display(),
+                e
+            )
+        })?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn open_secure_server_file_for_write(path: &std::path::Path) -> Result<std::fs::File, String> {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "Security error: refusing to write to symlink {}",
+                path.display()
+            ));
+        }
+        if !meta.file_type().is_file() {
+            return Err(format!(
+                "Security error: server file path {} is not a regular file",
+                path.display()
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let current_uid = unsafe { libc::geteuid() };
+            if meta.uid() != current_uid {
+                return Err(format!(
+                    "Security error: server file {} is owned by UID {}, expected {}",
+                    path.display(),
+                    meta.uid(),
+                    current_uid
+                ));
+            }
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(0x0020_0000);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("Failed to create secure file {}: {}", path.display(), e))?;
+    let fd_meta = file
+        .metadata()
+        .map_err(|e| format!("Failed to inspect secure file {}: {}", path.display(), e))?;
+    if fd_meta.file_type().is_symlink() || !fd_meta.file_type().is_file() {
+        let _ = std::fs::remove_file(path);
+        return Err(format!(
+            "Security error: opened file {} is not a regular file",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(file)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn write_secure_server_file(path: &std::path::Path, content: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let mut file = open_secure_server_file_for_write(path)?;
+    file.write_all(content)
+        .map_err(|e| format!("Failed to write to {}: {}", path.display(), e))?;
+    file.sync_all()
+        .map_err(|e| format!("Failed to sync {}: {}", path.display(), e))?;
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn read_secure_server_file_to_string(path: &std::path::Path) -> Result<String, String> {
+    use std::io::Read;
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("Failed to inspect {}: {}", path.display(), e))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "Security error: refusing to read symlink {}",
+            path.display()
+        ));
+    }
+    if !meta.file_type().is_file() {
+        return Err(format!(
+            "Security error: {} is not a regular file",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let current_uid = unsafe { libc::geteuid() };
+        if meta.uid() != current_uid {
+            return Err(format!(
+                "Security error: {} is owned by UID {}, expected {}",
+                path.display(),
+                meta.uid(),
+                current_uid
+            ));
+        }
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(0x0020_0000);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("Failed to open {}: {}", path.display(), e))?;
+    let mut out = String::new();
+    file.take(64 * 1024)
+        .read_to_string(&mut out)
+        .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
+    Ok(out)
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn shutdown_and_cleanup_local_server(port: u16, pid: u32) -> Result<bool, String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (port, pid);
+        return Ok(false);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut did_stop = false;
+        if pid > 0 {
+            if let Ok(stopped) = stop_local_s3nomi_gateway(pid) {
+                did_stop = stopped;
+            }
+        }
+        if port > 0 {
+            let temp_dir = std::env::temp_dir();
+            for prefix in ["s3nomi_srv_", "s3nomi_test_"] {
+                let run_path = temp_dir.join(format!("{prefix}{port}"));
+                let Ok(meta) = std::fs::symlink_metadata(&run_path) else {
+                    continue;
+                };
+                if verify_secure_server_dir_meta(&run_path, &meta).is_err() {
+                    continue;
+                }
+                #[cfg(unix)]
+                {
+                    let pid_path = run_path.join("server.pid");
+                    if terminate_existing_server_for_dir(
+                        &run_path.to_string_lossy(),
+                        &pid_path.to_string_lossy(),
+                    ) {
+                        did_stop = true;
+                    }
+                }
+                let _ = std::fs::remove_dir_all(&run_path);
+            }
+        }
+        Ok(did_stop || port > 0)
+    }
+}
+
+pub fn start_local_s3nomi_gateway(
+    port: u16,
+    tenant: String,
+    bucket: String,
+) -> Result<LocalServerInfo, String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (port, tenant, bucket);
+        return Err(
+            "Local S3nomi server cannot be spawned from a web browser. Connect to a running S3nomi gateway endpoint instead."
+                .to_string(),
+        );
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+    if port == 0 {
+        return Err("Invalid port 0: Port must be between 1 and 65535".to_string());
+    }
+
+    let tenant_clean = if tenant.trim().is_empty() {
+        "dev-tenant".to_string()
+    } else {
+        tenant.trim().to_string()
+    };
+
+    let bucket_clean = if bucket.trim().is_empty() {
+        "dev-bucket".to_string()
+    } else {
+        bucket.trim().to_string()
+    };
+
+    s3_validate_tenant_name(&tenant_clean)?;
+    validate_bucket_name(&bucket_clean)?;
+
+    let endpoint = format!("http://127.0.0.1:{}", port);
+    let temp_dir = std::env::temp_dir();
+    let srv_dir = temp_dir.join(format!("s3nomi_srv_{}", port));
+    let legacy_test_dir = temp_dir.join(format!("s3nomi_test_{}", port));
+
+    // Reject symlinked or foreign-owned server directory before reading or modifying anything.
+    if let Ok(meta) = std::fs::symlink_metadata(&srv_dir) {
+        verify_secure_server_dir_meta(&srv_dir, &meta)?;
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(&legacy_test_dir) {
+        verify_secure_server_dir_meta(&legacy_test_dir, &meta)?;
+    }
+
+    let run_dir = srv_dir.to_string_lossy().to_string();
+    let spool_dir = format!("{}/spool", run_dir);
+    let db_path = format!("{}/s3nomi.db", run_dir);
+    let log_path = format!("{}/server.log", run_dir);
+    let pid_path = format!("{}/server.pid", run_dir);
+    let env_path = format!("{}/credentials.env", run_dir);
+
+    // If already running on this port, reuse only when valid credentials match
+    // (checking both s3nomi_srv_{port} and s3nomi_test_{port} from scripts/test_server.sh).
+    if is_local_s3nomi_running(port) {
+        let candidate_dirs = [&srv_dir, &legacy_test_dir];
+        let mut access_key = String::new();
+        let mut secret_key = String::new();
+        let mut env_tenant = String::new();
+        let mut env_bucket = String::new();
+        let mut active_dir = &srv_dir;
+
+        for cand_dir in candidate_dirs {
+            let cand_env = cand_dir.join("credentials.env");
+            if let Ok(content) = read_secure_server_file_to_string(&cand_env) {
+                let mut ak_found = String::new();
+                let mut sk_found = String::new();
+                let mut tn_found = String::new();
+                let mut bk_found = String::new();
+                for line in content.lines() {
+                    if let Some(ak) = line.strip_prefix("export AWS_ACCESS_KEY_ID=\"") {
+                        ak_found = unescape_shell_double_quoted(ak.trim_end_matches('"').trim());
+                    } else if let Some(sk) = line.strip_prefix("export AWS_SECRET_ACCESS_KEY=\"") {
+                        sk_found = unescape_shell_double_quoted(sk.trim_end_matches('"').trim());
+                    } else if let Some(tn) = line.strip_prefix("export S3NOMI_TEST_TENANT=\"") {
+                        tn_found = unescape_shell_double_quoted(tn.trim_end_matches('"').trim());
+                    } else if let Some(bk) = line.strip_prefix("export S3NOMI_TEST_BUCKET=\"") {
+                        bk_found = unescape_shell_double_quoted(bk.trim_end_matches('"').trim());
+                    }
+                }
+                if !ak_found.is_empty() && !sk_found.is_empty() {
+                    access_key = ak_found;
+                    secret_key = sk_found;
+                    env_tenant = tn_found;
+                    env_bucket = bk_found;
+                    active_dir = cand_dir;
+                    break;
+                }
+            }
+        }
+
+        let has_fjall_db = active_dir.join("s3nomi.db").join("version").exists()
+            || std::path::Path::new(&db_path).join("version").exists();
+        let effective_env_tenant = if env_tenant.is_empty() {
+            "dev-tenant"
+        } else {
+            env_tenant.as_str()
+        };
+        let effective_env_bucket = if env_bucket.is_empty() {
+            "dev-bucket"
+        } else {
+            env_bucket.as_str()
+        };
+        let tenant_matches = effective_env_tenant == tenant_clean;
+        let bucket_matches = effective_env_bucket == bucket_clean;
+        let can_reuse =
+            !access_key.is_empty() && !secret_key.is_empty() && tenant_matches && bucket_matches;
+
+        if can_reuse {
+            let pid: u32 = read_secure_server_file_to_string(&active_dir.join("server.pid"))
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+                .unwrap_or(0);
+
+            return Ok(LocalServerInfo {
+                pid,
+                port,
+                endpoint,
+                tenant: tenant_clean,
+                bucket: bucket_clean,
+                access_key,
+                secret_key,
+                is_running: true,
+                message: format!("S3nomi server is already active on port {}", port),
+            });
+        }
+
+        if !has_fjall_db && (access_key.is_empty() || secret_key.is_empty()) {
+            return Err(format!(
+                "S3nomi server is already active on port {}, but valid AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY were not found in {}",
+                port, env_path
+            ));
+        }
+    }
+
+    // Locate binaries
+    let onboard_bin = find_s3nomi_binary("onboard").ok_or_else(|| {
+        "Cannot find 'onboard' binary. Please build s3nomi via: (cd ../s3nomi && cargo build --release)".to_string()
+    })?;
+    let s3nomi_bin = find_s3nomi_binary("s3nomi").ok_or_else(|| {
+        "Cannot find 's3nomi' binary. Please build s3nomi via: (cd ../s3nomi && cargo build --release)".to_string()
+    })?;
+
+    // Terminate any existing s3nomi process using /tmp/s3nomi_srv_{port} or /tmp/s3nomi_test_{port}
+    // before running onboard so Fjall's exclusive directory lock on s3nomi.db is released.
+    #[cfg(unix)]
+    {
+        terminate_existing_server_for_dir(&run_dir, &pid_path);
+        if legacy_test_dir.exists() {
+            let legacy_pid = legacy_test_dir.join("server.pid");
+            terminate_existing_server_for_dir(
+                &legacy_test_dir.to_string_lossy(),
+                &legacy_pid.to_string_lossy(),
+            );
+        }
+    }
+
+    if !std::path::Path::new(&db_path).join("version").exists() {
+        let _ = std::fs::remove_dir_all(&srv_dir);
+    } else {
+        let _ = std::fs::remove_file(&pid_path);
+        let _ = std::fs::remove_file(&env_path);
+    }
+    ensure_secure_server_dir(&srv_dir)?;
+    ensure_secure_server_dir(std::path::Path::new(&spool_dir))?;
+
+    // 1. Provision tenant
+    let onboard_output = match std::process::Command::new(&onboard_bin)
+        .arg("--db")
+        .arg(&db_path)
+        .arg("--tenant")
+        .arg(&tenant_clean)
+        .arg("--bucket")
+        .arg(&bucket_clean)
+        .arg("--quota-gb")
+        .arg("20")
+        .output()
+    {
+        Ok(out) => out,
+        Err(e) => return Err(format!("Failed to execute onboard: {}", e)),
+    };
+
+    if !onboard_output.status.success() {
+        let err = String::from_utf8_lossy(&onboard_output.stderr);
+        return Err(format!("Onboard failed: {}", err));
+    }
+
+    let onboard_stdout = String::from_utf8_lossy(&onboard_output.stdout);
+    let mut access_key = String::new();
+    let mut secret_key = String::new();
+
+    for line in onboard_stdout.lines() {
+        let trimmed = line.trim();
+        if let Some(ak) = trimmed.strip_prefix("export AWS_ACCESS_KEY_ID=\"") {
+            access_key = ak.trim_end_matches('"').trim().to_string();
+        } else if let Some(sk) = trimmed.strip_prefix("export AWS_SECRET_ACCESS_KEY=\"") {
+            secret_key = sk.trim_end_matches('"').trim().to_string();
+        } else if let Some((k, v)) = trimmed.split_once(':') {
+            if k.contains("Access Key ID") {
+                access_key = v.trim().to_string();
+            } else if k.contains("Secret Key") {
+                secret_key = v.trim().to_string();
+            } else {
+                // Ignore other lines with colon
+            }
+        }
+    }
+
+    if access_key.is_empty() || secret_key.is_empty() {
+        return Err(
+            "Failed to parse onboard credentials: onboard did not output valid AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY".to_string(),
+        );
+    }
+
+    let env_content = zeroize::Zeroizing::new(format!(
+        "export AWS_ACCESS_KEY_ID=\"{}\"\nexport AWS_SECRET_ACCESS_KEY=\"{}\"\nexport AWS_ENDPOINT_URL=\"{}\"\nexport S3NOMI_TEST_BUCKET=\"{}\"\nexport S3NOMI_TEST_TENANT=\"{}\"\n",
+        escape_shell_double_quoted(&access_key),
+        escape_shell_double_quoted(&secret_key),
+        escape_shell_double_quoted(&endpoint),
+        escape_shell_double_quoted(&bucket_clean),
+        escape_shell_double_quoted(&tenant_clean)
+    ));
+    write_secure_server_file(std::path::Path::new(&env_path), env_content.as_bytes())?;
+
+    // 2. Launch s3nomi daemon
+    let log_file = open_secure_server_file_for_write(std::path::Path::new(&log_path))
+        .map_err(|e| format!("Failed to create log file {}: {}", log_path, e))?;
+    let log_file_err = log_file
+        .try_clone()
+        .map_err(|e| format!("Failed to clone log file handle: {}", e))?;
+
+    let mut cmd = std::process::Command::new(&s3nomi_bin);
+    cmd.arg("--bind")
+        .arg(format!("127.0.0.1:{}", port))
+        .arg("--db")
+        .arg(&db_path)
+        .arg("--spool-dir")
+        .arg(&spool_dir)
+        .arg("--max-spool-gb")
+        .arg("20")
+        .arg("--upload-workers")
+        .arg("2")
+        .arg("--download-workers")
+        .arg("4")
+        .arg("--commit-batch-size")
+        .arg("5")
+        .arg("--commit-window-ms")
+        .arg("100")
+        .arg("--devnet")
+        .stdin(std::process::Stdio::null())
+        .stdout(log_file)
+        .stderr(log_file_err);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+
+    let child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return Err(format!("Failed to spawn s3nomi process: {}", e)),
+    };
+
+    let mut child = child;
+    let pid = child.id();
+    if let Err(e) = write_secure_server_file(
+        std::path::Path::new(&pid_path),
+        pid.to_string().as_bytes(),
+    ) {
+        let _ = stop_local_s3nomi_gateway(pid);
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("Failed to write PID file {}: {}", pid_path, e));
+    }
+
+    let retries: usize = std::env::var("S3NOMI_HEALTH_RETRIES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(120);
+
+    let mut healthy = false;
+    for _ in 0..retries {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        if is_local_s3nomi_running(port) {
+            healthy = true;
+            break;
+        }
+    }
+
+    if !healthy {
+        let _ = stop_local_s3nomi_gateway(pid);
+        #[cfg(unix)]
+        terminate_existing_server_for_dir(&run_dir, &pid_path);
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_file(&pid_path);
+        return Err(format!(
+            "S3nomi server failed health check on port {} within 35 seconds. See log at {}",
+            port, log_path
+        ));
+    }
+
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+
+    Ok(LocalServerInfo {
+        pid,
+        port,
+        endpoint,
+        tenant: tenant_clean,
+        bucket: bucket_clean,
+        access_key,
+        secret_key,
+        is_running: true,
+        message: format!("S3nomi daemon active on port {} (PID {})", port, pid),
+    })
+    }
+}
+

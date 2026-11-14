@@ -1,0 +1,1450 @@
+#![allow(unused_imports)]
+use std::cmp::Ordering;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use crate::s3_client::S3HttpClient;
+use crate::s3_utils::{
+    committed_or_spooled_datamap, is_committed_datamap as s3_is_committed_datamap,
+    is_empty_or_slash_only_key, normalize_folder_prefix as s3_normalize_folder_prefix,
+    normalize_listing_prefix, normalize_manifest_datamap as s3_normalize_manifest_datamap,
+    normalize_object_key, sanitize_download_filename, validate_and_normalize_folder_key,
+    validate_and_normalize_object_key, SPOOLED_DATAMAP,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::s3_utils::{
+    escape_shell_double_quoted, unescape_shell_double_quoted,
+    validate_tenant_name as s3_validate_tenant_name,
+};
+use super::*;
+
+/// Result of the network phase of a gateway sync, applied to the session afterwards.
+#[derive(Debug, Clone, Default)]
+pub struct GatewaySnapshot {
+    pub buckets: Vec<String>,
+    pub objects: Vec<ObjectMetadata>,
+    /// True only when `objects` is the complete, successfully fetched remote listing
+    /// (so objects absent from it may be pruned locally).
+    pub objects_listed: bool,
+    pub datamap_updates: Vec<ObjectMetadata>,
+    pub tenant_used_bytes: Option<u64>,
+    pub tenant_quota_bytes: Option<u64>,
+    pub tenant_monthly_used_bytes: Option<u64>,
+    pub tenant_monthly_quota_bytes: Option<u64>,
+    pub pending_uploads: Option<u64>,
+    pub spool_used_bytes: Option<u64>,
+    pub spool_max_bytes: Option<u64>,
+}
+
+pub(super) struct S3nomiSessionInner {
+    pub(super) config: ConnectionConfig,
+    pub(super) derived_key: Option<Zeroizing<[u8; 32]>>,
+    pub(super) http_client: S3HttpClient,
+    pub(super) metrics_token: Option<Zeroizing<String>>,
+    pub(super) buckets: Vec<String>,
+    pub(super) deleted_buckets: std::collections::HashSet<String>,
+    pub(super) current_bucket: String,
+    pub(super) objects: Vec<ObjectMetadata>,
+    pub(super) bucket_objects: std::collections::HashMap<String, Vec<ObjectMetadata>>,
+    pub(super) total_quota_bytes: u64,
+    pub(super) server_quota_synced: bool,
+    pub(super) tenant_used_bytes: Option<u64>,
+    pub(super) monthly_used_bytes: Option<u64>,
+    pub(super) monthly_quota_bytes: Option<u64>,
+    pub(super) pending_uploads: Option<u64>,
+    pub(super) spool_used_bytes: Option<u64>,
+    pub(super) spool_max_bytes: Option<u64>,
+    pub(super) design_system: AppDesignSystem,
+    pub(super) theme_mode: AppThemeMode,
+    pub(super) color_preset: AppColorPreset,
+    pub(super) screen_layout_pref: AppScreenLayoutPreference,
+    pub(super) spawned_server: Option<LocalServerInfo>,
+    pub(super) fast_mode: bool,
+    /// Keys observed remotely during an in-flight streamed sync (None when idle).
+    pub(super) sync_seen_keys: Option<std::collections::HashSet<String>>,
+    pub(super) sync_bucket: String,
+    /// Previously committed datamaps for `(bucket, key)` pairs that have since been
+    /// overwritten by an uncommitted (`"spooled"`) upload.
+    pub(super) overwritten_datamaps: std::collections::HashMap<(String, String), String>,
+}
+
+impl Zeroize for S3nomiSessionInner {
+    fn zeroize(&mut self) {
+        self.config.zeroize();
+        if let Some(key) = self.derived_key.as_mut() {
+            key.zeroize();
+        }
+        self.derived_key = None;
+        self.http_client.zeroize();
+        if let Some(tok) = self.metrics_token.as_mut() {
+            tok.zeroize();
+        }
+        self.metrics_token = None;
+        if let Some(srv) = self.spawned_server.as_mut() {
+            srv.zeroize();
+        }
+    }
+}
+
+#[flutter_rust_bridge::frb(opaque)]
+pub struct S3nomiSession {
+    pub(super) inner: std::sync::RwLock<S3nomiSessionInner>,
+}
+
+impl Zeroize for S3nomiSession {
+    fn zeroize(&mut self) {
+        self.write_inner().zeroize();
+    }
+}
+
+impl Drop for S3nomiSession {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for S3nomiSession {}
+
+
+impl S3nomiSessionInner {
+    pub(super) fn has_vault_key_configured(&self) -> bool {
+        self.derived_key.is_some() || !self.config.passphrase.trim().is_empty()
+    }
+
+    pub(super) fn effective_metrics_token(&self) -> Option<Zeroizing<String>> {
+        if let Some(tok) = self
+            .metrics_token
+            .as_deref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            return Some(Zeroizing::new(tok.to_string()));
+        }
+        std::env::var("S3NOMI_METRICS_TOKEN")
+            .ok()
+            .map(|mut s| {
+                let trimmed = s.trim().to_string();
+                s.zeroize();
+                trimmed
+            })
+            .filter(|s| !s.is_empty())
+            .map(Zeroizing::new)
+    }
+
+    pub(super) fn apply_metrics_status(&mut self, status: &ConnectionStatus) {
+        if let Some(quota) = status.tenant_quota_bytes {
+            if quota > 0 {
+                self.total_quota_bytes = quota;
+                self.server_quota_synced = true;
+            }
+        }
+        if let Some(used) = status.tenant_used_bytes {
+            self.tenant_used_bytes = Some(used);
+        }
+        if let Some(monthly_used) = status.tenant_monthly_used_bytes {
+            self.monthly_used_bytes = Some(monthly_used);
+        }
+        if let Some(monthly_quota) = status.tenant_monthly_quota_bytes {
+            self.monthly_quota_bytes = Some(monthly_quota);
+        }
+        if let Some(pending) = status.pending_uploads {
+            self.pending_uploads = Some(pending);
+        }
+        if let Some(spool_used) = status.spool_used_bytes {
+            self.spool_used_bytes = Some(spool_used);
+        }
+        if let Some(spool_max) = status.spool_max_bytes {
+            self.spool_max_bytes = Some(spool_max);
+        }
+    }
+
+    pub(super) fn local_multi_bucket_used_bytes(&self) -> u64 {
+        let active_used: u64 = self.objects.iter().map(|o| o.size_bytes).sum();
+        let inactive_used: u64 = self
+            .bucket_objects
+            .iter()
+            .filter(|(b, _)| *b != &self.current_bucket)
+            .flat_map(|(_, objs)| objs.iter())
+            .map(|o| o.size_bytes)
+            .sum();
+        active_used.saturating_add(inactive_used)
+    }
+
+    pub(super) fn local_multi_bucket_pending_uploads(&self) -> u64 {
+        let active_pending = self
+            .objects
+            .iter()
+            .filter(|o| !S3nomiSession::is_committed_datamap(&o.data_map))
+            .count() as u64;
+        let inactive_pending = self
+            .bucket_objects
+            .iter()
+            .filter(|(b, _)| *b != &self.current_bucket)
+            .flat_map(|(_, objs)| objs.iter())
+            .filter(|o| !S3nomiSession::is_committed_datamap(&o.data_map))
+            .count() as u64;
+        active_pending.saturating_add(inactive_pending)
+    }
+
+    pub(super) fn adjust_local_quota_delta(&mut self, before_local: u64, after_local: u64) {
+        if after_local > before_local {
+            let added = after_local - before_local;
+            if let Some(used) = self.tenant_used_bytes {
+                self.tenant_used_bytes = Some(used.saturating_add(added));
+            }
+            if let Some(monthly) = self.monthly_used_bytes {
+                self.monthly_used_bytes = Some(monthly.saturating_add(added));
+            }
+        } else if before_local > after_local {
+            let removed = before_local - after_local;
+            if let Some(used) = self.tenant_used_bytes {
+                self.tenant_used_bytes = Some(used.saturating_sub(removed));
+            }
+            if let Some(monthly) = self.monthly_used_bytes {
+                self.monthly_used_bytes = Some(monthly.saturating_sub(removed));
+            }
+        }
+    }
+
+    pub(super) fn adjust_local_pending_delta(&mut self, before_pending: u64, after_pending: u64) {
+        if after_pending > before_pending {
+            let added = after_pending - before_pending;
+            if let Some(pending) = self.pending_uploads {
+                self.pending_uploads = Some(pending.saturating_add(added));
+            }
+        } else if before_pending > after_pending {
+            let removed = before_pending - after_pending;
+            if let Some(pending) = self.pending_uploads {
+                self.pending_uploads = Some(pending.saturating_sub(removed));
+            }
+        }
+    }
+
+    pub(super) fn switch_active_bucket(&mut self, new_bucket: String) {
+        if self.current_bucket != new_bucket {
+            if self.sync_seen_keys.is_some() {
+                // Poison sync_bucket so in-flight pages from the previous bucket are ignored
+                // even if the user later switches back to the original bucket before finish_object_sync.
+                self.sync_bucket = "\0".to_string();
+            }
+            let prev_bucket = std::mem::replace(&mut self.current_bucket, new_bucket);
+            let prev_objects = std::mem::take(&mut self.objects);
+            if !prev_bucket.is_empty() || !prev_objects.is_empty() {
+                self.bucket_objects.insert(prev_bucket, prev_objects);
+            }
+            self.objects = self
+                .bucket_objects
+                .remove(&self.current_bucket)
+                .unwrap_or_default();
+        }
+        self.config.bucket = self.current_bucket.clone();
+    }
+
+    pub(super) fn resolve_target_bucket(&self, bucket: Option<String>) -> String {
+        bucket
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| self.current_bucket.clone())
+    }
+
+    pub(super) fn objects_in_bucket(&self, target_bucket: &str) -> Option<&Vec<ObjectMetadata>> {
+        if self.current_bucket == target_bucket {
+            Some(&self.objects)
+        } else {
+            self.bucket_objects.get(target_bucket)
+        }
+    }
+
+    pub(super) fn existing_objects_in_bucket_mut(
+        &mut self,
+        target_bucket: &str,
+    ) -> Option<&mut Vec<ObjectMetadata>> {
+        if self.current_bucket == target_bucket {
+            Some(&mut self.objects)
+        } else {
+            self.bucket_objects.get_mut(target_bucket)
+        }
+    }
+
+    pub(super) fn objects_in_bucket_mut(&mut self, target_bucket: &str) -> &mut Vec<ObjectMetadata> {
+        if self.current_bucket == target_bucket {
+            &mut self.objects
+        } else {
+            if !target_bucket.is_empty()
+                && validate_bucket_name(target_bucket).is_ok()
+                && !self.deleted_buckets.contains(target_bucket)
+                && !self.buckets.iter().any(|b| b == target_bucket)
+            {
+                self.buckets.push(target_bucket.to_string());
+            }
+            self.bucket_objects
+                .entry(target_bucket.to_string())
+                .or_default()
+        }
+    }
+
+    pub(super) fn require_http_client(&self) -> Result<S3HttpClient, String> {
+        if !self.http_client.is_configured() {
+            return Err("Not connected to an S3nomi gateway".to_string());
+        }
+        if !is_endpoint_secure(&self.config.endpoint) {
+            return Err(
+                "Gateway endpoint is not secure (HTTPS or loopback required)".to_string(),
+            );
+        }
+        Ok(self.http_client.clone())
+    }
+}
+
+
+impl S3nomiSession {
+    #[flutter_rust_bridge::frb(ignore)]
+    pub(super) fn read_inner(&self) -> std::sync::RwLockReadGuard<'_, S3nomiSessionInner> {
+        self.inner.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub(super) fn write_inner(&self) -> std::sync::RwLockWriteGuard<'_, S3nomiSessionInner> {
+        self.inner.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn new(mut config: ConnectionConfig) -> Self {
+        let trimmed = config.bucket.trim().to_string();
+        let initial_bucket = if !trimmed.is_empty() && validate_bucket_name(&trimmed).is_ok() {
+            trimmed.clone()
+        } else {
+            String::new()
+        };
+        config.bucket = trimmed;
+
+        let initial_buckets = if !initial_bucket.is_empty() {
+            vec![initial_bucket.clone()]
+        } else {
+            Vec::new()
+        };
+
+        let http_client = S3HttpClient::new(
+            config.endpoint.clone(),
+            config.access_key.clone(),
+            config.secret_key.clone(),
+        );
+
+        Self {
+            inner: std::sync::RwLock::new(S3nomiSessionInner {
+                config,
+                derived_key: None,
+                http_client,
+                metrics_token: None,
+                buckets: initial_buckets,
+                deleted_buckets: std::collections::HashSet::new(),
+                current_bucket: initial_bucket,
+                objects: Vec::new(),
+                bucket_objects: std::collections::HashMap::new(),
+                total_quota_bytes: 100 * 1024 * 1024 * 1024, // 100 GiB (s3nomi-onboard default)
+                server_quota_synced: false,
+                tenant_used_bytes: None,
+                monthly_used_bytes: None,
+                monthly_quota_bytes: None,
+                pending_uploads: None,
+                spool_used_bytes: None,
+                spool_max_bytes: None,
+                design_system: AppDesignSystem::Auto,
+                theme_mode: AppThemeMode::System,
+                color_preset: AppColorPreset::OceanBlue,
+                screen_layout_pref: AppScreenLayoutPreference::Auto,
+                spawned_server: None,
+                fast_mode: true,
+                sync_seen_keys: None,
+                sync_bucket: String::new(),
+                overwritten_datamaps: std::collections::HashMap::new(),
+            }),
+        }
+    }
+
+    /// Creates a session initialized with a pre-derived 256-bit vault encryption key,
+    /// avoiding passing cleartext passphrases across background worker isolates.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn with_derived_key(mut config: ConnectionConfig, mut derived_key: [u8; 32]) -> Self {
+        config.passphrase.zeroize();
+        let session = Self::new(config);
+        session.set_derived_key(derived_key);
+        derived_key.zeroize();
+        session
+    }
+
+    /// Updates the session's pre-derived 256-bit vault encryption key in-place.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn set_derived_key(&self, mut derived_key: [u8; 32]) {
+        let mut inner = self.write_inner();
+        inner.config.passphrase.zeroize();
+        inner.derived_key = Some(Zeroizing::new(derived_key));
+        derived_key.zeroize();
+    }
+
+    /// Returns whether this session has an active 256-bit vault encryption key configured
+    /// (either already derived/cached in memory or derivable from a configured passphrase).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn has_vault_key(&self) -> bool {
+        self.read_inner().has_vault_key_configured()
+    }
+
+    #[cfg(test)]
+    #[flutter_rust_bridge::frb(ignore)]
+    pub(crate) fn is_derived_key_cached(&self) -> bool {
+        self.read_inner().derived_key.is_some()
+    }
+
+    /// Signals all in-flight S3 HTTP operations associated with this session (and its
+    /// endpoint across worker isolates) to abort immediately, while installing a fresh
+    /// cancellation token so subsequent operations on this session proceed normally.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn cancel_active_transfers(&self) {
+        let mut inner = self.write_inner();
+        let _ = inner.http_client.cancel_and_reset();
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn set_transfer_cancelled(&self, cancelled: bool) {
+        self.read_inner().http_client.set_cancelled(cancelled);
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn is_transfer_cancelled(&self) -> bool {
+        self.read_inner().http_client.is_cancelled()
+    }
+
+    /// Returns the session's 256-bit vault encryption key derived once in Rust and cached.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn derive_vault_key(&self) -> Result<[u8; 32], String> {
+        let passphrase = {
+            let inner = self.read_inner();
+            if let Some(key) = inner.derived_key.as_ref() {
+                return Ok(**key);
+            }
+            if inner.config.passphrase.trim().is_empty() {
+                return Err(
+                    "Vault passphrase is required for zero-knowledge encryption/decryption"
+                        .to_string(),
+                );
+            }
+            Zeroizing::new(inner.config.passphrase.clone())
+        };
+
+        let derived = Zeroizing::new(
+            crate::api::payload::S3nomiPayload::derive_key_from_passphrase(&passphrase),
+        );
+        let mut inner = self.write_inner();
+        if let Some(existing) = inner.derived_key.as_ref() {
+            return Ok(**existing);
+        }
+        if inner.config.passphrase.as_str() == passphrase.as_str() {
+            inner.derived_key = Some(derived.clone());
+        } else if inner.config.passphrase.trim().is_empty() {
+            return Err(
+                "Vault passphrase is required for zero-knowledge encryption/decryption".to_string(),
+            );
+        }
+        Ok(*derived)
+    }
+
+    /// Encrypts a payload in-place using the session's pre-derived 256-bit vault key
+    /// without exposing the cleartext passphrase to Dart.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn encrypt_payload_envelope(
+        &self,
+        payload: &mut crate::api::payload::S3nomiPayload,
+    ) -> Result<(), String> {
+        let key = self.derive_vault_key()?;
+        payload.encrypt_envelope_with_key(key)
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn set_metrics_token(&self, mut token: Option<String>) {
+        let cleaned = token
+            .as_ref()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .map(Zeroizing::new);
+        if let Some(t) = token.as_mut() {
+            t.zeroize();
+        }
+        self.write_inner().metrics_token = cleaned;
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn get_metrics_token(&self) -> Option<String> {
+        self.read_inner().metrics_token.as_ref().map(|t| (**t).clone())
+    }
+
+    /// Verifies S3 credentials (`access_key` + `secret_key`) via a SigV4-authenticated
+    /// `ListBuckets` (`GET /`) request, verifies access to `config.bucket` if non-empty
+    /// via `list_objects_page(bucket, None, 1)` (accepting `200 OK` or `404 NoSuchBucket`
+    /// for a new lazy bucket while rejecting `403 AccessDenied`), and fetches `/metrics`
+    /// (with an optional Bearer token) to populate spool and tenant quota telemetry
+    /// without failing the S3 connection if `/metrics` returns `401` or `403`.
+    pub fn verify_and_connect(&self) -> Result<ConnectionStatus, String> {
+        let (endpoint, bucket, tenant, http_client, token, has_vault_key) = {
+            let inner = self.read_inner();
+            (
+                inner.config.endpoint.clone(),
+                inner.config.bucket.trim().to_string(),
+                inner.config.tenant.clone(),
+                inner.http_client.clone(),
+                inner.effective_metrics_token(),
+                inner.has_vault_key_configured(),
+            )
+        };
+
+        validate_endpoint(&endpoint)?;
+        if !bucket.is_empty() {
+            validate_bucket_name(&bucket)?;
+        }
+
+        if !http_client.is_configured() {
+            return Err(
+                "AWS Access Key ID and Secret Access Key are required to authenticate with S3nomi"
+                    .to_string(),
+            );
+        }
+
+        if !has_vault_key {
+            return Err(
+                "Vault passphrase is required for zero-knowledge encryption/decryption".to_string(),
+            );
+        }
+
+        // Pre-warm and cache the Argon2id-derived vault master key on the background worker thread.
+        let _ = Zeroizing::new(self.derive_vault_key()?);
+
+        let remote_buckets = http_client.list_buckets()?;
+
+        if !bucket.is_empty() && !remote_buckets.iter().any(|b| b.trim() == bucket) {
+            http_client.list_objects_page(&bucket, None, 1)?;
+        }
+
+        {
+            let mut inner = self.write_inner();
+            for b in remote_buckets {
+                let b = b.trim().to_string();
+                if !b.is_empty()
+                    && validate_bucket_name(&b).is_ok()
+                    && !inner.deleted_buckets.contains(&b)
+                    && !inner.buckets.contains(&b)
+                {
+                    inner.buckets.push(b);
+                }
+            }
+            if !bucket.is_empty() {
+                inner.deleted_buckets.remove(&bucket);
+                if !inner.buckets.contains(&bucket) {
+                    inner.buckets.push(bucket.clone());
+                }
+                inner.switch_active_bucket(bucket);
+            } else if inner.current_bucket.is_empty() {
+                if let Some(first) = inner.buckets.first().cloned() {
+                    inner.switch_active_bucket(first);
+                }
+            }
+        }
+
+        match http_client.fetch_metrics(token.as_deref().map(String::as_str)) {
+            Ok((200, body)) => {
+                let parsed = parse_metrics_response_for_tenant(200, &body, &tenant);
+                self.write_inner().apply_metrics_status(&parsed);
+                if parsed.is_connected {
+                    Ok(parsed)
+                } else {
+                    Ok(ConnectionStatus {
+                        is_connected: true,
+                        message: "Connected to S3nomi Gateway! S3 credentials verified."
+                            .to_string(),
+                        spool_used_bytes: parsed.spool_used_bytes,
+                        spool_max_bytes: parsed.spool_max_bytes,
+                        pending_uploads: parsed.pending_uploads,
+                        tenant_used_bytes: parsed.tenant_used_bytes,
+                        tenant_quota_bytes: parsed.tenant_quota_bytes,
+                        tenant_monthly_used_bytes: parsed.tenant_monthly_used_bytes,
+                        tenant_monthly_quota_bytes: parsed.tenant_monthly_quota_bytes,
+                    })
+                }
+            }
+            _ => Ok(ConnectionStatus {
+                is_connected: true,
+                message:
+                    "Connected to S3nomi Gateway! S3 credentials verified (metrics telemetry restricted)."
+                        .to_string(),
+                spool_used_bytes: None,
+                spool_max_bytes: None,
+                pending_uploads: None,
+                tenant_used_bytes: None,
+                tenant_quota_bytes: None,
+                tenant_monthly_used_bytes: None,
+                tenant_monthly_quota_bytes: None,
+            }),
+        }
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn is_fast_mode(&self) -> bool {
+        self.read_inner().fast_mode
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn set_fast_mode(&self, enabled: bool) {
+        self.write_inner().fast_mode = enabled;
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn get_spawned_server(&self) -> Option<LocalServerInfo> {
+        self.read_inner().spawned_server.clone()
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn set_spawned_server(&self, server: Option<LocalServerInfo>) {
+        let prev = {
+            let mut inner = self.write_inner();
+            let prev = inner.spawned_server.take();
+            if server.is_some() && !inner.server_quota_synced {
+                inner.total_quota_bytes = 20 * 1024 * 1024 * 1024; // 20 GiB (--quota-gb 20 in start_local_s3nomi_gateway)
+            }
+            inner.spawned_server = server.clone();
+            prev
+        };
+        if let Some(prev) = prev {
+            match &server {
+                Some(next) => {
+                    if prev.port != next.port {
+                        let _ = shutdown_and_cleanup_local_server(prev.port, prev.pid);
+                    } else if prev.pid > 0 && prev.pid != next.pid {
+                        let _ = stop_local_s3nomi_gateway(prev.pid);
+                    }
+                }
+                None => {
+                    let _ = shutdown_and_cleanup_local_server(prev.port, prev.pid);
+                }
+            }
+        }
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn shutdown_and_cleanup_server(&self) -> bool {
+        let srv = self.write_inner().spawned_server.take();
+        if let Some(srv) = srv {
+            shutdown_and_cleanup_local_server(srv.port, srv.pid).unwrap_or(false)
+        } else {
+            false
+        }
+    }
+
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn get_theme_mode(&self) -> AppThemeMode {
+        self.read_inner().theme_mode
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn set_theme_mode(&self, mode: AppThemeMode) {
+        self.write_inner().theme_mode = mode;
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn get_color_preset(&self) -> AppColorPreset {
+        self.read_inner().color_preset
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn set_color_preset(&self, preset: AppColorPreset) {
+        self.write_inner().color_preset = preset;
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn get_screen_layout_preference(&self) -> AppScreenLayoutPreference {
+        self.read_inner().screen_layout_pref
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn set_screen_layout_preference(&self, pref: AppScreenLayoutPreference) {
+        self.write_inner().screen_layout_pref = pref;
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn resolve_screen_layout(&self, width_dp: f64) -> AppScreenMode {
+        match self.read_inner().screen_layout_pref {
+            AppScreenLayoutPreference::DesktopTablet => AppScreenMode::DesktopTablet,
+            AppScreenLayoutPreference::CompactMobile => AppScreenMode::CompactMobile,
+            AppScreenLayoutPreference::Auto => resolve_screen_mode(width_dp),
+        }
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn get_design_system(&self) -> AppDesignSystem {
+        self.read_inner().design_system
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn set_design_system(&self, system: AppDesignSystem) {
+        self.write_inner().design_system = system;
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn active_design_system(&self, os_name: String) -> AppDesignSystem {
+        resolve_design_system(self.read_inner().design_system, os_name)
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn get_config(&self) -> ConnectionConfig {
+        self.read_inner().config.clone()
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn update_config(&self, mut config: ConnectionConfig) {
+        let http_client = S3HttpClient::new(
+            config.endpoint.clone(),
+            config.access_key.clone(),
+            config.secret_key.clone(),
+        );
+        let mut inner = self.write_inner();
+        let endpoint_changed = config.endpoint.trim().trim_end_matches('/')
+            != inner.config.endpoint.trim().trim_end_matches('/');
+        let tenant_changed = config.tenant.trim() != inner.config.tenant.trim();
+        let access_key_changed = config.access_key.trim() != inner.config.access_key.trim();
+        let secret_key_changed = config.secret_key.trim() != inner.config.secret_key.trim();
+        let context_changed = endpoint_changed || tenant_changed || access_key_changed;
+        let creds_or_tenant_changed = context_changed || secret_key_changed;
+        let new_pass_trimmed = config.passphrase.trim();
+        let derived_key = if !new_pass_trimmed.is_empty() {
+            if config.passphrase == inner.config.passphrase && inner.derived_key.is_some() {
+                inner.derived_key.clone()
+            } else {
+                None
+            }
+        } else if !creds_or_tenant_changed && inner.config.passphrase.trim().is_empty() {
+            inner.derived_key.clone()
+        } else {
+            None
+        };
+        let trimmed_bucket = config.bucket.trim().to_string();
+
+        if context_changed {
+            inner.buckets.clear();
+            inner.bucket_objects.clear();
+            inner.objects.clear();
+            inner.deleted_buckets.clear();
+            inner.overwritten_datamaps.clear();
+            inner.sync_seen_keys = None;
+            inner.sync_bucket.clear();
+            inner.server_quota_synced = false;
+            inner.total_quota_bytes = if inner.spawned_server.is_some() {
+                20 * 1024 * 1024 * 1024
+            } else {
+                100 * 1024 * 1024 * 1024
+            };
+            inner.tenant_used_bytes = None;
+            inner.monthly_used_bytes = None;
+            inner.monthly_quota_bytes = None;
+            inner.pending_uploads = None;
+            inner.spool_used_bytes = None;
+            inner.spool_max_bytes = None;
+
+            if !trimmed_bucket.is_empty() && validate_bucket_name(&trimmed_bucket).is_ok() {
+                inner.buckets.push(trimmed_bucket.clone());
+                inner.current_bucket = trimmed_bucket.clone();
+                config.bucket = trimmed_bucket;
+            } else if trimmed_bucket.is_empty() {
+                inner.current_bucket.clear();
+                config.bucket.clear();
+            } else {
+                inner.current_bucket.clear();
+                config.bucket = trimmed_bucket;
+            }
+        } else if !trimmed_bucket.is_empty() && validate_bucket_name(&trimmed_bucket).is_ok() {
+            inner.deleted_buckets.remove(&trimmed_bucket);
+            if !inner.buckets.contains(&trimmed_bucket) {
+                inner.buckets.push(trimmed_bucket.clone());
+            }
+            inner.switch_active_bucket(trimmed_bucket.clone());
+            config.bucket = trimmed_bucket;
+        } else if trimmed_bucket.is_empty() {
+            config.bucket = inner.current_bucket.clone();
+        } else {
+            config.bucket = trimmed_bucket;
+        }
+
+        inner.derived_key = derived_key;
+        inner.http_client = http_client;
+        inner.config = config;
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn list_buckets(&self) -> Vec<String> {
+        self.read_inner().buckets.clone()
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn current_bucket(&self) -> String {
+        self.read_inner().current_bucket.clone()
+    }
+
+    pub fn add_bucket(&self, name: String) -> Result<bool, String> {
+        let trimmed = name.trim().to_string();
+        validate_bucket_name(&trimmed)?;
+        let mut inner = self.write_inner();
+        if inner.buckets.contains(&trimmed) {
+            Ok(false)
+        } else {
+            // s3nomi provisions buckets lazily on the first object write (PutObject);
+            // PUT /{bucket} (CreateBucket) is not supported and returns 501 NotImplemented.
+            inner.deleted_buckets.remove(&trimmed);
+            inner.buckets.push(trimmed.clone());
+            inner.switch_active_bucket(trimmed);
+            Ok(true)
+        }
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn select_bucket(&self, name: String) -> bool {
+        let trimmed = name.trim().to_string();
+        let mut inner = self.write_inner();
+        if inner.buckets.contains(&trimmed) {
+            inner.switch_active_bucket(trimmed);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn delete_bucket(&self, name: String) -> Result<bool, String> {
+        let trimmed = name.trim();
+        let (http_client, local_keys) = {
+            let inner = self.read_inner();
+            let http_client = inner.require_http_client()?;
+            if inner.buckets.len() <= 1 || !inner.buckets.iter().any(|b| b == trimmed) {
+                return Ok(false);
+            }
+            let local_keys: Vec<String> = if inner.current_bucket == trimmed {
+                inner.objects.iter().map(|o| o.key.clone()).collect()
+            } else {
+                inner
+                    .bucket_objects
+                    .get(trimmed)
+                    .map(|objs| objs.iter().map(|o| o.key.clone()).collect())
+                    .unwrap_or_default()
+            };
+            (http_client, local_keys)
+        };
+        http_client.delete_all_objects_in_bucket(trimmed, &local_keys)?;
+        let mut inner = self.write_inner();
+        if inner.buckets.len() <= 1 {
+            return Ok(false);
+        }
+        if let Some(pos) = inner.buckets.iter().position(|b| b == trimmed) {
+            let before_local = inner.local_multi_bucket_used_bytes();
+            let before_pending = inner.local_multi_bucket_pending_uploads();
+            inner.deleted_buckets.insert(trimmed.to_string());
+            inner.buckets.remove(pos);
+            inner.bucket_objects.remove(trimmed);
+            inner.overwritten_datamaps.retain(|(b, _), _| b != trimmed);
+            if inner.current_bucket == trimmed {
+                inner.objects.clear();
+                let next_bucket = inner.buckets.first().cloned().unwrap_or_default();
+                inner.current_bucket = next_bucket;
+                let next_curr = inner.current_bucket.clone();
+                inner.objects = inner.bucket_objects.remove(&next_curr).unwrap_or_default();
+                inner.config.bucket = inner.current_bucket.clone();
+            }
+            let after_local = inner.local_multi_bucket_used_bytes();
+            let after_pending = inner.local_multi_bucket_pending_uploads();
+            inner.adjust_local_quota_delta(before_local, after_local);
+            inner.adjust_local_pending_delta(before_pending, after_pending);
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn list_objects(&self) -> Vec<ObjectMetadata> {
+        self.list_objects_in_bucket(None)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn list_objects_in_bucket(&self, bucket: Option<String>) -> Vec<ObjectMetadata> {
+        let inner = self.read_inner();
+        let target_bucket = inner.resolve_target_bucket(bucket);
+        inner
+            .objects_in_bucket(&target_bucket)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn add_object(&self, item: ObjectMetadata) {
+        self.add_object_in_bucket(item, None);
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn add_object_in_bucket(&self, item: ObjectMetadata, bucket: Option<String>) {
+        self.add_objects_batch_in_bucket(vec![item], bucket);
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn add_objects_batch(&self, items: Vec<ObjectMetadata>) {
+        self.add_objects_batch_in_bucket(items, None);
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn add_objects_batch_in_bucket(
+        &self,
+        items: Vec<ObjectMetadata>,
+        bucket: Option<String>,
+    ) {
+        let normalized_items: Vec<ObjectMetadata> = items
+            .into_iter()
+            .filter_map(|mut item| {
+                item.key = normalize_object_key(&item.key).to_string();
+                if is_empty_or_slash_only_key(&item.key) {
+                    None
+                } else {
+                    Some(item)
+                }
+            })
+            .collect();
+        if normalized_items.is_empty() {
+            return;
+        }
+        let mut inner = self.write_inner();
+        let target_bucket = inner.resolve_target_bucket(bucket);
+        let before_local = inner.local_multi_bucket_used_bytes();
+        let before_pending = inner.local_multi_bucket_pending_uploads();
+        let mut cleared_overwritten: Vec<String> = Vec::new();
+        let mut recorded_overwritten: Vec<(String, String)> = Vec::new();
+        let mut added_keys: Vec<String> = Vec::with_capacity(normalized_items.len());
+        {
+            let target_objects = inner.objects_in_bucket_mut(&target_bucket);
+            let mut index: std::collections::HashMap<String, usize> = target_objects
+                .iter()
+                .enumerate()
+                .map(|(i, o)| (o.key.clone(), i))
+                .collect();
+            for item in normalized_items {
+                let item_key = item.key.clone();
+                let item_committed = Self::is_committed_datamap(&item.data_map);
+                let mut prev_committed_dm = None;
+                if let Some(&idx) = index.get(&item_key) {
+                    if Self::is_committed_datamap(&target_objects[idx].data_map) {
+                        prev_committed_dm = Some(target_objects[idx].data_map.clone());
+                    }
+                    target_objects[idx] = item;
+                } else {
+                    let idx = target_objects.len();
+                    index.insert(item_key.clone(), idx);
+                    target_objects.push(item);
+                }
+                if item_committed {
+                    recorded_overwritten.retain(|(k, _)| k != &item_key);
+                    cleared_overwritten.push(item_key.clone());
+                } else if let Some(old_dm) = prev_committed_dm {
+                    cleared_overwritten.retain(|k| k != &item_key);
+                    recorded_overwritten.retain(|(k, _)| k != &item_key);
+                    recorded_overwritten.push((item_key.clone(), old_dm));
+                }
+                added_keys.push(item_key);
+            }
+        }
+        for key in cleared_overwritten {
+            inner
+                .overwritten_datamaps
+                .remove(&(target_bucket.clone(), key));
+        }
+        for (key, old_dm) in recorded_overwritten {
+            inner
+                .overwritten_datamaps
+                .insert((target_bucket.clone(), key), old_dm);
+        }
+        if inner.sync_bucket == target_bucket {
+            if let Some(seen) = inner.sync_seen_keys.as_mut() {
+                for key in added_keys {
+                    seen.insert(key);
+                }
+            }
+        }
+        let after_local = inner.local_multi_bucket_used_bytes();
+        let after_pending = inner.local_multi_bucket_pending_uploads();
+        inner.adjust_local_quota_delta(before_local, after_local);
+        inner.adjust_local_pending_delta(before_pending, after_pending);
+    }
+
+    pub fn remove_object(&self, key: String) -> Result<bool, String> {
+        self.remove_object_in_bucket(key, None)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn remove_object_in_bucket(
+        &self,
+        key: String,
+        bucket: Option<String>,
+    ) -> Result<bool, String> {
+        let clean_key = normalize_object_key(&key).to_string();
+        let (http_client, target_bucket) = {
+            let inner = self.read_inner();
+            let http_client = inner.require_http_client()?;
+            let target_bucket = inner.resolve_target_bucket(bucket);
+            let exists = inner
+                .objects_in_bucket(&target_bucket)
+                .map(|objs| objs.iter().any(|o| o.key == clean_key))
+                .unwrap_or(false);
+            if is_empty_or_slash_only_key(&clean_key) || !exists {
+                return Ok(false);
+            }
+            (http_client, target_bucket)
+        };
+        http_client.delete_object(&target_bucket, &clean_key)?;
+        let mut inner = self.write_inner();
+        let before_local = inner.local_multi_bucket_used_bytes();
+        let before_pending = inner.local_multi_bucket_pending_uploads();
+        let removed_opt = if inner.current_bucket == target_bucket {
+            if let Some(pos) = inner.objects.iter().position(|o| o.key == clean_key) {
+                let removed = inner.objects.remove(pos);
+                inner
+                    .overwritten_datamaps
+                    .remove(&(target_bucket.clone(), clean_key.clone()));
+                if inner.sync_bucket == target_bucket {
+                    if let Some(seen) = inner.sync_seen_keys.as_mut() {
+                        seen.remove(&clean_key);
+                    }
+                }
+                Some(removed)
+            } else {
+                None
+            }
+        } else if let Some(pos) = inner
+            .bucket_objects
+            .get(&target_bucket)
+            .and_then(|objs| objs.iter().position(|o| o.key == clean_key))
+        {
+            let removed = inner
+                .bucket_objects
+                .get_mut(&target_bucket)
+                .map(|objs| objs.remove(pos));
+            inner
+                .overwritten_datamaps
+                .remove(&(target_bucket.clone(), clean_key.clone()));
+            if inner.sync_bucket == target_bucket {
+                if let Some(seen) = inner.sync_seen_keys.as_mut() {
+                    seen.remove(&clean_key);
+                }
+            }
+            removed
+        } else {
+            None
+        };
+
+        if removed_opt.is_some() {
+            let after_local = inner.local_multi_bucket_used_bytes();
+            let after_pending = inner.local_multi_bucket_pending_uploads();
+            inner.adjust_local_quota_delta(before_local, after_local);
+            inner.adjust_local_pending_delta(before_pending, after_pending);
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn remove_object_by_key(&self, key: String) -> Result<bool, String> {
+        self.remove_object(key)
+    }
+
+    /// Convenience wrapper (not exposed over FFI) running `fetch_gateway_metadata`,
+    /// `apply_gateway_snapshot`, and paged object streaming via `for_each_gateway_object_page`
+    /// without buffering the entire bucket catalog into a single `Vec`.
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn sync_from_gateway(&self) -> Result<usize, String> {
+        let meta = self.fetch_gateway_metadata()?;
+        self.apply_gateway_snapshot(meta);
+        if !self.current_bucket().trim().is_empty() {
+            let source = self.object_stream_source();
+            self.begin_object_sync();
+            let res = for_each_gateway_object_page(&source, |page| {
+                self.apply_object_page(page);
+                Ok(())
+            });
+            self.finish_object_sync(res.is_ok());
+            res?;
+        }
+        Ok(self.read_inner().objects.len())
+    }
+
+    /// Local-state phase of a gateway sync; fast, so the write lock is held briefly.
+    /// Returns the resulting number of known objects.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn apply_gateway_snapshot(&self, snapshot: GatewaySnapshot) -> usize {
+        {
+            let mut inner = self.write_inner();
+            if let Some(quota) = snapshot.tenant_quota_bytes {
+                if quota > 0 {
+                    inner.total_quota_bytes = quota;
+                    inner.server_quota_synced = true;
+                }
+            }
+            if let Some(used) = snapshot.tenant_used_bytes {
+                inner.tenant_used_bytes = Some(used);
+            }
+            if let Some(monthly_used) = snapshot.tenant_monthly_used_bytes {
+                inner.monthly_used_bytes = Some(monthly_used);
+            }
+            if let Some(monthly_quota) = snapshot.tenant_monthly_quota_bytes {
+                inner.monthly_quota_bytes = Some(monthly_quota);
+            }
+            if let Some(pending) = snapshot.pending_uploads {
+                inner.pending_uploads = Some(pending);
+            }
+            if let Some(spool_used) = snapshot.spool_used_bytes {
+                inner.spool_used_bytes = Some(spool_used);
+            }
+            if let Some(spool_max) = snapshot.spool_max_bytes {
+                inner.spool_max_bytes = Some(spool_max);
+            }
+
+            for b in snapshot.buckets {
+                let b = b.trim().to_string();
+                if !b.is_empty()
+                    && validate_bucket_name(&b).is_ok()
+                    && !inner.deleted_buckets.contains(&b)
+                    && !inner.buckets.contains(&b)
+                {
+                    inner.buckets.push(b);
+                }
+            }
+            if inner.current_bucket.is_empty() {
+                if let Some(first) = inner.buckets.first().cloned() {
+                    inner.current_bucket = first.clone();
+                    inner.config.bucket = first;
+                }
+            }
+
+            let normalized_objects: Vec<ObjectMetadata> = snapshot
+                .objects
+                .into_iter()
+                .filter_map(|mut rec| {
+                    rec.key = validate_and_normalize_object_key(&rec.key).ok()?;
+                    Some(rec)
+                })
+                .collect();
+
+            // Only prune when the remote listing was fully and successfully retrieved;
+            // a failed/skipped listing must never wipe local state.
+            if snapshot.objects_listed {
+                let before_local = inner.local_multi_bucket_used_bytes();
+                let before_pending = inner.local_multi_bucket_pending_uploads();
+                let remote_keys: std::collections::HashSet<&str> =
+                    normalized_objects.iter().map(|o| o.key.as_str()).collect();
+                let active_bucket = inner.current_bucket.clone();
+                inner.objects.retain(|o| remote_keys.contains(o.key.as_str()));
+                inner
+                    .overwritten_datamaps
+                    .retain(|(b, k), _| b != &active_bucket || remote_keys.contains(k.as_str()));
+                let after_local = inner.local_multi_bucket_used_bytes();
+                let after_pending = inner.local_multi_bucket_pending_uploads();
+                inner.adjust_local_quota_delta(before_local, after_local);
+                if snapshot.pending_uploads.is_none() {
+                    inner.adjust_local_pending_delta(before_pending, after_pending);
+                }
+            }
+
+            let active_bucket = inner.current_bucket.clone();
+            for mut rec in normalized_objects {
+                let mut prev_committed = None;
+                let now_committed;
+                let rec_key = rec.key.clone();
+                if let Some(existing) = inner.objects.iter_mut().find(|o| o.key == rec.key) {
+                    if Self::is_committed_datamap(&existing.data_map) {
+                        prev_committed = Some((existing.size_bytes, existing.data_map.clone()));
+                    }
+                    if Self::is_committed_datamap(&rec.data_map) {
+                        existing.data_map = rec.data_map;
+                    } else if let Some((prev_size, _)) = &prev_committed {
+                        if *prev_size != rec.size_bytes {
+                            existing.data_map = if rec.data_map.is_empty() {
+                                SPOOLED_DATAMAP.to_string()
+                            } else {
+                                rec.data_map
+                            };
+                            existing.batch_offset = rec.batch_offset;
+                            existing.file_length = if rec.file_length > 0 {
+                                rec.file_length
+                            } else {
+                                rec.size_bytes
+                            };
+                        }
+                    } else if existing.data_map.is_empty() && !rec.data_map.is_empty() {
+                        existing.data_map = rec.data_map;
+                    }
+                    if rec.batch_offset > 0 {
+                        existing.batch_offset = rec.batch_offset;
+                    }
+                    if rec.file_length > 0 {
+                        existing.file_length = rec.file_length;
+                    }
+                    let size_changed = existing.size_bytes != rec.size_bytes;
+                    existing.size_bytes = rec.size_bytes;
+                    if rec.last_modified_epoch_ms > 0 || size_changed {
+                        existing.last_modified_epoch_ms = rec.last_modified_epoch_ms;
+                    }
+                    now_committed = Self::is_committed_datamap(&existing.data_map);
+                } else {
+                    if rec.data_map.is_empty() {
+                        rec.data_map = SPOOLED_DATAMAP.to_string();
+                    }
+                    now_committed = Self::is_committed_datamap(&rec.data_map);
+                    inner.objects.push(rec);
+                }
+                if inner.sync_bucket == active_bucket {
+                    if let Some(seen) = inner.sync_seen_keys.as_mut() {
+                        seen.insert(rec_key.clone());
+                    }
+                }
+                if now_committed {
+                    inner
+                        .overwritten_datamaps
+                        .remove(&(active_bucket.clone(), rec_key));
+                } else if let Some((_, old_dm)) = prev_committed {
+                    inner
+                        .overwritten_datamaps
+                        .insert((active_bucket.clone(), rec_key), old_dm);
+                }
+            }
+        }
+
+        self.apply_datamap_updates(snapshot.datamap_updates);
+
+        self.read_inner().objects.len()
+    }
+
+    /// Network phase for gateway metadata (`list_buckets` and `/metrics` only).
+    /// Pair with `stream_gateway_objects` for paginated object listing and
+    /// `fetch_pending_datamaps` for datamap resolution.
+    pub fn fetch_gateway_metadata(&self) -> Result<GatewaySnapshot, String> {
+        let (http_client, token, tenant) = {
+            let inner = self.read_inner();
+            (
+                inner.require_http_client()?,
+                inner.effective_metrics_token(),
+                inner.config.tenant.clone(),
+            )
+        };
+        let mut snapshot = GatewaySnapshot {
+            buckets: http_client.list_buckets()?,
+            objects: Vec::new(),
+            objects_listed: false,
+            datamap_updates: Vec::new(),
+            ..GatewaySnapshot::default()
+        };
+        if let Ok((200, body)) = http_client.fetch_metrics(token.as_deref().map(String::as_str)) {
+            let parsed = parse_metrics_response_for_tenant(200, &body, &tenant);
+            snapshot.tenant_used_bytes = parsed.tenant_used_bytes;
+            snapshot.tenant_quota_bytes = parsed.tenant_quota_bytes;
+            snapshot.tenant_monthly_used_bytes = parsed.tenant_monthly_used_bytes;
+            snapshot.tenant_monthly_quota_bytes = parsed.tenant_monthly_quota_bytes;
+            snapshot.pending_uploads = parsed.pending_uploads;
+            snapshot.spool_used_bytes = parsed.spool_used_bytes;
+            snapshot.spool_max_bytes = parsed.spool_max_bytes;
+        }
+        Ok(snapshot)
+    }
+
+    /// Snapshot of what is needed to stream the current bucket's listing. Owned, so
+    /// the stream does not hold a lock on the session while pages are applied.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn object_stream_source(&self) -> GatewayListSource {
+        let inner = self.read_inner();
+        GatewayListSource {
+            endpoint: inner.config.endpoint.clone(),
+            access_key: inner.config.access_key.clone(),
+            secret_key: inner.config.secret_key.clone(),
+            bucket: inner.current_bucket.clone(),
+        }
+    }
+
+    /// Starts a streamed object sync: resets the set of keys seen remotely.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn begin_object_sync(&self) {
+        let mut inner = self.write_inner();
+        inner.sync_seen_keys = Some(std::collections::HashSet::new());
+        inner.sync_bucket = inner.current_bucket.clone();
+    }
+
+    /// Merges one streamed page of remote objects into local state.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn apply_object_page(&self, page: Vec<ObjectMetadata>) -> usize {
+        let mut inner = self.write_inner();
+        if inner.sync_seen_keys.is_some() && inner.sync_bucket != inner.current_bucket {
+            return inner.objects.len();
+        }
+        let mut index: std::collections::HashMap<String, usize> = inner
+            .objects
+            .iter()
+            .enumerate()
+            .map(|(i, o)| (o.key.clone(), i))
+            .collect();
+        for mut rec in page {
+            let Ok(clean_key) = validate_and_normalize_object_key(&rec.key) else {
+                continue;
+            };
+            rec.key = clean_key;
+            if let Some(seen) = inner.sync_seen_keys.as_mut() {
+                seen.insert(rec.key.clone());
+            }
+            if let Some(&i) = index.get(&rec.key) {
+                let active_bucket = inner.current_bucket.clone();
+                let rec_key = rec.key.clone();
+                let prev_committed = if Self::is_committed_datamap(&inner.objects[i].data_map) {
+                    Some((
+                        inner.objects[i].size_bytes,
+                        inner.objects[i].data_map.clone(),
+                    ))
+                } else {
+                    None
+                };
+                let existing = &mut inner.objects[i];
+                if Self::is_committed_datamap(&rec.data_map) {
+                    existing.data_map = rec.data_map;
+                } else if let Some((prev_size, _)) = &prev_committed {
+                    if *prev_size != rec.size_bytes {
+                        existing.data_map = if rec.data_map.is_empty() {
+                            SPOOLED_DATAMAP.to_string()
+                        } else {
+                            rec.data_map
+                        };
+                        existing.batch_offset = rec.batch_offset;
+                        existing.file_length = if rec.file_length > 0 {
+                            rec.file_length
+                        } else {
+                            rec.size_bytes
+                        };
+                    }
+                } else if existing.data_map.is_empty() && !rec.data_map.is_empty() {
+                    existing.data_map = rec.data_map;
+                }
+                if rec.batch_offset > 0 {
+                    existing.batch_offset = rec.batch_offset;
+                }
+                if rec.file_length > 0 {
+                    existing.file_length = rec.file_length;
+                }
+                let size_changed = existing.size_bytes != rec.size_bytes;
+                existing.size_bytes = rec.size_bytes;
+                if rec.last_modified_epoch_ms > 0 || size_changed {
+                    existing.last_modified_epoch_ms = rec.last_modified_epoch_ms;
+                }
+                let now_committed = Self::is_committed_datamap(&existing.data_map);
+                if now_committed {
+                    inner
+                        .overwritten_datamaps
+                        .remove(&(active_bucket, rec_key));
+                } else if let Some((_, old_dm)) = prev_committed {
+                    inner
+                        .overwritten_datamaps
+                        .insert((active_bucket, rec_key), old_dm);
+                }
+            } else {
+                let active_bucket = inner.current_bucket.clone();
+                let rec_key = rec.key.clone();
+                if rec.data_map.is_empty() {
+                    rec.data_map = SPOOLED_DATAMAP.to_string();
+                }
+                if Self::is_committed_datamap(&rec.data_map) {
+                    inner
+                        .overwritten_datamaps
+                        .remove(&(active_bucket, rec_key));
+                }
+                index.insert(rec.key.clone(), inner.objects.len());
+                inner.objects.push(rec);
+            }
+        }
+        inner.objects.len()
+    }
+
+    /// Ends a streamed object sync. Prunes local objects absent from the remote
+    /// listing only when `complete` is true (i.e. the stream finished without error).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn finish_object_sync(&self, complete: bool) -> usize {
+        let mut inner = self.write_inner();
+        let sync_bucket = std::mem::take(&mut inner.sync_bucket);
+        if let Some(seen) = inner.sync_seen_keys.take() {
+            // Never prune if the active bucket changed mid-sync.
+            if complete && sync_bucket == inner.current_bucket {
+                let before_local = inner.local_multi_bucket_used_bytes();
+                let before_pending = inner.local_multi_bucket_pending_uploads();
+                inner.objects.retain(|o| seen.contains(&o.key));
+                inner
+                    .overwritten_datamaps
+                    .retain(|(b, k), _| b != &sync_bucket || seen.contains(k));
+                let after_local = inner.local_multi_bucket_used_bytes();
+                let after_pending = inner.local_multi_bucket_pending_uploads();
+                inner.adjust_local_quota_delta(before_local, after_local);
+                inner.adjust_local_pending_delta(before_pending, after_pending);
+            }
+        }
+        inner.objects.len()
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn get_quota_info(&self) -> StorageQuotaInfo {
+        let inner = self.read_inner();
+        let local_used = inner.local_multi_bucket_used_bytes();
+        let total_used = inner
+            .tenant_used_bytes
+            .map(|u| u.max(local_used))
+            .unwrap_or(local_used);
+        let local_pending = inner.local_multi_bucket_pending_uploads();
+        let total_pending = inner.pending_uploads.unwrap_or(local_pending);
+        calculate_tenant_quota(
+            total_used,
+            inner.total_quota_bytes,
+            inner.monthly_used_bytes.unwrap_or(0),
+            inner.monthly_quota_bytes.unwrap_or(0),
+            total_pending,
+        )
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn list_folders_and_files(&self, prefix: String) -> S3FolderListing {
+        let clean_prefix = normalize_listing_prefix(&prefix);
+
+        let mut subfolders_set = std::collections::BTreeSet::new();
+        let mut files = Vec::new();
+
+        {
+            let inner = self.read_inner();
+            for obj in &inner.objects {
+                if obj.key.starts_with(&clean_prefix) {
+                    let remainder = &obj.key[clean_prefix.len()..];
+                    if remainder.is_empty() {
+                        continue;
+                    }
+
+                    if let Some(slash_idx) = remainder.find('/') {
+                        let folder_name = &remainder[..=slash_idx];
+                        let full_subfolder = format!("{}{}", clean_prefix, folder_name);
+                        subfolders_set.insert(full_subfolder);
+                    } else {
+                        files.push(obj.clone());
+                    }
+                }
+            }
+        }
+
+        let subfolders: Vec<String> = subfolders_set.into_iter().collect();
+        files.sort_by(|a, b| a.key.cmp(&b.key));
+
+        S3FolderListing {
+            current_prefix: clean_prefix,
+            subfolders,
+            files,
+        }
+    }
+
+}

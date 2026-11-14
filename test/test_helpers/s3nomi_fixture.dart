@@ -1,1 +1,2 @@
-export '../../integration_test/test_helpers/s3nomi_fixture.dart';
+export 's3nomi_fixture_io.dart'
+    if (dart.library.js_interop) 's3nomi_fixture_web.dart';

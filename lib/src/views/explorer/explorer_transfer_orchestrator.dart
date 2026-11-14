@@ -1,0 +1,1736 @@
+part of "../bucket_explorer_view.dart";
+
+extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
+  Future<void> _startSyncFolderUpload(String fullPath) async {
+    final cleanPath = fullPath.endsWith('/') ? fullPath : '$fullPath/';
+    if (cleanPath.trim().isEmpty) return;
+
+    final cleanNormalized = cleanPath.replaceAll(RegExp(r'^/+'), '');
+    final initialBucket = widget.session.currentBucket();
+    final alreadyExistsInBucket = widget.session
+        .listObjects(bucket: initialBucket)
+        .any((o) => o.key == cleanNormalized || o.key.startsWith(cleanNormalized));
+
+    if (_subfolders.contains(cleanPath) ||
+        alreadyExistsInBucket ||
+        _hasOverlappingUpload(cleanPath) ||
+        _hasOverlappingDownload(cleanPath) ||
+        _hasOverlappingDelete(cleanPath)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.l10n.folderAlreadyExistsSnackbar)),
+        );
+      }
+      return;
+    }
+
+    final item = UploadingFolderItem(key: cleanPath);
+    _updateExplorerState(() {
+      _uploadingFolders.add(item);
+    });
+
+    try {
+      final created = await widget.session.createFolder(
+        folderPath: cleanPath,
+        bucket: initialBucket,
+      );
+      if (!mounted || widget.session.currentBucket() != initialBucket) {
+        if (mounted) {
+          _updateExplorerState(() {
+            _uploadingFolders.remove(item);
+          });
+        }
+        return;
+      }
+      if (!created) {
+        _updateExplorerState(() {
+          _uploadingFolders.remove(item);
+        });
+        _loadStateFromRust(syncGateway: false);
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(content: Text(context.l10n.folderAlreadyExistsSnackbar)),
+        );
+        return;
+      }
+
+      final meta = widget.session
+          .listObjects(bucket: initialBucket)
+          .firstWhere(
+            (o) => o.key == cleanNormalized || o.key == cleanPath,
+            orElse: () => ObjectMetadata(
+              key: cleanNormalized,
+              sizeBytes: BigInt.zero,
+              lastModifiedEpochMs: toPlatformInt64(
+                DateTime.now().millisecondsSinceEpoch,
+              ),
+              dataMap: 'spooled',
+              batchOffset: BigInt.zero,
+              fileLength: BigInt.zero,
+            ),
+          );
+
+      if (mounted) {
+        final l10n = context.l10n;
+        _updateExplorerState(() {
+          item.progress = 1.0;
+          item.status = meta.dataMap == 'spooled'
+              ? l10n.folderSpooledStatus
+              : l10n.datamapConfirmedStatus(meta.dataMap);
+          item.resultMeta = meta;
+          _uploadingFolders.remove(item);
+        });
+        _loadStateFromRust();
+        if (widget.session.currentBucket() == initialBucket) {
+          AppAccessibility.announce(
+            context,
+            meta.dataMap == 'spooled'
+                ? l10n.folderSpooledAnnouncement(cleanPath)
+                : l10n.folderCreatedWithDatamapAnnouncement(cleanPath, meta.dataMap),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        final l10n = context.l10n;
+        _updateExplorerState(() {
+          _uploadingFolders.remove(item);
+        });
+        _loadStateFromRust(syncGateway: false);
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        messenger?.clearSnackBars();
+        messenger?.showSnackBar(
+          SnackBar(
+            key: const Key('snackbar_folder_create_error'),
+            content: Text(l10n.failedToSyncFolderMessage('$e')),
+            backgroundColor: Colors.red,
+          ),
+        );
+        AppAccessibility.announce(context, l10n.failedToSyncFolderMessage('$e'));
+      }
+    }
+  }
+
+  Future<bool> _confirmDeleteFolderDialog(String folder) {
+    return confirmDeleteFolderDialog(
+      context: context,
+      isCupertino: _isCupertino,
+      isFluent: _isFluent,
+      folder: folder,
+    );
+  }
+
+  Future<bool> _confirmDeleteFileDialog(String fileKey) {
+    return confirmDeleteFileDialog(
+      context: context,
+      isCupertino: _isCupertino,
+      isFluent: _isFluent,
+      fileKey: fileKey,
+    );
+  }
+
+  Future<void> _deleteFolder(String folderPrefix) async {
+    final clean = folderPrefix.replaceAll(RegExp(r'^/+'), '');
+    if (clean.replaceAll('/', '').trim().isEmpty) return;
+    final normalizedPrefix = clean.endsWith('/') ? clean : '$clean/';
+
+    // Prevent deleting a folder when it or any parent/child folder has an
+    // active upload, download, or delete in flight.
+    if (_hasAnyOverlappingFolderTransfer(normalizedPrefix)) {
+      return;
+    }
+
+    final initialBucket = widget.session.currentBucket();
+    final allObjects = widget.session.listObjects(bucket: initialBucket);
+    final keysToDelete = allObjects
+        .where((o) => o.key.startsWith(normalizedPrefix) || o.key == normalizedPrefix)
+        .map((o) => o.key)
+        .toList();
+
+    var totalCount = keysToDelete.isEmpty ? 1 : keysToDelete.length;
+    final initialL10n = context.l10n;
+
+    final deleteItem = DeletingFolderItem(
+      key: normalizedPrefix,
+      totalFiles: totalCount,
+      deletedFiles: 0,
+      progress: 0.0,
+      status: initialL10n.itemsDeletedProgress(0, totalCount, 0),
+    );
+
+    _updateExplorerState(() {
+      _deletingFolders.add(deleteItem);
+    });
+
+    try {
+      int totalRemoved = 0;
+
+      if (_syncInProgress) {
+        try {
+          await _syncRemotePrefixIntoSession(normalizedPrefix, initialBucket);
+        } catch (_) {}
+        if (!mounted || widget.session.currentBucket() != initialBucket) return;
+        final knownKeys = keysToDelete.toSet();
+        for (final obj in widget.session.listObjects(bucket: initialBucket)) {
+          if ((obj.key.startsWith(normalizedPrefix) ||
+                  obj.key == normalizedPrefix) &&
+              knownKeys.add(obj.key)) {
+            keysToDelete.add(obj.key);
+          }
+        }
+        totalCount = keysToDelete.isEmpty ? 1 : keysToDelete.length;
+        deleteItem.totalFiles = totalCount;
+        deleteItem.status = context.l10n.itemsDeletedProgress(0, totalCount, 0);
+        if (mounted) _updateExplorerState(() {});
+      }
+
+      if (keysToDelete.isEmpty) {
+        await widget.session.deleteFolderRemote(
+          folderPrefix: normalizedPrefix,
+          bucket: initialBucket,
+        );
+        if (!mounted || widget.session.currentBucket() != initialBucket) return;
+        final removed = widget.session.removeLocalFolder(
+          folderPrefix: normalizedPrefix,
+          bucket: initialBucket,
+        );
+        totalRemoved = removed.toInt();
+        deleteItem.deletedFiles = 1;
+        deleteItem.progress = 1.0;
+        deleteItem.status = context.l10n.itemsDeletedProgress(1, 1, 100);
+        if (mounted) _updateExplorerState(() {});
+      } else {
+        const chunkSize = 16;
+        int lastUiUpdateMs = 0;
+
+        for (int i = 0; i < keysToDelete.length; i += chunkSize) {
+          if (!mounted || widget.session.currentBucket() != initialBucket) break;
+          final end = (i + chunkSize < keysToDelete.length) ? i + chunkSize : keysToDelete.length;
+          final chunk = keysToDelete.sublist(i, end);
+
+          final currentKey = chunk.last;
+          final shortName = currentKey.substring(currentKey.lastIndexOf('/') + 1);
+          deleteItem.currentFileName = shortName.isNotEmpty ? shortName : currentKey;
+
+          await widget.session.deleteRemoteObjects(
+            keys: chunk,
+            bucket: initialBucket,
+          );
+          if (!mounted || widget.session.currentBucket() != initialBucket) break;
+          final removed = (widget.session.removeLocalObjects(
+            keys: chunk,
+            bucket: initialBucket,
+          )).toInt();
+          totalRemoved += removed;
+
+          deleteItem.deletedFiles = end;
+          deleteItem.progress = (end / totalCount).clamp(0.0, 1.0);
+          final pct = (deleteItem.progress * 100).toInt();
+          if (mounted) {
+            deleteItem.status = context.l10n.itemsDeletedProgress(end, totalCount, pct);
+          }
+
+          final now = DateTime.now().millisecondsSinceEpoch;
+          if (now - lastUiUpdateMs >= 80 || end == keysToDelete.length) {
+            lastUiUpdateMs = now;
+            if (mounted) _updateExplorerState(() {});
+          }
+
+          // Yield execution to Flutter event loop so frame is rendered and window events process
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+
+        if (mounted && widget.session.currentBucket() == initialBucket) {
+          // Clean up any remaining folder marker
+          await widget.session.deleteFolderRemote(
+            folderPrefix: normalizedPrefix,
+            bucket: initialBucket,
+          );
+          if (mounted && widget.session.currentBucket() == initialBucket) {
+            final leftover = widget.session
+                .removeLocalFolder(
+                  folderPrefix: normalizedPrefix,
+                  bucket: initialBucket,
+                )
+                .toInt();
+            totalRemoved += leftover;
+          }
+        }
+      }
+
+      if (mounted) {
+        deleteItem.progress = 1.0;
+        deleteItem.currentFileName = null;
+        _updateExplorerState(() {});
+      }
+
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+
+      if (mounted) {
+        final l10n = context.l10n;
+        _updateExplorerState(() {
+          _deletingFolders.remove(deleteItem);
+          if (doesKeyFallUnderPrefix(_currentPrefix, normalizedPrefix)) {
+            final stripped = normalizedPrefix.substring(0, normalizedPrefix.length - 1);
+            final lastSlash = stripped.lastIndexOf('/');
+            _currentPrefix = lastSlash >= 0 ? stripped.substring(0, lastSlash + 1) : '';
+          }
+        });
+        _loadStateFromRust();
+
+        if (widget.session.currentBucket() == initialBucket) {
+          final itemsCount = totalRemoved > 0 ? totalRemoved : totalCount;
+          AppAccessibility.announce(context, l10n.folderAndItemsDeletedAnnouncement(folderPrefix, itemsCount));
+          final messenger = ScaffoldMessenger.maybeOf(context);
+          messenger?.hideCurrentSnackBar();
+          messenger?.showSnackBar(
+            SnackBar(
+              key: const Key('snackbar_folder_deleted'),
+              content: Text(l10n.folderDeletedSnackbar(folderPrefix, itemsCount)),
+              backgroundColor: Colors.orange,
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        final l10n = context.l10n;
+        _updateExplorerState(() {
+          _deletingFolders.remove(deleteItem);
+        });
+        _loadStateFromRust(syncGateway: false);
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        messenger?.clearSnackBars();
+        messenger?.showSnackBar(
+          SnackBar(
+            key: const Key('snackbar_folder_delete_error'),
+            content: Text(l10n.deleteFolderFailedMessage('$e')),
+            backgroundColor: Colors.red,
+          ),
+        );
+        AppAccessibility.announce(context, l10n.deleteFolderFailedMessage('$e'));
+      }
+    }
+  }
+
+  void _showUploadDialog() {
+    _lastTriggerFocusNode = _fabUploadFocusNode;
+    final dialogBucket = _selectedBucket;
+    showDialog(
+      context: context,
+      builder: (ctx) => UploadDialog(
+        session: widget.session,
+        bucket: dialogBucket,
+        prefix: _currentPrefix,
+        returnFocusNode: _fabUploadFocusNode,
+        onUploaded: (newItem) {
+          try {
+            _loadStateFromRust();
+            if (mounted) {
+              AppAccessibility.announce(
+                context,
+                context.l10n.objectUploadedToBucketAnnouncement(newItem.key, dialogBucket),
+              );
+            }
+          } catch (e) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(context.l10n.errorAddingObjectSnackbar('$e')),
+                  backgroundColor: Colors.red,
+                ),
+              );
+            }
+          }
+        },
+      ),
+    ).whenComplete(() {
+      if (mounted) {
+        AppAccessibility.restoreFocus(_fabUploadFocusNode, _explorerFocusNode);
+      }
+    });
+  }
+
+  Future<ObjectMetadata> _uploadBytes(
+    String targetKey,
+    Uint8List rawBytes, {
+    bool? isSync,
+    String? bucket,
+  }) async {
+    validateObjectKey(key: targetKey);
+    if (isSync != null) {
+      return await widget.session.uploadObjectMode(
+        key: targetKey,
+        rawBytes: rawBytes,
+        isSync: isSync,
+        bucket: bucket,
+      );
+    }
+    return await widget.session.uploadObject(
+      key: targetKey,
+      rawBytes: rawBytes,
+      bucket: bucket,
+    );
+  }
+
+  Future<ObjectMetadata> _uploadFile(
+    String targetKey,
+    String filePath, {
+    bool? isSync,
+    String? bucket,
+  }) async {
+    validateObjectKey(key: targetKey);
+    if (kIsWeb) {
+      final rawBytes = readLocalFileBytesSync(filePath);
+      return await _uploadBytes(
+        targetKey,
+        rawBytes,
+        isSync: isSync,
+        bucket: bucket,
+      );
+    }
+    if (isSync != null) {
+      return await widget.session.uploadFileFromPathMode(
+        key: targetKey,
+        filePath: filePath,
+        isSync: isSync,
+        bucket: bucket,
+      );
+    }
+    return await widget.session.uploadFileFromPath(
+      key: targetKey,
+      filePath: filePath,
+      bucket: bucket,
+    );
+  }
+
+  Future<int> _uploadDirectoryRecursive(
+    String dirPath,
+    String baseDirName, {
+    String? bucket,
+  }) async {
+    if (!localDirectoryExistsSync(dirPath)) return 0;
+    if (!widget.session.hasVaultKey()) {
+      throw StateError(
+        'Vault passphrase is required for zero-knowledge encryption/decryption',
+      );
+    }
+
+    final rootFolderKey = '$_currentPrefix$baseDirName/';
+    final initialBucket = bucket ?? widget.session.currentBucket();
+
+    // Prevent concurrent duplicate or overlapping parent/child folder uploads or deletes.
+    if (_hasOverlappingUpload(rootFolderKey) ||
+        _hasOverlappingDelete(rootFolderKey)) {
+      return 0;
+    }
+
+    _updateExplorerState(() {
+      _scanningFolders.add(rootFolderKey);
+      _activeUploadRootPrefixes.add(rootFolderKey);
+    });
+    if (mounted) {
+      AppAccessibility.announce(context, context.l10n.scanningAndIndexingFolderAnnouncement(baseDirName));
+    }
+    // Yield execution to allow the UI to immediately render the loading circle
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+
+    final bool isTestEnv = isFlutterTestEnvironment();
+
+    final scanArgs = DirectoryScanArgs(
+      dirPath: dirPath,
+      baseDirName: baseDirName,
+      currentPrefix: _currentPrefix,
+    );
+
+    DirectoryScanResult scanResult;
+    try {
+      if (isTestEnv || kIsWeb) {
+        scanResult = scanDirectoryWorker(scanArgs);
+      } else {
+        try {
+          scanResult = await compute(scanDirectoryWorker, scanArgs);
+        } catch (isolateErr, st) {
+          debugPrint('Directory scan isolate error: $isolateErr\n$st; running direct scan');
+          logStderr('Directory scan isolate error: $isolateErr\n$st; running direct scan');
+          scanResult = scanDirectoryWorker(scanArgs);
+        }
+      }
+    } finally {
+      if (mounted) {
+        _updateExplorerState(() {
+          _scanningFolders.remove(rootFolderKey);
+        });
+      }
+    }
+
+    if (!mounted || widget.session.currentBucket() != initialBucket) {
+      _activeUploadRootPrefixes.remove(rootFolderKey);
+      return 0;
+    }
+
+    final fileKeys = scanResult.fileKeys;
+    final filePaths = scanResult.filePaths;
+    final discoveredFolders = scanResult.discoveredFolders;
+    final folderCountMap = scanResult.folderCountMap;
+
+    final emptyFolderKeys = <String>[];
+    final nonZeroFolders = <String>[];
+    for (final folderKey in discoveredFolders) {
+      final totalCount = folderCountMap[folderKey] ?? 0;
+      if (totalCount == 0) {
+        emptyFolderKeys.add(folderKey);
+      } else {
+        nonZeroFolders.add(folderKey);
+      }
+    }
+
+    final newFolderItems = <UploadingFolderItem>[];
+    final folderItemMap = <String, UploadingFolderItem>{};
+
+    // Register root folder item
+    final rootItem = UploadingFolderItem(
+      key: rootFolderKey,
+      totalFiles: fileKeys.length,
+      completedFiles: 0,
+      progress: 0.0,
+      status: '0/${fileKeys.length} confirmed',
+    );
+    newFolderItems.add(rootItem);
+    folderItemMap[rootFolderKey] = rootItem;
+
+    for (final folderKey in nonZeroFolders) {
+      if (folderKey == rootFolderKey) continue;
+      final totalCount = folderCountMap[folderKey] ?? 0;
+      final item = UploadingFolderItem(
+        key: folderKey,
+        totalFiles: totalCount,
+        completedFiles: 0,
+        progress: 0.0,
+        status: '0/$totalCount confirmed',
+      );
+      folderItemMap[folderKey] = item;
+      newFolderItems.add(item);
+    }
+
+    // Sort folders alphabetically so parent folders appear before nested subfolders
+    newFolderItems.sort((a, b) => a.key.compareTo(b.key));
+
+    // If completely empty directory (0 files anywhere)
+    if (fileKeys.isEmpty) {
+      final foldersToCreate = <String>{rootFolderKey, ...emptyFolderKeys}.toList()
+        ..sort();
+      int createdFolders = 0;
+      Object? folderCreateError;
+      try {
+        for (final folderKey in foldersToCreate) {
+          if (!mounted || widget.session.currentBucket() != initialBucket) break;
+          try {
+            await widget.session.createFolder(
+              folderPath: folderKey,
+              bucket: initialBucket,
+            );
+            createdFolders++;
+          } catch (e) {
+            folderCreateError = e;
+          }
+        }
+        _loadStateFromRust(syncGateway: false);
+      } finally {
+        _activeUploadRootPrefixes.remove(rootFolderKey);
+      }
+      if (createdFolders == 0 && folderCreateError != null) {
+        throw Exception('Folder upload failed: $folderCreateError');
+      }
+      return createdFolders;
+    }
+
+    // Immediately register active folders in UI before file uploads begin
+    _updateExplorerState(() {
+      _uploadingFolders.addAll(newFolderItems);
+    });
+
+    int uploadedCount = 0;
+    int spooledCount = 0;
+    int errorCount = 0;
+    Object? lastError;
+    int consecutiveErrors = 0;
+    int lastUiUpdateMs = 0;
+    int lastRustSyncMs = 0;
+
+    void updateFolderProgress(String fileKey, String datamap) {
+      if (datamap == 'spooled') {
+        spooledCount++;
+      }
+      int updateSlash = fileKey.indexOf('/');
+      while (updateSlash != -1) {
+        final prefix = fileKey.substring(0, updateSlash + 1);
+        final item = folderItemMap[prefix];
+        if (item != null) {
+          item.completedFiles++;
+          item.progress = item.totalFiles > 0
+              ? (item.completedFiles / item.totalFiles).clamp(0.0, 1.0)
+              : 1.0;
+          item.latestDatamap = datamap;
+          item.status = '${item.completedFiles}/${item.totalFiles} confirmed';
+
+          // If a non-root subfolder completed all its files, remove it from active uploading
+          if (item.key != rootFolderKey && item.completedFiles >= item.totalFiles) {
+            _uploadingFolders.remove(item);
+            folderItemMap.remove(prefix);
+          }
+        }
+        updateSlash = fileKey.indexOf('/', updateSlash + 1);
+      }
+    }
+
+    void updateFolderStatus(String fileKey, String status) {
+      int statusSlash = fileKey.indexOf('/');
+      while (statusSlash != -1) {
+        final prefix = fileKey.substring(0, statusSlash + 1);
+        final item = folderItemMap[prefix];
+        if (item != null) {
+          item.status = status;
+        }
+        statusSlash = fileKey.indexOf('/', statusSlash + 1);
+      }
+    }
+
+    ObjectMetadata parseWorkerSuccessMap(Map msg) {
+      final fileKey = msg['key'] as String;
+      final datamap = msg['dataMap'] as String? ?? 'spooled';
+      final meta = ObjectMetadata(
+        key: fileKey,
+        sizeBytes: BigInt.from(msg['sizeBytes'] as int),
+        lastModifiedEpochMs: toPlatformInt64((msg['lastModifiedEpochMs'] as num).toInt()),
+        dataMap: datamap,
+        batchOffset: BigInt.from(msg['batchOffset'] as int),
+        fileLength: BigInt.from(msg['fileLength'] as int),
+      );
+      uploadedCount++;
+      updateFolderProgress(fileKey, datamap);
+      return meta;
+    }
+
+    Timer? trailingUiTimer;
+    Timer? trailingRustSyncTimer;
+
+    void flushUiUpdate({bool syncRust = false}) {
+      trailingUiTimer?.cancel();
+      trailingUiTimer = null;
+      lastUiUpdateMs = DateTime.now().millisecondsSinceEpoch;
+      if (!mounted || widget.session.currentBucket() != initialBucket) return;
+      if (syncRust) {
+        trailingRustSyncTimer?.cancel();
+        trailingRustSyncTimer = null;
+        lastRustSyncMs = lastUiUpdateMs;
+        _loadStateFromRust(syncGateway: false);
+      } else {
+        _updateExplorerState(() {});
+      }
+    }
+
+    void scheduleThrottledUiUpdate({bool includeRustSync = false}) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final uiElapsed = now - lastUiUpdateMs;
+      final rustElapsed = now - lastRustSyncMs;
+
+      if (includeRustSync) {
+        if (rustElapsed >= 1000) {
+          flushUiUpdate(syncRust: true);
+          return;
+        }
+        trailingRustSyncTimer ??= Timer(
+          Duration(milliseconds: (1000 - rustElapsed).clamp(1, 1000)),
+          () {
+            trailingRustSyncTimer = null;
+            if (mounted && widget.session.currentBucket() == initialBucket) {
+              lastRustSyncMs = DateTime.now().millisecondsSinceEpoch;
+              lastUiUpdateMs = lastRustSyncMs;
+              trailingUiTimer?.cancel();
+              trailingUiTimer = null;
+              _loadStateFromRust(syncGateway: false);
+            }
+          },
+        );
+      }
+
+      if (uiElapsed >= 100) {
+        flushUiUpdate(syncRust: false);
+      } else {
+        trailingUiTimer ??= Timer(
+          Duration(milliseconds: (100 - uiElapsed).clamp(1, 100)),
+          () {
+            trailingUiTimer = null;
+            if (mounted && widget.session.currentBucket() == initialBucket) {
+              lastUiUpdateMs = DateTime.now().millisecondsSinceEpoch;
+              _updateExplorerState(() {});
+            }
+          },
+        );
+      }
+    }
+
+    try {
+      bool isolateRan = false;
+      final poolRunner = widget.directoryUploadPoolRunner ??
+          (!isTestEnv ? runDirectoryUploadIsolatePool : null);
+      if (poolRunner != null) {
+        final cfg = widget.session.getConfig();
+        final Uint8List? derivedVaultKey = widget.session.hasVaultKey()
+            ? Uint8List.fromList(widget.session.deriveVaultKey())
+            : null;
+        isolateRan = await poolRunner(
+          config: cfg,
+          bucket: initialBucket,
+          derivedVaultKey: derivedVaultKey,
+          filePaths: filePaths,
+          fileKeys: fileKeys,
+          emptyFolderKeys: emptyFolderKeys,
+          isFastMode: _fastMode,
+          maxUploadWorkers: _maxUploadWorkers,
+          registerCancel: _activeTransferCancels.add,
+          unregisterCancel: _activeTransferCancels.remove,
+          shouldAbort: () {
+            final abort = !mounted || widget.session.currentBucket() != initialBucket;
+            if (abort) {
+              widget.session.cancelActiveTransfers();
+            }
+            return abort;
+          },
+          onMessage: (msg, shutdownAll, decrementAndCheckDone) {
+            final type = msg['type'];
+            if (type == 'starting') {
+              final fileKey = msg['key'] as String;
+              final fileName = msg['fileName'] as String;
+              final fileSize = msg['fileSize'] as int? ?? 0;
+              final sizeStr = fileSize > 0 ? ' (${formatBytes(bytes: BigInt.from(fileSize))})' : '';
+              int statusSlash = fileKey.indexOf('/');
+              while (statusSlash != -1) {
+                final prefix = fileKey.substring(0, statusSlash + 1);
+                final item = folderItemMap[prefix];
+                if (item != null) {
+                  item.currentFileName = '$fileName$sizeStr';
+                  item.status = 'Uploading $fileName$sizeStr (${item.completedFiles}/${item.totalFiles})...';
+                }
+                statusSlash = fileKey.indexOf('/', statusSlash + 1);
+              }
+              scheduleThrottledUiUpdate(includeRustSync: false);
+            } else if (type == 'success') {
+              final meta = parseWorkerSuccessMap(msg);
+              widget.session.addObjectsBatch(items: [meta], bucket: initialBucket);
+              scheduleThrottledUiUpdate(includeRustSync: true);
+            } else if (type == 'batch_success') {
+              final items = msg['items'];
+              if (items is List) {
+                final batch = <ObjectMetadata>[];
+                for (final item in items) {
+                  if (item is Map) {
+                    batch.add(parseWorkerSuccessMap(item));
+                  }
+                }
+                if (batch.isNotEmpty) {
+                  widget.session.addObjectsBatch(items: batch, bucket: initialBucket);
+                }
+              }
+              scheduleThrottledUiUpdate(includeRustSync: true);
+            } else if (type == 'file_error') {
+              final fileKey = msg['key'] as String;
+              final fileName = msg['fileName'] as String;
+              final errStr = msg['error'] as String;
+              lastError = errStr;
+              errorCount++;
+              updateFolderStatus(fileKey, 'Error on $fileName: $errStr');
+              scheduleThrottledUiUpdate(includeRustSync: false);
+            } else if (type == 'done') {
+              if (msg['lastError'] != null) {
+                lastError = msg['lastError'];
+              }
+              final createdEmpty = msg['createdEmptyFolders'];
+              if (createdEmpty is List && createdEmpty.isNotEmpty) {
+                final existingKeys = widget.session
+                    .listObjects(bucket: initialBucket)
+                    .map((o) => o.key)
+                    .toSet();
+                final emptyBatch = <ObjectMetadata>[];
+                for (final entry in createdEmpty) {
+                  if (entry is Map) {
+                    final folderKey = entry['key'] as String;
+                    if (existingKeys.add(folderKey)) {
+                      emptyBatch.add(
+                        ObjectMetadata(
+                          key: folderKey,
+                          sizeBytes: BigInt.from((entry['sizeBytes'] as int?) ?? 0),
+                          lastModifiedEpochMs: toPlatformInt64(((entry['lastModifiedEpochMs'] as num?) ?? 0).toInt()),
+                          dataMap: (entry['dataMap'] as String?) ?? 'spooled',
+                          batchOffset: BigInt.from((entry['batchOffset'] as int?) ?? 0),
+                          fileLength: BigInt.from((entry['fileLength'] as int?) ?? 0),
+                        ),
+                      );
+                    }
+                  }
+                }
+                if (emptyBatch.isNotEmpty) {
+                  widget.session.addObjectsBatch(items: emptyBatch, bucket: initialBucket);
+                }
+              }
+              flushUiUpdate(syncRust: true);
+              if (decrementAndCheckDone()) {
+                shutdownAll();
+              }
+            } else if (type == 'fatal_error') {
+              lastError = msg['error'];
+              flushUiUpdate(syncRust: true);
+              if (decrementAndCheckDone()) {
+                shutdownAll();
+              }
+            }
+          },
+        );
+      }
+
+      if (!isolateRan) {
+        // Fallback for Flutter widget test environments (FakeAsync)
+        for (int i = 0; i < fileKeys.length; i++) {
+          if (!mounted || widget.session.currentBucket() != initialBucket) break;
+          final filePath = filePaths[i];
+          final fileKey = fileKeys[i];
+          final fileName = fileKey.substring(fileKey.lastIndexOf('/') + 1);
+          final int fileSize = localFileLengthSync(filePath);
+          final sizeStr = fileSize > 0 ? ' (${formatBytes(bytes: BigInt.from(fileSize))})' : '';
+
+          int statusSlash = fileKey.indexOf('/');
+          while (statusSlash != -1) {
+            final prefix = fileKey.substring(0, statusSlash + 1);
+            final item = folderItemMap[prefix];
+            if (item != null) {
+              item.currentFileName = '$fileName$sizeStr';
+              item.status = 'Uploading $fileName$sizeStr (${item.completedFiles}/${item.totalFiles})...';
+            }
+            statusSlash = fileKey.indexOf('/', statusSlash + 1);
+          }
+
+          await Future<void>.delayed(Duration.zero);
+          if (!mounted || widget.session.currentBucket() != initialBucket) break;
+
+          try {
+            final meta = await _uploadFile(
+              fileKey,
+              filePath,
+              isSync: !_fastMode,
+              bucket: initialBucket,
+            );
+            if (!mounted || widget.session.currentBucket() != initialBucket) break;
+            uploadedCount++;
+            consecutiveErrors = 0;
+
+            final datamap = meta.dataMap.isNotEmpty ? meta.dataMap : 'spooled';
+            updateFolderProgress(fileKey, datamap);
+
+            final isDirectChild = _isDirectChildFile(fileKey, _currentPrefix);
+            final now = DateTime.now().millisecondsSinceEpoch;
+            if (isDirectChild || (now - lastUiUpdateMs >= 80) || i == fileKeys.length - 1) {
+              lastUiUpdateMs = now;
+              if (mounted) {
+                _updateExplorerState(() {});
+                _loadStateFromRust(syncGateway: false);
+              }
+            }
+          } catch (e) {
+            lastError = e;
+            errorCount++;
+            consecutiveErrors++;
+            updateFolderStatus(fileKey, 'Error on $fileName: $e');
+            if (mounted) _updateExplorerState(() {});
+
+            if (consecutiveErrors >= 50) {
+              break;
+            }
+          }
+        }
+
+        if (mounted && widget.session.currentBucket() == initialBucket) {
+          for (final emptyKey in emptyFolderKeys) {
+            try {
+              await widget.session.createFolder(
+                folderPath: emptyKey,
+                bucket: initialBucket,
+              );
+            } catch (e) {
+              lastError = e;
+              errorCount++;
+            }
+          }
+        }
+      }
+
+      if (!mounted || widget.session.currentBucket() != initialBucket) {
+        return uploadedCount;
+      }
+
+      if (uploadedCount == 0 && lastError != null) {
+        throw Exception('Folder upload failed: $lastError');
+      }
+
+      final rootItem = _uploadingFolders.firstWhere(
+        (u) => u.key == rootFolderKey,
+        orElse: () => UploadingFolderItem(key: rootFolderKey),
+      );
+      if (mounted) {
+        final l10n = context.l10n;
+        _updateExplorerState(() {
+          rootItem.progress = 1.0;
+          rootItem.status = (_fastMode || spooledCount > 0)
+              ? l10n.uploadedFilesToDiskStatus(uploadedCount)
+              : l10n.uploadedFilesIntoFolderStatus(uploadedCount, baseDirName);
+        });
+      }
+      await Future.delayed(const Duration(milliseconds: 150));
+
+      if (mounted && errorCount > 0) {
+        final l10n = context.l10n;
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 45),
+            backgroundColor: Colors.amber.shade900,
+            content: SelectableText(
+              l10n.partialFolderUploadWarningSnackbar(
+                uploadedCount,
+                fileKeys.length,
+                errorCount,
+                '$lastError',
+              ),
+              style: const TextStyle(color: Colors.white),
+            ),
+            action: SnackBarAction(
+              label: l10n.dismissUpper,
+              textColor: Colors.white,
+              onPressed: () => messenger.hideCurrentSnackBar(),
+            ),
+          ),
+        );
+      }
+    } finally {
+      trailingUiTimer?.cancel();
+      trailingRustSyncTimer?.cancel();
+      _activeUploadRootPrefixes.remove(rootFolderKey);
+      if (mounted) {
+        _updateExplorerState(() {
+          for (final item in newFolderItems) {
+            _uploadingFolders.remove(item);
+          }
+        });
+        _loadStateFromRust(syncGateway: true);
+      }
+    }
+
+    return uploadedCount;
+  }
+
+  Future<void> _pickFiles() async {
+    final initialBucket = widget.session.currentBucket();
+    final initialPrefix = _currentPrefix;
+    try {
+      final files = await FilePicker.pickFiles();
+      if (files.isEmpty || !mounted || widget.session.currentBucket() != initialBucket) return;
+
+      int count = 0;
+      for (final file in files) {
+        if (!mounted || widget.session.currentBucket() != initialBucket) break;
+        final targetKey = '$initialPrefix${file.name}';
+        if (!kIsWeb && file.path != null && file.path!.isNotEmpty) {
+          await _uploadFile(
+            targetKey,
+            file.path!,
+            isSync: !_fastMode,
+            bucket: initialBucket,
+          );
+        } else {
+          final bytes = await file.xFile.readAsBytes();
+          if (!mounted || widget.session.currentBucket() != initialBucket) break;
+          await _uploadBytes(
+            targetKey,
+            bytes,
+            isSync: !_fastMode,
+            bucket: initialBucket,
+          );
+        }
+        count++;
+        _loadStateFromRust(syncGateway: false);
+      }
+
+      _loadStateFromRust(syncGateway: true);
+      if (mounted && count > 0) {
+        final l10n = context.l10n;
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(l10n.uploadedFilesIntoPrefixSnackbar(count, initialPrefix)),
+            backgroundColor: Colors.green,
+          ),
+        );
+        AppAccessibility.announce(context, l10n.uploadedFilesIntoCurrentDirAnnouncement(count));
+      }
+    } catch (e, st) {
+      debugPrint('File picker upload error: $e\n$st');
+      logStderr('File picker upload error: $e\n$st');
+      if (mounted) {
+        final l10n = context.l10n;
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            content: SelectableText(l10n.filePickerUploadErrorSnackbar('$e')),
+            backgroundColor: Colors.red.shade800,
+            duration: const Duration(seconds: 45),
+            action: SnackBarAction(
+              label: l10n.dismissUpper,
+              textColor: Colors.white,
+              onPressed: () => messenger.hideCurrentSnackBar(),
+            ),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _pickFolder() async {
+    final initialBucket = widget.session.currentBucket();
+    final initialPrefix = _currentPrefix;
+    try {
+      final selectedDirectory = widget.onPickDirectory != null
+          ? await widget.onPickDirectory!()
+          : await FilePicker.getDirectoryPath();
+      if (selectedDirectory == null || !mounted || widget.session.currentBucket() != initialBucket) return;
+
+      if (!await localDirectoryExists(selectedDirectory) || !mounted || widget.session.currentBucket() != initialBucket) return;
+
+      final baseDirName = localDirectoryLeafName(selectedDirectory, fallback: 'folder');
+      final count = await _uploadDirectoryRecursive(
+        selectedDirectory,
+        baseDirName,
+        bucket: initialBucket,
+      );
+
+      _loadStateFromRust();
+      if (mounted && count > 0) {
+        final l10n = context.l10n;
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(l10n.uploadedFolderIntoPrefixSnackbar(baseDirName, count, initialPrefix)),
+            backgroundColor: Colors.green,
+          ),
+        );
+        AppAccessibility.announce(context, l10n.uploadedFolderAnnouncement(baseDirName, count));
+      }
+    } catch (e, st) {
+      debugPrint('Folder picker upload error: $e\n$st');
+      logStderr('Folder picker upload error: $e\n$st');
+      if (mounted) {
+        final l10n = context.l10n;
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            content: SelectableText(l10n.folderPickerUploadErrorSnackbar('$e')),
+            backgroundColor: Colors.red.shade800,
+            duration: const Duration(seconds: 45),
+            action: SnackBarAction(
+              label: l10n.dismissUpper,
+              textColor: Colors.white,
+              onPressed: () => messenger.hideCurrentSnackBar(),
+            ),
+          ),
+        );
+        AppAccessibility.announce(context, l10n.folderPickerUploadErrorSnackbar('$e'));
+      }
+    }
+  }
+
+  void _openUploadPickerMenu() {
+    final l10n = context.l10n;
+    _lastTriggerFocusNode = _fabUploadFocusNode;
+    final title = l10n.uploadPickerTitle(_currentPrefix.isEmpty ? _selectedBucket : '$_selectedBucket/$_currentPrefix');
+    bool openingSubDialog = false;
+
+    if (_isCupertino) {
+      cupertino
+          .showCupertinoModalPopup(
+            context: context,
+            builder: (ctx) => cupertino.CupertinoActionSheet(
+              key: const Key('sheet_upload_picker'),
+              title: Text(title, style: const TextStyle(fontFamily: '.SF Pro Text', fontWeight: FontWeight.bold)),
+              message: Text(l10n.uploadPickerMessage),
+              actions: [
+                cupertino.CupertinoActionSheetAction(
+                  key: const Key('btn_pick_files'),
+                  onPressed: () {
+                    Navigator.of(ctx).pop();
+                    _pickFiles();
+                  },
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Icon(cupertino.CupertinoIcons.doc, size: 20, color: cupertino.CupertinoColors.activeBlue),
+                      const SizedBox(width: 8),
+                      Text(l10n.uploadFilesOptionTitle),
+                    ],
+                  ),
+                ),
+                cupertino.CupertinoActionSheetAction(
+                  key: const Key('btn_pick_folder'),
+                  onPressed: () {
+                    Navigator.of(ctx).pop();
+                    _pickFolder();
+                  },
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Icon(cupertino.CupertinoIcons.folder, size: 20, color: cupertino.CupertinoColors.systemYellow),
+                      const SizedBox(width: 8),
+                      Text(l10n.uploadFolderOptionTitle),
+                    ],
+                  ),
+                ),
+                cupertino.CupertinoActionSheetAction(
+                  key: const Key('btn_open_custom_payload'),
+                  onPressed: () {
+                    openingSubDialog = true;
+                    Navigator.of(ctx).pop();
+                    _showUploadDialog();
+                  },
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Icon(cupertino.CupertinoIcons.shield, size: 20, color: cupertino.CupertinoColors.systemTeal),
+                      const SizedBox(width: 8),
+                      Text(l10n.payloadStudioOptionTitle),
+                    ],
+                  ),
+                ),
+              ],
+              cancelButton: cupertino.CupertinoActionSheetAction(
+                isDestructiveAction: true,
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: Text(l10n.cancelButton),
+              ),
+            ),
+          )
+          .whenComplete(() {
+            if (!openingSubDialog && mounted) {
+              AppAccessibility.restoreFocus(_fabUploadFocusNode, _explorerFocusNode);
+            }
+          });
+      return;
+    }
+
+    if (_isFluent) {
+      fluent
+          .showDialog(
+            context: context,
+            builder: (ctx) => fluent.ContentDialog(
+              key: const Key('sheet_upload_picker'),
+              title: Text(title, style: const TextStyle(fontFamily: 'Segoe UI', fontWeight: FontWeight.bold)),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  fluent.ListTile(
+                    key: const Key('btn_pick_files'),
+                    leading: const Icon(fluent.FluentIcons.page, color: Colors.blueAccent),
+                    title: Text(l10n.uploadFilesOptionTitle),
+                    subtitle: Text(l10n.uploadFilesOptionSubtitle),
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      _pickFiles();
+                    },
+                  ),
+                  fluent.ListTile(
+                    key: const Key('btn_pick_folder'),
+                    leading: const Icon(fluent.FluentIcons.folder, color: Colors.amber),
+                    title: Text(l10n.uploadFolderOptionTitle),
+                    subtitle: Text(l10n.uploadFolderOptionSubtitle),
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      _pickFolder();
+                    },
+                  ),
+                  fluent.ListTile(
+                    key: const Key('btn_open_custom_payload'),
+                    leading: const Icon(fluent.FluentIcons.security_group, color: Colors.teal),
+                    title: Text(l10n.payloadStudioOptionTitle),
+                    subtitle: Text(l10n.payloadStudioOptionSubtitle),
+                    onPressed: () {
+                      openingSubDialog = true;
+                      Navigator.of(ctx).pop();
+                      _showUploadDialog();
+                    },
+                  ),
+                ],
+              ),
+              actions: [
+                fluent.Button(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: Text(l10n.cancelButton),
+                ),
+              ],
+            ),
+          )
+          .whenComplete(() {
+            if (!openingSubDialog && mounted) {
+              AppAccessibility.restoreFocus(_fabUploadFocusNode, _explorerFocusNode);
+            }
+          });
+      return;
+    }
+
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Wrap(
+          key: const Key('sheet_upload_picker'),
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Text(
+                title,
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+              ),
+            ),
+            const Divider(),
+            ListTile(
+              key: const Key('btn_pick_files'),
+              leading: const Icon(Icons.upload_file, color: Colors.blueAccent),
+              title: Text(l10n.uploadFilesOptionTitle),
+              subtitle: Text(l10n.uploadFilesOptionSubtitle),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _pickFiles();
+              },
+            ),
+            ListTile(
+              key: const Key('btn_pick_folder'),
+              leading: const Icon(Icons.drive_folder_upload, color: Colors.amber),
+              title: Text(l10n.uploadFolderOptionTitle),
+              subtitle: Text(l10n.uploadFolderOptionSubtitle),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _pickFolder();
+              },
+            ),
+            ListTile(
+              key: const Key('btn_open_custom_payload'),
+              leading: const Icon(Icons.security, color: Colors.teal),
+              title: Text(l10n.payloadStudioOptionTitle),
+              subtitle: Text(l10n.payloadStudioOptionSubtitle),
+              onTap: () {
+                openingSubDialog = true;
+                Navigator.of(ctx).pop();
+                _showUploadDialog();
+              },
+            ),
+          ],
+        ),
+      ),
+    ).whenComplete(() {
+      if (!openingSubDialog && mounted) {
+        AppAccessibility.restoreFocus(_fabUploadFocusNode, _explorerFocusNode);
+      }
+    });
+  }
+
+  Future<void> _downloadObject(String key) async {
+    final cleanKey = key.replaceAll(RegExp(r'^/+'), '');
+    if (cleanKey.isEmpty) return;
+    if (_inFlightObjectDownloadKeys.contains(cleanKey) ||
+        _inFlightObjectDeleteKeys.contains(cleanKey) ||
+        _deletingFolders.any((d) => doesKeyFallUnderPrefix(cleanKey, d.key))) {
+      return;
+    }
+    _inFlightObjectDownloadKeys.add(cleanKey);
+    final initialBucket = widget.session.currentBucket();
+    try {
+      final String savedPath;
+      if (kIsWeb) {
+        final payload = await widget.session.downloadObjectToPayload(
+          key: key,
+          bucket: initialBucket,
+        );
+        final Uint8List bytes;
+        try {
+          bytes = payload.intoBytes();
+        } finally {
+          payload.dispose();
+        }
+        final leafName = cleanKey.contains('/')
+            ? cleanKey.substring(cleanKey.lastIndexOf('/') + 1)
+            : cleanKey;
+        if (!triggerBrowserDownload(leafName, bytes)) {
+          throw StateError('Browser download failed for $leafName');
+        }
+        savedPath = 'Downloads/$leafName';
+      } else {
+        savedPath = await widget.session.downloadObjectToDownloadsFolder(
+          key: key,
+          bucket: initialBucket,
+        );
+      }
+      if (mounted && widget.session.currentBucket() == initialBucket) {
+        final l10n = context.l10n;
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            key: const Key('snackbar_download_success'),
+            content: Text(l10n.downloadedObjectSnackbar(key, savedPath)),
+            backgroundColor: Colors.teal,
+            duration: const Duration(seconds: 4),
+          ),
+        );
+        AppAccessibility.announce(context, l10n.downloadedObjectAnnouncement(key, savedPath));
+      }
+    } catch (e) {
+      if (mounted && widget.session.currentBucket() == initialBucket) {
+        final l10n = context.l10n;
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            key: const Key('snackbar_download_failed'),
+            content: Text(l10n.downloadFailedSnackbar('$e')),
+            backgroundColor: Colors.red,
+          ),
+        );
+        AppAccessibility.announce(context, l10n.downloadFailedForObjectAnnouncement(key, '$e'));
+      }
+    } finally {
+      _inFlightObjectDownloadKeys.remove(cleanKey);
+    }
+  }
+
+  Future<void> _downloadFolder(String folderPrefix) async {
+    final cleanPrefix = folderPrefix.replaceAll(RegExp(r'^/+'), '');
+    final normalizedPrefix = cleanPrefix.endsWith('/') ? cleanPrefix : '$cleanPrefix/';
+    final initialBucket = widget.session.currentBucket();
+
+    // Prevent concurrent duplicate or overlapping parent/child folder transfers.
+    if (_hasOverlappingDownload(normalizedPrefix) ||
+        _hasOverlappingDelete(normalizedPrefix) ||
+        _hasOverlappingUpload(normalizedPrefix)) {
+      return;
+    }
+    _inFlightDownloadKeys.add(normalizedPrefix);
+
+    DownloadingFolderItem? downloadItem;
+    String? reservedTargetDir;
+    VoidCallback? cancelDownload;
+    try {
+      final selectedDirectory = widget.onPickDirectory != null
+          ? await widget.onPickDirectory!()
+          : (kIsWeb ? 'Downloads' : await FilePicker.getDirectoryPath());
+      if (selectedDirectory == null || !mounted || widget.session.currentBucket() != initialBucket) {
+        return;
+      }
+
+      final segments = normalizedPrefix.split('/').where((s) => s.trim().isNotEmpty).toList();
+      final folderDirName = segments.isNotEmpty ? segments.last.trim() : 'downloaded_folder';
+
+      final ownerKey = '$initialBucket::$normalizedPrefix';
+      var targetBaseDirPath =
+          folderDirName.isNotEmpty ? '$selectedDirectory/$folderDirName' : selectedDirectory;
+      if (folderDirName.isNotEmpty) {
+        var counter = 1;
+        while (_reservedDownloadTargetDirs.contains(targetBaseDirPath) ||
+            (_downloadedTargetDirOwners.containsKey(targetBaseDirPath) &&
+                _downloadedTargetDirOwners[targetBaseDirPath] != ownerKey &&
+                localDirectoryExistsSync(targetBaseDirPath))) {
+          targetBaseDirPath = '$selectedDirectory/$folderDirName ($counter)';
+          counter++;
+        }
+      }
+      reservedTargetDir = targetBaseDirPath;
+      _reservedDownloadTargetDirs.add(reservedTargetDir);
+
+      var allObjects = widget.session.listObjects(bucket: initialBucket);
+      var folderObjects = allObjects.where((o) => o.key.startsWith(normalizedPrefix)).toList();
+
+      bool isSafeRelPath(String rel) {
+        final norm = rel.replaceAll('\\', '/');
+        return !norm.split('/').any((s) => s == '.' || s == '..');
+      }
+
+      var filesToDownload = folderObjects.where((o) {
+        final relPath = o.key.substring(normalizedPrefix.length);
+        return relPath.isNotEmpty && !relPath.endsWith('/') && isSafeRelPath(relPath);
+      }).toList();
+
+      if (_syncInProgress || filesToDownload.isEmpty) {
+        try {
+          await _syncRemotePrefixIntoSession(normalizedPrefix, initialBucket);
+        } catch (_) {}
+        if (!mounted || widget.session.currentBucket() != initialBucket) return;
+        allObjects = widget.session.listObjects(bucket: initialBucket);
+        folderObjects = allObjects.where((o) => o.key.startsWith(normalizedPrefix)).toList();
+        filesToDownload = folderObjects.where((o) {
+          final relPath = o.key.substring(normalizedPrefix.length);
+          return relPath.isNotEmpty && !relPath.endsWith('/') && isSafeRelPath(relPath);
+        }).toList();
+      }
+
+      // Ask before replacing any files that already exist at the destination.
+      final conflicts = filesToDownload.where((o) {
+        final relPath = o.key.substring(normalizedPrefix.length).replaceAll('\\', '/');
+        return localFileExistsSync('$targetBaseDirPath/$relPath');
+      }).toList();
+      var overwriteExisting = false;
+      if (conflicts.isNotEmpty) {
+        if (!mounted) return;
+        final confirmed = await confirmOverwriteFilesDialog(
+          context: context,
+          isCupertino: _isCupertino,
+          isFluent: _isFluent,
+          conflictCount: conflicts.length,
+          targetBaseDirPath: targetBaseDirPath,
+          returnFocusNode: _lastTriggerFocusNode ?? _explorerFocusNode,
+        );
+        if (!confirmed || !mounted || widget.session.currentBucket() != initialBucket) return;
+        overwriteExisting = true;
+      }
+
+      _downloadedTargetDirOwners[targetBaseDirPath] = ownerKey;
+      createLocalDirectorySync(targetBaseDirPath);
+
+      // Pre-create any subdirectories
+      for (final obj in folderObjects) {
+        final relPath = obj.key.substring(normalizedPrefix.length);
+        if (relPath.isNotEmpty && relPath.endsWith('/') && isSafeRelPath(relPath)) {
+          createLocalDirectorySync('$targetBaseDirPath/${relPath.replaceAll('\\', '/')}');
+        }
+      }
+
+      downloadItem = DownloadingFolderItem(
+        key: normalizedPrefix,
+        totalFiles: filesToDownload.length,
+        completedFiles: 0,
+        progress: filesToDownload.isEmpty ? 1.0 : 0.0,
+        status: filesToDownload.isEmpty
+            ? 'Downloaded empty folder (100%)'
+            : '0 of ${filesToDownload.length} files downloaded (0%)',
+        destinationPath: targetBaseDirPath,
+      );
+
+      _updateExplorerState(() {
+        _downloadingFolders.add(downloadItem!);
+      });
+
+      int downloadedFiles = 0;
+      int failedFiles = 0;
+      String? lastError;
+      int lastUiUpdateMs = 0;
+      bool isDownloadCancelled = false;
+
+      cancelDownload = () {
+        if (isDownloadCancelled) return;
+        isDownloadCancelled = true;
+        widget.session.cancelActiveTransfers();
+      };
+      _activeTransferCancels.add(cancelDownload);
+
+      if (filesToDownload.isNotEmpty) {
+        final desiredWorkers = filesToDownload.length.clamp(1, _maxUploadWorkers);
+        final acquiredSlots = await TransferWorkerPoolLimiter.acquireWorkerSlots(
+          desiredWorkers,
+          shouldAbort: () =>
+              isDownloadCancelled || !mounted || widget.session.currentBucket() != initialBucket,
+        );
+        if (acquiredSlots > 0) {
+          final workerCount = acquiredSlots.clamp(1, desiredWorkers);
+          if (acquiredSlots > workerCount) {
+            TransferWorkerPoolLimiter.releaseWorkerSlots(acquiredSlots - workerCount);
+          }
+          int nextFileIndex = 0;
+          final activeDownloadItem = downloadItem;
+
+          Future<void> runDownloadWorker() async {
+            try {
+              while (!isDownloadCancelled &&
+                  mounted &&
+                  widget.session.currentBucket() == initialBucket) {
+                final i = nextFileIndex++;
+                if (i >= filesToDownload.length) break;
+                final obj = filesToDownload[i];
+                final relPath =
+                    obj.key.substring(normalizedPrefix.length).replaceAll('\\', '/');
+                final fileName = relPath.substring(relPath.lastIndexOf('/') + 1);
+                final targetFilePath = '$targetBaseDirPath/$relPath';
+
+                activeDownloadItem.currentFileName = fileName;
+                final currentCount = downloadedFiles + failedFiles;
+                final currentPct =
+                    ((currentCount / filesToDownload.length) * 100).toInt();
+                activeDownloadItem.status =
+                    '$currentCount of ${filesToDownload.length} files downloaded ($currentPct%)';
+
+                final now = DateTime.now().millisecondsSinceEpoch;
+                if (now - lastUiUpdateMs >= 80) {
+                  lastUiUpdateMs = now;
+                  if (mounted) _updateExplorerState(() {});
+                }
+
+                try {
+                  if (kIsWeb) {
+                    final payload = await widget.session.downloadObjectToPayload(
+                      key: obj.key,
+                      bucket: initialBucket,
+                    );
+                    final Uint8List bytes;
+                    try {
+                      bytes = payload.intoBytes();
+                    } finally {
+                      payload.dispose();
+                    }
+                    if (!triggerBrowserDownload(fileName, bytes)) {
+                      throw StateError('Browser download failed for $fileName');
+                    }
+                    createLocalParentDirectorySync(targetFilePath);
+                    writeLocalFileBytesSync(targetFilePath, bytes);
+                  } else {
+                    createLocalParentDirectorySync(targetFilePath);
+                    await widget.session.downloadObjectToPath(
+                      key: obj.key,
+                      targetPath: targetFilePath,
+                      overwrite: overwriteExisting,
+                      bucket: initialBucket,
+                    );
+                  }
+                  downloadedFiles++;
+                } catch (e) {
+                  failedFiles++;
+                  lastError = e.toString();
+                  debugPrint('Failed to download ${obj.key}: $e');
+                }
+
+                activeDownloadItem.completedFiles = downloadedFiles + failedFiles;
+                activeDownloadItem.progress =
+                    (activeDownloadItem.completedFiles / filesToDownload.length)
+                        .clamp(0.0, 1.0);
+                final percent = (activeDownloadItem.progress * 100).toInt();
+                activeDownloadItem.status =
+                    '${activeDownloadItem.completedFiles} of ${filesToDownload.length} files downloaded ($percent%)';
+
+                final afterMs = DateTime.now().millisecondsSinceEpoch;
+                if (afterMs - lastUiUpdateMs >= 80 ||
+                    activeDownloadItem.completedFiles == filesToDownload.length) {
+                  lastUiUpdateMs = afterMs;
+                  if (mounted) _updateExplorerState(() {});
+                }
+
+                if (i > 0 && i % 5 == 0) {
+                  await Future<void>.delayed(Duration.zero);
+                }
+              }
+            } finally {
+              TransferWorkerPoolLimiter.releaseWorkerSlots(1);
+            }
+          }
+
+          await Future.wait(
+            List<Future<void>>.generate(workerCount, (_) => runDownloadWorker()),
+          );
+        }
+      }
+
+      if (mounted && widget.session.currentBucket() == initialBucket) {
+        downloadItem.progress = 1.0;
+        downloadItem.currentFileName = null;
+        if (failedFiles == 0) {
+          downloadItem.status = downloadedFiles > 0
+              ? '$downloadedFiles of $downloadedFiles files downloaded (100%)'
+              : 'Downloaded empty folder (100%)';
+        } else {
+          downloadItem.status = '$downloadedFiles downloaded, $failedFiles failed';
+        }
+        _updateExplorerState(() {});
+
+        final l10n = context.l10n;
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+
+        if (downloadedFiles > 0 && failedFiles == 0) {
+          messenger.showSnackBar(
+            SnackBar(
+              key: const Key('snackbar_download_folder_success'),
+              content: Text(
+                downloadedFiles == 1
+                    ? l10n.downloadedFolderSingleFileSnackbar(folderDirName, targetBaseDirPath)
+                    : l10n.downloadedFolderMultipleFilesSnackbar(folderDirName, downloadedFiles, targetBaseDirPath),
+              ),
+              backgroundColor: Colors.teal,
+              duration: const Duration(seconds: 4),
+            ),
+          );
+          AppAccessibility.announce(
+            context,
+            l10n.downloadedFolderSuccessAnnouncement(folderDirName, downloadedFiles, targetBaseDirPath),
+          );
+        } else if (downloadedFiles > 0 && failedFiles > 0) {
+          messenger.showSnackBar(
+            SnackBar(
+              key: const Key('snackbar_download_folder_warning'),
+              content: Text(
+                l10n.downloadedFolderWarningSnackbar(
+                  downloadedFiles,
+                  targetBaseDirPath,
+                  failedFiles,
+                  '$lastError',
+                ),
+              ),
+              backgroundColor: Colors.orange,
+              duration: const Duration(seconds: 6),
+            ),
+          );
+          AppAccessibility.announce(
+            context,
+            l10n.downloadedFolderWarningAnnouncement(downloadedFiles, failedFiles, targetBaseDirPath),
+          );
+        } else if (downloadedFiles == 0 && failedFiles > 0) {
+          messenger.showSnackBar(
+            SnackBar(
+              key: const Key('snackbar_download_folder_failed'),
+              content: Text(l10n.failedToDownloadFolderSnackbar(folderDirName, '$lastError')),
+              backgroundColor: Colors.red,
+              duration: const Duration(seconds: 6),
+            ),
+          );
+          AppAccessibility.announce(
+            context,
+            l10n.failedToDownloadFolderAnnouncement(folderDirName, '$lastError'),
+          );
+        } else {
+          // 0 files, 0 errors -> e.g. empty directory
+          messenger.showSnackBar(
+            SnackBar(
+              key: const Key('snackbar_download_folder_success'),
+              content: Text(l10n.downloadedEmptyFolderSnackbar(folderDirName, targetBaseDirPath)),
+              backgroundColor: Colors.teal,
+              duration: const Duration(seconds: 4),
+            ),
+          );
+          AppAccessibility.announce(
+            context,
+            l10n.downloadedEmptyFolderAnnouncement(folderDirName, targetBaseDirPath),
+          );
+        }
+      }
+
+      downloadItem.timer = Timer(const Duration(milliseconds: 2500), () {
+        if (mounted) {
+          _updateExplorerState(() {
+            _downloadingFolders.remove(downloadItem);
+          });
+        }
+      });
+    } catch (e) {
+      if (downloadItem != null && mounted) {
+        _updateExplorerState(() {
+          _downloadingFolders.remove(downloadItem);
+        });
+      }
+      if (mounted) {
+        final l10n = context.l10n;
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            key: const Key('snackbar_download_folder_failed'),
+            content: Text(l10n.downloadFolderFailedSnackbar('$e')),
+            backgroundColor: Colors.red,
+          ),
+        );
+        AppAccessibility.announce(context, l10n.downloadFolderFailedSnackbar('$e'));
+      }
+    } finally {
+      if (cancelDownload != null) {
+        _activeTransferCancels.remove(cancelDownload);
+      }
+      if (reservedTargetDir != null) {
+        _reservedDownloadTargetDirs.remove(reservedTargetDir);
+      }
+      _inFlightDownloadKeys.remove(normalizedPrefix);
+    }
+  }
+
+  Future<void> _deleteObject(String objectKey, {String? bucket}) async {
+    final cleanKey = objectKey.replaceAll(RegExp(r'^/+'), '');
+    if (cleanKey.trim().isEmpty) return;
+    if (_inFlightObjectDeleteKeys.contains(cleanKey) ||
+        _inFlightObjectDownloadKeys.contains(cleanKey) ||
+        _deletingFolders.any((d) => doesKeyFallUnderPrefix(cleanKey, d.key)) ||
+        _downloadingFolders.any((d) => doesKeyFallUnderPrefix(cleanKey, d.key)) ||
+        _inFlightDownloadKeys.any((k) => doesKeyFallUnderPrefix(cleanKey, k))) {
+      return;
+    }
+    _inFlightObjectDeleteKeys.add(cleanKey);
+    final targetBucket = bucket ?? widget.session.currentBucket();
+    try {
+      final deleted = await widget.session.removeObject(
+        key: objectKey,
+        bucket: targetBucket,
+      );
+      if (deleted) {
+        _loadStateFromRust();
+        if (mounted && widget.session.currentBucket() == targetBucket) {
+          final l10n = context.l10n;
+          AppAccessibility.announce(
+            context,
+            l10n.objectRemovedFromBucketAnnouncement(objectKey, targetBucket),
+          );
+          final messenger = ScaffoldMessenger.maybeOf(context);
+          messenger?.hideCurrentSnackBar();
+          messenger?.showSnackBar(
+            SnackBar(
+              key: const Key('snackbar_file_deleted'),
+              content: Text(l10n.objectRemovedFromBucketSnackbar),
+            ),
+          );
+        }
+      } else if (mounted) {
+        final l10n = context.l10n;
+        _loadStateFromRust(syncGateway: false);
+        AppAccessibility.announce(context, l10n.failedToRemoveObjectAnnouncement(objectKey));
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        messenger?.clearSnackBars();
+        messenger?.showSnackBar(
+          SnackBar(
+            key: const Key('snackbar_file_delete_error'),
+            content: Text(l10n.failedToRemoveObjectKeySnackbar(objectKey)),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        final l10n = context.l10n;
+        _loadStateFromRust(syncGateway: false);
+        AppAccessibility.announce(context, l10n.failedToRemoveObjectError('$e'));
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        messenger?.clearSnackBars();
+        messenger?.showSnackBar(
+          SnackBar(
+            key: const Key('snackbar_file_delete_error'),
+            content: Text(l10n.failedToRemoveObjectError('$e')),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } finally {
+      _inFlightObjectDeleteKeys.remove(cleanKey);
+    }
+  }
+}
