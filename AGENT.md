@@ -287,7 +287,7 @@ To guarantee reliability, avoid regressions, and prove accessibility:
   * **Cryptographic Hardening & Static Nonce Elimination**:
     - Replaced static test keys and nonces in ChaCha20-Poly1305 with Argon2id v0x13 master key derivation (`derive_key_from_passphrase` with salt `b"s3nomi-v2-master"`), per-payload keyed BLAKE3 subkeys (`derive_key_with_salt` with prefix `b"s3nomi-v2-envelope-subkey:"`), and fresh CSPRNG 16-byte salts and 12-byte nonces generated via `getrandom` per payload.
     - Added in-memory cryptographic key zeroization upon drop (`zeroize::Zeroize`).
-    - Added FFI endpoints `encrypt_envelope_in_place`, `decrypt_envelope_in_place`, `encrypt_with_passphrase`, `decrypt_with_passphrase`, `derive_key_from_passphrase`, and `generate_nonce`.
+    - Added FFI endpoints `encrypt_envelope`, `decrypt_envelope`, `encrypt_envelope_with_key`, `decrypt_envelope_with_key`, `encrypt_with_passphrase`, `decrypt_with_passphrase`, `derive_key_from_passphrase`, and `generate_nonce`.
   * **Transparent Connection Failure & Dedicated Offline Sandbox**:
     - Eliminated silent offline fallbacks that masked gateway failures.
     - Display clear, accessible error banners on network/gateway disconnects with an explicit "Continue in Offline Sandbox Mode" action (`btn_offline_demo`).
