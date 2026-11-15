@@ -8465,6 +8465,339 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         session.finish_object_sync(false);
     }
 
+    #[test]
+    fn test_apply_gateway_snapshot_switches_empty_bucket_before_seeding_and_rejects_deleted_bucket_mutations() {
+        let mut cfg = sample_connected_config();
+        cfg.bucket = String::new();
+        let session = S3nomiSession::new(cfg);
+        assert_eq!(session.current_bucket(), "");
+
+        session.apply_gateway_snapshot(GatewaySnapshot {
+            spool_used_bytes: Some(500),
+            spool_max_bytes: Some(10_000),
+            tenant_used_bytes: Some(500),
+            tenant_quota_bytes: Some(10_000),
+            tenant_monthly_used_bytes: Some(500),
+            tenant_monthly_quota_bytes: Some(20_000),
+            pending_uploads: Some(1),
+            buckets: vec!["auto-bucket".into(), "second-bucket".into()],
+            objects: vec![ObjectMetadata {
+                key: "spooled_init.bin".into(),
+                size_bytes: 500,
+                last_modified_epoch_ms: 100,
+                data_map: "spooled".into(),
+                batch_offset: 0,
+                file_length: 500,
+            }],
+            objects_listed: true,
+            datamap_updates: Vec::new(),
+        });
+
+        assert_eq!(session.current_bucket(), "auto-bucket");
+        assert_eq!(session.list_objects().len(), 1);
+        assert!(
+            !session.read_inner().bucket_objects.contains_key(""),
+            "switch_active_bucket must never create an orphan empty-keyed entry in bucket_objects"
+        );
+        assert!(session
+            .read_inner()
+            .unverified_listed_pending
+            .contains(&("auto-bucket".to_string(), "spooled_init.bin".to_string())));
+
+        // Deleting "auto-bucket" must promote its unverified pending key and decrement both quota and pending_uploads
+        assert!(session.delete_bucket("auto-bucket".into()).unwrap());
+        assert_eq!(session.current_bucket(), "second-bucket");
+        let qi = session.get_quota_info();
+        assert_eq!(qi.used_bytes, 0);
+        assert_eq!(qi.monthly_used_bytes, 0);
+        assert_eq!(qi.pending_uploads, 0);
+
+        // Attempting to add objects into deleted "auto-bucket" or invalid "__batch__" must be ignored
+        session.add_objects_batch_in_bucket(
+            vec![ObjectMetadata {
+                key: "ghost.bin".into(),
+                size_bytes: 999,
+                last_modified_epoch_ms: 200,
+                data_map: "spooled".into(),
+                batch_offset: 0,
+                file_length: 999,
+            }],
+            Some("auto-bucket".into()),
+        );
+        session.add_objects_batch_in_bucket(
+            vec![ObjectMetadata {
+                key: "reserved.bin".into(),
+                size_bytes: 999,
+                last_modified_epoch_ms: 200,
+                data_map: "spooled".into(),
+                batch_offset: 0,
+                file_length: 999,
+            }],
+            Some("__batch__".into()),
+        );
+        assert!(!session.read_inner().bucket_objects.contains_key("auto-bucket"));
+        assert!(!session.read_inner().bucket_objects.contains_key("__batch__"));
+        assert_eq!(session.get_quota_info().used_bytes, 0);
+        assert_eq!(session.get_quota_info().pending_uploads, 0);
+    }
+
+    #[test]
+    fn test_pre_metrics_scoping_to_active_bucket_and_remote_size_update_quota_adjustment() {
+        let mut cfg = sample_connected_config();
+        cfg.bucket = "bucket-a".into();
+        let session = S3nomiSession::new(cfg);
+        session.add_bucket("bucket-b".into()).unwrap();
+
+        // Seed 200 bytes in bucket-b and 300 bytes in bucket-a
+        session.select_bucket("bucket-b".into());
+        session.add_object(ObjectMetadata {
+            key: "b_file.bin".into(),
+            size_bytes: 200,
+            last_modified_epoch_ms: 10,
+            data_map: "autonomi://dm-b".into(),
+            batch_offset: 0,
+            file_length: 200,
+        });
+        session.select_bucket("bucket-a".into());
+        session.add_object(ObjectMetadata {
+            key: "a_file.bin".into(),
+            size_bytes: 300,
+            last_modified_epoch_ms: 10,
+            data_map: "autonomi://dm-a".into(),
+            batch_offset: 0,
+            file_length: 300,
+        });
+
+        // Snapshot refreshes /metrics (500 bytes total across both buckets) while bucket-a is active,
+        // without listing objects (objects_listed: false).
+        session.apply_gateway_snapshot(GatewaySnapshot {
+            tenant_used_bytes: Some(500),
+            tenant_quota_bytes: Some(10_000),
+            tenant_monthly_used_bytes: Some(500),
+            tenant_monthly_quota_bytes: Some(20_000),
+            buckets: vec!["bucket-a".into(), "bucket-b".into()],
+            objects: Vec::new(),
+            objects_listed: false,
+            ..GatewaySnapshot::default()
+        });
+
+        // Switch to bucket-b and run streamed sync where b_file.bin was deleted remotely.
+        // Because bucket-b's objects were NOT newly counted against bucket-b's unverified_pre_metrics_bytes,
+        // pruning b_file.bin must decrement tenant_used_bytes and monthly_used_bytes from 500 to 300!
+        session.select_bucket("bucket-b".into());
+        session.begin_object_sync();
+        session.finish_object_sync(true);
+        assert!(session.list_objects().is_empty());
+        let qi_after_prune = session.get_quota_info();
+        assert_eq!(qi_after_prune.used_bytes, 300);
+        assert_eq!(qi_after_prune.monthly_used_bytes, 300);
+
+        // Switch back to bucket-a and sync an updated size for a_file.bin (300 -> 450 bytes) without refreshing /metrics.
+        // Quota must adjust by +150 bytes (300 -> 450).
+        session.select_bucket("bucket-a".into());
+        session.begin_object_sync();
+        session.apply_object_page(vec![ObjectMetadata {
+            key: "a_file.bin".into(),
+            size_bytes: 450,
+            last_modified_epoch_ms: 20,
+            data_map: "autonomi://dm-a-v2".into(),
+            batch_offset: 0,
+            file_length: 450,
+        }]);
+        session.finish_object_sync(true);
+        let qi_after_resize = session.get_quota_info();
+        assert_eq!(qi_after_resize.used_bytes, 450);
+        assert_eq!(qi_after_resize.monthly_used_bytes, 450);
+    }
+
+    #[test]
+    fn test_unverified_listed_pending_reconciles_on_commit_delete_and_overwrite() {
+        let session = S3nomiSession::new(sample_connected_config());
+
+        // Case 1: Listed spooled object resolves to committed on first manifest/datamap poll -> pending_uploads drops 1 -> 0
+        session.apply_gateway_snapshot(GatewaySnapshot {
+            pending_uploads: Some(1),
+            buckets: vec!["default-bucket".into()],
+            objects: vec![ObjectMetadata {
+                key: "listed_spooled.bin".into(),
+                size_bytes: 100,
+                last_modified_epoch_ms: 10,
+                data_map: "spooled".into(),
+                batch_offset: 0,
+                file_length: 100,
+            }],
+            objects_listed: true,
+            ..GatewaySnapshot::default()
+        });
+        assert_eq!(session.get_quota_info().pending_uploads, 1);
+
+        let updated = session.apply_datamap_updates(vec![ObjectMetadata {
+            key: "listed_spooled.bin".into(),
+            size_bytes: 100,
+            last_modified_epoch_ms: 10,
+            data_map: "autonomi://dm-committed".into(),
+            batch_offset: 0,
+            file_length: 100,
+        }]);
+        assert_eq!(updated, 1);
+        assert_eq!(
+            session.get_quota_info().pending_uploads,
+            0,
+            "pending_uploads must decrement to 0 when unverified_listed_pending object commits"
+        );
+
+        // Case 2: Deleting an unverified_listed_pending object via remove_local_objects decrements pending_uploads 1 -> 0
+        session.apply_gateway_snapshot(GatewaySnapshot {
+            pending_uploads: Some(1),
+            buckets: vec!["default-bucket".into()],
+            objects: vec![ObjectMetadata {
+                key: "del_spooled.bin".into(),
+                size_bytes: 100,
+                last_modified_epoch_ms: 20,
+                data_map: "spooled".into(),
+                batch_offset: 0,
+                file_length: 100,
+            }],
+            objects_listed: true,
+            ..GatewaySnapshot::default()
+        });
+        assert_eq!(session.get_quota_info().pending_uploads, 1);
+        assert_eq!(
+            session.remove_local_objects(vec!["del_spooled.bin".into()]),
+            1
+        );
+        assert_eq!(
+            session.get_quota_info().pending_uploads,
+            0,
+            "remove_local_objects on unverified_listed_pending object must decrement pending_uploads to 0"
+        );
+
+        // Case 3: Overwriting an unverified_listed_pending object with a new spooled upload keeps pending_uploads == 1
+        session.apply_gateway_snapshot(GatewaySnapshot {
+            pending_uploads: Some(1),
+            buckets: vec!["default-bucket".into()],
+            objects: vec![ObjectMetadata {
+                key: "overwrite_spooled.bin".into(),
+                size_bytes: 100,
+                last_modified_epoch_ms: 30,
+                data_map: "spooled".into(),
+                batch_offset: 0,
+                file_length: 100,
+            }],
+            objects_listed: true,
+            ..GatewaySnapshot::default()
+        });
+        session.add_object(ObjectMetadata {
+            key: "overwrite_spooled.bin".into(),
+            size_bytes: 200,
+            last_modified_epoch_ms: 40,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 200,
+        });
+        assert_eq!(
+            session.get_quota_info().pending_uploads,
+            1,
+            "Overwriting an unverified_listed_pending object with spooled must not double-count pending_uploads"
+        );
+    }
+
+    #[test]
+    fn test_restricted_metrics_clears_stale_telemetry_and_fqdn_localhost_and_probe_markers() {
+        // 1. FQDN localhost with trailing dot is recognized as loopback-secure over HTTP
+        assert!(is_endpoint_secure("http://localhost.:8080"));
+        assert!(is_endpoint_secure("http://LOCALHOST."));
+
+        // 2. Ambiguous empty tenant_id when multiple tenant lines exist returns None; single unlabeled returns Some
+        let multi_tenant_metrics = "\
+s3nomi_tenant_used_bytes{tenant_id=\"alpha\"} 100\n\
+s3nomi_tenant_used_bytes{tenant_id=\"beta\"} 200\n";
+        assert_eq!(
+            extract_tenant_metric_bytes(multi_tenant_metrics, "s3nomi_tenant_used_bytes", ""),
+            None
+        );
+        let single_unlabeled = "s3nomi_tenant_used_bytes 350\n";
+        assert_eq!(
+            extract_tenant_metric_bytes(single_unlabeled, "s3nomi_tenant_used_bytes", ""),
+            Some(350)
+        );
+
+        // 3. apply_metrics_status clears stale telemetry when /metrics becomes restricted (403)
+        let session = S3nomiSession::new(sample_connected_config());
+        session.apply_gateway_snapshot(GatewaySnapshot {
+            spool_used_bytes: Some(1024),
+            spool_max_bytes: Some(8192),
+            tenant_used_bytes: Some(2048),
+            tenant_quota_bytes: Some(16384),
+            tenant_monthly_used_bytes: Some(4096),
+            tenant_monthly_quota_bytes: Some(32768),
+            pending_uploads: Some(3),
+            ..GatewaySnapshot::default()
+        });
+        assert_eq!(session.get_quota_info().used_bytes, 2048);
+        assert_eq!(session.get_quota_info().pending_uploads, 3);
+
+        {
+            let mut inner = session.write_inner();
+            let restricted = ConnectionStatus {
+                is_connected: true,
+                message: "Connected".into(),
+                spool_used_bytes: None,
+                spool_max_bytes: None,
+                pending_uploads: None,
+                tenant_used_bytes: None,
+                tenant_quota_bytes: None,
+                tenant_monthly_used_bytes: None,
+                tenant_monthly_quota_bytes: None,
+            };
+            inner.apply_metrics_status(&restricted);
+        }
+        let cleared_qi = session.get_quota_info();
+        assert_eq!(cleared_qi.used_bytes, 0);
+        assert_eq!(cleared_qi.monthly_used_bytes, 0);
+        assert_eq!(cleared_qi.pending_uploads, 0);
+
+        // 4. is_local_s3nomi_running rejects generic 200 OK servers and accepts restricted s3nomi /metrics banner
+        let generic_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let generic_port = generic_listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = generic_listener.accept() {
+                use std::io::{Read, Write};
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello world",
+                );
+            }
+        });
+        assert!(
+            !is_local_s3nomi_running(generic_port),
+            "Generic non-s3nomi HTTP 200 server must not be misidentified as s3nomi"
+        );
+
+        let restricted_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let restricted_port = restricted_listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = restricted_listener.accept() {
+                use std::io::{Read, Write};
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let body = "# Access Denied: /metrics endpoint is restricted to loopback connections\n";
+                let resp = format!(
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        assert!(
+            is_local_s3nomi_running(restricted_port),
+            "s3nomi restricted /metrics 403 banner must be recognized as running s3nomi gateway"
+        );
+    }
+
+
 
 
 

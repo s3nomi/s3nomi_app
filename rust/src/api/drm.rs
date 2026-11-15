@@ -92,7 +92,7 @@ fn format_payload_for_drm(bytes: &[u8]) -> Zeroizing<String> {
     if let Ok(decoded) = std::str::from_utf8(bytes) {
         let has_binary_control = decoded
             .chars()
-            .any(|c| (c as u32) < 0x20 && c != '\t' && c != '\n' && c != '\r');
+            .any(|c| ((c as u32) < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == '\x7f');
         if !has_binary_control {
             return Zeroizing::new(decoded.to_string());
         }
@@ -443,7 +443,7 @@ mod tests {
         .expect("Empty payload frame");
         assert_eq!(empty_frame.total_lines, 0);
 
-        // Valid UTF-8 containing binary control character (e.g. NUL 0x00) falls back to hex/ASCII dump
+        // Valid UTF-8 containing binary control character (e.g. NUL 0x00 or DEL 0x7F) falls back to hex/ASCII dump
         let ctrl_payload = S3nomiPayload::new(b"hello\x00world".to_vec());
         let ctrl_frame = render_drm_viewport_from_payload(
             &ctrl_payload,
@@ -457,6 +457,20 @@ mod tests {
         )
         .expect("Control char payload frame");
         assert_eq!(ctrl_frame.total_lines, 2);
+
+        let del_payload = S3nomiPayload::new(b"hello\x7fworld".to_vec());
+        let del_frame = render_drm_viewport_from_payload(
+            &del_payload,
+            tenant.to_string(),
+            0,
+            640,
+            360,
+            14.0,
+            None,
+            None,
+        )
+        .expect("DEL control char payload frame");
+        assert_eq!(del_frame.total_lines, 2);
 
         // Invalid UTF-8 > 4096 bytes formats 256 hex rows + header + truncation line = 258 lines
         let mut large_binary = vec![0xFFu8; 4100];

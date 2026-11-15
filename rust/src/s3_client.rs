@@ -713,6 +713,10 @@ impl S3HttpClient {
         payload_bytes: bytes::Bytes,
         is_sync: bool,
     ) -> Result<PutObjectResult, String> {
+        let clean_bucket = normalize_bucket_name(bucket);
+        if !clean_bucket.is_empty() {
+            validate_bucket_name(clean_bucket)?;
+        }
         let clean_key = normalize_object_key(key);
         let payload_len = payload_bytes.len() as u64;
         let path = object_path(bucket, clean_key);
@@ -825,6 +829,10 @@ impl S3HttpClient {
     }
 
     pub fn head_object(&self, bucket: &str, key: &str) -> Result<HeadObjectResult, String> {
+        let clean_bucket = normalize_bucket_name(bucket);
+        if !clean_bucket.is_empty() {
+            validate_bucket_name(clean_bucket)?;
+        }
         let clean_key = normalize_object_key(key);
         let path = object_path(bucket, clean_key);
         let url = format!("{}{}", self.endpoint, path);
@@ -896,6 +904,10 @@ impl S3HttpClient {
         expected_size_bytes: u64,
     ) -> Result<Vec<u8>, String> {
         use std::io::Read;
+        let clean_bucket = normalize_bucket_name(bucket);
+        if !clean_bucket.is_empty() {
+            validate_bucket_name(clean_bucket)?;
+        }
         let clean_key = normalize_object_key(key);
         let path = object_path(bucket, clean_key);
         let url = format!("{}{}", self.endpoint, path);
@@ -972,6 +984,10 @@ impl S3HttpClient {
     }
 
     pub fn delete_object(&self, bucket: &str, key: &str) -> Result<(), String> {
+        let clean_bucket = normalize_bucket_name(bucket);
+        if !clean_bucket.is_empty() {
+            validate_bucket_name(clean_bucket)?;
+        }
         let clean_key = normalize_object_key(key);
         let path = object_path(bucket, clean_key);
         let url = format!("{}{}", self.endpoint, path);
@@ -1035,7 +1051,12 @@ impl S3HttpClient {
         continuation_token: Option<&str>,
         max_keys: u32,
     ) -> Result<Option<S3ObjectPage>, String> {
-        let path = bucket_list_path(bucket);
+        let clean_bucket = normalize_bucket_name(bucket);
+        if !clean_bucket.is_empty() {
+            validate_bucket_name(clean_bucket)?;
+        }
+        let has_continuation = continuation_token.filter(|t| !t.is_empty()).is_some();
+        let path = bucket_list_path(clean_bucket);
         let mut parts: Vec<String> = Vec::new();
         if let Some(token) = continuation_token.filter(|t| !t.is_empty()) {
             parts.push(format!("continuation-token={}", uri_encode(token, false)));
@@ -1067,11 +1088,14 @@ impl S3HttpClient {
                 let status = resp.status();
                 if !status.is_success() {
                     let err_text = resp.text().unwrap_or_default();
-                    if status.as_u16() == 404
-                        || err_text.contains("NoSuchBucket")
-                        || (status.as_u16() == 400
-                            && err_text.contains("InvalidBucketName")
-                            && validate_bucket_name(bucket).is_ok())
+                    if !has_continuation
+                        && ((status.as_u16() == 404
+                            && (err_text.contains("NoSuchBucket")
+                                || err_text.contains("not found for tenant")))
+                            || err_text.contains("NoSuchBucket")
+                            || (status.as_u16() == 400
+                                && err_text.contains("InvalidBucketName")
+                                && validate_bucket_name(clean_bucket).is_ok()))
                     {
                         // s3nomi provisions buckets lazily on first PutObject; an unmaterialized
                         // bucket returns 404 NoSuchBucket on ListObjectsV2 and has no objects.
@@ -1249,6 +1273,7 @@ impl S3HttpClient {
         if clean_bucket.is_empty() {
             return Ok(Vec::new());
         }
+        validate_bucket_name(clean_bucket)?;
         let path = bucket_manifest_path(clean_bucket);
         let query = "versions=true";
         let url = format!("{}{}?{}", self.endpoint, path, query);
@@ -1298,10 +1323,7 @@ impl S3HttpClient {
                     };
                 }
                 let err_text = resp.text().unwrap_or_default();
-                if status.as_u16() == 404
-                    || err_text.contains("NoSuchBucket")
-                    || err_text.contains("not found for tenant")
-                {
+                if status.as_u16() == 404 && err_text.contains("not found for tenant") {
                     return RetryDecision::Done(None);
                 }
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts

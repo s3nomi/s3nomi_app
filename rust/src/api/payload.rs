@@ -629,19 +629,20 @@ impl S3nomiPayload {
             }
 
             let file_len = fd_meta.len() as usize;
-            let mut data = Vec::with_capacity(file_len.saturating_add(ENVELOPE_OVERHEAD_LEN));
+            let mut data = Zeroizing::new(Vec::with_capacity(
+                file_len.saturating_add(ENVELOPE_OVERHEAD_LEN),
+            ));
             file.take(MAX_FILE_BYTES + 1)
                 .read_to_end(&mut data)
                 .map_err(|e| format!("Failed to read file {trimmed}: {e}"))?;
             if (data.len() as u64) > MAX_FILE_BYTES {
-                data.zeroize();
                 return Err(format!(
                     "File size ({} MB) exceeds maximum permitted allocation of 100 MB",
                     data.len() / (1024 * 1024)
                 ));
             }
             Ok(Self {
-                data: Zeroizing::new(data),
+                data,
                 encrypted: false,
                 envelope_encrypted: false,
             })

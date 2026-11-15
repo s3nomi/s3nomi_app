@@ -1771,3 +1771,74 @@ fn test_sigv4_host_header_lowercasing_matches_normalized_url() {
         "SigV4 canonical host header must be lowercased so mixed-case endpoint hostnames match normalized Host header"
     );
 }
+
+#[test]
+fn test_manifest_and_list_objects_page_404_disambiguation_and_reserved_bucket_rejection() {
+    let (ep, _stop) = spawn_mock_s3_server(vec![
+        // 1. get_bucket_manifest: s3nomi unmaterialized bucket 404 -> Ok(vec![])
+        (
+            404,
+            vec![],
+            b"Bucket 'lazy-bucket' not found for tenant 'tenant-a'".to_vec(),
+        ),
+        // 2. get_bucket_manifest: generic proxy/route 404 -> Err so caller falls back to HEAD
+        (404, vec![], b"404 page not found".to_vec()),
+        // 3. list_objects_page: first page NoSuchBucket 404 -> Ok(empty page)
+        (
+            404,
+            vec![],
+            b"<Error><Code>NoSuchBucket</Code><Message>The specified bucket does not exist</Message></Error>".to_vec(),
+        ),
+        // 4. list_objects_page: mid-pagination 404 (with continuation token) -> Err (must not truncate catalog)
+        (
+            404,
+            vec![],
+            b"<Error><Code>NoSuchBucket</Code><Message>Bucket vanished mid-sync</Message></Error>".to_vec(),
+        ),
+        // 5. list_objects_page: first page generic 404 without NoSuchBucket -> Err
+        (404, vec![], b"404 Gateway Route Not Found".to_vec()),
+    ]);
+
+    let client = S3HttpClient::new(ep, "ak".to_string(), "sk".to_string());
+
+    // 1. Unmaterialized tenant bucket 404 returns empty manifest
+    let lazy_manifest = client
+        .get_bucket_manifest("lazy-bucket")
+        .expect("s3nomi 'not found for tenant' 404 should return empty manifest");
+    assert!(lazy_manifest.is_empty());
+
+    // 2. Generic 404 on manifest endpoint returns Err
+    let generic_manifest_err = client
+        .get_bucket_manifest("lazy-bucket")
+        .expect_err("Generic 404 on manifest endpoint must return Err to trigger HEAD fallback");
+    assert!(generic_manifest_err.contains("404"));
+
+    // 3. First page NoSuchBucket 404 returns empty page
+    let empty_page = client
+        .list_objects_page("lazy-bucket", None, 100)
+        .expect("First-page NoSuchBucket 404 should return empty page");
+    assert!(empty_page.objects.is_empty());
+
+    // 4. Mid-pagination 404 (continuation_token = Some("tok-2")) must return Err
+    let mid_sync_err = client
+        .list_objects_page("lazy-bucket", Some("tok-2"), 100)
+        .expect_err("Mid-pagination 404 must return Err rather than silently truncating listing");
+    assert!(mid_sync_err.contains("404"));
+
+    // 5. Generic 404 on first page without NoSuchBucket must return Err
+    let generic_list_err = client
+        .list_objects_page("lazy-bucket", None, 100)
+        .expect_err("Generic non-NoSuchBucket 404 on ListObjectsV2 must return Err");
+    assert!(generic_list_err.contains("404"));
+
+    // 6. Reserved and invalid bucket names must be rejected before sending any HTTP request
+    for bad_bucket in ["__batch__", "_s3nomi", "..", "bad/bucket"] {
+        assert!(client.get_bucket_manifest(bad_bucket).is_err());
+        assert!(client.put_object(bad_bucket, "k", b"v".as_slice(), false).is_err());
+        assert!(client.head_object(bad_bucket, "k").is_err());
+        assert!(client.get_object(bad_bucket, "k").is_err());
+        assert!(client.delete_object(bad_bucket, "k").is_err());
+        assert!(client.list_objects_page(bad_bucket, None, 10).is_err());
+    }
+}
+

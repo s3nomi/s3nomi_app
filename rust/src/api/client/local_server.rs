@@ -147,9 +147,11 @@ pub fn is_local_s3nomi_running(port: u16) -> bool {
                     Ok(n) => {
                         total += n;
                         let partial = String::from_utf8_lossy(&buf[..total]);
-                        if partial.contains("200 OK")
-                            || partial.contains("s3nomi_spool_max_bytes")
+                        if partial.contains("s3nomi_spool_")
+                            || partial.contains("s3nomi_tenant_")
+                            || partial.contains("s3nomi_pending_uploads")
                             || partial.contains("# Unauthorized: Invalid or missing metrics token")
+                            || partial.contains("# Access Denied: /metrics endpoint is restricted")
                         {
                             return true;
                         }
@@ -434,7 +436,7 @@ pub fn stop_local_s3nomi_gateway(pid: u32) -> Result<bool, String> {
     }
     #[cfg(unix)]
     {
-        let descendants = collect_descendant_pids(pid);
+        let mut descendants = collect_descendant_pids(pid);
         let signaled_parent = send_unix_signal(pid, libc::SIGTERM);
         if !signaled_parent && descendants.is_empty() {
             return Ok(false);
@@ -461,7 +463,9 @@ pub fn stop_local_s3nomi_gateway(pid: u32) -> Result<bool, String> {
             }
         }
         for cpid in collect_descendant_pids(pid) {
-            let _ = send_unix_signal(cpid, libc::SIGKILL);
+            if !descendants.contains(&cpid) {
+                descendants.push(cpid);
+            }
         }
         for &cpid in &descendants {
             let _ = send_unix_signal(cpid, libc::SIGKILL);
@@ -722,7 +726,7 @@ pub fn shutdown_and_cleanup_local_server(port: u16, pid: u32) -> Result<bool, St
 pub(crate) fn parse_credentials_env_file(
     path: &std::path::Path,
 ) -> Option<(String, String, String, String)> {
-    let content = read_secure_server_file_to_string(path).ok()?;
+    let content = Zeroizing::new(read_secure_server_file_to_string(path).ok()?);
     let mut ak_found = String::new();
     let mut sk_found = String::new();
     let mut tn_found = String::new();
@@ -731,9 +735,11 @@ pub(crate) fn parse_credentials_env_file(
         let trimmed = line.trim();
         if let Some(ak) = trimmed.strip_prefix("export AWS_ACCESS_KEY_ID=\"") {
             let ak = ak.strip_suffix('"').unwrap_or(ak).trim();
+            ak_found.zeroize();
             ak_found = unescape_shell_double_quoted(ak);
         } else if let Some(sk) = trimmed.strip_prefix("export AWS_SECRET_ACCESS_KEY=\"") {
             let sk = sk.strip_suffix('"').unwrap_or(sk).trim();
+            sk_found.zeroize();
             sk_found = unescape_shell_double_quoted(sk);
         } else if let Some(tn) = trimmed.strip_prefix("export S3NOMI_TEST_TENANT=\"") {
             let tn = tn.strip_suffix('"').unwrap_or(tn).trim();
@@ -746,6 +752,8 @@ pub(crate) fn parse_credentials_env_file(
     if !ak_found.is_empty() && !sk_found.is_empty() {
         Some((ak_found, sk_found, tn_found, bk_found))
     } else {
+        ak_found.zeroize();
+        sk_found.zeroize();
         None
     }
 }
@@ -865,11 +873,15 @@ pub fn start_local_s3nomi_gateway(
         }
 
         if !has_fjall_db && (access_key.is_empty() || secret_key.is_empty()) {
+            access_key.zeroize();
+            secret_key.zeroize();
             return Err(format!(
                 "S3nomi server is already active on port {}, but valid AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY were not found in {}",
                 port, env_path
             ));
         }
+        access_key.zeroize();
+        secret_key.zeroize();
     }
 
     // Locate binaries
@@ -897,7 +909,7 @@ pub fn start_local_s3nomi_gateway(
     let had_existing_db = std::path::Path::new(&db_path).join("version").exists();
     let reused_existing_credentials = if had_existing_db {
         parse_credentials_env_file(std::path::Path::new(&env_path)).and_then(
-            |(ak, sk, env_tenant, env_bucket)| {
+            |(mut ak, mut sk, env_tenant, env_bucket)| {
                 let effective_env_tenant = if env_tenant.is_empty() {
                     "dev-tenant"
                 } else {
@@ -909,8 +921,10 @@ pub fn start_local_s3nomi_gateway(
                     env_bucket.as_str()
                 };
                 if effective_env_tenant == tenant_clean && effective_env_bucket == bucket_clean {
-                    Some((ak, sk))
+                    Some((Zeroizing::new(ak), Zeroizing::new(sk)))
                 } else {
+                    ak.zeroize();
+                    sk.zeroize();
                     None
                 }
             },
@@ -931,7 +945,7 @@ pub fn start_local_s3nomi_gateway(
     ensure_secure_server_dir(std::path::Path::new(&spool_dir))?;
 
     // 1. Provision tenant (or reuse existing credentials when s3nomi.db + matching credentials.env exist)
-    let (access_key, secret_key) = if let Some((existing_ak, existing_sk)) =
+    let (mut access_key, mut secret_key) = if let Some((existing_ak, existing_sk)) =
         reused_existing_credentials
     {
         (existing_ak, existing_sk)
@@ -976,24 +990,28 @@ pub fn start_local_s3nomi_gateway(
             return Err(format!("Onboard failed: {}", err));
         }
 
-        let mut access_key = String::new();
-        let mut secret_key = String::new();
+        let mut access_key = Zeroizing::new(String::new());
+        let mut secret_key = Zeroizing::new(String::new());
         {
             let onboard_stdout = String::from_utf8_lossy(&onboard_output.stdout);
             for line in onboard_stdout.lines() {
                 let trimmed = line.trim();
                 if let Some(ak) = trimmed.strip_prefix("export AWS_ACCESS_KEY_ID=\"") {
                     let ak = ak.strip_suffix('"').unwrap_or(ak).trim();
-                    access_key = unescape_shell_double_quoted(ak);
+                    access_key.zeroize();
+                    *access_key = unescape_shell_double_quoted(ak);
                 } else if let Some(sk) = trimmed.strip_prefix("export AWS_SECRET_ACCESS_KEY=\"") {
                     let sk = sk.strip_suffix('"').unwrap_or(sk).trim();
-                    secret_key = unescape_shell_double_quoted(sk);
+                    secret_key.zeroize();
+                    *secret_key = unescape_shell_double_quoted(sk);
                 } else if let Some((k, v)) = trimmed.split_once(':') {
                     let k_trimmed = k.trim();
                     if k_trimmed == "Access Key ID" {
-                        access_key = v.trim().to_string();
+                        access_key.zeroize();
+                        *access_key = v.trim().to_string();
                     } else if k_trimmed == "Secret Key" {
-                        secret_key = v.trim().to_string();
+                        secret_key.zeroize();
+                        *secret_key = v.trim().to_string();
                     }
                 }
             }
@@ -1122,8 +1140,8 @@ pub fn start_local_s3nomi_gateway(
         endpoint,
         tenant: tenant_clean,
         bucket: bucket_clean,
-        access_key,
-        secret_key,
+        access_key: std::mem::take(&mut *access_key),
+        secret_key: std::mem::take(&mut *secret_key),
         is_running: true,
         message: format!("S3nomi daemon active on port {} (PID {})", port, pid),
     })

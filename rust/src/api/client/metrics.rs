@@ -168,13 +168,21 @@ pub(super) fn extract_tenant_metric_bytes(body: &str, metric_prefix: &str, tenan
                         }
                     }
                 }
-            } else if fallback_val.is_none() {
-                fallback_val = Some(val);
+            } else {
+                if let Some(lbl_str) = labels {
+                    if parse_prometheus_labels(lbl_str).is_none() {
+                        continue;
+                    }
+                }
+                unlabeled_count += 1;
+                if fallback_val.is_none() {
+                    fallback_val = Some(val);
+                }
             }
         }
     }
 
-    if clean_tenant.is_empty() || unlabeled_count == 1 {
+    if unlabeled_count == 1 {
         fallback_val
     } else {
         None

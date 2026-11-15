@@ -724,7 +724,11 @@ pub fn tokenize_line_with_state<'a>(
         if chars[i].is_ascii_digit() {
             let start = i;
             i += 1;
-            while i < len && (chars[i].is_ascii_alphanumeric() || chars[i] == '.' || chars[i] == '_') {
+            while i < len
+                && (chars[i].is_ascii_alphanumeric()
+                    || chars[i] == '_'
+                    || (chars[i] == '.' && i + 1 < len && chars[i + 1].is_ascii_digit()))
+            {
                 i += 1;
             }
             spans.push(SyntaxSpan {
@@ -1036,6 +1040,23 @@ mod tests {
             .iter()
             .any(|s| s.text == "\"quoted\"" && s.kind == SyntaxKind::StringLiteral));
 
+        // Range operators (0..16, 0..frames, 0..r#"a"#) and method calls on integer literals (0.max(1))
+        // must not consume '.' into the number token unless followed by an ASCII digit.
+        let range_line = "for i in 0..16 { let m = 0.max(1); let f = 3.14; let r = 0..frames; }";
+        let range_spans = tokenize_line(range_line);
+        let num_texts: Vec<_> = range_spans
+            .iter()
+            .filter(|s| s.kind == SyntaxKind::Number)
+            .map(|s| s.text)
+            .collect();
+        assert_eq!(num_texts, vec!["0", "16", "0", "1", "3.14", "0"]);
+        assert!(range_spans
+            .iter()
+            .any(|s| s.text == "max" && s.kind == SyntaxKind::Plain));
+        assert!(range_spans
+            .iter()
+            .any(|s| s.text == "frames" && s.kind == SyntaxKind::Plain));
+
         // Verify zero-allocation advance_block_comment_state matches full tokenizer across tricky lines
         let tricky_lines = [
             "let a = \"/* not a comment\";",
@@ -1053,6 +1074,7 @@ mod tests {
             "let cafér = \"/* not a raw string */\"; /* open after utf8 ident",
             "close after utf8 ident */ let 'ér#\"not_raw\" = 1; /* open again",
             "close again */",
+            "let rng = 0..r#\"a\" /* raw string after range must not open block comment \"#;",
         ];
         let mut state_fast = false;
         let mut state_full = false;
