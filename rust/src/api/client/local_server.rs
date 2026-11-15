@@ -292,20 +292,67 @@ pub(super) fn collect_descendant_pids(parent_pid: u32) -> Vec<u32> {
 }
 
 #[cfg(unix)]
+pub(super) fn path_references_run_dir(text: &str, run_dir: &str) -> bool {
+    let clean_dir = run_dir.trim().trim_end_matches('/');
+    if clean_dir.is_empty() {
+        return false;
+    }
+    for (idx, _) in text.match_indices(clean_dir) {
+        let before = text[..idx].chars().next_back();
+        let valid_start = match before {
+            None => true,
+            Some(c) => {
+                c.is_whitespace()
+                    || c == '\0'
+                    || c == '='
+                    || c == '"'
+                    || c == '\''
+                    || c == ':'
+                    || c == ';'
+                    || c == ','
+            }
+        };
+        let after = text[idx + clean_dir.len()..].chars().next();
+        let valid_end = match after {
+            None => true,
+            Some(c) => {
+                c == '/'
+                    || c.is_whitespace()
+                    || c == '\0'
+                    || c == '"'
+                    || c == '\''
+                    || c == ':'
+                    || c == ';'
+                    || c == ','
+            }
+        };
+        if valid_start && valid_end {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(unix)]
 pub(super) fn single_pid_uses_run_dir(pid: u32, run_dir: &str) -> bool {
     if pid == 0 || pid == std::process::id() || run_dir.trim().is_empty() {
         return false;
     }
     if let Ok(cmdline) = std::fs::read(format!("/proc/{}/cmdline", pid)) {
         let cmd_str = String::from_utf8_lossy(&cmdline).replace('\0', " ");
-        if cmd_str.contains(run_dir) || cmd_str.contains("s3nomi") {
+        if path_references_run_dir(&cmd_str, run_dir) {
+            return true;
+        }
+    }
+    if let Ok(cwd) = std::fs::read_link(format!("/proc/{}/cwd", pid)) {
+        if path_references_run_dir(&cwd.to_string_lossy(), run_dir) {
             return true;
         }
     }
     if let Ok(entries) = std::fs::read_dir(format!("/proc/{}/fd", pid)) {
         for entry in entries.flatten() {
             if let Ok(target) = std::fs::read_link(entry.path()) {
-                if target.to_string_lossy().contains(run_dir) {
+                if path_references_run_dir(&target.to_string_lossy(), run_dir) {
                     return true;
                 }
             }
@@ -333,7 +380,7 @@ pub(super) fn terminate_existing_server_for_dir(run_dir: &str, pid_path: &str) -
     let mut stopped_any = false;
     let mut killed_pids = std::collections::HashSet::new();
 
-    if let Ok(pid_str) = std::fs::read_to_string(pid_path) {
+    if let Ok(pid_str) = read_secure_server_file_to_string(std::path::Path::new(pid_path)) {
         if let Ok(old_pid) = pid_str.trim().parse::<u32>() {
             if old_pid > 0 && old_pid != self_pid && pid_uses_run_dir(old_pid, run_dir) {
                 if let Ok(true) = stop_local_s3nomi_gateway(old_pid) {
@@ -347,13 +394,18 @@ pub(super) fn terminate_existing_server_for_dir(run_dir: &str, pid_path: &str) -
     if !run_dir.trim().is_empty() {
         if let Ok(out) = std::process::Command::new("pgrep")
             .arg("-f")
+            .arg("--")
             .arg(run_dir)
             .output()
         {
             let stdout = String::from_utf8_lossy(&out.stdout);
             for line in stdout.lines() {
                 if let Ok(pid) = line.trim().parse::<u32>() {
-                    if pid > 0 && pid != self_pid && !killed_pids.contains(&pid) {
+                    if pid > 0
+                        && pid != self_pid
+                        && !killed_pids.contains(&pid)
+                        && pid_uses_run_dir(pid, run_dir)
+                    {
                         if let Ok(true) = stop_local_s3nomi_gateway(pid) {
                             stopped_any = true;
                         }
@@ -666,6 +718,38 @@ pub fn shutdown_and_cleanup_local_server(port: u16, pid: u32) -> Result<bool, St
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn parse_credentials_env_file(
+    path: &std::path::Path,
+) -> Option<(String, String, String, String)> {
+    let content = read_secure_server_file_to_string(path).ok()?;
+    let mut ak_found = String::new();
+    let mut sk_found = String::new();
+    let mut tn_found = String::new();
+    let mut bk_found = String::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if let Some(ak) = trimmed.strip_prefix("export AWS_ACCESS_KEY_ID=\"") {
+            let ak = ak.strip_suffix('"').unwrap_or(ak).trim();
+            ak_found = unescape_shell_double_quoted(ak);
+        } else if let Some(sk) = trimmed.strip_prefix("export AWS_SECRET_ACCESS_KEY=\"") {
+            let sk = sk.strip_suffix('"').unwrap_or(sk).trim();
+            sk_found = unescape_shell_double_quoted(sk);
+        } else if let Some(tn) = trimmed.strip_prefix("export S3NOMI_TEST_TENANT=\"") {
+            let tn = tn.strip_suffix('"').unwrap_or(tn).trim();
+            tn_found = unescape_shell_double_quoted(tn);
+        } else if let Some(bk) = trimmed.strip_prefix("export S3NOMI_TEST_BUCKET=\"") {
+            let bk = bk.strip_suffix('"').unwrap_or(bk).trim();
+            bk_found = unescape_shell_double_quoted(bk);
+        }
+    }
+    if !ak_found.is_empty() && !sk_found.is_empty() {
+        Some((ak_found, sk_found, tn_found, bk_found))
+    } else {
+        None
+    }
+}
+
 pub fn start_local_s3nomi_gateway(
     port: u16,
     tenant: String,
@@ -732,35 +816,15 @@ pub fn start_local_s3nomi_gateway(
 
         for cand_dir in candidate_dirs {
             let cand_env = cand_dir.join("credentials.env");
-            if let Ok(content) = read_secure_server_file_to_string(&cand_env) {
-                let mut ak_found = String::new();
-                let mut sk_found = String::new();
-                let mut tn_found = String::new();
-                let mut bk_found = String::new();
-                for line in content.lines() {
-                    let trimmed = line.trim();
-                    if let Some(ak) = trimmed.strip_prefix("export AWS_ACCESS_KEY_ID=\"") {
-                        let ak = ak.strip_suffix('"').unwrap_or(ak).trim();
-                        ak_found = unescape_shell_double_quoted(ak);
-                    } else if let Some(sk) = trimmed.strip_prefix("export AWS_SECRET_ACCESS_KEY=\"") {
-                        let sk = sk.strip_suffix('"').unwrap_or(sk).trim();
-                        sk_found = unescape_shell_double_quoted(sk);
-                    } else if let Some(tn) = trimmed.strip_prefix("export S3NOMI_TEST_TENANT=\"") {
-                        let tn = tn.strip_suffix('"').unwrap_or(tn).trim();
-                        tn_found = unescape_shell_double_quoted(tn);
-                    } else if let Some(bk) = trimmed.strip_prefix("export S3NOMI_TEST_BUCKET=\"") {
-                        let bk = bk.strip_suffix('"').unwrap_or(bk).trim();
-                        bk_found = unescape_shell_double_quoted(bk);
-                    }
-                }
-                if !ak_found.is_empty() && !sk_found.is_empty() {
-                    access_key = ak_found;
-                    secret_key = sk_found;
-                    env_tenant = tn_found;
-                    env_bucket = bk_found;
-                    active_dir = cand_dir;
-                    break;
-                }
+            if let Some((ak_found, sk_found, tn_found, bk_found)) =
+                parse_credentials_env_file(&cand_env)
+            {
+                access_key = ak_found;
+                secret_key = sk_found;
+                env_tenant = tn_found;
+                env_bucket = bk_found;
+                active_dir = cand_dir;
+                break;
             }
         }
 
@@ -831,96 +895,129 @@ pub fn start_local_s3nomi_gateway(
     }
 
     let had_existing_db = std::path::Path::new(&db_path).join("version").exists();
+    let reused_existing_credentials = if had_existing_db {
+        parse_credentials_env_file(std::path::Path::new(&env_path)).and_then(
+            |(ak, sk, env_tenant, env_bucket)| {
+                let effective_env_tenant = if env_tenant.is_empty() {
+                    "dev-tenant"
+                } else {
+                    env_tenant.as_str()
+                };
+                let effective_env_bucket = if env_bucket.is_empty() {
+                    "dev-bucket"
+                } else {
+                    env_bucket.as_str()
+                };
+                if effective_env_tenant == tenant_clean && effective_env_bucket == bucket_clean {
+                    Some((ak, sk))
+                } else {
+                    None
+                }
+            },
+        )
+    } else {
+        None
+    };
+
     if !had_existing_db {
         let _ = std::fs::remove_dir_all(&srv_dir);
     } else {
         let _ = std::fs::remove_file(&pid_path);
-        let _ = std::fs::remove_file(&env_path);
+        if reused_existing_credentials.is_none() {
+            let _ = std::fs::remove_file(&env_path);
+        }
     }
     ensure_secure_server_dir(&srv_dir)?;
     ensure_secure_server_dir(std::path::Path::new(&spool_dir))?;
 
-    // 1. Provision tenant
-    let run_onboard = || {
-        std::process::Command::new(&onboard_bin)
-            .arg("--db")
-            .arg(&db_path)
-            .arg("--tenant")
-            .arg(&tenant_clean)
-            .arg("--bucket")
-            .arg(&bucket_clean)
-            .arg("--quota-gb")
-            .arg("20")
-            .output()
-    };
+    // 1. Provision tenant (or reuse existing credentials when s3nomi.db + matching credentials.env exist)
+    let (access_key, secret_key) = if let Some((existing_ak, existing_sk)) =
+        reused_existing_credentials
+    {
+        (existing_ak, existing_sk)
+    } else {
+        let run_onboard = || {
+            std::process::Command::new(&onboard_bin)
+                .arg("--db")
+                .arg(&db_path)
+                .arg("--tenant")
+                .arg(&tenant_clean)
+                .arg("--bucket")
+                .arg(&bucket_clean)
+                .arg("--quota-gb")
+                .arg("20")
+                .output()
+        };
 
-    let mut onboard_output = match run_onboard() {
-        Ok(out) => out,
-        Err(e) => return Err(format!("Failed to execute onboard: {}", e)),
-    };
-
-    if !onboard_output.status.success() && had_existing_db {
-        // An existing ephemeral s3nomi.db from a prior tenant can reject onboarding the
-        // same default bucket name (QuotaError::BucketOwnedByAnotherTenant). Wipe srv_dir
-        // and retry onboarding against a clean Fjall database.
-        onboard_output.stdout.zeroize();
-        onboard_output.stderr.zeroize();
-        let _ = std::fs::remove_dir_all(&srv_dir);
-        ensure_secure_server_dir(&srv_dir)?;
-        ensure_secure_server_dir(std::path::Path::new(&spool_dir))?;
-        onboard_output = match run_onboard() {
+        let mut onboard_output = match run_onboard() {
             Ok(out) => out,
             Err(e) => return Err(format!("Failed to execute onboard: {}", e)),
         };
-    }
 
-    if !onboard_output.status.success() {
-        onboard_output.stdout.zeroize();
-        let err = String::from_utf8_lossy(&onboard_output.stderr).into_owned();
-        onboard_output.stderr.zeroize();
-        return Err(format!("Onboard failed: {}", err));
-    }
+        if !onboard_output.status.success() && had_existing_db {
+            // An existing ephemeral s3nomi.db from a prior tenant can reject onboarding the
+            // same default bucket name (QuotaError::BucketOwnedByAnotherTenant). Wipe srv_dir
+            // and retry onboarding against a clean Fjall database.
+            onboard_output.stdout.zeroize();
+            onboard_output.stderr.zeroize();
+            let _ = std::fs::remove_dir_all(&srv_dir);
+            ensure_secure_server_dir(&srv_dir)?;
+            ensure_secure_server_dir(std::path::Path::new(&spool_dir))?;
+            onboard_output = match run_onboard() {
+                Ok(out) => out,
+                Err(e) => return Err(format!("Failed to execute onboard: {}", e)),
+            };
+        }
 
-    let mut access_key = String::new();
-    let mut secret_key = String::new();
-    {
-        let onboard_stdout = String::from_utf8_lossy(&onboard_output.stdout);
-        for line in onboard_stdout.lines() {
-            let trimmed = line.trim();
-            if let Some(ak) = trimmed.strip_prefix("export AWS_ACCESS_KEY_ID=\"") {
-                let ak = ak.strip_suffix('"').unwrap_or(ak).trim();
-                access_key = unescape_shell_double_quoted(ak);
-            } else if let Some(sk) = trimmed.strip_prefix("export AWS_SECRET_ACCESS_KEY=\"") {
-                let sk = sk.strip_suffix('"').unwrap_or(sk).trim();
-                secret_key = unescape_shell_double_quoted(sk);
-            } else if let Some((k, v)) = trimmed.split_once(':') {
-                let k_trimmed = k.trim();
-                if k_trimmed == "Access Key ID" {
-                    access_key = v.trim().to_string();
-                } else if k_trimmed == "Secret Key" {
-                    secret_key = v.trim().to_string();
+        if !onboard_output.status.success() {
+            onboard_output.stdout.zeroize();
+            let err = String::from_utf8_lossy(&onboard_output.stderr).into_owned();
+            onboard_output.stderr.zeroize();
+            return Err(format!("Onboard failed: {}", err));
+        }
+
+        let mut access_key = String::new();
+        let mut secret_key = String::new();
+        {
+            let onboard_stdout = String::from_utf8_lossy(&onboard_output.stdout);
+            for line in onboard_stdout.lines() {
+                let trimmed = line.trim();
+                if let Some(ak) = trimmed.strip_prefix("export AWS_ACCESS_KEY_ID=\"") {
+                    let ak = ak.strip_suffix('"').unwrap_or(ak).trim();
+                    access_key = unescape_shell_double_quoted(ak);
+                } else if let Some(sk) = trimmed.strip_prefix("export AWS_SECRET_ACCESS_KEY=\"") {
+                    let sk = sk.strip_suffix('"').unwrap_or(sk).trim();
+                    secret_key = unescape_shell_double_quoted(sk);
+                } else if let Some((k, v)) = trimmed.split_once(':') {
+                    let k_trimmed = k.trim();
+                    if k_trimmed == "Access Key ID" {
+                        access_key = v.trim().to_string();
+                    } else if k_trimmed == "Secret Key" {
+                        secret_key = v.trim().to_string();
+                    }
                 }
             }
         }
-    }
-    onboard_output.stdout.zeroize();
-    onboard_output.stderr.zeroize();
+        onboard_output.stdout.zeroize();
+        onboard_output.stderr.zeroize();
 
-    if access_key.is_empty() || secret_key.is_empty() {
-        return Err(
-            "Failed to parse onboard credentials: onboard did not output valid AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY".to_string(),
-        );
-    }
+        if access_key.is_empty() || secret_key.is_empty() {
+            return Err(
+                "Failed to parse onboard credentials: onboard did not output valid AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY".to_string(),
+            );
+        }
 
-    let env_content = zeroize::Zeroizing::new(format!(
-        "export AWS_ACCESS_KEY_ID=\"{}\"\nexport AWS_SECRET_ACCESS_KEY=\"{}\"\nexport AWS_ENDPOINT_URL=\"{}\"\nexport S3NOMI_TEST_BUCKET=\"{}\"\nexport S3NOMI_TEST_TENANT=\"{}\"\n",
-        escape_shell_double_quoted(&access_key),
-        escape_shell_double_quoted(&secret_key),
-        escape_shell_double_quoted(&endpoint),
-        escape_shell_double_quoted(&bucket_clean),
-        escape_shell_double_quoted(&tenant_clean)
-    ));
-    write_secure_server_file(std::path::Path::new(&env_path), env_content.as_bytes())?;
+        let env_content = zeroize::Zeroizing::new(format!(
+            "export AWS_ACCESS_KEY_ID=\"{}\"\nexport AWS_SECRET_ACCESS_KEY=\"{}\"\nexport AWS_ENDPOINT_URL=\"{}\"\nexport S3NOMI_TEST_BUCKET=\"{}\"\nexport S3NOMI_TEST_TENANT=\"{}\"\n",
+            escape_shell_double_quoted(&access_key),
+            escape_shell_double_quoted(&secret_key),
+            escape_shell_double_quoted(&endpoint),
+            escape_shell_double_quoted(&bucket_clean),
+            escape_shell_double_quoted(&tenant_clean)
+        ));
+        write_secure_server_file(std::path::Path::new(&env_path), env_content.as_bytes())?;
+        (access_key, secret_key)
+    };
 
     // 2. Launch s3nomi daemon
     let log_file = open_secure_server_file_for_write(std::path::Path::new(&log_path))

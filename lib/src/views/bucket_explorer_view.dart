@@ -325,11 +325,13 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     }
     final nextBucket = widget.selectedBucket ?? widget.session.currentBucket();
     if (nextBucket.isNotEmpty && nextBucket != _selectedBucket) {
-      widget.session.cancelActiveTransfers();
       for (final cancel in List<VoidCallback>.from(_activeTransferCancels)) {
         cancel();
       }
       _activeTransferCancels.clear();
+      if (!widget.session.isDisposed) {
+        widget.session.cancelActiveTransfers();
+      }
       for (final item in _uploadingFolders) {
         item.timer?.cancel();
       }
@@ -395,13 +397,13 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   void dispose() {
     _syncGeneration++;
     _datamapPollingTimer?.cancel();
-    if (!widget.session.isDisposed) {
-      widget.session.cancelActiveTransfers();
-    }
     for (final cancel in List<VoidCallback>.from(_activeTransferCancels)) {
       cancel();
     }
     _activeTransferCancels.clear();
+    if (!widget.session.isDisposed) {
+      widget.session.cancelActiveTransfers();
+    }
     for (final item in _uploadingFolders) {
       item.timer?.cancel();
     }

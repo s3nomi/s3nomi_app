@@ -3465,6 +3465,251 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
     }
 
     #[test]
+    fn test_pid_uses_run_dir_boundary_and_unrelated_s3nomi_rejection() {
+        #[cfg(unix)]
+        {
+            assert!(path_references_run_dir(
+                "s3nomi --db /tmp/s3nomi_srv_900/s3nomi.db",
+                "/tmp/s3nomi_srv_900"
+            ));
+            assert!(path_references_run_dir(
+                "s3nomi --db=/tmp/s3nomi_srv_900/s3nomi.db",
+                "/tmp/s3nomi_srv_900"
+            ));
+            assert!(path_references_run_dir(
+                "s3nomi \"/tmp/s3nomi_srv_900\"",
+                "/tmp/s3nomi_srv_900"
+            ));
+            assert!(!path_references_run_dir(
+                "s3nomi --db /tmp/s3nomi_srv_9000/s3nomi.db",
+                "/tmp/s3nomi_srv_900"
+            ));
+            assert!(!path_references_run_dir(
+                "s3nomi --bind 127.0.0.1:9000",
+                "/tmp/s3nomi_srv_900"
+            ));
+
+            let temp_dir = std::env::temp_dir();
+            let dir_short = temp_dir.join("s3nomi_srv_5910");
+            let dir_long = temp_dir.join("s3nomi_srv_59100");
+            let _ = std::fs::remove_dir_all(&dir_short);
+            let _ = std::fs::remove_dir_all(&dir_long);
+            ensure_secure_server_dir(&dir_short).unwrap();
+            ensure_secure_server_dir(&dir_long).unwrap();
+
+            // Spawn an unrelated process whose command line contains both "s3nomi" and the prefix-colliding dir_long
+            let mut unrelated_child = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!(
+                    "sleep 30 # s3nomi --db {}/s3nomi.db",
+                    dir_long.display()
+                ))
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let unrelated_pid = unrelated_child.id();
+
+            let short_run_dir = dir_short.to_string_lossy().to_string();
+            let short_pid_path = dir_short.join("server.pid");
+            write_secure_server_file(
+                &short_pid_path,
+                format!("{unrelated_pid}\n").as_bytes(),
+            )
+            .unwrap();
+
+            assert!(
+                !pid_uses_run_dir(unrelated_pid, &short_run_dir),
+                "Unrelated s3nomi process on prefix-colliding port 59100 must not match 5910"
+            );
+            assert!(
+                !terminate_existing_server_for_dir(
+                    &short_run_dir,
+                    &short_pid_path.to_string_lossy()
+                ),
+                "terminate_existing_server_for_dir must not kill unrelated PID"
+            );
+            assert!(
+                is_pid_alive(unrelated_pid),
+                "Unrelated s3nomi process must remain alive"
+            );
+
+            let _ = unrelated_child.kill();
+            let _ = unrelated_child.wait();
+            let _ = std::fs::remove_dir_all(&dir_short);
+            let _ = std::fs::remove_dir_all(&dir_long);
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_start_local_s3nomi_gateway_reuses_credentials_env_on_stopped_restart() {
+        use std::net::TcpListener;
+        use std::os::unix::fs::PermissionsExt;
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let srv_dir = std::env::temp_dir().join(format!("s3nomi_srv_{port}"));
+        let _ = std::fs::remove_dir_all(&srv_dir);
+        let count_file = std::env::temp_dir().join(format!("onboard_count_{port}.txt"));
+        let _ = std::fs::remove_file(&count_file);
+
+        let mock_onboard = std::env::temp_dir().join(format!("mock_onboard_reuse_{port}.sh"));
+        let mock_s3nomi = std::env::temp_dir().join(format!("mock_s3nomi_reuse_{port}.sh"));
+
+        std::fs::write(
+            &mock_onboard,
+            format!(
+                "#!/bin/sh\n\
+                 COUNT=0\n\
+                 if [ -f \"{cnt}\" ]; then COUNT=$(cat \"{cnt}\"); fi\n\
+                 COUNT=$((COUNT + 1))\n\
+                 echo \"$COUNT\" > \"{cnt}\"\n\
+                 while [ $# -gt 0 ]; do\n\
+                   if [ \"$1\" = \"--db\" ]; then\n\
+                     mkdir -p \"$2\"\n\
+                     echo 2 > \"$2/version\"\n\
+                     shift 2\n\
+                   else\n\
+                     shift\n\
+                   fi\n\
+                 done\n\
+                 echo \"Access Key ID: AK_RUN_${{COUNT}}\"\n\
+                 echo \"Secret Key: SK_RUN_${{COUNT}}\"\n\
+                 exit 0\n",
+                cnt = count_file.display()
+            ),
+        )
+        .unwrap();
+
+        std::fs::write(
+            &mock_s3nomi,
+            "#!/bin/sh\n\
+             PORT=8080\n\
+             while [ $# -gt 0 ]; do\n\
+               if [ \"$1\" = \"--bind\" ]; then\n\
+                 PORT=$(echo \"$2\" | cut -d: -f2)\n\
+                 shift 2\n\
+               else\n\
+                 shift\n\
+               fi\n\
+             done\n\
+             exec python3 -c \"from http.server import HTTPServer, BaseHTTPRequestHandler\nimport sys\nclass H(BaseHTTPRequestHandler):\n    def do_GET(self):\n        self.send_response(200)\n        self.end_headers()\n        self.wfile.write(b's3nomi_spool_max_bytes 50')\n    def log_message(self, format, *args):\n        pass\nHTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()\" \"$PORT\"\n",
+        )
+        .unwrap();
+
+        std::fs::set_permissions(&mock_onboard, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&mock_s3nomi, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        std::env::set_var("ONBOARD_BIN", &mock_onboard);
+        std::env::set_var("S3NOMI_BIN", &mock_s3nomi);
+
+        let info1 = start_local_s3nomi_gateway(port, "persist-tenant".into(), "persist-bucket".into())
+            .expect("first start should onboard and start server");
+        assert_eq!(info1.access_key, "AK_RUN_1");
+        assert_eq!(info1.secret_key, "SK_RUN_1");
+        assert_eq!(
+            std::fs::read_to_string(&count_file).unwrap().trim(),
+            "1"
+        );
+
+        // Stop the daemon while leaving s3nomi.db/version and credentials.env intact
+        assert!(stop_local_s3nomi_gateway(info1.pid).unwrap());
+        assert!(!is_local_s3nomi_running(port));
+
+        // Restarting with the same tenant & bucket must reuse credentials.env without re-running onboard
+        let info2 = start_local_s3nomi_gateway(port, "persist-tenant".into(), "persist-bucket".into())
+            .expect("second start should reuse credentials.env without re-onboarding");
+        assert_eq!(info2.access_key, "AK_RUN_1");
+        assert_eq!(info2.secret_key, "SK_RUN_1");
+        assert_eq!(
+            std::fs::read_to_string(&count_file).unwrap().trim(),
+            "1",
+            "onboard must not be re-executed when s3nomi.db and matching credentials.env exist"
+        );
+
+        std::env::remove_var("ONBOARD_BIN");
+        std::env::remove_var("S3NOMI_BIN");
+        let _ = std::fs::remove_file(&mock_onboard);
+        let _ = std::fs::remove_file(&mock_s3nomi);
+        let _ = std::fs::remove_file(&count_file);
+        let _ = shutdown_and_cleanup_local_server(port, info2.pid);
+    }
+
+    #[test]
+    fn test_primary_session_survives_secondary_cancel_session_while_worker_stays_cancelled() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server_thread = std::thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf);
+                    let body = "<ListAllMyBucketsResult><Buckets><Bucket><Name>alpha-vault</Name></Bucket></Buckets></ListAllMyBucketsResult>";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let cfg = ConnectionConfig {
+            endpoint: format!("http://127.0.0.1:{port}"),
+            tenant: "dev-tenant".to_string(),
+            bucket: "alpha-vault".to_string(),
+            access_key: "AKIA_TEST".to_string(),
+            secret_key: "SECRET_TEST".to_string(),
+            passphrase: "correct horse battery staple".to_string(),
+        };
+
+        let primary = S3nomiSession::new(cfg.clone());
+        let worker = S3nomiSession::with_derived_key(cfg.clone(), [9u8; 32]);
+
+        // Simulate StorageExplorerView.didUpdateWidget + runDirectoryUploadIsolatePool.shutdownAll:
+        // 1. primary cancels active transfers
+        primary.cancel_active_transfers();
+        // 2. throwaway cancelSession in shutdownAll() cancels active transfers on the same endpoint
+        let cancel_session = S3nomiSession::new(cfg);
+        cancel_session.cancel_active_transfers();
+        drop(cancel_session);
+
+        // Worker session must remain permanently cancelled
+        assert!(
+            worker.is_transfer_cancelled(),
+            "Worker session created via with_derived_key must stay cancelled"
+        );
+        let worker_err = worker.fetch_gateway_metadata().unwrap_err();
+        assert!(
+            worker_err.contains("Transfer cancelled"),
+            "Expected worker request to fail with Transfer cancelled, got: {worker_err}"
+        );
+
+        // Primary UI session must automatically adopt the fresh endpoint cancel token and succeed
+        assert!(
+            !primary.is_transfer_cancelled(),
+            "Primary session must not remain poisoned by secondary cancelSession"
+        );
+        let snap = primary
+            .fetch_gateway_metadata()
+            .expect("Primary session request must succeed after secondary cancelSession");
+        assert_eq!(snap.buckets, vec!["alpha-vault".to_string()]);
+
+        let _ = server_thread.join();
+    }
+
+
+    #[test]
     fn test_unconfigured_session_rejects_all_remote_s3_operations() {
         let mut session = S3nomiSession::new(ConnectionConfig {
             endpoint: String::new(),
@@ -8132,6 +8377,8 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
             let _ = shutdown_and_cleanup_local_server(port, info.pid);
         }
     }
+
+
 
 
 

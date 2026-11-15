@@ -70,6 +70,11 @@ pub(super) struct S3nomiSessionInner {
     /// Pre-metrics `(bucket, key) -> size_bytes` snapshot of local objects not yet verified
     /// by a remote listing after `/metrics` updated `tenant_used_bytes` / `monthly_used_bytes`.
     pub(super) unverified_pre_metrics_bytes: std::collections::HashMap<(String, String), u64>,
+    /// True when this session was constructed as a background transfer worker (`with_derived_key`),
+    /// so endpoint-wide cancellation permanently stops it rather than auto-recovering.
+    pub(super) is_worker_session: bool,
+    /// True when `set_transfer_cancelled(true)` was explicitly invoked on this session.
+    pub(super) explicitly_cancelled: bool,
 }
 
 impl Zeroize for S3nomiSessionInner {
@@ -339,6 +344,15 @@ impl S3nomiSessionInner {
         }
     }
 
+    pub(super) fn clone_http_client(&self) -> S3HttpClient {
+        let mut client = self.http_client.clone();
+        if !self.is_worker_session && !self.explicitly_cancelled && client.is_cancelled() {
+            client.cancel_flag =
+                crate::s3_client::current_endpoint_cancel_flag(&client.endpoint);
+        }
+        client
+    }
+
     pub(super) fn require_http_client(&self) -> Result<S3HttpClient, String> {
         if !self.http_client.is_configured() {
             return Err("Not connected to an S3nomi gateway".to_string());
@@ -348,7 +362,7 @@ impl S3nomiSessionInner {
                 "Gateway endpoint is not secure (HTTPS or loopback required)".to_string(),
             );
         }
-        Ok(self.http_client.clone())
+        Ok(self.clone_http_client())
     }
 }
 
@@ -416,6 +430,8 @@ impl S3nomiSession {
                 overwritten_datamaps: std::collections::HashMap::new(),
                 unverified_listed_pending: std::collections::HashSet::new(),
                 unverified_pre_metrics_bytes: std::collections::HashMap::new(),
+                is_worker_session: false,
+                explicitly_cancelled: false,
             }),
         }
     }
@@ -427,6 +443,7 @@ impl S3nomiSession {
         config.passphrase.zeroize();
         let session = Self::new(config);
         session.set_derived_key(derived_key);
+        session.write_inner().is_worker_session = true;
         derived_key.zeroize();
         session
     }
@@ -467,17 +484,27 @@ impl S3nomiSession {
     #[flutter_rust_bridge::frb(sync)]
     pub fn cancel_active_transfers(&self) {
         let mut inner = self.write_inner();
+        inner.explicitly_cancelled = false;
         let _ = inner.http_client.cancel_and_reset();
     }
 
     #[flutter_rust_bridge::frb(ignore)]
     pub fn set_transfer_cancelled(&self, cancelled: bool) {
-        self.read_inner().http_client.set_cancelled(cancelled);
+        let mut inner = self.write_inner();
+        if !inner.is_worker_session
+            && !inner.explicitly_cancelled
+            && inner.http_client.is_cancelled()
+        {
+            inner.http_client.cancel_flag =
+                crate::s3_client::current_endpoint_cancel_flag(&inner.http_client.endpoint);
+        }
+        inner.explicitly_cancelled = cancelled;
+        inner.http_client.set_cancelled(cancelled);
     }
 
     #[flutter_rust_bridge::frb(ignore)]
     pub fn is_transfer_cancelled(&self) -> bool {
-        self.read_inner().http_client.is_cancelled()
+        self.read_inner().clone_http_client().is_cancelled()
     }
 
     /// Returns the session's 256-bit vault encryption key derived once in Rust and cached.
@@ -564,7 +591,7 @@ impl S3nomiSession {
                 inner.config.endpoint.clone(),
                 inner.config.bucket.trim().to_string(),
                 inner.config.tenant.clone(),
-                inner.http_client.clone(),
+                inner.clone_http_client(),
                 inner.effective_metrics_token(),
                 inner.has_vault_key_configured(),
             )
@@ -849,6 +876,7 @@ impl S3nomiSession {
 
         inner.derived_key = derived_key;
         inner.http_client = http_client;
+        inner.explicitly_cancelled = false;
         inner.config = config;
     }
 

@@ -135,6 +135,7 @@ Future<void> _runUploadWorkerSlice({
     int uploadedCount = 0;
     int consecutiveErrors = 0;
     int adaptiveDelayMs = 0;
+    bool cancelled = false;
     Object? lastError;
     int lastStartingSentMs = 0;
     int lastFlushMs = DateTime.now().millisecondsSinceEpoch;
@@ -164,7 +165,10 @@ Future<void> _runUploadWorkerSlice({
     }
 
     for (int i = 0; i < filePaths.length; i++) {
-      if (shouldStop()) break;
+      if (shouldStop()) {
+        cancelled = true;
+        break;
+      }
       if (adaptiveDelayMs > 0) {
         await Future<void>.delayed(Duration(milliseconds: adaptiveDelayMs));
       }
@@ -240,6 +244,10 @@ Future<void> _runUploadWorkerSlice({
           'error': errStr,
         });
 
+        if (errStr.contains('Transfer cancelled')) {
+          cancelled = true;
+          break;
+        }
         if (consecutiveErrors >= 50) {
           break;
         }
@@ -249,36 +257,42 @@ Future<void> _runUploadWorkerSlice({
     flushSuccesses();
 
     final createdEmptyFolders = <Map<String, dynamic>>[];
-    for (final emptyKey in emptyFolderKeys) {
-      if (shouldStop()) break;
-      final cleanEmptyKey = emptyKey.endsWith('/') ? emptyKey : '$emptyKey/';
-      try {
-        if (await session.createFolder(
-          folderPath: cleanEmptyKey,
-          bucket: bucket,
-        )) {
-          final matches =
-              session.listObjects().where((o) => o.key == cleanEmptyKey);
-          if (matches.isNotEmpty) {
-            final meta = matches.first;
-            createdEmptyFolders.add({
-              'key': meta.key,
-              'dataMap': meta.dataMap,
-              'sizeBytes': meta.sizeBytes.toInt(),
-              'batchOffset': meta.batchOffset.toInt(),
-              'fileLength': meta.fileLength.toInt(),
-              'lastModifiedEpochMs': meta.lastModifiedEpochMs.toInt(),
-            });
+    if (!cancelled) {
+      for (final emptyKey in emptyFolderKeys) {
+        if (shouldStop()) break;
+        final cleanEmptyKey = emptyKey.endsWith('/') ? emptyKey : '$emptyKey/';
+        try {
+          if (await session.createFolder(
+            folderPath: cleanEmptyKey,
+            bucket: bucket,
+          )) {
+            final matches =
+                session.listObjects().where((o) => o.key == cleanEmptyKey);
+            if (matches.isNotEmpty) {
+              final meta = matches.first;
+              createdEmptyFolders.add({
+                'key': meta.key,
+                'dataMap': meta.dataMap,
+                'sizeBytes': meta.sizeBytes.toInt(),
+                'batchOffset': meta.batchOffset.toInt(),
+                'fileLength': meta.fileLength.toInt(),
+                'lastModifiedEpochMs': meta.lastModifiedEpochMs.toInt(),
+              });
+            }
+          }
+        } catch (e) {
+          lastError = e;
+          final errStr = e.toString();
+          sendMessage({
+            'type': 'file_error',
+            'key': cleanEmptyKey,
+            'fileName': cleanEmptyKey,
+            'error': errStr,
+          });
+          if (errStr.contains('Transfer cancelled')) {
+            break;
           }
         }
-      } catch (e) {
-        lastError = e;
-        sendMessage({
-          'type': 'file_error',
-          'key': cleanEmptyKey,
-          'fileName': cleanEmptyKey,
-          'error': e.toString(),
-        });
       }
     }
 

@@ -497,5 +497,76 @@ void main() {
         expect(doneMsg['lastError'], isNotNull);
       },
     );
+
+    test(
+      'directoryUploadWorkerEntryPoint stops slice immediately on Transfer cancelled and secondary cancelSession does not poison primary session',
+      () async {
+        final tempDir = Directory.systemTemp.createTempSync('s3nomi_cancel_worker_');
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+        final f0 = File('${tempDir.path}/cancel_0.txt')..writeAsStringSync('a');
+        final f1 = File('${tempDir.path}/cancel_1.txt')..writeAsStringSync('b');
+        final f2 = File('${tempDir.path}/cancel_2.txt')..writeAsStringSync('c');
+
+        final cfg = mockServer.config(passphrase: 'UnitVaultPassphrase!2026');
+        final primarySession = S3NomiSession(config: cfg);
+        addTearDown(primarySession.dispose);
+
+        var stopRequested = false;
+        final cancelPort = ReceivePort();
+        addTearDown(cancelPort.close);
+
+        // Start worker slice where shouldStop becomes true after the first starting event
+        directoryUploadWorkerEntryPoint(
+          DirectoryUploadWorkerArgs(
+            sendPort: cancelPort.sendPort,
+            endpoint: cfg.endpoint,
+            tenant: cfg.tenant,
+            bucket: cfg.bucket,
+            accessKey: cfg.accessKey,
+            secretKey: cfg.secretKey,
+            derivedKey: Uint8List.fromList(List<int>.filled(32, 7)),
+            filePaths: [f0.path, f1.path, f2.path],
+            fileKeys: const ['pkg/cancel_0.txt', 'pkg/cancel_1.txt', 'pkg/cancel_2.txt'],
+            emptyFolderKeys: const ['pkg/should_not_create/'],
+            isFastMode: true,
+            shouldStop: () => stopRequested,
+          ),
+        );
+
+        final workerEvents = <Map>[];
+        await for (final m in cancelPort) {
+          if (m is Map) {
+            workerEvents.add(m);
+            if (m['type'] == 'starting') {
+              stopRequested = true;
+            }
+            if (m['type'] == 'done' || m['type'] == 'fatal_error') {
+              break;
+            }
+          }
+        }
+
+        final doneMsg = workerEvents.firstWhere((m) => m['type'] == 'done');
+        expect(doneMsg['uploadedCount'], lessThan(3));
+        expect(doneMsg['createdEmptyFolders'], isEmpty);
+
+        // Simulate StorageExplorerView + shutdownAll() cancelSession sequence
+        primarySession.cancelActiveTransfers();
+        final cancelSession = S3NomiSession(config: cfg);
+        try {
+          cancelSession.cancelActiveTransfers();
+        } finally {
+          cancelSession.dispose();
+        }
+
+        // Primary session must still be able to perform S3 requests without 'Transfer cancelled'
+        final snap = await primarySession.fetchGatewayMetadata();
+        expect(snap.buckets, isNotEmpty);
+      },
+    );
   });
 }

@@ -642,7 +642,7 @@ impl S3nomiSession {
                 })
                 .unwrap_or_default();
             (
-                inner.http_client.clone(),
+                inner.clone_http_client(),
                 inner.config.endpoint.clone(),
                 target_bucket,
                 pending,
