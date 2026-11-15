@@ -75,6 +75,41 @@ class _SettingsViewState extends State<SettingsView> {
     AppAccessibility.restoreFocus(returnNode, prevNode);
   }
 
+  String _localizedDesignSystemLabel(AppLocalizations l10n, AppDesignSystem system) {
+    switch (system) {
+      case AppDesignSystem.auto:
+        return l10n.designSystemAutoTitle;
+      case AppDesignSystem.material:
+        return l10n.designSystemMaterialTitle;
+      case AppDesignSystem.cupertino:
+        return l10n.designSystemCupertinoTitle;
+      case AppDesignSystem.fluent:
+        return l10n.designSystemFluentTitle;
+    }
+  }
+
+  String _localizedThemeModeLabel(AppLocalizations l10n, AppThemeMode mode) {
+    switch (mode) {
+      case AppThemeMode.system:
+        return l10n.themeModeSystem;
+      case AppThemeMode.light:
+        return l10n.themeModeLight;
+      case AppThemeMode.dark:
+        return l10n.themeModeDark;
+    }
+  }
+
+  String _localizedLayoutPrefLabel(AppLocalizations l10n, AppScreenLayoutPreference pref) {
+    switch (pref) {
+      case AppScreenLayoutPreference.auto:
+        return l10n.layoutPrefAutoTitle;
+      case AppScreenLayoutPreference.compactMobile:
+        return l10n.layoutPrefCompactTitle;
+      case AppScreenLayoutPreference.desktopTablet:
+        return l10n.layoutPrefDesktopTitle;
+    }
+  }
+
   void _selectSystem(AppDesignSystem system) {
     final l10n = context.l10n;
     setState(() {
@@ -84,7 +119,10 @@ class _SettingsViewState extends State<SettingsView> {
     final active = widget.session.activeDesignSystem(osName: defaultTargetPlatform.name);
     AppAccessibility.announce(
       context,
-      l10n.switchedDesignSystemAnnouncement(system.name, active.name),
+      l10n.switchedDesignSystemAnnouncement(
+        _localizedDesignSystemLabel(l10n, system),
+        _localizedDesignSystemLabel(l10n, active),
+      ),
     );
     widget.onThemeChanged?.call();
     _handleClose();
@@ -96,7 +134,10 @@ class _SettingsViewState extends State<SettingsView> {
       _currentThemeMode = mode;
     });
     widget.session.setThemeMode(mode: mode);
-    AppAccessibility.announce(context, l10n.themeModeChangedAnnouncement(mode.name));
+    AppAccessibility.announce(
+      context,
+      l10n.themeModeChangedAnnouncement(_localizedThemeModeLabel(l10n, mode)),
+    );
     widget.onThemeChanged?.call();
   }
 
@@ -154,7 +195,10 @@ class _SettingsViewState extends State<SettingsView> {
       _currentLayoutPref = pref;
     });
     widget.session.setScreenLayoutPreference(pref: pref);
-    AppAccessibility.announce(context, l10n.screenLayoutUpdatedAnnouncement(pref.name));
+    AppAccessibility.announce(
+      context,
+      l10n.screenLayoutUpdatedAnnouncement(_localizedLayoutPrefLabel(l10n, pref)),
+    );
     widget.onThemeChanged?.call();
   }
 
@@ -661,7 +705,6 @@ class _SettingsViewState extends State<SettingsView> {
       key: key,
       selected: isSelected,
       button: true,
-      onTap: () => _selectSystem(system),
       label: l10n.optionWithSubtitleSemantic(
         title,
         subtitle,
@@ -813,7 +856,7 @@ class _SettingsViewState extends State<SettingsView> {
                     child: LinearProgressIndicator(
                       value: quota.ratio,
                       backgroundColor: cupertino.CupertinoColors.systemGrey5.resolveFrom(context),
-                      valueColor: const AlwaysStoppedAnimation<Color>(cupertino.CupertinoColors.systemBlue),
+                      valueColor: AlwaysStoppedAnimation<Color>(theme.colorScheme.primary),
                     ),
                   ),
                 ),
@@ -962,8 +1005,8 @@ class _SettingsViewState extends State<SettingsView> {
                   child: LinearProgressIndicator(
                     value: quota.ratio,
                     minHeight: 8,
-                    backgroundColor: Colors.grey.shade200,
-                    color: Colors.blueAccent,
+                    backgroundColor: theme.colorScheme.surfaceContainerHighest,
+                    color: theme.colorScheme.primary,
                   ),
                 ),
                 if (hasMonthlyQuota || hasPendingUploads) ...[

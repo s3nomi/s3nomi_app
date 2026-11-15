@@ -44,12 +44,26 @@
     * https://docs.flutter.dev/platform-integration/web/initialization
   -->
   <script>
-    if (window.crossOriginIsolated || !navigator.serviceWorker) {
-      const s = document.createElement('script');
-      s.src = 'flutter_bootstrap.js';
-      s.async = true;
-      document.body.appendChild(s);
-    }
+    (function () {
+      let booted = false;
+      function loadFlutterBootstrap() {
+        if (booted) return;
+        booted = true;
+        const s = document.createElement('script');
+        s.src = 'flutter_bootstrap.js';
+        s.async = true;
+        document.body.appendChild(s);
+      }
+      if (
+        window.crossOriginIsolated ||
+        !navigator.serviceWorker ||
+        navigator.serviceWorker.controller != null
+      ) {
+        loadFlutterBootstrap();
+      } else {
+        setTimeout(loadFlutterBootstrap, 1500);
+      }
+    })();
   </script>
 </body>
 </html>

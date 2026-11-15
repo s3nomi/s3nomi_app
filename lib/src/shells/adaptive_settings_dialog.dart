@@ -21,11 +21,19 @@ Future<void> showAdaptiveSettingsSheet({
   final l10n = context.l10n;
   final width = MediaQuery.of(context).size.width;
   final isLarge = width >= 720;
+  final initialThemeMode = session.getThemeMode();
+  final initialColorPreset = session.getColorPreset();
 
   ThemeData resolveDialogTheme(BuildContext ctx) {
     final presetDetails = getPresetDetails(preset: session.getColorPreset());
     final brightness = ThemeColors.resolveBrightness(ctx, session.getThemeMode());
     return ThemeColors.buildMaterialTheme(presetDetails, brightness);
+  }
+
+  Color resolveSurfaceColor(ThemeData dialogTheme) {
+    final unchanged = session.getThemeMode() == initialThemeMode &&
+        session.getColorPreset() == initialColorPreset;
+    return unchanged ? backgroundColor : dialogTheme.scaffoldBackgroundColor;
   }
 
   try {
@@ -38,15 +46,16 @@ Future<void> showAdaptiveSettingsSheet({
         transitionDuration: const Duration(milliseconds: 250),
         pageBuilder: (dialogCtx, anim1, anim2) {
           final dialogTheme = resolveDialogTheme(dialogCtx);
+          final mediaWidth = MediaQuery.sizeOf(dialogCtx).width;
           return Theme(
             data: dialogTheme,
             child: Align(
               alignment: Alignment.centerRight,
               child: Material(
-                color: dialogTheme.scaffoldBackgroundColor,
+                color: resolveSurfaceColor(dialogTheme),
                 elevation: 16,
                 child: SizedBox(
-                  width: 440,
+                  width: mediaWidth < 440.0 ? mediaWidth : 440.0,
                   height: double.infinity,
                   child: SettingsView(
                     session: session,
@@ -80,7 +89,7 @@ Future<void> showAdaptiveSettingsSheet({
             child: Container(
               height: MediaQuery.of(modalCtx).size.height * 0.85,
               decoration: BoxDecoration(
-                color: dialogTheme.scaffoldBackgroundColor,
+                color: resolveSurfaceColor(dialogTheme),
                 borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
               ),
               child: Material(
@@ -102,14 +111,17 @@ Future<void> showAdaptiveSettingsSheet({
         context: context,
         builder: (dialogCtx) {
           final dialogTheme = resolveDialogTheme(dialogCtx);
+          final mediaSize = MediaQuery.sizeOf(dialogCtx);
+          final dialogWidth = (mediaSize.width - 32.0).clamp(240.0, 540.0);
+          final dialogHeight = (mediaSize.height - 48.0).clamp(240.0, 520.0);
           return Theme(
             data: dialogTheme,
             child: fluent.ContentDialog(
               content: SizedBox(
-                width: 540,
-                height: 520,
+                width: dialogWidth,
+                height: dialogHeight,
                 child: Material(
-                  type: MaterialType.transparency,
+                  color: resolveSurfaceColor(dialogTheme),
                   child: SettingsView(
                     session: session,
                     showHeader: true,
@@ -135,7 +147,7 @@ Future<void> showAdaptiveSettingsSheet({
             child: Container(
               height: MediaQuery.of(sheetContext).size.height * 0.85,
               decoration: BoxDecoration(
-                color: dialogTheme.scaffoldBackgroundColor,
+                color: resolveSurfaceColor(dialogTheme),
                 borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
               ),
               child: SettingsView(

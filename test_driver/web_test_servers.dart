@@ -66,6 +66,23 @@ String _xmlEscape(String input) {
       .replaceAll("'", '&apos;');
 }
 
+String _canonicalizeQuery(String rawQuery) {
+  if (rawQuery.isEmpty) return '';
+  final parts = rawQuery.split('&').where((p) => p.isNotEmpty).toList();
+  parts.sort((a, b) {
+    final eqA = a.indexOf('=');
+    final eqB = b.indexOf('=');
+    final kA = eqA >= 0 ? a.substring(0, eqA) : a;
+    final kB = eqB >= 0 ? b.substring(0, eqB) : b;
+    final cmp = kA.compareTo(kB);
+    if (cmp != 0) return cmp;
+    final vA = eqA >= 0 ? a.substring(eqA + 1) : '';
+    final vB = eqB >= 0 ? b.substring(eqB + 1) : '';
+    return vA.compareTo(vB);
+  });
+  return parts.join('&');
+}
+
 _SigV4Status _verifySigV4({
   required HttpRequest req,
   required Uint8List bodyBytes,
@@ -96,7 +113,7 @@ _SigV4Status _verifySigV4({
 
   final method = req.method.toUpperCase();
   final canonicalUri = req.uri.path.isEmpty ? '/' : req.uri.path;
-  final canonicalQuery = req.uri.query;
+  final canonicalQuery = _canonicalizeQuery(req.uri.query);
 
   final signedHeaderNames = signedHeadersRaw.split(';');
   final canonicalHeadersBuf = StringBuffer();
@@ -150,6 +167,7 @@ Future<HttpServer?> _startMockS3ServerOnPort(
   int port, {
   Set<String> initialPersistentBuckets = const <String>{},
   bool verifySigV4 = true,
+  bool autoCommitSpooledOnManifest = false,
 }) async {
   HttpServer server;
   try {
@@ -161,6 +179,7 @@ Future<HttpServer?> _startMockS3ServerOnPort(
   final buckets = <String, Map<String, _StoredObject>>{};
   final persistentBuckets = <String>{...initialPersistentBuckets};
   final credentials = _defaultCredentials();
+  int putDelayMs = 0;
   final knownTenants = <String>{
     'test-tenant',
     'driver-tenant',
@@ -169,6 +188,7 @@ Future<HttpServer?> _startMockS3ServerOnPort(
   };
 
   void resetState() {
+    putDelayMs = 0;
     buckets.clear();
     for (final b in persistentBuckets) {
       buckets[b] = <String, _StoredObject>{};
@@ -213,6 +233,8 @@ Future<HttpServer?> _startMockS3ServerOnPort(
             : const <String, dynamic>{};
         if (action == 'reset') {
           resetState();
+        } else if (action == 'set_put_delay') {
+          putDelayMs = ((payload['delayMs'] as num?)?.toInt() ?? 0).clamp(0, 10000);
         } else if (action == 'register_key') {
           final ak = (payload['accessKey'] as String? ?? '').trim();
           final sk = (payload['secretKey'] as String? ?? '').trim();
@@ -352,6 +374,24 @@ Future<HttpServer?> _startMockS3ServerOnPort(
           await req.response.close();
           return;
         }
+        if (autoCommitSpooledOnManifest) {
+          for (final entry in bucketMap.entries.toList()) {
+            final existing = entry.value;
+            if (existing.dataMap.isEmpty || existing.dataMap == 'spooled') {
+              final committedDm = 'autonomi://${jsonEncode({
+                'chunks': ['8f9d2a7b4c1e6f03a5d8e2b9c4f1a0e7d6c5b4a39281706f5e4d3c2b1a09f8e7'],
+                'bucket': bucket,
+                'key': existing.key,
+              })}';
+              bucketMap[entry.key] = _StoredObject(
+                key: existing.key,
+                bytes: existing.bytes,
+                size: existing.size,
+                dataMap: committedDm,
+              );
+            }
+          }
+        }
         final list = bucketMap.values.map((o) {
           final rawDm = (o.dataMap.isEmpty || o.dataMap == 'spooled')
               ? ''
@@ -433,11 +473,18 @@ Future<HttpServer?> _startMockS3ServerOnPort(
       }
 
       if (req.method == 'PUT' && key.isNotEmpty) {
+        if (putDelayMs > 0) {
+          await Future<void>.delayed(Duration(milliseconds: putDelayMs));
+        }
         final isSync = req.headers.value('x-s3nomi-sync') == 'true' ||
             req.headers.value('x-amz-meta-sync') == 'true' ||
             req.uri.queryParameters['sync'] == 'true';
         final dataMap = isSync
-            ? 'autonomi://{"chunks":["8f9d2a7b4c1e6f03a5d8e2b9c4f1a0e7d6c5b4a39281706f5e4d3c2b1a09f8e7"],"bucket":"$bucket","key":"$key"}'
+            ? 'autonomi://${jsonEncode({
+                'chunks': ['8f9d2a7b4c1e6f03a5d8e2b9c4f1a0e7d6c5b4a39281706f5e4d3c2b1a09f8e7'],
+                'bucket': bucket,
+                'key': key,
+              })}'
             : 'spooled';
         buckets.putIfAbsent(bucket, () => <String, _StoredObject>{})[key] =
             _StoredObject(
@@ -761,7 +808,8 @@ Future<WebTestServersHandle> startWebTestServers() async {
   final s4 = await _startMockS3ServerOnPort(
     9000,
     initialPersistentBuckets: const <String>{'zero-knowledge-vault'},
-    verifySigV4: false,
+    verifySigV4: true,
+    autoCommitSpooledOnManifest: true,
   );
   if (s4 != null) servers.add(s4);
   return WebTestServersHandle(servers);

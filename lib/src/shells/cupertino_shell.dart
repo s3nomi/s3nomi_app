@@ -86,21 +86,31 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
                   navigationBar: CupertinoNavigationBar(
                     middle: Semantics(
                       header: true,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const S3nomiSnakeIcon(key: Key('appbar_snake_icon'), size: 24),
-                          const SizedBox(width: 8),
-                          Flexible(
-                            child: Text(
-                              l10n.appBarTitle,
-                              overflow: TextOverflow.ellipsis,
-                              maxLines: 1,
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          _buildBucketPicker(homeContext),
-                        ],
+                      child: LayoutBuilder(
+                        builder: (middleCtx, middleConstraints) {
+                          final availWidth = middleConstraints.maxWidth.isFinite
+                              ? middleConstraints.maxWidth
+                              : screenWidth;
+                          return Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const S3nomiSnakeIcon(key: Key('appbar_snake_icon'), size: 24),
+                              SizedBox(width: isDesktop ? 8 : 4),
+                              Flexible(
+                                child: Text(
+                                  l10n.appBarTitle,
+                                  overflow: TextOverflow.ellipsis,
+                                  maxLines: 1,
+                                ),
+                              ),
+                              SizedBox(width: isDesktop ? 12 : 4),
+                              Flexible(
+                                flex: 0,
+                                child: _buildBucketPicker(homeContext, availWidth),
+                              ),
+                            ],
+                          );
+                        },
                       ),
                     ),
                     trailing: Row(
@@ -282,82 +292,104 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
     );
   }
 
-  Widget _buildBucketPicker(BuildContext homeContext) {
+  Widget _buildBucketPicker(BuildContext homeContext, [double? availableWidth]) {
     final l10n = homeContext.l10n;
     final buckets = widget.session.listBuckets();
     if (buckets.isEmpty) return const SizedBox.shrink();
     final selected = resolveSelectedBucket(buckets);
     final textColor = CupertinoTheme.of(homeContext).textTheme.textStyle.color;
+    final screenWidth = MediaQuery.sizeOf(homeContext).width;
+    final effectiveWidth = availableWidth != null && availableWidth < screenWidth - 110
+        ? availableWidth
+        : screenWidth - 110;
+    final fixedChrome = 150.0 + (buckets.length > 1 ? 52.0 : 0.0);
+    final maxLabelWidth = (effectiveWidth - fixedChrome).clamp(32.0, 200.0);
 
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Semantics(
-          button: true,
-          label: selected,
-          child: CupertinoButton(
-            key: const Key('dropdown_bucket'),
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            minimumSize: const Size(48, 48),
-            onPressed: () {
-              showCupertinoModalPopup<String>(
-                context: homeContext,
-                builder: (popupCtx) => CupertinoActionSheet(
-                  actions: buckets.map((b) {
-                    return CupertinoActionSheetAction(
-                      onPressed: () => Navigator.of(popupCtx).pop(b),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          const Icon(
-                            CupertinoIcons.folder,
-                            size: 16,
-                            color: CupertinoColors.activeBlue,
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            b,
-                            style: TextStyle(
-                              fontWeight: b == selected ? FontWeight.bold : FontWeight.normal,
+        Flexible(
+          child: Semantics(
+            button: true,
+            label: l10n.bucketSelectorSemantic(selected),
+            child: CupertinoButton(
+              key: const Key('dropdown_bucket'),
+              focusNode: bucketDropdownFocusNode,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              minimumSize: const Size(48, 48),
+              onPressed: () {
+                showCupertinoModalPopup<String>(
+                  context: homeContext,
+                  builder: (popupCtx) => CupertinoActionSheet(
+                    actions: buckets.map((b) {
+                      return CupertinoActionSheetAction(
+                        onPressed: () => Navigator.of(popupCtx).pop(b),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            const Icon(
+                              CupertinoIcons.folder,
+                              size: 16,
+                              color: CupertinoColors.activeBlue,
                             ),
-                          ),
-                        ],
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                b,
+                                overflow: TextOverflow.ellipsis,
+                                maxLines: 1,
+                                style: TextStyle(
+                                  fontWeight: b == selected ? FontWeight.bold : FontWeight.normal,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    }).toList(),
+                    cancelButton: CupertinoActionSheetAction(
+                      isDefaultAction: true,
+                      onPressed: () => Navigator.of(popupCtx).pop(),
+                      child: Text(l10n.cancelUpper),
+                    ),
+                  ),
+                ).then((val) {
+                  if (val != null && homeContext.mounted) {
+                    selectBucketFromShell(homeContext, val);
+                  }
+                }).whenComplete(() {
+                  if (mounted) {
+                    AppAccessibility.restoreFocus(bucketDropdownFocusNode);
+                  }
+                });
+              },
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(CupertinoIcons.folder, size: 16, color: CupertinoColors.activeBlue),
+                  const SizedBox(width: 6),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: maxLabelWidth),
+                    child: Text(
+                      selected,
+                      overflow: TextOverflow.ellipsis,
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13,
+                        color: textColor,
                       ),
-                    );
-                  }).toList(),
-                  cancelButton: CupertinoActionSheetAction(
-                    isDefaultAction: true,
-                    onPressed: () => Navigator.of(popupCtx).pop(),
-                    child: Text(l10n.cancelUpper),
+                    ),
                   ),
-                ),
-              ).then((val) {
-                if (val != null && homeContext.mounted) {
-                  selectBucketFromShell(homeContext, val);
-                }
-              });
-            },
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(CupertinoIcons.folder, size: 16, color: CupertinoColors.activeBlue),
-                const SizedBox(width: 6),
-                Text(
-                  selected,
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 13,
-                    color: textColor,
+                  const SizedBox(width: 4),
+                  Icon(
+                    CupertinoIcons.chevron_down,
+                    size: 12,
+                    color: CupertinoColors.secondaryLabel.resolveFrom(homeContext),
                   ),
-                ),
-                const SizedBox(width: 4),
-                Icon(
-                  CupertinoIcons.chevron_down,
-                  size: 12,
-                  color: CupertinoColors.secondaryLabel.resolveFrom(homeContext),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),

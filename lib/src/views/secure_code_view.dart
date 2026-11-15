@@ -555,7 +555,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     } catch (e) {
       _isLoading = false;
       _vaultListLoadError = e;
-      _errorMessage = 'Failed to load vault files: $e';
+      _errorMessage = '$e';
     }
   }
 
@@ -1060,7 +1060,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
   }) {
     final l10n = context.l10n;
     return Container(
-      height: 48,
+      constraints: const BoxConstraints(minHeight: 48),
       padding: const EdgeInsets.symmetric(horizontal: 8),
       decoration: BoxDecoration(
         color: barBg,
@@ -1113,6 +1113,8 @@ class _SecureCodeViewState extends State<SecureCodeView> {
               excludeSemantics: true,
               child: Text(
                 widget.customTitle ?? 's3nomi',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w600,
@@ -1135,7 +1137,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
   }) {
     final l10n = context.l10n;
     return Container(
-      height: 48,
+      constraints: const BoxConstraints(minHeight: 48),
       padding: const EdgeInsets.symmetric(horizontal: 12),
       decoration: BoxDecoration(
         color: barBg,
@@ -1162,17 +1164,21 @@ class _SecureCodeViewState extends State<SecureCodeView> {
           else
             Icon(fluent.FluentIcons.security_group, size: 16, color: theme.colorScheme.primary),
           const SizedBox(width: 10),
-          Semantics(
-            header: true,
-            label: widget.customTitle ?? 's3nomi',
-            excludeSemantics: true,
-            child: Text(
-              widget.customTitle ?? 's3nomi',
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-                fontFamily: 'Segoe UI',
-                color: textColor,
+          Flexible(
+            child: Semantics(
+              header: true,
+              label: widget.customTitle ?? 's3nomi',
+              excludeSemantics: true,
+              child: Text(
+                widget.customTitle ?? 's3nomi',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  fontFamily: 'Segoe UI',
+                  color: textColor,
+                ),
               ),
             ),
           ),
@@ -1274,6 +1280,43 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     );
   }
 
+  void _jumpActivePaneToLine({required bool toEnd, required Size fallbackSize}) {
+    if (!_isS3ObjectPreview &&
+        _activePaneIndex > 0 &&
+        _activePaneIndex <= _extraPanes.length) {
+      final extraIdx = _activePaneIndex - 1;
+      final pane = _extraPanes[extraIdx];
+      final frame = pane.currentFrame;
+      if (frame == null) return;
+      final totalLines = frame.totalLines.toInt();
+      final visibleLines = frame.visibleLines.toInt();
+      final maxOffset = (totalLines - visibleLines + 1).clamp(0, totalLines);
+      final targetOffset = toEnd ? maxOffset : 0;
+      if (targetOffset == pane.lineOffset) return;
+      pane.lineOffset = targetOffset;
+      pane.scrollPixelCarry = 0.0;
+      _sessionState.rememberedScrollOffsets[pane.filePath] = targetOffset;
+      _renderExtraPane(extraIdx, newOffset: targetOffset, size: pane.lastSize ?? fallbackSize);
+    } else {
+      if (_currentFrame == null) return;
+      final totalLines = _currentFrame!.totalLines.toInt();
+      final visibleLines = _currentFrame!.visibleLines.toInt();
+      final maxOffset = (totalLines - visibleLines + 1).clamp(0, totalLines);
+      final targetOffset = toEnd ? maxOffset : 0;
+      if (targetOffset == _lineOffset) return;
+      _lineOffset = targetOffset;
+      _scrollPixelCarry = 0.0;
+      if (_isS3ObjectPreview) {
+        _sessionState.rememberedScrollOffsets[
+          _s3ScrollOffsetKey(_s3PreviewBucket, _selectedFilePath)
+        ] = targetOffset;
+      } else {
+        _sessionState.rememberedScrollOffsets[_selectedFilePath] = targetOffset;
+      }
+      _renderCurrentViewport(newOffset: targetOffset, size: _lastSize ?? fallbackSize);
+    }
+  }
+
   KeyEventResult _handleKeyEvent(KeyEvent event, Size fallbackSize) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
@@ -1297,6 +1340,57 @@ class _SecureCodeViewState extends State<SecureCodeView> {
             event.logicalKey == LogicalKeyboardKey.numpad0)) {
       _resetZoom();
       return KeyEventResult.handled;
+    }
+
+    if (event.logicalKey == LogicalKeyboardKey.home) {
+      _jumpActivePaneToLine(toEnd: false, fallbackSize: fallbackSize);
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.end) {
+      _jumpActivePaneToLine(toEnd: true, fallbackSize: fallbackSize);
+      return KeyEventResult.handled;
+    }
+
+    if (!_isS3ObjectPreview && _extraPanes.isNotEmpty) {
+      final totalPanes = 1 + _extraPanes.length;
+      if (event.logicalKey == LogicalKeyboardKey.arrowLeft ||
+          event.logicalKey == LogicalKeyboardKey.bracketLeft) {
+        setState(() {
+          _activePaneIndex = (_activePaneIndex - 1 + totalPanes) % totalPanes;
+        });
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.arrowRight ||
+          event.logicalKey == LogicalKeyboardKey.bracketRight) {
+        setState(() {
+          _activePaneIndex = (_activePaneIndex + 1) % totalPanes;
+        });
+        return KeyEventResult.handled;
+      }
+      if (isCtrlOrMeta &&
+          (event.logicalKey == LogicalKeyboardKey.digit1 ||
+              event.logicalKey == LogicalKeyboardKey.numpad1)) {
+        if (_activePaneIndex != 0) {
+          setState(() => _activePaneIndex = 0);
+        }
+        return KeyEventResult.handled;
+      }
+      if (isCtrlOrMeta &&
+          (event.logicalKey == LogicalKeyboardKey.digit2 ||
+              event.logicalKey == LogicalKeyboardKey.numpad2)) {
+        if (totalPanes >= 2 && _activePaneIndex != 1) {
+          setState(() => _activePaneIndex = 1);
+        }
+        return KeyEventResult.handled;
+      }
+      if (isCtrlOrMeta &&
+          (event.logicalKey == LogicalKeyboardKey.digit3 ||
+              event.logicalKey == LogicalKeyboardKey.numpad3)) {
+        if (totalPanes >= 3 && _activePaneIndex != 2) {
+          setState(() => _activePaneIndex = 2);
+        }
+        return KeyEventResult.handled;
+      }
     }
 
     double? scrollDelta;
@@ -1370,20 +1464,29 @@ class _SecureCodeViewState extends State<SecureCodeView> {
               ),
               const SizedBox(height: 16),
               if (isCupertino)
-                cupertino.CupertinoButton.filled(
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-                  onPressed: () => _renderCurrentViewport(size: paneSize),
-                  child: Text(context.l10n.retryRenderButton, style: const TextStyle(fontFamily: '.SF Pro Text')),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                  child: cupertino.CupertinoButton.filled(
+                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+                    onPressed: () => _renderCurrentViewport(size: paneSize),
+                    child: Text(context.l10n.retryRenderButton, style: const TextStyle(fontFamily: '.SF Pro Text')),
+                  ),
                 )
               else if (isFluent)
-                fluent.FilledButton(
-                  onPressed: () => _renderCurrentViewport(size: paneSize),
-                  child: Text(context.l10n.retryRenderButton, style: const TextStyle(fontFamily: 'Segoe UI')),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                  child: fluent.FilledButton(
+                    onPressed: () => _renderCurrentViewport(size: paneSize),
+                    child: Text(context.l10n.retryRenderButton, style: const TextStyle(fontFamily: 'Segoe UI')),
+                  ),
                 )
               else
-                ElevatedButton(
-                  onPressed: () => _renderCurrentViewport(size: paneSize),
-                  child: Text(context.l10n.retryRenderButton),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                  child: ElevatedButton(
+                    onPressed: () => _renderCurrentViewport(size: paneSize),
+                    child: Text(context.l10n.retryRenderButton),
+                  ),
                 ),
             ],
           ),
@@ -1602,47 +1705,59 @@ class _SecureCodeViewState extends State<SecureCodeView> {
               ),
               const SizedBox(width: 6),
               Expanded(
-                child: DropdownButtonHideUnderline(
-                  child: DropdownButton<String>(
-                    key: Key('vault_file_dropdown_$paneNumber'),
-                    value: _vaultFiles.any((f) => f.path == pane.filePath)
-                        ? pane.filePath
-                        : (_vaultFiles.isNotEmpty ? _vaultFiles.first.path : null),
-                    isDense: true,
-                    isExpanded: true,
-                    dropdownColor: barBg,
-                    style: TextStyle(color: textColor, fontSize: 12, fontFamily: fontName),
-                    icon: Icon(
-                      isCupertino
-                          ? cupertino.CupertinoIcons.chevron_down
-                          : (isFluent ? fluent.FluentIcons.chevron_down : Icons.arrow_drop_down),
-                      size: isCupertino || isFluent ? 11 : 18,
-                      color: subtextColor,
-                    ),
-                    onChanged: (val) {
-                      if (val != null) _onSelectExtraPaneFile(extraIndex, val);
-                    },
-                    items: _vaultFiles.map((f) {
-                      return DropdownMenuItem<String>(
-                        value: f.path,
-                        child: Text(
-                          f.path,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: textColor, fontSize: 12, fontFamily: fontName),
+                child: Semantics(
+                  button: true,
+                  label: context.l10n.vaultFileSelectorSemantic(pane.filePath),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<String>(
+                        key: Key('vault_file_dropdown_$paneNumber'),
+                        value: _vaultFiles.any((f) => f.path == pane.filePath)
+                            ? pane.filePath
+                            : (_vaultFiles.isNotEmpty ? _vaultFiles.first.path : null),
+                        isExpanded: true,
+                        dropdownColor: barBg,
+                        style: TextStyle(color: textColor, fontSize: 12, fontFamily: fontName),
+                        icon: Icon(
+                          isCupertino
+                              ? cupertino.CupertinoIcons.chevron_down
+                              : (isFluent ? fluent.FluentIcons.chevron_down : Icons.arrow_drop_down),
+                          size: isCupertino || isFluent ? 11 : 18,
+                          color: subtextColor,
                         ),
-                      );
-                    }).toList(),
+                        onChanged: (val) {
+                          if (val != null) _onSelectExtraPaneFile(extraIndex, val);
+                        },
+                        items: _vaultFiles.map((f) {
+                          return DropdownMenuItem<String>(
+                            value: f.path,
+                            child: Text(
+                              f.path,
+                              overflow: TextOverflow.ellipsis,
+                              maxLines: 1,
+                              style: TextStyle(color: textColor, fontSize: 12, fontFamily: fontName),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ),
                   ),
                 ),
               ),
               const SizedBox(width: 6),
-              Text(
-                'L$displayLine/$totalLinesStr',
-                key: Key('drm_pane_line_label_$paneNumber'),
-                style: TextStyle(
-                  color: secondaryTextColor,
-                  fontSize: 11,
-                  fontFamily: monoFont,
+              Flexible(
+                flex: 0,
+                child: Text(
+                  context.l10n.drmCompactLinePosition(displayLine, totalLinesStr),
+                  key: Key('drm_pane_line_label_$paneNumber'),
+                  overflow: TextOverflow.ellipsis,
+                  maxLines: 1,
+                  style: TextStyle(
+                    color: secondaryTextColor,
+                    fontSize: 11,
+                    fontFamily: monoFont,
+                  ),
                 ),
               ),
               const SizedBox(width: 4),
@@ -1655,14 +1770,17 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                     key: Key('btn_drm_close_pane_$paneNumber'),
                     borderRadius: BorderRadius.circular(4),
                     onTap: () => _removeSplitPaneAt(extraIndex),
-                    child: Padding(
-                      padding: const EdgeInsets.all(3.0),
-                      child: Icon(
-                        isCupertino
-                            ? cupertino.CupertinoIcons.xmark
-                            : (isFluent ? fluent.FluentIcons.chrome_close : Icons.close),
-                        size: 13,
-                        color: subtextColor,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                      child: Center(
+                        widthFactor: 1.0,
+                        child: Icon(
+                          isCupertino
+                              ? cupertino.CupertinoIcons.xmark
+                              : (isFluent ? fluent.FluentIcons.chrome_close : Icons.close),
+                          size: 13,
+                          color: subtextColor,
+                        ),
                       ),
                     ),
                   ),
@@ -1718,17 +1836,58 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                           ),
                         ),
                         const SizedBox(height: 12),
-                        ElevatedButton(
-                          key: Key('btn_drm_retry_pane_$paneNumber'),
-                          onPressed: () {
-                            setState(() {
-                              pane.isLoading = true;
-                              pane.errorMessage = null;
-                            });
-                            _renderExtraPane(extraIndex, size: paneSize);
-                          },
-                          child: Text(context.l10n.retryRenderButton),
-                        ),
+                        if (isCupertino)
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                            child: cupertino.CupertinoButton.filled(
+                              key: Key('btn_drm_retry_pane_$paneNumber'),
+                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                              onPressed: () {
+                                setState(() {
+                                  pane.isLoading = true;
+                                  pane.errorMessage = null;
+                                });
+                                _renderExtraPane(extraIndex, size: paneSize);
+                              },
+                              child: Text(
+                                context.l10n.retryRenderButton,
+                                style: const TextStyle(fontFamily: '.SF Pro Text'),
+                              ),
+                            ),
+                          )
+                        else if (isFluent)
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                            child: fluent.FilledButton(
+                              key: Key('btn_drm_retry_pane_$paneNumber'),
+                              onPressed: () {
+                                setState(() {
+                                  pane.isLoading = true;
+                                  pane.errorMessage = null;
+                                });
+                                _renderExtraPane(extraIndex, size: paneSize);
+                              },
+                              child: Text(
+                                context.l10n.retryRenderButton,
+                                style: const TextStyle(fontFamily: 'Segoe UI'),
+                              ),
+                            ),
+                          )
+                        else
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                            child: ElevatedButton(
+                              key: Key('btn_drm_retry_pane_$paneNumber'),
+                              onPressed: () {
+                                setState(() {
+                                  pane.isLoading = true;
+                                  pane.errorMessage = null;
+                                });
+                                _renderExtraPane(extraIndex, size: paneSize);
+                              },
+                              child: Text(context.l10n.retryRenderButton),
+                            ),
+                          ),
                       ],
                     ),
                   ),
@@ -1884,84 +2043,119 @@ class _SecureCodeViewState extends State<SecureCodeView> {
             ? (isDark ? const Color(0x1F2B2B2B) : const Color(0x0A000000))
             : Colors.transparent);
     final fontName = isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null);
+    final selectedValue = _vaultFiles.any((f) => f.path == _selectedFilePath)
+        ? _selectedFilePath
+        : (_vaultFiles.isNotEmpty ? _vaultFiles.first.path : null);
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       decoration: BoxDecoration(
         color: barBg,
         border: Border(bottom: BorderSide(color: isCupertino ? borderColor.withAlpha(128) : borderColor)),
       ),
-      child: Row(
-        children: [
-          Icon(
-            isCupertino
-                ? cupertino.CupertinoIcons.doc_text
-                : (isFluent ? fluent.FluentIcons.code : Icons.source),
-            size: isFluent ? 16 : 18,
-            color: primaryColor,
-          ),
-          const SizedBox(width: 8),
-          Text(
-            context.l10n.sourceVaultLabel,
-            style: TextStyle(
-              color: textColor,
-              fontSize: 13,
-              fontWeight: FontWeight.bold,
-              fontFamily: fontName,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-            decoration: BoxDecoration(
-              color: pillBg,
-              borderRadius: borderRadius,
-              border: Border.all(color: isCupertino ? borderColor.withAlpha(150) : borderColor),
-            ),
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<String>(
-                key: const Key('vault_file_dropdown'),
-                value: _vaultFiles.any((f) => f.path == _selectedFilePath)
-                    ? _selectedFilePath
-                    : (_vaultFiles.isNotEmpty ? _vaultFiles.first.path : null),
-                isDense: true,
-                dropdownColor: barBg,
-                style: TextStyle(color: textColor, fontSize: 13, fontFamily: fontName),
-                icon: Icon(
-                  isCupertino
-                      ? cupertino.CupertinoIcons.chevron_down
-                      : (isFluent ? fluent.FluentIcons.chevron_down : Icons.arrow_drop_down),
-                  size: isCupertino ? 12 : (isFluent ? 12 : 24),
-                  color: subtextColor,
-                ),
-                onChanged: (val) {
-                  if (val != null) _onSelectFile(val);
-                },
-                items: _vaultFiles.map((f) {
-                  return DropdownMenuItem<String>(
-                    value: f.path,
-                    child: Text(
-                      f.path,
-                      style: TextStyle(color: textColor, fontSize: 13, fontFamily: fontName),
+      child: LayoutBuilder(
+        builder: (barCtx, barConstraints) {
+          final maxBarWidth = barConstraints.maxWidth.isFinite
+              ? barConstraints.maxWidth
+              : MediaQuery.sizeOf(barCtx).width;
+          final maxFileLabelWidth = (maxBarWidth * 0.35).clamp(72.0, 260.0);
+          return Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 6,
+            children: [
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: maxBarWidth),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      isCupertino
+                          ? cupertino.CupertinoIcons.doc_text
+                          : (isFluent ? fluent.FluentIcons.code : Icons.source),
+                      size: isFluent ? 16 : 18,
+                      color: primaryColor,
                     ),
-                  );
-                }).toList(),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        context.l10n.sourceVaultLabel,
+                        overflow: TextOverflow.ellipsis,
+                        maxLines: 1,
+                        style: TextStyle(
+                          color: textColor,
+                          fontSize: 13,
+                          fontWeight: FontWeight.bold,
+                          fontFamily: fontName,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Flexible(
+                      child: Semantics(
+                        button: true,
+                        label: context.l10n.vaultFileSelectorSemantic(selectedValue ?? _selectedFilePath),
+                        child: Container(
+                          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: pillBg,
+                            borderRadius: borderRadius,
+                            border: Border.all(color: isCupertino ? borderColor.withAlpha(150) : borderColor),
+                          ),
+                          child: DropdownButtonHideUnderline(
+                            child: DropdownButton<String>(
+                              key: const Key('vault_file_dropdown'),
+                              value: selectedValue,
+                              dropdownColor: barBg,
+                              style: TextStyle(color: textColor, fontSize: 13, fontFamily: fontName),
+                              icon: Icon(
+                                isCupertino
+                                    ? cupertino.CupertinoIcons.chevron_down
+                                    : (isFluent ? fluent.FluentIcons.chevron_down : Icons.arrow_drop_down),
+                                size: isCupertino ? 12 : (isFluent ? 12 : 24),
+                                color: subtextColor,
+                              ),
+                              onChanged: (val) {
+                                if (val != null) _onSelectFile(val);
+                              },
+                              items: _vaultFiles.map((f) {
+                                return DropdownMenuItem<String>(
+                                  value: f.path,
+                                  child: ConstrainedBox(
+                                    constraints: BoxConstraints(maxWidth: maxFileLabelWidth),
+                                    child: Text(
+                                      f.path,
+                                      overflow: TextOverflow.ellipsis,
+                                      maxLines: 1,
+                                      style: TextStyle(color: textColor, fontSize: 13, fontFamily: fontName),
+                                    ),
+                                  ),
+                                );
+                              }).toList(),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-          ),
-          const Spacer(),
-          _buildZoomAndSplitControls(
-            pillBg: pillBg,
-            borderRadius: borderRadius,
-            borderColor: borderColor,
-            textColor: textColor,
-            subtextColor: subtextColor,
-            primaryColor: primaryColor,
-            isCupertino: isCupertino,
-            isFluent: isFluent,
-            showSplitControls: true,
-          ),
-        ],
+              _buildZoomAndSplitControls(
+                pillBg: pillBg,
+                borderRadius: borderRadius,
+                borderColor: borderColor,
+                textColor: textColor,
+                subtextColor: subtextColor,
+                primaryColor: primaryColor,
+                isCupertino: isCupertino,
+                isFluent: isFluent,
+                showSplitControls: true,
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -1985,12 +2179,14 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     final canSplitMore = totalPanes < _maxSplitPanes && _vaultFiles.isNotEmpty;
     final canUnsplit = _extraPanes.isNotEmpty;
 
-    return Row(
-      mainAxisSize: MainAxisSize.min,
+    return Wrap(
+      spacing: 8,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         // Zoom controls pill
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+          padding: const EdgeInsets.symmetric(horizontal: 2),
           decoration: BoxDecoration(
             color: pillBg,
             borderRadius: borderRadius,
@@ -2009,14 +2205,17 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                     key: const Key('btn_drm_zoom_out'),
                     borderRadius: BorderRadius.circular(4),
                     onTap: canZoomOut ? () => _adjustZoom(-1) : null,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                      child: Icon(
-                        isCupertino
-                            ? cupertino.CupertinoIcons.zoom_out
-                            : (isFluent ? fluent.FluentIcons.remove : Icons.zoom_out),
-                        size: 15,
-                        color: canZoomOut ? textColor : subtextColor.withAlpha(100),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                      child: Center(
+                        widthFactor: 1.0,
+                        child: Icon(
+                          isCupertino
+                              ? cupertino.CupertinoIcons.zoom_out
+                              : (isFluent ? fluent.FluentIcons.remove : Icons.zoom_out),
+                          size: 15,
+                          color: canZoomOut ? textColor : subtextColor.withAlpha(100),
+                        ),
                       ),
                     ),
                   ),
@@ -2031,16 +2230,22 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                     key: const Key('btn_drm_zoom_reset'),
                     borderRadius: BorderRadius.circular(4),
                     onTap: _resetZoom,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                      child: Text(
-                        '$_zoomPercent%',
-                        key: const Key('drm_zoom_percentage_label'),
-                        style: TextStyle(
-                          color: textColor,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          fontFamily: monoFont,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                      child: Center(
+                        widthFactor: 1.0,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          child: Text(
+                            '$_zoomPercent%',
+                            key: const Key('drm_zoom_percentage_label'),
+                            style: TextStyle(
+                              color: textColor,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              fontFamily: monoFont,
+                            ),
+                          ),
                         ),
                       ),
                     ),
@@ -2057,14 +2262,17 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                     key: const Key('btn_drm_zoom_in'),
                     borderRadius: BorderRadius.circular(4),
                     onTap: canZoomIn ? () => _adjustZoom(1) : null,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                      child: Icon(
-                        isCupertino
-                            ? cupertino.CupertinoIcons.zoom_in
-                            : (isFluent ? fluent.FluentIcons.add : Icons.zoom_in),
-                        size: 15,
-                        color: canZoomIn ? textColor : subtextColor.withAlpha(100),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                      child: Center(
+                        widthFactor: 1.0,
+                        child: Icon(
+                          isCupertino
+                              ? cupertino.CupertinoIcons.zoom_in
+                              : (isFluent ? fluent.FluentIcons.add : Icons.zoom_in),
+                          size: 15,
+                          color: canZoomIn ? textColor : subtextColor.withAlpha(100),
+                        ),
                       ),
                     ),
                   ),
@@ -2073,10 +2281,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
             ],
           ),
         ),
-        if (showSplitControls) ...[
-          const SizedBox(width: 8),
+        if (showSplitControls)
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            padding: const EdgeInsets.symmetric(horizontal: 2),
             decoration: BoxDecoration(
               color: pillBg,
               borderRadius: borderRadius,
@@ -2095,14 +2302,17 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                       key: const Key('btn_drm_split_add'),
                       borderRadius: BorderRadius.circular(4),
                       onTap: canSplitMore ? _addSplitPane : null,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                        child: Icon(
-                          isCupertino
-                              ? cupertino.CupertinoIcons.rectangle_split_3x1
-                              : Icons.vertical_split,
-                          size: 15,
-                          color: canSplitMore ? primaryColor : subtextColor.withAlpha(100),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                        child: Center(
+                          widthFactor: 1.0,
+                          child: Icon(
+                            isCupertino
+                                ? cupertino.CupertinoIcons.rectangle_split_3x1
+                                : Icons.vertical_split,
+                            size: 15,
+                            color: canSplitMore ? primaryColor : subtextColor.withAlpha(100),
+                          ),
                         ),
                       ),
                     ),
@@ -2131,14 +2341,17 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                         key: const Key('btn_drm_split_remove'),
                         borderRadius: BorderRadius.circular(4),
                         onTap: () => _removeSplitPaneAt(_extraPanes.length - 1),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                          child: Icon(
-                            isCupertino
-                                ? cupertino.CupertinoIcons.xmark_rectangle
-                                : (isFluent ? fluent.FluentIcons.chrome_close : Icons.close_fullscreen),
-                            size: 14,
-                            color: textColor,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                          child: Center(
+                            widthFactor: 1.0,
+                            child: Icon(
+                              isCupertino
+                                  ? cupertino.CupertinoIcons.xmark_rectangle
+                                  : (isFluent ? fluent.FluentIcons.chrome_close : Icons.close_fullscreen),
+                              size: 14,
+                              color: textColor,
+                            ),
                           ),
                         ),
                       ),
@@ -2147,7 +2360,6 @@ class _SecureCodeViewState extends State<SecureCodeView> {
               ],
             ),
           ),
-        ],
       ],
     );
   }
@@ -2191,7 +2403,11 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         color: barBg,
         border: Border(top: BorderSide(color: isCupertino ? borderColor.withAlpha(150) : borderColor, width: isCupertino ? 0.5 : 1.0)),
       ),
-      child: Row(
+      child: Wrap(
+        alignment: _isS3ObjectPreview ? WrapAlignment.spaceBetween : WrapAlignment.end,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 12,
+        runSpacing: 4,
         children: [
           if (_isS3ObjectPreview)
             _buildZoomAndSplitControls(
@@ -2205,26 +2421,34 @@ class _SecureCodeViewState extends State<SecureCodeView> {
               isFluent: isFluent,
               showSplitControls: false,
             ),
-          const Spacer(),
-          if (activeExtraPane != null && activeExtraFrame != null) ...[
-            Text(
-              '${context.l10n.drmSplitPaneLabel(_activePaneIndex + 1)}: L$extraDisplayLine/${activeExtraFrame.totalLines}',
-              key: const Key('drm_security_bar_active_pane_line'),
-              style: TextStyle(
-                color: secondaryTextColor,
-                fontSize: isCupertino || isFluent ? 11 : 12,
-                fontFamily: monoFont,
+          Wrap(
+            spacing: 12,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (activeExtraPane != null && activeExtraFrame != null)
+                Text(
+                  context.l10n.drmSplitPaneLineTelemetry(
+                    context.l10n.drmSplitPaneLabel(_activePaneIndex + 1),
+                    extraDisplayLine,
+                    '${activeExtraFrame.totalLines}',
+                  ),
+                  key: const Key('drm_security_bar_active_pane_line'),
+                  style: TextStyle(
+                    color: secondaryTextColor,
+                    fontSize: isCupertino || isFluent ? 11 : 12,
+                    fontFamily: monoFont,
+                  ),
+                ),
+              Text(
+                context.l10n.drmLinePosition(displayLine, '${_currentFrame!.totalLines}'),
+                style: TextStyle(
+                  color: secondaryTextColor,
+                  fontSize: isCupertino || isFluent ? 11 : 12,
+                  fontFamily: monoFont,
+                ),
               ),
-            ),
-            const SizedBox(width: 12),
-          ],
-          Text(
-            context.l10n.drmLinePosition(displayLine, '${_currentFrame!.totalLines}'),
-            style: TextStyle(
-              color: secondaryTextColor,
-              fontSize: isCupertino || isFluent ? 11 : 12,
-              fontFamily: monoFont,
-            ),
+            ],
           ),
         ],
       ),

@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
+import 'dart:typed_data';
 import 'package:s3nomi_app/src/rust/api/client.dart';
+import 'package:s3nomi_app/src/rust/api/payload.dart';
 
 bool _sendControlSync(int port, String action, Map<String, Object?> payload) {
   try {
@@ -33,6 +35,7 @@ class MockS3Server {
   final int port;
   final String defaultPassphrase;
   int _bucketCounter = 0;
+  final Map<String, String> _cachedEnvelopesByPassphrase = <String, String>{};
 
   MockS3Server._({
     required this.port,
@@ -92,6 +95,22 @@ class MockS3Server {
     );
   }
 
+  String _envelopeBase64ForPassphrase(String passphrase) {
+    final existing = _cachedEnvelopesByPassphrase[passphrase];
+    if (existing != null) return existing;
+    final payload = S3NomiPayload(
+      data: Uint8List.fromList(utf8.encode('Mock decrypted S3nomi object')),
+    );
+    try {
+      payload.encryptEnvelope(passphrase: passphrase);
+      final encoded = base64Encode(payload.intoBytes());
+      _cachedEnvelopesByPassphrase[passphrase] = encoded;
+      return encoded;
+    } finally {
+      payload.dispose();
+    }
+  }
+
   void seedObject(
     S3NomiSession session,
     ObjectMetadata item, {
@@ -102,11 +121,23 @@ class MockS3Server {
       session.addObject(item: item, bucket: bucket);
     }
     final targetBucket = bucket ?? session.currentBucket();
+    final sessionPassphrase = session.getConfig().passphrase;
+    final effectivePassphrase = sessionPassphrase.isNotEmpty
+        ? sessionPassphrase
+        : defaultPassphrase;
+    final bytesBase64 = _envelopeBase64ForPassphrase(effectivePassphrase);
     _sendControlSync(port, 'seed', <String, Object?>{
       'bucket': targetBucket,
       'key': item.key,
       'size': item.sizeBytes.toInt(),
       'dataMap': item.dataMap,
+      'bytesBase64': bytesBase64,
+    });
+  }
+
+  void setPutDelayMs(int delayMs) {
+    _sendControlSync(port, 'set_put_delay', <String, Object?>{
+      'delayMs': delayMs,
     });
   }
 

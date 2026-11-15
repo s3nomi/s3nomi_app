@@ -15,6 +15,23 @@ TENANT="${2:-test-tenant}"
 BUCKET="${3:-test-bucket}"
 QUOTA_GB="${4:-50}"
 
+if ! [[ "$PORT" =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then
+    echo "Error: PORT must be a valid TCP port (1-65535), got '$PORT'" >&2
+    exit 1
+fi
+if ! [[ "$TENANT" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "Error: TENANT contains invalid characters: '$TENANT'" >&2
+    exit 1
+fi
+if ! [[ "$BUCKET" =~ ^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$ ]] || [[ "$BUCKET" == *".."* ]] || [[ "$BUCKET" == "__batch__" ]] || [[ "$BUCKET" == "__system__" ]]; then
+    echo "Error: BUCKET must be a valid S3 bucket name (3-63 lowercase alphanumeric/dot/underscore/hyphen chars), got '$BUCKET'" >&2
+    exit 1
+fi
+if ! [[ "$QUOTA_GB" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Error: QUOTA_GB must be a positive integer, got '$QUOTA_GB'" >&2
+    exit 1
+fi
+
 ONBOARD_BIN="${ONBOARD_BIN:-$S3NOMI_ROOT/target/release/onboard}"
 S3NOMI_BIN="${S3NOMI_BIN:-$S3NOMI_ROOT/target/release/s3nomi}"
 
@@ -86,7 +103,7 @@ cleanup_existing_dir() {
     fi
     if [[ -d "$dir" ]]; then
         local db_pids
-        db_pids=$(pgrep -f "$dir/s3nomi.db" 2>/dev/null || true)
+        db_pids=$(pgrep -f -- "$dir/s3nomi.db" 2>/dev/null || true)
         for p in $db_pids; do
             terminate_tree "$p"
             force_kill_tree "$p"

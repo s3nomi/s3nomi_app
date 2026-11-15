@@ -372,5 +372,15 @@
   "presetRoyalPurpleName": "Púrpura real",
   "presetRoyalPurpleDesc": "Violeta profundo real y lavanda",
   "presetHighContrastMonoName": "Monocromo de alto contraste",
-  "presetHighContrastMonoDesc": "Contraste máximo en blanco y negro para accesibilidad extrema"
+  "presetHighContrastMonoDesc": "Contraste máximo en blanco y negro para accesibilidad extrema",
+  "bucketSelectorSemantic": "Bucket de almacenamiento activo: {bucket}",
+  "vaultFileSelectorSemantic": "Seleccionar archivo en bóveda: {file}",
+  "synchronizingWithAutonomiStatus": "Sincronizando con Autonomi...",
+  "uploadingFolderConfirmingProgress": "{completed}/{total} confirmados",
+  "uploadingFolderFileProgress": "Subiendo {fileName} ({completed}/{total})...",
+  "uploadingFolderFileError": "Error en {fileName}: {error}",
+  "downloadedEmptyFolderStatus": "Carpeta vacía descargada (100%)",
+  "downloadedWithFailuresStatus": "{downloaded} descargados, {failed} fallidos",
+  "drmCompactLinePosition": "L{currentLine}/{totalLines}",
+  "drmSplitPaneLineTelemetry": "{paneLabel}: L{currentLine}/{totalLines}"
 }

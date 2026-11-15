@@ -1558,4 +1558,58 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get presetHighContrastMonoDesc =>
       'Contraste máximo en blanco y negro para accesibilidad extrema';
+
+  @override
+  String bucketSelectorSemantic(String bucket) {
+    return 'Bucket de almacenamiento activo: $bucket';
+  }
+
+  @override
+  String vaultFileSelectorSemantic(String file) {
+    return 'Seleccionar archivo en bóveda: $file';
+  }
+
+  @override
+  String get synchronizingWithAutonomiStatus => 'Sincronizando con Autonomi...';
+
+  @override
+  String uploadingFolderConfirmingProgress(int completed, int total) {
+    return '$completed/$total confirmados';
+  }
+
+  @override
+  String uploadingFolderFileProgress(
+    String fileName,
+    int completed,
+    int total,
+  ) {
+    return 'Subiendo $fileName ($completed/$total)...';
+  }
+
+  @override
+  String uploadingFolderFileError(String fileName, String error) {
+    return 'Error en $fileName: $error';
+  }
+
+  @override
+  String get downloadedEmptyFolderStatus => 'Carpeta vacía descargada (100%)';
+
+  @override
+  String downloadedWithFailuresStatus(int downloaded, int failed) {
+    return '$downloaded descargados, $failed fallidos';
+  }
+
+  @override
+  String drmCompactLinePosition(int currentLine, String totalLines) {
+    return 'L$currentLine/$totalLines';
+  }
+
+  @override
+  String drmSplitPaneLineTelemetry(
+    String paneLabel,
+    int currentLine,
+    String totalLines,
+  ) {
+    return '$paneLabel: L$currentLine/$totalLines';
+  }
 }

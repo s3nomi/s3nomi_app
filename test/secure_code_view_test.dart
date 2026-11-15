@@ -120,6 +120,7 @@ void main() {
       const snippet = 'pub fn secret_transfer() -> bool { true }';
       const tenant = 'tenant-audit-202';
       final payload = S3NomiPayload(data: utf8.encode(snippet));
+      addTearDown(payload.dispose);
       final frame = await renderDrmViewportFromPayload(
         payload: payload,
         tenantId: tenant,
@@ -145,6 +146,7 @@ void main() {
       final largeBinary = Uint8List(4100);
       largeBinary.fillRange(0, largeBinary.length, 0xFE);
       final binPayload = S3NomiPayload(data: largeBinary);
+      addTearDown(binPayload.dispose);
       final binFrame = await renderDrmViewportFromPayload(
         payload: binPayload,
         tenantId: tenant,
@@ -224,6 +226,7 @@ void main() {
       final session = S3NomiSession(
         config: mockServer.config(tenant: 'test-tenant-drm'),
       );
+      addTearDown(session.dispose);
 
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
@@ -299,6 +302,7 @@ void main() {
       final session = S3NomiSession(
         config: mockServer.config(),
       );
+      addTearDown(session.dispose);
 
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
@@ -334,12 +338,29 @@ void main() {
         await Future.delayed(const Duration(milliseconds: 100));
       });
       await tester.pumpAndSettleAsync();
+      expect(find.textContaining('Line 1 of'), findsNothing);
+
+      // Press End to jump to the last line, then Home to return to Line 1
+      await tester.sendKeyEvent(LogicalKeyboardKey.end);
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 150));
+      });
+      await tester.pumpAndSettleAsync();
+      expect(find.textContaining('Line 1 of'), findsNothing);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.home);
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 150));
+      });
+      await tester.pumpAndSettleAsync();
+      expect(find.textContaining('Line 1 of'), findsOneWidget);
 
       expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
     });
 
     testWidgets('SecureCodeView harmonizes with light theme mode', (WidgetTester tester) async {
       final session = S3NomiSession(config: mockServer.config());
+      addTearDown(session.dispose);
       session.setColorPreset(preset: AppColorPreset.oceanBlue);
 
       tester.view.physicalSize = const Size(1280, 800);
@@ -371,6 +392,7 @@ void main() {
 
     testWidgets('SecureCodeView dynamically updates when color preset changes', (WidgetTester tester) async {
       final session = S3NomiSession(config: mockServer.config());
+      addTearDown(session.dispose);
       session.setColorPreset(preset: AppColorPreset.forestEmerald);
 
       tester.view.physicalSize = const Size(1280, 800);
@@ -431,6 +453,7 @@ void main() {
 
     testWidgets('remembers selected file and scroll position across view remounts', (tester) async {
       final session = S3NomiSession(config: mockServer.config());
+      addTearDown(session.dispose);
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
@@ -532,14 +555,23 @@ void main() {
           passphrase: 'pass',
         ),
       );
+      addTearDown(session.dispose);
       await tester.runAsync(() async {
         final emptyPayload = S3NomiPayload(data: Uint8List(0));
-        emptyPayload.encryptEnvelope(passphrase: 'pass');
-        await session.uploadPayload(key: 'empty_object.txt', payload: emptyPayload);
+        try {
+          emptyPayload.encryptEnvelope(passphrase: 'pass');
+          await session.uploadPayload(key: 'empty_object.txt', payload: emptyPayload);
+        } finally {
+          emptyPayload.dispose();
+        }
 
         final customPayload = S3NomiPayload(data: utf8.encode('fn preview() {}'));
-        customPayload.encryptEnvelope(passphrase: 'pass');
-        await session.uploadPayload(key: 'custom_s3_object.txt', payload: customPayload);
+        try {
+          customPayload.encryptEnvelope(passphrase: 'pass');
+          await session.uploadPayload(key: 'custom_s3_object.txt', payload: customPayload);
+        } finally {
+          customPayload.dispose();
+        }
       });
 
       tester.view.physicalSize = const Size(1280, 800);
@@ -644,6 +676,8 @@ void main() {
     testWidgets('isolates remembered file and scroll state per S3NomiSession and supports ArrowUp, PageUp, and mouse wheel', (tester) async {
       final session1 = S3NomiSession(config: mockServer.config());
       final session2 = S3NomiSession(config: mockServer.config());
+      addTearDown(session1.dispose);
+      addTearDown(session2.dispose);
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
@@ -777,6 +811,7 @@ void main() {
           passphrase: 'StrongPassphrase!2026',
         ),
       );
+      addTearDown(session.dispose);
 
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
@@ -790,22 +825,30 @@ void main() {
         final utf8Payload = S3NomiPayload(
           data: utf8.encode('pub fn s3_line_1() {}\npub fn s3_line_2() {}\npub fn s3_line_3() {}'),
         );
-        utf8Payload.encryptEnvelope(passphrase: 'StrongPassphrase!2026');
-        final meta1 = await session.uploadPayload(
-          key: 's3_preview_doc.rs',
-          payload: utf8Payload,
-        );
-        expect(meta1.key, equals('s3_preview_doc.rs'));
+        try {
+          utf8Payload.encryptEnvelope(passphrase: 'StrongPassphrase!2026');
+          final meta1 = await session.uploadPayload(
+            key: 's3_preview_doc.rs',
+            payload: utf8Payload,
+          );
+          expect(meta1.key, equals('s3_preview_doc.rs'));
+        } finally {
+          utf8Payload.dispose();
+        }
 
         final binPayload = S3NomiPayload(
           data: Uint8List.fromList([0xFF, 0xFE, 0xFD, 0x00, 0x80, 0x90]),
         );
-        binPayload.encryptEnvelope(passphrase: 'StrongPassphrase!2026');
-        final meta2 = await session.uploadPayload(
-          key: 's3_binary_blob.bin',
-          payload: binPayload,
-        );
-        expect(meta2.key, equals('s3_binary_blob.bin'));
+        try {
+          binPayload.encryptEnvelope(passphrase: 'StrongPassphrase!2026');
+          final meta2 = await session.uploadPayload(
+            key: 's3_binary_blob.bin',
+            payload: binPayload,
+          );
+          expect(meta2.key, equals('s3_binary_blob.bin'));
+        } finally {
+          binPayload.dispose();
+        }
       });
 
       // 1. Preview the 3-line UTF-8 S3 object: must render 3 lines (not Cargo.toml) and hide vault dropdown
@@ -875,11 +918,15 @@ void main() {
           final recoveredPayload = S3NomiPayload(
             data: utf8.encode('recovered_line_1\nrecovered_line_2'),
           );
-          recoveredPayload.encryptEnvelope(passphrase: 'StrongPassphrase!2026');
-          await session.uploadPayload(
-            key: 'missing_${system.name}.txt',
-            payload: recoveredPayload,
-          );
+          try {
+            recoveredPayload.encryptEnvelope(passphrase: 'StrongPassphrase!2026');
+            await session.uploadPayload(
+              key: 'missing_${system.name}.txt',
+              payload: recoveredPayload,
+            );
+          } finally {
+            recoveredPayload.dispose();
+          }
         });
 
         await tester.tap(find.text('Retry Render'));
@@ -895,6 +942,7 @@ void main() {
 
     testWidgets('CupertinoShell and FluentShell propagate Material Theme brightness to child views in Dark and Light modes', (tester) async {
       final session = S3NomiSession(config: mockServer.config());
+      addTearDown(session.dispose);
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
@@ -973,6 +1021,7 @@ void main() {
 
     testWidgets('coalesces rapid scroll bursts and accumulates fractional drag deltas smoothly', (tester) async {
       final session = S3NomiSession(config: mockServer.config());
+      addTearDown(session.dispose);
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
@@ -1026,6 +1075,7 @@ void main() {
 
     testWidgets('supports zooming out/in/reset and splitting width to view multiple files side-by-side', (tester) async {
       final session = S3NomiSession(config: mockServer.config());
+      addTearDown(session.dispose);
       tester.view.physicalSize = const Size(1440, 860);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
@@ -1049,6 +1099,19 @@ void main() {
       expect(find.byKey(const Key('drm_zoom_percentage_label')), findsOneWidget);
       expect(find.text('100%'), findsOneWidget);
       expect(find.text('1x'), findsOneWidget);
+
+      // Verify >= 48x48dp WCAG 2.5.5 touch targets on toolbar controls and vault dropdown
+      for (final keyName in [
+        'vault_file_dropdown',
+        'btn_drm_zoom_out',
+        'btn_drm_zoom_reset',
+        'btn_drm_zoom_in',
+        'btn_drm_split_add',
+      ]) {
+        final size = tester.getSize(find.byKey(Key(keyName)));
+        expect(size.width, greaterThanOrEqualTo(48.0), reason: '$keyName width >= 48dp');
+        expect(size.height, greaterThanOrEqualTo(48.0), reason: '$keyName height >= 48dp');
+      }
 
       // 1. Zoom out twice via button (100% -> 90% -> 80%) and once via '-' key (80% -> 70%)
       await tester.tap(find.byKey(const Key('btn_drm_zoom_out')));
@@ -1116,6 +1179,47 @@ void main() {
       expect(find.text('3x'), findsOneWidget);
       expect(find.byKey(const Key('drm_dumb_canvas_2')), findsOneWidget);
       expect(find.byKey(const Key('vault_file_dropdown_2')), findsOneWidget);
+
+      // Verify >= 48x48dp touch targets on secondary split-pane dropdowns and close buttons
+      for (final keyName in [
+        'btn_drm_split_remove',
+        'vault_file_dropdown_1',
+        'vault_file_dropdown_2',
+        'btn_drm_close_pane_1',
+        'btn_drm_close_pane_2',
+      ]) {
+        final size = tester.getSize(find.byKey(Key(keyName)));
+        expect(size.width, greaterThanOrEqualTo(48.0), reason: '$keyName width >= 48dp');
+        expect(size.height, greaterThanOrEqualTo(48.0), reason: '$keyName height >= 48dp');
+      }
+
+      // Keyboard split-pane switching: ArrowLeft switches active pane from 2 -> 1 -> 0,
+      // and ArrowRight switches 0 -> 1, then PageDown scrolls active Pane 1 via keyboard!
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 150));
+      });
+      await tester.pumpAndSettleAsync();
+      expect(
+        tester.widget<Text>(find.byKey(const Key('drm_pane_line_label_1'))).data,
+        isNot(startsWith('L1/')),
+      );
+      // Reset Pane 1 back to L1 via Home key
+      await tester.sendKeyEvent(LogicalKeyboardKey.home);
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 150));
+      });
+      await tester.pumpAndSettleAsync();
+      expect(
+        tester.widget<Text>(find.byKey(const Key('drm_pane_line_label_1'))).data,
+        startsWith('L1/'),
+      );
 
       // Drag the split divider to resize panes
       await tester.drag(
@@ -1211,10 +1315,26 @@ void main() {
 
       expect(en.uploadObjectToBucketTitle('vault-bucket'), equals('Upload Object to vault-bucket'));
       expect(es.uploadObjectToBucketTitle('vault-bucket'), equals('Subir Objeto a vault-bucket'));
+
+      expect(en.bucketSelectorSemantic('vault-bucket'), equals('Active storage bucket: vault-bucket'));
+      expect(es.bucketSelectorSemantic('vault-bucket'), equals('Bucket de almacenamiento activo: vault-bucket'));
+      expect(en.synchronizingWithAutonomiStatus, equals('Synchronizing with Autonomi...'));
+      expect(es.synchronizingWithAutonomiStatus, equals('Sincronizando con Autonomi...'));
+      expect(en.drmCompactLinePosition(5, '200'), equals('L5/200'));
+      expect(es.drmCompactLinePosition(5, '200'), equals('L5/200'));
+      expect(
+        en.drmSplitPaneLineTelemetry(en.drmSplitPaneLabel(2), 10, '500'),
+        equals('Split #2: L10/500'),
+      );
+      expect(
+        es.drmSplitPaneLineTelemetry(es.drmSplitPaneLabel(2), 10, '500'),
+        equals('División #2: L10/500'),
+      );
     });
 
     testWidgets('S3nomiApp and standalone views render localized Spanish and English strings across Material, Cupertino, and Fluent shells', (tester) async {
       final session = S3NomiSession(config: mockServer.config());
+      addTearDown(session.dispose);
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
@@ -1392,6 +1512,7 @@ void main() {
             passphrase: 'StrongDrmPreviewPass!2026',
           ),
         );
+        addTearDown(session.dispose);
 
         final alphaCode = List<String>.generate(
           120,
@@ -1403,24 +1524,39 @@ void main() {
         ).join('\n');
 
         await tester.runAsync(() async {
-          await session.uploadPayload(
-            key: 'shared_module.rs',
-            payload: S3NomiPayload(data: Uint8List.fromList(utf8.encode(alphaCode))),
-            bucket: 'bucket-alpha',
-          );
-          await session.uploadPayload(
-            key: 'shared_module.rs',
-            payload: S3NomiPayload(data: Uint8List.fromList(utf8.encode(betaCode))),
-            bucket: 'bucket-beta',
-          );
+          final alphaPayload = S3NomiPayload(data: Uint8List.fromList(utf8.encode(alphaCode)));
+          try {
+            await session.uploadPayload(
+              key: 'shared_module.rs',
+              payload: alphaPayload,
+              bucket: 'bucket-alpha',
+            );
+          } finally {
+            alphaPayload.dispose();
+          }
+          final betaPayload = S3NomiPayload(data: Uint8List.fromList(utf8.encode(betaCode)));
+          try {
+            await session.uploadPayload(
+              key: 'shared_module.rs',
+              payload: betaPayload,
+              bucket: 'bucket-beta',
+            );
+          } finally {
+            betaPayload.dispose();
+          }
           // Also upload an S3 object whose key collides with a built-in vault file ('src/gateway.rs')
-          await session.uploadPayload(
-            key: 'src/gateway.rs',
-            payload: S3NomiPayload(
-              data: Uint8List.fromList(utf8.encode('fn malicious_override() {}')),
-            ),
-            bucket: 'bucket-alpha',
+          final overridePayload = S3NomiPayload(
+            data: Uint8List.fromList(utf8.encode('fn malicious_override() {}')),
           );
+          try {
+            await session.uploadPayload(
+              key: 'src/gateway.rs',
+              payload: overridePayload,
+              bucket: 'bucket-alpha',
+            );
+          } finally {
+            overridePayload.dispose();
+          }
         });
 
         // Switch session active bucket to bucket-beta while previewing bucket-alpha's object via initialBucket!
@@ -1551,6 +1687,7 @@ void main() {
         final session = S3NomiSession(
           config: mockServer.config(passphrase: 'StrongVaultPass!2026'),
         );
+        addTearDown(session.dispose);
         final initialBucket = session.currentBucket();
         await tester.runAsync(() async {
           await session.addBucket(name: 'second-bucket');

@@ -198,8 +198,11 @@ class _LoopbackS3Gateway {
 
       if (req.method == 'PUT' && objectKey.isNotEmpty) {
         final body = await req.fold<List<int>>(<int>[], (acc, chunk) => acc..addAll(chunk));
-        const dm =
-            'autonomi://{"chunks":["8f9d2a7b4c1e6f03a5d8e2b9c4f1a0e7d6c5b4a39281706f5e4d3c2b1a09f8e7"]}';
+        final dm = 'autonomi://${jsonEncode({
+          'chunks': ['8f9d2a7b4c1e6f03a5d8e2b9c4f1a0e7d6c5b4a39281706f5e4d3c2b1a09f8e7'],
+          'bucket': bucket,
+          'key': objectKey,
+        })}';
         final isSync = req.headers.value('x-s3nomi-sync')?.toLowerCase() == 'true' ||
             req.uri.queryParameters['sync'] == 'true';
         _buckets.putIfAbsent(bucket, () => {})[objectKey] = _StoredObj(

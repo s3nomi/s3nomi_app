@@ -48,9 +48,12 @@ void main() {
 
     test('uploadPayloadMode generates Autonomi folder datamap and commits to session', () async {
       final session = S3NomiSession(config: mockServer.config());
+      addTearDown(session.dispose);
+      final payload = S3NomiPayload(data: Uint8List(0));
+      addTearDown(payload.dispose);
       final meta = await session.uploadPayloadMode(
         key: 'documents/',
-        payload: S3NomiPayload(data: Uint8List(0)),
+        payload: payload,
         isSync: true,
       );
 
@@ -63,6 +66,9 @@ void main() {
 
     testWidgets('Folder creation shows pulsing progress bar and defers appearance until datamap returns', (tester) async {
       final session = S3NomiSession(config: mockServer.config());
+      addTearDown(session.dispose);
+      mockServer.setPutDelayMs(250);
+      addTearDown(() => mockServer.setPutDelayMs(0));
 
       await tester.pumpWidget(
         MaterialApp(
@@ -86,7 +92,7 @@ void main() {
       await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
 
       // Dialog should close, and uploading tile with pulsing progress bar should appear
-      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 50));
 
       final uploadingTileFinder = find.byKey(const Key('tile_uploading_folder_confidential/'));
       final progressBarFinder = find.byKey(const Key('progress_sync_upload'));
@@ -98,6 +104,7 @@ void main() {
       expect(activeFolderTileFinder, findsNothing);
 
       // Settle all async sync delays and datamap confirmation
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettleAsync();
@@ -118,6 +125,7 @@ void main() {
         final session = S3NomiSession(
           config: mockServer.config(bucket: 'root-crumb-vault'),
         );
+        addTearDown(session.dispose);
         await tester.runAsync(() => session.createFolder(folderPath: 'root/nested/'));
 
         await tester.pumpWidget(
@@ -164,6 +172,10 @@ void main() {
       final session = S3NomiSession(
         config: mockServer.config(bucket: 'alpha-vault'),
       );
+      addTearDown(session.dispose);
+      mockServer.setPutDelayMs(250);
+      addTearDown(() => mockServer.setPutDelayMs(0));
+
       await tester.runAsync(() => session.addBucket(name: 'beta-vault'));
       session.selectBucket(name: 'alpha-vault');
 
@@ -172,6 +184,7 @@ void main() {
           home: Scaffold(
             body: StorageExplorerView(
               session: session,
+              selectedBucket: 'alpha-vault',
               onInspectDurability: (_) {},
             ),
           ),
@@ -190,12 +203,26 @@ void main() {
 
       // Switch active bucket mid-flight before the upload completes
       session.selectBucket(name: 'beta-vault');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StorageExplorerView(
+              session: session,
+              selectedBucket: 'beta-vault',
+              onInspectDurability: (_) {},
+            ),
+          ),
+        ),
+      );
 
-      await tester.pump(const Duration(milliseconds: 400));
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
+      await tester.pump(const Duration(milliseconds: 350));
       await tester.pumpAndSettleAsync();
 
       expect(find.byKey(const Key('tile_uploading_folder_alpha-only/')), findsNothing);
-      expect(session.listObjects().any((o) => o.key == 'alpha-only/'), isFalse);
+      expect(find.text('alpha-only/'), findsNothing);
+      expect(session.listObjects(bucket: 'beta-vault').any((o) => o.key == 'alpha-only/'), isFalse);
+      expect(session.listObjects(bucket: 'alpha-vault').any((o) => o.key == 'alpha-only/'), isTrue);
     });
 
     testWidgets(
@@ -211,6 +238,7 @@ void main() {
             passphrase: 'VirtualizedPass!2026',
           ),
         );
+        addTearDown(session.dispose);
         final seeded = <ObjectMetadata>[
           for (int i = 0; i < 200; i++)
             ObjectMetadata(

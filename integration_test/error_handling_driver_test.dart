@@ -33,9 +33,11 @@ void main() {
         await binding.setSurfaceSize(null);
       });
       final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      addTearDown(session.dispose);
 
       // 0. Unconfigured session must reject remote S3 operations instead of silent offline fallback
       final unconfigured = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      addTearDown(unconfigured.dispose);
       unconfigured.addObject(
         item: ObjectMetadata(
           key: 'unconfigured.bin',
@@ -314,13 +316,16 @@ void main() {
 
       // 5. Rust slicing out-of-bounds resilience & opaque uploadPayloadMode verification
       final smallPayload = S3NomiPayload(data: Uint8List.fromList([1, 2, 3]));
+      addTearDown(smallPayload.dispose);
       expect(
         () => smallPayload.sliceChunk(offset: BigInt.from(100), length: BigInt.from(10)),
         throwsA(anything),
       );
+      final emptySyncPayload = S3NomiPayload(data: Uint8List(0));
+      addTearDown(emptySyncPayload.dispose);
       final emptySyncMeta = await session.uploadPayloadMode(
         key: 'driver_empty_sync.bin',
-        payload: S3NomiPayload(data: Uint8List(0)),
+        payload: emptySyncPayload,
         isSync: true,
       );
       expect(emptySyncMeta.key, equals('driver_empty_sync.bin'));
@@ -333,6 +338,7 @@ void main() {
       //     reads and encrypts in-place with exact 44-byte envelope overhead.
       final driverPt = Uint8List.fromList(List<int>.generate(4096, (i) => (i * 41 + 7) & 0xFF));
       final driverBorrowedPayload = S3NomiPayload(data: driverPt);
+      addTearDown(driverBorrowedPayload.dispose);
       final driverBorrowedHash = driverBorrowedPayload.blake3Digest();
       final borrowedMeta = await session.uploadPayloadMode(
         key: 'driver_borrowed_payload.bin',
@@ -344,6 +350,7 @@ void main() {
       expect(driverBorrowedPayload.blake3Digest(), equals(driverBorrowedHash));
 
       final driverPreEncPayload = S3NomiPayload(data: driverPt);
+      addTearDown(driverPreEncPayload.dispose);
       session.encryptPayloadEnvelope(payload: driverPreEncPayload);
       final preEncMeta = await session.uploadPayloadMode(
         key: 'driver_pre_enc_payload.bin',
@@ -407,9 +414,11 @@ void main() {
 
       // 5e. Verify shared s3_utils key, folder, prefix, and datamap normalization across session operations in live driver
       expect(await session.createFolder(folderPath: '///driver_norm_dir/sub'), isTrue);
+      final normPayload = S3NomiPayload(data: Uint8List.fromList([1, 3, 5, 7]));
+      addTearDown(normPayload.dispose);
       final normUploaded = await session.uploadPayloadMode(
         key: '///driver_norm_dir/sub/item name.bin',
-        payload: S3NomiPayload(data: Uint8List.fromList([1, 3, 5, 7])),
+        payload: normPayload,
         isSync: false,
       );
       expect(normUploaded.key, equals('driver_norm_dir/sub/item name.bin'));

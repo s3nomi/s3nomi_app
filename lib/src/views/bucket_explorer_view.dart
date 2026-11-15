@@ -395,7 +395,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   void dispose() {
     _syncGeneration++;
     _datamapPollingTimer?.cancel();
-    widget.session.cancelActiveTransfers();
+    if (!widget.session.isDisposed) {
+      widget.session.cancelActiveTransfers();
+    }
     for (final cancel in List<VoidCallback>.from(_activeTransferCancels)) {
       cancel();
     }
@@ -970,7 +972,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                         l10n.dropUploadFailedSnackbar(dropError),
                       );
                     } else if (uploadedCount > 0) {
-                      final targetLabel = _currentPrefix.isEmpty ? 'root' : _currentPrefix;
+                      final targetLabel = _currentPrefix.isEmpty ? l10n.rootCrumbLabel : _currentPrefix;
                       if (partialErrorCount == 0) {
                         messenger.hideCurrentSnackBar();
                         messenger.showSnackBar(

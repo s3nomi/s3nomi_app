@@ -81,24 +81,35 @@ class _MaterialShellState extends State<MaterialShell> with ShellNavigationMixin
 
           return Scaffold(
             appBar: AppBar(
+              titleSpacing: isDesktop ? NavigationToolbar.kMiddleSpacing : 8,
               title: Semantics(
                 header: true,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const S3nomiSnakeIcon(key: Key('appbar_snake_icon')),
-                    const SizedBox(width: 10),
-                    Flexible(
-                      child: Text(
-                        l10n.appBarTitle,
-                        style: const TextStyle(fontWeight: FontWeight.bold),
-                        overflow: TextOverflow.ellipsis,
-                        maxLines: 1,
-                      ),
-                    ),
-                    const SizedBox(width: 14),
-                    _buildBucketDropdown(homeContext),
-                  ],
+                child: LayoutBuilder(
+                  builder: (titleCtx, titleConstraints) {
+                    final availWidth = titleConstraints.maxWidth.isFinite
+                        ? titleConstraints.maxWidth
+                        : screenWidth;
+                    return Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const S3nomiSnakeIcon(key: Key('appbar_snake_icon')),
+                        SizedBox(width: isDesktop ? 10 : 6),
+                        Flexible(
+                          child: Text(
+                            l10n.appBarTitle,
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                            overflow: TextOverflow.ellipsis,
+                            maxLines: 1,
+                          ),
+                        ),
+                        SizedBox(width: isDesktop ? 14 : 6),
+                        Flexible(
+                          flex: 0,
+                          child: _buildBucketDropdown(homeContext, availWidth),
+                        ),
+                      ],
+                    );
+                  },
                 ),
               ),
               actions: [
@@ -121,7 +132,9 @@ class _MaterialShellState extends State<MaterialShell> with ShellNavigationMixin
                                 border: Border.all(color: devnetFg),
                               ),
                               child: Text(
-                                l10n.devnetActiveBadge,
+                                isDesktop ? l10n.devnetActiveBadge : l10n.devnetActiveShortBadge,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   color: devnetFg,
                                   fontSize: 12,
@@ -222,49 +235,66 @@ class _MaterialShellState extends State<MaterialShell> with ShellNavigationMixin
     );
   }
 
-  Widget _buildBucketDropdown(BuildContext homeContext) {
+  Widget _buildBucketDropdown(BuildContext homeContext, [double? availableWidth]) {
     final l10n = homeContext.l10n;
     final buckets = widget.session.listBuckets();
     if (buckets.isEmpty) return const SizedBox.shrink();
     final selected = resolveSelectedBucket(buckets);
+    final hostWidth = availableWidth ?? MediaQuery.sizeOf(homeContext).width;
+    final fixedChrome = 160.0 + (buckets.length > 1 ? 52.0 : 0.0);
+    final maxLabelWidth = (hostWidth - fixedChrome).clamp(32.0, 200.0);
 
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-          decoration: BoxDecoration(
-            color: Theme.of(homeContext).colorScheme.surfaceContainerHighest.withAlpha(90),
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: Theme.of(homeContext).colorScheme.outline.withAlpha(80)),
-          ),
-          child: DropdownButtonHideUnderline(
-            child: DropdownButton<String>(
-              key: const Key('dropdown_bucket'),
-              value: selected,
-              isDense: true,
-              dropdownColor: Theme.of(homeContext).colorScheme.surface,
-              items: buckets.map((b) {
-                return DropdownMenuItem<String>(
-                  value: b,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.folder_shared, size: 16, color: Colors.blueAccent),
-                      const SizedBox(width: 6),
-                      Text(
-                        b,
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+        Flexible(
+          child: Semantics(
+            button: true,
+            label: l10n.bucketSelectorSemantic(selected),
+            child: Container(
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              decoration: BoxDecoration(
+                color: Theme.of(homeContext).colorScheme.surfaceContainerHighest.withAlpha(90),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Theme.of(homeContext).colorScheme.outline.withAlpha(80)),
+              ),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  key: const Key('dropdown_bucket'),
+                  focusNode: bucketDropdownFocusNode,
+                  value: selected,
+                  dropdownColor: Theme.of(homeContext).colorScheme.surface,
+                  items: buckets.map((b) {
+                    return DropdownMenuItem<String>(
+                      value: b,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.folder_shared, size: 16, color: Colors.blueAccent),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(maxWidth: maxLabelWidth),
+                              child: Text(
+                                b,
+                                overflow: TextOverflow.ellipsis,
+                                maxLines: 1,
+                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
-                );
-              }).toList(),
-              onChanged: (val) {
-                if (val != null) {
-                  selectBucketFromShell(homeContext, val);
-                }
-              },
+                    );
+                  }).toList(),
+                  onChanged: (val) {
+                    if (val != null) {
+                      selectBucketFromShell(homeContext, val);
+                    }
+                  },
+                ),
+              ),
             ),
           ),
         ),

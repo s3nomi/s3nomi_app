@@ -1,0 +1,9 @@
+{
+  "name": "rust_lib_s3nomi_app",
+  "version": "0.1.0",
+  "files": [
+    "rust_lib_s3nomi_app_bg.wasm",
+    "rust_lib_s3nomi_app.js"
+  ],
+  "browser": "rust_lib_s3nomi_app.js"
+}

@@ -27,6 +27,7 @@ void main() {
     test('low entropy plaintext fails S3nomi validation', () {
       final plaintext = Uint8List(2048)..fillRange(0, 2048, 65); // All 'A's
       final payload = S3NomiPayload(data: plaintext);
+      addTearDown(payload.dispose);
 
       expect(payload.len(), BigInt.from(2048));
       expect(payload.isEmpty(), isFalse);
@@ -40,6 +41,7 @@ void main() {
 
     test('random bytes satisfy S3nomi entropy >= 7.9', () {
       final payload = S3NomiPayload.randomBytes(len: BigInt.from(4096));
+      addTearDown(payload.dispose);
 
       expect(payload.len(), BigInt.from(4096));
       final entropy = payload.computeEntropy();
@@ -54,6 +56,7 @@ void main() {
         List.filled(4096, 42), // Low entropy repetitive bytes
       );
       final payload = S3NomiPayload(data: raw);
+      addTearDown(payload.dispose);
 
       expect(payload.isEntropyValid(), isFalse);
 
@@ -78,17 +81,20 @@ void main() {
     test('opaque chunk slicing creates sub-payloads without memory copies', () {
       final data = Uint8List.fromList(List.generate(100, (i) => i));
       final payload = S3NomiPayload(data: data);
+      addTearDown(payload.dispose);
 
       final chunk1 = payload.sliceChunk(
         offset: BigInt.from(0),
         length: BigInt.from(50),
       );
+      addTearDown(chunk1.dispose);
       expect(chunk1.len(), BigInt.from(50));
 
       final chunk2 = payload.sliceChunk(
         offset: BigInt.from(50),
         length: BigInt.from(50),
       );
+      addTearDown(chunk2.dispose);
       expect(chunk2.len(), BigInt.from(50));
 
       final chunk1Bytes = chunk1.intoBytes();
@@ -101,6 +107,7 @@ void main() {
     test('BLAKE3 digest verification', () {
       final hello = Uint8List.fromList('hello world'.codeUnits);
       final payload = S3NomiPayload(data: hello);
+      addTearDown(payload.dispose);
 
       final digest = payload.blake3Digest();
       expect(
@@ -112,6 +119,7 @@ void main() {
     test('Passphrase encryption with fresh CSPRNG nonce and BLAKE3 KDF roundtrip', () {
       final raw = Uint8List.fromList(List.filled(4096, 88));
       final payload = S3NomiPayload(data: raw);
+      addTearDown(payload.dispose);
       const passphrase = 'UltraSecureVaultPassphrase!2026';
 
       // Verify KDF consistency and CSPRNG nonce uniqueness across bridge
@@ -140,6 +148,7 @@ void main() {
       file.writeAsBytesSync(data);
 
       final payload = S3NomiPayload.fromFile(filePath: file.path);
+      addTearDown(payload.dispose);
       expect(payload.len(), BigInt.from(2048));
       expect(payload.isEmpty(), isFalse);
       expect(payload.intoBytes(), equals(data));
@@ -151,6 +160,7 @@ void main() {
       final session = S3NomiSession(
         config: mockServer.config(passphrase: 'ZeroCopyVaultPass!2026'),
       );
+      addTearDown(session.dispose);
 
       // Unconfigured session must reject remote S3 operations instead of falling back to offline mock state
       final d = ConnectionConfig.defaultConfig();
@@ -164,10 +174,13 @@ void main() {
           passphrase: 'UnconfiguredVaultPass!2026',
         ),
       );
+      addTearDown(unconfiguredSession.dispose);
+      final rejectedPayload = S3NomiPayload(data: Uint8List(0));
+      addTearDown(rejectedPayload.dispose);
       await expectLater(
         () => unconfiguredSession.uploadPayload(
           key: 'rejected.bin',
-          payload: S3NomiPayload(data: Uint8List(0)),
+          payload: rejectedPayload,
         ),
         throwsA(predicate((e) => e.toString().contains('Not connected to an S3nomi gateway'))),
       );
@@ -202,14 +215,18 @@ void main() {
       expect(await session.addBucket(name: 'async-worker-bucket'), isTrue);
       expect(session.currentBucket(), equals('async-worker-bucket'));
       expect(await session.createFolder(folderPath: 'async_dir/'), isTrue);
+      final nestedPayload = S3NomiPayload(data: Uint8List.fromList([1, 2, 3, 4]));
+      addTearDown(nestedPayload.dispose);
       final folderMeta = await session.uploadPayload(
         key: 'async_dir/nested.bin',
-        payload: S3NomiPayload(data: Uint8List.fromList([1, 2, 3, 4])),
+        payload: nestedPayload,
       );
       expect(folderMeta.key, equals('async_dir/nested.bin'));
+      final standalonePayload = S3NomiPayload(data: Uint8List.fromList([5, 6, 7, 8]));
+      addTearDown(standalonePayload.dispose);
       final standaloneMeta = await session.uploadPayload(
         key: 'standalone.bin',
-        payload: S3NomiPayload(data: Uint8List.fromList([5, 6, 7, 8])),
+        payload: standalonePayload,
       );
       expect(standaloneMeta.key, equals('standalone.bin'));
       final standaloneIdx = session.listObjects().indexWhere((o) => o.key == 'standalone.bin');
@@ -225,6 +242,7 @@ void main() {
       // 1. Upload via S3NomiPayload handle
       final raw = Uint8List.fromList(List.filled(1024, 77));
       final payload = S3NomiPayload(data: raw);
+      addTearDown(payload.dispose);
       final meta1 = await session.uploadPayload(key: 'opaque_payload.bin', payload: payload);
       expect(meta1.key, equals('opaque_payload.bin'));
       expect(meta1.sizeBytes, BigInt.from(1024 + 44)); // 1024 + 16-byte Argon2id salt + 12-byte nonce + 16-byte Poly1305 MAC
@@ -249,6 +267,7 @@ void main() {
       final emptyFile = File('${tempDir.path}/empty_zero.txt');
       emptyFile.writeAsBytesSync(const []);
       final emptyPayload = S3NomiPayload.fromFile(filePath: emptyFile.path);
+      addTearDown(emptyPayload.dispose);
       expect(emptyPayload.isEmpty(), isTrue);
       expect(emptyPayload.isEntropyValid(), isFalse);
       emptyPayload.encryptEnvelope(passphrase: 'TestVaultPass!2026');
@@ -260,9 +279,11 @@ void main() {
       expect(metaEmpty.sizeBytes, BigInt.from(44));
       expect(metaEmpty.dataMap.startsWith('autonomi://folder-marker/'), isFalse);
 
+      final emptySyncPayload = S3NomiPayload(data: Uint8List(0));
+      addTearDown(emptySyncPayload.dispose);
       final metaEmptyPayloadSync = await session.uploadPayloadMode(
         key: 'empty_sync.txt',
-        payload: S3NomiPayload(data: Uint8List(0)),
+        payload: emptySyncPayload,
         isSync: true,
       );
       expect(metaEmptyPayloadSync.key, equals('empty_sync.txt'));
@@ -327,12 +348,14 @@ void main() {
           passphrase: 'RealPayloadRoundtripPass!2026',
         ),
       );
+      addTearDown(session.dispose);
 
       // 1. uploadPayloadMode with real payload bytes
       final expectedPayloadBytes = Uint8List.fromList(
         List<int>.generate(384, (i) => (i * 37 + 13) & 0xFF),
       );
       final payload = S3NomiPayload(data: expectedPayloadBytes);
+      addTearDown(payload.dispose);
       final metaPayload = await session.uploadPayloadMode(
         key: 'genuine_payload.bin',
         payload: payload,
@@ -345,6 +368,7 @@ void main() {
       expect(storedObjects['genuine_payload.bin']?.length, equals(expectedPayloadBytes.length + 44));
 
       final downloadedPayload = await session.downloadObjectToPayload(key: 'genuine_payload.bin');
+      addTearDown(downloadedPayload.dispose);
       expect(downloadedPayload.intoBytes(), equals(expectedPayloadBytes));
 
       // 2. uploadFileFromPathMode with real file bytes on disk
@@ -385,6 +409,7 @@ void main() {
       for (final ptLen in [1, 5, 12, 24, 35]) {
         final pt = Uint8List.fromList(List.generate(ptLen, (i) => 97 + (i % 26)));
         final payload = S3NomiPayload(data: pt);
+        addTearDown(payload.dispose);
         expect(payload.isEntropyValid(), isFalse);
 
         payload.encryptEnvelope(passphrase: 'SmallEnvelopePass!2026');
@@ -403,6 +428,7 @@ void main() {
       for (final len in [70, 120, 255, 300, 500]) {
         final repeated = (sentence * ((len ~/ sentence.length) + 2)).substring(0, len);
         final asciiPayload = S3NomiPayload(data: Uint8List.fromList(repeated.codeUnits));
+        addTearDown(asciiPayload.dispose);
         final entropy = asciiPayload.computeEntropy();
         expect(entropy, greaterThanOrEqualTo(4.2));
         expect(entropy, lessThan(6.0));
@@ -414,6 +440,7 @@ void main() {
       final pdfPayload = S3NomiPayload(
         data: Uint8List.fromList([...('%PDF-1.7\n'.codeUnits), ...highEntropyTail]),
       );
+      addTearDown(pdfPayload.dispose);
       expect(pdfPayload.isEntropyValid(), isFalse);
       pdfPayload.encryptEnvelope(passphrase: 'PdfVaultPass!2026');
       expect(pdfPayload.isEntropyValid(), isTrue);
@@ -421,6 +448,7 @@ void main() {
 
     test('Empty or whitespace-only passphrases are rejected without falling back to a hardcoded default', () async {
       final p = S3NomiPayload(data: Uint8List.fromList('confidential'.codeUnits));
+      addTearDown(p.dispose);
       final dummyNonce = U8Array12(Uint8List(12)..fillRange(0, 12, 1));
       for (final blank in ['', '   ']) {
         expect(
@@ -450,6 +478,7 @@ void main() {
       }
 
       final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      addTearDown(session.dispose);
       expect(
         () => session.uploadPayload(key: 'secret.bin', payload: p),
         throwsA(predicate((e) => e.toString().contains(
@@ -474,6 +503,7 @@ void main() {
         passphrase: 'SessionVaultMasterKey!2026',
       );
       final parentSession = S3NomiSession(config: parentCfg);
+      addTearDown(parentSession.dispose);
       expect(parentSession.hasVaultKey(), isTrue);
 
       final derivedKey = parentSession.deriveVaultKey();
@@ -482,6 +512,7 @@ void main() {
       // Encrypt via S3NomiSession.encryptPayloadEnvelope without reading passphrase into Dart
       final plaintext = Uint8List.fromList('Confidential zero-knowledge payload bytes'.codeUnits);
       final payload = S3NomiPayload(data: plaintext);
+      addTearDown(payload.dispose);
       parentSession.encryptPayloadEnvelope(payload: payload);
       expect(payload.isEntropyValid(), isTrue);
       expect(payload.len().toInt(), equals(plaintext.length + 44));
@@ -492,6 +523,7 @@ void main() {
 
       // Encrypt via S3NomiPayload.encryptEnvelopeWithKey and decrypt with passphrase
       final payload2 = S3NomiPayload(data: plaintext);
+      addTearDown(payload2.dispose);
       payload2.encryptEnvelopeWithKey(key: derivedKey);
       expect(payload2.isEntropyValid(), isTrue);
       payload2.decryptEnvelope(passphrase: 'SessionVaultMasterKey!2026');
@@ -510,10 +542,12 @@ void main() {
         config: workerCfg,
         derivedKey: derivedKey,
       );
+      addTearDown(workerSession.dispose);
       expect(workerSession.hasVaultKey(), isTrue);
       expect(workerSession.getConfig().passphrase, isEmpty);
 
       final workerPayload = S3NomiPayload(data: plaintext);
+      addTearDown(workerPayload.dispose);
       workerSession.encryptPayloadEnvelope(payload: workerPayload);
       expect(workerPayload.isEntropyValid(), isTrue);
     });
@@ -523,10 +557,12 @@ void main() {
       final plaintext = Uint8List.fromList('Identical plaintext encrypted twice with same passphrase'.codeUnits);
 
       final p1 = S3NomiPayload(data: plaintext);
+      addTearDown(p1.dispose);
       p1.encryptEnvelope(passphrase: passphrase);
       final env1 = p1.intoBytes();
 
       final p2 = S3NomiPayload(data: plaintext);
+      addTearDown(p2.dispose);
       p2.encryptEnvelope(passphrase: passphrase);
       final env2 = p2.intoBytes();
 
@@ -550,6 +586,7 @@ void main() {
       // because Argon2id derives a distinct 32-byte key from each random salt.
       final swappedSaltEnvelope = Uint8List.fromList([...salt2, ...nonce1, ...ct1]);
       final swappedPayload = S3NomiPayload(data: swappedSaltEnvelope);
+      addTearDown(swappedPayload.dispose);
       expect(
         () => swappedPayload.decryptEnvelope(passphrase: passphrase),
         throwsA(predicate((e) => e.toString().contains('Decryption failure'))),
@@ -559,13 +596,16 @@ void main() {
 
       // Authentic envelopes decrypt back to exact plaintext
       final dec1 = S3NomiPayload(data: env1)..decryptEnvelope(passphrase: passphrase);
+      addTearDown(dec1.dispose);
       final dec2 = S3NomiPayload(data: env2)..decryptEnvelope(passphrase: passphrase);
+      addTearDown(dec2.dispose);
       expect(dec1.intoBytes(), equals(plaintext));
       expect(dec2.intoBytes(), equals(plaintext));
 
       // Legacy v1 28-byte envelope (or any buffer < 44 bytes) must be rejected with zero legacy fallback
       for (final invalidLen in [0, 12, 28, 43]) {
         final legacyShort = S3NomiPayload(data: Uint8List(invalidLen));
+        addTearDown(legacyShort.dispose);
         expect(
           () => legacyShort.decryptEnvelope(passphrase: passphrase),
           throwsA(predicate((e) => e.toString().contains('Payload too short for ChaCha20-Poly1305 envelope'))),
@@ -620,6 +660,7 @@ void main() {
           passphrase: passphrase,
         ),
       );
+      addTearDown(session.dispose);
 
       // 1. Borrowed unencrypted S3NomiPayload uploaded twice via uploadPayloadMode:
       //    must not mutate the borrowed handle and must produce distinct 44-byte-overhead envelopes.
@@ -627,6 +668,7 @@ void main() {
         List<int>.generate(65536, (i) => (i * 73 + 19) & 0xFF),
       );
       final borrowed = S3NomiPayload(data: plaintext);
+      addTearDown(borrowed.dispose);
       final originalHash = borrowed.blake3Digest();
 
       final m1 = await session.uploadPayloadMode(
@@ -650,6 +692,7 @@ void main() {
       // 2. Pre-encrypted S3NomiPayload uploaded via uploadPayloadMode:
       //    must transmit exact envelope bytes without double-encrypting (+44, not +88).
       final preEncrypted = S3NomiPayload(data: plaintext);
+      addTearDown(preEncrypted.dispose);
       session.encryptPayloadEnvelope(payload: preEncrypted);
       expect(preEncrypted.len(), equals(BigInt.from(plaintext.length + 44)));
       final mPre = await session.uploadPayloadMode(
@@ -681,6 +724,7 @@ void main() {
       // All uploaded objects must decrypt back to exact plaintext
       for (final key in ['borrowed_1.bin', 'borrowed_2.bin', 'pre_encrypted.bin', 'disk_in_place.bin']) {
         final dl = await session.downloadObjectToPayload(key: key);
+        addTearDown(dl.dispose);
         expect(dl.intoBytes(), equals(plaintext));
       }
     });
@@ -769,6 +813,7 @@ void main() {
           passphrase: 'PagedSyncVaultPass!2026',
         ),
       );
+      addTearDown(session.dispose);
 
       // Pre-populate a spooled object and a stale local object
       session.addObject(
@@ -902,6 +947,7 @@ void main() {
       expect(isPidAlive(pid1), isTrue);
 
       final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      addTearDown(session.dispose);
       final info1 = LocalServerInfo(
         pid: pid1,
         port: port1,
@@ -1113,6 +1159,7 @@ void main() {
           passphrase: 'SharedUtilsVaultPass!2026',
         ),
       );
+      addTearDown(session.dispose);
       expect(session.currentBucket(), equals('vault_shared'));
 
       // 1. Folder creation normalizes leading slashes and trailing slash while preserving valid spaces
@@ -1125,9 +1172,11 @@ void main() {
 
       // 2. Upload normalizes leading slashes, preserves trailing spaces, and RFC 3986 URI-encodes spaces in request path
       final pt = Uint8List.fromList([10, 20, 30, 40]);
+      final ptPayload = S3NomiPayload(data: pt);
+      addTearDown(ptPayload.dispose);
       final uploaded = await session.uploadPayloadMode(
         key: '///shared_dir/sub/file name.bin  ',
-        payload: S3NomiPayload(data: pt),
+        payload: ptPayload,
         isSync: false,
       );
       expect(uploaded.key, equals('shared_dir/sub/file name.bin  '));
@@ -1157,6 +1206,7 @@ void main() {
       final downloaded = await session.downloadObjectToPayload(
         key: '///shared_dir/sub/file name.bin  ',
       );
+      addTearDown(downloaded.dispose);
       expect(downloaded.intoBytes(), equals(pt));
 
       // 6. Folder deletion normalizes prefix and deletes all matching remote objects
@@ -1383,6 +1433,7 @@ void main() {
           passphrase: 'AlignPass!2026',
         ),
       );
+      addTearDown(badAkSession.dispose);
       await expectLater(
         badAkSession.verifyAndConnect(),
         throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('InvalidAccessKeyId'))),
@@ -1398,6 +1449,7 @@ void main() {
           passphrase: 'AlignPass!2026',
         ),
       );
+      addTearDown(badSigSession.dispose);
       await expectLater(
         badSigSession.verifyAndConnect(),
         throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('SignatureDoesNotMatch'))),
@@ -1414,6 +1466,7 @@ void main() {
           passphrase: 'AlignPass!2026',
         ),
       );
+      addTearDown(alignSession.dispose);
       final st401 = await alignSession.verifyAndConnect();
       expect(st401.isConnected, isTrue);
       expect(st401.message, contains('metrics telemetry restricted'));
@@ -1525,6 +1578,7 @@ void main() {
             passphrase: 'OverwritePass!2026',
           ),
         );
+        addTearDown(session.dispose);
 
         // Seed committed v1 object (size 52 = 8-byte plaintext + 44-byte envelope)
         session.applyGatewaySnapshot(
@@ -1594,6 +1648,7 @@ void main() {
             passphrase: 'TenantOneVaultPass!2026',
           ),
         );
+        addTearDown(session.dispose);
 
         session.addObject(
           item: ObjectMetadata(
@@ -1653,6 +1708,7 @@ void main() {
           ),
           derivedKey: rawKey,
         );
+        addTearDown(workerSession.dispose);
         expect(workerSession.hasVaultKey(), isTrue);
         final cfg = workerSession.getConfig();
         expect(cfg.passphrase, isEmpty);
@@ -1719,6 +1775,7 @@ void main() {
             passphrase: 'PendingVaultPass!2026',
           ),
         );
+        addTearDown(session.dispose);
 
         // Restricted /metrics fallback (pending_uploads == None) tracks local uncommitted count.
         expect(session.getQuotaInfo().pendingUploads, equals(BigInt.zero));
@@ -1851,6 +1908,7 @@ void main() {
             passphrase: 'SpacePreservationVault!2026',
           ),
         );
+        addTearDown(session.dispose);
 
         await session.uploadObject(
           key: 'report.txt',
@@ -1864,7 +1922,9 @@ void main() {
 
         // Both keys decrypt to their own distinct payloads.
         final decExact = await session.downloadObjectToPayload(key: 'report.txt');
+        addTearDown(decExact.dispose);
         final decSpaced = await session.downloadObjectToPayload(key: ' report.txt ');
+        addTearDown(decSpaced.dispose);
         expect(utf8.decode(decExact.intoBytes()), equals('exact-report'));
         expect(utf8.decode(decSpaced.intoBytes()), equals('spaced-report'));
 
@@ -1875,6 +1935,7 @@ void main() {
           equals(['report.txt']),
         );
         final decExactAfter = await session.downloadObjectToPayload(key: 'report.txt');
+        addTearDown(decExactAfter.dispose);
         expect(utf8.decode(decExactAfter.intoBytes()), equals('exact-report'));
       },
     );
@@ -1972,6 +2033,7 @@ void main() {
             passphrase: 'TruncTestPassphrase!2026',
           ),
         );
+        addTearDown(session.dispose);
 
         final plaintext = List<int>.generate(512, (i) => (i * 37 + 11) & 0xFF);
         final uploaded = await session.uploadObjectMode(
@@ -1983,6 +2045,7 @@ void main() {
         expect(storedCiphertext, isNotNull);
 
         final downloaded = await session.downloadObjectToPayload(key: 'large_stream.bin');
+        addTearDown(downloaded.dispose);
         expect(downloaded.intoBytes(), equals(plaintext));
         expect(getAttempt, equals(2));
       },
@@ -1997,20 +2060,25 @@ void main() {
             passphrase: 'CrossBucketDartPass!2026',
           ),
         );
+        addTearDown(session.dispose);
 
         expect(await session.addBucket(name: 'bucket-beta'), isTrue);
 
         final alphaBytes = Uint8List.fromList('Alpha bucket confidential payload'.codeUnits);
         final betaBytes = Uint8List.fromList('Beta bucket DIFFERENT payload'.codeUnits);
 
+        final alphaPayload = S3NomiPayload(data: alphaBytes);
+        addTearDown(alphaPayload.dispose);
         await session.uploadPayload(
           key: 'shared/doc.bin',
-          payload: S3NomiPayload(data: alphaBytes),
+          payload: alphaPayload,
           bucket: 'bucket-alpha',
         );
+        final betaPayload = S3NomiPayload(data: betaBytes);
+        addTearDown(betaPayload.dispose);
         await session.uploadPayload(
           key: 'shared/doc.bin',
-          payload: S3NomiPayload(data: betaBytes),
+          payload: betaPayload,
           bucket: 'bucket-beta',
         );
 
@@ -2022,6 +2090,7 @@ void main() {
           key: 'shared/doc.bin',
           bucket: 'bucket-alpha',
         );
+        addTearDown(payloadFromAlpha.dispose);
         expect(payloadFromAlpha.intoBytes(), equals(alphaBytes));
 
         final tempDir = Directory.systemTemp.createTempSync('s3nomi_cross_bucket_dart_');
@@ -2063,11 +2132,13 @@ void main() {
           ),
           derivedKey: derivedKey,
         );
+        addTearDown(workerSession.dispose);
         expect(workerSession.listObjects(), isEmpty);
 
         final workerAlphaPayload = await workerSession.downloadObjectToPayload(
           key: 'shared/doc.bin',
         );
+        addTearDown(workerAlphaPayload.dispose);
         expect(workerAlphaPayload.intoBytes(), equals(alphaBytes));
 
         final targetBetaPath = '${tempDir.path}/beta_doc.bin';
@@ -2144,22 +2215,27 @@ void main() {
             passphrase: passphrase,
           ),
         );
+        addTearDown(session.dispose);
 
+        final alphaScopePayload = S3NomiPayload(
+          data: Uint8List.fromList('fn alpha_only() {}\n'.codeUnits),
+        );
+        addTearDown(alphaScopePayload.dispose);
         await session.uploadPayload(
           key: 'pending.rs',
-          payload: S3NomiPayload(
-            data: Uint8List.fromList('fn alpha_only() {}\n'.codeUnits),
-          ),
+          payload: alphaScopePayload,
           bucket: 'bucket-alpha',
         );
+        final betaScopePayload = S3NomiPayload(
+          data: Uint8List.fromList(
+            'fn beta_line_1() {}\nfn beta_line_2() {}\nfn beta_line_3() {}\n'
+                .codeUnits,
+          ),
+        );
+        addTearDown(betaScopePayload.dispose);
         await session.uploadPayload(
           key: 'pending.rs',
-          payload: S3NomiPayload(
-            data: Uint8List.fromList(
-              'fn beta_line_1() {}\nfn beta_line_2() {}\nfn beta_line_3() {}\n'
-                  .codeUnits,
-            ),
-          ),
+          payload: betaScopePayload,
           bucket: 'bucket-beta',
         );
 
@@ -2219,6 +2295,7 @@ void main() {
             passphrase: 'InitialPassphrase!2026',
           ),
         );
+        addTearDown(sessionWithPass.dispose);
         var connectedCount = 0;
 
         await tester.pumpWidget(
@@ -2265,6 +2342,7 @@ void main() {
           ),
           derivedKey: prederivedKey,
         );
+        addTearDown(workerSession.dispose);
         expect(workerSession.hasVaultKey(), isTrue);
 
         await tester.pumpWidget(

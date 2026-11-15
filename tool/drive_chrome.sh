@@ -56,18 +56,32 @@ trap cleanup EXIT INT TERM
 
 acquire_lock
 
-if ! ss -ltn "( sport = :39100 )" 2>/dev/null | grep -q ":39100\b"; then
+if [[ ! -f "web/pkg/rust_lib_s3nomi_app_bg.wasm" || ! -f "web/pkg/rust_lib_s3nomi_app.js" ]]; then
+  echo "Building release WebAssembly package in web/pkg/..."
+  flutter_rust_bridge_codegen build-web --release
+  rm -f web/pkg/.gitignore
+fi
+
+all_web_test_ports_listening() {
+  ss -ltn "( sport = :39100 )" 2>/dev/null | grep -q ":39100\b" && \
+  ss -ltn "( sport = :39200 )" 2>/dev/null | grep -q ":39200\b" && \
+  ss -ltn "( sport = :39300 )" 2>/dev/null | grep -q ":39300\b" && \
+  ss -ltn "( sport = :9000 )" 2>/dev/null | grep -q ":9000\b"
+}
+
+if ! all_web_test_ports_listening; then
   dart run test_driver/web_test_servers.dart >/dev/null 2>&1 &
   WEB_SERVERS_PID=$!
   for _ in {1..50}; do
-    if ss -ltn "( sport = :39100 )" 2>/dev/null | grep -q ":39100\b" && \
-       ss -ltn "( sport = :39200 )" 2>/dev/null | grep -q ":39200\b" && \
-       ss -ltn "( sport = :39300 )" 2>/dev/null | grep -q ":39300\b" && \
-       ss -ltn "( sport = :9000 )" 2>/dev/null | grep -q ":9000\b"; then
+    if all_web_test_ports_listening; then
       break
     fi
     sleep 0.1
   done
+  if ! all_web_test_ports_listening; then
+    echo "Error: web_test_servers.dart failed to listen on ports 39100, 39200, 39300, and 9000 within 5s." >&2
+    exit 1
+  fi
 fi
 
 if ! ss -ltn "( sport = :${PORT} )" 2>/dev/null | grep -q ":${PORT}\b"; then
@@ -79,6 +93,10 @@ if ! ss -ltn "( sport = :${PORT} )" 2>/dev/null | grep -q ":${PORT}\b"; then
     fi
     sleep 0.1
   done
+  if ! ss -ltn "( sport = :${PORT} )" 2>/dev/null | grep -q ":${PORT}\b"; then
+    echo "Error: chromedriver failed to listen on port ${PORT} within 5s." >&2
+    exit 1
+  fi
 fi
 
 if [[ $# -eq 0 ]]; then
@@ -106,5 +124,24 @@ elif [[ $# -eq 1 && "$1" != -* ]]; then
     -d chrome \
     --headless
 else
-  flutter drive --driver-port="${PORT}" -d chrome "$@"
+  HAS_DRIVER=0
+  HAS_HEADLESS=0
+  for arg in "$@"; do
+    case "${arg}" in
+      --driver|--driver=*)
+        HAS_DRIVER=1
+        ;;
+      --headless|--no-headless)
+        HAS_HEADLESS=1
+        ;;
+    esac
+  done
+  EXTRA_ARGS=()
+  if [[ "${HAS_DRIVER}" -eq 0 ]]; then
+    EXTRA_ARGS+=("--driver=test_driver/integration_test.dart")
+  fi
+  if [[ "${HAS_HEADLESS}" -eq 0 ]]; then
+    EXTRA_ARGS+=("--headless")
+  fi
+  flutter drive "${EXTRA_ARGS[@]}" --driver-port="${PORT}" -d chrome "$@"
 fi

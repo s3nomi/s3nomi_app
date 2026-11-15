@@ -91,29 +91,39 @@ class _FluentShellState extends State<FluentShell> with ShellNavigationMixin<Flu
 
                 return NavigationView(
                   titleBar: Container(
-                    height: 48,
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    constraints: const BoxConstraints(minHeight: 48),
+                    padding: EdgeInsets.symmetric(horizontal: isDesktop ? 16 : 8),
                     child: Row(
                       children: [
                         Expanded(
                           child: Semantics(
                             header: true,
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const S3nomiSnakeIcon(key: Key('appbar_snake_icon'), size: 24),
-                                const SizedBox(width: 8),
-                                Flexible(
-                                  child: Text(
-                                    l10n.appBarTitle,
-                                    style: const TextStyle(fontWeight: FontWeight.bold),
-                                    overflow: TextOverflow.ellipsis,
-                                    maxLines: 1,
-                                  ),
-                                ),
-                                const SizedBox(width: 14),
-                                _buildBucketComboBox(homeContext),
-                              ],
+                            child: LayoutBuilder(
+                              builder: (headerCtx, headerConstraints) {
+                                final availWidth = headerConstraints.maxWidth.isFinite
+                                    ? headerConstraints.maxWidth
+                                    : screenWidth;
+                                return Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const S3nomiSnakeIcon(key: Key('appbar_snake_icon'), size: 24),
+                                    SizedBox(width: isDesktop ? 8 : 4),
+                                    Flexible(
+                                      child: Text(
+                                        l10n.appBarTitle,
+                                        style: const TextStyle(fontWeight: FontWeight.bold),
+                                        overflow: TextOverflow.ellipsis,
+                                        maxLines: 1,
+                                      ),
+                                    ),
+                                    SizedBox(width: isDesktop ? 14 : 6),
+                                    Flexible(
+                                      flex: 0,
+                                      child: _buildBucketComboBox(homeContext, availWidth),
+                                    ),
+                                  ],
+                                );
+                              },
                             ),
                           ),
                         ),
@@ -129,7 +139,9 @@ class _FluentShellState extends State<FluentShell> with ShellNavigationMixin<Flu
                                 border: Border.all(color: devnetFg),
                               ),
                               child: Text(
-                                l10n.devnetActiveBadge,
+                                isDesktop ? l10n.devnetActiveBadge : l10n.devnetActiveShortBadge,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   color: devnetFg,
                                   fontSize: 11,
@@ -197,43 +209,59 @@ class _FluentShellState extends State<FluentShell> with ShellNavigationMixin<Flu
     );
   }
 
-  Widget _buildBucketComboBox(BuildContext homeContext) {
+  Widget _buildBucketComboBox(BuildContext homeContext, [double? availableWidth]) {
     final l10n = homeContext.l10n;
     final buckets = widget.session.listBuckets();
     if (buckets.isEmpty) return const SizedBox.shrink();
     final selected = resolveSelectedBucket(buckets);
+    final hostWidth = availableWidth ?? MediaQuery.sizeOf(homeContext).width;
+    final fixedChrome = 175.0 + (buckets.length > 1 ? 52.0 : 0.0);
+    final maxLabelWidth = (hostWidth - fixedChrome).clamp(32.0, 200.0);
 
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        ComboBox<String>(
-          key: const Key('dropdown_bucket'),
-          value: selected,
-          items: buckets.map((b) {
-            return ComboBoxItem<String>(
-              value: b,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(FluentIcons.folder, size: 16),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      b,
-                      overflow: TextOverflow.ellipsis,
-                      maxLines: 1,
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+        Flexible(
+          child: Semantics(
+            button: true,
+            label: l10n.bucketSelectorSemantic(selected),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              child: ComboBox<String>(
+                key: const Key('dropdown_bucket'),
+                focusNode: bucketDropdownFocusNode,
+                value: selected,
+                items: buckets.map((b) {
+                  return ComboBoxItem<String>(
+                    value: b,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(FluentIcons.folder, size: 16),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(maxWidth: maxLabelWidth),
+                            child: Text(
+                              b,
+                              overflow: TextOverflow.ellipsis,
+                              maxLines: 1,
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                  ),
-                ],
+                  );
+                }).toList(),
+                onChanged: (val) {
+                  if (val != null) {
+                    selectBucketFromShell(homeContext, val);
+                  }
+                },
               ),
-            );
-          }).toList(),
-          onChanged: (val) {
-            if (val != null) {
-              selectBucketFromShell(homeContext, val);
-            }
-          },
+            ),
+          ),
         ),
         const SizedBox(width: 4),
         Semantics(

@@ -28,6 +28,7 @@ void main() {
       await binding.setSurfaceSize(null);
     });
     final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+    addTearDown(session.dispose);
     await tester.pumpWidget(S3nomiApp(session: session));
     await tester.pumpAndSettle();
 

@@ -24,7 +24,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       return;
     }
 
-    final item = UploadingFolderItem(key: cleanPath);
+    final item = UploadingFolderItem(
+      key: cleanPath,
+      status: context.l10n.synchronizingWithAutonomiStatus,
+    );
     _updateExplorerState(() {
       _uploadingFolders.add(item);
     });
@@ -501,6 +504,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
 
       final newFolderItems = <UploadingFolderItem>[];
       final folderItemMap = <String, UploadingFolderItem>{};
+      final uploadL10n = context.l10n;
 
       // Register root folder item
       final rootItem = UploadingFolderItem(
@@ -508,7 +512,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         totalFiles: fileKeys.length,
         completedFiles: 0,
         progress: 0.0,
-        status: '0/${fileKeys.length} confirmed',
+        status: uploadL10n.uploadingFolderConfirmingProgress(0, fileKeys.length),
       );
       newFolderItems.add(rootItem);
       folderItemMap[rootFolderKey] = rootItem;
@@ -521,7 +525,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           totalFiles: totalCount,
           completedFiles: 0,
           progress: 0.0,
-          status: '0/$totalCount confirmed',
+          status: uploadL10n.uploadingFolderConfirmingProgress(0, totalCount),
         );
         folderItemMap[folderKey] = item;
         newFolderItems.add(item);
@@ -582,7 +586,11 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                 ? (item.completedFiles / item.totalFiles).clamp(0.0, 1.0)
                 : 1.0;
             item.latestDatamap = datamap;
-            item.status = '${item.completedFiles}/${item.totalFiles} confirmed';
+            final l10n = mounted ? context.l10n : uploadL10n;
+            item.status = l10n.uploadingFolderConfirmingProgress(
+              item.completedFiles,
+              item.totalFiles,
+            );
 
             // If a non-root subfolder completed all its files, remove it from active uploading
             if (item.key != rootFolderKey && item.completedFiles >= item.totalFiles) {
@@ -724,8 +732,13 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                     final prefix = fileKey.substring(0, statusSlash + 1);
                     final item = folderItemMap[prefix];
                     if (item != null) {
+                      final l10n = mounted ? context.l10n : uploadL10n;
                       item.currentFileName = '$fileName$sizeStr';
-                      item.status = 'Uploading $fileName$sizeStr (${item.completedFiles}/${item.totalFiles})...';
+                      item.status = l10n.uploadingFolderFileProgress(
+                        '$fileName$sizeStr',
+                        item.completedFiles,
+                        item.totalFiles,
+                      );
                     }
                     statusSlash = fileKey.indexOf('/', statusSlash + 1);
                   }
@@ -754,7 +767,8 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                   final errStr = msg['error'] as String;
                   lastError = errStr;
                   errorCount++;
-                  updateFolderStatus(fileKey, 'Error on $fileName: $errStr');
+                  final l10n = mounted ? context.l10n : uploadL10n;
+                  updateFolderStatus(fileKey, l10n.uploadingFolderFileError(fileName, errStr));
                   scheduleThrottledUiUpdate(includeRustSync: false);
                 } else if (type == 'done') {
                   if (msg['lastError'] != null) {
@@ -821,8 +835,13 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
               final prefix = fileKey.substring(0, statusSlash + 1);
               final item = folderItemMap[prefix];
               if (item != null) {
+                final l10n = mounted ? context.l10n : uploadL10n;
                 item.currentFileName = '$fileName$sizeStr';
-                item.status = 'Uploading $fileName$sizeStr (${item.completedFiles}/${item.totalFiles})...';
+                item.status = l10n.uploadingFolderFileProgress(
+                  '$fileName$sizeStr',
+                  item.completedFiles,
+                  item.totalFiles,
+                );
               }
               statusSlash = fileKey.indexOf('/', statusSlash + 1);
             }
@@ -857,7 +876,8 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
               lastError = e;
               errorCount++;
               consecutiveErrors++;
-              updateFolderStatus(fileKey, 'Error on $fileName: $e');
+              final l10n = mounted ? context.l10n : uploadL10n;
+              updateFolderStatus(fileKey, l10n.uploadingFolderFileError(fileName, '$e'));
               if (mounted) _updateExplorerState(() {});
 
               if (consecutiveErrors >= 50) {
@@ -891,7 +911,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
 
         final rootItem = _uploadingFolders.firstWhere(
           (u) => u.key == rootFolderKey,
-          orElse: () => UploadingFolderItem(key: rootFolderKey),
+          orElse: () => UploadingFolderItem(
+            key: rootFolderKey,
+            status: mounted ? context.l10n.synchronizingWithAutonomiStatus : uploadL10n.synchronizingWithAutonomiStatus,
+          ),
         );
         if (mounted) {
           final l10n = context.l10n;
@@ -990,11 +1013,12 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         _loadStateFromRust(syncGateway: true);
         if (count > 0) {
           final l10n = context.l10n;
+          final targetPrefixLabel = initialPrefix.isEmpty ? l10n.rootCrumbLabel : initialPrefix;
           final messenger = ScaffoldMessenger.of(context);
           messenger.hideCurrentSnackBar();
           messenger.showSnackBar(
             SnackBar(
-              content: Text(l10n.uploadedFilesIntoPrefixSnackbar(count, initialPrefix)),
+              content: Text(l10n.uploadedFilesIntoPrefixSnackbar(count, targetPrefixLabel)),
               backgroundColor: Colors.green,
             ),
           );
@@ -1047,12 +1071,13 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         _loadStateFromRust();
         if (count > 0) {
           final l10n = context.l10n;
+          final targetPrefixLabel = initialPrefix.isEmpty ? l10n.rootCrumbLabel : initialPrefix;
           if (result.errorCount == 0) {
             final messenger = ScaffoldMessenger.of(context);
             messenger.hideCurrentSnackBar();
             messenger.showSnackBar(
               SnackBar(
-                content: Text(l10n.uploadedFolderIntoPrefixSnackbar(baseDirName, count, initialPrefix)),
+                content: Text(l10n.uploadedFolderIntoPrefixSnackbar(baseDirName, count, targetPrefixLabel)),
                 backgroundColor: Colors.green,
               ),
             );
@@ -1447,14 +1472,15 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         }
       }
 
+      final downloadL10n = context.l10n;
       downloadItem = DownloadingFolderItem(
         key: normalizedPrefix,
         totalFiles: filesToDownload.length,
         completedFiles: 0,
         progress: filesToDownload.isEmpty ? 1.0 : 0.0,
         status: filesToDownload.isEmpty
-            ? 'Downloaded empty folder (100%)'
-            : '0 of ${filesToDownload.length} files downloaded (0%)',
+            ? downloadL10n.downloadedEmptyFolderStatus
+            : downloadL10n.filesDownloadedProgress(0, filesToDownload.length, 0),
         destinationPath: targetBaseDirPath,
       );
 
@@ -1507,8 +1533,12 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                 final currentCount = downloadedFiles + failedFiles;
                 final currentPct =
                     ((currentCount / filesToDownload.length) * 100).toInt();
-                activeDownloadItem.status =
-                    '$currentCount of ${filesToDownload.length} files downloaded ($currentPct%)';
+                final stepL10n = mounted ? context.l10n : downloadL10n;
+                activeDownloadItem.status = stepL10n.filesDownloadedProgress(
+                  currentCount,
+                  filesToDownload.length,
+                  currentPct,
+                );
 
                 final now = DateTime.now().millisecondsSinceEpoch;
                 if (now - lastUiUpdateMs >= 80) {
@@ -1553,8 +1583,12 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                     (activeDownloadItem.completedFiles / filesToDownload.length)
                         .clamp(0.0, 1.0);
                 final percent = (activeDownloadItem.progress * 100).toInt();
-                activeDownloadItem.status =
-                    '${activeDownloadItem.completedFiles} of ${filesToDownload.length} files downloaded ($percent%)';
+                final doneL10n = mounted ? context.l10n : downloadL10n;
+                activeDownloadItem.status = doneL10n.filesDownloadedProgress(
+                  activeDownloadItem.completedFiles,
+                  filesToDownload.length,
+                  percent,
+                );
 
                 final afterMs = DateTime.now().millisecondsSinceEpoch;
                 if (afterMs - lastUiUpdateMs >= 80 ||
@@ -1579,18 +1613,17 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       }
 
       if (mounted && widget.session.currentBucket() == initialBucket) {
+        final l10n = context.l10n;
         downloadItem.progress = 1.0;
         downloadItem.currentFileName = null;
         if (failedFiles == 0) {
           downloadItem.status = downloadedFiles > 0
-              ? '$downloadedFiles of $downloadedFiles files downloaded (100%)'
-              : 'Downloaded empty folder (100%)';
+              ? l10n.filesDownloadedProgress(downloadedFiles, downloadedFiles, 100)
+              : l10n.downloadedEmptyFolderStatus;
         } else {
-          downloadItem.status = '$downloadedFiles downloaded, $failedFiles failed';
+          downloadItem.status = l10n.downloadedWithFailuresStatus(downloadedFiles, failedFiles);
         }
         _updateExplorerState(() {});
-
-        final l10n = context.l10n;
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
 

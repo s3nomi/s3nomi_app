@@ -22,6 +22,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
   String? drmBucket;
 
   final FocusNode settingsButtonFocusNode = FocusNode(debugLabel: 'open_settings_button');
+  final FocusNode bucketDropdownFocusNode = FocusNode(debugLabel: 'dropdown_bucket');
   final FocusNode addBucketFocusNode = FocusNode(debugLabel: 'btn_add_bucket');
   final FocusNode deleteBucketFocusNode = FocusNode(debugLabel: 'btn_delete_bucket');
 
@@ -57,6 +58,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
   @override
   void dispose() {
     settingsButtonFocusNode.dispose();
+    bucketDropdownFocusNode.dispose();
     addBucketFocusNode.dispose();
     deleteBucketFocusNode.dispose();
     super.dispose();

@@ -41,6 +41,7 @@ void main() {
     test('high entropy payload meets s3nomi zero-knowledge requirement', () {
       // Create high-entropy 64KB payload using RustAutoOpaque
       final payload = S3NomiPayload.randomBytes(len: BigInt.from(65536));
+      addTearDown(payload.dispose);
       expect(payload.len(), BigInt.from(65536));
 
       // Must satisfy S3nomi's Shannon entropy threshold (>= 7.9)
@@ -55,6 +56,7 @@ void main() {
         offset: BigInt.from(0),
         length: BigInt.from(16384),
       );
+      addTearDown(part1.dispose);
       expect(part1.len(), BigInt.from(16384));
       expect(part1.isEntropyValid(), isTrue);
 
@@ -102,6 +104,7 @@ void main() {
           passphrase: 'TenantTwoPassphrase!2026',
         ),
       );
+      addTearDown(secondSession.dispose);
       final status = await secondSession.verifyAndConnect();
       expect(status.isConnected, isTrue);
       expect(
@@ -137,6 +140,7 @@ void main() {
       final downloaded = await secondSession.downloadObjectToPayload(
         key: 'tenant2/secret_record.bin',
       );
+      addTearDown(downloaded.dispose);
       expect(downloaded.intoBytes(), equals(tenant2Bytes));
 
       // Verify cross-tenant isolation on live s3nomi: primary tenant cannot access dynamic-bucket-2
@@ -150,6 +154,7 @@ void main() {
           passphrase: 'MasterVaultPassphrase!2026',
         ),
       );
+      addTearDown(crossTenantSession.dispose);
       await expectLater(
         crossTenantSession.verifyAndConnect(),
         throwsA(predicate((e) => e.toString().contains('403') && e.toString().contains('AccessDenied'))),
@@ -167,6 +172,7 @@ void main() {
           passphrase: 'MasterVaultPassphrase!2026',
         ),
       );
+      addTearDown(session.dispose);
 
       final originalData = utf8.encode('Live encrypted Autonomi data storage verification!');
       final meta = await session.uploadObject(
@@ -249,6 +255,7 @@ void main() {
           passphrase: 'MasterVaultPassphrase!2026',
         ),
       );
+      addTearDown(session.dispose);
 
       // 1. Add a lazy bucket; s3nomi does not support PUT /{bucket} (501 NotImplemented),
       //    so addBucket registers it locally and switches to it without error.
@@ -291,6 +298,7 @@ void main() {
 
       // Verify download & decryption from the newly materialized bucket
       final decPayload = await session.downloadObjectToPayload(key: 'nested/lazy_secret.txt');
+      addTearDown(decPayload.dispose);
       expect(decPayload.intoBytes(), equals(secretBytes));
 
       // 4. Delete 'lazy-secondary-vault': since s3nomi returns 501 NotImplemented for DELETE /{bucket},
@@ -335,6 +343,7 @@ void main() {
           passphrase: 'MasterVaultPassphrase!2026',
         ),
       );
+      addTearDown(wrongAccessSession.dispose);
       await expectLater(
         wrongAccessSession.verifyAndConnect(),
         throwsA(
@@ -353,6 +362,7 @@ void main() {
           passphrase: 'MasterVaultPassphrase!2026',
         ),
       );
+      addTearDown(wrongSecretSession.dispose);
       await expectLater(
         wrongSecretSession.verifyAndConnect(),
         throwsA(
@@ -372,6 +382,7 @@ void main() {
           passphrase: 'MasterVaultPassphrase!2026',
         ),
       );
+      addTearDown(validLazySession.dispose);
       final status = await validLazySession.verifyAndConnect();
       expect(status.isConnected, isTrue);
       expect(status.spoolMaxBytes, greaterThan(BigInt.zero));
@@ -422,6 +433,7 @@ void main() {
           passphrase: 'MasterVaultPassphrase!2026',
         ),
       );
+      addTearDown(underscoreSession.dispose);
       final underscoreStatusRestricted = await underscoreSession.verifyAndConnect();
       expect(underscoreStatusRestricted.isConnected, isTrue);
       expect(underscoreStatusRestricted.message, contains('metrics telemetry restricted'));
@@ -455,6 +467,7 @@ void main() {
           passphrase: 'MasterVaultPassphrase!2026',
         ),
       );
+      addTearDown(discoverySession.dispose);
       discoverySession.setMetricsToken(token: 'live-s3nomi-metrics-secret-2026');
       final discoveryStatus = await discoverySession.verifyAndConnect();
       expect(discoveryStatus.isConnected, isTrue);
@@ -493,11 +506,13 @@ void main() {
           'The quick brown fox jumps over 13 lazy dogs! Confidential S3nomi record #2026-ALPHA-99.\n',
         ),
       );
+      addTearDown(unencryptedAscii.dispose);
       expect(unencryptedAscii.computeEntropy(), lessThan(6.0));
       expect(unencryptedAscii.isEntropyValid(), isFalse);
 
       final shortPlaintext = utf8.encode('TinyVaultKey#1'); // 14 bytes -> 58-byte encrypted envelope
       final shortPayload = S3NomiPayload(data: shortPlaintext);
+      addTearDown(shortPayload.dispose);
       expect(shortPayload.isEntropyValid(), isFalse);
       shortPayload.encryptEnvelope(passphrase: 'MasterVaultPassphrase!2026');
       expect(shortPayload.len(), equals(BigInt.from(14 + 44)));
@@ -515,6 +530,7 @@ void main() {
       final downloadedShort = await validLazySession.downloadObjectToPayload(
         key: 'tiny/short_secret.bin',
       );
+      addTearDown(downloadedShort.dispose);
       expect(downloadedShort.intoBytes(), equals(shortPlaintext));
 
       // 7. Tenant quota metrics (s3nomi_tenant_used_bytes, s3nomi_tenant_quota_bytes,
@@ -523,6 +539,7 @@ void main() {
       // Before connecting, a fresh S3NomiSession defaults to 100 GiB (s3nomi-onboard default),
       // and verifyAndConnect updates it from live /metrics (where fixture onboarded with --quota-gb 10).
       final preConnectSession = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      addTearDown(preConnectSession.dispose);
       expect(
         preConnectSession.getQuotaInfo().totalBytes,
         equals(BigInt.from(100 * 1024 * 1024 * 1024)),
@@ -574,6 +591,7 @@ void main() {
           passphrase: 'MasterVaultPassphrase!2026',
         ),
       );
+      addTearDown(session.dispose);
 
       // 1. Create folder marker and upload files in Fast Mode (spooled)
       expect(await session.createFolder(folderPath: 'manifest_dir'), isTrue);
@@ -657,6 +675,7 @@ void main() {
           passphrase: 'MasterVaultPassphrase!2026',
         ),
       );
+      addTearDown(failingSession.dispose);
       expect(await failingSession.addBucket(name: 'secondary-err-bucket'), isTrue);
       expect(failingSession.selectBucket(name: fixture.credentials.bucket), isTrue);
 

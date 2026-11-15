@@ -69,7 +69,9 @@ class _UploadDialogState extends State<UploadDialog> {
     final returnNode = widget.returnFocusNode;
     final prevNode = _previousFocusNode;
     if (_isUploading) {
-      widget.session.cancelActiveTransfers();
+      if (!widget.session.isDisposed) {
+        widget.session.cancelActiveTransfers();
+      }
     } else {
       final prev = _payload;
       _payload = null;

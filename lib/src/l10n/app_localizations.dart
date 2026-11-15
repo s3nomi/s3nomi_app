@@ -2394,6 +2394,70 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Maximum black and white contrast for extreme accessibility'**
   String get presetHighContrastMonoDesc;
+
+  /// No description provided for @bucketSelectorSemantic.
+  ///
+  /// In en, this message translates to:
+  /// **'Active storage bucket: {bucket}'**
+  String bucketSelectorSemantic(String bucket);
+
+  /// No description provided for @vaultFileSelectorSemantic.
+  ///
+  /// In en, this message translates to:
+  /// **'Select vaulted file: {file}'**
+  String vaultFileSelectorSemantic(String file);
+
+  /// No description provided for @synchronizingWithAutonomiStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Synchronizing with Autonomi...'**
+  String get synchronizingWithAutonomiStatus;
+
+  /// No description provided for @uploadingFolderConfirmingProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'{completed}/{total} confirmed'**
+  String uploadingFolderConfirmingProgress(int completed, int total);
+
+  /// No description provided for @uploadingFolderFileProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'Uploading {fileName} ({completed}/{total})...'**
+  String uploadingFolderFileProgress(String fileName, int completed, int total);
+
+  /// No description provided for @uploadingFolderFileError.
+  ///
+  /// In en, this message translates to:
+  /// **'Error on {fileName}: {error}'**
+  String uploadingFolderFileError(String fileName, String error);
+
+  /// No description provided for @downloadedEmptyFolderStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloaded empty folder (100%)'**
+  String get downloadedEmptyFolderStatus;
+
+  /// No description provided for @downloadedWithFailuresStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'{downloaded} downloaded, {failed} failed'**
+  String downloadedWithFailuresStatus(int downloaded, int failed);
+
+  /// No description provided for @drmCompactLinePosition.
+  ///
+  /// In en, this message translates to:
+  /// **'L{currentLine}/{totalLines}'**
+  String drmCompactLinePosition(int currentLine, String totalLines);
+
+  /// No description provided for @drmSplitPaneLineTelemetry.
+  ///
+  /// In en, this message translates to:
+  /// **'{paneLabel}: L{currentLine}/{totalLines}'**
+  String drmSplitPaneLineTelemetry(
+    String paneLabel,
+    int currentLine,
+    String totalLines,
+  );
 }
 
 class _AppLocalizationsDelegate

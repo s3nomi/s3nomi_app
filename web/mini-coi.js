@@ -2,12 +2,26 @@
 /*! coi-serviceworker v0.1.7 - Guido Zuidhof and contributors, licensed under MIT */
 (({ document: d, navigator: { serviceWorker: s } }) => {
   if (d) {
-    if (!window.crossOriginIsolated && s) {
-      s.addEventListener('controllerchange', () => location.reload());
+    const key = '__s3nomi_coi_reloaded';
+    if (window.crossOriginIsolated) {
+      try { sessionStorage.removeItem(key); } catch (_) {}
+      return;
+    }
+    if (s) {
+      const reloadOnce = () => {
+        try {
+          if (sessionStorage.getItem(key) === '1') return;
+          sessionStorage.setItem(key, '1');
+        } catch (_) {}
+        location.reload();
+      };
+      s.addEventListener('controllerchange', reloadOnce);
       const { currentScript: c } = d;
-      s.register(c.src, { scope: c.getAttribute('scope') || '.' }).then(r => {
-        if (r.active && !s.controller) location.reload();
-      });
+      if (c && c.src) {
+        s.register(c.src, { scope: c.getAttribute('scope') || '.' }).then(r => {
+          if (r.active && !s.controller) reloadOnce();
+        }).catch(() => {});
+      }
     }
   }
   else {

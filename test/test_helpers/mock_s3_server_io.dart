@@ -36,6 +36,23 @@ enum _SigV4AuthStatus {
   signatureDoesNotMatch,
 }
 
+String _canonicalizeQuery(String rawQuery) {
+  if (rawQuery.isEmpty) return '';
+  final parts = rawQuery.split('&').where((p) => p.isNotEmpty).toList();
+  parts.sort((a, b) {
+    final eqA = a.indexOf('=');
+    final eqB = b.indexOf('=');
+    final kA = eqA >= 0 ? a.substring(0, eqA) : a;
+    final kB = eqB >= 0 ? b.substring(0, eqB) : b;
+    final cmp = kA.compareTo(kB);
+    if (cmp != 0) return cmp;
+    final vA = eqA >= 0 ? a.substring(eqA + 1) : '';
+    final vB = eqB >= 0 ? b.substring(eqB + 1) : '';
+    return vA.compareTo(vB);
+  });
+  return parts.join('&');
+}
+
 _SigV4AuthStatus _verifySigV4({
   required HttpRequest req,
   required Uint8List bodyBytes,
@@ -66,7 +83,7 @@ _SigV4AuthStatus _verifySigV4({
 
   final method = req.method.toUpperCase();
   final canonicalUri = req.uri.path.isEmpty ? '/' : req.uri.path;
-  final canonicalQuery = req.uri.query;
+  final canonicalQuery = _canonicalizeQuery(req.uri.query);
 
   final signedHeaderNames = signedHeadersRaw.split(';');
   final canonicalHeadersBuf = StringBuffer();
@@ -137,6 +154,7 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
   final buckets = <String, Map<String, _MockStoredObject>>{};
   final credentials = _defaultMockCredentials();
   final commandPort = ReceivePort();
+  int putDelayMs = 0;
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
 
   commandPort.listen((msg) {
@@ -162,7 +180,10 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
         if (ak.isNotEmpty && sk.isNotEmpty) {
           credentials[ak] = sk;
         }
+      } else if (cmd == 'set_put_delay') {
+        putDelayMs = (msg['delayMs'] as int? ?? 0).clamp(0, 10000);
       } else if (cmd == 'reset') {
+        putDelayMs = 0;
         buckets.clear();
         credentials
           ..clear()
@@ -379,11 +400,18 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
       }
 
       if (req.method == 'PUT' && key.isNotEmpty) {
+        if (putDelayMs > 0) {
+          await Future<void>.delayed(Duration(milliseconds: putDelayMs));
+        }
         final isSync = req.headers.value('x-s3nomi-sync') == 'true' ||
             req.headers.value('x-amz-meta-sync') == 'true' ||
             req.uri.queryParameters['sync'] == 'true';
         final dataMap = isSync
-            ? 'autonomi://{"bucket":"$bucket","key":"$key"}'
+            ? 'autonomi://${jsonEncode({
+                'chunks': ['8f9d2a7b4c1e6f03a5d8e2b9c4f1a0e7d6c5b4a39281706f5e4d3c2b1a09f8e7'],
+                'bucket': bucket,
+                'key': key,
+              })}'
             : 'spooled';
         buckets.putIfAbsent(bucket, () => {})[key] = _MockStoredObject(
           key: key,
@@ -578,6 +606,13 @@ class MockS3Server {
       'key': item.key,
       'size': item.sizeBytes.toInt(),
       'dataMap': item.dataMap,
+    });
+  }
+
+  void setPutDelayMs(int delayMs) {
+    _commandPort.send({
+      'cmd': 'set_put_delay',
+      'delayMs': delayMs,
     });
   }
 

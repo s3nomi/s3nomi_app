@@ -1602,5 +1602,95 @@
   "presetRoyalPurpleName": "Royal Purple",
   "presetRoyalPurpleDesc": "Regal deep violet and lavender",
   "presetHighContrastMonoName": "High Contrast Monochrome",
-  "presetHighContrastMonoDesc": "Maximum black and white contrast for extreme accessibility"
+  "presetHighContrastMonoDesc": "Maximum black and white contrast for extreme accessibility",
+  "bucketSelectorSemantic": "Active storage bucket: {bucket}",
+  "@bucketSelectorSemantic": {
+    "placeholders": {
+      "bucket": {
+        "type": "String"
+      }
+    }
+  },
+  "vaultFileSelectorSemantic": "Select vaulted file: {file}",
+  "@vaultFileSelectorSemantic": {
+    "placeholders": {
+      "file": {
+        "type": "String"
+      }
+    }
+  },
+  "synchronizingWithAutonomiStatus": "Synchronizing with Autonomi...",
+  "uploadingFolderConfirmingProgress": "{completed}/{total} confirmed",
+  "@uploadingFolderConfirmingProgress": {
+    "placeholders": {
+      "completed": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "uploadingFolderFileProgress": "Uploading {fileName} ({completed}/{total})...",
+  "@uploadingFolderFileProgress": {
+    "placeholders": {
+      "fileName": {
+        "type": "String"
+      },
+      "completed": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "uploadingFolderFileError": "Error on {fileName}: {error}",
+  "@uploadingFolderFileError": {
+    "placeholders": {
+      "fileName": {
+        "type": "String"
+      },
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "downloadedEmptyFolderStatus": "Downloaded empty folder (100%)",
+  "downloadedWithFailuresStatus": "{downloaded} downloaded, {failed} failed",
+  "@downloadedWithFailuresStatus": {
+    "placeholders": {
+      "downloaded": {
+        "type": "int"
+      },
+      "failed": {
+        "type": "int"
+      }
+    }
+  },
+  "drmCompactLinePosition": "L{currentLine}/{totalLines}",
+  "@drmCompactLinePosition": {
+    "placeholders": {
+      "currentLine": {
+        "type": "int"
+      },
+      "totalLines": {
+        "type": "String"
+      }
+    }
+  },
+  "drmSplitPaneLineTelemetry": "{paneLabel}: L{currentLine}/{totalLines}",
+  "@drmSplitPaneLineTelemetry": {
+    "placeholders": {
+      "paneLabel": {
+        "type": "String"
+      },
+      "currentLine": {
+        "type": "int"
+      },
+      "totalLines": {
+        "type": "String"
+      }
+    }
+  }
 }

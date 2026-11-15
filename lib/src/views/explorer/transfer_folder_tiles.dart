@@ -175,7 +175,9 @@ class UploadingFolderTile extends StatelessWidget {
     final percent = (item.progress * 100).clamp(0, 100).toInt();
     final statusText = item.totalFiles > 0
         ? l10n.filesConfirmedProgress(item.completedFiles, item.totalFiles, percent)
-        : item.status;
+        : (item.status == 'Synchronizing with Autonomi...'
+            ? l10n.synchronizingWithAutonomiStatus
+            : item.status);
 
     final folderZipIcon = isCupertino
         ? const Icon(cupertino.CupertinoIcons.folder_badge_plus, color: cupertino.CupertinoColors.systemYellow, size: 28)
@@ -344,9 +346,11 @@ class DownloadingFolderTile extends StatelessWidget {
         ? item.key.substring(currentPrefix.length)
         : item.key;
     final percent = (item.progress * 100).clamp(0, 100).toInt();
-    final statusText = item.totalFiles > 0
+    final statusText = item.totalFiles > 0 && item.progress < 1.0
         ? l10n.filesDownloadedProgress(item.completedFiles, item.totalFiles, percent)
-        : item.status;
+        : (item.status == 'Downloaded empty folder (100%)'
+            ? l10n.downloadedEmptyFolderStatus
+            : item.status);
 
     final downloadIcon = isCupertino
         ? const Icon(cupertino.CupertinoIcons.cloud_download, color: cupertino.CupertinoColors.systemTeal, size: 28)
