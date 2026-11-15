@@ -173,6 +173,15 @@ pub(super) fn parse_and_validate_endpoint(endpoint: &str) -> Result<url::Url, St
         return Err("Forbidden: Endpoint URL cannot contain userinfo credentials".to_string());
     }
     let parsed = url::Url::parse(trimmed).map_err(|e| format!("Invalid endpoint URL: {e}"))?;
+    if parsed.path() != "/" {
+        return Err("Endpoint URL cannot contain a path component".to_string());
+    }
+    if parsed.query().is_some() || trimmed.contains('?') {
+        return Err("Endpoint URL cannot contain a query string".to_string());
+    }
+    if parsed.fragment().is_some() || trimmed.contains('#') {
+        return Err("Endpoint URL cannot contain a URL fragment".to_string());
+    }
     match parsed.host() {
         Some(url::Host::Ipv4(v4)) => {
             validate_endpoint_ip(std::net::IpAddr::V4(v4))?;

@@ -389,10 +389,20 @@ pub fn advance_block_comment_state(line: &str, in_block_comment: &mut bool) {
             continue;
         }
 
-        let at_token_boundary = i == 0
-            || !(bytes[i - 1].is_ascii_alphanumeric()
+        let at_token_boundary = if i == 0 {
+            true
+        } else if bytes[i - 1].is_ascii() {
+            !(bytes[i - 1].is_ascii_alphanumeric()
                 || bytes[i - 1] == b'_'
-                || bytes[i - 1] == b'\'');
+                || bytes[i - 1] == b'\'')
+        } else if bytes[i].is_ascii() {
+            !line[..i]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric())
+        } else {
+            false
+        };
 
         if at_token_boundary
             && (bytes[i] == b'r' || (bytes[i] == b'b' && i + 1 < len && bytes[i + 1] == b'r'))
@@ -441,22 +451,35 @@ pub fn advance_block_comment_state(line: &str, in_block_comment: &mut bool) {
             || (at_token_boundary && bytes[i] == b'b' && i + 1 < len && bytes[i + 1] == b'\'')
         {
             let q = if bytes[i] == b'b' { i + 1 } else { i };
-            if q + 2 < len && bytes[q + 1] != b'\\' && bytes[q + 1] != b'\'' && bytes[q + 2] == b'\''
-            {
-                i = q + 3;
-                continue;
-            } else if q + 3 < len && bytes[q + 1] == b'\\' {
-                let max_end = len.min(q + 12);
-                if let Some(close_idx) = ((q + 3)..max_end)
-                    .find(|&idx| bytes[idx] == b'\'')
-                    .filter(|&close_idx| {
-                        bytes[(q + 3)..close_idx].iter().all(|b| {
-                            b.is_ascii_hexdigit() || *b == b'{' || *b == b'}' || *b == b'_'
-                        })
-                    })
+            if let Some(ch) = line[q + 1..].chars().next() {
+                let ch_len = ch.len_utf8();
+                let close_quote_idx = q + 1 + ch_len;
+                if ch != '\\'
+                    && ch != '\''
+                    && close_quote_idx < len
+                    && bytes[close_quote_idx] == b'\''
                 {
-                    i = close_idx + 1;
+                    i = close_quote_idx + 1;
                     continue;
+                } else if ch == '\\' {
+                    if let Some(esc_ch) = line[q + 2..].chars().next() {
+                        let after_esc = q + 2 + esc_ch.len_utf8();
+                        let max_end = len.min(after_esc + 9);
+                        if let Some(close_idx) = (after_esc..max_end)
+                            .find(|&idx| bytes[idx] == b'\'')
+                            .filter(|&close_idx| {
+                                bytes[after_esc..close_idx].iter().all(|b| {
+                                    b.is_ascii_hexdigit()
+                                        || *b == b'{'
+                                        || *b == b'}'
+                                        || *b == b'_'
+                                })
+                            })
+                        {
+                            i = close_idx + 1;
+                            continue;
+                        }
+                    }
                 }
             }
         }
@@ -1026,6 +1049,10 @@ mod tests {
             "still open */ let done = b'\\n';",
             "fn life<'r>() { let _ = 'r#\"not_raw\" /* open comment after lifetime;",
             "still in comment after 'r lifetime */ let _ = 'b\"str\";",
+            "match c { 'é' | '\"' => \"/* not a comment\", '•' | '🦀' => \"*/\", _ => \"\" }",
+            "let cafér = \"/* not a raw string */\"; /* open after utf8 ident",
+            "close after utf8 ident */ let 'ér#\"not_raw\" = 1; /* open again",
+            "close again */",
         ];
         let mut state_fast = false;
         let mut state_full = false;

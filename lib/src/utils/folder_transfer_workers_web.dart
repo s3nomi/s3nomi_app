@@ -12,7 +12,16 @@ DirectoryScanResult scanDirectoryWorker(DirectoryScanArgs args) {
   final fileKeys = <String>[];
   final discoveredFolders = <String>{rootFolderKey};
 
-  var cleanDirPath = args.dirPath.replaceAll(r'\', '/').trim();
+  if (args.dirPath.trim().isEmpty) {
+    return DirectoryScanResult(
+      filePaths: filePaths,
+      fileKeys: fileKeys,
+      discoveredFolders: discoveredFolders.toList(),
+      folderCountMap: const <String, int>{},
+    );
+  }
+
+  var cleanDirPath = args.dirPath.replaceAll(r'\', '/');
   while (cleanDirPath.contains('//')) {
     cleanDirPath = cleanDirPath.replaceAll('//', '/');
   }
@@ -198,12 +207,17 @@ Future<void> _runUploadWorkerSlice({
 
       try {
         final rawBytes = readLocalFileBytesSync(path);
-        final meta = await session.uploadObjectMode(
-          key: key,
-          rawBytes: rawBytes,
-          isSync: !isFastMode,
-          bucket: bucket,
-        );
+        final ObjectMetadata meta;
+        try {
+          meta = await session.uploadObjectMode(
+            key: key,
+            rawBytes: rawBytes,
+            isSync: !isFastMode,
+            bucket: bucket,
+          );
+        } finally {
+          rawBytes.fillRange(0, rawBytes.length, 0);
+        }
         uploadedCount++;
         consecutiveErrors = 0;
         if (adaptiveDelayMs > 0) {

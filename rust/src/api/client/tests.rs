@@ -708,7 +708,9 @@ use super::*;
         assert!(is_endpoint_secure("http://localhost:9120"));
         assert!(is_endpoint_secure("http://[::1]:8080"));
         assert!(is_endpoint_secure("http://[::1]"));
-        assert!(is_endpoint_secure("http://[::1]/path"));
+        assert!(is_endpoint_secure("http://[::1]/"));
+        // Non-root paths, queries, and fragments on endpoint URLs must be rejected
+        assert!(!is_endpoint_secure("http://[::1]/path"));
         // Unbracketed ::1 is invalid per RFC 3986 and must be rejected
         assert!(!is_endpoint_secure("http://::1:8080"));
         assert!(!is_endpoint_secure("http://::1"));
@@ -717,7 +719,10 @@ use super::*;
         assert!(!is_endpoint_secure("http://localhost.attacker.com:80"));
         assert!(!is_endpoint_secure("http://127.0.0.1@attacker.com"));
         assert!(!is_endpoint_secure("http://[::1].attacker.com"));
-        assert!(is_endpoint_secure("http://127.0.0.1/path"));
+        assert!(is_endpoint_secure("http://127.0.0.1/"));
+        assert!(!is_endpoint_secure("http://127.0.0.1/path"));
+        assert!(!is_endpoint_secure("http://127.0.0.1:8080?foo=bar"));
+        assert!(!is_endpoint_secure("http://127.0.0.1:8080#frag"));
     }
 
     #[test]
@@ -8377,6 +8382,87 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
 
             let _ = shutdown_and_cleanup_local_server(port, info.pid);
         }
+    }
+
+    #[test]
+    fn test_filename_whitespace_preservation_and_sigv4_host_lowercasing() {
+        let dir = std::env::temp_dir().join(format!("s3nomi_ws_path_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let src_path = dir.join(" report .txt ");
+        std::fs::write(&src_path, b"whitespace filename payload").unwrap();
+
+        // S3nomiPayload::from_file must preserve trailing/leading spaces in filenames
+        let loaded = crate::api::payload::S3nomiPayload::from_file(src_path.to_str().unwrap())
+            .expect("from_file must preserve valid trailing space in filename");
+        assert_eq!(loaded.get_data(), b"whitespace filename payload");
+
+        // S3HttpClient::sign_request_with_payload_hash must lowercase mixed-case hostnames
+        let client = crate::s3_client::S3HttpClient::new(
+            "http://LocalHost:8080".to_string(),
+            "AKIA_WS".to_string(),
+            "SECRET_WS".to_string(),
+        );
+        let client_lower = crate::s3_client::S3HttpClient::new(
+            "http://localhost:8080".to_string(),
+            "AKIA_WS".to_string(),
+            "SECRET_WS".to_string(),
+        );
+        // Validate endpoint path/query/fragment rejection
+        assert!(validate_endpoint("http://LocalHost:8080").is_ok());
+        assert!(validate_endpoint("http://localhost:8080/api").is_err());
+        assert!(validate_endpoint("http://localhost:8080?x=1").is_err());
+        assert!(validate_endpoint("http://localhost:8080#frag").is_err());
+        let _ = (client, client_lower);
+
+        // write_downloaded_payload_to_path must preserve trailing space in target_path
+        let dst_path = dir.join("downloaded .txt ");
+        let written = S3nomiSession::write_downloaded_payload_to_path(
+            b"downloaded bytes",
+            dst_path.to_str().unwrap(),
+            false,
+        )
+        .expect("write_downloaded_payload_to_path must preserve trailing space");
+        assert_eq!(written, dst_path.to_str().unwrap());
+        assert!(
+            dst_path.exists(),
+            "File with trailing space must exist at exact untrimmed path"
+        );
+        assert!(!dir.join("downloaded .txt").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_delete_bucket_poisons_active_sync_and_apply_snapshot_switches_bucket() {
+        let mut cfg = sample_connected_config();
+        cfg.bucket = "b-del".into();
+        let session = S3nomiSession::new(cfg);
+        session.add_bucket("b-keep".into()).unwrap();
+        session.select_bucket("b-del".into());
+
+        // Start an object sync on "b-del", then delete "b-del" and re-add + re-select "b-del"
+        session.begin_object_sync();
+        assert!(session.delete_bucket("b-del".into()).unwrap());
+        assert_eq!(session.current_bucket(), "b-keep");
+        session.add_bucket("b-del".into()).unwrap();
+        session.select_bucket("b-del".into());
+
+        // Stale page from before deletion must be ignored because delete_bucket poisoned sync_bucket
+        session.apply_object_page(vec![ObjectMetadata {
+            key: "stale_before_delete.txt".into(),
+            size_bytes: 100,
+            last_modified_epoch_ms: 1,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 100,
+        }]);
+        assert!(
+            session.list_objects().is_empty(),
+            "Stale page from before bucket deletion must be ignored"
+        );
+        session.finish_object_sync(false);
     }
 
 

@@ -358,6 +358,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       _pruneStaleFocusNodes(const <String>{}, const <String>{});
       _syncGeneration++;
       _syncInProgress = false;
+      if (!widget.session.isDisposed) {
+        widget.session.finishObjectSync(complete: false);
+      }
       _hasCompletedInitialSync = false;
       _gatewaySyncError = null;
       _loadStateFromRust();
@@ -396,6 +399,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   @override
   void dispose() {
     _syncGeneration++;
+    _syncInProgress = false;
+    if (!widget.session.isDisposed) {
+      widget.session.finishObjectSync(complete: false);
+    }
     _datamapPollingTimer?.cancel();
     for (final cancel in List<VoidCallback>.from(_activeTransferCancels)) {
       cancel();
@@ -550,6 +557,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           return;
         }
         final generation = ++_syncGeneration;
+        if (!widget.session.isDisposed) {
+          widget.session.finishObjectSync(complete: false);
+        }
         _syncInProgress = true;
         try {
           // A newer sync (e.g. bucket switch or disposal) supersedes this one; a stale

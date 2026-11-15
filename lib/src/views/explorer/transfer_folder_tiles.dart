@@ -179,8 +179,8 @@ class UploadingFolderTile extends StatelessWidget {
     final l10n = context.l10n;
     final displayName = _resolveTransferFolderDisplayName(item.key, currentPrefix);
     final percent = (item.progress * 100).clamp(0, 100).toInt();
-    final isErrorStatus = item.status.startsWith('Error ');
-    final statusText = isErrorStatus
+    final isErrorStatus = item.isErrorStatus || item.status.startsWith('Error ');
+    final statusText = (isErrorStatus || item.hasCustomStatus)
         ? item.status
         : (item.totalFiles > 0
             ? l10n.filesConfirmedProgress(item.completedFiles, item.totalFiles, percent)

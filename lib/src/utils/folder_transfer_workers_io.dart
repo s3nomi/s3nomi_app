@@ -378,6 +378,10 @@ Future<bool> runDirectoryUploadIsolatePool({
     heldWorkerSlots = workerCount;
 
     for (int w = 0; w < workerCount; w++) {
+      if (isShutDown || shouldAbort()) {
+        shutdownAll();
+        break;
+      }
       final slicePaths = <String>[];
       final sliceKeys = <String>[];
       for (int i = w; i < filePaths.length; i += workerCount) {
@@ -400,15 +404,24 @@ Future<bool> runDirectoryUploadIsolatePool({
         emptyFolderKeys: w == 0 ? emptyFolderKeys : const [],
         isFastMode: isFastMode,
       );
+      Isolate spawnedIsolate;
       try {
-        isolates.add(await Isolate.spawn(
+        spawnedIsolate = await Isolate.spawn(
           directoryUploadWorkerEntryPoint,
           workerArgs,
           onError: errorPort.sendPort,
-        ));
+        );
       } finally {
         workerKeyCopy?.fillRange(0, workerKeyCopy.length, 0);
       }
+      if (isShutDown || shouldAbort()) {
+        try {
+          spawnedIsolate.kill(priority: Isolate.immediate);
+        } catch (_) {}
+        shutdownAll();
+        break;
+      }
+      isolates.add(spawnedIsolate);
       pendingWorkers++;
       isolateRan = true;
     }
@@ -433,6 +446,7 @@ Future<bool> runDirectoryUploadIsolatePool({
       }
     }
   } catch (spawnErr, st) {
+    final anyWorkerSpawned = isolateRan;
     debugPrint(
         'Upload isolate spawn failed: $spawnErr\n$st; falling back to direct upload');
     try {
@@ -440,7 +454,7 @@ Future<bool> runDirectoryUploadIsolatePool({
           'Upload isolate spawn failed: $spawnErr\n$st; falling back to direct upload');
     } catch (_) {}
     shutdownAll();
-    isolateRan = false;
+    isolateRan = anyWorkerSpawned;
   }
 
   return isolateRan;

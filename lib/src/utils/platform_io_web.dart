@@ -75,8 +75,6 @@ bool triggerBrowserDownload(String fileName, Uint8List bytes) {
       return false;
     }
 
-    final storedCopy = Uint8List.fromList(bytes);
-    bytes.fillRange(0, bytes.length, 0);
     final hasSubfolderPath =
         fileName.contains('/') || fileName.contains(r'\');
     final explicitNormPath =
@@ -84,33 +82,41 @@ bool triggerBrowserDownload(String fileName, Uint8List bytes) {
     final defaultDownloadsPath = _normalizeWebPath('Downloads/$safeName');
     final wasmDownloadsPath = _normalizeWebPath('/wasm_downloads/$safeName');
     final trackedPaths = <String>{
-      if (explicitNormPath.isNotEmpty) explicitNormPath,
-      if (explicitNormPath.isEmpty ||
-          !_webInMemoryFiles.containsKey(defaultDownloadsPath))
+      if (explicitNormPath.isNotEmpty)
+        explicitNormPath
+      else ...[
         defaultDownloadsPath,
-      if (explicitNormPath.isEmpty ||
-          !_webInMemoryFiles.containsKey(wasmDownloadsPath))
         wasmDownloadsPath,
+      ],
     }..removeWhere((p) => p.isEmpty);
-    for (final normPath in trackedPaths) {
-      createLocalParentDirectorySync(normPath);
-      final prev = _webInMemoryFiles[normPath];
-      _webInMemoryFiles[normPath] = storedCopy;
-      if (prev != null &&
-          !identical(prev, storedCopy) &&
-          !_webInMemoryFiles.values.any((v) => identical(v, prev))) {
-        prev.fillRange(0, prev.length, 0);
+    final trackedBuffers = <String, Uint8List>{};
+    try {
+      for (final normPath in trackedPaths) {
+        createLocalParentDirectorySync(normPath);
+        final pathCopy = Uint8List.fromList(bytes);
+        trackedBuffers[normPath] = pathCopy;
+        final prev = _webInMemoryFiles[normPath];
+        _webInMemoryFiles[normPath] = pathCopy;
+        if (prev != null &&
+            !identical(prev, pathCopy) &&
+            !_webInMemoryFiles.values.any((v) => identical(v, prev))) {
+          prev.fillRange(0, prev.length, 0);
+        }
       }
+    } finally {
+      bytes.fillRange(0, bytes.length, 0);
     }
 
     Future<void>.delayed(const Duration(seconds: 30), () {
-      for (final normPath in trackedPaths) {
-        if (identical(_webInMemoryFiles[normPath], storedCopy)) {
+      for (final entry in trackedBuffers.entries) {
+        final normPath = entry.key;
+        final buf = entry.value;
+        if (identical(_webInMemoryFiles[normPath], buf)) {
           _webInMemoryFiles.remove(normPath);
         }
-      }
-      if (!_webInMemoryFiles.values.any((v) => identical(v, storedCopy))) {
-        storedCopy.fillRange(0, storedCopy.length, 0);
+        if (!_webInMemoryFiles.values.any((v) => identical(v, buf))) {
+          buf.fillRange(0, buf.length, 0);
+        }
       }
       try {
         urlObj.callMethod<JSAny?>('revokeObjectURL'.toJS, objectUrl);

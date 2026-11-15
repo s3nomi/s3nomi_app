@@ -1076,8 +1076,17 @@ pub fn start_local_s3nomi_gateway(
         .unwrap_or(120);
 
     let mut healthy = false;
+    let mut exited_early: Option<std::process::ExitStatus> = None;
     for _ in 0..retries {
+        if let Ok(Some(status)) = child.try_wait() {
+            exited_early = Some(status);
+            break;
+        }
         std::thread::sleep(std::time::Duration::from_millis(200));
+        if let Ok(Some(status)) = child.try_wait() {
+            exited_early = Some(status);
+            break;
+        }
         if is_local_s3nomi_running(port) {
             healthy = true;
             break;
@@ -1091,6 +1100,12 @@ pub fn start_local_s3nomi_gateway(
         let _ = child.kill();
         let _ = child.wait();
         let _ = std::fs::remove_file(&pid_path);
+        if let Some(status) = exited_early {
+            return Err(format!(
+                "S3nomi server exited prematurely with status {} on port {}. See log at {}",
+                status, port, log_path
+            ));
+        }
         return Err(format!(
             "S3nomi server failed health check on port {} within 35 seconds. See log at {}",
             port, log_path

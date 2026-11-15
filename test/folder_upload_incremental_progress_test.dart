@@ -685,6 +685,91 @@ void main() {
 
         expect(find.byKey(const Key('drm_security_bar_active_pane_line')), findsOneWidget);
         expect(find.textContaining('Split #4: L1/'), findsOneWidget);
+
+        // Switching to a fresh sessionB clears extra split panes, and switching back to session restores them
+        final sessionB = S3NomiSession(
+          config: mockServer.config(passphrase: 'FolderProgressPass!2026'),
+        );
+        addTearDown(sessionB.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SecureCodeView(session: sessionB),
+            ),
+          ),
+        );
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+        });
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(const Key('drm_dumb_canvas_3')), findsNothing);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SecureCodeView(session: session),
+            ),
+          ),
+        );
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+        });
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(const Key('drm_dumb_canvas_3')), findsOneWidget);
+
+        // Verify UploadingFolderTile preserves non-English error status and custom completion status
+        final jaErrItem = UploadingFolderItem(
+          key: 'docs/ja/',
+          totalFiles: 3,
+          completedFiles: 1,
+          failedFiles: 1,
+          progress: 0.66,
+          status: 'アップロードエラー (secret.bin): 500',
+          isErrorStatus: true,
+        );
+        final customDoneItem = UploadingFolderItem(
+          key: 'docs/done/',
+          totalFiles: 3,
+          completedFiles: 3,
+          progress: 1.0,
+          status: 'Uploaded 3 files to disk (Syncing in background)',
+          hasCustomStatus: true,
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('ja'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: Column(
+                children: [
+                  UploadingFolderTile(
+                    item: jaErrItem,
+                    currentPrefix: 'docs/',
+                    isCupertino: false,
+                    isFluent: false,
+                    onTap: () {},
+                  ),
+                  UploadingFolderTile(
+                    item: customDoneItem,
+                    currentPrefix: 'docs/',
+                    isCupertino: false,
+                    isFluent: false,
+                    onTap: () {},
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('アップロードエラー (secret.bin): 500'), findsOneWidget);
+        expect(find.text('Uploaded 3 files to disk (Syncing in background)'), findsOneWidget);
       },
     );
   });

@@ -265,10 +265,26 @@ class _SecureCodeViewState extends State<SecureCodeView> {
           _sessionViewState[oldWidget.session] ??= _DrmSessionViewState();
       if (!wasS3Preview) {
         oldSessionState.rememberedScrollOffsets[_selectedFilePath] = _lineOffset;
+        for (final pane in _extraPanes) {
+          oldSessionState.rememberedScrollOffsets[pane.filePath] = pane.lineOffset;
+        }
+        oldSessionState.rememberedExtraPanePaths =
+            _extraPanes.map((p) => p.filePath).toList();
+        oldSessionState.rememberedPaneWeights = List<double>.from(_paneWeights);
+        oldSessionState.rememberedFontSize = _fontSize;
       } else {
         oldSessionState.rememberedScrollOffsets[
           _s3ScrollOffsetKey(oldBucket, _selectedFilePath)
         ] = _lineOffset;
+      }
+      if (sessionChanged) {
+        _fontSize = _sessionState.rememberedFontSize.clamp(_minFontSize, _maxFontSize);
+        for (final pane in _extraPanes) {
+          pane.dispose();
+        }
+        _extraPanes.clear();
+        _paneWeights = [1.0];
+        _activePaneIndex = 0;
       }
       final nextTargetBucket = _resolveTargetBucket();
       _isS3ObjectPreview = _detectS3ObjectPreview(
@@ -302,6 +318,25 @@ class _SecureCodeViewState extends State<SecureCodeView> {
           _selectedFilePath = _resolveVaultFilePath(fallback, _vaultFiles);
           _sessionState.rememberedFilePath = _selectedFilePath;
           _lineOffset = _sessionState.rememberedScrollOffsets[_selectedFilePath] ?? 0;
+        }
+        if (sessionChanged &&
+            widget.initialFilePath == null &&
+            _sessionState.rememberedExtraPanePaths.isNotEmpty &&
+            _vaultFiles.isNotEmpty) {
+          for (final extraPath in _sessionState.rememberedExtraPanePaths) {
+            final resolved = _resolveVaultFilePath(extraPath, _vaultFiles);
+            _extraPanes.add(
+              _SplitPaneState(
+                filePath: resolved,
+                lineOffset: _sessionState.rememberedScrollOffsets[resolved] ?? 0,
+              ),
+            );
+          }
+          if (_sessionState.rememberedPaneWeights.length == 1 + _extraPanes.length) {
+            _paneWeights = List<double>.from(_sessionState.rememberedPaneWeights);
+          } else {
+            _paneWeights = List<double>.filled(1 + _extraPanes.length, 1.0, growable: true);
+          }
         }
       }
       _isLoading = true;

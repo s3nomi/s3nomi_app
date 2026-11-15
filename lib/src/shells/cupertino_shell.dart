@@ -1,6 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart'
-    show Material, MaterialType, ScaffoldMessenger, Theme, Tooltip;
+    show Material, MaterialType, Scaffold, ScaffoldMessenger, Theme, Tooltip;
 import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
@@ -77,9 +77,12 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
                     : MediaQuery.of(homeContext).size.width;
                 final screenMode = widget.session.resolveScreenLayout(widthDp: screenWidth);
                 final isDesktop = screenMode == AppScreenMode.desktopTablet;
-                final bodyContent = Material(
-                  type: MaterialType.transparency,
-                  child: buildShellIndexedStack(),
+                final bodyContent = Scaffold(
+                  backgroundColor: CupertinoColors.transparent,
+                  body: Material(
+                    type: MaterialType.transparency,
+                    child: buildShellIndexedStack(),
+                  ),
                 );
 
                 return CupertinoPageScaffold(

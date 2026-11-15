@@ -1079,10 +1079,10 @@ impl S3nomiSession {
             return Err("Cannot download a folder marker as a single file".to_string());
         }
 
-        let trimmed_target = target_path.trim();
-        if trimmed_target.is_empty() {
+        if target_path.trim().is_empty() {
             return Err("Target path cannot be empty".to_string());
         }
+        let trimmed_target = target_path.as_str();
         if trimmed_target.split(['/', '\\']).any(|seg| seg == "..") {
             return Err("Path traversal error: target path cannot contain '..' segments".to_string());
         }

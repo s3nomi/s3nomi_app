@@ -49,9 +49,14 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
   }
 
   void syncShellSessionOnUpdate(S3NomiSession oldSession) {
-    if (!identical(oldSession, shellSession) ||
-        !shellSession.listBuckets().contains(selectedBucket)) {
-      selectedBucket = shellSession.currentBucket();
+    final sessionChanged = !identical(oldSession, shellSession);
+    if (sessionChanged || !shellSession.listBuckets().contains(selectedBucket)) {
+      final nextBucket = shellSession.currentBucket();
+      if (sessionChanged || nextBucket != selectedBucket) {
+        inspectingItem = null;
+        _clearActiveDrmPreviewOnBucketChange();
+      }
+      selectedBucket = nextBucket;
     }
   }
 
@@ -136,7 +141,12 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
           onBucketsUpdated: () {
             if (mounted) {
               setState(() {
-                selectedBucket = shellSession.currentBucket();
+                final nextBucket = shellSession.currentBucket();
+                if (nextBucket != selectedBucket) {
+                  inspectingItem = null;
+                  _clearActiveDrmPreviewOnBucketChange();
+                }
+                selectedBucket = nextBucket;
               });
             }
           },

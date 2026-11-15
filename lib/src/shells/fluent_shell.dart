@@ -1,5 +1,6 @@
 import 'package:fluent_ui/fluent_ui.dart';
-import 'package:flutter/material.dart' show Material, MaterialType, ScaffoldMessenger, Theme;
+import 'package:flutter/material.dart'
+    show Material, MaterialType, Scaffold, ScaffoldMessenger, Theme;
 import 'package:flutter/services.dart' show TextInputAction;
 import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
@@ -84,9 +85,12 @@ class _FluentShellState extends State<FluentShell> with ShellNavigationMixin<Flu
                     ? const Color(0xFF69F0AE)
                     : const Color(0xFF1B5E20);
 
-                final bodyContent = Material(
-                  type: MaterialType.transparency,
-                  child: buildShellIndexedStack(),
+                final bodyContent = Scaffold(
+                  backgroundColor: Colors.transparent,
+                  body: Material(
+                    type: MaterialType.transparency,
+                    child: buildShellIndexedStack(),
+                  ),
                 );
 
                 return NavigationView(

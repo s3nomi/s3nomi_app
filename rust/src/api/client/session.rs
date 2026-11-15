@@ -953,13 +953,14 @@ impl S3nomiSession {
             inner
                 .unverified_pre_metrics_bytes
                 .retain(|(b, _), _| b != trimmed);
+            if inner.sync_seen_keys.is_some() && inner.sync_bucket == trimmed {
+                inner.sync_bucket = "\0".to_string();
+            }
             if inner.current_bucket == trimmed {
                 inner.objects.clear();
                 let next_bucket = inner.buckets.first().cloned().unwrap_or_default();
-                inner.current_bucket = next_bucket;
-                let next_curr = inner.current_bucket.clone();
-                inner.objects = inner.bucket_objects.remove(&next_curr).unwrap_or_default();
-                inner.config.bucket = inner.current_bucket.clone();
+                inner.current_bucket.clear();
+                inner.switch_active_bucket(next_bucket);
             }
             let after_local = inner.local_multi_bucket_used_bytes();
             let after_pending = inner.local_counted_pending_uploads();
@@ -1247,8 +1248,7 @@ impl S3nomiSession {
             }
             if inner.current_bucket.is_empty() {
                 if let Some(first) = inner.buckets.first().cloned() {
-                    inner.current_bucket = first.clone();
-                    inner.config.bucket = first;
+                    inner.switch_active_bucket(first);
                 }
             }
 

@@ -488,10 +488,10 @@ impl S3nomiPayload {
     /// (`[16B salt || 12B nonce || ciphertext || 16B tag]`) requires zero additional allocations.
     #[frb(sync)]
     pub fn from_file(file_path: &str) -> Result<Self, String> {
-        let trimmed = file_path.trim();
-        if trimmed.is_empty() {
+        if file_path.trim().is_empty() {
             return Err("File path cannot be empty".to_string());
         }
+        let trimmed = file_path;
         if trimmed.split(['/', '\\']).any(|seg| seg == "..") {
             return Err("Path traversal error: file path cannot contain '..' segments".to_string());
         }

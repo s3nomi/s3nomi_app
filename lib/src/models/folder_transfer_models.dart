@@ -189,9 +189,12 @@ class UploadingFolderItem {
   final String key;
   int totalFiles;
   int completedFiles;
+  int failedFiles;
   double progress;
   Timer? timer;
   String status;
+  bool isErrorStatus;
+  bool hasCustomStatus;
   String? currentFileName;
   String? latestDatamap;
   ObjectMetadata? resultMeta;
@@ -200,8 +203,11 @@ class UploadingFolderItem {
     required this.key,
     this.totalFiles = 0,
     this.completedFiles = 0,
+    this.failedFiles = 0,
     this.progress = 0.08,
     this.status = 'Synchronizing with Autonomi...',
+    this.isErrorStatus = false,
+    this.hasCustomStatus = false,
     this.timer,
     this.currentFileName,
     this.latestDatamap,

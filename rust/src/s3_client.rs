@@ -543,7 +543,7 @@ impl S3HttpClient {
             .split(['/', '?', '#'])
             .next()
             .unwrap_or("");
-        // Strip default port (:80 for http, :443 for https) to match HTTP client Host header normalization.
+        // Strip default port (:80 for http, :443 for https) and lowercase to match HTTP client Host header normalization.
         let host = if is_http {
             raw_host.strip_suffix(":80").unwrap_or(raw_host)
         } else if is_https {
@@ -551,7 +551,7 @@ impl S3HttpClient {
         } else {
             raw_host
         }
-        .to_string();
+        .to_ascii_lowercase();
 
         let mut headers_map: BTreeMap<String, String> = BTreeMap::new();
         headers_map.insert("host".to_string(), host);

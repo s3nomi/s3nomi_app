@@ -1733,3 +1733,41 @@ fn test_parse_raw_response_headers_preserves_multi_value_and_obs_text_headers() 
         Some("128")
     );
 }
+
+#[test]
+fn test_sigv4_host_header_lowercasing_matches_normalized_url() {
+    let client_mixed = S3HttpClient::new(
+        "https://S3.Example.COM:443".to_string(),
+        "AKIA_HOST_CASE".to_string(),
+        "SECRET_HOST_CASE".to_string(),
+    );
+    let client_lower = S3HttpClient::new(
+        "https://s3.example.com".to_string(),
+        "AKIA_HOST_CASE".to_string(),
+        "SECRET_HOST_CASE".to_string(),
+    );
+    let fixed_now = DateTime::parse_from_rfc3339("2026-11-14T18:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let headers_mixed = client_mixed.sign_request(
+        "GET",
+        "/bucket-1",
+        "list-type=2",
+        &[],
+        b"",
+        Some(fixed_now),
+    );
+    let headers_lower = client_lower.sign_request(
+        "GET",
+        "/bucket-1",
+        "list-type=2",
+        &[],
+        b"",
+        Some(fixed_now),
+    );
+    assert_eq!(
+        headers_mixed.get(reqwest::header::AUTHORIZATION),
+        headers_lower.get(reqwest::header::AUTHORIZATION),
+        "SigV4 canonical host header must be lowercased so mixed-case endpoint hostnames match normalized Host header"
+    );
+}

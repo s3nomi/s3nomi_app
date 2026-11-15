@@ -549,11 +549,13 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         for (final folderKey in foldersToCreate) {
           if (!mounted || widget.session.currentBucket() != initialBucket) break;
           try {
-            await widget.session.createFolder(
+            final created = await widget.session.createFolder(
               folderPath: folderKey,
               bucket: initialBucket,
             );
-            createdFolders++;
+            if (created) {
+              createdFolders++;
+            }
           } catch (e) {
             folderCreateError = e;
           }
@@ -588,18 +590,21 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           final item = folderItemMap[prefix];
           if (item != null) {
             item.completedFiles++;
+            final processedFiles = item.completedFiles + item.failedFiles;
             item.progress = item.totalFiles > 0
-                ? (item.completedFiles / item.totalFiles).clamp(0.0, 1.0)
+                ? (processedFiles / item.totalFiles).clamp(0.0, 1.0)
                 : 1.0;
             item.latestDatamap = datamap;
+            item.isErrorStatus = false;
+            item.hasCustomStatus = false;
             final l10n = mounted ? context.l10n : uploadL10n;
             item.status = l10n.uploadingFolderConfirmingProgress(
               item.completedFiles,
               item.totalFiles,
             );
 
-            // If a non-root subfolder completed all its files, remove it from active uploading
-            if (item.key != rootFolderKey && item.completedFiles >= item.totalFiles) {
+            // If a non-root subfolder processed all its files, remove it from active uploading
+            if (item.key != rootFolderKey && processedFiles >= item.totalFiles) {
               _uploadingFolders.remove(item);
               folderItemMap.remove(prefix);
             }
@@ -608,13 +613,25 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         }
       }
 
-      void updateFolderStatus(String fileKey, String status) {
+      void updateFolderStatus(String fileKey, String status, {bool isError = false}) {
         int statusSlash = fileKey.indexOf('/');
         while (statusSlash != -1) {
           final prefix = fileKey.substring(0, statusSlash + 1);
           final item = folderItemMap[prefix];
           if (item != null) {
             item.status = status;
+            item.isErrorStatus = isError;
+            if (isError) {
+              item.failedFiles++;
+              final processedFiles = item.completedFiles + item.failedFiles;
+              item.progress = item.totalFiles > 0
+                  ? (processedFiles / item.totalFiles).clamp(0.0, 1.0)
+                  : 1.0;
+              if (item.key != rootFolderKey && processedFiles >= item.totalFiles) {
+                _uploadingFolders.remove(item);
+                folderItemMap.remove(prefix);
+              }
+            }
           }
           statusSlash = fileKey.indexOf('/', statusSlash + 1);
         }
@@ -774,7 +791,11 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                   lastError = errStr;
                   errorCount++;
                   final l10n = mounted ? context.l10n : uploadL10n;
-                  updateFolderStatus(fileKey, l10n.uploadingFolderFileError(fileName, errStr));
+                  updateFolderStatus(
+                    fileKey,
+                    l10n.uploadingFolderFileError(fileName, errStr),
+                    isError: true,
+                  );
                   scheduleThrottledUiUpdate(includeRustSync: false);
                 } else if (type == 'done') {
                   if (msg['lastError'] != null) {
@@ -883,7 +904,11 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
               errorCount++;
               consecutiveErrors++;
               final l10n = mounted ? context.l10n : uploadL10n;
-              updateFolderStatus(fileKey, l10n.uploadingFolderFileError(fileName, '$e'));
+              updateFolderStatus(
+                fileKey,
+                l10n.uploadingFolderFileError(fileName, '$e'),
+                isError: true,
+              );
               if (mounted) _updateExplorerState(() {});
 
               if (consecutiveErrors >= 50) {
@@ -894,6 +919,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
 
           if (mounted && widget.session.currentBucket() == initialBucket) {
             for (final emptyKey in emptyFolderKeys) {
+              if (!mounted || widget.session.currentBucket() != initialBucket) break;
               try {
                 await widget.session.createFolder(
                   folderPath: emptyKey,
@@ -926,6 +952,8 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           final l10n = context.l10n;
           _updateExplorerState(() {
             rootItem.progress = 1.0;
+            rootItem.isErrorStatus = false;
+            rootItem.hasCustomStatus = true;
             rootItem.status = (_fastMode || spooledCount > 0)
                 ? l10n.uploadedFilesToDiskStatus(uploadedCount)
                 : l10n.uploadedFilesIntoFolderStatus(uploadedCount, baseDirName);
