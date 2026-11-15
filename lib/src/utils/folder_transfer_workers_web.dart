@@ -112,6 +112,7 @@ Future<void> _runUploadWorkerSlice({
   required List<String> fileKeys,
   required List<String> emptyFolderKeys,
   required bool isFastMode,
+  required int workerId,
   required bool Function() shouldStop,
 }) async {
   Timer? flushTimer;
@@ -322,6 +323,7 @@ Future<void> _runUploadWorkerSlice({
 
     sendMessage({
       'type': 'done',
+      'workerId': workerId,
       'uploadedCount': uploadedCount,
       'totalCount': filePaths.length,
       'lastError': lastError?.toString(),
@@ -330,6 +332,7 @@ Future<void> _runUploadWorkerSlice({
   } catch (e, st) {
     sendMessage({
       'type': 'fatal_error',
+      'workerId': workerId,
       'error': '$e\n$st',
     });
   } finally {
@@ -361,6 +364,7 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) {
       fileKeys: args.fileKeys,
       emptyFolderKeys: args.emptyFolderKeys,
       isFastMode: args.isFastMode,
+      workerId: args.workerId,
       shouldStop: args.shouldStop ?? () => false,
     ),
   );
@@ -387,6 +391,7 @@ Future<bool> runDirectoryUploadIsolatePool({
   final controller = StreamController<Map<dynamic, dynamic>>();
   final desiredWorkers =
       filePaths.isEmpty ? 1 : maxUploadWorkers.clamp(1, filePaths.length);
+  final completedWorkers = <int>{};
   int pendingWorkers = 0;
   int heldWorkerSlots = 0;
   bool isShutDown = false;
@@ -439,6 +444,10 @@ Future<bool> runDirectoryUploadIsolatePool({
     heldWorkerSlots = workerCount;
 
     for (int w = 0; w < workerCount; w++) {
+      if (isShutDown || shouldAbort()) {
+        shutdownAll();
+        break;
+      }
       final slicePaths = <String>[];
       final sliceKeys = <String>[];
       for (int i = w; i < filePaths.length; i += workerCount) {
@@ -467,6 +476,7 @@ Future<bool> runDirectoryUploadIsolatePool({
           fileKeys: sliceKeys,
           emptyFolderKeys: w == 0 ? emptyFolderKeys : const [],
           isFastMode: isFastMode,
+          workerId: w,
           shouldStop: () => isShutDown || shouldAbort(),
         ),
       );
@@ -478,7 +488,17 @@ Future<bool> runDirectoryUploadIsolatePool({
         shutdownAll();
         break;
       }
+      final msgType = msg['type'];
+      final workerId = msg['workerId'];
+      if ((msgType == 'done' || msgType == 'fatal_error') &&
+          workerId is int &&
+          completedWorkers.contains(workerId)) {
+        continue;
+      }
       onMessage(msg, shutdownAll, () {
+        if (workerId is int && !completedWorkers.add(workerId)) {
+          return pendingWorkers <= 0;
+        }
         if (heldWorkerSlots > 0) {
           heldWorkerSlots--;
           TransferWorkerPoolLimiter.releaseWorkerSlots(1);
@@ -497,6 +517,8 @@ Future<bool> runDirectoryUploadIsolatePool({
     debugPrint('Web upload worker pool error: $err\n$st');
     shutdownAll();
     workersRan = false;
+  } finally {
+    shutdownAll();
   }
 
   return workersRan;

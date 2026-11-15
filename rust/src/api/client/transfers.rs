@@ -721,6 +721,12 @@ impl S3nomiSession {
                             .remove(&(target_bucket.clone(), obj.key.clone()));
                     }
                 }
+                if let Some(p) = inner.pending_uploads {
+                    let counted = inner.local_counted_pending_uploads();
+                    if counted > p {
+                        inner.pending_uploads = Some(counted);
+                    }
+                }
             }
             return updates;
         }
@@ -741,6 +747,12 @@ impl S3nomiSession {
                 inner
                     .unverified_listed_pending
                     .remove(&(target_bucket.clone(), key));
+            }
+            if let Some(p) = inner.pending_uploads {
+                let counted = inner.local_counted_pending_uploads();
+                if counted > p {
+                    inner.pending_uploads = Some(counted);
+                }
             }
         }
         updates
@@ -978,26 +990,14 @@ impl S3nomiSession {
         }
         let after_pending = inner.local_counted_pending_uploads();
         inner.adjust_local_pending_delta(before_pending, after_pending);
-        if resolved_unverified_count > 0 {
-            let all_buckets_tracked = inner.buckets.is_empty()
-                || inner
-                    .buckets
-                    .iter()
-                    .all(|b| b == &inner.current_bucket || inner.bucket_objects.contains_key(b));
-            if all_buckets_tracked && inner.unverified_listed_pending.is_empty() {
-                let actual_pending = inner.local_multi_bucket_pending_uploads();
-                if let Some(p) = inner.pending_uploads {
-                    inner.pending_uploads = Some(p.min(actual_pending));
-                }
-            } else if before_pending == after_pending {
-                let counted_plus_unverified = after_pending
-                    .saturating_add(inner.unverified_listed_pending.len() as u64);
-                if let Some(p) = inner.pending_uploads {
-                    if p > counted_plus_unverified {
-                        let dec = (p - counted_plus_unverified).min(resolved_unverified_count);
-                        inner.pending_uploads = Some(p.saturating_sub(dec));
-                    }
-                }
+        inner.reconcile_resolved_unverified_pending(
+            before_pending,
+            after_pending,
+            resolved_unverified_count,
+        );
+        if let Some(p) = inner.pending_uploads {
+            if after_pending > p {
+                inner.pending_uploads = Some(after_pending);
             }
         }
         updated_count
@@ -1073,6 +1073,9 @@ impl S3nomiSession {
                 .remove(&(target_bucket.clone(), meta.key.clone()));
             inner
                 .unverified_pre_metrics_bytes
+                .remove(&(target_bucket.clone(), meta.key.clone()));
+            inner
+                .pending_pre_metrics_bytes
                 .remove(&(target_bucket.clone(), meta.key.clone()));
             if inner.sync_bucket == target_bucket {
                 if let Some(seen) = inner.sync_seen_keys.as_mut() {
@@ -1702,6 +1705,9 @@ impl S3nomiSession {
         inner
             .unverified_pre_metrics_bytes
             .retain(|(b, k), _| b != &target_bucket || !key_set.contains(k));
+        inner
+            .pending_pre_metrics_bytes
+            .retain(|(b, k), _| b != &target_bucket || !key_set.contains(k));
         if inner.sync_bucket == target_bucket {
             if let Some(seen) = inner.sync_seen_keys.as_mut() {
                 seen.retain(|k| !key_set.contains(k));
@@ -1841,6 +1847,9 @@ impl S3nomiSession {
             .retain(|(b, k)| b != &target_bucket || !k.starts_with(&clean));
         inner
             .unverified_pre_metrics_bytes
+            .retain(|(b, k), _| b != &target_bucket || !k.starts_with(&clean));
+        inner
+            .pending_pre_metrics_bytes
             .retain(|(b, k), _| b != &target_bucket || !k.starts_with(&clean));
         if inner.sync_bucket == target_bucket {
             if let Some(seen) = inner.sync_seen_keys.as_mut() {

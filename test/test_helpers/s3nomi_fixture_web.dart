@@ -57,6 +57,7 @@ class S3nomiTestFixture {
   String? metricsToken;
   late final WebDirectoryRef runDir;
   S3nomiCredentials? _credentials;
+  int _onboardSeq = 0;
 
   S3nomiCredentials get credentials => _credentials!;
 
@@ -73,6 +74,36 @@ class S3nomiTestFixture {
 
   static String? findBinary(String name) => null;
 
+  Future<S3nomiCredentials> onboardTenant(
+    String tenantName,
+    String bucketName, {
+    int quotaGb = 10,
+    String? metricsToken,
+  }) async {
+    if (metricsToken != null) {
+      this.metricsToken = metricsToken.isEmpty ? null : metricsToken;
+    }
+    createLocalDirectorySync('${runDir.path}/s3nomi.db');
+    _onboardSeq++;
+    final accessKey = 'AKIA_ONBOARD_${_onboardSeq}_S3NOMI';
+    final secretKey = 'SECRET_ONBOARD_${_onboardSeq}_KEY_S3NOMI';
+    _sendFixtureControlSync(port, 'onboard_tenant', <String, Object?>{
+      'tenant': tenantName,
+      'bucket': bucketName,
+      'quotaGb': quotaGb,
+      'accessKey': accessKey,
+      'secretKey': secretKey,
+      'metricsToken': ?metricsToken,
+    });
+    return S3nomiCredentials(
+      accessKey: accessKey,
+      secretKey: secretKey,
+      endpoint: 'http://127.0.0.1:$port',
+      bucket: bucketName,
+      tenant: tenantName,
+    );
+  }
+
   Future<void> start() async {
     createLocalDirectorySync('${runDir.path}/s3nomi.db');
     for (int i = 0; i < 50; i++) {
@@ -86,6 +117,7 @@ class S3nomiTestFixture {
       'tenant': tenant,
       'accessKey': 'AKIA_FIXTURE_S3NOMI',
       'secretKey': 'SECRET_FIXTURE_KEY_S3NOMI',
+      'metricsToken': ?metricsToken,
     });
     _credentials = S3nomiCredentials(
       accessKey: 'AKIA_FIXTURE_S3NOMI',

@@ -8797,6 +8797,162 @@ s3nomi_tenant_used_bytes{tenant_id=\"beta\"} 200\n";
         );
     }
 
+    #[test]
+    fn test_promote_unverified_pending_keys_and_apply_page_and_pre_metrics_deferred_sync() {
+        let session = S3nomiSession::new(sample_connected_config());
+
+        // 1. When 3 objects are listed (all in unverified_listed_pending) and /metrics reports
+        //    pending_uploads = Some(1), deleting 1 or 2 objects must NOT underflow pending_uploads
+        //    to 0 because remaining unverified keys still account for the 1 pending upload.
+        session.apply_gateway_snapshot(GatewaySnapshot {
+            pending_uploads: Some(1),
+            buckets: vec!["default-bucket".into()],
+            objects: vec![
+                ObjectMetadata {
+                    key: "obj1.bin".into(),
+                    size_bytes: 100,
+                    last_modified_epoch_ms: 10,
+                    data_map: "spooled".into(),
+                    batch_offset: 0,
+                    file_length: 100,
+                },
+                ObjectMetadata {
+                    key: "obj2.bin".into(),
+                    size_bytes: 100,
+                    last_modified_epoch_ms: 10,
+                    data_map: "spooled".into(),
+                    batch_offset: 0,
+                    file_length: 100,
+                },
+                ObjectMetadata {
+                    key: "obj3.bin".into(),
+                    size_bytes: 100,
+                    last_modified_epoch_ms: 10,
+                    data_map: "spooled".into(),
+                    batch_offset: 0,
+                    file_length: 100,
+                },
+            ],
+            objects_listed: true,
+            ..GatewaySnapshot::default()
+        });
+        assert_eq!(session.get_quota_info().pending_uploads, 1);
+
+        assert_eq!(session.remove_local_objects(vec!["obj1.bin".into()]), 1);
+        assert_eq!(
+            session.get_quota_info().pending_uploads,
+            1,
+            "Deleting 1 of 3 unverified objects when pending_uploads == 1 must keep pending_uploads == 1"
+        );
+        assert_eq!(session.remove_local_objects(vec!["obj2.bin".into()]), 1);
+        assert_eq!(
+            session.get_quota_info().pending_uploads,
+            1,
+            "Deleting 2nd of 3 unverified objects when pending_uploads == 1 must keep pending_uploads == 1"
+        );
+        assert_eq!(session.remove_local_objects(vec!["obj3.bin".into()]), 1);
+        assert_eq!(
+            session.get_quota_info().pending_uploads,
+            0,
+            "Deleting the final unverified object must decrement pending_uploads 1 -> 0"
+        );
+
+        // 2. apply_object_page reconciles pending_uploads when a counted or unverified object commits
+        session.add_object(ObjectMetadata {
+            key: "local_spooled.bin".into(),
+            size_bytes: 250,
+            last_modified_epoch_ms: 20,
+            data_map: "spooled".into(),
+            batch_offset: 0,
+            file_length: 250,
+        });
+        assert_eq!(session.get_quota_info().pending_uploads, 1);
+        session.apply_object_page(vec![ObjectMetadata {
+            key: "local_spooled.bin".into(),
+            size_bytes: 250,
+            last_modified_epoch_ms: 25,
+            data_map: "autonomi://dm-committed-page".into(),
+            batch_offset: 0,
+            file_length: 250,
+        }]);
+        assert_eq!(
+            session.get_quota_info().pending_uploads,
+            0,
+            "apply_object_page with committed datamap must decrement pending_uploads"
+        );
+
+        // 3. apply_gateway_snapshot with objects_listed: false (like SettingsView._refreshGatewayTelemetry)
+        //    must NOT leave unverified_pre_metrics_bytes populated, and finish_object_sync(false)
+        //    must preserve unverified_pre_metrics_bytes for objects not yet visited.
+        session.apply_gateway_snapshot(GatewaySnapshot {
+            tenant_used_bytes: Some(250),
+            tenant_monthly_used_bytes: Some(250),
+            buckets: vec!["default-bucket".into()],
+            objects: Vec::new(),
+            objects_listed: false,
+            ..GatewaySnapshot::default()
+        });
+        assert!(
+            session.read_inner().unverified_pre_metrics_bytes.is_empty(),
+            "objects_listed: false must not populate unverified_pre_metrics_bytes before begin_object_sync"
+        );
+        assert_eq!(session.read_inner().pending_pre_metrics_bytes.len(), 1);
+
+        // Starting a streamed sync materializes unverified_pre_metrics_bytes, and aborting via
+        // finish_object_sync(false) preserves remaining entries for the retry sync.
+        session.begin_object_sync();
+        assert!(session.read_inner().pending_pre_metrics_bytes.is_empty());
+        assert_eq!(session.read_inner().unverified_pre_metrics_bytes.len(), 1);
+        session.finish_object_sync(false);
+        assert_eq!(
+            session.read_inner().unverified_pre_metrics_bytes.len(),
+            1,
+            "finish_object_sync(false) must preserve unverified_pre_metrics_bytes for unvisited objects"
+        );
+        session.begin_object_sync();
+        session.finish_object_sync(true);
+        assert!(
+            session.read_inner().unverified_pre_metrics_bytes.is_empty(),
+            "finish_object_sync(true) must clear unverified_pre_metrics_bytes"
+        );
+
+        // 4. start_local_s3nomi_gateway continues past mismatched s3nomi_srv_{port}/credentials.env
+        //    to reuse a matching s3nomi_test_{port}/credentials.env when server is already running.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv_dir = std::env::temp_dir().join(format!("s3nomi_srv_{port}"));
+        let test_dir = std::env::temp_dir().join(format!("s3nomi_test_{port}"));
+        let _ = std::fs::remove_dir_all(&srv_dir);
+        let _ = std::fs::remove_dir_all(&test_dir);
+        std::fs::create_dir_all(&srv_dir).unwrap();
+        std::fs::create_dir_all(&test_dir).unwrap();
+        std::fs::write(
+            srv_dir.join("credentials.env"),
+            "export AWS_ACCESS_KEY_ID=\"AK_WRONG\"\nexport AWS_SECRET_ACCESS_KEY=\"SK_WRONG\"\nexport S3NOMI_TEST_TENANT=\"wrong-tenant\"\nexport S3NOMI_TEST_BUCKET=\"wrong-bucket\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            test_dir.join("credentials.env"),
+            "export AWS_ACCESS_KEY_ID=\"AK_MATCH\"\nexport AWS_SECRET_ACCESS_KEY=\"SK_MATCH\"\nexport S3NOMI_TEST_TENANT=\"match-tenant\"\nexport S3NOMI_TEST_BUCKET=\"match-bucket\"\n",
+        )
+        .unwrap();
+        std::fs::write(test_dir.join("server.pid"), "54321\n").unwrap();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                use std::io::Write;
+                let _ = stream.write_all(b"HTTP/1.0 200 OK\r\n\r\ns3nomi_spool_max_bytes 50\n");
+            }
+        });
+        let reused =
+            start_local_s3nomi_gateway(port, "match-tenant".into(), "match-bucket".into()).unwrap();
+        assert_eq!(reused.access_key, "AK_MATCH");
+        assert_eq!(reused.secret_key, "SK_MATCH");
+        assert_eq!(reused.pid, 54321);
+        let _ = handle.join();
+        let _ = std::fs::remove_dir_all(&srv_dir);
+        let _ = std::fs::remove_dir_all(&test_dir);
+    }
+
 
 
 

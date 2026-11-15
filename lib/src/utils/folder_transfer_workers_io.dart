@@ -364,7 +364,7 @@ Future<bool> runDirectoryUploadIsolatePool({
       TransferWorkerPoolLimiter.notifyWaiters();
     }
     derivedVaultKey?.fillRange(0, derivedVaultKey.length, 0);
-    if (pendingWorkers > 0 && isolates.isNotEmpty && RustLib.instance.initialized) {
+    if (pendingWorkers > 0 && RustLib.instance.initialized) {
       try {
         final cancelSession = S3NomiSession(config: config);
         try {
@@ -538,6 +538,8 @@ Future<bool> runDirectoryUploadIsolatePool({
     } catch (_) {}
     shutdownAll();
     isolateRan = false;
+  } finally {
+    shutdownAll();
   }
 
   return isolateRan;

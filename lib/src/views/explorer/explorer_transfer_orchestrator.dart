@@ -7,6 +7,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
 
     final cleanNormalized = cleanPath.replaceAll(RegExp(r'^/+'), '');
     final initialBucket = widget.session.currentBucket();
+    final initialBucketGen = _bucketSwitchGeneration;
     final alreadyExistsInBucket = widget.session
         .listObjects(bucket: initialBucket)
         .any((o) => o.key == cleanNormalized || o.key.startsWith(cleanNormalized));
@@ -37,7 +38,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         folderPath: cleanPath,
         bucket: initialBucket,
       );
-      if (!mounted || widget.session.currentBucket() != initialBucket) {
+      if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) {
         if (mounted) {
           _updateExplorerState(() {
             _uploadingFolders.remove(item);
@@ -72,7 +73,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             ),
           );
 
-      if (mounted) {
+      if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
         final l10n = context.l10n;
         _updateExplorerState(() {
           item.progress = 1.0;
@@ -83,18 +84,16 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           _uploadingFolders.remove(item);
         });
         _loadStateFromRust();
-        if (widget.session.currentBucket() == initialBucket) {
-          AppAccessibility.announce(
-            context,
-            meta.dataMap == 'spooled'
-                ? l10n.folderSpooledAnnouncement(cleanPath)
-                : l10n.folderCreatedWithDatamapAnnouncement(cleanPath, meta.dataMap),
-          );
-        }
+        AppAccessibility.announce(
+          context,
+          meta.dataMap == 'spooled'
+              ? l10n.folderSpooledAnnouncement(cleanPath)
+              : l10n.folderCreatedWithDatamapAnnouncement(cleanPath, meta.dataMap),
+        );
       }
     } catch (e) {
       _uploadingFolders.remove(item);
-      if (mounted && widget.session.currentBucket() == initialBucket) {
+      if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
         final l10n = context.l10n;
         _updateExplorerState(() {});
         _loadStateFromRust(syncGateway: false);
@@ -152,6 +151,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
     }
 
     final initialBucket = widget.session.currentBucket();
+    final initialBucketGen = _bucketSwitchGeneration;
     final allObjects = widget.session.listObjects(bucket: initialBucket);
     final keysToDelete = allObjects
         .where((o) => o.key.startsWith(normalizedPrefix) || o.key == normalizedPrefix)
@@ -173,6 +173,17 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       _deletingFolders.add(deleteItem);
     });
 
+    bool isDeleteCancelled = false;
+    void cancelDelete() {
+      if (isDeleteCancelled) return;
+      isDeleteCancelled = true;
+      if (!widget.session.isDisposed) {
+        widget.session.cancelActiveTransfers();
+      }
+    }
+
+    _activeTransferCancels.add(cancelDelete);
+
     try {
       int totalRemoved = 0;
 
@@ -180,7 +191,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         try {
           await _syncRemotePrefixIntoSession(normalizedPrefix, initialBucket);
         } catch (_) {}
-        if (!mounted || widget.session.currentBucket() != initialBucket) return;
+        if (!mounted || isDeleteCancelled || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
         final knownKeys = keysToDelete.toSet();
         for (final obj in widget.session.listObjects(bucket: initialBucket)) {
           if ((obj.key.startsWith(normalizedPrefix) ||
@@ -200,7 +211,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           folderPrefix: normalizedPrefix,
           bucket: initialBucket,
         );
-        if (!mounted || widget.session.currentBucket() != initialBucket) return;
+        if (!mounted || isDeleteCancelled || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
         final removed = widget.session.removeLocalFolder(
           folderPrefix: normalizedPrefix,
           bucket: initialBucket,
@@ -215,7 +226,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         int lastUiUpdateMs = 0;
 
         for (int i = 0; i < keysToDelete.length; i += chunkSize) {
-          if (!mounted || widget.session.currentBucket() != initialBucket) return;
+          if (!mounted || isDeleteCancelled || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
           final end = (i + chunkSize < keysToDelete.length) ? i + chunkSize : keysToDelete.length;
           final chunk = keysToDelete.sublist(i, end);
 
@@ -227,7 +238,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             keys: chunk,
             bucket: initialBucket,
           );
-          if (!mounted || widget.session.currentBucket() != initialBucket) return;
+          if (!mounted || isDeleteCancelled || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
           final removed = (widget.session.removeLocalObjects(
             keys: chunk,
             bucket: initialBucket,
@@ -251,14 +262,14 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           await Future<void>.delayed(const Duration(milliseconds: 10));
         }
 
-        if (!mounted || widget.session.currentBucket() != initialBucket) return;
+        if (!mounted || isDeleteCancelled || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
 
         // Clean up any remaining folder marker
         await widget.session.deleteFolderRemote(
           folderPrefix: normalizedPrefix,
           bucket: initialBucket,
         );
-        if (!mounted || widget.session.currentBucket() != initialBucket) return;
+        if (!mounted || isDeleteCancelled || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
         final leftover = widget.session
             .removeLocalFolder(
               folderPrefix: normalizedPrefix,
@@ -268,7 +279,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         totalRemoved += leftover;
       }
 
-      if (mounted && widget.session.currentBucket() == initialBucket) {
+      if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
         deleteItem.progress = 1.0;
         deleteItem.currentFileName = null;
         _updateExplorerState(() {});
@@ -276,7 +287,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
 
       await Future<void>.delayed(const Duration(milliseconds: 60));
 
-      if (mounted && widget.session.currentBucket() == initialBucket) {
+      if (mounted && !isDeleteCancelled && _isSameBucketSession(initialBucket, initialBucketGen)) {
         final l10n = context.l10n;
         _updateExplorerState(() {
           _deletingFolders.remove(deleteItem);
@@ -301,7 +312,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         );
       }
     } catch (e) {
-      if (mounted && widget.session.currentBucket() == initialBucket) {
+      if (mounted && !isDeleteCancelled && _isSameBucketSession(initialBucket, initialBucketGen)) {
         final l10n = context.l10n;
         _updateExplorerState(() {
           _deletingFolders.remove(deleteItem);
@@ -319,6 +330,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         AppAccessibility.announce(context, l10n.deleteFolderFailedMessage('$e'));
       }
     } finally {
+      _activeTransferCancels.remove(cancelDelete);
       if (mounted && _deletingFolders.contains(deleteItem)) {
         _updateExplorerState(() {
           _deletingFolders.remove(deleteItem);
@@ -466,7 +478,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       // Yield execution to allow the UI to immediately render the loading circle
       await Future<void>.delayed(const Duration(milliseconds: 60));
 
-      if (!mounted || widget.session.currentBucket() != initialBucket) {
+      if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) {
         return (uploadedCount: 0, errorCount: 0);
       }
 
@@ -501,7 +513,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         }
       }
 
-      if (!mounted || widget.session.currentBucket() != initialBucket) {
+      if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) {
         return (uploadedCount: 0, errorCount: 0);
       }
 
@@ -562,7 +574,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         int folderErrorCount = 0;
         Object? folderCreateError;
         for (final folderKey in foldersToCreate) {
-          if (!mounted || widget.session.currentBucket() != initialBucket) break;
+          if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) break;
           try {
             final created = await widget.session.createFolder(
               folderPath: folderKey,
@@ -576,12 +588,14 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             folderErrorCount++;
           }
         }
-        _loadStateFromRust(syncGateway: false);
+        if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
+          _loadStateFromRust(syncGateway: false);
+        }
         if (createdFolders == 0 && folderCreateError != null) {
           throw Exception('Folder upload failed: $folderCreateError');
         }
         if (mounted &&
-            widget.session.currentBucket() == initialBucket &&
+            _isSameBucketSession(initialBucket, initialBucketGen) &&
             folderErrorCount > 0) {
           final l10n = context.l10n;
           final messenger = ScaffoldMessenger.of(context);
@@ -707,7 +721,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         trailingUiTimer?.cancel();
         trailingUiTimer = null;
         lastUiUpdateMs = DateTime.now().millisecondsSinceEpoch;
-        if (!mounted || widget.session.currentBucket() != initialBucket) return;
+        if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
         if (syncRust) {
           trailingRustSyncTimer?.cancel();
           trailingRustSyncTimer = null;
@@ -732,7 +746,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             Duration(milliseconds: (1000 - rustElapsed).clamp(1, 1000)),
             () {
               trailingRustSyncTimer = null;
-              if (mounted && widget.session.currentBucket() == initialBucket) {
+              if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
                 lastRustSyncMs = DateTime.now().millisecondsSinceEpoch;
                 lastUiUpdateMs = lastRustSyncMs;
                 trailingUiTimer?.cancel();
@@ -750,7 +764,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             Duration(milliseconds: (100 - uiElapsed).clamp(1, 100)),
             () {
               trailingUiTimer = null;
-              if (mounted && widget.session.currentBucket() == initialBucket) {
+              if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
                 lastUiUpdateMs = DateTime.now().millisecondsSinceEpoch;
                 _updateExplorerState(() {});
               }
@@ -784,7 +798,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
               registerCancel: _activeTransferCancels.add,
               unregisterCancel: _activeTransferCancels.remove,
               shouldAbort: () {
-                final abort = !mounted || widget.session.currentBucket() != initialBucket;
+                final abort = !_isSameBucketSession(initialBucket, initialBucketGen);
                 if (abort) {
                   widget.session.cancelActiveTransfers();
                 }
@@ -899,7 +913,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         if (!isolateRan) {
           // Fallback for Flutter widget test environments (FakeAsync)
           for (int i = 0; i < fileKeys.length; i++) {
-            if (!mounted || widget.session.currentBucket() != initialBucket) break;
+            if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) break;
             final filePath = filePaths[i];
             final fileKey = fileKeys[i];
             if (uploadedFileKeys.contains(fileKey)) continue;
@@ -926,7 +940,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             }
 
             await Future<void>.delayed(Duration.zero);
-            if (!mounted || widget.session.currentBucket() != initialBucket) break;
+            if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) break;
 
             try {
               final meta = await _uploadFile(
@@ -935,7 +949,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                 isSync: !_fastMode,
                 bucket: initialBucket,
               );
-              if (!mounted || widget.session.currentBucket() != initialBucket) break;
+              if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) break;
               uploadedFileKeys.add(fileKey);
               uploadedCount++;
               consecutiveErrors = 0;
@@ -970,9 +984,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             }
           }
 
-          if (mounted && widget.session.currentBucket() == initialBucket) {
+          if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
             for (final emptyKey in emptyFolderKeys) {
-              if (!mounted || widget.session.currentBucket() != initialBucket) break;
+              if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) break;
               try {
                 await widget.session.createFolder(
                   folderPath: emptyKey,
@@ -986,7 +1000,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           }
         }
 
-        if (!mounted || widget.session.currentBucket() != initialBucket) {
+        if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) {
           return (uploadedCount: uploadedCount, errorCount: errorCount);
         }
 
@@ -1015,7 +1029,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         await Future.delayed(const Duration(milliseconds: 150));
 
         if (mounted &&
-            widget.session.currentBucket() == initialBucket &&
+            _isSameBucketSession(initialBucket, initialBucketGen) &&
             errorCount > 0) {
           final l10n = context.l10n;
           final messenger = ScaffoldMessenger.of(context);
@@ -1051,7 +1065,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
               _uploadingFolders.remove(item);
             }
           });
-          if (widget.session.currentBucket() == initialBucket) {
+          if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
             _loadStateFromRust(syncGateway: true);
           }
         }
@@ -1069,14 +1083,15 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
 
   Future<void> _pickFiles() async {
     final initialBucket = widget.session.currentBucket();
+    final initialBucketGen = _bucketSwitchGeneration;
     final initialPrefix = _currentPrefix;
     try {
       final files = await FilePicker.pickFiles();
-      if (files.isEmpty || !mounted || widget.session.currentBucket() != initialBucket) return;
+      if (files.isEmpty || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
 
       int count = 0;
       for (final file in files) {
-        if (!mounted || widget.session.currentBucket() != initialBucket) break;
+        if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) break;
         final targetKey = '$initialPrefix${file.name}';
         if (!kIsWeb && file.path != null && file.path!.isNotEmpty) {
           await _uploadFile(
@@ -1088,7 +1103,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         } else {
           final bytes = await file.xFile.readAsBytes();
           try {
-            if (!mounted || widget.session.currentBucket() != initialBucket) break;
+            if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) break;
             await _uploadBytes(
               targetKey,
               bytes,
@@ -1099,11 +1114,12 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             bytes.fillRange(0, bytes.length, 0);
           }
         }
+        if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) break;
         count++;
         _loadStateFromRust(syncGateway: false);
       }
 
-      if (mounted && widget.session.currentBucket() == initialBucket) {
+      if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
         _loadStateFromRust(syncGateway: true);
         if (count > 0) {
           final l10n = context.l10n;
@@ -1122,7 +1138,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
     } catch (e, st) {
       debugPrint('File picker upload error: $e\n$st');
       logStderr('File picker upload error: $e\n$st');
-      if (mounted && widget.session.currentBucket() == initialBucket) {
+      if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
         final l10n = context.l10n;
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
@@ -1144,14 +1160,15 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
 
   Future<void> _pickFolder() async {
     final initialBucket = widget.session.currentBucket();
+    final initialBucketGen = _bucketSwitchGeneration;
     final initialPrefix = _currentPrefix;
     try {
       final selectedDirectory = widget.onPickDirectory != null
           ? await widget.onPickDirectory!()
           : await FilePicker.getDirectoryPath();
-      if (selectedDirectory == null || !mounted || widget.session.currentBucket() != initialBucket) return;
+      if (selectedDirectory == null || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
 
-      if (!await localDirectoryExists(selectedDirectory) || !mounted || widget.session.currentBucket() != initialBucket) return;
+      if (!await localDirectoryExists(selectedDirectory) || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
 
       final baseDirName = localDirectoryLeafName(selectedDirectory, fallback: 'folder');
       final result = await _uploadDirectoryRecursive(
@@ -1162,7 +1179,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       );
       final count = result.uploadedCount;
 
-      if (mounted && widget.session.currentBucket() == initialBucket) {
+      if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
         _loadStateFromRust();
         if (count > 0) {
           final l10n = context.l10n;
@@ -1183,7 +1200,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
     } catch (e, st) {
       debugPrint('Folder picker upload error: $e\n$st');
       logStderr('Folder picker upload error: $e\n$st');
-      if (mounted && widget.session.currentBucket() == initialBucket) {
+      if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
         final l10n = context.l10n;
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
@@ -1433,7 +1450,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           bucket: initialBucket,
         );
       }
-      if (mounted && widget.session.currentBucket() == initialBucket) {
+      if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
         final l10n = context.l10n;
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
@@ -1448,7 +1465,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         AppAccessibility.announce(context, l10n.downloadedObjectAnnouncement(key, savedPath));
       }
     } catch (e) {
-      if (mounted && widget.session.currentBucket() == initialBucket) {
+      if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
         final l10n = context.l10n;
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
@@ -1491,7 +1508,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       final selectedDirectory = widget.onPickDirectory != null
           ? await widget.onPickDirectory!()
           : (kIsWeb ? 'Downloads' : await FilePicker.getDirectoryPath());
-      if (selectedDirectory == null || !mounted || widget.session.currentBucket() != initialBucket) {
+      if (!mounted ||
+          selectedDirectory == null ||
+          !_isSameBucketSession(initialBucket, initialBucketGen)) {
         return;
       }
 
@@ -1531,7 +1550,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         try {
           await _syncRemotePrefixIntoSession(normalizedPrefix, initialBucket);
         } catch (_) {}
-        if (!mounted || widget.session.currentBucket() != initialBucket) return;
+        if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
         allObjects = widget.session.listObjects(bucket: initialBucket);
         folderObjects = allObjects.where((o) => o.key.startsWith(normalizedPrefix)).toList();
         filesToDownload = folderObjects.where((o) {
@@ -1556,7 +1575,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           targetBaseDirPath: targetBaseDirPath,
           returnFocusNode: _lastTriggerFocusNode ?? _explorerFocusNode,
         );
-        if (!confirmed || !mounted || widget.session.currentBucket() != initialBucket) return;
+        if (!mounted || !confirmed || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
         overwriteExisting = true;
       }
 
@@ -1607,7 +1626,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         final acquiredSlots = await TransferWorkerPoolLimiter.acquireWorkerSlots(
           desiredWorkers,
           shouldAbort: () =>
-              isDownloadCancelled || !mounted || widget.session.currentBucket() != initialBucket,
+              isDownloadCancelled || !_isSameBucketSession(initialBucket, initialBucketGen),
         );
         if (acquiredSlots > 0) {
           final workerCount = acquiredSlots.clamp(1, desiredWorkers);
@@ -1620,8 +1639,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           Future<void> runDownloadWorker() async {
             try {
               while (!isDownloadCancelled &&
-                  mounted &&
-                  widget.session.currentBucket() == initialBucket) {
+                  _isSameBucketSession(initialBucket, initialBucketGen)) {
                 final i = nextFileIndex++;
                 if (i >= filesToDownload.length) break;
                 final obj = filesToDownload[i];
@@ -1713,9 +1731,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         }
       }
 
-      if (isDownloadCancelled ||
-          !mounted ||
-          widget.session.currentBucket() != initialBucket) {
+      if (!mounted ||
+          isDownloadCancelled ||
+          !_isSameBucketSession(initialBucket, initialBucketGen)) {
         downloadItem.timer?.cancel();
         if (mounted) {
           _updateExplorerState(() {
@@ -1823,7 +1841,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           _downloadingFolders.remove(downloadItem);
         });
       }
-      if (mounted && widget.session.currentBucket() == initialBucket) {
+      if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
         final l10n = context.l10n;
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
@@ -1865,7 +1883,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         bucket: targetBucket,
       );
       if (deleted) {
-        if (mounted && widget.session.currentBucket() == targetBucket) {
+        if (mounted && _isSameBucketSession(targetBucket, initialBucketGen)) {
           _loadStateFromRust();
           final l10n = context.l10n;
           AppAccessibility.announce(
@@ -1881,7 +1899,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             ),
           );
         }
-      } else if (mounted && widget.session.currentBucket() == targetBucket) {
+      } else if (mounted && _isSameBucketSession(targetBucket, initialBucketGen)) {
         final l10n = context.l10n;
         _loadStateFromRust(syncGateway: false);
         AppAccessibility.announce(context, l10n.failedToRemoveObjectAnnouncement(objectKey));
@@ -1896,7 +1914,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         );
       }
     } catch (e) {
-      if (mounted && widget.session.currentBucket() == targetBucket) {
+      if (mounted && _isSameBucketSession(targetBucket, initialBucketGen)) {
         final l10n = context.l10n;
         _loadStateFromRust(syncGateway: false);
         AppAccessibility.announce(context, l10n.failedToRemoveObjectError('$e'));

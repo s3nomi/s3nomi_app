@@ -50,6 +50,9 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
 
   void syncShellSessionOnUpdate(S3NomiSession oldSession) {
     final sessionChanged = !identical(oldSession, shellSession);
+    if (sessionChanged) {
+      connectionRevision++;
+    }
     if (sessionChanged || !shellSession.listBuckets().contains(selectedBucket)) {
       final nextBucket = shellSession.currentBucket();
       if (sessionChanged || nextBucket != selectedBucket) {

@@ -70,6 +70,9 @@ pub(super) struct S3nomiSessionInner {
     /// Pre-metrics `(bucket, key) -> size_bytes` snapshot of local objects not yet verified
     /// by a remote listing after `/metrics` updated `tenant_used_bytes` / `monthly_used_bytes`.
     pub(super) unverified_pre_metrics_bytes: std::collections::HashMap<(String, String), u64>,
+    /// Staged pre-metrics `(bucket, key) -> size_bytes` snapshot captured when `/metrics` is applied
+    /// with `objects_listed == false`, promoted into `unverified_pre_metrics_bytes` on `begin_object_sync`.
+    pub(super) pending_pre_metrics_bytes: std::collections::HashMap<(String, String), u64>,
     /// True when this session was constructed as a background transfer worker (`with_derived_key`),
     /// so endpoint-wide cancellation permanently stops it rather than auto-recovering.
     pub(super) is_worker_session: bool,
@@ -145,6 +148,7 @@ impl S3nomiSessionInner {
 
     pub(super) fn mark_existing_objects_pre_metrics(&mut self) {
         self.unverified_pre_metrics_bytes.clear();
+        self.pending_pre_metrics_bytes.clear();
         let active = self.current_bucket.clone();
         if !active.is_empty() {
             for o in &self.objects {
@@ -154,8 +158,21 @@ impl S3nomiSessionInner {
         }
     }
 
+    pub(super) fn stage_existing_objects_pre_metrics(&mut self) {
+        self.unverified_pre_metrics_bytes.clear();
+        self.pending_pre_metrics_bytes.clear();
+        let active = self.current_bucket.clone();
+        if !active.is_empty() {
+            for o in &self.objects {
+                self.pending_pre_metrics_bytes
+                    .insert((active.clone(), o.key.clone()), o.size_bytes);
+            }
+        }
+    }
+
     pub(super) fn apply_metrics_status(&mut self, status: &ConnectionStatus) {
         self.unverified_pre_metrics_bytes.clear();
+        self.pending_pre_metrics_bytes.clear();
         if let Some(quota) = status.tenant_quota_bytes.filter(|&q| q > 0) {
             self.total_quota_bytes = quota;
             self.server_quota_synced = true;
@@ -276,16 +293,54 @@ impl S3nomiSessionInner {
             }
             return;
         };
-        let mut unaccounted = p.saturating_sub(self.local_counted_pending_uploads());
+        let mut matching_keys = Vec::new();
         for k in keys {
-            if unaccounted == 0 {
-                break;
+            let pair = (bucket.to_string(), k.to_string());
+            if self.unverified_listed_pending.contains(&pair) && !matching_keys.contains(&pair) {
+                matching_keys.push(pair);
             }
-            if self
-                .unverified_listed_pending
-                .remove(&(bucket.to_string(), k.to_string()))
-            {
-                unaccounted -= 1;
+        }
+        if matching_keys.is_empty() {
+            return;
+        }
+        let unaccounted = p.saturating_sub(self.local_counted_pending_uploads());
+        let remaining_unverified = self
+            .unverified_listed_pending
+            .len()
+            .saturating_sub(matching_keys.len()) as u64;
+        let must_promote = unaccounted.saturating_sub(remaining_unverified) as usize;
+        for pair in matching_keys.into_iter().take(must_promote) {
+            self.unverified_listed_pending.remove(&pair);
+        }
+    }
+
+    pub(super) fn reconcile_resolved_unverified_pending(
+        &mut self,
+        before_pending: u64,
+        after_pending: u64,
+        resolved_unverified_count: u64,
+    ) {
+        if resolved_unverified_count == 0 {
+            return;
+        }
+        let all_buckets_tracked = self.buckets.is_empty()
+            || self
+                .buckets
+                .iter()
+                .all(|b| b == &self.current_bucket || self.bucket_objects.contains_key(b));
+        if all_buckets_tracked && self.unverified_listed_pending.is_empty() {
+            let actual_pending = self.local_multi_bucket_pending_uploads();
+            if let Some(p) = self.pending_uploads {
+                self.pending_uploads = Some(p.min(actual_pending));
+            }
+        } else if before_pending == after_pending {
+            let counted_plus_unverified =
+                after_pending.saturating_add(self.unverified_listed_pending.len() as u64);
+            if let Some(p) = self.pending_uploads {
+                if p > counted_plus_unverified {
+                    let dec = (p - counted_plus_unverified).min(resolved_unverified_count);
+                    self.pending_uploads = Some(p.saturating_sub(dec));
+                }
             }
         }
     }
@@ -306,10 +361,13 @@ impl S3nomiSessionInner {
             if !prev_bucket.is_empty() {
                 self.bucket_objects.insert(prev_bucket, prev_objects);
                 self.unverified_pre_metrics_bytes.clear();
+                self.pending_pre_metrics_bytes.clear();
             } else {
                 self.overwritten_datamaps.retain(|(b, _), _| !b.is_empty());
                 self.unverified_listed_pending.retain(|(b, _)| !b.is_empty());
                 self.unverified_pre_metrics_bytes
+                    .retain(|(b, _), _| !b.is_empty());
+                self.pending_pre_metrics_bytes
                     .retain(|(b, _), _| !b.is_empty());
             }
             self.objects = next_objects;
@@ -454,6 +512,7 @@ impl S3nomiSession {
                 overwritten_datamaps: std::collections::HashMap::new(),
                 unverified_listed_pending: std::collections::HashSet::new(),
                 unverified_pre_metrics_bytes: std::collections::HashMap::new(),
+                pending_pre_metrics_bytes: std::collections::HashMap::new(),
                 is_worker_session: false,
                 explicitly_cancelled: false,
             }),
@@ -863,6 +922,7 @@ impl S3nomiSession {
             inner.overwritten_datamaps.clear();
             inner.unverified_listed_pending.clear();
             inner.unverified_pre_metrics_bytes.clear();
+            inner.pending_pre_metrics_bytes.clear();
             inner.sync_seen_keys = None;
             inner.sync_bucket.clear();
             inner.server_quota_synced = false;
@@ -990,6 +1050,9 @@ impl S3nomiSession {
             inner.unverified_listed_pending.retain(|(b, _)| b != trimmed);
             inner
                 .unverified_pre_metrics_bytes
+                .retain(|(b, _), _| b != trimmed);
+            inner
+                .pending_pre_metrics_bytes
                 .retain(|(b, _), _| b != trimmed);
             if inner.sync_seen_keys.is_some() && inner.sync_bucket == trimmed {
                 inner.sync_bucket = "\0".to_string();
@@ -1129,6 +1192,9 @@ impl S3nomiSession {
             inner
                 .unverified_pre_metrics_bytes
                 .remove(&(target_bucket.clone(), key.clone()));
+            inner
+                .pending_pre_metrics_bytes
+                .remove(&(target_bucket.clone(), key.clone()));
         }
         if inner.sync_bucket == target_bucket {
             if let Some(seen) = inner.sync_seen_keys.as_mut() {
@@ -1220,6 +1286,9 @@ impl S3nomiSession {
                 .remove(&(target_bucket.clone(), clean_key.clone()));
             inner
                 .unverified_pre_metrics_bytes
+                .remove(&(target_bucket.clone(), clean_key.clone()));
+            inner
+                .pending_pre_metrics_bytes
                 .remove(&(target_bucket, clean_key));
             let after_local = inner.local_multi_bucket_used_bytes();
             let after_pending = inner.local_counted_pending_uploads();
@@ -1287,7 +1356,14 @@ impl S3nomiSession {
             if snapshot.tenant_used_bytes.is_some()
                 || snapshot.tenant_monthly_used_bytes.is_some()
             {
-                inner.mark_existing_objects_pre_metrics();
+                if snapshot.objects_listed {
+                    inner.mark_existing_objects_pre_metrics();
+                } else {
+                    inner.stage_existing_objects_pre_metrics();
+                }
+            } else if snapshot.objects_listed && !inner.pending_pre_metrics_bytes.is_empty() {
+                inner.unverified_pre_metrics_bytes =
+                    std::mem::take(&mut inner.pending_pre_metrics_bytes);
             }
             if let Some(used) = snapshot.tenant_used_bytes {
                 inner.tenant_used_bytes = Some(used);
@@ -1376,6 +1452,8 @@ impl S3nomiSession {
             }
 
             let active_bucket = inner.current_bucket.clone();
+            let before_upsert_pending = inner.local_counted_pending_uploads();
+            let mut resolved_unverified_count = 0u64;
             for mut rec in normalized_objects {
                 let mut prev_committed = None;
                 let now_committed;
@@ -1446,9 +1524,12 @@ impl S3nomiSession {
                     inner
                         .overwritten_datamaps
                         .remove(&(active_bucket.clone(), rec_key.clone()));
-                    inner
+                    if inner
                         .unverified_listed_pending
-                        .remove(&(active_bucket.clone(), rec_key));
+                        .remove(&(active_bucket.clone(), rec_key))
+                    {
+                        resolved_unverified_count += 1;
+                    }
                 } else {
                     if was_new || prev_committed.is_some() {
                         inner
@@ -1462,8 +1543,18 @@ impl S3nomiSession {
                     }
                 }
             }
+            let after_upsert_pending = inner.local_counted_pending_uploads();
+            if snapshot.pending_uploads.is_none() {
+                inner.adjust_local_pending_delta(before_upsert_pending, after_upsert_pending);
+                inner.reconcile_resolved_unverified_pending(
+                    before_upsert_pending,
+                    after_upsert_pending,
+                    resolved_unverified_count,
+                );
+            }
             if snapshot.objects_listed {
                 inner.unverified_pre_metrics_bytes.clear();
+                inner.pending_pre_metrics_bytes.clear();
             }
         }
 
@@ -1521,6 +1612,10 @@ impl S3nomiSession {
     #[flutter_rust_bridge::frb(sync)]
     pub fn begin_object_sync(&self) {
         let mut inner = self.write_inner();
+        if !inner.pending_pre_metrics_bytes.is_empty() {
+            inner.unverified_pre_metrics_bytes =
+                std::mem::take(&mut inner.pending_pre_metrics_bytes);
+        }
         inner.sync_seen_keys = Some(std::collections::HashSet::new());
         inner.sync_bucket = inner.current_bucket.clone();
     }
@@ -1532,6 +1627,8 @@ impl S3nomiSession {
         if inner.sync_seen_keys.is_some() && inner.sync_bucket != inner.current_bucket {
             return inner.objects.len();
         }
+        let before_pending = inner.local_counted_pending_uploads();
+        let mut resolved_unverified_count = 0u64;
         let mut index: std::collections::HashMap<String, usize> = inner
             .objects
             .iter()
@@ -1602,9 +1699,12 @@ impl S3nomiSession {
                     inner
                         .overwritten_datamaps
                         .remove(&(active_bucket.clone(), rec_key.clone()));
-                    inner
+                    if inner
                         .unverified_listed_pending
-                        .remove(&(active_bucket, rec_key));
+                        .remove(&(active_bucket, rec_key))
+                    {
+                        resolved_unverified_count += 1;
+                    }
                 } else {
                     if prev_committed.is_some() {
                         inner
@@ -1642,6 +1742,13 @@ impl S3nomiSession {
                 inner.objects.push(rec);
             }
         }
+        let after_pending = inner.local_counted_pending_uploads();
+        inner.adjust_local_pending_delta(before_pending, after_pending);
+        inner.reconcile_resolved_unverified_pending(
+            before_pending,
+            after_pending,
+            resolved_unverified_count,
+        );
         inner.objects.len()
     }
 
@@ -1700,9 +1807,9 @@ impl S3nomiSession {
                     after_local,
                 );
                 inner.adjust_local_pending_delta(before_pending, after_pending);
+                inner.unverified_pre_metrics_bytes.clear();
             }
         }
-        inner.unverified_pre_metrics_bytes.clear();
         inner.objects.len()
     }
 
@@ -1715,7 +1822,11 @@ impl S3nomiSession {
             .map(|u| u.max(local_used))
             .unwrap_or(local_used);
         let local_pending = inner.local_multi_bucket_pending_uploads();
-        let total_pending = inner.pending_uploads.unwrap_or(local_pending);
+        let local_counted_pending = inner.local_counted_pending_uploads();
+        let total_pending = inner
+            .pending_uploads
+            .map(|p| p.max(local_counted_pending))
+            .unwrap_or(local_pending);
         calculate_tenant_quota(
             total_used,
             inner.total_quota_bytes,

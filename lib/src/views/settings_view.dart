@@ -59,15 +59,16 @@ class _SettingsViewState extends State<SettingsView> {
 
   Future<void> _refreshGatewayTelemetry() async {
     try {
-      final cfg = widget.session.getConfig();
+      final targetSession = widget.session;
+      final cfg = targetSession.getConfig();
       if (cfg.endpoint.trim().isEmpty ||
           cfg.accessKey.trim().isEmpty ||
           cfg.secretKey.trim().isEmpty) {
         return;
       }
-      final snapshot = await widget.session.fetchGatewayMetadata();
-      if (!mounted) return;
-      widget.session.applyGatewaySnapshot(snapshot: snapshot);
+      final snapshot = await targetSession.fetchGatewayMetadata();
+      if (!mounted || !identical(widget.session, targetSession)) return;
+      targetSession.applyGatewaySnapshot(snapshot: snapshot);
       setState(() {});
     } catch (_) {
       // Telemetry refresh in settings is best-effort; retain cached quota on failure.

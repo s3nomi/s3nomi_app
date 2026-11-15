@@ -260,6 +260,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       }
       _tenantId = newTenant;
       final wasS3Preview = _isS3ObjectPreview;
+      final prevEffectivePanes = wasS3Preview ? 1 : (1 + _extraPanes.length);
       final oldBucket = _s3PreviewBucket;
       final oldSessionState =
           _sessionViewState[oldWidget.session] ??= _DrmSessionViewState();
@@ -338,6 +339,13 @@ class _SecureCodeViewState extends State<SecureCodeView> {
           } else {
             _paneWeights = List<double>.filled(1 + _extraPanes.length, 1.0, growable: true);
           }
+        }
+      }
+      final nextEffectivePanes = _isS3ObjectPreview ? 1 : (1 + _extraPanes.length);
+      if (nextEffectivePanes != prevEffectivePanes || sessionChanged) {
+        _lastSize = null;
+        for (final pane in _extraPanes) {
+          pane.lastSize = null;
         }
       }
       _isLoading = true;
@@ -795,10 +803,10 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         }
         final currentOffset = nextOffset ?? pane.lineOffset;
         if (nextSize != null) pane.lastSize = nextSize;
-        final width = (nextSize?.width ?? pane.lastSize?.width ?? _lastSize?.width ?? 480)
+        final width = (nextSize?.width ?? pane.lastSize?.width ?? 480)
             .toInt()
             .clamp(160, 3840);
-        final height = (nextSize?.height ?? pane.lastSize?.height ?? _lastSize?.height ?? 700)
+        final height = (nextSize?.height ?? pane.lastSize?.height ?? 700)
             .toInt()
             .clamp(160, 2160);
         pane.lastSize ??= Size(width.toDouble(), height.toDouble());
@@ -939,7 +947,8 @@ class _SecureCodeViewState extends State<SecureCodeView> {
   }
 
   void _onSelectFile(String path) {
-    if (_isS3ObjectPreview) {
+    final wasS3Preview = _isS3ObjectPreview;
+    if (wasS3Preview) {
       _sessionState.rememberedScrollOffsets[
         _s3ScrollOffsetKey(_s3PreviewBucket, _selectedFilePath)
       ] = _lineOffset;
@@ -949,6 +958,13 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     _disposeCachedS3Payload();
     _sessionState.rememberedFilePath = path;
     final restoredOffset = _sessionState.rememberedScrollOffsets[path] ?? 0;
+    if (wasS3Preview && _extraPanes.isNotEmpty) {
+      _lastSize = null;
+      for (final pane in _extraPanes) {
+        pane.lastSize = null;
+        pane.resetQueue();
+      }
+    }
     _resetRenderQueue();
     setState(() {
       _selectedFilePath = path;
@@ -959,6 +975,11 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       _activePaneIndex = 0;
     });
     _renderCurrentViewport(newOffset: restoredOffset);
+    if (wasS3Preview && _extraPanes.isNotEmpty) {
+      for (var i = 0; i < _extraPanes.length; i++) {
+        _renderExtraPane(i);
+      }
+    }
     AppAccessibility.announce(context, context.l10n.switchedToVaultedFileAnnouncement(path));
   }
 

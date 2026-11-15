@@ -123,9 +123,17 @@ class _ConnectionViewState extends State<ConnectionView> {
       final tenant = _tenantCtrl.text.trim().isNotEmpty ? _tenantCtrl.text.trim() : 's3nomi-admin';
       final bucket = _bucketCtrl.text.trim().isNotEmpty ? _bucketCtrl.text.trim() : 'vault-primary';
 
-      if (!RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(tenant)) {
+      if (tenant.isEmpty ||
+          tenant.length > 63 ||
+          tenant.startsWith('-') ||
+          tenant == '.' ||
+          tenant.contains('..') ||
+          tenant == '__batch__' ||
+          tenant == '__system__' ||
+          tenant == '__autonomi_batch__' ||
+          !RegExp(r'^[a-zA-Z0-9._-]+$').hasMatch(tenant)) {
         throw ArgumentError(
-          'Invalid tenant name: must contain only alphanumeric characters, hyphens, or underscores',
+          'Invalid tenant name: must contain only alphanumeric characters, hyphens, underscores, or dots',
         );
       }
       validateBucketName(name: bucket);

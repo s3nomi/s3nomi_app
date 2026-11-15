@@ -184,8 +184,8 @@ class _UploadDialogState extends State<UploadDialog> {
   void _loadLocalFile() {
     if (_isUploading) return;
     final l10n = context.l10n;
-    final filePath = _localFileCtrl.text.trim();
-    if (filePath.isEmpty) return;
+    final filePath = _localFileCtrl.text;
+    if (filePath.trim().isEmpty) return;
     S3NomiPayload? payload;
     try {
       if (!localFileExistsSync(filePath)) {

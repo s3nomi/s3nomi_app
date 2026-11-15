@@ -818,40 +818,67 @@ pub fn start_local_s3nomi_gateway(
         let candidate_dirs = [&srv_dir, &legacy_test_dir];
         let mut access_key = String::new();
         let mut secret_key = String::new();
-        let mut env_tenant = String::new();
-        let mut env_bucket = String::new();
         let mut active_dir = &srv_dir;
+        let mut can_reuse = false;
+        let mut active_pid_verified = false;
+        let mut saw_any_valid_creds = false;
 
         for cand_dir in candidate_dirs {
             let cand_env = cand_dir.join("credentials.env");
-            if let Some((ak_found, sk_found, tn_found, bk_found)) =
+            if let Some((mut ak_found, mut sk_found, tn_found, bk_found)) =
                 parse_credentials_env_file(&cand_env)
             {
-                access_key = ak_found;
-                secret_key = sk_found;
-                env_tenant = tn_found;
-                env_bucket = bk_found;
-                active_dir = cand_dir;
-                break;
+                let has_valid_creds = !ak_found.is_empty() && !sk_found.is_empty();
+                if has_valid_creds {
+                    saw_any_valid_creds = true;
+                }
+                let effective_env_tenant = if tn_found.is_empty() {
+                    "dev-tenant"
+                } else {
+                    tn_found.as_str()
+                };
+                let effective_env_bucket = if bk_found.is_empty() {
+                    "dev-bucket"
+                } else {
+                    bk_found.as_str()
+                };
+                let matches_target = has_valid_creds
+                    && effective_env_tenant == tenant_clean
+                    && effective_env_bucket == bucket_clean;
+                if matches_target {
+                    let cand_pid: u32 =
+                        read_secure_server_file_to_string(&cand_dir.join("server.pid"))
+                            .ok()
+                            .and_then(|s| s.trim().parse().ok())
+                            .unwrap_or(0);
+                    #[cfg(unix)]
+                    let pid_verified = cand_pid > 0
+                        && is_pid_alive(cand_pid)
+                        && pid_uses_run_dir(cand_pid, &cand_dir.to_string_lossy());
+                    #[cfg(not(unix))]
+                    let pid_verified = cand_pid > 0;
+
+                    if !can_reuse || (pid_verified && !active_pid_verified) {
+                        access_key.zeroize();
+                        secret_key.zeroize();
+                        access_key = ak_found;
+                        secret_key = sk_found;
+                        active_dir = cand_dir;
+                        can_reuse = true;
+                        active_pid_verified = pid_verified;
+                        if pid_verified {
+                            break;
+                        }
+                        continue;
+                    }
+                }
+                ak_found.zeroize();
+                sk_found.zeroize();
             }
         }
 
-        let has_fjall_db = active_dir.join("s3nomi.db").join("version").exists()
-            || std::path::Path::new(&db_path).join("version").exists();
-        let effective_env_tenant = if env_tenant.is_empty() {
-            "dev-tenant"
-        } else {
-            env_tenant.as_str()
-        };
-        let effective_env_bucket = if env_bucket.is_empty() {
-            "dev-bucket"
-        } else {
-            env_bucket.as_str()
-        };
-        let tenant_matches = effective_env_tenant == tenant_clean;
-        let bucket_matches = effective_env_bucket == bucket_clean;
-        let can_reuse =
-            !access_key.is_empty() && !secret_key.is_empty() && tenant_matches && bucket_matches;
+        let has_fjall_db = srv_dir.join("s3nomi.db").join("version").exists()
+            || legacy_test_dir.join("s3nomi.db").join("version").exists();
 
         if can_reuse {
             let pid: u32 = read_secure_server_file_to_string(&active_dir.join("server.pid"))
@@ -872,7 +899,7 @@ pub fn start_local_s3nomi_gateway(
             });
         }
 
-        if !has_fjall_db && (access_key.is_empty() || secret_key.is_empty()) {
+        if !has_fjall_db && !saw_any_valid_creds {
             access_key.zeroize();
             secret_key.zeroize();
             return Err(format!(

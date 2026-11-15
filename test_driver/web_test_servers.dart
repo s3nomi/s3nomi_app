@@ -180,6 +180,7 @@ Future<HttpServer?> _startMockS3ServerOnPort(
   final persistentBuckets = <String>{...initialPersistentBuckets};
   final credentials = _defaultCredentials();
   int putDelayMs = 0;
+  String? activeMetricsToken;
   final knownTenants = <String>{
     'test-tenant',
     'driver-tenant',
@@ -189,6 +190,7 @@ Future<HttpServer?> _startMockS3ServerOnPort(
 
   void resetState() {
     putDelayMs = 0;
+    activeMetricsToken = null;
     buckets.clear();
     for (final b in persistentBuckets) {
       buckets[b] = <String, _StoredObject>{};
@@ -266,11 +268,34 @@ Future<HttpServer?> _startMockS3ServerOnPort(
           final ak = (payload['accessKey'] as String? ?? 'AKIA_FIXTURE_S3NOMI').trim();
           final sk =
               (payload['secretKey'] as String? ?? 'SECRET_FIXTURE_KEY_S3NOMI').trim();
+          final token = payload['metricsToken'] as String?;
           persistentBuckets
             ..clear()
             ..addAll(<String>{'b_test', bucket});
           knownTenants.add(tenant);
           resetState();
+          if (token != null) {
+            activeMetricsToken = token.isEmpty ? null : token;
+          }
+          if (ak.isNotEmpty && sk.isNotEmpty) {
+            credentials[ak] = sk;
+          }
+        } else if (action == 'onboard_tenant') {
+          final bucket = (payload['bucket'] as String? ?? 'driver-bucket').trim();
+          final tenant = (payload['tenant'] as String? ?? 'driver-tenant').trim();
+          final ak = (payload['accessKey'] as String? ?? '').trim();
+          final sk = (payload['secretKey'] as String? ?? '').trim();
+          final token = payload['metricsToken'] as String?;
+          if (token != null) {
+            activeMetricsToken = token.isEmpty ? null : token;
+          }
+          if (bucket.isNotEmpty) {
+            persistentBuckets.add(bucket);
+            buckets.putIfAbsent(bucket, () => <String, _StoredObject>{});
+          }
+          if (tenant.isNotEmpty) {
+            knownTenants.add(tenant);
+          }
           if (ak.isNotEmpty && sk.isNotEmpty) {
             credentials[ak] = sk;
           }
@@ -283,6 +308,15 @@ Future<HttpServer?> _startMockS3ServerOnPort(
       }
 
       if (req.method == 'GET' && path == '/metrics') {
+        if (activeMetricsToken != null && activeMetricsToken!.isNotEmpty) {
+          final authHeader =
+              req.headers.value(HttpHeaders.authorizationHeader) ?? '';
+          if (authHeader != 'Bearer $activeMetricsToken') {
+            req.response.statusCode = 401;
+            await req.response.close();
+            return;
+          }
+        }
         int totalUsedBytes = 0;
         int spooledCount = 0;
         for (final bucketMap in buckets.values) {

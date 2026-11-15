@@ -317,6 +317,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     }
   }
 
+  bool _isSameBucketSession(String bucket, int generation) =>
+      mounted &&
+      _bucketSwitchGeneration == generation &&
+      widget.session.currentBucket() == bucket;
+
   @override
   void didUpdateWidget(StorageExplorerView oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -326,15 +331,21 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     } else if (oldWidget.isActive && !widget.isActive && _isDragging) {
       _isDragging = false;
     }
+    final sessionChanged = !identical(oldWidget.session, widget.session);
     final nextBucket = widget.selectedBucket ?? widget.session.currentBucket();
-    if (nextBucket.isNotEmpty && nextBucket != _selectedBucket) {
+    if (sessionChanged || (nextBucket.isNotEmpty && nextBucket != _selectedBucket)) {
       _bucketSwitchGeneration++;
       for (final cancel in List<VoidCallback>.from(_activeTransferCancels)) {
         cancel();
       }
       _activeTransferCancels.clear();
-      if (!widget.session.isDisposed) {
+      if (!oldWidget.session.isDisposed) {
+        oldWidget.session.cancelActiveTransfers();
+        oldWidget.session.finishObjectSync(complete: false);
+      }
+      if (sessionChanged && !widget.session.isDisposed) {
         widget.session.cancelActiveTransfers();
+        widget.session.finishObjectSync(complete: false);
       }
       for (final item in _uploadingFolders) {
         item.timer?.cancel();
@@ -351,19 +362,17 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       _inFlightObjectDownloadKeys.clear();
       _inFlightObjectDeleteKeys.clear();
       TransferWorkerPoolLimiter.notifyWaiters();
-      if (widget.session.currentBucket() != nextBucket) {
+      if (nextBucket.isNotEmpty && widget.session.currentBucket() != nextBucket) {
         widget.session.selectBucket(name: nextBucket);
       }
       _selectedBucket = nextBucket;
+      _fastMode = widget.session.isFastMode();
       _currentPrefix = '';
       _focusedFolderPrefix = null;
       _focusedObjectKey = null;
       _pruneStaleFocusNodes(const <String>{}, const <String>{});
       _syncGeneration++;
       _syncInProgress = false;
-      if (!widget.session.isDisposed) {
-        widget.session.finishObjectSync(complete: false);
-      }
       _hasCompletedInitialSync = false;
       _gatewaySyncError = null;
       _loadStateFromRust();
@@ -908,13 +917,14 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                   }
                   if (!widget.isActive) return;
                   final initialBucket = widget.session.currentBucket();
+                  final initialBucketGen = _bucketSwitchGeneration;
                   final initialPrefix = _currentPrefix;
                   final messenger = ScaffoldMessenger.of(context);
                   int uploadedCount = 0;
                   int partialErrorCount = 0;
                   String? dropError;
                   for (final xfile in detail.files) {
-                    if (!mounted || widget.session.currentBucket() != initialBucket) break;
+                    if (!_isSameBucketSession(initialBucket, initialBucketGen)) break;
                     try {
                       if (localDirectoryExistsSync(xfile.path)) {
                         final baseDirName = localDirectoryLeafName(xfile.path, fallback: 'folder');
@@ -957,7 +967,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
                         try {
                           await stageDropDir(xfile, stagedDirPath);
-                          if (!mounted || widget.session.currentBucket() != initialBucket) break;
+                          if (!_isSameBucketSession(initialBucket, initialBucketGen)) break;
                           final result = await _uploadDirectoryRecursive(
                             stagedDirPath,
                             baseDirName,
@@ -981,7 +991,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                         } else {
                           final bytes = await xfile.readAsBytes();
                           try {
-                            if (!mounted || widget.session.currentBucket() != initialBucket) break;
+                            if (!_isSameBucketSession(initialBucket, initialBucketGen)) break;
                             await _uploadBytes(
                               targetKey,
                               bytes,
@@ -992,6 +1002,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                             bytes.fillRange(0, bytes.length, 0);
                           }
                         }
+                        if (!_isSameBucketSession(initialBucket, initialBucketGen)) break;
                         uploadedCount++;
                         _loadStateFromRust(syncGateway: false);
                       }
@@ -1000,7 +1011,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                       debugPrint('Error reading dropped item: $e');
                     }
                   }
-                  if (!context.mounted || widget.session.currentBucket() != initialBucket) {
+                  if (!context.mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) {
                     return;
                   }
                   _loadStateFromRust(syncGateway: true);

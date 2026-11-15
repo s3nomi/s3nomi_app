@@ -1045,6 +1045,174 @@ void main() {
       expect(zeroKeySession.hasVaultKey(), isFalse);
       expect(() => zeroKeySession.deriveVaultKey(), throwsA(anything));
     });
+
+    test('In-process worker fallback preserves derivedVaultKey until async entry point completes and zeroizes it afterward', () async {
+      final tempDir = Directory.systemTemp.createTempSync('s3nomi_inprocess_fallback_');
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final file = File('${tempDir.path}/fallback_shard.txt');
+      const content = 'In-process fallback worker encrypted content!';
+      file.writeAsStringSync(content);
+
+      final parentSession = S3NomiSession(
+        config: mockServer.config(passphrase: 'FallbackWorkerKey!2026'),
+      );
+      addTearDown(parentSession.dispose);
+      final fallbackKeyCopy = Uint8List.fromList(parentSession.deriveVaultKey());
+      final receivePort = ReceivePort();
+      addTearDown(receivePort.close);
+
+      final cfg = parentSession.getConfig();
+      final inProcessArgs = DirectoryUploadWorkerArgs(
+        sendPort: receivePort.sendPort,
+        endpoint: cfg.endpoint,
+        tenant: cfg.tenant,
+        bucket: parentSession.currentBucket(),
+        accessKey: cfg.accessKey,
+        secretKey: cfg.secretKey,
+        derivedKey: fallbackKeyCopy,
+        filePaths: [file.path],
+        fileKeys: ['fallback_worker/fallback_shard.txt'],
+        emptyFolderKeys: const [],
+        isFastMode: true,
+        workerId: 1,
+      );
+      fallbackKeyCopy.fillRange(0, fallbackKeyCopy.length, 0);
+      expect(inProcessArgs.derivedKey!.any((b) => b != 0), isTrue);
+
+      // Launch unawaited on the current isolate (matching folder_transfer_workers_io.dart fallback)
+      final future = directoryUploadWorkerEntryPoint(inProcessArgs);
+      final messages = <Map>[];
+      await for (final msg in receivePort) {
+        if (msg is Map) {
+          messages.add(msg);
+          if (msg['type'] == 'done' || msg['type'] == 'fatal_error') {
+            break;
+          }
+        }
+      }
+      await future;
+
+      final doneMsg = messages.firstWhere((m) => m['type'] == 'done');
+      expect(doneMsg['uploadedCount'], equals(1));
+      expect(doneMsg['workerId'], equals(1));
+      // Entry point zeroizes inProcessArgs.derivedKey in its own finally block
+      expect(fallbackKeyCopy.every((b) => b == 0), isTrue);
+      expect(inProcessArgs.derivedKey!.every((b) => b == 0), isTrue);
+
+      final payload = await parentSession.downloadObjectToPayload(
+        key: 'fallback_worker/fallback_shard.txt',
+      );
+      try {
+        expect(String.fromCharCodes(payload.intoBytes()), equals(content));
+      } finally {
+        payload.dispose();
+      }
+    });
+
+    testWidgets('UploadDialog preserves valid leading/trailing spaces in local file paths and StorageExplorerView refreshes fastMode on session swap', (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('s3nomi_spaced_local_path_');
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final spacedFile = File('${tempDir.path}/ spaced_local.txt ');
+      const spacedContent = 'Local file with valid leading and trailing spaces in filename!';
+      spacedFile.writeAsStringSync(spacedContent);
+
+      final sessionA = S3NomiSession(
+        config: mockServer.config(passphrase: 'SpacedLocalPass!2026'),
+      );
+      addTearDown(sessionA.dispose);
+      sessionA.setFastMode(enabled: true);
+
+      ObjectMetadata? uploadedSpaced;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: UploadDialog(
+              bucket: 'test-bucket',
+              prefix: 'spaced_dir',
+              session: sessionA,
+              onUploaded: (item) => uploadedSpaced = item,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('input_local_file_path')),
+        spacedFile.path,
+      );
+      await tester.tap(find.byKey(const Key('btn_load_local_file')));
+      await tester.pump();
+      expect(find.byKey(const Key('snackbar_local_file_loaded')), findsOneWidget);
+      ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
+      await tester.pumpAndSettle();
+
+      expect(find.text('spaced_dir/ spaced_local.txt '), findsOneWidget);
+      final encryptBtn = find.byKey(const Key('btn_encrypt'));
+      await tester.ensureVisible(encryptBtn);
+      await tester.tap(encryptBtn);
+      await tester.pumpAndSettle();
+
+      final submitBtn = find.byKey(const Key('btn_submit_upload'));
+      await tester.ensureVisible(submitBtn);
+      await tester.tap(submitBtn);
+      await tester.pumpAndSettleAsync();
+
+      expect(uploadedSpaced, isNotNull);
+      expect(uploadedSpaced!.key, equals('spaced_dir/ spaced_local.txt '));
+      expect(uploadedSpaced!.sizeBytes.toInt(), equals(spacedContent.length + 44));
+
+      // Verify StorageExplorerView.didUpdateWidget detects session swap even when bucket name matches
+      final sessionB = S3NomiSession(
+        config: mockServer.config(passphrase: 'SecondSessionPass!2026', reset: false),
+      );
+      addTearDown(sessionB.dispose);
+      sessionB.setFastMode(enabled: false);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('explorer_session_swap_app'),
+          home: Scaffold(
+            body: StorageExplorerView(
+              session: sessionA,
+              onInspectDurability: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettleAsync();
+      expect(
+        tester.widget<FilterChip>(find.byKey(const Key('btn_toggle_fast_mode'))).selected,
+        isTrue,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('explorer_session_swap_app'),
+          home: Scaffold(
+            body: StorageExplorerView(
+              session: sessionB,
+              onInspectDurability: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettleAsync();
+      expect(
+        tester.widget<FilterChip>(find.byKey(const Key('btn_toggle_fast_mode'))).selected,
+        isFalse,
+      );
+    });
   });
 }
 

@@ -19,12 +19,12 @@ if ! [[ "$PORT" =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then
     echo "Error: PORT must be a valid TCP port (1-65535), got '$PORT'" >&2
     exit 1
 fi
-if ! [[ "$TENANT" =~ ^[A-Za-z0-9._-]+$ ]]; then
-    echo "Error: TENANT contains invalid characters: '$TENANT'" >&2
+if ! [[ "$TENANT" =~ ^[A-Za-z0-9._-]{1,63}$ ]] || [[ "$TENANT" == -* ]] || [[ "$TENANT" == "." ]] || [[ "$TENANT" == *".."* ]] || [[ "$TENANT" == "__batch__" ]] || [[ "$TENANT" == "__system__" ]] || [[ "$TENANT" == "__autonomi_batch__" ]]; then
+    echo "Error: TENANT must be 1-63 ASCII alphanumeric/dot/underscore/hyphen chars (not starting with '-', '.', '..', or reserved): '$TENANT'" >&2
     exit 1
 fi
-if ! [[ "$BUCKET" =~ ^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$ ]] || [[ "$BUCKET" == *".."* ]] || [[ "$BUCKET" == "__batch__" ]] || [[ "$BUCKET" == "__system__" ]]; then
-    echo "Error: BUCKET must be a valid S3 bucket name (3-63 lowercase alphanumeric/dot/underscore/hyphen chars), got '$BUCKET'" >&2
+if ! [[ "$BUCKET" =~ ^[A-Za-z0-9._-]{1,63}$ ]] || [[ "$BUCKET" == "." ]] || [[ "$BUCKET" == *".."* ]] || [[ "$BUCKET" == "__batch__" ]] || [[ "$BUCKET" == "__system__" ]]; then
+    echo "Error: BUCKET must be a valid S3nomi bucket name (1-63 alphanumeric/dot/underscore/hyphen chars, not '.', '..', or reserved), got '$BUCKET'" >&2
     exit 1
 fi
 if ! [[ "$QUOTA_GB" =~ ^[1-9][0-9]*$ ]]; then

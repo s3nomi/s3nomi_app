@@ -464,19 +464,25 @@ pub fn advance_block_comment_state(line: &str, in_block_comment: &mut bool) {
                 } else if ch == '\\' {
                     if let Some(esc_ch) = line[q + 2..].chars().next() {
                         let after_esc = q + 2 + esc_ch.len_utf8();
-                        let max_end = len.min(after_esc + 9);
-                        if let Some(close_idx) = (after_esc..max_end)
-                            .find(|&idx| bytes[idx] == b'\'')
-                            .filter(|&close_idx| {
-                                bytes[after_esc..close_idx].iter().all(|b| {
-                                    b.is_ascii_hexdigit()
-                                        || *b == b'{'
-                                        || *b == b'}'
-                                        || *b == b'_'
+                        if esc_ch == 'x' || esc_ch == 'u' {
+                            let max_end = len.min(after_esc + 9);
+                            if let Some(close_idx) = (after_esc..max_end)
+                                .find(|&idx| bytes[idx] == b'\'')
+                                .filter(|&close_idx| {
+                                    close_idx > after_esc
+                                        && bytes[after_esc..close_idx].iter().all(|b| {
+                                            b.is_ascii_hexdigit()
+                                                || *b == b'{'
+                                                || *b == b'}'
+                                                || *b == b'_'
+                                        })
                                 })
-                            })
-                        {
-                            i = close_idx + 1;
+                            {
+                                i = close_idx + 1;
+                                continue;
+                            }
+                        } else if after_esc < len && bytes[after_esc] == b'\'' {
+                            i = after_esc + 1;
                             continue;
                         }
                     }
@@ -649,15 +655,22 @@ pub fn tokenize_line_with_state<'a>(
             {
                 Some(q + 3)
             } else if q + 3 < len && chars[q + 1] == '\\' {
-                let max_end = len.min(q + 12);
-                ((q + 3)..max_end)
-                    .find(|&idx| chars[idx] == '\'')
-                    .filter(|&close_idx| {
-                        chars[(q + 3)..close_idx]
-                            .iter()
-                            .all(|c| c.is_ascii_hexdigit() || *c == '{' || *c == '}' || *c == '_')
-                    })
-                    .map(|close_idx| close_idx + 1)
+                if chars[q + 2] == 'x' || chars[q + 2] == 'u' {
+                    let max_end = len.min(q + 12);
+                    ((q + 3)..max_end)
+                        .find(|&idx| chars[idx] == '\'')
+                        .filter(|&close_idx| {
+                            close_idx > q + 3
+                                && chars[(q + 3)..close_idx].iter().all(|c| {
+                                    c.is_ascii_hexdigit() || *c == '{' || *c == '}' || *c == '_'
+                                })
+                        })
+                        .map(|close_idx| close_idx + 1)
+                } else if chars[q + 3] == '\'' {
+                    Some(q + 4)
+                } else {
+                    None
+                }
             } else {
                 None
             };
@@ -680,15 +693,22 @@ pub fn tokenize_line_with_state<'a>(
             {
                 Some(i + 3)
             } else if i + 3 < len && chars[i + 1] == '\\' {
-                let max_end = len.min(i + 12);
-                ((i + 3)..max_end)
-                    .find(|&idx| chars[idx] == '\'')
-                    .filter(|&close_idx| {
-                        chars[(i + 3)..close_idx]
-                            .iter()
-                            .all(|c| c.is_ascii_hexdigit() || *c == '{' || *c == '}' || *c == '_')
-                    })
-                    .map(|close_idx| close_idx + 1)
+                if chars[i + 2] == 'x' || chars[i + 2] == 'u' {
+                    let max_end = len.min(i + 12);
+                    ((i + 3)..max_end)
+                        .find(|&idx| chars[idx] == '\'')
+                        .filter(|&close_idx| {
+                            close_idx > i + 3
+                                && chars[(i + 3)..close_idx].iter().all(|c| {
+                                    c.is_ascii_hexdigit() || *c == '{' || *c == '}' || *c == '_'
+                                })
+                        })
+                        .map(|close_idx| close_idx + 1)
+                } else if chars[i + 3] == '\'' {
+                    Some(i + 4)
+                } else {
+                    None
+                }
             } else {
                 None
             };
@@ -1013,6 +1033,16 @@ mod tests {
         let unclosed_lits: Vec<_> = spans_unclosed.iter().filter(|s| s.kind == SyntaxKind::StringLiteral).collect();
         assert_eq!(unclosed_lits.len(), 1);
         assert_eq!(unclosed_lits[0].text, "'y'");
+
+        // Malformed single-character escapes with trailing hex/brace characters ('\n123', b'\t{0}', '\x', '\u')
+        // must not be accepted as valid char literals.
+        let malformed = tokenize_line("let a = '\\n123'; let b = b'\\t{0}'; let ok = '\\x7f'; let ok2 = '\\n';");
+        let malformed_lits: Vec<_> = malformed
+            .iter()
+            .filter(|s| s.kind == SyntaxKind::StringLiteral)
+            .map(|s| s.text)
+            .collect();
+        assert_eq!(malformed_lits, vec!["'\\x7f'", "'\\n'"]);
     }
 
     #[test]
