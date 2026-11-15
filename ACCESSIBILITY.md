@@ -46,7 +46,7 @@ Accessibility is a non-negotiable core pillar of `s3nomi_app`. Security, cryptog
 
 ## 3. High-Contrast Color Presets & Contrast Ratios
 
-All color presets are defined in Rust domain code (`rust/src/api/client.rs`) with verified contrast ratios:
+All color presets are defined in Rust domain code (`rust/src/api/client/config.rs`) with verified contrast ratios:
 
 | Preset Name | Light Mode Primary | Dark Mode Primary | Light Contrast Ratio | Dark Contrast Ratio | Rating |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -71,7 +71,7 @@ flutter run -d linux
 
 # 3. Verify screen announcements
 # - Tab through connection fields: Listen for "AWS Access Key ID", "Passphrase (obscured)"
-# - Trigger autofill: Listen for live announcement: "Test credentials autofilled"
+# - Trigger Launch Local Gateway: Listen for live announcement of local server startup and credential population
 # - Switch design system: Listen for "Design system changed to Cupertino"
 ```
 

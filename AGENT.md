@@ -285,9 +285,9 @@ To guarantee reliability, avoid regressions, and prove accessibility:
     - Achieved 100% pass across all 4 desktop driver suites and 23/23 Cargo tests.
 * **Phase 8: Comprehensive Security Remediation, Cryptographic KDF & Open Source Compliance (Complete)**
   * **Cryptographic Hardening & Static Nonce Elimination**:
-    - Replaced static test keys and nonces in ChaCha20-Poly1305 with BLAKE3 KDF key derivation (`blake3::derive_key("s3nomi-v1-client-vault-key", ...)`) and fresh CSPRNG 12-byte nonces generated via `getrandom` per payload.
+    - Replaced static test keys and nonces in ChaCha20-Poly1305 with Argon2id v0x13 master key derivation (`derive_key_from_passphrase` with salt `b"s3nomi-v2-master"`), per-payload keyed BLAKE3 subkeys (`derive_key_with_salt` with prefix `b"s3nomi-v2-envelope-subkey:"`), and fresh CSPRNG 16-byte salts and 12-byte nonces generated via `getrandom` per payload.
     - Added in-memory cryptographic key zeroization upon drop (`zeroize::Zeroize`).
-    - Added FFI endpoints `encrypt_with_passphrase`, `decrypt_with_passphrase`, `derive_key_from_passphrase`, and `generate_nonce`.
+    - Added FFI endpoints `encrypt_envelope_in_place`, `decrypt_envelope_in_place`, `encrypt_with_passphrase`, `decrypt_with_passphrase`, `derive_key_from_passphrase`, and `generate_nonce`.
   * **Transparent Connection Failure & Dedicated Offline Sandbox**:
     - Eliminated silent offline fallbacks that masked gateway failures.
     - Display clear, accessible error banners on network/gateway disconnects with an explicit "Continue in Offline Sandbox Mode" action (`btn_offline_demo`).
@@ -397,7 +397,7 @@ To guarantee reliability, avoid regressions, and prove accessibility:
   * **Strict Synchronous Upload Mode Enforcement**:
     - Pure Rust Engine (`s3_client.rs` & `client.rs`): Injected `("x-s3nomi-sync", "true")` for all PUT object requests, forcing the backend gateway to wait until the decentralized Autonomi network commit completes before returning HTTP 200.
     - Extended Reqwest client HTTP timeout to 120 seconds in `s3_client.rs` to allow decentralized chunk quoting, on-chain EVM payment settlement, and disaster recovery ledger commits to complete without premature timeouts.
-    - Removed all synthetic, fake, or template datamap fallbacks in `s3_client.rs`: Non-folder objects return genuine `enc:<hex>` or `raw:<hex>` Autonomi datamaps parsed directly from the `x-amz-meta-datamap` response header, guaranteeing zero fake metadata.
+    - Removed all synthetic, fake, or template datamap fallbacks in `s3_client.rs`: Non-folder objects return genuine `autonomi://` datamap URIs parsed directly from the `x-amz-meta-datamap` response header, guaranteeing zero fake metadata.
   * **Backend Database Concurrency & Polling Protection (`../s3nomi`)**:
     - Configured embedded Fjall LSM-tree database storage (`s3nomi.db`) in `onboard.rs` and `main.rs` (`--db <dir>`) with single-writer `DbWriter` and lock-free concurrent `DbStore` readers so background writer transactions never block concurrent readers.
     - Expanded `read_pool` max connections from 8 to 64 in `main.rs` to eliminate connection starvation during concurrent client and background worker operations.
@@ -414,12 +414,12 @@ To guarantee reliability, avoid regressions, and prove accessibility:
     - Verified clean static analysis with 0 issues (`flutter analyze`).
 * **Phase 14: Pixel-Streaming DRM Code Viewer & Anti-Exfiltration Storage Vault (Complete)**
   * **Compile-Time Encrypted S3nomi Storage Vault (`rust/src/drm/vault.rs` & `rust/build.rs`)**:
-    - Discovers and packages all 29 proprietary source, test, benchmark, and binary files of the neighboring `s3nomi` crate (`../s3nomi`).
-    - Encrypts file contents at build time using a BLAKE3-XOF keyed stream so plaintext code strings are never stored in binary rodata.
+    - Discovers and packages all 42 proprietary source, test, benchmark, and manifest files of the neighboring `s3nomi` crate (`../s3nomi`).
+    - Encrypts file contents at build time using ChaCha20-Poly1305 AEAD (`AAD = path.as_bytes()`) with per-file keyed BLAKE3 subkeys (`b"s3nomi-drm-vault-aead-v2:"`) and a 4-share XOR split master key so plaintext code strings are never stored in binary rodata.
     - Decrypts files in-place on demand using zero-knowledge `Zeroizing<String>` memory containers, securely zeroizing sensitive source strings immediately after rasterization.
     - Exposes `list_vault_files()` providing path, category (Core Source, Unit Test, Integration Test, Binary, Configuration), line counts, and summaries.
   * **Pure-Rust Syntax Highlighting & Glyph Rasterization (`rust/src/drm/rasterizer.rs` & `rust/src/drm/syntax.rs`)**:
-    - High-performance monospace TTF font rasterizer using embedded `LiberationMono-Regular.ttf` and `fontdue = "0.9.4"`.
+    - High-performance monospace TTF font rasterizer using embedded `LiberationMono-Regular.ttf`, `skrifa = "0.40"`, and `ab_glyph_rasterizer = "0.1.8"`.
     - Pure-Rust syntax tokenizer categorizing keywords, types, functions, comments, string literals, numbers, macros, and operators.
     - Renders line gutter, right-aligned line numbers, and syntax-highlighted code directly onto a 2D RGBA pixel buffer in Rust in <1ms without any C/C++ dependencies.
   * **Forensic Watermarking & Analog Leak Attribution (`rust/src/drm/watermark.rs`)**:
@@ -436,9 +436,9 @@ To guarantee reliability, avoid regressions, and prove accessibility:
     - 14 / 14 Flutter tests passing (`flutter test`).
     - Zero static analysis warnings (`flutter analyze`).
 * **Phase 15: Dual Upload Modes (Fast Mode vs Synchronous Autonomi Network Commit) (Complete)**
-  * **Dual Upload Mode Strategy (`rust/src/api/client.rs` & `rust/src/api/s3_client.rs`)**:
+  * **Dual Upload Mode Strategy (`rust/src/api/client/` & `rust/src/s3_client.rs`)**:
     - Implemented `AppUploadMode` enum (`Sync`, `Fast`) exposed across the bridge.
-    - Synchronous Mode (`AppUploadMode::Sync`): Injects `("x-s3nomi-sync", "true")` header on `put_object_advanced`, holding the connection open until decentralized chunk quoting, EVM payment settlement, container packing, and disaster recovery ledger commits complete, returning authentic `enc:<hex>` or `raw:<hex>` datamaps.
+    - Synchronous Mode (`AppUploadMode::Sync`): Injects `("x-s3nomi-sync", "true")` header on `put_object_advanced`, holding the connection open until decentralized chunk quoting, EVM payment settlement, container packing, and disaster recovery ledger commits complete, returning authentic `autonomi://` datamap URIs.
     - Fast Mode (`AppUploadMode::Fast`): Omits `x-s3nomi-sync`, returning an immediate HTTP 200 as soon as the payload is spooled to the gateway's local disk cache (`disk_info`), offloading Autonomi decentralized network commitment to the gateway's background batcher.
     - Session State: Managed in `S3nomiSession.get_upload_mode()` and `set_upload_mode()`.
   * **Intelligent Network Retry & Fallback Mechanism**:

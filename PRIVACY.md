@@ -19,8 +19,8 @@
 
 ### Client-Side Encryption
 Before any payload leaves your local device to be transmitted to an S3nomi gateway or the Autonomi network:
-- It is encrypted in-place using ChaCha20-Poly1305 with a 256-bit key derived locally from your passphrase via BLAKE3 KDF.
-- Shannon entropy enforcement ($H \ge 7.9$ bits/byte) prevents accidental plaintext uploads.
+- It is encrypted in-place using ChaCha20-Poly1305 with a 256-bit master key derived locally from your passphrase via Argon2id v0x13 (`m=4096 KiB, t=2, p=1`) and a per-payload keyed BLAKE3 subkey.
+- Pre-flight Shannon entropy ($H \ge 7.9$ bits/byte) and MIME magic-byte inspection (`s3nomi_inspection`) prevent accidental plaintext uploads.
 - The cloud gateway and Autonomi P2P nodes only ever receive pseudo-random ciphertext and content-addressed hashes.
 
 ### GDPR & CCPA Compliance

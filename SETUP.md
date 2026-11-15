@@ -105,10 +105,10 @@ parent_dir/
 ### Why `../s3nomi` Is Required at Compile Time and Test Time
 
 1. **Compile-Time DRM Code Vault (`rust/build.rs`):**
-   - During `cargo build` / `cargo test` / `flutter build`, `rust/build.rs` scans `../../s3nomi` (or `$S3NOMI_DIR`) for all 29 source, test, benchmark, and manifest files, encrypts them using a BLAKE3-XOF keyed stream, and embeds them into `VAULT_FILES` (`OUT_DIR/vault_data.rs`).
+   - During `cargo build` / `cargo test` / `flutter build`, `rust/build.rs` scans `../../s3nomi` (or `$S3NOMI_DIR`) for all 42 source, test, benchmark, and manifest files, encrypts them using ChaCha20-Poly1305 AEAD with per-file keyed BLAKE3 subkeys (`b"s3nomi-drm-vault-aead-v2:"`) and a 4-share XOR split master key, and embeds them into `VAULT_FILES` (`OUT_DIR/vault_data.rs`).
    - Unit tests in `rust/src/drm/vault.rs` (`test_vault_is_populated_with_s3nomi_files`) and widget tests in `test/secure_code_view_test.dart` verify that `VAULT_FILES` is non-empty and contains the encrypted `s3nomi` codebase.
 2. **Runtime & End-to-End Integration Tests (`onboard` & `s3nomi` Binaries):**
-   - `scripts/test_server.sh`, `test/test_helpers/s3nomi_fixture.dart`, and the in-app **Launch Local Gateway** orchestrator (`rust/src/api/client.rs`) execute `../s3nomi/target/release/onboard` and `../s3nomi/target/release/s3nomi` (or paths specified via `$ONBOARD_BIN`, `$S3NOMI_BIN`, or `$S3NOMI_DIR`).
+   - `scripts/test_server.sh`, `test/test_helpers/s3nomi_fixture.dart`, and the in-app **Launch Local Gateway** orchestrator (`rust/src/api/client/local_server.rs`) execute `../s3nomi/target/release/onboard` and `../s3nomi/target/release/s3nomi` (or paths specified via `$ONBOARD_BIN`, `$S3NOMI_BIN`, or `$S3NOMI_DIR`).
 
 ---
 
@@ -229,7 +229,7 @@ Use the provided script [`scripts/test_server.sh`](scripts/test_server.sh):
 ./scripts/test_server.sh 9120 dev-tenant dev-bucket 50
 
 # Source the generated environment variables:
-source /tmp/s3nomi_test_9120/credentials.env
+source /tmp/s3nomi_srv_9120/credentials.env
 
 # Verify server metrics:
 curl -s "http://127.0.0.1:9120/metrics" | grep "s3nomi_spool_max_bytes"

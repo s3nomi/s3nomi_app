@@ -36,12 +36,12 @@ Engineered with a **Pure-Rust domain core** and a **Pure-UI Flutter presentation
 │ Pure Rust Domain Engine & Live S3 Client (rust/src/)                        │
 │  ├─ Pure-Rust S3 Client (s3_client.rs): AWS SigV4 HMAC-SHA256, PUT/GET/DEL, │
 │  │   retry slowdown, path-style addressing, dual upload modes               │
-│  ├─ Cryptographic Vault (payload.rs): ChaCha20-Poly1305 AEAD, BLAKE3 KDF,   │
-│  │   CSPRNG Nonces (RFC 8937), FIPS 140-3 Zeroization (zeroize)             │
-│  ├─ Shannon Entropy Verifier: H >= 7.9 enforcement (matches S3nomi policy)  │
+│  ├─ Cryptographic Vault (payload.rs): ChaCha20-Poly1305 AEAD, Argon2id KDF  │
+│  │   + BLAKE3 subkeys, CSPRNG Nonces (RFC 8937), FIPS 140-3 Zeroization     │
+│  ├─ Pre-Flight Inspection (s3nomi_inspection): Size-scaled entropy & magic  │
 │  ├─ DRM Anti-Exfiltration Engine (rust/src/drm/):                           │
-│  │   ├─ Compile-Time Encrypted Vault (vault.rs): BLAKE3-XOF stream packaging│
-│  │   ├─ Fontdue Glyph Rasterizer (rasterizer.rs): Pure-Rust TTF rendering  │
+│  │   ├─ Compile-Time Encrypted Vault (vault.rs): 4-Share XOR + AEAD vault   │
+│  │   ├─ Skrifa Glyph Rasterizer (rasterizer.rs): Pure-Rust TTF rendering    │
 │  │   ├─ Syntax Tokenizer (syntax.rs): Pure-Rust Rust language token stream  │
 │  │   └─ Forensic Watermarking (watermark.rs): LSB blue-channel + BLAKE3-MAC │
 │  ├─ Local Daemon Orchestrator: Launches S3nomi & Devnet, TCP healthcheck,   │
@@ -69,17 +69,17 @@ Engineered with a **Pure-Rust domain core** and a **Pure-UI Flutter presentation
 ## Key Capabilities
 
 ### 1. Zero-Knowledge Cryptographic Vault
-- **Client-Side AEAD:** ChaCha20-Poly1305 in-place encryption.
-- **Key Derivation (KDF):** 256-bit AEAD keys derived from user vault passphrases using `blake3::derive_key` with domain-separated contexts.
-- **CSPRNG Nonces:** Fresh 12-byte nonces generated per payload using system entropy (`getrandom`). Zero static nonce reuse.
-- **Pre-Upload Shannon Entropy Check:** Computes Shannon entropy $H = -\sum p_i \log_2(p_i)$ in Rust. Payloads failing the threshold ($H < 7.9$) are locked out to comply with S3nomi policy and prevent plaintext leaks.
+- **Client-Side AEAD:** ChaCha20-Poly1305 in-place envelope encryption (`[16B Salt][12B Nonce][Ciphertext][16B Poly1305 Tag]`).
+- **Two-Stage Key Derivation (KDF):** 256-bit master keys derived from user vault passphrases using **Argon2id v0x13** (`m=4096 KiB, t=2, p=1`, salt `b"s3nomi-v2-master"`), paired with per-payload 16-byte CSPRNG salts and keyed **BLAKE3** subkeys (`b"s3nomi-v2-envelope-subkey:"`).
+- **CSPRNG Salts & Nonces:** Fresh 16-byte salts and 12-byte nonces generated per payload using system entropy (`getrandom`). Zero static nonce reuse.
+- **Pre-Upload Shannon Entropy & MIME Inspection:** Computes Shannon entropy $H = -\sum p_i \log_2(p_i)$ and structural magic-byte verification in Rust (`s3nomi_inspection`). Unencrypted payloads failing the policy or spoofing high-entropy extensions are locked out before network transmission.
 - **Memory Zeroization:** Cryptographic keys and decrypted buffers are scrubbed immediately upon drop using `zeroize`.
 
 ### 2. Pixel-Streaming DRM Code Viewer & Anti-Exfiltration Vault
-- **Zero Text Node Presentation:** Proprietary code is rasterized in pure Rust (`fontdue` + embedded `LiberationMono-Regular.ttf`) directly to a 2D RGBA pixel buffer. Flutter displays the rendered buffer strictly as a decoded `ui.Image` within `RawImage` and `ExcludeSemantics(excluding: true)`. No Dart `Text` widgets, accessibility DOM nodes, or selectable strings exist, eliminating scrapers, headless extractors, and UIAutomator sniffing.
-- **Forensic Watermarking & Tamper Attribution:** Authenticated licensee tenant ID and Unix Epoch timestamps are steganographically encoded into the least significant bit (LSB) of the blue channel of background pixels. Every watermark is cryptographically bound by a BLAKE3-MAC, enabling deterministic attribution of leaks from camera photographs or screenshots.
-- **Compile-Time BLAKE3-XOF Vault:** Upstream codebase files are encrypted at compile time. Binary `.rodata` contains zero plaintext code, and assets are decrypted ephemerally into `Zeroizing<String>` buffers.
-- **Native Shell Furniture:** Tailored navigation and toolbar controls for Cupertino (segmented controls, navigation bar), Fluent UI (CommandBar, ComboBox), and Material 3 (TopAppBar, PopupMenu), remembering scroll positions and active file selections.
+- **Zero Text Node Presentation:** Proprietary code is rasterized in pure Rust (`skrifa` + `ab_glyph_rasterizer` + embedded `LiberationMono-Regular.ttf`) directly to a 2D RGBA pixel buffer. Flutter displays the rendered buffer strictly as a decoded `ui.Image` within `RawImage` and `ExcludeSemantics(excluding: true)`. No Dart `Text` widgets, accessibility DOM nodes, or selectable strings exist, eliminating scrapers, headless extractors, and UIAutomator sniffing.
+- **Forensic Watermarking & Tamper Attribution:** Authenticated licensee tenant ID and Unix Epoch timestamps are steganographically encoded into the least significant bit (LSB) of the blue channel across viewport pixels (`S3WM` header). Every watermark is cryptographically bound by a 64-bit keyed BLAKE3-MAC (using a 4-share XOR split key), enabling deterministic attribution of leaks from camera photographs or screenshots.
+- **Compile-Time ChaCha20-Poly1305 AEAD Vault:** Upstream codebase files are encrypted at compile time with per-file keyed BLAKE3 subkeys (`b"s3nomi-drm-vault-aead-v2:"`) and a 4-share XOR split master key, guarded at runtime by `obfstr` anti-debug and anti-preload integrity checks. Binary `.rodata` contains zero plaintext code, and assets are decrypted ephemerally into `Zeroizing<String>` buffers.
+- **Native Shell Furniture:** Tailored navigation and toolbar controls for Cupertino (segmented controls, navigation bar), Fluent UI (CommandBar, ComboBox), and Material 3 (TopAppBar, PopupMenu), supporting 1-to-4 horizontal split panes, dynamic font zoom (`7.0px..28.0px`), and persistent scroll/selection state.
 
 ### 3. Universal Accessibility (WCAG 2.1 AA & AAA)
 - **100% Certified Presets:** 6 built-in color presets (`OceanBlue`, `ForestEmerald`, `NordicSlate`, `SunsetAmber`, `RoyalPurple`, `HighContrastMono`) strictly compliant with WCAG AAA contrast ($\ge 7.0:1$, up to $21.0:1$).
@@ -103,7 +103,7 @@ Engineered with a **Pure-Rust domain core** and a **Pure-UI Flutter presentation
 - **Context Menus:** Secondary tap / right-click context menus on files and folders for rapid actions.
 
 ### 6. Dual Upload Modes: Synchronous vs Fast Mode
-- **Synchronous Mode (`x-s3nomi-sync: true`):** Blocks until the decentralized Autonomi network achieves consensus and returns genuine `enc:<hex>` or `raw:<hex>` datamaps.
+- **Synchronous Mode (`x-s3nomi-sync: true`):** Blocks until the decentralized Autonomi network achieves consensus and returns genuine `autonomi://` datamap URIs.
 - **Fast Mode (Spooled):** Returns immediate HTTP 200 upon local spool caching (`disk_info`), deferring background Autonomi network batching for high-throughput ingestion.
 - **Client Fallbacks:** Automatic mode toggling and retry slowdown handling in the pure-Rust S3 client.
 
@@ -120,7 +120,7 @@ For comprehensive prerequisites, system packages, build instructions, and troubl
 
 ### 1. Why the Sibling `../s3nomi` Repository Is Required
 `s3nomi_app` integrates with the companion **`s3nomi`** gateway repository (`../s3nomi`, or `$S3NOMI_DIR`) at both compile time and test/runtime:
-1. **Compile Time (`rust/build.rs`):** Reads `../../s3nomi` (or `$S3NOMI_DIR`) to encrypt and embed the 29 `s3nomi` source/test/benchmark files into the BLAKE3-XOF DRM code-viewer vault (`VAULT_FILES`), which is verified by unit tests in `rust/src/drm/vault.rs` and widget tests in `test/secure_code_view_test.dart`.
+1. **Compile Time (`rust/build.rs`):** Reads `../../s3nomi` (or `$S3NOMI_DIR`) to encrypt and embed the 42 `s3nomi` source/test/benchmark/manifest files into the ChaCha20-Poly1305 AEAD DRM code-viewer vault (`VAULT_FILES`), which is verified by unit tests in `rust/src/drm/vault.rs` and widget tests in `test/secure_code_view_test.dart`.
 2. **Runtime & Integration Tests:** `scripts/test_server.sh`, `test/test_helpers/s3nomi_fixture.dart`, and the in-app **Launch Local Gateway** button execute `../s3nomi/target/release/onboard` and `../s3nomi/target/release/s3nomi` (or `$ONBOARD_BIN` / `$S3NOMI_BIN`).
 
 ### 2. Set Up & Build `../s3nomi` First
@@ -217,6 +217,7 @@ flutter test -d linux integration_test/folder_upload_timeout_driver_test.dart
 
 | Document | Description |
 | :--- | :--- |
+| **[`SPECIFICATION.md`](SPECIFICATION.md)** | Formal mathematical, cryptographic, protocol, and architectural specification of `s3nomi_app`. |
 | **[`SETUP.md`](SETUP.md)** | Complete environment setup, build steps, local devnet orchestration, and troubleshooting guide. |
 | **[`COMPLIANCE.md`](COMPLIANCE.md)** | Regulatory compliance report: NIST/FIPS crypto, DRM anti-exfiltration, HIPAA Safe Harbor, SOC 2, GDPR, CCPA, WCAG AAA, and EAR ECCN 5D002. |
 | **[`SECURITY.md`](SECURITY.md)** | Threat model, zero-knowledge cryptographic specification, memory isolation, and vulnerability disclosure policy. |

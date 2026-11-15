@@ -65,15 +65,15 @@
   - **Mitigation:** Sensitive fields in `ConnectionConfig` are redacted (`***REDACTED***`) via custom `Debug` implementation. In-memory keys are zeroized on drop (`zeroize::Zeroize`).
   - **DREAD Score:** 2.2 (Low).
 - **Threat I3:** Two-time pad key/nonce reuse attacks.
-  - **Mitigation:** Nonces are uniquely generated using system CSPRNG (`getrandom::getrandom`) for every encryption operation; keys are derived dynamically per passphrase using BLAKE3 KDF.
+  - **Mitigation:** Salts (16B) and nonces (12B) are uniquely generated using system CSPRNG (`getrandom::getrandom`) for every encryption operation; master keys are derived via Argon2id v0x13 (`b"s3nomi-v2-master"`) and per-payload subkeys via keyed BLAKE3 (`b"s3nomi-v2-envelope-subkey:"`).
   - **DREAD Score:** 1.5 (Mitigated).
 
 ### 5. Denial of Service (DoS)
 - **Threat D1:** Malicious input allocates excessive heap memory leading to OOM crash.
-  - **Mitigation:** Memory allocation caps enforce a strict $100\,\text{MB}$ limit per buffer (`S3nomiPayload.random_bytes`); chunk slicing bounds check with `saturating_add`.
+  - **Mitigation:** Memory allocation caps enforce a strict $100\,\text{MiB}$ limit per buffer (`S3nomiPayload::random_bytes`, `S3nomiPayload::from_file`); chunk slicing bounds check with `saturating_add`.
   - **DREAD Score:** 2.4 (Low).
 - **Threat D2:** Network timeout or unreachable gateway freezes UI thread.
-  - **Mitigation:** 4-second network timeout on HTTP calls; global Flutter error boundaries catch unhandled exceptions without crashing the shell.
+  - **Mitigation:** Bounded network timeouts (`10s` connect, `30s` control plane, `5s` metrics, and `300s+` size-scaled transfer timeouts with `25ms` cancellable sleep slices); global Flutter error boundaries catch unhandled exceptions without crashing the shell.
   - **DREAD Score:** 2.0 (Low).
 
 ### 6. Elevation of Privilege
