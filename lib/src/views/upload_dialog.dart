@@ -382,6 +382,19 @@ class _UploadDialogState extends State<UploadDialog> {
       return;
     }
 
+    if (!widget.session.hasVaultKey()) {
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        SnackBar(
+          key: const Key('snackbar_encryption_error'),
+          content: Text(l10n.encryptionErrorSnackbar(l10n.missingPassphraseError)),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
     if (!_isEncrypted) {
       _encryptInPlace();
       if (!_isEncrypted || !_isEntropyValid) return;

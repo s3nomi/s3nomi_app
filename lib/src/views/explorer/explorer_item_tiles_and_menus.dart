@@ -229,6 +229,15 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
     String folder, {
     FocusNode? returnFocusNode,
   }) async {
+    final clean = folder.replaceAll(RegExp(r'^/+'), '');
+    if (clean.replaceAll('/', '').trim().isEmpty) return;
+    final normalizedPrefix = clean.endsWith('/') ? clean : '$clean/';
+    if (_hasAnyOverlappingFolderTransfer(normalizedPrefix)) {
+      if (mounted) {
+        AppAccessibility.restoreFocus(returnFocusNode, _explorerFocusNode);
+      }
+      return;
+    }
     final initialBucket = widget.session.currentBucket();
     final confirmed = await _confirmDeleteFolderDialog(
       folder,
@@ -252,6 +261,12 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
     ObjectMetadata item, {
     FocusNode? returnFocusNode,
   }) async {
+    if (_hasAnyActiveObjectTransfer(item.key)) {
+      if (mounted) {
+        AppAccessibility.restoreFocus(returnFocusNode, _explorerFocusNode);
+      }
+      return;
+    }
     final initialBucket = widget.session.currentBucket();
     final confirmed = await _confirmDeleteFileDialog(
       item.key,

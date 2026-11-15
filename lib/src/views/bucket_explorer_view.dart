@@ -93,6 +93,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   final Set<String> _inFlightObjectDownloadKeys = {};
   final Set<String> _inFlightObjectDeleteKeys = {};
   final List<VoidCallback> _activeTransferCancels = [];
+  int _bucketSwitchGeneration = 0;
   int _syncGeneration = 0;
   bool _syncInProgress = false;
   bool _hasCompletedInitialSync = false;
@@ -322,9 +323,12 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     final becameActive = !oldWidget.isActive && widget.isActive;
     if (becameActive) {
       _restorePendingTriggerFocus();
+    } else if (oldWidget.isActive && !widget.isActive && _isDragging) {
+      _isDragging = false;
     }
     final nextBucket = widget.selectedBucket ?? widget.session.currentBucket();
     if (nextBucket.isNotEmpty && nextBucket != _selectedBucket) {
+      _bucketSwitchGeneration++;
       for (final cancel in List<VoidCallback>.from(_activeTransferCancels)) {
         cancel();
       }
@@ -344,10 +348,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       _scanningFolders.clear();
       _activeUploadRootPrefixes.clear();
       _inFlightDownloadKeys.clear();
-      _reservedDownloadTargetDirs.clear();
-      _downloadedTargetDirOwners.clear();
       _inFlightObjectDownloadKeys.clear();
       _inFlightObjectDeleteKeys.clear();
+      TransferWorkerPoolLimiter.notifyWaiters();
       if (widget.session.currentBucket() != nextBucket) {
         widget.session.selectBucket(name: nextBucket);
       }
@@ -508,10 +511,29 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     return _deletingFolders.any((d) => doTransferPrefixesOverlap(d.key, folderPrefix));
   }
 
+  bool _hasActiveChildObjectTransfer(String folderPrefix) {
+    return _inFlightObjectDownloadKeys.any((k) => doesKeyFallUnderPrefix(k, folderPrefix)) ||
+        _inFlightObjectDeleteKeys.any((k) => doesKeyFallUnderPrefix(k, folderPrefix));
+  }
+
   bool _hasAnyOverlappingFolderTransfer(String folderPrefix) {
     return _hasOverlappingUpload(folderPrefix) ||
         _hasOverlappingDownload(folderPrefix) ||
-        _hasOverlappingDelete(folderPrefix);
+        _hasOverlappingDelete(folderPrefix) ||
+        _hasActiveChildObjectTransfer(folderPrefix);
+  }
+
+  bool _hasAnyActiveObjectTransfer(String key) {
+    final cleanKey = key.replaceAll(RegExp(r'^/+'), '');
+    if (cleanKey.isEmpty) return false;
+    return _inFlightObjectDownloadKeys.contains(cleanKey) ||
+        _inFlightObjectDeleteKeys.contains(cleanKey) ||
+        _scanningFolders.any((p) => doesKeyFallUnderPrefix(cleanKey, p)) ||
+        _activeUploadRootPrefixes.any((p) => doesKeyFallUnderPrefix(cleanKey, p)) ||
+        _uploadingFolders.any((u) => doesKeyFallUnderPrefix(cleanKey, u.key)) ||
+        _inFlightDownloadKeys.any((k) => doesKeyFallUnderPrefix(cleanKey, k)) ||
+        _downloadingFolders.any((d) => doesKeyFallUnderPrefix(cleanKey, d.key)) ||
+        _deletingFolders.any((d) => doesKeyFallUnderPrefix(cleanKey, d.key));
   }
 
   void _refreshFromSession() {
@@ -870,77 +892,95 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                       : null),
               floatingActionButton: _buildFabUpload(),
               body: DropTarget(
-        onDragEntered: (detail) => setState(() => _isDragging = true),
-                  onDragExited: (detail) => setState(() => _isDragging = false),
-                  onDragDone: (detail) async {
+                enable: widget.isActive,
+                onDragEntered: (detail) {
+                  if (!widget.isActive) return;
+                  setState(() => _isDragging = true);
+                },
+                onDragExited: (detail) {
+                  if (_isDragging) {
                     setState(() => _isDragging = false);
-                    final initialBucket = widget.session.currentBucket();
-                    final initialPrefix = _currentPrefix;
-                    final messenger = ScaffoldMessenger.of(context);
-                    int uploadedCount = 0;
-                    int partialErrorCount = 0;
-                    String? dropError;
-                    for (final xfile in detail.files) {
-                      if (!mounted || widget.session.currentBucket() != initialBucket) break;
-                      try {
-                        if (localDirectoryExistsSync(xfile.path)) {
-                          final baseDirName = localDirectoryLeafName(xfile.path, fallback: 'folder');
-                          final result = await _uploadDirectoryRecursive(
-                            xfile.path,
-                            baseDirName,
-                            bucket: initialBucket,
-                          );
-                          uploadedCount += result.uploadedCount;
-                          partialErrorCount += result.errorCount;
-                        } else if (xfile is DropItemDirectory) {
-                          final baseDirName = xfile.name.isNotEmpty
-                              ? xfile.name
-                              : localDirectoryLeafName(xfile.path, fallback: 'folder');
-                          final stagedDirPath =
-                              '/web_drop/${DateTime.now().microsecondsSinceEpoch}_$baseDirName';
-                          Future<void> stageDropDir(
-                            DropItemDirectory dirItem,
-                            String targetDir,
-                          ) async {
-                            createLocalDirectorySync(targetDir);
-                            for (final child in dirItem.children) {
-                              final childName = child.name.isNotEmpty
-                                  ? child.name
-                                  : localDirectoryLeafName(child.path, fallback: 'item');
-                              final childPath = '$targetDir/$childName';
-                              if (child is DropItemDirectory) {
-                                await stageDropDir(child, childPath);
-                              } else {
-                                final childBytes = await child.readAsBytes();
+                  }
+                },
+                onDragDone: (detail) async {
+                  if (_isDragging) {
+                    setState(() => _isDragging = false);
+                  }
+                  if (!widget.isActive) return;
+                  final initialBucket = widget.session.currentBucket();
+                  final initialPrefix = _currentPrefix;
+                  final messenger = ScaffoldMessenger.of(context);
+                  int uploadedCount = 0;
+                  int partialErrorCount = 0;
+                  String? dropError;
+                  for (final xfile in detail.files) {
+                    if (!mounted || widget.session.currentBucket() != initialBucket) break;
+                    try {
+                      if (localDirectoryExistsSync(xfile.path)) {
+                        final baseDirName = localDirectoryLeafName(xfile.path, fallback: 'folder');
+                        final result = await _uploadDirectoryRecursive(
+                          xfile.path,
+                          baseDirName,
+                          bucket: initialBucket,
+                          prefix: initialPrefix,
+                        );
+                        uploadedCount += result.uploadedCount;
+                        partialErrorCount += result.errorCount;
+                      } else if (xfile is DropItemDirectory) {
+                        final baseDirName = xfile.name.isNotEmpty
+                            ? xfile.name
+                            : localDirectoryLeafName(xfile.path, fallback: 'folder');
+                        final stagedDirPath =
+                            '/web_drop/${DateTime.now().microsecondsSinceEpoch}_$baseDirName';
+                        Future<void> stageDropDir(
+                          DropItemDirectory dirItem,
+                          String targetDir,
+                        ) async {
+                          createLocalDirectorySync(targetDir);
+                          for (final child in dirItem.children) {
+                            final childName = child.name.isNotEmpty
+                                ? child.name
+                                : localDirectoryLeafName(child.path, fallback: 'item');
+                            final childPath = '$targetDir/$childName';
+                            if (child is DropItemDirectory) {
+                              await stageDropDir(child, childPath);
+                            } else {
+                              final childBytes = await child.readAsBytes();
+                              try {
                                 writeLocalFileBytesSync(childPath, childBytes);
+                              } finally {
+                                childBytes.fillRange(0, childBytes.length, 0);
                               }
                             }
                           }
+                        }
 
-                          try {
-                            await stageDropDir(xfile, stagedDirPath);
-                            if (!mounted || widget.session.currentBucket() != initialBucket) break;
-                            final result = await _uploadDirectoryRecursive(
-                              stagedDirPath,
-                              baseDirName,
-                              bucket: initialBucket,
-                            );
-                            uploadedCount += result.uploadedCount;
-                            partialErrorCount += result.errorCount;
-                          } finally {
-                            deleteLocalDirectorySync(stagedDirPath);
-                          }
+                        try {
+                          await stageDropDir(xfile, stagedDirPath);
+                          if (!mounted || widget.session.currentBucket() != initialBucket) break;
+                          final result = await _uploadDirectoryRecursive(
+                            stagedDirPath,
+                            baseDirName,
+                            bucket: initialBucket,
+                            prefix: initialPrefix,
+                          );
+                          uploadedCount += result.uploadedCount;
+                          partialErrorCount += result.errorCount;
+                        } finally {
+                          deleteLocalDirectorySync(stagedDirPath);
+                        }
+                      } else {
+                        final targetKey = '$initialPrefix${xfile.name}';
+                        if (localFileExistsSync(xfile.path)) {
+                          await _uploadFile(
+                            targetKey,
+                            xfile.path,
+                            isSync: !_fastMode,
+                            bucket: initialBucket,
+                          );
                         } else {
-                          final targetKey = '$initialPrefix${xfile.name}';
-                          if (localFileExistsSync(xfile.path)) {
-                            await _uploadFile(
-                              targetKey,
-                              xfile.path,
-                              isSync: !_fastMode,
-                              bucket: initialBucket,
-                            );
-                          } else {
-                            final bytes = await xfile.readAsBytes();
+                          final bytes = await xfile.readAsBytes();
+                          try {
                             if (!mounted || widget.session.currentBucket() != initialBucket) break;
                             await _uploadBytes(
                               targetKey,
@@ -948,59 +988,62 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                               isSync: !_fastMode,
                               bucket: initialBucket,
                             );
+                          } finally {
+                            bytes.fillRange(0, bytes.length, 0);
                           }
-                          uploadedCount++;
-                          _loadStateFromRust(syncGateway: false);
                         }
-                      } catch (e) {
-                        dropError = e.toString();
-                        debugPrint('Error reading dropped item: $e');
+                        uploadedCount++;
+                        _loadStateFromRust(syncGateway: false);
                       }
+                    } catch (e) {
+                      dropError = e.toString();
+                      debugPrint('Error reading dropped item: $e');
                     }
-                    if (!context.mounted || widget.session.currentBucket() != initialBucket) {
-                      return;
-                    }
-                    _loadStateFromRust(syncGateway: true);
-                    final l10n = context.l10n;
-                    if (dropError != null) {
-                      debugPrint('Drop upload failed: $dropError');
-                      logStderr('Drop upload failed: $dropError');
+                  }
+                  if (!context.mounted || widget.session.currentBucket() != initialBucket) {
+                    return;
+                  }
+                  _loadStateFromRust(syncGateway: true);
+                  final l10n = context.l10n;
+                  if (dropError != null) {
+                    debugPrint('Drop upload failed: $dropError');
+                    logStderr('Drop upload failed: $dropError');
+                    messenger.hideCurrentSnackBar();
+                    messenger.showSnackBar(
+                      SnackBar(
+                        key: const Key('snackbar_drop_error'),
+                        content: SelectableText(l10n.dropUploadFailedSnackbar(dropError)),
+                        backgroundColor: Colors.red.shade800,
+                        duration: const Duration(seconds: 45),
+                        action: SnackBarAction(
+                          label: l10n.dismissUpper,
+                          textColor: Colors.white,
+                          onPressed: () => messenger.hideCurrentSnackBar(),
+                        ),
+                      ),
+                    );
+                    AppAccessibility.announce(
+                      context,
+                      l10n.dropUploadFailedSnackbar(dropError),
+                    );
+                  } else if (uploadedCount > 0) {
+                    final targetLabel = initialPrefix.isEmpty ? l10n.rootCrumbLabel : initialPrefix;
+                    if (partialErrorCount == 0) {
                       messenger.hideCurrentSnackBar();
                       messenger.showSnackBar(
                         SnackBar(
-                          key: const Key('snackbar_drop_error'),
-                          content: SelectableText(l10n.dropUploadFailedSnackbar(dropError)),
-                          backgroundColor: Colors.red.shade800,
-                          duration: const Duration(seconds: 45),
-                          action: SnackBarAction(
-                            label: l10n.dismissUpper,
-                            textColor: Colors.white,
-                            onPressed: () => messenger.hideCurrentSnackBar(),
-                          ),
+                          key: const Key('snackbar_drop_success'),
+                          content: Text(l10n.dropUploadSuccessSnackbar(uploadedCount, targetLabel)),
+                          backgroundColor: Colors.green,
                         ),
                       );
-                      AppAccessibility.announce(
-                        context,
-                        l10n.dropUploadFailedSnackbar(dropError),
-                      );
-                    } else if (uploadedCount > 0) {
-                      final targetLabel = _currentPrefix.isEmpty ? l10n.rootCrumbLabel : _currentPrefix;
-                      if (partialErrorCount == 0) {
-                        messenger.hideCurrentSnackBar();
-                        messenger.showSnackBar(
-                          SnackBar(
-                            key: const Key('snackbar_drop_success'),
-                            content: Text(l10n.dropUploadSuccessSnackbar(uploadedCount, targetLabel)),
-                            backgroundColor: Colors.green,
-                          ),
-                        );
-                      }
-                      AppAccessibility.announce(
-                        context,
-                        l10n.dropUploadSuccessAnnouncement(uploadedCount, targetLabel),
-                      );
                     }
-                  },
+                    AppAccessibility.announce(
+                      context,
+                      l10n.dropUploadSuccessAnnouncement(uploadedCount, targetLabel),
+                    );
+                  }
+                },
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 200),
           decoration: BoxDecoration(
@@ -1188,8 +1231,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                 if (_gatewaySyncError != null)
                                   Builder(
                                     builder: (errBannerCtx) {
-                                      final isDark =
-                                          Theme.of(errBannerCtx).brightness == Brightness.dark;
+                                      final isDark = _isCupertino
+                                          ? cupertino.CupertinoTheme.of(errBannerCtx).brightness == Brightness.dark
+                                          : (_isFluent
+                                              ? fluent.FluentTheme.maybeOf(errBannerCtx)?.brightness == Brightness.dark
+                                              : Theme.of(errBannerCtx).brightness == Brightness.dark);
                                       final errFg = isDark
                                           ? Colors.redAccent.shade100
                                           : Colors.red.shade900;

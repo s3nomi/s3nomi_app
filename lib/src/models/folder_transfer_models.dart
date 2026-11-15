@@ -43,13 +43,20 @@ bool doesKeyFallUnderPrefix(String key, String folderPrefix) {
   return cleanKey == cleanPrefix || cleanKey.startsWith(cleanPrefix);
 }
 
+class _WaitQueueEntry {
+  final Completer<void> completer;
+  final bool Function()? shouldAbort;
+
+  const _WaitQueueEntry(this.completer, this.shouldAbort);
+}
+
 /// Process-wide concurrency limiter capping the total number of active folder
 /// transfer workers (across concurrent folder uploads and downloads) to
 /// [maxGlobalWorkers] (default 4).
 class TransferWorkerPoolLimiter {
   static int maxGlobalWorkers = 4;
   static int _activeWorkers = 0;
-  static final List<Completer<void>> _waitQueue = <Completer<void>>[];
+  static final List<_WaitQueueEntry> _waitQueue = <_WaitQueueEntry>[];
 
   static int get activeWorkers => _activeWorkers;
 
@@ -64,21 +71,21 @@ class TransferWorkerPoolLimiter {
     final target = requested.clamp(1, maxGlobalWorkers);
     while (_activeWorkers >= maxGlobalWorkers) {
       if (shouldAbort != null && shouldAbort()) {
-        _notifyWaiters();
+        notifyWaiters();
         return 0;
       }
       final completer = Completer<void>();
-      _waitQueue.add(completer);
+      _waitQueue.add(_WaitQueueEntry(completer, shouldAbort));
       await completer.future;
     }
     if (shouldAbort != null && shouldAbort()) {
-      _notifyWaiters();
+      notifyWaiters();
       return 0;
     }
     final available = (maxGlobalWorkers - _activeWorkers).clamp(1, target);
     _activeWorkers += available;
     if (_activeWorkers < maxGlobalWorkers && _waitQueue.isNotEmpty) {
-      _notifyWaiters();
+      notifyWaiters();
     }
     return available;
   }
@@ -86,14 +93,25 @@ class TransferWorkerPoolLimiter {
   static void releaseWorkerSlots([int count = 1]) {
     if (count <= 0) return;
     _activeWorkers = (_activeWorkers - count).clamp(0, maxGlobalWorkers);
-    _notifyWaiters();
+    notifyWaiters();
   }
 
-  static void _notifyWaiters() {
+  /// Wakes any queued waiters whose [shouldAbort] predicate is now true, and
+  /// wakes the next active waiter in FIFO order when worker slots are free.
+  static void notifyWaiters() {
+    for (int i = _waitQueue.length - 1; i >= 0; i--) {
+      final entry = _waitQueue[i];
+      if (entry.shouldAbort != null && entry.shouldAbort!()) {
+        _waitQueue.removeAt(i);
+        if (!entry.completer.isCompleted) {
+          entry.completer.complete();
+        }
+      }
+    }
     while (_activeWorkers < maxGlobalWorkers && _waitQueue.isNotEmpty) {
       final next = _waitQueue.removeAt(0);
-      if (!next.isCompleted) {
-        next.complete();
+      if (!next.completer.isCompleted) {
+        next.completer.complete();
         break;
       }
     }
@@ -103,8 +121,8 @@ class TransferWorkerPoolLimiter {
     _activeWorkers = 0;
     while (_waitQueue.isNotEmpty) {
       final next = _waitQueue.removeAt(0);
-      if (!next.isCompleted) {
-        next.complete();
+      if (!next.completer.isCompleted) {
+        next.completer.complete();
       }
     }
   }
@@ -167,6 +185,7 @@ class DirectoryUploadWorkerArgs {
   final List<String> fileKeys;
   final List<String> emptyFolderKeys;
   final bool isFastMode;
+  final int workerId;
   final bool Function()? shouldStop;
 
   DirectoryUploadWorkerArgs({
@@ -181,6 +200,7 @@ class DirectoryUploadWorkerArgs {
     required this.fileKeys,
     this.emptyFolderKeys = const [],
     required this.isFastMode,
+    this.workerId = 0,
     this.shouldStop,
   }) : derivedKey = derivedKey != null ? Uint8List.fromList(derivedKey) : null;
 }

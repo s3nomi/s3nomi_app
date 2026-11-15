@@ -381,7 +381,7 @@ class S3nomiTestFixture {
       '10',
     ]);
     if (onboardUnderscoreRes.exitCode != 0) {
-      await _releaseDevnetLock();
+      await stop();
       throw StateError('Onboard b_test failed: ${onboardUnderscoreRes.stderr}');
     }
 
@@ -397,7 +397,7 @@ class S3nomiTestFixture {
     ]);
 
     if (onboardRes.exitCode != 0) {
-      await _releaseDevnetLock();
+      await stop();
       throw StateError('Onboard failed: ${onboardRes.stderr}');
     }
 
@@ -406,7 +406,7 @@ class S3nomiTestFixture {
     final secretKeyMatch = RegExp(r'Secret Key\s*:\s*([A-Za-z0-9+/=]+)').firstMatch(stdoutStr);
 
     if (accessKeyMatch == null || secretKeyMatch == null) {
-      await _releaseDevnetLock();
+      await stop();
       throw StateError('Failed to parse onboard credentials:\n$stdoutStr');
     }
 

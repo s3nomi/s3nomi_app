@@ -45,6 +45,18 @@ class _SettingsViewState extends State<SettingsView> {
     _refreshGatewayTelemetry();
   }
 
+  @override
+  void didUpdateWidget(SettingsView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.session != oldWidget.session) {
+      _currentPref = widget.session.getDesignSystem();
+      _currentThemeMode = widget.session.getThemeMode();
+      _currentColorPreset = widget.session.getColorPreset();
+      _currentLayoutPref = widget.session.getScreenLayoutPreference();
+      _refreshGatewayTelemetry();
+    }
+  }
+
   Future<void> _refreshGatewayTelemetry() async {
     try {
       final cfg = widget.session.getConfig();

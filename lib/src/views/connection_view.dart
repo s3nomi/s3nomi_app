@@ -49,6 +49,17 @@ class _ConnectionViewState extends State<ConnectionView> {
   @override
   void didUpdateWidget(ConnectionView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.session != oldWidget.session) {
+      final cfg = widget.session.getConfig();
+      _lastSyncedBucket = cfg.bucket.isNotEmpty ? cfg.bucket : widget.session.currentBucket();
+      _endpointCtrl.text = cfg.endpoint;
+      _tenantCtrl.text = cfg.tenant;
+      _bucketCtrl.text = _lastSyncedBucket;
+      _accessKeyCtrl.text = cfg.accessKey;
+      _secretKeyCtrl.text = cfg.secretKey;
+      _passphraseCtrl.text = cfg.passphrase;
+      return;
+    }
     final activeBucket = widget.session.currentBucket();
     if (activeBucket.isNotEmpty && activeBucket != _lastSyncedBucket) {
       _lastSyncedBucket = activeBucket;
@@ -517,7 +528,7 @@ class _ConnectionViewState extends State<ConnectionView> {
                     case PassphraseRating.weak:
                       color = isDark ? Colors.redAccent.shade100 : Colors.red.shade900;
                       label = l10n.passphraseStrengthWeak;
-                      localizedFeedback = _passphraseCtrl.text.isEmpty
+                      localizedFeedback = _passphraseCtrl.text.trim().isEmpty
                           ? l10n.passphraseFeedbackEmpty
                           : l10n.passphraseFeedbackWeak;
                       break;

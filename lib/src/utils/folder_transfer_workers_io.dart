@@ -8,12 +8,36 @@ import '../rust/api/payload.dart';
 import '../rust/frb_generated.dart';
 
 DirectoryScanResult scanDirectoryWorker(DirectoryScanArgs args) {
-  final dir = Directory(args.dirPath);
-  final rootFolderKey = '${args.currentPrefix}${args.baseDirName}/';
+  var cleanPrefix = args.currentPrefix.replaceAll(r'\', '/');
+  while (cleanPrefix.startsWith('/')) {
+    cleanPrefix = cleanPrefix.substring(1);
+  }
+  if (cleanPrefix.isNotEmpty && !cleanPrefix.endsWith('/')) {
+    cleanPrefix = '$cleanPrefix/';
+  }
+  final rootFolderKey = '$cleanPrefix${args.baseDirName}/';
   final filePaths = <String>[];
   final fileKeys = <String>[];
   final discoveredFolders = <String>{rootFolderKey};
 
+  if (args.dirPath.trim().isEmpty) {
+    return DirectoryScanResult(
+      filePaths: filePaths,
+      fileKeys: fileKeys,
+      discoveredFolders: discoveredFolders.toList(),
+      folderCountMap: {},
+    );
+  }
+
+  var cleanDirPath = args.dirPath.replaceAll(r'\', '/');
+  while (cleanDirPath.contains('//')) {
+    cleanDirPath = cleanDirPath.replaceAll('//', '/');
+  }
+  while (cleanDirPath.length > 1 && cleanDirPath.endsWith('/')) {
+    cleanDirPath = cleanDirPath.substring(0, cleanDirPath.length - 1);
+  }
+
+  final dir = Directory(cleanDirPath);
   if (!dir.existsSync()) {
     return DirectoryScanResult(
       filePaths: filePaths,
@@ -27,22 +51,28 @@ DirectoryScanResult scanDirectoryWorker(DirectoryScanArgs args) {
     final entities = dir.listSync(recursive: true, followLinks: false);
 
     for (final entity in entities) {
-      final relPath = entity.path.substring(args.dirPath.length).replaceAll(r'\', '/');
+      final normEntityPath = entity.path.replaceAll(r'\', '/');
+      final relPath = normEntityPath.startsWith(cleanDirPath)
+          ? normEntityPath.substring(cleanDirPath.length)
+          : entity.path.substring(args.dirPath.length).replaceAll(r'\', '/');
       final cleanRelPath = relPath.startsWith('/') ? relPath.substring(1) : relPath;
       if (cleanRelPath.isEmpty) continue;
 
       if (entity is File) {
-        final fileKey = '${args.currentPrefix}${args.baseDirName}/$cleanRelPath';
+        final fileKey = '$cleanPrefix${args.baseDirName}/$cleanRelPath';
         filePaths.add(entity.path);
         fileKeys.add(fileKey);
 
-        int slashIdx = fileKey.indexOf('/');
+        int slashIdx = fileKey.indexOf('/', cleanPrefix.length);
         while (slashIdx != -1) {
           discoveredFolders.add(fileKey.substring(0, slashIdx + 1));
           slashIdx = fileKey.indexOf('/', slashIdx + 1);
         }
       } else if (entity is Directory) {
-        discoveredFolders.add('${args.currentPrefix}${args.baseDirName}/$cleanRelPath/');
+        final folderKey = cleanRelPath.endsWith('/')
+            ? '$cleanPrefix${args.baseDirName}/$cleanRelPath'
+            : '$cleanPrefix${args.baseDirName}/$cleanRelPath/';
+        discoveredFolders.add(folderKey);
       }
     }
   } catch (e) {
@@ -52,7 +82,7 @@ DirectoryScanResult scanDirectoryWorker(DirectoryScanArgs args) {
   // O(N) linear-time prefix frequency map across all discovered files
   final folderCountMap = <String, int>{};
   for (final fileKey in fileKeys) {
-    int slashIdx = fileKey.indexOf('/');
+    int slashIdx = fileKey.indexOf('/', cleanPrefix.length);
     while (slashIdx != -1) {
       final prefix = fileKey.substring(0, slashIdx + 1);
       folderCountMap[prefix] = (folderCountMap[prefix] ?? 0) + 1;
@@ -68,7 +98,7 @@ DirectoryScanResult scanDirectoryWorker(DirectoryScanArgs args) {
   );
 }
 
-void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
+Future<void> directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
   Timer? flushTimer;
   Uint8List? workerKeyBytes;
   S3NomiSession? session;
@@ -274,6 +304,7 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
 
     args.sendPort.send({
       'type': 'done',
+      'workerId': args.workerId,
       'uploadedCount': uploadedCount,
       'totalCount': args.filePaths.length,
       'lastError': lastError?.toString(),
@@ -282,6 +313,7 @@ void directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
   } catch (e, st) {
     args.sendPort.send({
       'type': 'fatal_error',
+      'workerId': args.workerId,
       'error': '$e\n$st',
     });
   } finally {
@@ -311,21 +343,11 @@ Future<bool> runDirectoryUploadIsolatePool({
   ) onMessage,
 }) async {
   final receivePort = ReceivePort();
-  final errorPort = ReceivePort();
-  errorPort.listen((err) {
-    debugPrint('Directory upload background isolate error: $err');
-    try {
-      stderr.writeln('Directory upload background isolate error: $err');
-    } catch (_) {}
-    receivePort.sendPort.send({
-      'type': 'fatal_error',
-      'error': '$err',
-    });
-  });
-
+  final errorPorts = <RawReceivePort>[];
   final desiredWorkers =
       filePaths.isEmpty ? 1 : maxUploadWorkers.clamp(1, filePaths.length);
   final isolates = <Isolate>[];
+  final completedWorkers = <int>{};
   int pendingWorkers = 0;
   int heldWorkerSlots = 0;
   bool isShutDown = false;
@@ -338,6 +360,8 @@ Future<bool> runDirectoryUploadIsolatePool({
     if (heldWorkerSlots > 0) {
       TransferWorkerPoolLimiter.releaseWorkerSlots(heldWorkerSlots);
       heldWorkerSlots = 0;
+    } else {
+      TransferWorkerPoolLimiter.notifyWaiters();
     }
     derivedVaultKey?.fillRange(0, derivedVaultKey.length, 0);
     if (pendingWorkers > 0 && isolates.isNotEmpty && RustLib.instance.initialized) {
@@ -351,7 +375,10 @@ Future<bool> runDirectoryUploadIsolatePool({
       } catch (_) {}
     }
     receivePort.close();
-    errorPort.close();
+    for (final port in errorPorts) {
+      port.close();
+    }
+    errorPorts.clear();
     for (final iso in isolates) {
       iso.kill(priority: Isolate.immediate);
     }
@@ -403,14 +430,61 @@ Future<bool> runDirectoryUploadIsolatePool({
         fileKeys: sliceKeys,
         emptyFolderKeys: w == 0 ? emptyFolderKeys : const [],
         isFastMode: isFastMode,
+        workerId: w,
       );
-      Isolate spawnedIsolate;
+      final workerErrorPort = RawReceivePort((dynamic err) {
+        if (completedWorkers.contains(w) || isShutDown) return;
+        debugPrint('Directory upload background isolate $w error: $err');
+        try {
+          stderr.writeln('Directory upload background isolate $w error: $err');
+        } catch (_) {}
+        receivePort.sendPort.send({
+          'type': 'fatal_error',
+          'workerId': w,
+          'error': '$err',
+        });
+      });
+      errorPorts.add(workerErrorPort);
+
+      Isolate? spawnedIsolate;
       try {
         spawnedIsolate = await Isolate.spawn(
           directoryUploadWorkerEntryPoint,
           workerArgs,
-          onError: errorPort.sendPort,
+          onError: workerErrorPort.sendPort,
         );
+      } catch (spawnErr, st) {
+        workerKeyCopy?.fillRange(0, workerKeyCopy.length, 0);
+        workerArgs.derivedKey?.fillRange(0, workerArgs.derivedKey!.length, 0);
+        if (w == 0) {
+          rethrow;
+        }
+        debugPrint(
+          'Upload isolate $w spawn failed ($spawnErr); running slice in-process\n$st',
+        );
+        final fallbackKeyCopy = derivedVaultKey != null
+            ? Uint8List.fromList(derivedVaultKey)
+            : null;
+        final inProcessArgs = DirectoryUploadWorkerArgs(
+          sendPort: receivePort.sendPort,
+          endpoint: config.endpoint,
+          tenant: config.tenant,
+          bucket: bucket,
+          accessKey: config.accessKey,
+          secretKey: config.secretKey,
+          derivedKey: fallbackKeyCopy,
+          filePaths: slicePaths,
+          fileKeys: sliceKeys,
+          emptyFolderKeys: const [],
+          isFastMode: isFastMode,
+          workerId: w,
+          shouldStop: () => isShutDown || shouldAbort(),
+        );
+        fallbackKeyCopy?.fillRange(0, fallbackKeyCopy.length, 0);
+        pendingWorkers++;
+        isolateRan = true;
+        unawaited(directoryUploadWorkerEntryPoint(inProcessArgs));
+        continue;
       } finally {
         workerKeyCopy?.fillRange(0, workerKeyCopy.length, 0);
       }
@@ -433,7 +507,17 @@ Future<bool> runDirectoryUploadIsolatePool({
         break;
       }
       if (msg is Map) {
+        final msgType = msg['type'];
+        final workerId = msg['workerId'];
+        if ((msgType == 'done' || msgType == 'fatal_error') &&
+            workerId is int &&
+            completedWorkers.contains(workerId)) {
+          continue;
+        }
         onMessage(msg, shutdownAll, () {
+          if (workerId is int && !completedWorkers.add(workerId)) {
+            return pendingWorkers <= 0;
+          }
           if (heldWorkerSlots > 0) {
             heldWorkerSlots--;
             TransferWorkerPoolLimiter.releaseWorkerSlots(1);
@@ -446,7 +530,6 @@ Future<bool> runDirectoryUploadIsolatePool({
       }
     }
   } catch (spawnErr, st) {
-    final anyWorkerSpawned = isolateRan;
     debugPrint(
         'Upload isolate spawn failed: $spawnErr\n$st; falling back to direct upload');
     try {
@@ -454,7 +537,7 @@ Future<bool> runDirectoryUploadIsolatePool({
           'Upload isolate spawn failed: $spawnErr\n$st; falling back to direct upload');
     } catch (_) {}
     shutdownAll();
-    isolateRan = anyWorkerSpawned;
+    isolateRan = false;
   }
 
   return isolateRan;

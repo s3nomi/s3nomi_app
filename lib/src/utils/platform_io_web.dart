@@ -90,21 +90,17 @@ bool triggerBrowserDownload(String fileName, Uint8List bytes) {
       ],
     }..removeWhere((p) => p.isEmpty);
     final trackedBuffers = <String, Uint8List>{};
-    try {
-      for (final normPath in trackedPaths) {
-        createLocalParentDirectorySync(normPath);
-        final pathCopy = Uint8List.fromList(bytes);
-        trackedBuffers[normPath] = pathCopy;
-        final prev = _webInMemoryFiles[normPath];
-        _webInMemoryFiles[normPath] = pathCopy;
-        if (prev != null &&
-            !identical(prev, pathCopy) &&
-            !_webInMemoryFiles.values.any((v) => identical(v, prev))) {
-          prev.fillRange(0, prev.length, 0);
-        }
+    for (final normPath in trackedPaths) {
+      createLocalParentDirectorySync(normPath);
+      final pathCopy = Uint8List.fromList(bytes);
+      trackedBuffers[normPath] = pathCopy;
+      final prev = _webInMemoryFiles[normPath];
+      _webInMemoryFiles[normPath] = pathCopy;
+      if (prev != null &&
+          !identical(prev, pathCopy) &&
+          !_webInMemoryFiles.values.any((v) => identical(v, prev))) {
+        prev.fillRange(0, prev.length, 0);
       }
-    } finally {
-      bytes.fillRange(0, bytes.length, 0);
     }
 
     Future<void>.delayed(const Duration(seconds: 30), () {
@@ -125,6 +121,8 @@ bool triggerBrowserDownload(String fileName, Uint8List bytes) {
     return true;
   } catch (_) {
     return false;
+  } finally {
+    bytes.fillRange(0, bytes.length, 0);
   }
 }
 
@@ -141,7 +139,12 @@ int localFileLengthSync(String path) {
 }
 
 String readLocalFileStringSync(String path) {
-  return utf8.decode(readLocalFileBytesSync(path));
+  final bytes = readLocalFileBytesSync(path);
+  try {
+    return utf8.decode(bytes);
+  } finally {
+    bytes.fillRange(0, bytes.length, 0);
+  }
 }
 
 Uint8List readLocalFileBytesSync(String path) {
@@ -247,6 +250,8 @@ void createLocalParentDirectorySync(String filePath) {
   final slash = norm.lastIndexOf('/');
   if (slash > 0) {
     createLocalDirectorySync(norm.substring(0, slash));
+  } else if (slash == 0) {
+    createLocalDirectorySync('/');
   }
 }
 

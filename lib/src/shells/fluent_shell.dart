@@ -65,148 +65,148 @@ class _FluentShellState extends State<FluentShell> with ShellNavigationMixin<Flu
           theme: fluentTheme,
           builder: (appCtx, child) => Theme(
             data: materialTheme,
-            child: child ?? const SizedBox.shrink(),
+            child: ScaffoldMessenger(
+              child: child ?? const SizedBox.shrink(),
+            ),
           ),
           localizationsDelegates: const [
             FluentLocalizations.delegate,
             ...AppLocalizations.localizationsDelegates,
           ],
           supportedLocales: AppLocalizations.supportedLocales,
-          home: ScaffoldMessenger(
-            child: LayoutBuilder(
-              builder: (homeContext, constraints) {
-                final l10n = homeContext.l10n;
-                final screenWidth = constraints.maxWidth.isFinite
-                    ? constraints.maxWidth
-                    : MediaQuery.of(homeContext).size.width;
-                final screenMode = widget.session.resolveScreenLayout(widthDp: screenWidth);
-                final isDesktop = screenMode == AppScreenMode.desktopTablet;
-                final devnetFg = brightness == Brightness.dark
-                    ? const Color(0xFF69F0AE)
-                    : const Color(0xFF1B5E20);
+          home: LayoutBuilder(
+            builder: (homeContext, constraints) {
+              final l10n = homeContext.l10n;
+              final screenWidth = constraints.maxWidth.isFinite
+                  ? constraints.maxWidth
+                  : MediaQuery.of(homeContext).size.width;
+              final screenMode = widget.session.resolveScreenLayout(widthDp: screenWidth);
+              final isDesktop = screenMode == AppScreenMode.desktopTablet;
+              final devnetFg = brightness == Brightness.dark
+                  ? const Color(0xFF69F0AE)
+                  : const Color(0xFF1B5E20);
 
-                final bodyContent = Scaffold(
-                  backgroundColor: Colors.transparent,
-                  body: Material(
-                    type: MaterialType.transparency,
-                    child: buildShellIndexedStack(),
-                  ),
-                );
+              final bodyContent = Scaffold(
+                backgroundColor: Colors.transparent,
+                body: Material(
+                  type: MaterialType.transparency,
+                  child: buildShellIndexedStack(),
+                ),
+              );
 
-                return NavigationView(
-                  titleBar: Container(
-                    constraints: const BoxConstraints(minHeight: 48),
-                    padding: EdgeInsets.symmetric(horizontal: isDesktop ? 16 : 8),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Semantics(
-                            header: true,
-                            child: LayoutBuilder(
-                              builder: (headerCtx, headerConstraints) {
-                                final availWidth = headerConstraints.maxWidth.isFinite
-                                    ? headerConstraints.maxWidth
-                                    : screenWidth;
-                                return Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const S3nomiSnakeIcon(key: Key('appbar_snake_icon'), size: 24),
-                                    SizedBox(width: isDesktop ? 8 : 4),
-                                    Flexible(
-                                      child: Text(
-                                        l10n.appBarTitle,
-                                        style: const TextStyle(fontWeight: FontWeight.bold),
-                                        overflow: TextOverflow.ellipsis,
-                                        maxLines: 1,
-                                      ),
+              return NavigationView(
+                titleBar: Container(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  padding: EdgeInsets.symmetric(horizontal: isDesktop ? 16 : 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Semantics(
+                          header: true,
+                          child: LayoutBuilder(
+                            builder: (headerCtx, headerConstraints) {
+                              final availWidth = headerConstraints.maxWidth.isFinite
+                                  ? headerConstraints.maxWidth
+                                  : screenWidth;
+                              return Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const S3nomiSnakeIcon(key: Key('appbar_snake_icon'), size: 24),
+                                  SizedBox(width: isDesktop ? 8 : 4),
+                                  Flexible(
+                                    child: Text(
+                                      l10n.appBarTitle,
+                                      style: const TextStyle(fontWeight: FontWeight.bold),
+                                      overflow: TextOverflow.ellipsis,
+                                      maxLines: 1,
                                     ),
-                                    SizedBox(width: isDesktop ? 14 : 6),
-                                    Flexible(
-                                      flex: 0,
-                                      child: _buildBucketComboBox(homeContext, availWidth),
-                                    ),
-                                  ],
-                                );
-                              },
-                            ),
+                                  ),
+                                  SizedBox(width: isDesktop ? 14 : 6),
+                                  Flexible(
+                                    flex: 0,
+                                    child: _buildBucketComboBox(homeContext, availWidth),
+                                  ),
+                                ],
+                              );
+                            },
                           ),
                         ),
-                        if (isShellGatewayActive) ...[
-                          const SizedBox(width: 8),
-                          Semantics(
-                            label: l10n.devnetStatusSemantic,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: Colors.green.withAlpha(30),
-                                borderRadius: BorderRadius.circular(6),
-                                border: Border.all(color: devnetFg),
-                              ),
-                              child: Text(
-                                isDesktop ? l10n.devnetActiveBadge : l10n.devnetActiveShortBadge,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: devnetFg,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
+                      ),
+                      if (isShellGatewayActive) ...[
                         const SizedBox(width: 8),
                         Semantics(
-                          button: true,
-                          label: l10n.settingsTooltip,
-                          child: Tooltip(
-                            message: l10n.settingsTooltip,
-                            child: Focus(
-                              skipTraversal: true,
-                              child: ConstrainedBox(
-                                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                                child: IconButton(
-                                  key: const Key('open_settings_button'),
-                                  focusNode: settingsButtonFocusNode,
-                                  icon: const Icon(FluentIcons.settings, size: 18),
-                                  onPressed: () => _openSettings(homeContext),
-                                ),
+                          label: l10n.devnetStatusSemantic,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: Colors.green.withAlpha(30),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: devnetFg),
+                            ),
+                            child: Text(
+                              isDesktop ? l10n.devnetActiveBadge : l10n.devnetActiveShortBadge,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: devnetFg,
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
                               ),
                             ),
                           ),
                         ),
                       ],
-                    ),
-                  ),
-                  paneBodyBuilder: (item, body) => bodyContent,
-                  pane: NavigationPane(
-                    selected: activeNavIndex,
-                    onChanged: (index) => onShellNavigationSelect(homeContext, index),
-                    displayMode: isDesktop ? PaneDisplayMode.expanded : PaneDisplayMode.top,
-                    items: [
-                      PaneItem(
-                        key: const Key('nav_connection'),
-                        icon: const Icon(FluentIcons.lock),
-                        title: Text(l10n.navConnectionVault),
-                        body: const SizedBox.shrink(),
-                      ),
-                      PaneItem(
-                        key: const Key('nav_explorer'),
-                        icon: const Icon(FluentIcons.folder),
-                        title: Text(l10n.navStorageExplorer),
-                        body: const SizedBox.shrink(),
-                      ),
-                      PaneItem(
-                        key: const Key('nav_code_vault'),
-                        icon: const Icon(FluentIcons.security_group),
-                        title: Text(l10n.navCodeVault),
-                        body: const SizedBox.shrink(),
+                      const SizedBox(width: 8),
+                      Semantics(
+                        button: true,
+                        label: l10n.settingsTooltip,
+                        child: Tooltip(
+                          message: l10n.settingsTooltip,
+                          child: Focus(
+                            skipTraversal: true,
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                              child: IconButton(
+                                key: const Key('open_settings_button'),
+                                focusNode: settingsButtonFocusNode,
+                                icon: const Icon(FluentIcons.settings, size: 18),
+                                onPressed: () => _openSettings(homeContext),
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
                     ],
                   ),
-                );
-              },
-            ),
+                ),
+                paneBodyBuilder: (item, body) => bodyContent,
+                pane: NavigationPane(
+                  selected: activeNavIndex,
+                  onChanged: (index) => onShellNavigationSelect(homeContext, index),
+                  displayMode: isDesktop ? PaneDisplayMode.expanded : PaneDisplayMode.top,
+                  items: [
+                    PaneItem(
+                      key: const Key('nav_connection'),
+                      icon: const Icon(FluentIcons.lock),
+                      title: Text(l10n.navConnectionVault),
+                      body: const SizedBox.shrink(),
+                    ),
+                    PaneItem(
+                      key: const Key('nav_explorer'),
+                      icon: const Icon(FluentIcons.folder),
+                      title: Text(l10n.navStorageExplorer),
+                      body: const SizedBox.shrink(),
+                    ),
+                    PaneItem(
+                      key: const Key('nav_code_vault'),
+                      icon: const Icon(FluentIcons.security_group),
+                      title: Text(l10n.navCodeVault),
+                      body: const SizedBox.shrink(),
+                    ),
+                  ],
+                ),
+              );
+            },
           ),
         );
       },

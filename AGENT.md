@@ -58,7 +58,7 @@ Run [`scripts/test_server.sh`](scripts/test_server.sh) for manual testing or dur
 ./scripts/test_server.sh 9120 my-tenant my-bucket 50
 
 # Exports credentials to current shell:
-source /tmp/s3nomi_test_9120/credentials.env
+source /tmp/s3nomi_srv_9120/credentials.env
 
 # Confirm health:
 curl -s "http://127.0.0.1:9120/metrics" | grep "s3nomi_spool_max_bytes"
@@ -67,7 +67,7 @@ curl -s "http://127.0.0.1:9120/metrics" | grep "s3nomi_spool_max_bytes"
 ### Option C: Manual CLI Execution
 ```bash
 PORT=8080
-RUN_DIR="/tmp/s3nomi_test_${PORT}"
+RUN_DIR="/tmp/s3nomi_srv_${PORT}"
 mkdir -p "$RUN_DIR/spool"
 DB_PATH="${RUN_DIR}/s3nomi.db"
 

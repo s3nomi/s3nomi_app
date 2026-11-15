@@ -155,7 +155,7 @@ To test against a real S3nomi backend backed by 25 embedded Autonomi nodes:
 ./scripts/test_server.sh 9120 my-tenant my-bucket 50
 
 # Source generated test credentials into shell:
-source /tmp/s3nomi_test_9120/credentials.env
+source /tmp/s3nomi_srv_9120/credentials.env
 ```
 
 ### 5. Run the App

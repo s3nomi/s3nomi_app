@@ -45,28 +45,37 @@ Future<void> showAdaptiveSettingsSheet({
         barrierColor: isCupertino ? CupertinoColors.black.withAlpha(120) : Colors.black54,
         transitionDuration: const Duration(milliseconds: 250),
         pageBuilder: (dialogCtx, anim1, anim2) {
-          final dialogTheme = resolveDialogTheme(dialogCtx);
-          final mediaWidth = MediaQuery.sizeOf(dialogCtx).width;
-          return Theme(
-            data: dialogTheme,
-            child: Align(
-              alignment: Alignment.centerRight,
-              child: Material(
-                color: resolveSurfaceColor(dialogTheme),
-                elevation: 16,
-                child: SizedBox(
-                  width: mediaWidth < 440.0 ? mediaWidth : 440.0,
-                  height: double.infinity,
-                  child: SettingsView(
-                    session: session,
-                    showHeader: true,
-                    onThemeChanged: onThemeChanged,
-                    returnFocusNode: previousFocus,
-                    onClose: () => Navigator.of(dialogCtx).pop(),
+          return StatefulBuilder(
+            builder: (stateCtx, setModalState) {
+              final dialogTheme = resolveDialogTheme(stateCtx);
+              final mediaWidth = MediaQuery.sizeOf(stateCtx).width;
+              return Theme(
+                data: dialogTheme,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: Material(
+                    color: resolveSurfaceColor(dialogTheme),
+                    elevation: 16,
+                    child: SizedBox(
+                      width: mediaWidth < 440.0 ? mediaWidth : 440.0,
+                      height: double.infinity,
+                      child: SettingsView(
+                        session: session,
+                        showHeader: true,
+                        onThemeChanged: () {
+                          onThemeChanged();
+                          if (stateCtx.mounted) {
+                            setModalState(() {});
+                          }
+                        },
+                        returnFocusNode: previousFocus,
+                        onClose: () => Navigator.of(dialogCtx).pop(),
+                      ),
+                    ),
                   ),
                 ),
-              ),
-            ),
+              );
+            },
           );
         },
         transitionBuilder: (dialogCtx, anim, secondaryAnim, child) {
@@ -83,26 +92,35 @@ Future<void> showAdaptiveSettingsSheet({
       await showCupertinoModalPopup<void>(
         context: context,
         builder: (modalCtx) {
-          final dialogTheme = resolveDialogTheme(modalCtx);
-          return Theme(
-            data: dialogTheme,
-            child: Container(
-              height: MediaQuery.of(modalCtx).size.height * 0.85,
-              decoration: BoxDecoration(
-                color: resolveSurfaceColor(dialogTheme),
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-              ),
-              child: Material(
-                type: MaterialType.transparency,
-                child: SettingsView(
-                  session: session,
-                  showHeader: true,
-                  onThemeChanged: onThemeChanged,
-                  returnFocusNode: previousFocus,
-                  onClose: () => Navigator.of(modalCtx).pop(),
+          return StatefulBuilder(
+            builder: (stateCtx, setModalState) {
+              final dialogTheme = resolveDialogTheme(stateCtx);
+              return Theme(
+                data: dialogTheme,
+                child: Container(
+                  height: MediaQuery.of(stateCtx).size.height * 0.85,
+                  decoration: BoxDecoration(
+                    color: resolveSurfaceColor(dialogTheme),
+                    borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+                  ),
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: SettingsView(
+                      session: session,
+                      showHeader: true,
+                      onThemeChanged: () {
+                        onThemeChanged();
+                        if (stateCtx.mounted) {
+                          setModalState(() {});
+                        }
+                      },
+                      returnFocusNode: previousFocus,
+                      onClose: () => Navigator.of(modalCtx).pop(),
+                    ),
+                  ),
                 ),
-              ),
-            ),
+              );
+            },
           );
         },
       );
@@ -110,28 +128,37 @@ Future<void> showAdaptiveSettingsSheet({
       await fluent.showDialog<void>(
         context: context,
         builder: (dialogCtx) {
-          final dialogTheme = resolveDialogTheme(dialogCtx);
-          final mediaSize = MediaQuery.sizeOf(dialogCtx);
-          final dialogWidth = (mediaSize.width - 32.0).clamp(240.0, 540.0);
-          final dialogHeight = (mediaSize.height - 48.0).clamp(240.0, 520.0);
-          return Theme(
-            data: dialogTheme,
-            child: fluent.ContentDialog(
-              content: SizedBox(
-                width: dialogWidth,
-                height: dialogHeight,
-                child: Material(
-                  color: resolveSurfaceColor(dialogTheme),
-                  child: SettingsView(
-                    session: session,
-                    showHeader: true,
-                    onThemeChanged: onThemeChanged,
-                    returnFocusNode: previousFocus,
-                    onClose: () => Navigator.of(dialogCtx).pop(),
+          return StatefulBuilder(
+            builder: (stateCtx, setModalState) {
+              final dialogTheme = resolveDialogTheme(stateCtx);
+              final mediaSize = MediaQuery.sizeOf(stateCtx);
+              final dialogWidth = (mediaSize.width - 32.0).clamp(240.0, 540.0);
+              final dialogHeight = (mediaSize.height - 48.0).clamp(240.0, 520.0);
+              return Theme(
+                data: dialogTheme,
+                child: fluent.ContentDialog(
+                  content: SizedBox(
+                    width: dialogWidth,
+                    height: dialogHeight,
+                    child: Material(
+                      color: resolveSurfaceColor(dialogTheme),
+                      child: SettingsView(
+                        session: session,
+                        showHeader: true,
+                        onThemeChanged: () {
+                          onThemeChanged();
+                          if (stateCtx.mounted) {
+                            setModalState(() {});
+                          }
+                        },
+                        returnFocusNode: previousFocus,
+                        onClose: () => Navigator.of(dialogCtx).pop(),
+                      ),
+                    ),
                   ),
                 ),
-              ),
-            ),
+              );
+            },
           );
         },
       );
@@ -141,23 +168,32 @@ Future<void> showAdaptiveSettingsSheet({
         isScrollControlled: true,
         backgroundColor: Colors.transparent,
         builder: (sheetContext) {
-          final dialogTheme = resolveDialogTheme(sheetContext);
-          return Theme(
-            data: dialogTheme,
-            child: Container(
-              height: MediaQuery.of(sheetContext).size.height * 0.85,
-              decoration: BoxDecoration(
-                color: resolveSurfaceColor(dialogTheme),
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-              ),
-              child: SettingsView(
-                session: session,
-                showHeader: true,
-                onThemeChanged: onThemeChanged,
-                returnFocusNode: previousFocus,
-                onClose: () => Navigator.of(sheetContext).pop(),
-              ),
-            ),
+          return StatefulBuilder(
+            builder: (stateCtx, setModalState) {
+              final dialogTheme = resolveDialogTheme(stateCtx);
+              return Theme(
+                data: dialogTheme,
+                child: Container(
+                  height: MediaQuery.of(stateCtx).size.height * 0.85,
+                  decoration: BoxDecoration(
+                    color: resolveSurfaceColor(dialogTheme),
+                    borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+                  ),
+                  child: SettingsView(
+                    session: session,
+                    showHeader: true,
+                    onThemeChanged: () {
+                      onThemeChanged();
+                      if (stateCtx.mounted) {
+                        setModalState(() {});
+                      }
+                    },
+                    returnFocusNode: previousFocus,
+                    onClose: () => Navigator.of(sheetContext).pop(),
+                  ),
+                ),
+              );
+            },
           );
         },
       );

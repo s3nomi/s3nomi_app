@@ -352,7 +352,11 @@ class DownloadingFolderTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isDark = isCupertino
+        ? cupertino.CupertinoTheme.of(context).brightness == Brightness.dark
+        : (isFluent
+            ? fluent.FluentTheme.maybeOf(context)?.brightness == Brightness.dark
+            : Theme.of(context).brightness == Brightness.dark);
     final tealFg = isDark ? Colors.tealAccent.shade200 : Colors.teal.shade800;
     final displayName = _resolveTransferFolderDisplayName(item.key, currentPrefix);
     final percent = (item.progress * 100).clamp(0, 100).toInt();
@@ -440,7 +444,7 @@ class DownloadingFolderTile extends StatelessWidget {
                                   '→ ${item.destinationPath}',
                                   style: TextStyle(
                                     fontSize: 11,
-                                    color: Colors.grey,
+                                    color: Theme.of(context).colorScheme.onSurfaceVariant,
                                     fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
                                   ),
                                   overflow: TextOverflow.ellipsis,
@@ -541,7 +545,11 @@ class DeletingFolderTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isDark = isCupertino
+        ? cupertino.CupertinoTheme.of(context).brightness == Brightness.dark
+        : (isFluent
+            ? fluent.FluentTheme.maybeOf(context)?.brightness == Brightness.dark
+            : Theme.of(context).brightness == Brightness.dark);
     final redFg = isDark ? Colors.redAccent.shade100 : Colors.red.shade800;
     final displayName = _resolveTransferFolderDisplayName(item.key, currentPrefix);
     final percent = (item.progress * 100).clamp(0, 100).toInt();

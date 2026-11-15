@@ -32,7 +32,14 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isDark = isCupertino
+        ? cupertino.CupertinoTheme.of(context).brightness == Brightness.dark
+        : (isFluent
+            ? fluent.FluentTheme.maybeOf(context)?.brightness == Brightness.dark
+            : Theme.of(context).brightness == Brightness.dark);
+    final activeCrumbColor = isCupertino
+        ? cupertino.CupertinoTheme.of(context).primaryColor
+        : Theme.of(context).colorScheme.primary;
     final segments = <MapEntry<String, String>>[];
     if (currentPrefix.isNotEmpty) {
       final parts = currentPrefix.split('/').where((p) => p.isNotEmpty).toList();
@@ -109,7 +116,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
     );
 
     final rootIcon = isCupertino
-        ? Icon(cupertino.CupertinoIcons.archivebox, size: 18, color: cupertino.CupertinoColors.activeBlue)
+        ? Icon(cupertino.CupertinoIcons.archivebox, size: 18, color: activeCrumbColor)
         : (isFluent
             ? const Icon(fluent.FluentIcons.package, size: 16, color: Colors.blueAccent)
             : const Icon(Icons.inventory_2_outlined, size: 18, color: Colors.blueAccent));
@@ -237,7 +244,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
                                   fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
                                   fontWeight: currentPrefix.isEmpty ? FontWeight.bold : FontWeight.normal,
                                   color: currentPrefix.isEmpty
-                                      ? (isCupertino ? cupertino.CupertinoColors.activeBlue : Theme.of(context).colorScheme.primary)
+                                      ? activeCrumbColor
                                       : Theme.of(context).colorScheme.onSurface,
                                 ),
                               ),
@@ -268,7 +275,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
                                   fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
                                   fontWeight: seg.value == currentPrefix ? FontWeight.bold : FontWeight.normal,
                                   color: seg.value == currentPrefix
-                                      ? (isCupertino ? cupertino.CupertinoColors.activeBlue : Theme.of(context).colorScheme.primary)
+                                      ? activeCrumbColor
                                       : Theme.of(context).colorScheme.onSurface,
                                 ),
                               ),

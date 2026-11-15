@@ -7,7 +7,14 @@ import '../rust/frb_generated.dart';
 import 'platform_io.dart';
 
 DirectoryScanResult scanDirectoryWorker(DirectoryScanArgs args) {
-  final rootFolderKey = '${args.currentPrefix}${args.baseDirName}/';
+  var cleanPrefix = args.currentPrefix.replaceAll(r'\', '/');
+  while (cleanPrefix.startsWith('/')) {
+    cleanPrefix = cleanPrefix.substring(1);
+  }
+  if (cleanPrefix.isNotEmpty && !cleanPrefix.endsWith('/')) {
+    cleanPrefix = '$cleanPrefix/';
+  }
+  final rootFolderKey = '$cleanPrefix${args.baseDirName}/';
   final filePaths = <String>[];
   final fileKeys = <String>[];
   final discoveredFolders = <String>{rootFolderKey};
@@ -47,11 +54,11 @@ DirectoryScanResult scanDirectoryWorker(DirectoryScanArgs args) {
           relPath.startsWith('/') ? relPath.substring(1) : relPath;
       if (cleanRelPath.isEmpty) continue;
 
-      final fileKey = '${args.currentPrefix}${args.baseDirName}/$cleanRelPath';
+      final fileKey = '$cleanPrefix${args.baseDirName}/$cleanRelPath';
       filePaths.add(path);
       fileKeys.add(fileKey);
 
-      int slashIdx = fileKey.indexOf('/');
+      int slashIdx = fileKey.indexOf('/', cleanPrefix.length);
       while (slashIdx != -1) {
         discoveredFolders.add(fileKey.substring(0, slashIdx + 1));
         slashIdx = fileKey.indexOf('/', slashIdx + 1);
@@ -67,8 +74,8 @@ DirectoryScanResult scanDirectoryWorker(DirectoryScanArgs args) {
           relPath.startsWith('/') ? relPath.substring(1) : relPath;
       if (cleanRelPath.isEmpty) continue;
       final folderKey = cleanRelPath.endsWith('/')
-          ? '${args.currentPrefix}${args.baseDirName}/$cleanRelPath'
-          : '${args.currentPrefix}${args.baseDirName}/$cleanRelPath/';
+          ? '$cleanPrefix${args.baseDirName}/$cleanRelPath'
+          : '$cleanPrefix${args.baseDirName}/$cleanRelPath/';
       discoveredFolders.add(folderKey);
     }
   } catch (e) {
@@ -77,7 +84,7 @@ DirectoryScanResult scanDirectoryWorker(DirectoryScanArgs args) {
 
   final folderCountMap = <String, int>{};
   for (final fileKey in fileKeys) {
-    int slashIdx = fileKey.indexOf('/');
+    int slashIdx = fileKey.indexOf('/', cleanPrefix.length);
     while (slashIdx != -1) {
       final prefix = fileKey.substring(0, slashIdx + 1);
       folderCountMap[prefix] = (folderCountMap[prefix] ?? 0) + 1;
@@ -392,6 +399,8 @@ Future<bool> runDirectoryUploadIsolatePool({
     if (heldWorkerSlots > 0) {
       TransferWorkerPoolLimiter.releaseWorkerSlots(heldWorkerSlots);
       heldWorkerSlots = 0;
+    } else {
+      TransferWorkerPoolLimiter.notifyWaiters();
     }
     derivedVaultKey?.fillRange(0, derivedVaultKey.length, 0);
     if (pendingWorkers > 0 && RustLib.instance.initialized) {

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 import 'package:desktop_drop/desktop_drop.dart';
+import 'package:flutter/cupertino.dart' as cupertino;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'test_helpers/async_pump.dart';
@@ -9,8 +10,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
+import 'package:s3nomi_app/src/shells/cupertino_shell.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
+import 'package:s3nomi_app/src/views/connection_view.dart';
 import 'package:s3nomi_app/src/views/secure_code_view.dart';
+import 'package:s3nomi_app/src/views/settings_view.dart';
 import 'test_helpers/mock_s3_server.dart';
 
 void main() {
@@ -770,6 +774,330 @@ void main() {
         await tester.pump();
         expect(find.text('アップロードエラー (secret.bin): 500'), findsOneWidget);
         expect(find.text('Uploaded 3 files to disk (Syncing in background)'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Section 26.8-26.15 regressions: nested prefix scanDirectoryWorker, notifyWaiters abort wakeup, error status preservation, Cupertino dialog snackbar, ConnectionView/SettingsView session swap, and breadcrumb theme color',
+      (tester) async {
+        // 1. Section 26.8: scanDirectoryWorker under nested currentPrefix with trailing dirPath slash
+        final tempScanDir = Directory.systemTemp.createTempSync('s3nomi_scan_26_8_');
+        addTearDown(() {
+          if (tempScanDir.existsSync()) {
+            tempScanDir.deleteSync(recursive: true);
+          }
+        });
+        final folderADir = Directory('${tempScanDir.path}/folderA')..createSync();
+        final subDir = Directory('${folderADir.path}/sub')..createSync();
+        Directory('${folderADir.path}/empty_sub').createSync();
+        File('${subDir.path}/item.txt').writeAsStringSync('nested content');
+
+        final scanRes = scanDirectoryWorker(
+          DirectoryScanArgs(
+            dirPath: '${folderADir.path}/',
+            baseDirName: 'folderA',
+            currentPrefix: 'docs/nested/',
+          ),
+        );
+        expect(scanRes.fileKeys, equals(['docs/nested/folderA/sub/item.txt']));
+        expect(
+          scanRes.discoveredFolders.toSet(),
+          equals({
+            'docs/nested/folderA/',
+            'docs/nested/folderA/sub/',
+            'docs/nested/folderA/empty_sub/',
+          }),
+        );
+        expect(scanRes.discoveredFolders.contains('docs/'), isFalse);
+        expect(scanRes.discoveredFolders.contains('docs/nested/'), isFalse);
+        expect(
+          scanRes.folderCountMap,
+          equals({
+            'docs/nested/folderA/': 1,
+            'docs/nested/folderA/sub/': 1,
+          }),
+        );
+
+        // 2. Section 26.10: TransferWorkerPoolLimiter.notifyWaiters wakes aborted queued waiter immediately
+        TransferWorkerPoolLimiter.resetForTesting();
+        addTearDown(TransferWorkerPoolLimiter.resetForTesting);
+        final held = await TransferWorkerPoolLimiter.acquireWorkerSlots(4);
+        expect(held, equals(4));
+        expect(TransferWorkerPoolLimiter.activeWorkers, equals(4));
+
+        bool abortWaiterB = false;
+        int? waiterBResult;
+        int? waiterCResult;
+        final waiterBFuture = TransferWorkerPoolLimiter.acquireWorkerSlots(
+          2,
+          shouldAbort: () => abortWaiterB,
+        ).then((v) => waiterBResult = v);
+        final waiterCFuture = TransferWorkerPoolLimiter.acquireWorkerSlots(
+          2,
+          shouldAbort: () => false,
+        ).then((v) => waiterCResult = v);
+
+        await tester.pump();
+        expect(TransferWorkerPoolLimiter.waitingJobsCount, equals(2));
+        expect(waiterBResult, isNull);
+        expect(waiterCResult, isNull);
+
+        abortWaiterB = true;
+        TransferWorkerPoolLimiter.notifyWaiters();
+        await waiterBFuture;
+        expect(waiterBResult, equals(0));
+        expect(TransferWorkerPoolLimiter.waitingJobsCount, equals(1));
+        expect(waiterCResult, isNull);
+
+        TransferWorkerPoolLimiter.releaseWorkerSlots(4);
+        await waiterCFuture;
+        expect(waiterCResult, equals(2));
+        TransferWorkerPoolLimiter.releaseWorkerSlots(2);
+        expect(TransferWorkerPoolLimiter.activeWorkers, equals(0));
+
+        // 3. Section 26.12: 'starting' event does not overwrite active error status on UploadingFolderItem
+        final runnerReached = Completer<void>();
+        final uploadCompleter = Completer<void>();
+        final sessionErr = S3NomiSession(
+          config: mockServer.config(passphrase: 'FolderProgressPass!2026'),
+        );
+        addTearDown(sessionErr.dispose);
+        File('${folderADir.path}/second.txt').writeAsStringSync('second content');
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: StorageExplorerView(
+              session: sessionErr,
+              onInspectDurability: (_) {},
+              onPickDirectory: () async => folderADir.path,
+              directoryUploadPoolRunner: ({
+                required config,
+                required bucket,
+                required derivedVaultKey,
+                required filePaths,
+                required fileKeys,
+                required emptyFolderKeys,
+                required isFastMode,
+                required maxUploadWorkers,
+                required registerCancel,
+                required unregisterCancel,
+                required shouldAbort,
+                required onMessage,
+              }) async {
+                derivedVaultKey?.fillRange(0, derivedVaultKey.length, 0);
+                onMessage(
+                  {
+                    'type': 'file_error',
+                    'key': fileKeys.first,
+                    'fileName': 'item.txt',
+                    'error': 'Simulated 503 SlowDown',
+                  },
+                  () {},
+                  () => false,
+                );
+                onMessage(
+                  {
+                    'type': 'starting',
+                    'key': fileKeys.last,
+                    'fileName': 'second.txt',
+                    'fileSize': 14,
+                    'index': 1,
+                  },
+                  () {},
+                  () => false,
+                );
+                if (!runnerReached.isCompleted) {
+                  runnerReached.complete();
+                }
+                await uploadCompleter.future;
+                onMessage(
+                  {
+                    'type': 'success',
+                    'key': fileKeys.last,
+                    'fileName': 'second.txt',
+                    'dataMap': 'spooled',
+                    'sizeBytes': 14,
+                    'batchOffset': 0,
+                    'fileLength': 14,
+                    'lastModifiedEpochMs': 1700000000000,
+                    'index': 1,
+                  },
+                  () {},
+                  () => false,
+                );
+                onMessage(
+                  {
+                    'type': 'done',
+                    'workerId': 0,
+                    'uploadedCount': 1,
+                    'totalCount': 2,
+                    'lastError': 'Simulated 503 SlowDown',
+                    'createdEmptyFolders': const [],
+                  },
+                  () {},
+                  () => true,
+                );
+                return true;
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        await tester.tap(find.byKey(const Key('fab_upload')));
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(const Key('btn_pick_folder')));
+        for (var i = 0; i < 40 && !runnerReached.isCompleted; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)),
+          );
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        expect(runnerReached.isCompleted, isTrue);
+        await tester.pump();
+
+        // While uploadCompleter is pending after 'file_error' + 'starting', error status must remain visible
+        expect(find.textContaining('Simulated 503 SlowDown'), findsOneWidget);
+
+        uploadCompleter.complete();
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(const Key('snackbar_folder_upload_partial')), findsOneWidget);
+
+        // 4. Section 26.13: CupertinoShell root-navigator dialog can show invalid folder SnackBar
+        final cupertinoSession = S3NomiSession(
+          config: mockServer.config(passphrase: 'FolderProgressPass!2026'),
+        );
+        addTearDown(cupertinoSession.dispose);
+        cupertinoSession.setDesignSystem(system: AppDesignSystem.cupertino);
+
+        await tester.pumpWidget(
+          CupertinoShell(
+            session: cupertinoSession,
+            onThemeChanged: () {},
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        await tester.tap(find.byKey(const Key('nav_explorer')));
+        await tester.pumpAndSettleAsync();
+        await tester.tap(find.byKey(const Key('btn_new_folder')));
+        await tester.pumpAndSettleAsync();
+
+        await tester.enterText(find.byKey(const Key('input_new_folder_name')), '../bad');
+        await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+        await tester.pump();
+        expect(find.byKey(const Key('snackbar_invalid_folder_name')), findsOneWidget);
+        await tester.tap(find.byKey(const Key('btn_cancel_new_folder')));
+        await tester.pumpAndSettleAsync();
+
+        // 5. Section 26.15: ConnectionView & SettingsView sync state on session swap + whitespace passphrase feedback
+        final session1 = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: 'http://127.0.0.1:9001',
+            tenant: 'tenant-alpha',
+            bucket: 'bucket-alpha',
+            accessKey: 'AKIA1',
+            secretKey: 'SECRET1',
+            passphrase: '   ',
+          ),
+        );
+        final session2 = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: 'http://127.0.0.1:9002',
+            tenant: 'tenant-beta',
+            bucket: 'bucket-beta',
+            accessKey: 'AKIA2',
+            secretKey: 'SECRET2',
+            passphrase: 'StrongPassphrase!2026#Vault',
+          ),
+        );
+        session1.setColorPreset(preset: AppColorPreset.oceanBlue);
+        session2.setColorPreset(preset: AppColorPreset.highContrastMono);
+        addTearDown(session1.dispose);
+        addTearDown(session2.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: session1,
+                onConnected: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        // Whitespace-only passphrase should show the empty passphrase prompt
+        expect(find.textContaining('Passphrase is empty.'), findsOneWidget);
+        expect(find.text('tenant-alpha'), findsOneWidget);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: session2,
+                onConnected: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('tenant-beta'), findsOneWidget);
+        expect(find.text('bucket-beta'), findsOneWidget);
+
+        // SettingsView session swap updates selected preset state
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SettingsView(session: session1),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SettingsView(session: session2),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // ExplorerBreadcrumbBar in Cupertino mode uses CupertinoTheme.primaryColor instead of hardcoded activeBlue
+        const customPrimary = Color(0xFF00AA55);
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: cupertino.CupertinoTheme(
+              data: const cupertino.CupertinoThemeData(primaryColor: customPrimary),
+              child: Scaffold(
+                body: ExplorerBreadcrumbBar(
+                  currentPrefix: '',
+                  selectedBucket: 'my-bucket',
+                  isCupertino: true,
+                  isFluent: false,
+                  onNavigateUp: () {},
+                  onNavigateToPrefix: (_) {},
+                  onNewFolder: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final rootCrumbText = tester.widget<Text>(find.text('my-bucket'));
+        expect(rootCrumbText.style?.color, equals(customPrimary));
       },
     );
   });

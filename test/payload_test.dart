@@ -1130,6 +1130,19 @@ void main() {
             '[{"key":"///shared_dir/sub/file name.bin  ","size":48,"etag":"\\"etag-m\\"","datamap":"{\\"chunks\\":[\\"c_shared\\"]}","batch_offset":32,"file_length":48}]',
           );
           await req.response.close();
+        } else if (req.method == 'GET' && key.isEmpty && req.uri.queryParameters['list-type'] == '2') {
+          final prefix = req.uri.queryParameters['prefix'] ?? '';
+          final matchingKeys = stored.keys.where((k) => k.startsWith(prefix)).toList();
+          final contentsXml = matchingKeys
+              .map((k) => '<Contents><Key>$k</Key><Size>${stored[k]!.length}</Size></Contents>')
+              .join();
+          req.response.statusCode = 200;
+          req.response.headers.contentType = ContentType('application', 'xml');
+          req.response.write(
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<ListBucketResult><IsTruncated>false</IsTruncated>$contentsXml</ListBucketResult>',
+          );
+          await req.response.close();
         } else if (req.method == 'GET') {
           final bytes = stored[key];
           if (bytes == null) {

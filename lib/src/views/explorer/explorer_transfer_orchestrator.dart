@@ -398,12 +398,16 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
     validateObjectKey(key: targetKey);
     if (kIsWeb) {
       final rawBytes = readLocalFileBytesSync(filePath);
-      return await _uploadBytes(
-        targetKey,
-        rawBytes,
-        isSync: isSync,
-        bucket: bucket,
-      );
+      try {
+        return await _uploadBytes(
+          targetKey,
+          rawBytes,
+          isSync: isSync,
+          bucket: bucket,
+        );
+      } finally {
+        rawBytes.fillRange(0, rawBytes.length, 0);
+      }
     }
     if (isSync != null) {
       return await widget.session.uploadFileFromPathMode(
@@ -424,6 +428,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
     String dirPath,
     String baseDirName, {
     String? bucket,
+    String? prefix,
   }) async {
     if (!localDirectoryExistsSync(dirPath)) {
       return (uploadedCount: 0, errorCount: 0);
@@ -434,14 +439,19 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       );
     }
 
-    final initialPrefix = _currentPrefix;
+    var initialPrefix = (prefix ?? _currentPrefix).replaceAll(r'\', '/');
+    while (initialPrefix.startsWith('/')) {
+      initialPrefix = initialPrefix.substring(1);
+    }
+    if (initialPrefix.isNotEmpty && !initialPrefix.endsWith('/')) {
+      initialPrefix = '$initialPrefix/';
+    }
     final rootFolderKey = '$initialPrefix$baseDirName/';
     final initialBucket = bucket ?? widget.session.currentBucket();
+    final initialBucketGen = _bucketSwitchGeneration;
 
     // Prevent concurrent duplicate or overlapping parent/child folder uploads, downloads, or deletes.
-    if (_hasOverlappingUpload(rootFolderKey) ||
-        _hasOverlappingDownload(rootFolderKey) ||
-        _hasOverlappingDelete(rootFolderKey)) {
+    if (_hasAnyOverlappingFolderTransfer(rootFolderKey)) {
       return (uploadedCount: 0, errorCount: 0);
     }
 
@@ -482,9 +492,12 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           }
         }
       } finally {
-        _scanningFolders.remove(rootFolderKey);
-        if (mounted) {
-          _updateExplorerState(() {});
+        if (_bucketSwitchGeneration == initialBucketGen &&
+            widget.session.currentBucket() == initialBucket) {
+          _scanningFolders.remove(rootFolderKey);
+          if (mounted) {
+            _updateExplorerState(() {});
+          }
         }
       }
 
@@ -500,6 +513,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       final emptyFolderKeys = <String>[];
       final nonZeroFolders = <String>[];
       for (final folderKey in discoveredFolders) {
+        if (!folderKey.startsWith(rootFolderKey)) continue;
         final totalCount = folderCountMap[folderKey] ?? 0;
         if (totalCount == 0) {
           emptyFolderKeys.add(folderKey);
@@ -545,6 +559,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         final foldersToCreate = <String>{rootFolderKey, ...emptyFolderKeys}.toList()
           ..sort();
         int createdFolders = 0;
+        int folderErrorCount = 0;
         Object? folderCreateError;
         for (final folderKey in foldersToCreate) {
           if (!mounted || widget.session.currentBucket() != initialBucket) break;
@@ -558,13 +573,42 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             }
           } catch (e) {
             folderCreateError = e;
+            folderErrorCount++;
           }
         }
         _loadStateFromRust(syncGateway: false);
         if (createdFolders == 0 && folderCreateError != null) {
           throw Exception('Folder upload failed: $folderCreateError');
         }
-        return (uploadedCount: createdFolders, errorCount: 0);
+        if (mounted &&
+            widget.session.currentBucket() == initialBucket &&
+            folderErrorCount > 0) {
+          final l10n = context.l10n;
+          final messenger = ScaffoldMessenger.of(context);
+          messenger.hideCurrentSnackBar();
+          messenger.showSnackBar(
+            SnackBar(
+              key: const Key('snackbar_folder_upload_partial'),
+              duration: const Duration(seconds: 45),
+              backgroundColor: Colors.amber.shade900,
+              content: SelectableText(
+                l10n.partialFolderUploadWarningSnackbar(
+                  createdFolders,
+                  foldersToCreate.length,
+                  folderErrorCount,
+                  '$folderCreateError',
+                ),
+                style: const TextStyle(color: Colors.white),
+              ),
+              action: SnackBarAction(
+                label: l10n.dismissUpper,
+                textColor: Colors.white,
+                onPressed: () => messenger.hideCurrentSnackBar(),
+              ),
+            ),
+          );
+        }
+        return (uploadedCount: createdFolders, errorCount: folderErrorCount);
       }
 
       // Immediately register active folders in UI before file uploads begin
@@ -579,12 +623,13 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       int consecutiveErrors = 0;
       int lastUiUpdateMs = 0;
       int lastRustSyncMs = 0;
+      final uploadedFileKeys = <String>{};
 
       void updateFolderProgress(String fileKey, String datamap) {
         if (datamap == 'spooled') {
           spooledCount++;
         }
-        int updateSlash = fileKey.indexOf('/');
+        int updateSlash = fileKey.indexOf('/', initialPrefix.length);
         while (updateSlash != -1) {
           final prefix = fileKey.substring(0, updateSlash + 1);
           final item = folderItemMap[prefix];
@@ -614,7 +659,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       }
 
       void updateFolderStatus(String fileKey, String status, {bool isError = false}) {
-        int statusSlash = fileKey.indexOf('/');
+        int statusSlash = fileKey.indexOf('/', initialPrefix.length);
         while (statusSlash != -1) {
           final prefix = fileKey.substring(0, statusSlash + 1);
           final item = folderItemMap[prefix];
@@ -648,8 +693,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           batchOffset: BigInt.from(msg['batchOffset'] as int),
           fileLength: BigInt.from(msg['fileLength'] as int),
         );
-        uploadedCount++;
-        updateFolderProgress(fileKey, datamap);
+        if (uploadedFileKeys.add(fileKey)) {
+          uploadedCount++;
+          updateFolderProgress(fileKey, datamap);
+        }
         return meta;
       }
 
@@ -750,18 +797,20 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                   final fileName = msg['fileName'] as String;
                   final fileSize = msg['fileSize'] as int? ?? 0;
                   final sizeStr = fileSize > 0 ? ' (${formatBytes(bytes: BigInt.from(fileSize))})' : '';
-                  int statusSlash = fileKey.indexOf('/');
+                  int statusSlash = fileKey.indexOf('/', initialPrefix.length);
                   while (statusSlash != -1) {
                     final prefix = fileKey.substring(0, statusSlash + 1);
                     final item = folderItemMap[prefix];
                     if (item != null) {
                       final l10n = mounted ? context.l10n : uploadL10n;
                       item.currentFileName = '$fileName$sizeStr';
-                      item.status = l10n.uploadingFolderFileProgress(
-                        '$fileName$sizeStr',
-                        item.completedFiles,
-                        item.totalFiles,
-                      );
+                      if (!item.isErrorStatus) {
+                        item.status = l10n.uploadingFolderFileProgress(
+                          '$fileName$sizeStr',
+                          item.completedFiles,
+                          item.totalFiles,
+                        );
+                      }
                     }
                     statusSlash = fileKey.indexOf('/', statusSlash + 1);
                   }
@@ -853,22 +902,25 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             if (!mounted || widget.session.currentBucket() != initialBucket) break;
             final filePath = filePaths[i];
             final fileKey = fileKeys[i];
+            if (uploadedFileKeys.contains(fileKey)) continue;
             final fileName = fileKey.substring(fileKey.lastIndexOf('/') + 1);
             final int fileSize = localFileLengthSync(filePath);
             final sizeStr = fileSize > 0 ? ' (${formatBytes(bytes: BigInt.from(fileSize))})' : '';
 
-            int statusSlash = fileKey.indexOf('/');
+            int statusSlash = fileKey.indexOf('/', initialPrefix.length);
             while (statusSlash != -1) {
               final prefix = fileKey.substring(0, statusSlash + 1);
               final item = folderItemMap[prefix];
               if (item != null) {
                 final l10n = mounted ? context.l10n : uploadL10n;
                 item.currentFileName = '$fileName$sizeStr';
-                item.status = l10n.uploadingFolderFileProgress(
-                  '$fileName$sizeStr',
-                  item.completedFiles,
-                  item.totalFiles,
-                );
+                if (!item.isErrorStatus) {
+                  item.status = l10n.uploadingFolderFileProgress(
+                    '$fileName$sizeStr',
+                    item.completedFiles,
+                    item.totalFiles,
+                  );
+                }
               }
               statusSlash = fileKey.indexOf('/', statusSlash + 1);
             }
@@ -884,6 +936,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                 bucket: initialBucket,
               );
               if (!mounted || widget.session.currentBucket() != initialBucket) break;
+              uploadedFileKeys.add(fileKey);
               uploadedCount++;
               consecutiveErrors = 0;
 
@@ -1006,8 +1059,11 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
 
       return (uploadedCount: uploadedCount, errorCount: errorCount);
     } finally {
-      _scanningFolders.remove(rootFolderKey);
-      _activeUploadRootPrefixes.remove(rootFolderKey);
+      if (_bucketSwitchGeneration == initialBucketGen &&
+          widget.session.currentBucket() == initialBucket) {
+        _scanningFolders.remove(rootFolderKey);
+        _activeUploadRootPrefixes.remove(rootFolderKey);
+      }
     }
   }
 
@@ -1031,13 +1087,17 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           );
         } else {
           final bytes = await file.xFile.readAsBytes();
-          if (!mounted || widget.session.currentBucket() != initialBucket) break;
-          await _uploadBytes(
-            targetKey,
-            bytes,
-            isSync: !_fastMode,
-            bucket: initialBucket,
-          );
+          try {
+            if (!mounted || widget.session.currentBucket() != initialBucket) break;
+            await _uploadBytes(
+              targetKey,
+              bytes,
+              isSync: !_fastMode,
+              bucket: initialBucket,
+            );
+          } finally {
+            bytes.fillRange(0, bytes.length, 0);
+          }
         }
         count++;
         _loadStateFromRust(syncGateway: false);
@@ -1098,6 +1158,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         selectedDirectory,
         baseDirName,
         bucket: initialBucket,
+        prefix: initialPrefix,
       );
       final count = result.uploadedCount;
 
@@ -1340,13 +1401,12 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
   Future<void> _downloadObject(String key) async {
     final cleanKey = key.replaceAll(RegExp(r'^/+'), '');
     if (cleanKey.isEmpty) return;
-    if (_inFlightObjectDownloadKeys.contains(cleanKey) ||
-        _inFlightObjectDeleteKeys.contains(cleanKey) ||
-        _deletingFolders.any((d) => doesKeyFallUnderPrefix(cleanKey, d.key))) {
+    if (_hasAnyActiveObjectTransfer(cleanKey)) {
       return;
     }
     _inFlightObjectDownloadKeys.add(cleanKey);
     final initialBucket = widget.session.currentBucket();
+    final initialBucketGen = _bucketSwitchGeneration;
     try {
       final String savedPath;
       if (kIsWeb) {
@@ -1402,7 +1462,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         AppAccessibility.announce(context, l10n.downloadFailedForObjectAnnouncement(key, '$e'));
       }
     } finally {
-      _inFlightObjectDownloadKeys.remove(cleanKey);
+      if (_bucketSwitchGeneration == initialBucketGen &&
+          widget.session.currentBucket() == initialBucket) {
+        _inFlightObjectDownloadKeys.remove(cleanKey);
+      }
     }
   }
 
@@ -1410,11 +1473,13 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
     final cleanPrefix = folderPrefix.replaceAll(RegExp(r'^/+'), '');
     final normalizedPrefix = cleanPrefix.endsWith('/') ? cleanPrefix : '$cleanPrefix/';
     final initialBucket = widget.session.currentBucket();
+    final initialBucketGen = _bucketSwitchGeneration;
 
     // Prevent concurrent duplicate or overlapping parent/child folder transfers.
     if (_hasOverlappingDownload(normalizedPrefix) ||
         _hasOverlappingDelete(normalizedPrefix) ||
-        _hasOverlappingUpload(normalizedPrefix)) {
+        _hasOverlappingUpload(normalizedPrefix) ||
+        _inFlightObjectDeleteKeys.any((k) => doesKeyFallUnderPrefix(k, normalizedPrefix))) {
       return;
     }
     _inFlightDownloadKeys.add(normalizedPrefix);
@@ -1532,6 +1597,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         if (isDownloadCancelled) return;
         isDownloadCancelled = true;
         downloadItem?.timer?.cancel();
+        TransferWorkerPoolLimiter.notifyWaiters();
         widget.session.cancelActiveTransfers();
       };
       _activeTransferCancels.add(cancelDownload);
@@ -1777,22 +1843,22 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       if (reservedTargetDir != null) {
         _reservedDownloadTargetDirs.remove(reservedTargetDir);
       }
-      _inFlightDownloadKeys.remove(normalizedPrefix);
+      if (_bucketSwitchGeneration == initialBucketGen &&
+          widget.session.currentBucket() == initialBucket) {
+        _inFlightDownloadKeys.remove(normalizedPrefix);
+      }
     }
   }
 
   Future<void> _deleteObject(String objectKey, {String? bucket}) async {
     final cleanKey = objectKey.replaceAll(RegExp(r'^/+'), '');
     if (cleanKey.trim().isEmpty) return;
-    if (_inFlightObjectDeleteKeys.contains(cleanKey) ||
-        _inFlightObjectDownloadKeys.contains(cleanKey) ||
-        _deletingFolders.any((d) => doesKeyFallUnderPrefix(cleanKey, d.key)) ||
-        _downloadingFolders.any((d) => doesKeyFallUnderPrefix(cleanKey, d.key)) ||
-        _inFlightDownloadKeys.any((k) => doesKeyFallUnderPrefix(cleanKey, k))) {
+    if (_hasAnyActiveObjectTransfer(cleanKey)) {
       return;
     }
     _inFlightObjectDeleteKeys.add(cleanKey);
     final targetBucket = bucket ?? widget.session.currentBucket();
+    final initialBucketGen = _bucketSwitchGeneration;
     try {
       final deleted = await widget.session.removeObject(
         key: objectKey,
@@ -1845,7 +1911,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         );
       }
     } finally {
-      _inFlightObjectDeleteKeys.remove(cleanKey);
+      if (_bucketSwitchGeneration == initialBucketGen &&
+          widget.session.currentBucket() == targetBucket) {
+        _inFlightObjectDeleteKeys.remove(cleanKey);
+      }
     }
   }
 }

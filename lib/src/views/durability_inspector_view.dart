@@ -130,7 +130,7 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                               tapTargetSize: MaterialTapTargetSize.padded,
                               minimumSize: const Size(48, 48),
                             ),
-                            onPressed: _handleBack,
+                            onPressed: () => _handleBack(announce: true),
                             icon: const Icon(Icons.folder_open),
                             label: Text(l10n.returnToStorageExplorerButton),
                           ),

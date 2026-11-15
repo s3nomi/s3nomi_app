@@ -292,6 +292,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         nextTargetBucket,
       );
       if (_isS3ObjectPreview) {
+        _activePaneIndex = 0;
         final nextPath = widget.initialFilePath!.replaceAll(RegExp(r'^/+'), '');
         if (nextPath != _selectedFilePath ||
             nextTargetBucket != _s3PreviewBucket ||
@@ -396,8 +397,10 @@ class _SecureCodeViewState extends State<SecureCodeView> {
 
   void _renderAllPanes() {
     _renderCurrentViewport(newOffset: _lineOffset, size: _lastSize);
-    for (var i = 0; i < _extraPanes.length; i++) {
-      _renderExtraPane(i, size: _extraPanes[i].lastSize);
+    if (!_isS3ObjectPreview) {
+      for (var i = 0; i < _extraPanes.length; i++) {
+        _renderExtraPane(i, size: _extraPanes[i].lastSize);
+      }
     }
   }
 
@@ -620,10 +623,17 @@ class _SecureCodeViewState extends State<SecureCodeView> {
 
     try {
       while (true) {
+        if (nextSize == null && _lastSize == null) {
+          await Future<void>.value();
+          if (!mounted || requestId != _renderSeq) {
+            return;
+          }
+        }
         final currentOffset = nextOffset ?? _lineOffset;
         if (nextSize != null) _lastSize = nextSize;
         final width = (nextSize?.width ?? _lastSize?.width ?? 960).toInt().clamp(160, 3840);
         final height = (nextSize?.height ?? _lastSize?.height ?? 700).toInt().clamp(160, 2160);
+        _lastSize ??= Size(width.toDouble(), height.toDouble());
 
         final activePreset = nextPreset ?? _lastPreset ?? widget.session.getColorPreset();
         final activeIsDark = nextIsDark ?? _lastIsDark ?? true;
@@ -774,6 +784,15 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         if (!mounted || extraIndex >= _extraPanes.length || !identical(_extraPanes[extraIndex], pane)) {
           return;
         }
+        if (nextSize == null && pane.lastSize == null) {
+          await Future<void>.value();
+          if (!mounted ||
+              requestId != pane.renderSeq ||
+              extraIndex >= _extraPanes.length ||
+              !identical(_extraPanes[extraIndex], pane)) {
+            return;
+          }
+        }
         final currentOffset = nextOffset ?? pane.lineOffset;
         if (nextSize != null) pane.lastSize = nextSize;
         final width = (nextSize?.width ?? pane.lastSize?.width ?? _lastSize?.width ?? 480)
@@ -782,6 +801,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         final height = (nextSize?.height ?? pane.lastSize?.height ?? _lastSize?.height ?? 700)
             .toInt()
             .clamp(160, 2160);
+        pane.lastSize ??= Size(width.toDouble(), height.toDouble());
 
         final activePreset = nextPreset ?? _lastPreset ?? widget.session.getColorPreset();
         final activeIsDark = nextIsDark ?? _lastIsDark ?? true;
@@ -1260,10 +1280,12 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                 final sizeChanged = _lastSize != null &&
                     ((viewportSize.width - _lastSize!.width).abs() >= 4 ||
                         (viewportSize.height - _lastSize!.height).abs() >= 4);
-                _lastSize = viewportSize;
+                _lastSize ??= viewportSize;
 
                 // Auto-trigger initial or resized render if size changed significantly
-                if ((_currentFrame == null || sizeChanged) && !_isLoading && _errorMessage == null) {
+                if (((_currentFrame == null && !_isLoading) || sizeChanged) &&
+                    _errorMessage == null) {
+                  _lastSize = viewportSize;
                   WidgetsBinding.instance.addPostFrameCallback((_) {
                     if (mounted) {
                       _renderCurrentViewport(size: viewportSize);
@@ -1660,10 +1682,10 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                     final sizeChanged = _lastSize != null &&
                         ((paneSize.width - _lastSize!.width).abs() >= 4 ||
                             (paneSize.height - _lastSize!.height).abs() >= 4);
-                    _lastSize = paneSize;
-                    if ((_currentFrame == null || sizeChanged) &&
-                        !_isLoading &&
+                    _lastSize ??= paneSize;
+                    if (((_currentFrame == null && !_isLoading) || sizeChanged) &&
                         _errorMessage == null) {
+                      _lastSize = paneSize;
                       WidgetsBinding.instance.addPostFrameCallback((_) {
                         if (mounted) {
                           _renderCurrentViewport(size: paneSize);
@@ -1841,11 +1863,11 @@ class _SecureCodeViewState extends State<SecureCodeView> {
               final sizeChanged = pane.lastSize != null &&
                   ((paneSize.width - pane.lastSize!.width).abs() >= 4 ||
                       (paneSize.height - pane.lastSize!.height).abs() >= 4);
-              pane.lastSize = paneSize;
+              pane.lastSize ??= paneSize;
 
-              if ((pane.currentFrame == null || sizeChanged) &&
-                  !pane.isLoading &&
+              if (((pane.currentFrame == null && !pane.isLoading) || sizeChanged) &&
                   pane.errorMessage == null) {
+                pane.lastSize = paneSize;
                 WidgetsBinding.instance.addPostFrameCallback((_) {
                   if (mounted && extraIndex < _extraPanes.length) {
                     _renderExtraPane(extraIndex, size: paneSize);

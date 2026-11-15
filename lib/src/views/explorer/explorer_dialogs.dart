@@ -222,15 +222,15 @@ Future<void> showExplorerNewFolderDialog({
         validateObjectKey(key: raw);
         validateObjectKey(key: fullPath);
       } catch (e) {
-        if (dialogCtx.mounted) {
-          ScaffoldMessenger.maybeOf(dialogCtx)?.showSnackBar(
-            SnackBar(
-              key: const Key('snackbar_invalid_folder_name'),
-              content: Text(l10n.invalidFolderNameSnackbar('$e')),
-              backgroundColor: Colors.red,
-            ),
-          );
-        }
+        final messenger = (dialogCtx.mounted ? ScaffoldMessenger.maybeOf(dialogCtx) : null) ??
+            (context.mounted ? ScaffoldMessenger.maybeOf(context) : null);
+        messenger?.showSnackBar(
+          SnackBar(
+            key: const Key('snackbar_invalid_folder_name'),
+            content: Text(l10n.invalidFolderNameSnackbar('$e')),
+            backgroundColor: Colors.red,
+          ),
+        );
         inputFocusNode.requestFocus();
         return;
       }

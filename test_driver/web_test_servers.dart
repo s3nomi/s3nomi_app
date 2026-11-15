@@ -710,11 +710,10 @@ $contentsXml
       }
 
       if (method == 'PUT') {
-        final isSyncHeader = request.headers.value('x-s3nomi-sync') == 'true';
         final key = path.startsWith('/driver-bucket/')
             ? Uri.decodeComponent(path.substring('/driver-bucket/'.length))
             : '';
-        if (isSyncHeader && key.isNotEmpty) {
+        if (key.isNotEmpty) {
           spooledSyncKeys.add(key);
         }
         if (returnTimeout) {

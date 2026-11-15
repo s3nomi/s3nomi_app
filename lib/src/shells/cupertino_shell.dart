@@ -64,191 +64,194 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
           theme: cupertinoTheme,
           builder: (appCtx, child) => Theme(
             data: materialTheme,
-            child: child ?? const SizedBox.shrink(),
+            child: ScaffoldMessenger(
+              child: child ?? const SizedBox.shrink(),
+            ),
           ),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
-          home: ScaffoldMessenger(
-            child: LayoutBuilder(
-              builder: (homeContext, constraints) {
-                final l10n = homeContext.l10n;
-                final screenWidth = constraints.maxWidth.isFinite
-                    ? constraints.maxWidth
-                    : MediaQuery.of(homeContext).size.width;
-                final screenMode = widget.session.resolveScreenLayout(widthDp: screenWidth);
-                final isDesktop = screenMode == AppScreenMode.desktopTablet;
-                final bodyContent = Scaffold(
-                  backgroundColor: CupertinoColors.transparent,
-                  body: Material(
-                    type: MaterialType.transparency,
-                    child: buildShellIndexedStack(),
-                  ),
-                );
+          home: LayoutBuilder(
+            builder: (homeContext, constraints) {
+              final l10n = homeContext.l10n;
+              final screenWidth = constraints.maxWidth.isFinite
+                  ? constraints.maxWidth
+                  : MediaQuery.of(homeContext).size.width;
+              final screenMode = widget.session.resolveScreenLayout(widthDp: screenWidth);
+              final isDesktop = screenMode == AppScreenMode.desktopTablet;
+              final bodyContent = Scaffold(
+                backgroundColor: CupertinoColors.transparent,
+                body: Material(
+                  type: MaterialType.transparency,
+                  child: buildShellIndexedStack(),
+                ),
+              );
 
-                return CupertinoPageScaffold(
-                  navigationBar: CupertinoNavigationBar(
-                    middle: Semantics(
-                      header: true,
-                      child: LayoutBuilder(
-                        builder: (middleCtx, middleConstraints) {
-                          final availWidth = middleConstraints.maxWidth.isFinite
-                              ? middleConstraints.maxWidth
-                              : screenWidth;
-                          return Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const S3nomiSnakeIcon(key: Key('appbar_snake_icon'), size: 24),
-                              SizedBox(width: isDesktop ? 8 : 4),
-                              Flexible(
-                                child: Text(
-                                  l10n.appBarTitle,
-                                  overflow: TextOverflow.ellipsis,
-                                  maxLines: 1,
-                                ),
-                              ),
-                              SizedBox(width: isDesktop ? 12 : 4),
-                              Flexible(
-                                flex: 0,
-                                child: _buildBucketPicker(homeContext, availWidth),
-                              ),
-                            ],
-                          );
-                        },
-                      ),
-                    ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (isShellGatewayActive) ...[
-                          Semantics(
-                            label: l10n.devnetStatusSemantic,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: CupertinoColors.activeGreen.withAlpha(30),
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(
-                                  color: brightness == Brightness.dark
-                                      ? const Color(0xFF69F0AE)
-                                      : const Color(0xFF1B5E20),
-                                ),
-                              ),
+              return CupertinoPageScaffold(
+                navigationBar: CupertinoNavigationBar(
+                  middle: Semantics(
+                    header: true,
+                    child: LayoutBuilder(
+                      builder: (middleCtx, middleConstraints) {
+                        final availWidth = middleConstraints.maxWidth.isFinite
+                            ? middleConstraints.maxWidth
+                            : screenWidth;
+                        return Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const S3nomiSnakeIcon(key: Key('appbar_snake_icon'), size: 24),
+                            SizedBox(width: isDesktop ? 8 : 4),
+                            Flexible(
                               child: Text(
-                                l10n.devnetActiveShortBadge,
-                                style: TextStyle(
-                                  color: brightness == Brightness.dark
-                                      ? const Color(0xFF69F0AE)
-                                      : const Color(0xFF1B5E20),
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                ),
+                                l10n.appBarTitle,
+                                overflow: TextOverflow.ellipsis,
+                                maxLines: 1,
                               ),
                             ),
-                          ),
-                          const SizedBox(width: 6),
-                        ],
+                            SizedBox(width: isDesktop ? 12 : 4),
+                            Flexible(
+                              flex: 0,
+                              child: _buildBucketPicker(homeContext, availWidth),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (isShellGatewayActive) ...[
                         Semantics(
-                          button: true,
-                          label: l10n.settingsTooltip,
-                          child: Tooltip(
-                            message: l10n.settingsTooltip,
-                            child: Focus(
-                              skipTraversal: true,
-                              child: CupertinoButton(
-                                key: const Key('open_settings_button'),
-                                focusNode: settingsButtonFocusNode,
-                                padding: EdgeInsets.zero,
-                                minimumSize: const Size(48, 48),
-                                onPressed: () => _openSettings(homeContext),
-                                child: const Icon(CupertinoIcons.settings, size: 22),
+                          label: l10n.devnetStatusSemantic,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: CupertinoColors.activeGreen.withAlpha(30),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: brightness == Brightness.dark
+                                    ? const Color(0xFF69F0AE)
+                                    : const Color(0xFF1B5E20),
+                              ),
+                            ),
+                            child: Text(
+                              l10n.devnetActiveShortBadge,
+                              style: TextStyle(
+                                color: brightness == Brightness.dark
+                                    ? const Color(0xFF69F0AE)
+                                    : const Color(0xFF1B5E20),
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
                               ),
                             ),
                           ),
                         ),
+                        const SizedBox(width: 6),
                       ],
-                    ),
+                      Semantics(
+                        button: true,
+                        label: l10n.settingsTooltip,
+                        child: Tooltip(
+                          message: l10n.settingsTooltip,
+                          child: Focus(
+                            skipTraversal: true,
+                            child: CupertinoButton(
+                              key: const Key('open_settings_button'),
+                              focusNode: settingsButtonFocusNode,
+                              padding: EdgeInsets.zero,
+                              minimumSize: const Size(48, 48),
+                              onPressed: () => _openSettings(homeContext),
+                              child: const Icon(CupertinoIcons.settings, size: 22),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                  child: SafeArea(
-                    child: isDesktop
-                        ? Row(
-                            children: [
-                              Semantics(
-                                container: true,
-                                label: l10n.desktopNavRailSemantic,
-                                child: Container(
-                                  width: 100,
-                                  decoration: BoxDecoration(
-                                    border: Border(
-                                      right: BorderSide(
-                                        color: CupertinoColors.separator.resolveFrom(homeContext),
-                                        width: 1,
-                                      ),
+                ),
+                child: SafeArea(
+                  child: isDesktop
+                      ? Row(
+                          children: [
+                            Semantics(
+                              container: true,
+                              label: l10n.desktopNavRailSemantic,
+                              child: Container(
+                                width: 100,
+                                decoration: BoxDecoration(
+                                  border: Border(
+                                    right: BorderSide(
+                                      color: CupertinoColors.separator.resolveFrom(homeContext),
+                                      width: 1,
                                     ),
                                   ),
-                                  child: Column(
-                                    children: [
-                                      const SizedBox(height: 16),
-                                      _buildSidebarItem(
-                                        key: const Key('nav_connection'),
-                                        icon: CupertinoIcons.lock,
-                                        label: l10n.navVaultShort,
-                                        isSelected: activeNavIndex == 0,
-                                        onTap: () => onShellNavigationSelect(homeContext, 0),
-                                      ),
-                                      const SizedBox(height: 12),
-                                      _buildSidebarItem(
-                                        key: const Key('nav_explorer'),
-                                        icon: CupertinoIcons.folder,
-                                        label: l10n.navStorageShort,
-                                        isSelected: activeNavIndex == 1,
-                                        onTap: () => onShellNavigationSelect(homeContext, 1),
-                                      ),
-                                      const SizedBox(height: 12),
-                                      _buildSidebarItem(
-                                        key: const Key('nav_code_vault'),
-                                        icon: CupertinoIcons.shield,
-                                        label: l10n.navCodeVault,
-                                        isSelected: activeNavIndex == 2,
-                                        onTap: () => onShellNavigationSelect(homeContext, 2),
-                                      ),
-                                    ],
-                                  ),
+                                ),
+                                child: Column(
+                                  children: [
+                                    const SizedBox(height: 16),
+                                    _buildSidebarItem(
+                                      context: homeContext,
+                                      key: const Key('nav_connection'),
+                                      icon: CupertinoIcons.lock,
+                                      label: l10n.navVaultShort,
+                                      isSelected: activeNavIndex == 0,
+                                      onTap: () => onShellNavigationSelect(homeContext, 0),
+                                    ),
+                                    const SizedBox(height: 12),
+                                    _buildSidebarItem(
+                                      context: homeContext,
+                                      key: const Key('nav_explorer'),
+                                      icon: CupertinoIcons.folder,
+                                      label: l10n.navStorageShort,
+                                      isSelected: activeNavIndex == 1,
+                                      onTap: () => onShellNavigationSelect(homeContext, 1),
+                                    ),
+                                    const SizedBox(height: 12),
+                                    _buildSidebarItem(
+                                      context: homeContext,
+                                      key: const Key('nav_code_vault'),
+                                      icon: CupertinoIcons.shield,
+                                      label: l10n.navCodeVault,
+                                      isSelected: activeNavIndex == 2,
+                                      onTap: () => onShellNavigationSelect(homeContext, 2),
+                                    ),
+                                  ],
                                 ),
                               ),
-                              Expanded(child: bodyContent),
-                            ],
-                          )
-                        : Column(
-                            children: [
-                              Expanded(child: bodyContent),
-                              CupertinoTabBar(
-                                key: const Key('app_navigation_bar'),
-                                currentIndex: activeNavIndex,
-                                onTap: (index) => onShellNavigationSelect(homeContext, index),
-                                items: [
-                                  BottomNavigationBarItem(
-                                    key: const Key('nav_connection'),
-                                    icon: const Icon(CupertinoIcons.lock),
-                                    label: l10n.navConnectionShort,
-                                  ),
-                                  BottomNavigationBarItem(
-                                    key: const Key('nav_explorer'),
-                                    icon: const Icon(CupertinoIcons.folder),
-                                    label: l10n.navStorageShort,
-                                  ),
-                                  BottomNavigationBarItem(
-                                    key: const Key('nav_code_vault'),
-                                    icon: const Icon(CupertinoIcons.shield),
-                                    label: l10n.navCodeVault,
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                  ),
-                );
-              },
-            ),
+                            ),
+                            Expanded(child: bodyContent),
+                          ],
+                        )
+                      : Column(
+                          children: [
+                            Expanded(child: bodyContent),
+                            CupertinoTabBar(
+                              key: const Key('app_navigation_bar'),
+                              currentIndex: activeNavIndex,
+                              onTap: (index) => onShellNavigationSelect(homeContext, index),
+                              items: [
+                                BottomNavigationBarItem(
+                                  key: const Key('nav_connection'),
+                                  icon: const Icon(CupertinoIcons.lock),
+                                  label: l10n.navConnectionShort,
+                                ),
+                                BottomNavigationBarItem(
+                                  key: const Key('nav_explorer'),
+                                  icon: const Icon(CupertinoIcons.folder),
+                                  label: l10n.navStorageShort,
+                                ),
+                                BottomNavigationBarItem(
+                                  key: const Key('nav_code_vault'),
+                                  icon: const Icon(CupertinoIcons.shield),
+                                  label: l10n.navCodeVault,
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                ),
+              );
+            },
           ),
         );
       },
@@ -256,13 +259,19 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
   }
 
   Widget _buildSidebarItem({
+    required BuildContext context,
     required Key key,
     required IconData icon,
     required String label,
     required bool isSelected,
     required VoidCallback onTap,
   }) {
-    final primary = CupertinoTheme.of(context).primaryColor;
+    final cupertinoTheme = CupertinoTheme.of(context);
+    final primary = cupertinoTheme.primaryColor;
+    final isDark = cupertinoTheme.brightness == Brightness.dark;
+    final unselectedColor = isDark
+        ? const Color(0xFFAEAEB2)
+        : const Color(0xFF3A3A3C);
     return Semantics(
       button: true,
       selected: isSelected,
@@ -278,7 +287,7 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
             Icon(
               icon,
               size: 26,
-              color: isSelected ? primary : CupertinoColors.inactiveGray,
+              color: isSelected ? primary : unselectedColor,
             ),
             const SizedBox(height: 4),
             Text(
@@ -286,7 +295,7 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
               style: TextStyle(
                 fontSize: 11,
                 fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                color: isSelected ? primary : CupertinoColors.inactiveGray,
+                color: isSelected ? primary : unselectedColor,
               ),
             ),
           ],
