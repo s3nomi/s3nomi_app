@@ -235,11 +235,93 @@ pub struct HeadObjectResult {
     pub file_length: u64,
 }
 
+fn deserialize_non_negative_u64<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct NonNegativeU64Visitor;
+
+    impl<'de> serde::de::Visitor<'de> for NonNegativeU64Visitor {
+        type Value = u64;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("a signed or unsigned 64-bit integer")
+        }
+
+        fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(if value < 0 { 0 } else { value as u64 })
+        }
+
+        fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(value)
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(0)
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(0)
+        }
+
+        fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            deserializer.deserialize_any(self)
+        }
+
+        fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            let trimmed = value.trim();
+            if let Ok(v) = trimmed.parse::<u64>() {
+                Ok(v)
+            } else if let Ok(v) = trimmed.parse::<i64>() {
+                Ok(if v < 0 { 0 } else { v as u64 })
+            } else {
+                Err(E::custom(format!("invalid integer '{}'", value)))
+            }
+        }
+    }
+
+    deserializer.deserialize_any(NonNegativeU64Visitor)
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn parse_raw_response_headers(raw_headers: &str) -> HeaderMap {
+    let mut resp_headers = HeaderMap::new();
+    for line in raw_headers.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            if let (Ok(hn), Ok(hv)) = (
+                HeaderName::from_bytes(k.trim().as_bytes()),
+                HeaderValue::from_bytes(v.trim().as_bytes()),
+            ) {
+                resp_headers.append(hn, hv);
+            }
+        }
+    }
+    resp_headers
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ManifestEntry {
     #[serde(default)]
     pub key: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_non_negative_u64")]
     pub size: u64,
     #[serde(default)]
     pub etag: String,
@@ -247,9 +329,9 @@ pub struct ManifestEntry {
     pub datamap: String,
     #[serde(default)]
     pub datamap_json: serde_json::Value,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_non_negative_u64")]
     pub batch_offset: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_non_negative_u64")]
     pub file_length: u64,
     #[serde(default)]
     pub created_at: String,
@@ -458,7 +540,7 @@ impl S3HttpClient {
             self.endpoint.as_str()
         };
         let raw_host = without_scheme
-            .split(|c| c == '/' || c == '?' || c == '#')
+            .split(['/', '?', '#'])
             .next()
             .unwrap_or("");
         // Strip default port (:80 for http, :443 for https) to match HTTP client Host header normalization.
@@ -1007,20 +1089,21 @@ impl S3HttpClient {
                 }
 
                 let declared = resp.content_length();
-                match resp.text() {
-                    Ok(t) => {
+                match resp.bytes() {
+                    Ok(raw_bytes) => {
                         if let Some(expected_len) = declared {
-                            if (t.len() as u64) < expected_len {
+                            if (raw_bytes.len() as u64) < expected_len {
                                 if attempt < max_attempts {
                                     return RetryDecision::Retry;
                                 }
                                 return RetryDecision::Fail(format!(
                                     "Incomplete response body: received {} of {} bytes",
-                                    t.len(),
+                                    raw_bytes.len(),
                                     expected_len
                                 ));
                             }
                         }
+                        let t = String::from_utf8_lossy(&raw_bytes).into_owned();
                         RetryDecision::Done(Some(t))
                     }
                     Err(e) => {
@@ -1116,20 +1199,21 @@ impl S3HttpClient {
                 let status = resp.status();
                 if status.is_success() {
                     let declared = resp.content_length();
-                    return match resp.text() {
-                        Ok(body) => {
+                    return match resp.bytes() {
+                        Ok(raw_bytes) => {
                             if let Some(expected_len) = declared {
-                                if (body.len() as u64) < expected_len {
+                                if (raw_bytes.len() as u64) < expected_len {
                                     if attempt < max_attempts {
                                         return RetryDecision::Retry;
                                     }
                                     return RetryDecision::Fail(format!(
                                         "Incomplete response body: received {} of {} bytes",
-                                        body.len(),
+                                        raw_bytes.len(),
                                         expected_len
                                     ));
                                 }
                             }
+                            let body = String::from_utf8_lossy(&raw_bytes).into_owned();
                             RetryDecision::Done(body)
                         }
                         Err(e) => {
@@ -1184,20 +1268,21 @@ impl S3HttpClient {
                 let status = resp.status();
                 if status.is_success() {
                     let declared = resp.content_length();
-                    return match resp.text() {
-                        Ok(body) => {
+                    return match resp.bytes() {
+                        Ok(raw_bytes) => {
                             if let Some(expected_len) = declared {
-                                if (body.len() as u64) < expected_len {
+                                if (raw_bytes.len() as u64) < expected_len {
                                     if attempt < max_attempts {
                                         return RetryDecision::Retry;
                                     }
                                     return RetryDecision::Fail(format!(
                                         "Incomplete response body: received {} of {} bytes",
-                                        body.len(),
+                                        raw_bytes.len(),
                                         expected_len
                                     ));
                                 }
                             }
+                            let body = String::from_utf8_lossy(&raw_bytes).into_owned();
                             RetryDecision::Done(Some(body))
                         }
                         Err(e) => {

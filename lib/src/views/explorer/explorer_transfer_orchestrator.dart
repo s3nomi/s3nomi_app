@@ -434,11 +434,13 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       );
     }
 
-    final rootFolderKey = '$_currentPrefix$baseDirName/';
+    final initialPrefix = _currentPrefix;
+    final rootFolderKey = '$initialPrefix$baseDirName/';
     final initialBucket = bucket ?? widget.session.currentBucket();
 
-    // Prevent concurrent duplicate or overlapping parent/child folder uploads or deletes.
+    // Prevent concurrent duplicate or overlapping parent/child folder uploads, downloads, or deletes.
     if (_hasOverlappingUpload(rootFolderKey) ||
+        _hasOverlappingDownload(rootFolderKey) ||
         _hasOverlappingDelete(rootFolderKey)) {
       return (uploadedCount: 0, errorCount: 0);
     }
@@ -454,12 +456,16 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       // Yield execution to allow the UI to immediately render the loading circle
       await Future<void>.delayed(const Duration(milliseconds: 60));
 
+      if (!mounted || widget.session.currentBucket() != initialBucket) {
+        return (uploadedCount: 0, errorCount: 0);
+      }
+
       final bool isTestEnv = isFlutterTestEnvironment();
 
       final scanArgs = DirectoryScanArgs(
         dirPath: dirPath,
         baseDirName: baseDirName,
-        currentPrefix: _currentPrefix,
+        currentPrefix: initialPrefix,
       );
 
       DirectoryScanResult scanResult;
@@ -1497,6 +1503,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       cancelDownload = () {
         if (isDownloadCancelled) return;
         isDownloadCancelled = true;
+        downloadItem?.timer?.cancel();
         widget.session.cancelActiveTransfers();
       };
       _activeTransferCancels.add(cancelDownload);
@@ -1612,93 +1619,108 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         }
       }
 
-      if (mounted && widget.session.currentBucket() == initialBucket) {
-        final l10n = context.l10n;
-        downloadItem.progress = 1.0;
-        downloadItem.currentFileName = null;
-        if (failedFiles == 0) {
-          downloadItem.status = downloadedFiles > 0
-              ? l10n.filesDownloadedProgress(downloadedFiles, downloadedFiles, 100)
-              : l10n.downloadedEmptyFolderStatus;
-        } else {
-          downloadItem.status = l10n.downloadedWithFailuresStatus(downloadedFiles, failedFiles);
-        }
-        _updateExplorerState(() {});
-        final messenger = ScaffoldMessenger.of(context);
-        messenger.hideCurrentSnackBar();
-
-        if (downloadedFiles > 0 && failedFiles == 0) {
-          messenger.showSnackBar(
-            SnackBar(
-              key: const Key('snackbar_download_folder_success'),
-              content: Text(
-                downloadedFiles == 1
-                    ? l10n.downloadedFolderSingleFileSnackbar(folderDirName, targetBaseDirPath)
-                    : l10n.downloadedFolderMultipleFilesSnackbar(folderDirName, downloadedFiles, targetBaseDirPath),
-              ),
-              backgroundColor: Colors.teal,
-              duration: const Duration(seconds: 4),
-            ),
-          );
-          AppAccessibility.announce(
-            context,
-            l10n.downloadedFolderSuccessAnnouncement(folderDirName, downloadedFiles, targetBaseDirPath),
-          );
-        } else if (downloadedFiles > 0 && failedFiles > 0) {
-          messenger.showSnackBar(
-            SnackBar(
-              key: const Key('snackbar_download_folder_warning'),
-              content: Text(
-                l10n.downloadedFolderWarningSnackbar(
-                  downloadedFiles,
-                  targetBaseDirPath,
-                  failedFiles,
-                  '$lastError',
-                ),
-              ),
-              backgroundColor: Colors.orange,
-              duration: const Duration(seconds: 6),
-            ),
-          );
-          AppAccessibility.announce(
-            context,
-            l10n.downloadedFolderWarningAnnouncement(downloadedFiles, failedFiles, targetBaseDirPath),
-          );
-        } else if (downloadedFiles == 0 && failedFiles > 0) {
-          messenger.showSnackBar(
-            SnackBar(
-              key: const Key('snackbar_download_folder_failed'),
-              content: Text(l10n.failedToDownloadFolderSnackbar(folderDirName, '$lastError')),
-              backgroundColor: Colors.red,
-              duration: const Duration(seconds: 6),
-            ),
-          );
-          AppAccessibility.announce(
-            context,
-            l10n.failedToDownloadFolderAnnouncement(folderDirName, '$lastError'),
-          );
-        } else {
-          // 0 files, 0 errors -> e.g. empty directory
-          messenger.showSnackBar(
-            SnackBar(
-              key: const Key('snackbar_download_folder_success'),
-              content: Text(l10n.downloadedEmptyFolderSnackbar(folderDirName, targetBaseDirPath)),
-              backgroundColor: Colors.teal,
-              duration: const Duration(seconds: 4),
-            ),
-          );
-          AppAccessibility.announce(
-            context,
-            l10n.downloadedEmptyFolderAnnouncement(folderDirName, targetBaseDirPath),
-          );
-        }
-      }
-
-      downloadItem.timer = Timer(const Duration(milliseconds: 2500), () {
+      if (isDownloadCancelled ||
+          !mounted ||
+          widget.session.currentBucket() != initialBucket) {
+        downloadItem.timer?.cancel();
         if (mounted) {
           _updateExplorerState(() {
             _downloadingFolders.remove(downloadItem);
           });
+        } else {
+          _downloadingFolders.remove(downloadItem);
+        }
+        return;
+      }
+
+      final l10n = context.l10n;
+      downloadItem.progress = 1.0;
+      downloadItem.currentFileName = null;
+      if (failedFiles == 0) {
+        downloadItem.status = downloadedFiles > 0
+            ? l10n.filesDownloadedProgress(downloadedFiles, downloadedFiles, 100)
+            : l10n.downloadedEmptyFolderStatus;
+      } else {
+        downloadItem.status = l10n.downloadedWithFailuresStatus(downloadedFiles, failedFiles);
+      }
+      _updateExplorerState(() {});
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+
+      if (downloadedFiles > 0 && failedFiles == 0) {
+        messenger.showSnackBar(
+          SnackBar(
+            key: const Key('snackbar_download_folder_success'),
+            content: Text(
+              downloadedFiles == 1
+                  ? l10n.downloadedFolderSingleFileSnackbar(folderDirName, targetBaseDirPath)
+                  : l10n.downloadedFolderMultipleFilesSnackbar(folderDirName, downloadedFiles, targetBaseDirPath),
+            ),
+            backgroundColor: Colors.teal,
+            duration: const Duration(seconds: 4),
+          ),
+        );
+        AppAccessibility.announce(
+          context,
+          l10n.downloadedFolderSuccessAnnouncement(folderDirName, downloadedFiles, targetBaseDirPath),
+        );
+      } else if (downloadedFiles > 0 && failedFiles > 0) {
+        messenger.showSnackBar(
+          SnackBar(
+            key: const Key('snackbar_download_folder_warning'),
+            content: Text(
+              l10n.downloadedFolderWarningSnackbar(
+                downloadedFiles,
+                targetBaseDirPath,
+                failedFiles,
+                '$lastError',
+              ),
+            ),
+            backgroundColor: Colors.orange,
+            duration: const Duration(seconds: 6),
+          ),
+        );
+        AppAccessibility.announce(
+          context,
+          l10n.downloadedFolderWarningAnnouncement(downloadedFiles, failedFiles, targetBaseDirPath),
+        );
+      } else if (downloadedFiles == 0 && failedFiles > 0) {
+        messenger.showSnackBar(
+          SnackBar(
+            key: const Key('snackbar_download_folder_failed'),
+            content: Text(l10n.failedToDownloadFolderSnackbar(folderDirName, '$lastError')),
+            backgroundColor: Colors.red,
+            duration: const Duration(seconds: 6),
+          ),
+        );
+        AppAccessibility.announce(
+          context,
+          l10n.failedToDownloadFolderAnnouncement(folderDirName, '$lastError'),
+        );
+      } else {
+        // 0 files, 0 errors -> e.g. empty directory
+        messenger.showSnackBar(
+          SnackBar(
+            key: const Key('snackbar_download_folder_success'),
+            content: Text(l10n.downloadedEmptyFolderSnackbar(folderDirName, targetBaseDirPath)),
+            backgroundColor: Colors.teal,
+            duration: const Duration(seconds: 4),
+          ),
+        );
+        AppAccessibility.announce(
+          context,
+          l10n.downloadedEmptyFolderAnnouncement(folderDirName, targetBaseDirPath),
+        );
+      }
+
+      final completedDownloadItem = downloadItem;
+      completedDownloadItem.timer = Timer(const Duration(milliseconds: 2500), () {
+        if (mounted) {
+          _updateExplorerState(() {
+            _downloadingFolders.remove(completedDownloadItem);
+          });
+        } else {
+          _downloadingFolders.remove(completedDownloadItem);
         }
       });
     } catch (e) {

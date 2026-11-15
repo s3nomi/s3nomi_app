@@ -110,8 +110,10 @@ fn decrypt_vault_entry_bytes(
     hasher.update(obfstr::obfbytes!(b"s3nomi-drm-vault-aead-v2:"));
     hasher.update(nonce_bytes);
     hasher.update(path.as_bytes());
-    let derived = hasher.finalize();
+    let mut derived = hasher.finalize();
+    zeroize::Zeroize::zeroize(&mut hasher);
     let file_key = Zeroizing::new(*derived.as_bytes());
+    zeroize::Zeroize::zeroize(&mut derived);
 
     let key = Key::from_slice(&*file_key);
     let nonce = Nonce::from_slice(nonce_bytes);
@@ -311,7 +313,7 @@ mod tests {
             );
             let decrypted = decrypt_vault_file(entry.path)
                 .unwrap_or_else(|e| panic!("Failed to decrypt {}: {}", entry.path, e));
-            assert_eq!(decrypted.as_bytes().len(), entry.original_size);
+            assert_eq!(decrypted.len(), entry.original_size);
             assert_eq!(decrypted.lines().count(), entry.line_count);
         }
     }

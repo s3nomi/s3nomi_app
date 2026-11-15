@@ -415,7 +415,7 @@ fn test_small_encrypted_envelopes_vs_unencrypted_ascii_plaintexts() {
         let payload = S3nomiPayload::new(ascii_plaintext);
         let entropy = payload.compute_entropy();
         assert!(
-            entropy >= 4.2 && entropy < 6.0,
+            (4.2..6.0).contains(&entropy),
             "Unencrypted {target_len}B ASCII text must report real entropy (got {entropy})"
         );
         assert!(
@@ -917,4 +917,31 @@ fn test_shared_s3nomi_inspection_container_bypass_and_detector_parity() {
         !p_djvu.is_entropy_valid(),
         "Unencrypted DjVu document with high-entropy body must be rejected"
     );
+}
+
+#[test]
+fn test_blake3_zeroize_feature_clears_keyed_hasher_and_hash_output() {
+    use zeroize::Zeroize;
+
+    let master_key = [0x5Au8; 32];
+    let salt = [0xA5u8; 16];
+
+    let mut hasher = blake3::Hasher::new_keyed(&master_key);
+    hasher.update(b"s3nomi-v2-envelope-subkey:");
+    hasher.update(&salt);
+    let mut derived = hasher.finalize();
+    assert_ne!(derived.as_bytes(), &[0u8; 32]);
+
+    hasher.zeroize();
+    derived.zeroize();
+    assert_eq!(
+        derived.as_bytes(),
+        &[0u8; 32],
+        "Zeroized blake3::Hash output must be all-zero"
+    );
+
+    let k1 = S3nomiPayload::derive_payload_key(&master_key, &salt);
+    let k2 = S3nomiPayload::derive_payload_key(&master_key, &salt);
+    assert_eq!(k1, k2);
+    assert_ne!(k1, [0u8; 32]);
 }

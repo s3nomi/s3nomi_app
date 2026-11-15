@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
@@ -103,7 +104,12 @@ class _UploadDialogState extends State<UploadDialog> {
     if (_isUploading || _isExternalPayloadLoaded) return;
     final bytes = Uint8List.fromList(utf8.encode(_contentCtrl.text));
 
-    final payload = S3NomiPayload(data: bytes);
+    final S3NomiPayload payload;
+    try {
+      payload = S3NomiPayload(data: bytes);
+    } finally {
+      bytes.fillRange(0, bytes.length, 0);
+    }
     final entropy = payload.computeEntropy();
     final valid = payload.isEntropyValid();
     final hash = payload.blake3Digest();
@@ -203,7 +209,16 @@ class _UploadDialogState extends State<UploadDialog> {
           ? (widget.prefix.endsWith('/') ? '${widget.prefix}$fileName' : '${widget.prefix}/$fileName')
           : fileName;
 
-      payload = S3NomiPayload.fromFile(filePath: filePath);
+      if (kIsWeb) {
+        final bytes = readLocalFileBytesSync(filePath);
+        try {
+          payload = S3NomiPayload(data: bytes);
+        } finally {
+          bytes.fillRange(0, bytes.length, 0);
+        }
+      } else {
+        payload = S3NomiPayload.fromFile(filePath: filePath);
+      }
       final len = payload.len().toInt();
       final entropy = payload.computeEntropy();
       final valid = payload.isEntropyValid();

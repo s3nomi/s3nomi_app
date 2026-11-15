@@ -1,14 +1,16 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:typed_data';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'test_helpers/async_pump.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
+import 'package:s3nomi_app/src/views/secure_code_view.dart';
 import 'test_helpers/mock_s3_server.dart';
 
 void main() {
@@ -566,6 +568,123 @@ void main() {
         // Primary session must still be able to perform S3 requests without 'Transfer cancelled'
         final snap = await primarySession.fetchGatewayMetadata();
         expect(snap.buckets, isNotEmpty);
+      },
+    );
+
+    testWidgets(
+      'UploadingFolderTile preserves file error status and Downloading/DeletingFolderTile resolve non-empty displayName when inside folder',
+      (tester) async {
+        final uploadErrItem = UploadingFolderItem(
+          key: 'docs/archive/',
+          totalFiles: 4,
+          completedFiles: 1,
+          progress: 0.25,
+          status: 'Error on secret.bin: quota exceeded',
+        );
+        final downloadSelfItem = DownloadingFolderItem(
+          key: 'docs/archive/',
+          totalFiles: 3,
+          completedFiles: 1,
+          progress: 0.33,
+          status: '1 of 3 files downloaded (33%)',
+          destinationPath: '/tmp/out',
+        );
+        final deleteSelfItem = DeletingFolderItem(
+          key: 'docs/archive/',
+          totalFiles: 2,
+          deletedFiles: 1,
+          progress: 0.5,
+          status: '1 of 2 items deleted (50%)',
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: Column(
+                children: [
+                  UploadingFolderTile(
+                    item: uploadErrItem,
+                    currentPrefix: 'docs/',
+                    isCupertino: false,
+                    isFluent: false,
+                    onTap: () {},
+                  ),
+                  DownloadingFolderTile(
+                    item: downloadSelfItem,
+                    currentPrefix: 'docs/archive/',
+                    isCupertino: false,
+                    isFluent: false,
+                  ),
+                  DeletingFolderTile(
+                    item: deleteSelfItem,
+                    currentPrefix: 'docs/archive/',
+                    isCupertino: false,
+                    isFluent: false,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text('Error on secret.bin: quota exceeded'), findsOneWidget);
+        expect(find.text('archive/'), findsNWidgets(3));
+
+        // Verify SecureCodeView Ctrl+4 focuses the 4th split pane (index 3)
+        final session = S3NomiSession(
+          config: mockServer.config(passphrase: 'FolderProgressPass!2026'),
+        );
+        addTearDown(session.dispose);
+        tester.view.physicalSize = const Size(1600, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SecureCodeView(session: session),
+            ),
+          ),
+        );
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+        });
+        await tester.pumpAndSettleAsync();
+
+        // Add 3 extra split panes so totalPanes == 4
+        for (int i = 0; i < 3; i++) {
+          await tester.tap(find.byKey(const Key('btn_drm_split_add')));
+          await tester.pump();
+          await tester.runAsync(() async {
+            await Future<void>.delayed(const Duration(milliseconds: 200));
+          });
+          await tester.pumpAndSettleAsync();
+        }
+        expect(find.text('4x'), findsOneWidget);
+        expect(find.byKey(const Key('drm_dumb_canvas_3')), findsOneWidget);
+
+        // Focus Pane 1 first with Ctrl+1, then focus Pane 4 with Ctrl+4
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.digit1);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.digit1);
+        await tester.pump();
+        expect(find.byKey(const Key('drm_security_bar_active_pane_line')), findsNothing);
+
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.digit4);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.digit4);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pump();
+
+        expect(find.byKey(const Key('drm_security_bar_active_pane_line')), findsOneWidget);
+        expect(find.textContaining('Split #4: L1/'), findsOneWidget);
       },
     );
   });

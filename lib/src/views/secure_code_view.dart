@@ -1391,6 +1391,14 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         }
         return KeyEventResult.handled;
       }
+      if (isCtrlOrMeta &&
+          (event.logicalKey == LogicalKeyboardKey.digit4 ||
+              event.logicalKey == LogicalKeyboardKey.numpad4)) {
+        if (totalPanes >= 4 && _activePaneIndex != 3) {
+          setState(() => _activePaneIndex = 3);
+        }
+        return KeyEventResult.handled;
+      }
     }
 
     double? scrollDelta;

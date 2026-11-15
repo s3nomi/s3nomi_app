@@ -147,6 +147,14 @@ class ScanningFolderTile extends StatelessWidget {
   }
 }
 
+String _resolveTransferFolderDisplayName(String key, String currentPrefix) {
+  if (key.startsWith(currentPrefix) && key.length > currentPrefix.length) {
+    return key.substring(currentPrefix.length);
+  }
+  final segments = key.split('/').where((s) => s.isNotEmpty).toList();
+  return segments.isNotEmpty ? '${segments.last}/' : key;
+}
+
 /// Renders a folder tile actively uploading files into Autonomi.
 class UploadingFolderTile extends StatelessWidget {
   final UploadingFolderItem item;
@@ -169,15 +177,16 @@ class UploadingFolderTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final displayName = item.key.startsWith(currentPrefix)
-        ? item.key.substring(currentPrefix.length)
-        : item.key;
+    final displayName = _resolveTransferFolderDisplayName(item.key, currentPrefix);
     final percent = (item.progress * 100).clamp(0, 100).toInt();
-    final statusText = item.totalFiles > 0
-        ? l10n.filesConfirmedProgress(item.completedFiles, item.totalFiles, percent)
-        : (item.status == 'Synchronizing with Autonomi...'
-            ? l10n.synchronizingWithAutonomiStatus
-            : item.status);
+    final isErrorStatus = item.status.startsWith('Error ');
+    final statusText = isErrorStatus
+        ? item.status
+        : (item.totalFiles > 0
+            ? l10n.filesConfirmedProgress(item.completedFiles, item.totalFiles, percent)
+            : (item.status == 'Synchronizing with Autonomi...'
+                ? l10n.synchronizingWithAutonomiStatus
+                : item.status));
 
     final folderZipIcon = isCupertino
         ? const Icon(cupertino.CupertinoIcons.folder_badge_plus, color: cupertino.CupertinoColors.systemYellow, size: 28)
@@ -228,12 +237,15 @@ class UploadingFolderTile extends StatelessWidget {
                       children: [
                         Row(
                           children: [
-                            Text(
-                              displayName,
-                              style: TextStyle(
-                                fontWeight: FontWeight.bold,
-                                fontSize: 15,
-                                fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                            Flexible(
+                              child: Text(
+                                displayName,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 15,
+                                  fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                                ),
                               ),
                             ),
                             const SizedBox(width: 6),
@@ -342,9 +354,7 @@ class DownloadingFolderTile extends StatelessWidget {
     final l10n = context.l10n;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final tealFg = isDark ? Colors.tealAccent.shade200 : Colors.teal.shade800;
-    final displayName = item.key.startsWith(currentPrefix)
-        ? item.key.substring(currentPrefix.length)
-        : item.key;
+    final displayName = _resolveTransferFolderDisplayName(item.key, currentPrefix);
     final percent = (item.progress * 100).clamp(0, 100).toInt();
     final statusText = item.totalFiles > 0 && item.progress < 1.0
         ? l10n.filesDownloadedProgress(item.completedFiles, item.totalFiles, percent)
@@ -412,12 +422,15 @@ class DownloadingFolderTile extends StatelessWidget {
                       children: [
                         Row(
                           children: [
-                            Text(
-                              displayName,
-                              style: TextStyle(
-                                fontWeight: FontWeight.bold,
-                                fontSize: 15,
-                                fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                            Flexible(
+                              child: Text(
+                                displayName,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 15,
+                                  fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                                ),
                               ),
                             ),
                             if (item.destinationPath != null) ...[
@@ -530,9 +543,7 @@ class DeletingFolderTile extends StatelessWidget {
     final l10n = context.l10n;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final redFg = isDark ? Colors.redAccent.shade100 : Colors.red.shade800;
-    final displayName = item.key.startsWith(currentPrefix)
-        ? item.key.substring(currentPrefix.length)
-        : item.key;
+    final displayName = _resolveTransferFolderDisplayName(item.key, currentPrefix);
     final percent = (item.progress * 100).clamp(0, 100).toInt();
     final statusText = item.totalFiles > 0
         ? l10n.itemsDeletedProgress(item.deletedFiles, item.totalFiles, percent)
@@ -584,6 +595,7 @@ class DeletingFolderTile extends StatelessWidget {
                     children: [
                       Text(
                         displayName,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontWeight: FontWeight.bold,
                           fontSize: 15,

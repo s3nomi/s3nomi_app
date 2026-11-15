@@ -74,16 +74,19 @@ fn encrypt_bytes(
         aead::{Aead, KeyInit, Payload},
         ChaCha20Poly1305, Key, Nonce,
     };
+    use zeroize::Zeroize;
 
     let mut hasher = blake3::Hasher::new_keyed(master_key);
     hasher.update(b"s3nomi-drm-vault-aead-v2:");
     hasher.update(nonce_bytes);
     hasher.update(path.as_bytes());
-    let derived_key = hasher.finalize();
+    let mut derived_key = hasher.finalize();
+    hasher.zeroize();
 
     let key = Key::from_slice(derived_key.as_bytes());
     let nonce = Nonce::from_slice(nonce_bytes);
     let cipher = ChaCha20Poly1305::new(key);
+    derived_key.zeroize();
     cipher
         .encrypt(
             nonce,
@@ -264,7 +267,7 @@ fn main() {
         let content = fs::read_to_string(file_path)
             .unwrap_or_else(|e| panic!("Failed to read vault file {:?}: {}", file_path, e));
         let line_count = content.lines().count();
-        let original_size = content.as_bytes().len();
+        let original_size = content.len();
         let category = get_file_category(&rel_path);
         let summary = get_file_summary(&rel_path);
 
@@ -345,10 +348,10 @@ fn main() {
                 std::process::id(),
                 suffix_hex
             ));
-            if fs::write(&tmp_path, &patched).is_ok() {
-                if fs::rename(&tmp_path, &frb_path).is_err() {
-                    let _ = fs::remove_file(&tmp_path);
-                }
+            if fs::write(&tmp_path, &patched).is_ok()
+                && fs::rename(&tmp_path, &frb_path).is_err()
+            {
+                let _ = fs::remove_file(&tmp_path);
             }
         }
     }

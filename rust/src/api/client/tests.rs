@@ -1479,7 +1479,7 @@ use super::*;
     fn test_server_helpers_edge_cases() {
         assert!(!is_local_s3nomi_running(0));
         assert!(!is_local_s3nomi_running(1));
-        assert_eq!(stop_local_s3nomi_gateway(0).unwrap(), false);
+        assert!(!stop_local_s3nomi_gateway(0).unwrap());
     }
 
     #[test]
@@ -5295,7 +5295,8 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         // 3. Stateful s3nomi-aligned mock gateway exercising lazy bucket materialization,
         //    PutObject -> GET /_s3nomi/manifest/{bucket} batch datamap updates, delete_bucket cleanup,
         //    verify_and_connect auth + --metrics-token, and per-tenant quota parsing.
-        let bucket_store: Arc<Mutex<BTreeMap<String, BTreeMap<String, Vec<u8>>>>> =
+        type MockBucketStore = BTreeMap<String, BTreeMap<String, Vec<u8>>>;
+        let bucket_store: Arc<Mutex<MockBucketStore>> =
             Arc::new(Mutex::new(BTreeMap::new()));
         bucket_store
             .lock()

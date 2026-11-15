@@ -77,15 +77,30 @@ bool triggerBrowserDownload(String fileName, Uint8List bytes) {
 
     final storedCopy = Uint8List.fromList(bytes);
     bytes.fillRange(0, bytes.length, 0);
+    final hasSubfolderPath =
+        fileName.contains('/') || fileName.contains(r'\');
+    final explicitNormPath =
+        hasSubfolderPath ? _normalizeWebPath(fileName) : '';
+    final defaultDownloadsPath = _normalizeWebPath('Downloads/$safeName');
+    final wasmDownloadsPath = _normalizeWebPath('/wasm_downloads/$safeName');
     final trackedPaths = <String>{
-      _normalizeWebPath('Downloads/$safeName'),
-      _normalizeWebPath('/wasm_downloads/$safeName'),
-      if (fileName.contains('/') || fileName.contains(r'\'))
-        _normalizeWebPath(fileName),
+      if (explicitNormPath.isNotEmpty) explicitNormPath,
+      if (explicitNormPath.isEmpty ||
+          !_webInMemoryFiles.containsKey(defaultDownloadsPath))
+        defaultDownloadsPath,
+      if (explicitNormPath.isEmpty ||
+          !_webInMemoryFiles.containsKey(wasmDownloadsPath))
+        wasmDownloadsPath,
     }..removeWhere((p) => p.isEmpty);
     for (final normPath in trackedPaths) {
       createLocalParentDirectorySync(normPath);
+      final prev = _webInMemoryFiles[normPath];
       _webInMemoryFiles[normPath] = storedCopy;
+      if (prev != null &&
+          !identical(prev, storedCopy) &&
+          !_webInMemoryFiles.values.any((v) => identical(v, prev))) {
+        prev.fillRange(0, prev.length, 0);
+      }
     }
 
     Future<void>.delayed(const Duration(seconds: 30), () {
@@ -94,7 +109,9 @@ bool triggerBrowserDownload(String fileName, Uint8List bytes) {
           _webInMemoryFiles.remove(normPath);
         }
       }
-      storedCopy.fillRange(0, storedCopy.length, 0);
+      if (!_webInMemoryFiles.values.any((v) => identical(v, storedCopy))) {
+        storedCopy.fillRange(0, storedCopy.length, 0);
+      }
       try {
         urlObj.callMethod<JSAny?>('revokeObjectURL'.toJS, objectUrl);
       } catch (_) {}
@@ -131,14 +148,26 @@ Uint8List readLocalFileBytesSync(String path) {
 }
 
 void writeLocalFileStringSync(String path, String content) {
-  writeLocalFileBytesSync(path, Uint8List.fromList(utf8.encode(content)));
+  final encoded = Uint8List.fromList(utf8.encode(content));
+  try {
+    writeLocalFileBytesSync(path, encoded);
+  } finally {
+    encoded.fillRange(0, encoded.length, 0);
+  }
 }
 
 void writeLocalFileBytesSync(String path, Uint8List bytes) {
   final norm = _normalizeWebPath(path);
   if (norm.isEmpty) return;
   createLocalParentDirectorySync(norm);
-  _webInMemoryFiles[norm] = Uint8List.fromList(bytes);
+  final prev = _webInMemoryFiles[norm];
+  final next = Uint8List.fromList(bytes);
+  _webInMemoryFiles[norm] = next;
+  if (prev != null &&
+      !identical(prev, next) &&
+      !_webInMemoryFiles.values.any((v) => identical(v, prev))) {
+    prev.fillRange(0, prev.length, 0);
+  }
 }
 
 void deleteLocalFileSync(String path) {
@@ -173,6 +202,9 @@ void createLocalDirectorySync(String path) {
   final norm = _normalizeWebPath(path);
   if (norm.isEmpty) return;
   _webInMemoryDirectories.add(norm);
+  if (norm.startsWith('/') && norm.length > 1) {
+    _webInMemoryDirectories.add('/');
+  }
   int slash = norm.indexOf('/', 1);
   while (slash != -1) {
     final parent = norm.substring(0, slash);
@@ -189,7 +221,18 @@ void deleteLocalDirectorySync(String path) {
   _webInMemoryDirectories.remove(norm);
   final prefix = norm == '/' ? '/' : '$norm/';
   _webInMemoryDirectories.removeWhere((d) => d.startsWith(prefix));
-  _webInMemoryFiles.removeWhere((k, _) => k.startsWith(prefix));
+  final removedBuffers = <Uint8List>[];
+  _webInMemoryFiles.removeWhere((k, v) {
+    if (k == norm || k.startsWith(prefix)) {
+      removedBuffers.add(v);
+      return true;
+    }
+    return false;
+  });
+  for (final buf in removedBuffers) {
+    _webInMemoryFiles.removeWhere((_, v) => identical(v, buf));
+    buf.fillRange(0, buf.length, 0);
+  }
 }
 
 void createLocalParentDirectorySync(String filePath) {
@@ -220,7 +263,7 @@ List<String> listLocalDirectorySubdirsSync(String dirPath) {
   if (norm.isEmpty) return const <String>[];
   final prefix = norm == '/' ? '/' : '$norm/';
   final subdirs = _webInMemoryDirectories
-      .where((d) => d.startsWith(prefix))
+      .where((d) => d != norm && d.startsWith(prefix))
       .toList()
     ..sort();
   return subdirs;

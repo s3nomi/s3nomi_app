@@ -10,7 +10,7 @@ crate-type = ["cdylib", "staticlib"]
 flutter_rust_bridge = "=2.13.0"
 chacha20poly1305 = "0.10.1"
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
-blake3 = "1.8.5"
+blake3 = { version = "1.8.5", features = ["zeroize"] }
 zeroize = { version = "1.8", features = ["derive"] }
 getrandom = { version = "0.2", features = ["js"] }
 dirs = "7.0.0"
@@ -40,9 +40,10 @@ wasm-bindgen = "0.2"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
 
 [build-dependencies]
-blake3 = "1.8.5"
+blake3 = { version = "1.8.5", features = ["zeroize"] }
 chacha20poly1305 = "0.10.1"
 getrandom = "0.2"
+zeroize = "1.8"
 
 [profile.dev]
 opt-level = 2

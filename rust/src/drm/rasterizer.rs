@@ -280,6 +280,12 @@ pub struct DrmRasterizer {
     font: &'static FontRef<'static>,
 }
 
+impl Default for DrmRasterizer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl DrmRasterizer {
     pub fn new() -> Self {
         let font = EMBEDDED_FONT.get_or_init(|| {
@@ -292,6 +298,7 @@ impl DrmRasterizer {
     /// Renders a viewport of code into an RGBA pixel buffer.
     ///
     /// The input `code` is wiped from memory using `Zeroize` as soon as layout completes.
+    #[allow(clippy::too_many_arguments)]
     pub fn render_viewport(
         &self,
         mut code: String,
@@ -336,11 +343,9 @@ impl DrmRasterizer {
         let gutter_chars = std::cmp::max(3, digits);
         let gutter_width = ((gutter_chars + 2) as u32) * char_advance;
 
-        let visible_lines = if line_height > 0 {
-            (height / line_height) as usize + 2
-        } else {
-            1
-        };
+        let visible_lines = height
+            .checked_div(line_height)
+            .map_or(1, |v| v as usize + 2);
 
         let start_line = std::cmp::min(line_offset, total_lines.saturating_sub(1));
         let end_line = std::cmp::min(start_line + visible_lines, total_lines);
@@ -586,8 +591,8 @@ impl DrmRasterizer {
             let row_byte_start = target_y * stride;
             let bmp_row = &glyph.bitmap[gy * metrics.width..gy * metrics.width + gx_end];
 
-            for gx in gx_start..gx_end {
-                let src_alpha = bmp_row[gx] as u32;
+            for (gx, &pixel_alpha) in bmp_row.iter().enumerate().take(gx_end).skip(gx_start) {
+                let src_alpha = pixel_alpha as u32;
                 if src_alpha == 0 {
                     continue;
                 }

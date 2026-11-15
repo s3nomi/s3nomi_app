@@ -1,5 +1,5 @@
 use blake3::Hasher;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 const WATERMARK_MAGIC: &[u8; 4] = b"S3WM";
 
@@ -70,8 +70,10 @@ impl WatermarkPayload {
         let wm_key = watermark_key();
         let mut hasher = Hasher::new_keyed(&wm_key);
         hasher.update(&buf);
-        let mac = hasher.finalize();
+        let mut mac = hasher.finalize();
+        hasher.zeroize();
         buf.extend_from_slice(&mac.as_bytes()[..8]);
+        mac.zeroize();
 
         buf
     }
@@ -105,8 +107,15 @@ impl WatermarkPayload {
         let wm_key = watermark_key();
         let mut hasher = Hasher::new_keyed(&wm_key);
         hasher.update(&bytes[0..tenant_end + 8]);
-        let expected_mac = hasher.finalize();
-        if mac_slice != &expected_mac.as_bytes()[..8] {
+        let mut expected_mac = hasher.finalize();
+        hasher.zeroize();
+        let expected_bytes = &expected_mac.as_bytes()[..8];
+        let mut diff = 0u8;
+        for (a, b) in mac_slice.iter().zip(expected_bytes.iter()) {
+            diff |= std::hint::black_box(a ^ b);
+        }
+        expected_mac.zeroize();
+        if diff != 0 {
             return Err("Watermark MAC verification failed (tampered payload)".to_string());
         }
 

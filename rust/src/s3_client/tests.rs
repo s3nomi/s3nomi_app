@@ -245,7 +245,9 @@ fn test_s3_client_success_responses_with_bodies_are_consumed() {
     assert!(client.delete_object("b1", "k2").is_ok());
 }
 
-pub(crate) fn spawn_mock_s3_server(responses: Vec<(u16, Vec<(&'static str, &'static str)>, Vec<u8>)>) -> (String, std::sync::mpsc::Sender<()>) {
+pub(crate) type MockS3Response = (u16, Vec<(&'static str, &'static str)>, Vec<u8>);
+
+pub(crate) fn spawn_mock_s3_server(responses: Vec<MockS3Response>) -> (String, std::sync::mpsc::Sender<()>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1603,5 +1605,131 @@ fn test_xml_parsers_reject_truncation_wrong_roots_and_duplicate_continuation_tok
     assert!(
         dup_err.contains("duplicate continuation token 'dup-tok'"),
         "Expected duplicate continuation token error, got: {dup_err}"
+    );
+}
+
+#[test]
+fn test_manifest_entry_deserializes_negative_i64_and_null_and_u64_fields() {
+    let manifest_json = r#"[
+        {
+            "key": "spooled_sentinel.bin",
+            "size": -1,
+            "etag": "\"abc123\"",
+            "datamap": "spooled",
+            "batch_offset": -42,
+            "file_length": -999,
+            "created_at": "2026-11-14T12:00:00Z",
+            "version_id": null,
+            "is_latest": true
+        },
+        {
+            "key": "normal_committed.bin",
+            "size": 4096,
+            "etag": "def456",
+            "datamap": "autonomi://dm1",
+            "batch_offset": 128,
+            "file_length": 4096,
+            "created_at": "2026-11-14T12:01:00Z",
+            "is_latest": true
+        },
+        {
+            "key": "null_and_string_numbers.bin",
+            "size": null,
+            "batch_offset": "-5",
+            "file_length": "2048"
+        }
+    ]"#;
+
+    let entries: Vec<ManifestEntry> = serde_json::from_str(manifest_json)
+        .expect("ManifestEntry must deserialize signed negative i64, null, and string integers");
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0].key, "spooled_sentinel.bin");
+    assert_eq!(entries[0].size, 0);
+    assert_eq!(entries[0].batch_offset, 0);
+    assert_eq!(entries[0].file_length, 0);
+
+    assert_eq!(entries[1].key, "normal_committed.bin");
+    assert_eq!(entries[1].size, 4096);
+    assert_eq!(entries[1].batch_offset, 128);
+    assert_eq!(entries[1].file_length, 4096);
+
+    assert_eq!(entries[2].key, "null_and_string_numbers.bin");
+    assert_eq!(entries[2].size, 0);
+    assert_eq!(entries[2].batch_offset, 0);
+    assert_eq!(entries[2].file_length, 2048);
+}
+
+#[test]
+fn test_s3_client_wire_content_length_checked_against_raw_bytes_before_utf8_decoding() {
+    use std::io::{Read, Write};
+    // 20 bytes of non-UTF-8 0xFF expand to 60 bytes of U+FFFD under String::from_utf8_lossy.
+    // If Content-Length declares 40 wire bytes, wire byte validation must still catch truncation
+    // (20 < 40) and retry/fail rather than accepting lossy UTF-8 expansion (60 >= 40).
+    let valid_manifest = br#"[{"key":"ok.bin","size":-1,"etag":"\"e1\"","datamap":"spooled","batch_offset":-1,"file_length":12}]"#;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for step in 0..6 {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                if step == 1 {
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        valid_manifest.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(valid_manifest);
+                } else {
+                    let mut resp =
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\nConnection: close\r\n\r\n"
+                            .to_vec();
+                    resp.extend_from_slice(&[0xFFu8; 20]);
+                    let _ = stream.write_all(&resp);
+                }
+                let _ = stream.flush();
+            }
+        }
+    });
+
+    let client = S3HttpClient::new(
+        format!("http://127.0.0.1:{}", port),
+        "ak".to_string(),
+        "sk".to_string(),
+    );
+    // First call: attempt 1 is truncated (20 of 40 wire bytes), retries on attempt 2 and succeeds
+    let recovered = client
+        .get_bucket_manifest("b1")
+        .expect("get_bucket_manifest should retry truncated wire body and succeed on attempt 2");
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].key, "ok.bin");
+    assert_eq!(recovered[0].size, 0);
+    assert_eq!(recovered[0].batch_offset, 0);
+    assert_eq!(recovered[0].file_length, 12);
+
+    // Second call: all 4 attempts are truncated -> must fail
+    let err = client.get_bucket_manifest("b1").unwrap_err();
+    assert!(
+        err.contains("Incomplete response body")
+            || err.contains("Failed to read manifest response"),
+        "Expected wire byte truncation error, got: {err}"
+    );
+}
+
+#[test]
+fn test_parse_raw_response_headers_preserves_multi_value_and_obs_text_headers() {
+    let raw = "x-amz-meta-tag: alpha\r\nx-amz-meta-tag: beta\r\nx-custom-obs: value-\u{00e9}\r\ncontent-length: 128\r\n";
+    let headers = parse_raw_response_headers(raw);
+
+    let tags: Vec<&[u8]> = headers
+        .get_all("x-amz-meta-tag")
+        .iter()
+        .map(|v| v.as_bytes())
+        .collect();
+    assert_eq!(tags, vec![b"alpha".as_slice(), b"beta".as_slice()]);
+    assert!(headers.get("x-custom-obs").is_some());
+    assert_eq!(
+        headers.get("content-length").and_then(|v| v.to_str().ok()),
+        Some("128")
     );
 }

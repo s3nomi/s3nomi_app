@@ -294,16 +294,7 @@ impl RequestBuilder {
             let get_all_fn: js_sys::Function = get_all_fn_val.into();
             if let Ok(raw_headers_val) = get_all_fn.call0(&xhr) {
                 if let Some(raw_headers) = raw_headers_val.as_string() {
-                    for line in raw_headers.lines() {
-                        if let Some((k, v)) = line.split_once(':') {
-                            if let (Ok(hn), Ok(hv)) = (
-                                HeaderName::from_bytes(k.trim().as_bytes()),
-                                HeaderValue::from_str(v.trim()),
-                            ) {
-                                resp_headers.insert(hn, hv);
-                            }
-                        }
-                    }
+                    resp_headers = parse_raw_response_headers(&raw_headers);
                 }
             }
         }

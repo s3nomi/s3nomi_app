@@ -13,6 +13,9 @@ DirectoryScanResult scanDirectoryWorker(DirectoryScanArgs args) {
   final discoveredFolders = <String>{rootFolderKey};
 
   var cleanDirPath = args.dirPath.replaceAll(r'\', '/').trim();
+  while (cleanDirPath.contains('//')) {
+    cleanDirPath = cleanDirPath.replaceAll('//', '/');
+  }
   while (cleanDirPath.length > 1 && cleanDirPath.endsWith('/')) {
     cleanDirPath = cleanDirPath.substring(0, cleanDirPath.length - 1);
   }

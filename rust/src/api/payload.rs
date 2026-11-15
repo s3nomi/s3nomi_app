@@ -132,7 +132,11 @@ impl S3nomiPayload {
         let mut hasher = blake3::Hasher::new_keyed(master_key);
         hasher.update(SUBKEY_DOMAIN);
         hasher.update(salt);
-        *hasher.finalize().as_bytes()
+        let mut derived = hasher.finalize();
+        hasher.zeroize();
+        let out = *derived.as_bytes();
+        derived.zeroize();
+        out
     }
 
     /// Generates a cryptographically secure 128-bit (16-byte) Argon2id salt using CSPRNG.
