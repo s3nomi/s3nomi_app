@@ -793,6 +793,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   void _openSecureCodeVault({String? filePath, String? title, String? bucket}) {
+    ScaffoldMessenger.maybeOf(context)?.clearSnackBars();
     final targetBucket = bucket ?? widget.session.currentBucket();
     if (widget.onOpenCodeVault != null) {
       widget.onOpenCodeVault!(

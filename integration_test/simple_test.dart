@@ -11,15 +11,27 @@ import 'test_helpers/mock_s3_server.dart';
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
-  late MockS3Server mockServer;
+  const vmEndpoint = String.fromEnvironment('S3NOMI_VM_ENDPOINT');
+  const vmTenant = String.fromEnvironment('S3NOMI_VM_TENANT');
+  const vmBucket = String.fromEnvironment('S3NOMI_VM_BUCKET');
+  const vmAccessKey = String.fromEnvironment('S3NOMI_VM_ACCESS_KEY');
+  const vmSecretKey = String.fromEnvironment('S3NOMI_VM_SECRET_KEY');
+  const vmPassphrase = String.fromEnvironment(
+    'S3NOMI_VM_PASSPHRASE',
+    defaultValue: 'LiveVmDesktopVaultPass!2026',
+  );
+  final useLiveVm = vmEndpoint.isNotEmpty && vmAccessKey.isNotEmpty && vmSecretKey.isNotEmpty;
+  MockS3Server? mockServer;
 
   setUpAll(() async {
     await RustLib.init();
-    mockServer = await MockS3Server.start();
+    if (!useLiveVm) {
+      mockServer = await MockS3Server.start();
+    }
   });
 
   tearDownAll(() async {
-    await mockServer.stop();
+    await mockServer?.stop();
   });
 
   testWidgets('End-to-End S3nomi Zero-Knowledge Vault Functional Walkthrough', (WidgetTester tester) async {
@@ -37,13 +49,23 @@ void main() {
     expect(find.text('S3nomi Zero-Knowledge Vault'), findsOneWidget);
     expect(find.byKey(const Key('view_connection')), findsOneWidget);
 
-    final cfg = mockServer.config();
-    await tester.enterText(find.byKey(const Key('input_endpoint')), cfg.endpoint);
-    await tester.enterText(find.byKey(const Key('input_tenant')), cfg.tenant);
-    await tester.enterText(find.byKey(const Key('input_bucket')), cfg.bucket);
-    await tester.enterText(find.byKey(const Key('input_access_key')), cfg.accessKey);
-    await tester.enterText(find.byKey(const Key('input_secret_key')), cfg.secretKey);
-    await tester.enterText(find.byKey(const Key('input_passphrase')), cfg.passphrase);
+    if (useLiveVm) {
+      // Leave tenant and bucket blank to verify auto-discovery via ListBuckets + x-s3nomi-tenant-* headers
+      await tester.enterText(find.byKey(const Key('input_endpoint')), vmEndpoint);
+      await tester.enterText(find.byKey(const Key('input_tenant')), '');
+      await tester.enterText(find.byKey(const Key('input_bucket')), '');
+      await tester.enterText(find.byKey(const Key('input_access_key')), vmAccessKey);
+      await tester.enterText(find.byKey(const Key('input_secret_key')), vmSecretKey);
+      await tester.enterText(find.byKey(const Key('input_passphrase')), vmPassphrase);
+    } else {
+      final cfg = mockServer!.config();
+      await tester.enterText(find.byKey(const Key('input_endpoint')), cfg.endpoint);
+      await tester.enterText(find.byKey(const Key('input_tenant')), cfg.tenant);
+      await tester.enterText(find.byKey(const Key('input_bucket')), cfg.bucket);
+      await tester.enterText(find.byKey(const Key('input_access_key')), cfg.accessKey);
+      await tester.enterText(find.byKey(const Key('input_secret_key')), cfg.secretKey);
+      await tester.enterText(find.byKey(const Key('input_passphrase')), cfg.passphrase);
+    }
     await tester.pumpAndSettle();
 
     final connectBtn = find.byKey(const Key('btn_connect'));
@@ -51,6 +73,18 @@ void main() {
     await tester.tap(connectBtn);
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pumpAndSettle();
+
+    if (useLiveVm) {
+      if (vmTenant.isNotEmpty) {
+        expect(session.getConfig().tenant, equals(vmTenant));
+      }
+      if (vmBucket.isNotEmpty) {
+        expect(session.currentBucket(), equals(vmBucket));
+      }
+      final quota = session.getQuotaInfo();
+      expect(quota.totalBytes, greaterThanOrEqualTo(BigInt.from(100 * 1024 * 1024 * 1024)));
+      expect(quota.monthlyTotalBytes, greaterThan(BigInt.zero));
+    }
 
     // 2. StorageExplorerView: Create a folder, navigate into it and back up via breadcrumbs
     expect(find.byKey(const Key('view_storage_explorer')), findsOneWidget);

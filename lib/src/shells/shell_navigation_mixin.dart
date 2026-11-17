@@ -73,6 +73,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
   }
 
   void onShellNavigationSelect(BuildContext context, int index) {
+    ScaffoldMessenger.maybeOf(context)?.clearSnackBars();
     final l10n = context.l10n;
     setState(() {
       inspectingItem = null;

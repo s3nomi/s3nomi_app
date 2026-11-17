@@ -313,6 +313,10 @@ class _ConnectionViewState extends State<ConnectionView> {
           if (activeBucket.isNotEmpty && _bucketCtrl.text.trim() != activeBucket) {
             _bucketCtrl.text = activeBucket;
           }
+          final activeTenant = widget.session.getConfig().tenant.trim();
+          if (activeTenant.isNotEmpty && _tenantCtrl.text.trim() != activeTenant) {
+            _tenantCtrl.text = activeTenant;
+          }
           setState(() {
             _isSuccess = true;
             _statusMessage = status.message;

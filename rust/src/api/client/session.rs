@@ -714,6 +714,14 @@ impl S3nomiSession {
 
         {
             let mut inner = self.write_inner();
+            if inner.config.tenant.trim().is_empty() {
+                if let Some(ref tid) = quota_hdrs.tenant_id {
+                    let trimmed_tid = tid.trim();
+                    if !trimmed_tid.is_empty() {
+                        inner.config.tenant = trimmed_tid.to_string();
+                    }
+                }
+            }
             for b in remote_buckets {
                 let b = b.trim().to_string();
                 if !b.is_empty()

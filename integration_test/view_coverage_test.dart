@@ -11,21 +11,29 @@ import 'test_helpers/s3nomi_fixture.dart';
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
-  late S3nomiTestFixture fixture;
+  const vmEndpoint = String.fromEnvironment('S3NOMI_VM_ENDPOINT');
+  const vmTenant = String.fromEnvironment('S3NOMI_VM_TENANT');
+  const vmBucket = String.fromEnvironment('S3NOMI_VM_BUCKET');
+  const vmAccessKey = String.fromEnvironment('S3NOMI_VM_ACCESS_KEY');
+  const vmSecretKey = String.fromEnvironment('S3NOMI_VM_SECRET_KEY');
+  final useLiveVm = vmEndpoint.isNotEmpty && vmAccessKey.isNotEmpty && vmSecretKey.isNotEmpty;
+  S3nomiTestFixture? fixture;
 
   setUpAll(() async {
     await RustLib.init();
-    final port = await S3nomiTestFixture.findAvailablePort();
-    fixture = S3nomiTestFixture(
-      port: port,
-      tenant: 'driver-tenant',
-      bucket: 'driver-bucket',
-    );
-    await fixture.start();
+    if (!useLiveVm) {
+      final port = await S3nomiTestFixture.findAvailablePort();
+      fixture = S3nomiTestFixture(
+        port: port,
+        tenant: 'driver-tenant',
+        bucket: 'driver-bucket',
+      );
+      await fixture!.start();
+    }
   });
 
   tearDownAll(() async {
-    await fixture.stop();
+    await fixture?.stop();
   });
 
   group('Flutter Driver View Coverage Tests', () {
@@ -38,16 +46,24 @@ void main() {
       await tester.pumpWidget(S3nomiApp(session: session));
       await tester.pumpAndSettle();
 
+      final targetEndpoint = useLiveVm ? vmEndpoint : fixture!.credentials.endpoint;
+      final targetTenant = useLiveVm ? vmTenant : fixture!.credentials.tenant;
+      final targetBucket = useLiveVm ? vmBucket : fixture!.credentials.bucket;
+      final targetAccessKey = useLiveVm ? vmAccessKey : fixture!.credentials.accessKey;
+      final targetSecretKey = useLiveVm ? vmSecretKey : fixture!.credentials.secretKey;
+
       // 1. Connection View: exercise live server start button presence and connect with live credentials
-      expect(localDirectoryExistsSync('${fixture.runDir.path}/s3nomi.db'), isTrue);
+      if (!useLiveVm) {
+        expect(localDirectoryExistsSync('${fixture!.runDir.path}/s3nomi.db'), isTrue);
+      }
       expect(find.byKey(const Key('view_connection')), findsOneWidget);
       expect(find.byKey(const Key('btn_start_local_server')), findsOneWidget);
 
       // Enter live server credentials with an invalid secret key first to verify SigV4 auth rejection
-      await tester.enterText(find.byKey(const Key('input_endpoint')), fixture.credentials.endpoint);
-      await tester.enterText(find.byKey(const Key('input_tenant')), fixture.credentials.tenant);
-      await tester.enterText(find.byKey(const Key('input_bucket')), fixture.credentials.bucket);
-      await tester.enterText(find.byKey(const Key('input_access_key')), fixture.credentials.accessKey);
+      await tester.enterText(find.byKey(const Key('input_endpoint')), targetEndpoint);
+      await tester.enterText(find.byKey(const Key('input_tenant')), targetTenant);
+      await tester.enterText(find.byKey(const Key('input_bucket')), targetBucket);
+      await tester.enterText(find.byKey(const Key('input_access_key')), targetAccessKey);
       await tester.enterText(find.byKey(const Key('input_secret_key')), 'wrong-secret-key');
       await tester.enterText(find.byKey(const Key('input_passphrase')), 'TestPassphrase!2026');
       await tester.pumpAndSettle();
@@ -65,7 +81,7 @@ void main() {
 
       // Now enter the valid secret key and connect
       await tester.ensureVisible(find.byKey(const Key('input_secret_key')));
-      await tester.enterText(find.byKey(const Key('input_secret_key')), fixture.credentials.secretKey);
+      await tester.enterText(find.byKey(const Key('input_secret_key')), targetSecretKey);
       await tester.pumpAndSettle();
       await tester.ensureVisible(connectBtn);
       await tester.tap(connectBtn);
@@ -75,6 +91,21 @@ void main() {
       // 2. Storage Explorer View: exercise explorer presence
       expect(find.byKey(const Key('view_storage_explorer')), findsOneWidget);
       expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
+
+      if (useLiveVm && find.text('confidential_document.txt').evaluate().isNotEmpty) {
+        final preOpts = find.byKey(const Key('btn_object_options_0'));
+        await tester.ensureVisible(preOpts);
+        await tester.tap(preOpts);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('menu_item_delete_file')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('btn_confirm_delete_file')));
+        await tester.pumpAndSettle();
+        ScaffoldMessenger.of(
+          tester.element(find.byKey(const Key('view_storage_explorer'))),
+        ).clearSnackBars();
+        await tester.pumpAndSettle();
+      }
 
       // 3. Upload Dialog: exercise Shannon gauge, ChaCha20 encryption, commit upload
       final uploadFab = find.byKey(const Key('fab_upload'));
@@ -172,6 +203,35 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
 
+      // 5b. Live S3 Object DRM Code Preview: open object in SecureCodeView, zoom, split pane, and return
+      await tester.tap(optionsBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('menu_item_preview_file')));
+      for (int i = 0; i < 30; i++) {
+        await tester.pump(const Duration(milliseconds: 150));
+        if (find.byKey(const Key('drm_dumb_canvas')).evaluate().isNotEmpty) {
+          break;
+        }
+      }
+      await tester.pumpAndSettle();
+      expect(find.byType(SecureCodeView), findsOneWidget);
+      expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
+      if (find.byKey(const Key('btn_drm_zoom_in')).evaluate().isNotEmpty) {
+        await tester.tap(find.byKey(const Key('btn_drm_zoom_in')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('btn_drm_zoom_reset')));
+        await tester.pumpAndSettle();
+      }
+      if (find.byKey(const Key('btn_drm_split_add')).evaluate().isNotEmpty) {
+        await tester.tap(find.byKey(const Key('btn_drm_split_add')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('btn_drm_split_remove')));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.byKey(const Key('btn_drm_back')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
+
       // 6. Multi-Bucket Isolation, Switching & Bucket Deletion via Shell UI (including underscored s3nomi bucket names)
       final addBucketBtn = find.byKey(const Key('btn_add_bucket'));
       expect(addBucketBtn, findsOneWidget);
@@ -192,14 +252,14 @@ void main() {
       expect(session.currentBucket(), equals('secondary_bucket_1'));
       expect(find.text('confidential_document.txt'), findsNothing);
 
-      // Switch back to driver-bucket and then to secondary_bucket_1 via dropdown_bucket
+      // Switch back to targetBucket and then to secondary_bucket_1 via dropdown_bucket
       final bucketDropdown = find.byKey(const Key('dropdown_bucket'));
       expect(bucketDropdown, findsOneWidget);
       await tester.tap(bucketDropdown);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('driver-bucket').last);
+      await tester.tap(find.text(targetBucket).last);
       await tester.pumpAndSettle();
-      expect(session.currentBucket(), equals('driver-bucket'));
+      expect(session.currentBucket(), equals(targetBucket));
       expect(find.text('confidential_document.txt'), findsOneWidget);
 
       await tester.tap(bucketDropdown);
@@ -225,7 +285,7 @@ void main() {
       await tester.tap(find.byKey(const Key('btn_confirm_delete_bucket')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('snackbar_bucket_deleted')), findsOneWidget);
-      expect(session.currentBucket(), equals('driver-bucket'));
+      expect(session.currentBucket(), equals(targetBucket));
       expect(find.text('confidential_document.txt'), findsOneWidget);
 
       // 7. Navigation Bar: verify switching between all destinations
@@ -307,6 +367,21 @@ void main() {
       expect(find.text('Settings & Appearance'), findsOneWidget);
       await tester.tap(find.byKey(const Key('close_settings_button')));
       await tester.pumpAndSettle();
+
+      // 9. Return to Storage Explorer and exercise UI file deletion (menu_item_delete_file)
+      await tester.tap(find.byKey(const Key('nav_explorer')));
+      await tester.pumpAndSettle();
+      expect(find.text('confidential_document.txt'), findsOneWidget);
+      final finalOpts = find.byKey(const Key('btn_object_options_0'));
+      await tester.ensureVisible(finalOpts);
+      await tester.tap(finalOpts);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('menu_item_delete_file')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('dialog_confirm_delete_file')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('btn_confirm_delete_file')));
+      await tester.pumpAndSettle();
+      expect(find.text('confidential_document.txt'), findsNothing);
     });
   });
 }
