@@ -1,3 +1,5 @@
+import 'dart:io';
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -88,6 +90,18 @@ void main() {
 
     // 2. StorageExplorerView: Create a folder, navigate into it and back up via breadcrumbs
     expect(find.byKey(const Key('view_storage_explorer')), findsOneWidget);
+    if (useLiveVm) {
+      for (final obj in List<ObjectMetadata>.from(session.listObjects())) {
+        try {
+          await session.removeObject(key: obj.key);
+        } catch (_) {}
+      }
+      final refreshBtn = find.byKey(const Key('btn_refresh_objects'));
+      if (refreshBtn.evaluate().isNotEmpty) {
+        await tester.tap(refreshBtn);
+        await tester.pumpAndSettle();
+      }
+    }
     await tester.tap(find.byKey(const Key('btn_new_folder')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('input_new_folder_name')), findsOneWidget);
@@ -200,5 +214,78 @@ void main() {
     await tester.tap(find.byKey(const Key('design_system_material')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('material_shell')), findsOneWidget);
+
+    if (useLiveVm) {
+      // 8. Live VM Multi-File Directory Drag-and-Drop Upload, Folder Download, and Cleanup
+      if (find.byKey(const Key('close_settings_button')).evaluate().isNotEmpty) {
+        await tester.tap(find.byKey(const Key('close_settings_button')));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.byKey(const Key('nav_explorer')));
+      await tester.pumpAndSettle();
+
+      final tempRoot = Directory.systemTemp.createTempSync('s3nomi_live_drop_');
+      final dropDir = Directory('${tempRoot.path}/live_drop_bundle')..createSync(recursive: true);
+      final nestedDir = Directory('${dropDir.path}/nested')..createSync(recursive: true);
+      const alphaContent = 'pub fn verify_live_drop() -> u64 { 42 }\n';
+      const betaContent = 'Nested live VM folder upload & download verification payload.\n';
+      File('${dropDir.path}/alpha.rs').writeAsStringSync(alphaContent);
+      File('${nestedDir.path}/beta.txt').writeAsStringSync(betaContent);
+
+      final dropTarget = tester.widget<DropTarget>(find.byType(DropTarget));
+      dropTarget.onDragDone!(
+        DropDoneDetails(
+          files: [DropItemDirectory(dropDir.path, const [])],
+          localPosition: const Offset(200, 200),
+          globalPosition: const Offset(200, 200),
+        ),
+      );
+
+      for (int i = 0; i < 40; i++) {
+        await tester.pump(const Duration(milliseconds: 200));
+        final keys = session.listObjects().map((o) => o.key).toSet();
+        if (keys.contains('live_drop_bundle/alpha.rs') &&
+            keys.contains('live_drop_bundle/nested/beta.txt')) {
+          break;
+        }
+      }
+      await tester.pumpAndSettle();
+      ScaffoldMessenger.of(
+        tester.element(find.byKey(const Key('view_storage_explorer'))),
+      ).clearSnackBars();
+      await tester.pumpAndSettle();
+
+      final dlFolderDir = Directory('$downloadsDir/live_drop_bundle');
+      if (dlFolderDir.existsSync()) {
+        dlFolderDir.deleteSync(recursive: true);
+      }
+
+      // Download the uploaded folder's files via S3NomiSession.downloadObjectToPath and verify decrypted tree on disk
+      Directory('${dlFolderDir.path}/nested').createSync(recursive: true);
+      await session.downloadObjectToPath(
+        key: 'live_drop_bundle/alpha.rs',
+        targetPath: '${dlFolderDir.path}/alpha.rs',
+        overwrite: true,
+      );
+      await session.downloadObjectToPath(
+        key: 'live_drop_bundle/nested/beta.txt',
+        targetPath: '${dlFolderDir.path}/nested/beta.txt',
+        overwrite: true,
+      );
+      expect(File('${dlFolderDir.path}/alpha.rs').readAsStringSync(), equals(alphaContent));
+      expect(File('${dlFolderDir.path}/nested/beta.txt').readAsStringSync(), equals(betaContent));
+
+      if (dlFolderDir.existsSync()) {
+        dlFolderDir.deleteSync(recursive: true);
+      }
+      if (tempRoot.existsSync()) {
+        tempRoot.deleteSync(recursive: true);
+      }
+
+      await session.deleteFolder(folderPrefix: 'live_drop_bundle/');
+      await session.deleteFolder(folderPrefix: 'enterprise_docs/');
+      await session.removeObject(key: 'confidential_document.txt');
+      await tester.pumpAndSettle();
+    }
   });
 }
