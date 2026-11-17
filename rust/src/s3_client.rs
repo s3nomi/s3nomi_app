@@ -226,6 +226,37 @@ pub struct PutObjectResult {
     pub file_length: u64,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TenantQuotaHeaders {
+    pub tenant_id: Option<String>,
+    pub used_bytes: Option<u64>,
+    pub quota_bytes: Option<u64>,
+    pub monthly_used_bytes: Option<u64>,
+    pub monthly_quota_bytes: Option<u64>,
+}
+
+fn parse_tenant_quota_headers(headers: &HeaderMap) -> TenantQuotaHeaders {
+    let get_u64 = |name: &str| -> Option<u64> {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+    };
+    let tenant_id = headers
+        .get("x-s3nomi-tenant-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    TenantQuotaHeaders {
+        tenant_id,
+        used_bytes: get_u64("x-s3nomi-tenant-used-bytes"),
+        quota_bytes: get_u64("x-s3nomi-tenant-quota-bytes"),
+        monthly_used_bytes: get_u64("x-s3nomi-tenant-monthly-used-bytes"),
+        monthly_quota_bytes: get_u64("x-s3nomi-tenant-monthly-quota-bytes"),
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct HeadObjectResult {
     pub key: String,
@@ -1205,10 +1236,14 @@ impl S3HttpClient {
     }
 
     pub fn list_buckets(&self) -> Result<Vec<String>, String> {
+        Ok(self.list_buckets_with_quota()?.0)
+    }
+
+    pub fn list_buckets_with_quota(&self) -> Result<(Vec<String>, TenantQuotaHeaders), String> {
         let path = "/";
         let url = format!("{}{}", self.endpoint, path);
 
-        let xml = self.execute_with_retry(
+        let (xml, quota_headers) = self.execute_with_retry(
             "S3 ListBuckets",
             4,
             |_| {
@@ -1222,6 +1257,7 @@ impl S3HttpClient {
             |attempt, max_attempts, resp| {
                 let status = resp.status();
                 if status.is_success() {
+                    let quota_hdrs = parse_tenant_quota_headers(resp.headers());
                     let declared = resp.content_length();
                     return match resp.bytes() {
                         Ok(raw_bytes) => {
@@ -1238,7 +1274,7 @@ impl S3HttpClient {
                                 }
                             }
                             let body = String::from_utf8_lossy(&raw_bytes).into_owned();
-                            RetryDecision::Done(body)
+                            RetryDecision::Done((body, quota_hdrs))
                         }
                         Err(e) => {
                             if attempt < max_attempts {
@@ -1261,7 +1297,7 @@ impl S3HttpClient {
             },
         )?;
 
-        parse_list_buckets_xml(&xml)
+        Ok((parse_list_buckets_xml(&xml)?, quota_headers))
     }
 
     /// Fetches the SigV4-authenticated bucket manifest (`GET /_s3nomi/manifest/{bucket}?versions=true`)

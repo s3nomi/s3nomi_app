@@ -701,7 +701,12 @@ impl S3nomiSession {
         // Pre-warm and cache the Argon2id-derived vault master key on the background worker thread.
         let _ = Zeroizing::new(self.derive_vault_key()?);
 
-        let remote_buckets = http_client.list_buckets()?;
+        let (remote_buckets, quota_hdrs) = http_client.list_buckets_with_quota()?;
+        let effective_tenant = if !tenant.trim().is_empty() {
+            tenant
+        } else {
+            quota_hdrs.tenant_id.clone().unwrap_or_default()
+        };
 
         if !bucket.is_empty() && !remote_buckets.iter().any(|b| b.trim() == bucket) {
             http_client.list_objects_page(&bucket, None, 1)?;
@@ -734,7 +739,20 @@ impl S3nomiSession {
 
         match http_client.fetch_metrics(token.as_deref().map(String::as_str)) {
             Ok((200, body)) => {
-                let parsed = parse_metrics_response_for_tenant(200, &body, &tenant);
+                let mut parsed =
+                    parse_metrics_response_for_tenant(200, &body, &effective_tenant);
+                if parsed.tenant_used_bytes.is_none() {
+                    parsed.tenant_used_bytes = quota_hdrs.used_bytes;
+                }
+                if parsed.tenant_quota_bytes.is_none() {
+                    parsed.tenant_quota_bytes = quota_hdrs.quota_bytes;
+                }
+                if parsed.tenant_monthly_used_bytes.is_none() {
+                    parsed.tenant_monthly_used_bytes = quota_hdrs.monthly_used_bytes;
+                }
+                if parsed.tenant_monthly_quota_bytes.is_none() {
+                    parsed.tenant_monthly_quota_bytes = quota_hdrs.monthly_quota_bytes;
+                }
                 self.write_inner().apply_metrics_status(&parsed);
                 if parsed.is_connected {
                     Ok(parsed)
@@ -762,10 +780,10 @@ impl S3nomiSession {
                     spool_used_bytes: None,
                     spool_max_bytes: None,
                     pending_uploads: None,
-                    tenant_used_bytes: None,
-                    tenant_quota_bytes: None,
-                    tenant_monthly_used_bytes: None,
-                    tenant_monthly_quota_bytes: None,
+                    tenant_used_bytes: quota_hdrs.used_bytes,
+                    tenant_quota_bytes: quota_hdrs.quota_bytes,
+                    tenant_monthly_used_bytes: quota_hdrs.monthly_used_bytes,
+                    tenant_monthly_quota_bytes: quota_hdrs.monthly_quota_bytes,
                 };
                 self.write_inner().apply_metrics_status(&restricted);
                 Ok(restricted)
@@ -1575,19 +1593,37 @@ impl S3nomiSession {
                 inner.config.tenant.clone(),
             )
         };
+        let (buckets, quota_hdrs) = http_client.list_buckets_with_quota()?;
+        let effective_tenant = if !tenant.trim().is_empty() {
+            tenant
+        } else {
+            quota_hdrs.tenant_id.clone().unwrap_or_default()
+        };
         let mut snapshot = GatewaySnapshot {
-            buckets: http_client.list_buckets()?,
+            buckets,
             objects: Vec::new(),
             objects_listed: false,
             datamap_updates: Vec::new(),
+            tenant_used_bytes: quota_hdrs.used_bytes,
+            tenant_quota_bytes: quota_hdrs.quota_bytes,
+            tenant_monthly_used_bytes: quota_hdrs.monthly_used_bytes,
+            tenant_monthly_quota_bytes: quota_hdrs.monthly_quota_bytes,
             ..GatewaySnapshot::default()
         };
         if let Ok((200, body)) = http_client.fetch_metrics(token.as_deref().map(String::as_str)) {
-            let parsed = parse_metrics_response_for_tenant(200, &body, &tenant);
-            snapshot.tenant_used_bytes = parsed.tenant_used_bytes;
-            snapshot.tenant_quota_bytes = parsed.tenant_quota_bytes;
-            snapshot.tenant_monthly_used_bytes = parsed.tenant_monthly_used_bytes;
-            snapshot.tenant_monthly_quota_bytes = parsed.tenant_monthly_quota_bytes;
+            let parsed = parse_metrics_response_for_tenant(200, &body, &effective_tenant);
+            if parsed.tenant_used_bytes.is_some() {
+                snapshot.tenant_used_bytes = parsed.tenant_used_bytes;
+            }
+            if parsed.tenant_quota_bytes.is_some() {
+                snapshot.tenant_quota_bytes = parsed.tenant_quota_bytes;
+            }
+            if parsed.tenant_monthly_used_bytes.is_some() {
+                snapshot.tenant_monthly_used_bytes = parsed.tenant_monthly_used_bytes;
+            }
+            if parsed.tenant_monthly_quota_bytes.is_some() {
+                snapshot.tenant_monthly_quota_bytes = parsed.tenant_monthly_quota_bytes;
+            }
             snapshot.pending_uploads = parsed.pending_uploads;
             snapshot.spool_used_bytes = parsed.spool_used_bytes;
             snapshot.spool_max_bytes = parsed.spool_max_bytes;

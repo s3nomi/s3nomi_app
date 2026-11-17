@@ -8953,6 +8953,178 @@ s3nomi_tenant_used_bytes{tenant_id=\"beta\"} 200\n";
         let _ = std::fs::remove_dir_all(&test_dir);
     }
 
+    #[test]
+    fn test_live_vm_and_list_buckets_quota_headers_end_to_end() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::remove_var("S3NOMI_METRICS_TOKEN");
+
+        // 1. Unit test: when /metrics returns 403 Forbidden (Caddy production edge),
+        //    ListBuckets (GET /) x-s3nomi-tenant-* headers populate annual & monthly quotas.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("GET /metrics ") {
+                    let body = "Access Denied: /metrics requires Bearer token";
+                    let resp = format!(
+                        "HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else {
+                    let body = "<ListAllMyBucketsResult><Buckets><Bucket><Name>topup-vault</Name></Bucket></Buckets></ListAllMyBucketsResult>";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\n\
+                         x-s3nomi-tenant-id: cus_topup_1\r\n\
+                         x-s3nomi-tenant-used-bytes: 1048576\r\n\
+                         x-s3nomi-tenant-quota-bytes: 118111600640\r\n\
+                         x-s3nomi-tenant-monthly-used-bytes: 524288\r\n\
+                         x-s3nomi-tenant-monthly-quota-bytes: 19756849561\r\n\
+                         Content-Length: {}\r\n\
+                         Connection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let mock_session = S3nomiSession::new(ConnectionConfig {
+            endpoint: format!("http://{addr}"),
+            tenant: String::new(),
+            bucket: "topup-vault".into(),
+            access_key: "AKIA1234567890ABCDEF".into(),
+            secret_key: "0123456789abcdef0123456789abcdef01234567".into(),
+            passphrase: "Vault-Passphrase-2026!".into(),
+        });
+        let status = mock_session.verify_and_connect().unwrap();
+        assert!(status.is_connected);
+        assert_eq!(status.tenant_quota_bytes, Some(118_111_600_640));
+        assert_eq!(status.tenant_monthly_quota_bytes, Some(19_756_849_561));
+        let quota_info = mock_session.get_quota_info();
+        assert_eq!(quota_info.total_bytes, 118_111_600_640);
+        assert_eq!(quota_info.monthly_total_bytes, 19_756_849_561);
+
+        // 2. If the live Void Linux VM is running on 127.0.0.1:18090 and /tmp/vm_test_tenant.json exists,
+        //    exercise S3nomiSession + S3nomiPayload + DRM Vault end-to-end against the live VM!
+        if let Ok(creds_str) = std::fs::read_to_string("/tmp/vm_test_tenant.json") {
+            if std::net::TcpStream::connect_timeout(
+                &"127.0.0.1:18090".parse().unwrap(),
+                std::time::Duration::from_secs(2),
+            )
+            .is_ok()
+            {
+                let v: serde_json::Value = serde_json::from_str(&creds_str).unwrap();
+                let ak = v["access_key"].as_str().unwrap().to_string();
+                let sk = v["secret_key"].as_str().unwrap().to_string();
+                let bucket = v["bucket"].as_str().unwrap().to_string();
+
+                let vm_session = S3nomiSession::new(ConnectionConfig {
+                    endpoint: "http://127.0.0.1:18090".into(),
+                    tenant: String::new(), // Intentionally empty: resolved from x-s3nomi-tenant-* headers!
+                    bucket: bucket.clone(),
+                    access_key: ak,
+                    secret_key: sk,
+                    passphrase: "Live-VM-Zero-Knowledge-Passphrase!".into(),
+                });
+
+                let vm_status = vm_session
+                    .verify_and_connect()
+                    .expect("verify_and_connect to live VM Caddy :18090 must succeed");
+                assert!(vm_status.is_connected);
+                assert_eq!(
+                    vm_status.tenant_quota_bytes,
+                    Some(118_111_600_640),
+                    "Live VM ListBuckets must return 110 GiB topped-up annual quota even with /metrics blocked (403)"
+                );
+                assert_eq!(
+                    vm_status.tenant_monthly_quota_bytes,
+                    Some(19_756_849_561),
+                    "Live VM ListBuckets must return 18.4 GiB topped-up monthly quota"
+                );
+
+                // Exercise folder creation, fast-mode upload, sync-mode upload, download + AEAD decrypt, and sync
+                let created = vm_session
+                    .create_folder("s3nomi_app_live/docs".into())
+                    .expect("create_folder on live VM");
+                assert!(created);
+
+                let plain_fast = b"pub fn hello_void_vm() -> u64 { 42 }\n".repeat(128);
+                let fast_meta = vm_session
+                    .upload_object("s3nomi_app_live/docs/fast_note.rs".into(), plain_fast.clone())
+                    .expect("fast-mode upload_object on live VM");
+                assert_eq!(fast_meta.key, "s3nomi_app_live/docs/fast_note.rs");
+
+                let plain_sync = b"Zero-knowledge S3nomiPayload sync-mode Autonomi commit test!".repeat(64);
+                let sync_meta = vm_session
+                    .upload_object_sync("s3nomi_app_live/docs/sync_note.bin".into(), plain_sync.clone())
+                    .expect("sync-mode upload_object_sync on live VM");
+                assert!(
+                    sync_meta.data_map.starts_with("autonomi://"),
+                    "sync-mode upload must return autonomi:// DataMap, got: {}",
+                    sync_meta.data_map
+                );
+
+                // Download & AEAD-decrypt both objects and verify byte-for-byte plaintext equality
+                let dl_fast = vm_session
+                    .download_object_to_payload("s3nomi_app_live/docs/fast_note.rs".into())
+                    .expect("download fast_note.rs");
+                assert_eq!(dl_fast.get_data(), plain_fast.as_slice());
+
+                let dl_sync = vm_session
+                    .download_object_to_payload("s3nomi_app_live/docs/sync_note.bin".into())
+                    .expect("download sync_note.bin");
+                assert_eq!(dl_sync.get_data(), plain_sync.as_slice());
+
+                // Sync catalog from gateway and verify folder listing + pending datamap resolution
+                let synced_count = vm_session.sync_from_gateway().expect("sync_from_gateway");
+                assert!(synced_count >= 3);
+                let listing = vm_session.list_folders_and_files("s3nomi_app_live/".into());
+                assert!(listing.subfolders.contains(&"s3nomi_app_live/docs/".to_string()));
+
+                let _ = vm_session.update_pending_datamaps().expect("update_pending_datamaps");
+
+                // Exercise DRM Code Vault rendering from the live S3 object & forensic watermark verification
+                let frame = crate::api::drm::render_drm_viewport_from_s3_object(
+                    &vm_session,
+                    "s3nomi_app_live/docs/fast_note.rs".into(),
+                    "cus_vm_live".into(),
+                    0,
+                    800,
+                    600,
+                    14.0,
+                    None,
+                    Some(true),
+                )
+                .expect("render_drm_viewport_from_s3_object from live VM");
+                assert_eq!(frame.width, 800);
+                assert_eq!(frame.height, 600);
+                let wm = crate::api::drm::verify_forensic_watermark(frame, "cus_vm_live".into())
+                    .expect("verify_forensic_watermark");
+                assert!(wm.verified);
+
+                // Clean up test folder in VM
+                let deleted_cnt = vm_session
+                    .delete_folder("s3nomi_app_live/".into())
+                    .expect("delete_folder on live VM");
+                assert!(deleted_cnt >= 3);
+
+                println!(
+                    "[OK] s3nomi_app live VM end-to-end test passed (quota={} B, monthly={} B, synced={} objs, DRM verified={})!",
+                    vm_status.tenant_quota_bytes.unwrap_or(0),
+                    vm_status.tenant_monthly_quota_bytes.unwrap_or(0),
+                    synced_count,
+                    wm.verified
+                );
+            }
+        }
+    }
+
 
 
 
