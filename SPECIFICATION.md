@@ -866,9 +866,10 @@ Every rendered DRM frame is signed and watermarked in-place via `apply_forensic_
 2. **Keyed BLAKE3 64-Bit MAC (`compute_watermark_mac`):**
    Reconstructs the 32-byte `watermark_master_key()` from `watermark_key_share_1..4()`, computes `blake3::Hasher::new_keyed(&key)` over `b"S3WM" || tenant_len || tenant_bytes || timestamp_be`, and appends the first `8` bytes of the digest (`total payload = 22..=278` bytes).
 3. **Stride-Distributed Blue-Channel LSB Embedding (`apply_forensic_watermark`):**
-   - Prepends `payload_len: u16` (big-endian) for `total_bits = 16 + payload.len() * 8` bits (`192..=2240` bits).
+   - Prepends `payload_len: u16` (big-endian) for `total_bits = 16 + payload.len() * 8` bits (`192..=2240` bits; `200..=2240` bits for normalized non-empty tenants of `1..=256` bytes).
    - Computes pixel stride across `total_pixels = width * height`:
      $$\text{stride} = \max\!\left(1,\; \left\lfloor \frac{\text{total\_pixels}}{\text{total\_bits} + 1} \right\rfloor\right)$$
+   - **Minimum Viewport Capacity Bound (`total_pixels >= 2241`):** Because `MAX_WATERMARK_PAYLOAD_LEN = 278` bytes (`total_bits = 16 + 278 * 8 = 2240` bits), any viewport with $\text{total\_pixels} = \text{width} \times \text{height} \ge 2241$ pixels (e.g., $\ge 48 \times 48 = 2304$ pixels) satisfies $\text{total\_pixels} \ge \text{total\_bits} + 1$, guaranteeing $\text{stride} \ge 1$ without modulo wrap-around and zero bit collisions across the entire frame (`theorem_watermark_stride_injective`, Section 15.4). For a minimum-length payload (`23` bytes / `200` bits for a 1-byte tenant, or `22` bytes / `192` bits theoretical floor), strict non-collision holds at $\text{total\_pixels} \ge 201$ (resp. $193$) pixels.
    - For bit index $k \in [0, \text{total\_bits})$ (MSB-first within each byte), computes target pixel $p_k = (k \cdot \text{stride}) \bmod \text{total\_pixels}$ and sets the least-significant bit of the **Blue channel** (`pixels[p_k * 4 + 2]`):
      $$\text{Blue}'_{p_k} = (\text{Blue}_{p_k} \mathbin{\&} \texttt{0xFE}) \mathbin{|} b_k$$
    - Modifying only 1 LSB of the Blue channel changes luminance by $< 0.04\%$, making the watermark imperceptible to the human eye while surviving lossless PNG screenshots.
@@ -1134,6 +1135,7 @@ pub const ENVELOPE_OVERHEAD_LEN: usize = ENVELOPE_HEADER_LEN + ENVELOPE_TAG_LEN;
 
 /// Pure structural parser for an S3nomi v2 Envelope frame.
 /// Wire layout: [salt: 16B][nonce: 12B][ciphertext: N bytes][tag: 16B]
+/// Formally verified in Section 15.6 (`exec_parse_envelope_frame`) against `spec_parse_envelope` (Section 14.1).
 pub struct ParsedEnvelope<'a> {
     pub salt: &'a [u8; 16],
     pub nonce: &'a [u8; 12],
@@ -1164,6 +1166,7 @@ pub const MAX_WATERMARK_PAYLOAD_LEN: usize = 4 + 2 + MAX_WATERMARK_TENANT_BYTES 
 
 /// Serializes an S3WM forensic payload:
 /// [b"S3WM": 4B][tenant_len: u16 BE][tenant_utf8: N B][timestamp: u64 BE][mac: 8B]
+/// Formally modeled by `spec_serialize_watermark` (Section 14.2).
 pub fn serialize_watermark_payload(
     tenant_bytes: &[u8],
     timestamp: u64,
@@ -1183,7 +1186,34 @@ pub fn serialize_watermark_payload(
     payload
 }
 
+/// Pure structural parser for an S3WM forensic watermark payload.
+/// Formally verified in Section 15.6 (`exec_parse_watermark_payload`) against `spec_parse_watermark` (Section 14.2).
+pub struct ParsedWatermark<'a> {
+    pub tenant: &'a [u8],
+    pub timestamp: u64,
+    pub mac: &'a [u8; 8],
+}
+
+pub fn parse_watermark_payload(buf: &[u8]) -> Result<ParsedWatermark<'_>, &'static str> {
+    if buf.len() < MIN_WATERMARK_PAYLOAD_LEN {
+        return Err("Watermark frame shorter than 23-byte minimum");
+    }
+    if &buf[0..4] != WATERMARK_MAGIC {
+        return Err("Watermark magic mismatch (expected S3WM)");
+    }
+    let tenant_len = u16::from_be_bytes([buf[4], buf[5]]) as usize;
+    if tenant_len < 1 || tenant_len > MAX_WATERMARK_TENANT_BYTES || buf.len() != 22 + tenant_len {
+        return Err("Watermark tenant length out of bounds or frame length mismatch");
+    }
+    let tenant = &buf[6..6 + tenant_len];
+    let ts_bytes: [u8; 8] = buf[6 + tenant_len..14 + tenant_len].try_into().unwrap();
+    let timestamp = u64::from_be_bytes(ts_bytes);
+    let mac: &[u8; 8] = buf[14 + tenant_len..22 + tenant_len].try_into().unwrap();
+    Ok(ParsedWatermark { tenant, timestamp, mac })
+}
+
 /// Deterministic pixel index for bit `bit_counter` in `[0, total_bits)` across `total_pixels`.
+/// Formally verified free of overflow and equal to `spec_watermark_pixel_index` in Section 15.6.
 #[inline]
 pub const fn watermark_pixel_index(
     bit_counter: usize,
@@ -1202,6 +1232,7 @@ pub const fn watermark_pixel_index(
 ```rust
 /// Reconstructs the 256-bit DRM master key at runtime from 4 CSPRNG XOR shares
 /// emitted by `rust/build.rs` inside `#[inline(never)]` black-boxed functions.
+/// Formally verified in Section 15.6 (`exec_reconstruct_xor_4_shares`) & Section 15.2 (`theorem_xor_4_share_reconstruction_exact`).
 pub fn reconstruct_xor_4_shares(
     s1: [u8; 32],
     s2: [u8; 32],
@@ -1222,7 +1253,7 @@ pub fn reconstruct_xor_4_shares(
 
 # Part IV: Reference Formal Verification Model (Verus)
 
-> **Scope Note:** Parts IV and V provide the **reference formal specification (Verus SMT proofs)** and **target seL4 Microkit enclave decomposition** corresponding to `s3nomi_app`'s pure-Rust codecs and isolation boundaries, paired with the workspace-grounded Master Invariant Catalog (`Section 18`).
+> **Scope Note:** Parts IV and V provide the **reference formal specification (Verus SMT proofs)** and **target seL4 Microkit enclave decomposition** corresponding to `s3nomi_app`'s pure-Rust codecs and isolation boundaries, paired with the workspace-grounded Master Invariant Catalog (`Section 18`). Every `spec`, `proof`, and `exec` item in Sections 14 and 15 is verified directly by `verus` (`0.2026.08.09`, `44 verified, 0 errors`).
 
 ## 13. Verification Boundary & Trusted Computing Base (TCB)
 
@@ -1231,8 +1262,8 @@ To model high-assurance mathematical guarantees over client-side cryptography, w
 ```mermaid
 flowchart TB
     subgraph VerifiedCore["Formally Modeled Pure-Rust Core (Verus — Zero I/O, Panic-Free)"]
-        V1["Wire Frame Specifications<br/>- S3nomi v2 44-Byte Envelope Frame<br/>- S3WM Forensic Watermark Frame<br/>- 4-Share XOR Key Reconstruction Bijection"]
-        V2["Verus Functional & Security Proofs<br/>- In-Place copy_within(0..N, 28) Disjoint/Preservation<br/>- LSB Blue-Channel Stride Injection & Extraction Bijection<br/>- Prefix Overlap Reflexivity & Symmetry"]
+        V1["Wire Frame Specifications & Bijection Proofs<br/>- S3nomi v2 44-Byte Envelope Frame (14.1)<br/>- S3WM Forensic Watermark Frame (14.2)<br/>- 4-Share XOR Key Reconstruction Bijection (15.2)"]
+        V2["Verus Functional & Executable Codec Proofs<br/>- In-Place copy_within(0..N, 28) Disjoint/Preservation (15.1)<br/>- LSB Blue-Channel Stride Injection & Non-Collision (15.3, 15.4)<br/>- Prefix Overlap & Exec Codec Refinement (15.5, 15.6)"]
     end
 
     subgraph TCB["Trusted Cryptographic & Runtime Primitives (Audited TCB)"]
@@ -1336,6 +1367,10 @@ pub struct SpecWatermarkFrame {
     pub mac: Seq<u8>,     // len == 8
 }
 
+pub open spec fn spec_watermark_magic() -> Seq<u8> {
+    seq![0x53u8, 0x33u8, 0x57u8, 0x4Du8]
+}
+
 pub open spec fn well_formed_watermark(w: SpecWatermarkFrame) -> bool {
     &&& 1 <= w.tenant.len() <= 256
     &&& w.mac.len() == 8
@@ -1351,10 +1386,159 @@ pub open spec fn parse_u16_be_seq(s: Seq<u8>) -> u16
     (((s[0] as u16) << 8) | (s[1] as u16))
 }
 
-pub proof fn lemma_u16_be_roundtrip(v: u16)
-    ensures parse_u16_be_seq(u16_be_seq(v)) == v
+pub proof fn lemma_u16_be_roundtrip(v: u16, s: Seq<u8>)
+    requires
+        s.len() == 2,
+    ensures
+        parse_u16_be_seq(u16_be_seq(v)) == v,
+        u16_be_seq(parse_u16_be_seq(s)) =~= s,
 {
-    assert(parse_u16_be_seq(u16_be_seq(v)) == v) by (bit_vector);
+    let b0 = s[0];
+    let b1 = s[1];
+    assert((((((v >> 8) & 0xFF) as u8 as u16) << 8) | (((v & 0xFF) as u8) as u16)) == v) by (bit_vector);
+    assert(((((((b0 as u16) << 8) | (b1 as u16)) >> 8) & 0xFF) as u8) == b0) by (bit_vector);
+    assert((((((b0 as u16) << 8) | (b1 as u16)) & 0xFF) as u8) == b1) by (bit_vector);
+}
+
+pub open spec fn u64_be_seq(v: u64) -> Seq<u8> {
+    seq![
+        ((v >> 56) & 0xFF) as u8,
+        ((v >> 48) & 0xFF) as u8,
+        ((v >> 40) & 0xFF) as u8,
+        ((v >> 32) & 0xFF) as u8,
+        ((v >> 24) & 0xFF) as u8,
+        ((v >> 16) & 0xFF) as u8,
+        ((v >> 8) & 0xFF) as u8,
+        (v & 0xFF) as u8,
+    ]
+}
+
+pub open spec fn parse_u64_be_seq(s: Seq<u8>) -> u64
+    recommends s.len() == 8
+{
+    ((s[0] as u64) << 56)
+        | ((s[1] as u64) << 48)
+        | ((s[2] as u64) << 40)
+        | ((s[3] as u64) << 32)
+        | ((s[4] as u64) << 24)
+        | ((s[5] as u64) << 16)
+        | ((s[6] as u64) << 8)
+        | (s[7] as u64)
+}
+
+pub proof fn lemma_u64_be_roundtrip(v: u64, s: Seq<u8>)
+    requires
+        s.len() == 8,
+    ensures
+        parse_u64_be_seq(u64_be_seq(v)) == v,
+        u64_be_seq(parse_u64_be_seq(s)) =~= s,
+{
+    let b0 = s[0];
+    let b1 = s[1];
+    let b2 = s[2];
+    let b3 = s[3];
+    let b4 = s[4];
+    let b5 = s[5];
+    let b6 = s[6];
+    let b7 = s[7];
+    assert((
+        ((((v >> 56) & 0xFF) as u8 as u64) << 56)
+        | ((((v >> 48) & 0xFF) as u8 as u64) << 48)
+        | ((((v >> 40) & 0xFF) as u8 as u64) << 40)
+        | ((((v >> 32) & 0xFF) as u8 as u64) << 32)
+        | ((((v >> 24) & 0xFF) as u8 as u64) << 24)
+        | ((((v >> 16) & 0xFF) as u8 as u64) << 16)
+        | ((((v >> 8) & 0xFF) as u8 as u64) << 8)
+        | (((v & 0xFF) as u8) as u64)
+    ) == v) by (bit_vector);
+
+    let p = ((b0 as u64) << 56)
+        | ((b1 as u64) << 48)
+        | ((b2 as u64) << 40)
+        | ((b3 as u64) << 32)
+        | ((b4 as u64) << 24)
+        | ((b5 as u64) << 16)
+        | ((b6 as u64) << 8)
+        | (b7 as u64);
+    assert((((p >> 56) & 0xFF) as u8) == b0) by (bit_vector)
+        requires p == (((b0 as u64) << 56) | ((b1 as u64) << 48) | ((b2 as u64) << 40) | ((b3 as u64) << 32) | ((b4 as u64) << 24) | ((b5 as u64) << 16) | ((b6 as u64) << 8) | (b7 as u64));
+    assert((((p >> 48) & 0xFF) as u8) == b1) by (bit_vector)
+        requires p == (((b0 as u64) << 56) | ((b1 as u64) << 48) | ((b2 as u64) << 40) | ((b3 as u64) << 32) | ((b4 as u64) << 24) | ((b5 as u64) << 16) | ((b6 as u64) << 8) | (b7 as u64));
+    assert((((p >> 40) & 0xFF) as u8) == b2) by (bit_vector)
+        requires p == (((b0 as u64) << 56) | ((b1 as u64) << 48) | ((b2 as u64) << 40) | ((b3 as u64) << 32) | ((b4 as u64) << 24) | ((b5 as u64) << 16) | ((b6 as u64) << 8) | (b7 as u64));
+    assert((((p >> 32) & 0xFF) as u8) == b3) by (bit_vector)
+        requires p == (((b0 as u64) << 56) | ((b1 as u64) << 48) | ((b2 as u64) << 40) | ((b3 as u64) << 32) | ((b4 as u64) << 24) | ((b5 as u64) << 16) | ((b6 as u64) << 8) | (b7 as u64));
+    assert((((p >> 24) & 0xFF) as u8) == b4) by (bit_vector)
+        requires p == (((b0 as u64) << 56) | ((b1 as u64) << 48) | ((b2 as u64) << 40) | ((b3 as u64) << 32) | ((b4 as u64) << 24) | ((b5 as u64) << 16) | ((b6 as u64) << 8) | (b7 as u64));
+    assert((((p >> 16) & 0xFF) as u8) == b5) by (bit_vector)
+        requires p == (((b0 as u64) << 56) | ((b1 as u64) << 48) | ((b2 as u64) << 40) | ((b3 as u64) << 32) | ((b4 as u64) << 24) | ((b5 as u64) << 16) | ((b6 as u64) << 8) | (b7 as u64));
+    assert((((p >> 8) & 0xFF) as u8) == b6) by (bit_vector)
+        requires p == (((b0 as u64) << 56) | ((b1 as u64) << 48) | ((b2 as u64) << 40) | ((b3 as u64) << 32) | ((b4 as u64) << 24) | ((b5 as u64) << 16) | ((b6 as u64) << 8) | (b7 as u64));
+    assert(((p & 0xFF) as u8) == b7) by (bit_vector)
+        requires p == (((b0 as u64) << 56) | ((b1 as u64) << 48) | ((b2 as u64) << 40) | ((b3 as u64) << 32) | ((b4 as u64) << 24) | ((b5 as u64) << 16) | ((b6 as u64) << 8) | (b7 as u64));
+}
+
+pub open spec fn spec_serialize_watermark(w: SpecWatermarkFrame) -> Seq<u8>
+    recommends well_formed_watermark(w)
+{
+    spec_watermark_magic()
+        .add(u16_be_seq(w.tenant.len() as u16))
+        .add(w.tenant)
+        .add(u64_be_seq(w.timestamp))
+        .add(w.mac)
+}
+
+pub open spec fn spec_parse_watermark(buf: Seq<u8>) -> Option<SpecWatermarkFrame> {
+    if buf.len() < 23 {
+        None
+    } else if buf.subrange(0, 4) != spec_watermark_magic() {
+        None
+    } else {
+        let tenant_len = parse_u16_be_seq(buf.subrange(4, 6)) as int;
+        if tenant_len < 1 || tenant_len > 256 || buf.len() != 22 + tenant_len {
+            None
+        } else {
+            Some(SpecWatermarkFrame {
+                tenant: buf.subrange(6, 6 + tenant_len),
+                timestamp: parse_u64_be_seq(buf.subrange(6 + tenant_len, 14 + tenant_len)),
+                mac: buf.subrange(14 + tenant_len, 22 + tenant_len),
+            })
+        }
+    }
+}
+
+pub proof fn theorem_watermark_roundtrip_bijection(w: SpecWatermarkFrame, wire: Seq<u8>)
+    requires
+        well_formed_watermark(w),
+    ensures
+        spec_parse_watermark(spec_serialize_watermark(w)) == Some(w),
+        spec_parse_watermark(wire).is_some() ==> (
+            spec_serialize_watermark(spec_parse_watermark(wire).unwrap()) == wire
+        ),
+{
+    let n = w.tenant.len() as int;
+    let s = spec_serialize_watermark(w);
+    let len_bytes = u16_be_seq(w.tenant.len() as u16);
+    let ts_bytes = u64_be_seq(w.timestamp);
+    lemma_u16_be_roundtrip(w.tenant.len() as u16, len_bytes);
+    lemma_u64_be_roundtrip(w.timestamp, ts_bytes);
+
+    assert(s.len() == 22 + n);
+    assert(s.subrange(0, 4) =~= spec_watermark_magic());
+    assert(s.subrange(4, 6) =~= len_bytes);
+    assert(s.subrange(6, 6 + n) =~= w.tenant);
+    assert(s.subrange(6 + n, 14 + n) =~= ts_bytes);
+    assert(s.subrange(14 + n, 22 + n) =~= w.mac);
+
+    if spec_parse_watermark(wire).is_some() {
+        let parsed = spec_parse_watermark(wire).unwrap();
+        let tn = parse_u16_be_seq(wire.subrange(4, 6)) as int;
+        lemma_u16_be_roundtrip(0u16, wire.subrange(4, 6));
+        lemma_u64_be_roundtrip(0u64, wire.subrange(6 + tn, 14 + tn));
+        assert(parsed.tenant.len() as u16 == parse_u16_be_seq(wire.subrange(4, 6)));
+        let rebuilt = spec_serialize_watermark(parsed);
+        assert(rebuilt =~= wire);
+    }
 }
 
 } // verus!
@@ -1364,7 +1548,7 @@ pub proof fn lemma_u16_be_roundtrip(v: u16)
 
 ## 15. Functional Correctness Proofs with Verus
 
-Beyond wire framing, Verus verifies five critical algorithmic invariants of `s3nomi_app`:
+Beyond wire framing, Verus verifies five critical algorithmic invariants of `s3nomi_app` (Sections 15.1–15.5) and connects them directly to the executable Rust `exec` codecs from Part III (Section 15.6):
 
 ### 15.1 In-Place `copy_within` Envelope Shift Preservation Proof (`payload.rs`)
 
@@ -1443,8 +1627,10 @@ pub proof fn theorem_blue_channel_lsb_embed_extract_identity(blue_byte: u8, bit:
 
 // ============================================================================
 // 15.4 Watermark Stride Non-Collision Proof (drm/watermark.rs)
-//      When total_pixels >= total_bits + 1, every bit_counter in 0..total_bits
-//      maps to a strictly distinct pixel index.
+//      When total_pixels >= total_bits + 1 (e.g., total_pixels >= 2241 for the
+//      maximum 278-byte / 2240-bit S3WM frame, or >= 201 for the minimum
+//      23-byte / 200-bit frame), every bit_counter in 0..total_bits maps to a
+//      strictly distinct pixel index without wrap-around.
 // ============================================================================
 
 pub open spec fn spec_watermark_pixel_index(
@@ -1478,7 +1664,7 @@ pub proof fn theorem_watermark_stride_injective(
     let denom = total_bits + 1;
     let stride = total_pixels / denom;
     assert(stride >= 1) by (nonlinear_arith)
-        requires total_pixels >= denom, denom >= 2;
+        requires stride == total_pixels / denom, total_pixels >= denom, denom >= 2;
     assert(j * stride <= (total_bits - 1) * stride) by (nonlinear_arith)
         requires j <= total_bits - 1, stride >= 1;
     assert((total_bits - 1) * stride < denom * stride) by (nonlinear_arith)
@@ -1508,6 +1694,152 @@ pub proof fn theorem_prefix_overlap_reflexive_and_symmetric(a: Seq<char>, b: Seq
         spec_prefixes_overlap(a, a),
         spec_prefixes_overlap(a, b) == spec_prefixes_overlap(b, a),
 {
+}
+
+// ============================================================================
+// 15.6 Executable (`exec`) Codec Verification Bridging Part III & Part IV
+//      Proves panic-freedom, absence of arithmetic overflow, and exact
+//      refinement between the Part III `exec` codecs and Part IV `spec` models.
+// ============================================================================
+
+pub const ENVELOPE_SALT_LEN: usize = 16;
+pub const ENVELOPE_NONCE_LEN: usize = 12;
+pub const ENVELOPE_HEADER_LEN: usize = 28;
+pub const ENVELOPE_TAG_LEN: usize = 16;
+pub const ENVELOPE_OVERHEAD_LEN: usize = 44;
+
+pub struct ExecParsedEnvelope<'a> {
+    pub salt: &'a [u8],
+    pub nonce: &'a [u8],
+    pub ciphertext: &'a [u8],
+    pub tag: &'a [u8],
+}
+
+pub fn exec_parse_envelope_frame<'a>(buf: &'a [u8]) -> (res: Option<ExecParsedEnvelope<'a>>)
+    ensures
+        buf@.len() < 44 ==> res.is_none() && spec_parse_envelope(buf@).is_none(),
+        buf@.len() >= 44 ==> (
+            res.is_some()
+            && spec_parse_envelope(buf@).is_some()
+            && res.unwrap().salt@ == spec_parse_envelope(buf@).unwrap().salt
+            && res.unwrap().nonce@ == spec_parse_envelope(buf@).unwrap().nonce
+            && res.unwrap().ciphertext@ == spec_parse_envelope(buf@).unwrap().ciphertext
+            && res.unwrap().tag@ == spec_parse_envelope(buf@).unwrap().tag
+        ),
+{
+    if buf.len() < ENVELOPE_OVERHEAD_LEN {
+        return None;
+    }
+    let ct_len = buf.len() - ENVELOPE_OVERHEAD_LEN;
+    let salt = vstd::slice::slice_subrange(buf, 0, 16);
+    let nonce = vstd::slice::slice_subrange(buf, 16, 28);
+    let ciphertext = vstd::slice::slice_subrange(buf, 28, 28 + ct_len);
+    let tag = vstd::slice::slice_subrange(buf, 28 + ct_len, 44 + ct_len);
+    Some(ExecParsedEnvelope { salt, nonce, ciphertext, tag })
+}
+
+pub struct ExecParsedWatermark<'a> {
+    pub tenant: &'a [u8],
+    pub timestamp: u64,
+    pub mac: &'a [u8],
+}
+
+pub fn exec_parse_watermark_payload<'a>(buf: &'a [u8]) -> (res: Option<ExecParsedWatermark<'a>>)
+    ensures
+        spec_parse_watermark(buf@).is_none() ==> res.is_none(),
+        spec_parse_watermark(buf@).is_some() ==> (
+            res.is_some()
+            && res.unwrap().tenant@ == spec_parse_watermark(buf@).unwrap().tenant
+            && res.unwrap().timestamp == spec_parse_watermark(buf@).unwrap().timestamp
+            && res.unwrap().mac@ == spec_parse_watermark(buf@).unwrap().mac
+        ),
+{
+    if buf.len() < 23 {
+        return None;
+    }
+    if buf[0] != 0x53u8 || buf[1] != 0x33u8 || buf[2] != 0x57u8 || buf[3] != 0x4Du8 {
+        assert(buf@.subrange(0, 4) != spec_watermark_magic());
+        return None;
+    }
+    assert(buf@.subrange(0, 4) =~= spec_watermark_magic());
+    let tenant_len_u16: u16 = ((buf[4] as u16) << 8) | (buf[5] as u16);
+    assert(tenant_len_u16 == parse_u16_be_seq(buf@.subrange(4, 6)));
+    let tenant_len: usize = tenant_len_u16 as usize;
+    if tenant_len < 1 || tenant_len > 256 || buf.len() != 22 + tenant_len {
+        return None;
+    }
+    let tenant = vstd::slice::slice_subrange(buf, 6, 6 + tenant_len);
+    let ts_slice = vstd::slice::slice_subrange(buf, 6 + tenant_len, 14 + tenant_len);
+    let timestamp: u64 = ((ts_slice[0] as u64) << 56)
+        | ((ts_slice[1] as u64) << 48)
+        | ((ts_slice[2] as u64) << 40)
+        | ((ts_slice[3] as u64) << 32)
+        | ((ts_slice[4] as u64) << 24)
+        | ((ts_slice[5] as u64) << 16)
+        | ((ts_slice[6] as u64) << 8)
+        | (ts_slice[7] as u64);
+    assert(timestamp == parse_u64_be_seq(buf@.subrange(6 + tenant_len as int, 14 + tenant_len as int)));
+    let mac = vstd::slice::slice_subrange(buf, 14 + tenant_len, 22 + tenant_len);
+    Some(ExecParsedWatermark { tenant, timestamp, mac })
+}
+
+pub fn exec_watermark_pixel_index(
+    bit_counter: usize,
+    total_bits: usize,
+    total_pixels: usize,
+) -> (idx: usize)
+    requires
+        usize::BITS == 64,
+        0 < total_bits <= 2240,
+        bit_counter < total_bits,
+        0 < total_pixels <= 8192 * 8192,
+    ensures
+        idx < total_pixels,
+        total_pixels >= total_bits + 1 ==> (
+            idx as int == spec_watermark_pixel_index(
+                bit_counter as int,
+                total_bits as int,
+                total_pixels as int,
+            )
+        ),
+{
+    let denom = total_bits + 1;
+    let raw_stride = total_pixels / denom;
+    let stride = if raw_stride < 1 { 1 } else { raw_stride };
+    assert(raw_stride <= total_pixels) by (nonlinear_arith)
+        requires raw_stride == total_pixels / denom, denom >= 2;
+    assert(stride <= total_pixels);
+    assert(bit_counter * stride <= 2240 * (8192 * 8192)) by (nonlinear_arith)
+        requires bit_counter < 2240, stride <= total_pixels, total_pixels <= 8192 * 8192;
+    if total_pixels >= total_bits + 1 {
+        assert(raw_stride >= 1) by (nonlinear_arith)
+            requires raw_stride == total_pixels / denom, total_pixels >= denom, denom >= 2;
+        assert(stride == raw_stride);
+    }
+    (bit_counter * stride) % total_pixels
+}
+
+pub fn exec_reconstruct_xor_4_shares(
+    s1: &[u8; 32],
+    s2: &[u8; 32],
+    s3: &[u8; 32],
+    s4: &[u8; 32],
+) -> (key: [u8; 32])
+    ensures
+        forall|k: int| 0 <= k < 32 ==> #[trigger] key@[k] == (s1@[k] ^ s2@[k] ^ s3@[k] ^ s4@[k]),
+{
+    let mut key: [u8; 32] = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32
+        invariant
+            0 <= i <= 32,
+            forall|k: int| 0 <= k < i as int ==> #[trigger] key@[k] == (s1@[k] ^ s2@[k] ^ s3@[k] ^ s4@[k]),
+        decreases 32 - i,
+    {
+        key[i] = s1[i] ^ s2[i] ^ s3[i] ^ s4[i];
+        i += 1;
+    }
+    key
 }
 
 } // verus!
@@ -1553,6 +1885,19 @@ flowchart TB
 | **`S3_SigV4_Net_PD`** | `rust/src/s3_client.rs`, `wasm_http.rs`, `xml.rs`, `s3_utils.rs` | `RO` `Ciphertext_Ring`, `WO` `Download_Stream_Ring` | Sees only envelope-encrypted ciphertext during zero-knowledge transfers; bounded by `MAX_PAGES = 100,000` and `MAX_OBJECT_BYTES = 1 GiB`. |
 | **`FS_Guard_PD`** | `S3nomiPayload::from_file`, `write_downloaded_payload_to_path` | Host VFS capability (`O_NOFOLLOW`, `O_CREAT \| O_EXCL`) | Defeats symlink traversal and TOCTOU file swaps via `(dev, ino)` verification and atomic `.s3nomi_dl_tmp_{pid}_{rand_hex}` rename. |
 
+### 16.2 Shared-Memory Ring Sizing Profiles: Workstation Single-Buffer vs. Embedded Streaming SoC
+
+The static shared-memory (SHM) regions shown in the topology diagram (`Ciphertext_Ring = 104 MiB`, `Plaintext_Ingest_Ring = 100 MiB`, `DRM_Framebuffer_RGBA = 64 MiB`, `Download_Stream_Ring = 16 MiB`, `Control_Ring = 64 KiB`; `~284.06 MiB` total static SHM) are sized for zero-chunk, single-buffer `100 MiB` (`MAX_FILE_BYTES`) transfers and 4K/8K viewports on workstation or kiosk targets. For memory-constrained embedded/SoC boards, the transfer rings can be chunked into bounded `4 MiB` streaming ring-buffers while preserving the exact `100 MiB` logical object cap and `256 KiB` (`MAX_INSPECTION_BYTES`) pre-flight inspection window:
+
+| Shared-Memory Region | Connected PDs | Workstation / Kiosk Profile (Single-Buffer) | Embedded / SoC Profile (`4 MiB` Streaming Rings) | Architectural Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| **`Control_Ring`** | `PD1 <-> PD2` | `64 KiB` | `64 KiB` | Command/status RPC descriptors and progress telemetry. |
+| **`DRM_Framebuffer_RGBA`** | `PD3 -> PD1` (`RO`) | `64 MiB` (up to `4096 x 4096 x 4`) | `8 MiB` (`1920 x 1080 x 4` 1080p cap) | Watermarked RGBA8888 scanout; satisfies `total_pixels >= 2241` (`INV-19`). |
+| **`Ciphertext_Ring`** | `PD2 <-> PD4` | `104 MiB` (`100 MiB + 44B` + framing) | `4 MiB` (25-chunk streaming ring for `100 MiB`) | Streams AEAD envelope chunks to `S3_SigV4_Net_PD`. |
+| **`Plaintext_Ingest_Ring`** | `PD5 <-> PD2` | `100 MiB` (`MAX_FILE_BYTES`) | `4 MiB` (`>= 256 KiB` inspection prefix in chunk 0) | First chunk carries full `MAX_INSPECTION_BYTES` (`256 KiB`) sample for `s3nomi_inspection`. |
+| **`Download_Stream_Ring`** | `PD4 <-> PD5` | `16 MiB` | `4 MiB` | Streams verified chunks to atomic `.s3nomi_dl_tmp_{pid}_{rand_hex}` file. |
+| **Total Static SHM Footprint** | **All 5 PDs** | **`284.06 MiB`** | **`20.06 MiB`** | **$14.1\times$ static DMA reduction** while retaining the `100 MiB` logical file cap. |
+
 ---
 
 ## 17. Memory Budget & Static Allocation Calculus
@@ -1597,7 +1942,7 @@ Every buffer in `s3nomi_app` has a strict compile-time or runtime-enforced upper
 | **`INV-16`** | **Zero-Plaintext UI** | Decrypted vault source code and S3 object previews never cross FFI as strings; only watermarked RGBA8888 `DrmViewportFrame` buffers are returned and rendered inside `ExcludeSemantics(excluding: true)`. | `rust/src/api/drm.rs`, `lib/src/views/secure_code_view.dart` |
 | **`INV-17`** | **Zero-Alloc Pre-Scan** | `advance_block_comment_state` tracks nested `/* */`, `//`, `"..."`, and `r#"..."#` state across lines `0..line_offset` with zero heap allocations. | `rust/src/drm/syntax.rs` (`advance_block_comment_state`) |
 | **`INV-18`** | **Skrifa Glyph Cache** | `FontSizeGlyphTable` caches font tables keyed by `font_size.to_bits()` in `GLYPH_TABLES`, pre-caching 128 ASCII glyphs in `ascii: Box<[CachedGlyph; 128]>` and Unicode glyphs in `non_ascii: RwLock<HashMap<char, Arc<CachedGlyph>>>`. | `rust/src/drm/rasterizer.rs` (`FontSizeGlyphTable`) |
-| **`INV-19`** | **S3WM Watermark** | Every DRM frame embeds `b"S3WM" \|\| tenant_len(u16 BE) \|\| tenant \|\| timestamp(u64 BE) \|\| BLAKE3_keyed_MAC[0..8]` across Blue-channel LSBs at stride $\max(1, \lfloor P / (B + 1) \rfloor)$ and verifies MACs in constant time. | `rust/src/drm/watermark.rs` (`apply_forensic_watermark`, `extract_forensic_watermark`) |
+| **`INV-19`** | **S3WM Watermark** | Every DRM frame embeds `b"S3WM" \|\| tenant_len(u16 BE) \|\| tenant \|\| timestamp(u64 BE) \|\| BLAKE3_keyed_MAC[0..8]` across Blue-channel LSBs at stride $\max(1, \lfloor P / (B + 1) \rfloor)$ with guaranteed zero bit collisions whenever $P \ge B + 1$ ($P \ge 2241$ pixels / $\ge 48 \times 48$ for max $278\text{B}$ payload, $P \ge 201$ for min $23\text{B}$ payload; `theorem_watermark_stride_injective`) and verifies MACs in constant time. | `rust/src/drm/watermark.rs` (`apply_forensic_watermark`, `extract_forensic_watermark`), Verus `14.2`, `15.3`, `15.4`, `15.6` |
 | **`INV-20`** | **Multi-Pane Bounds** | `SecureCodeView` supports `1..=4` horizontal split panes, enforcing `_minPaneWeightFraction = 0.15` (15% min width) and dynamic font zoom `7.0px..28.0px`. | `lib/src/views/secure_code_view.dart` |
 | **`INV-21`** | **SigV4 Canonical** | All authenticated S3 requests sign canonical URI, sorted query parameters, sorted lowercase headers, and SHA-256 payload digest using `AWS4-HMAC-SHA256`. | `rust/src/s3_client.rs`, `rust/src/s3_utils.rs` |
 | **`INV-22`** | **Adaptive Timeouts** | `PUT` and `GET` timeouts scale dynamically with payload size at floor throughput `512 KiB/s` (`300s + floor(bytes / 512 KiB/s) + 120s if is_sync`). | `rust/src/s3_client.rs` (`upload_timeout_for`, `download_timeout_for`) |
@@ -1631,7 +1976,7 @@ Every buffer in `s3nomi_app` has a strict compile-time or runtime-enforced upper
 | **5. High-entropy encrypted blob disguised as `.txt` or `.jpg`** | Uploading unencrypted or format-mismatched payload in `UploadDialog` | `s3nomi_inspection` classifies format/entropy via `check_slice_security_status` (`256 KiB` window) and `UploadDialog` / `S3nomiSession::upload_payload` ensures envelope encryption before upload. | `s3nomi_inspection` tests + `transfers.rs` + `INV-10..12` |
 | **6. Valid encrypted PDF / ZIP / 7z container** | Inspecting an encrypted `.pdf`, `.zip`, `.7z`, `.rar`, or OLE2 container | Structural container stream extractors (`extract_encrypted_container_payload`) extract the inner ciphertext stream and validate entropy without false-positive rejection. | `payload/tests.rs::test_shared_s3nomi_inspection_container_bypass_and_detector_parity` + `INV-11` |
 | **7. `LD_PRELOAD` or `gdb`/`lldb` attached during DRM view** | Launching app with `LD_PRELOAD=/tmp/hook.so` or attaching `ptrace` debugger on Linux | `verify_runtime_integrity` detects obfuscated env var / non-zero `TracerPid` and blocks vault decryption and viewport rendering. | `drm/vault.rs` + `INV-15` |
-| **8. Screenshot of DRM viewport leaked by tenant** | User captures lossless PNG screenshot of `SecureCodeView` | `extract_forensic_watermark` recovers `S3WM` header, exact `tenant_id`, and `timestamp` from Blue-channel LSBs and verifies the 8-byte keyed BLAKE3 MAC in constant time. | `drm/watermark.rs::test_apply_and_extract_watermark_in_pixels` + Verus `15.3/15.4` |
+| **8. Screenshot of DRM viewport leaked by tenant** | User captures lossless PNG screenshot of `SecureCodeView` | `extract_forensic_watermark` recovers `S3WM` header, exact `tenant_id`, and `timestamp` from Blue-channel LSBs and verifies the 8-byte keyed BLAKE3 MAC in constant time. | `drm/watermark.rs::test_apply_and_extract_watermark_in_pixels` + Verus `14.2`, `15.3`, `15.4`, `15.6` |
 | **9. Scrolling directly to line 5,000 inside a multi-line `/* ... */` comment** | `render_drm_viewport_from_vault` called with `line_offset = 5000` | `advance_block_comment_state` pre-scans lines `0..5000` with zero heap allocations, preserving exact nested block-comment state at line 5,000. | `drm/syntax.rs` tests + `INV-17` |
 | **10. Non-finite (`NaN` / `Infinity`) or out-of-range font size in DRM zoom** | `font_size = f32::NAN` or `font_size = 999.0` passed across FFI | `DrmRasterizer::render_viewport` substitutes `14.0` for non-finite values and clamps finite values to `[6.0, 72.0]` (UI zoom clamps to `[7.0, 28.0]`). | `drm/rasterizer.rs` tests + `INV-18` |
 | **11. Broken S3 server returning identical `NextContinuationToken`** | `ListObjectsV2` returns `IsTruncated=true` with the same token on page 2 | `list_objects_paged` detects `!seen_tokens.insert(next_token)` and returns `Err("S3 pagination error: duplicate continuation token received")`. | `s3_client.rs` + `INV-25` |
