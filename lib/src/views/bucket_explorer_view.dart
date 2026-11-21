@@ -11,6 +11,7 @@ import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
 import '../utils/android_saf_bridge.dart';
+import '../utils/app_persistence.dart';
 import '../utils/apple_storage_bridge.dart';
 import '../utils/folder_transfer_workers.dart';
 import '../utils/platform_io.dart';
@@ -379,11 +380,17 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       _syncInProgress = false;
       _hasCompletedInitialSync = false;
       _gatewaySyncError = null;
-      _loadStateFromRust();
-    } else if (becameActive) {
-      _loadStateFromRust(
-        syncGateway: !_hasCompletedInitialSync && !_syncInProgress,
-      );
+      _loadStateFromRust(syncGateway: widget.isActive);
+    } else {
+      final latestFastMode = widget.session.isFastMode();
+      if (_fastMode != latestFastMode) {
+        _fastMode = latestFastMode;
+      }
+      if (becameActive) {
+        _loadStateFromRust(
+          syncGateway: !_hasCompletedInitialSync && !_syncInProgress,
+        );
+      }
     }
   }
 
@@ -396,9 +403,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       widget.session.selectBucket(name: widget.selectedBucket!);
     }
     _fastMode = widget.session.isFastMode();
-    _loadStateFromRust();
+    _loadStateFromRust(syncGateway: widget.isActive);
     _datamapPollingTimer = Timer.periodic(const Duration(minutes: 1), (_) {
-      _pollDatamapsFromGateway();
+      if (widget.isActive) {
+        _pollDatamapsFromGateway();
+      }
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !widget.isActive) return;

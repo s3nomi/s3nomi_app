@@ -9857,4 +9857,94 @@ s3nomi_tenant_used_bytes{tenant_id=\"beta\"} 200\n";
         let _ = std::fs::remove_dir_all(&sandbox);
     }
 
+    #[test]
+    fn test_vault_lock_forget_credentials_hex_key_import_export_and_active_flag() {
+        let cfg = ConnectionConfig {
+            endpoint: "http://127.0.0.1:19876".to_string(),
+            tenant: "acme-sec".to_string(),
+            bucket: "vault-main".to_string(),
+            access_key: "AKIA_PERSIST".to_string(),
+            secret_key: "SECRET_PERSIST_KEY".to_string(),
+            passphrase: "Strong-Vault-Passphrase!2026".to_string(),
+        };
+        let session = S3nomiSession::new(cfg);
+        assert!(session.is_gateway_session_active());
+        assert_eq!(session.export_cached_vault_key_hex(), None);
+
+        let derived = session.derive_vault_key().expect("derive vault key");
+        let exported_hex = session
+            .export_cached_vault_key_hex()
+            .expect("cached key hex must export");
+        assert_eq!(exported_hex.len(), 64);
+        assert_eq!(exported_hex, hex::encode(derived));
+
+        session.add_object(ObjectMetadata {
+            key: "secret.txt".to_string(),
+            size_bytes: 128,
+            last_modified_epoch_ms: 1_700_000_000_000,
+            data_map: SPOOLED_DATAMAP.to_string(),
+            batch_offset: 0,
+            file_length: 128,
+        });
+        assert_eq!(session.list_objects().len(), 1);
+
+        // 1. lock_vault() zeroizes passphrase & derived_key, clears cached objects, and marks session inactive,
+        //    while preserving non-secret endpoint/tenant/bucket and S3 transport keys.
+        session.lock_vault();
+        assert!(!session.has_vault_key());
+        assert!(!session.has_cached_vault_key());
+        assert!(!session.is_gateway_session_active());
+        assert_eq!(session.export_cached_vault_key_hex(), None);
+        assert!(session.list_objects().is_empty());
+        let after_lock = session.get_config();
+        assert_eq!(after_lock.endpoint, "http://127.0.0.1:19876");
+        assert_eq!(after_lock.tenant, "acme-sec");
+        assert_eq!(after_lock.bucket, "vault-main");
+        assert_eq!(after_lock.access_key, "AKIA_PERSIST");
+        assert_eq!(after_lock.secret_key, "SECRET_PERSIST_KEY");
+        assert!(after_lock.passphrase.is_empty());
+
+        // 2. import_vault_key_hex rejects malformed or all-zero hex and accepts valid 32-byte key
+        assert!(session.import_vault_key_hex("abcd".to_string()).is_err());
+        assert!(session.import_vault_key_hex("z".repeat(64)).is_err());
+        assert!(session.import_vault_key_hex("0".repeat(64)).is_err());
+        session
+            .import_vault_key_hex(exported_hex.clone())
+            .expect("valid 64-char hex key must import");
+        assert!(session.has_vault_key());
+        assert!(session.has_cached_vault_key());
+        assert_eq!(session.derive_vault_key().unwrap(), derived);
+        // Restored key remains inactive until explicitly marked active or verify_and_connect succeeds
+        assert!(!session.is_gateway_session_active());
+        session.set_gateway_session_active(true);
+        assert!(session.is_gateway_session_active());
+        session.set_gateway_session_active(false);
+        assert!(!session.is_gateway_session_active());
+
+        // 3. Failed verify_and_connect clears gateway_session_active
+        session.set_gateway_session_active(true);
+        let dead_session = S3nomiSession::new(ConnectionConfig {
+            endpoint: "http://127.0.0.1:1".to_string(),
+            tenant: "acme-sec".to_string(),
+            bucket: "vault-main".to_string(),
+            access_key: "AKIA_PERSIST".to_string(),
+            secret_key: "SECRET_PERSIST_KEY".to_string(),
+            passphrase: "Strong-Vault-Passphrase!2026".to_string(),
+        });
+        assert!(dead_session.verify_and_connect().is_err());
+        assert!(!dead_session.is_gateway_session_active());
+
+        // 4. forget_credentials() wipes access_key, secret_key, passphrase, derived_key, and buckets
+        session.forget_credentials();
+        assert!(!session.has_vault_key());
+        assert!(!session.is_gateway_session_active());
+        assert!(session.list_buckets().is_empty());
+        let after_forget = session.get_config();
+        assert_eq!(after_forget.endpoint, "http://127.0.0.1:19876");
+        assert_eq!(after_forget.tenant, "acme-sec");
+        assert!(after_forget.access_key.is_empty());
+        assert!(after_forget.secret_key.is_empty());
+        assert!(after_forget.passphrase.is_empty());
+    }
+
 

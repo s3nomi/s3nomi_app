@@ -40,6 +40,7 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
       context: context,
       session: widget.session,
       onThemeChanged: widget.onThemeChanged,
+      onVaultLocked: handleShellVaultLocked,
       backgroundColor: CupertinoTheme.of(context).scaffoldBackgroundColor,
       isCupertino: true,
       returnFocusNode: settingsButtonFocusNode,

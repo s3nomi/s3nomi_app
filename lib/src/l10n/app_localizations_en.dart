@@ -1596,4 +1596,67 @@ class AppLocalizationsEn extends AppLocalizations {
   ) {
     return '$paneLabel: L$currentLine/$totalLines';
   }
+
+  @override
+  String get passphraseVaultKeyReady => 'Vault Key Ready';
+
+  @override
+  String get passphraseFeedbackKeychainReady =>
+      '256-bit Argon2id vault key unlocked in memory. Enter a passphrase only to replace it.';
+
+  @override
+  String get credentialPersistenceSectionTitle => 'OS Keychain & Vault Lock';
+
+  @override
+  String get rememberCredentialsTitle =>
+      'Remember S3 Credentials in OS Keychain';
+
+  @override
+  String get rememberCredentialsSubtitle =>
+      'Store Access Key ID and Secret Access Key in your system keychain';
+
+  @override
+  String get rememberVaultKeyTitle =>
+      'Remember Derived Vault Key in OS Keychain';
+
+  @override
+  String get rememberVaultKeySubtitle =>
+      'Store tenant-bound 256-bit key (never your cleartext passphrase) for faster unlock';
+
+  @override
+  String get webKeychainUnavailableNotice =>
+      'Non-sensitive profile & appearance settings are saved locally. Secrets remain strictly in memory and are never written to browser localStorage.';
+
+  @override
+  String get desktopKeychainUnavailableNotice =>
+      'OS Keychain service is unavailable on this session. Secrets remain strictly in memory.';
+
+  @override
+  String get lockVaultButton => 'Lock Vault';
+
+  @override
+  String get lockVaultSemantic =>
+      'Lock vault and wipe encryption key from memory and keychain';
+
+  @override
+  String get forgetCredentialsButton => 'Forget Credentials';
+
+  @override
+  String get forgetCredentialsSemantic =>
+      'Forget saved S3 credentials and vault key from OS Keychain and memory';
+
+  @override
+  String get vaultLockedAnnouncement =>
+      'Vault locked and encryption key wiped from memory.';
+
+  @override
+  String get credentialsForgottenAnnouncement =>
+      'Saved credentials removed from OS Keychain and memory.';
+
+  @override
+  String get defaultUploadDurabilityTitle => 'Default Upload Durability Mode';
+
+  @override
+  String get defaultUploadDurabilitySubtitle =>
+      'Choose whether new uploads spool locally first or wait for synchronous Autonomi commit';
 }

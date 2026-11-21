@@ -13,6 +13,7 @@ Future<void> showAdaptiveSettingsSheet({
   required S3NomiSession session,
   required VoidCallback onThemeChanged,
   required Color backgroundColor,
+  VoidCallback? onVaultLocked,
   bool isCupertino = false,
   bool isFluent = false,
   FocusNode? returnFocusNode,
@@ -68,6 +69,7 @@ Future<void> showAdaptiveSettingsSheet({
                             setModalState(() {});
                           }
                         },
+                        onVaultLocked: onVaultLocked,
                         returnFocusNode: previousFocus,
                         onClose: () => Navigator.of(dialogCtx).pop(),
                       ),
@@ -114,6 +116,7 @@ Future<void> showAdaptiveSettingsSheet({
                           setModalState(() {});
                         }
                       },
+                      onVaultLocked: onVaultLocked,
                       returnFocusNode: previousFocus,
                       onClose: () => Navigator.of(modalCtx).pop(),
                     ),
@@ -151,6 +154,7 @@ Future<void> showAdaptiveSettingsSheet({
                             setModalState(() {});
                           }
                         },
+                        onVaultLocked: onVaultLocked,
                         returnFocusNode: previousFocus,
                         onClose: () => Navigator.of(dialogCtx).pop(),
                       ),
@@ -188,6 +192,7 @@ Future<void> showAdaptiveSettingsSheet({
                         setModalState(() {});
                       }
                     },
+                    onVaultLocked: onVaultLocked,
                     returnFocusNode: previousFocus,
                     onClose: () => Navigator.of(sheetContext).pop(),
                   ),

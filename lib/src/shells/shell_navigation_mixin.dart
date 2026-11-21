@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'package:flutter/material.dart' show ScaffoldMessenger, SnackBar;
 import 'package:flutter/widgets.dart';
 import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
+import '../utils/app_persistence.dart';
 import '../views/bucket_explorer_view.dart';
 import '../views/connection_view.dart';
 import '../views/durability_inspector_view.dart';
@@ -28,11 +30,19 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
 
   int get activeNavIndex => inspectingItem != null ? 1 : currentIndex;
 
-  bool get isShellGatewayActive {
-    final cfg = shellSession.getConfig();
-    return cfg.endpoint.trim().isNotEmpty &&
-        cfg.accessKey.trim().isNotEmpty &&
-        cfg.secretKey.trim().isNotEmpty;
+  bool get isShellGatewayActive => shellSession.isGatewaySessionActive();
+
+  void handleShellVaultLocked() {
+    if (!mounted) return;
+    setState(() {
+      inspectingItem = null;
+      drmFilePath = null;
+      drmTitle = null;
+      drmBucket = null;
+      selectedBucket = shellSession.currentBucket();
+      connectionRevision++;
+      currentIndex = 0;
+    });
   }
 
   String resolveSelectedBucket(List<String> buckets) {
@@ -110,10 +120,12 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
   void selectBucketFromShell(BuildContext homeContext, String bucketName) {
     final l10n = homeContext.l10n;
     shellSession.selectBucket(name: bucketName);
+    final active = shellSession.currentBucket();
+    unawaited(AppPersistenceService.instance.persistActiveBucket(active));
     setState(() {
       inspectingItem = null;
       _clearActiveDrmPreviewOnBucketChange();
-      selectedBucket = shellSession.currentBucket();
+      selectedBucket = active;
     });
     AppAccessibility.announce(
       homeContext,
@@ -127,6 +139,8 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
       children: [
         ConnectionView(
           session: shellSession,
+          securityRevision: connectionRevision,
+          onVaultLocked: handleShellVaultLocked,
           onConnected: () {
             setState(() {
               inspectingItem = null;
@@ -254,10 +268,12 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
       Navigator.of(dialogContext).pop();
     }
     if (!mounted) return;
+    final nextSelected = shellSession.currentBucket();
+    unawaited(AppPersistenceService.instance.persistActiveBucket(nextSelected));
     setState(() {
       inspectingItem = null;
       _clearActiveDrmPreviewOnBucketChange();
-      selectedBucket = shellSession.currentBucket();
+      selectedBucket = nextSelected;
     });
     if (homeContext.mounted) {
       final homeL10n = homeContext.l10n;
@@ -292,6 +308,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
       if (!mounted) return;
       if (deleted) {
         final nextBucket = shellSession.currentBucket();
+        unawaited(AppPersistenceService.instance.persistActiveBucket(nextBucket));
         setState(() {
           inspectingItem = null;
           _clearActiveDrmPreviewOnBucketChange();

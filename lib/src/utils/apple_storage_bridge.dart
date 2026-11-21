@@ -208,4 +208,36 @@ abstract final class AppleStorageBridge {
       await channel.invokeMethod<bool>('scrubPickerTempFiles');
     } catch (_) {}
   }
+
+  /// Stores a UTF-8 secret in Apple `Security.framework` Keychain (`kSecClassGenericPassword`,
+  /// `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` on iOS).
+  static Future<void> keychainWrite({
+    required String account,
+    required String value,
+  }) async {
+    await channel.invokeMethod<bool>(
+      'keychainWrite',
+      <String, Object?>{
+        'account': account,
+        'value': value,
+      },
+    );
+  }
+
+  /// Reads a UTF-8 secret from Apple `Security.framework` Keychain (`null` if absent).
+  static Future<String?> keychainRead({required String account}) async {
+    return await channel.invokeMethod<String>(
+      'keychainRead',
+      <String, Object?>{'account': account},
+    );
+  }
+
+  /// Deletes a secret from Apple `Security.framework` Keychain.
+  static Future<bool> keychainDelete({required String account}) async {
+    final removed = await channel.invokeMethod<bool>(
+      'keychainDelete',
+      <String, Object?>{'account': account},
+    );
+    return removed ?? false;
+  }
 }

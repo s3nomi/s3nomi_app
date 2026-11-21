@@ -10,6 +10,7 @@ import 'src/shells/cupertino_shell.dart';
 import 'src/shells/fluent_shell.dart';
 import 'src/shells/material_shell.dart';
 import 'src/utils/android_saf_bridge.dart';
+import 'src/utils/app_persistence.dart';
 import 'src/utils/apple_storage_bridge.dart';
 import 'src/utils/platform_io.dart';
 
@@ -85,6 +86,7 @@ Future<void> main() async {
   await AndroidSafBridge.initAndroidDownloadsDirBridge();
   await AppleStorageBridge.initAppleDownloadsDirBridge();
   final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+  await AppPersistenceService.instance.restoreIntoSession(session);
 
   // Gracefully clean up database and shutdown server on process signals
   if (!kIsWeb) {

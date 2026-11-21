@@ -1612,4 +1612,69 @@ class AppLocalizationsEs extends AppLocalizations {
   ) {
     return '$paneLabel: L$currentLine/$totalLines';
   }
+
+  @override
+  String get passphraseVaultKeyReady => 'Clave de bóveda lista';
+
+  @override
+  String get passphraseFeedbackKeychainReady =>
+      'Clave Argon2id de 256 bits activa en memoria. Ingrese una frase solo para reemplazarla.';
+
+  @override
+  String get credentialPersistenceSectionTitle =>
+      'Llavero del sistema y bloqueo de bóveda';
+
+  @override
+  String get rememberCredentialsTitle =>
+      'Recordar credenciales S3 en el llavero del sistema';
+
+  @override
+  String get rememberCredentialsSubtitle =>
+      'Guardar Access Key ID y Secret Access Key en el llavero seguro del sistema';
+
+  @override
+  String get rememberVaultKeyTitle =>
+      'Recordar clave derivada de bóveda en el llavero';
+
+  @override
+  String get rememberVaultKeySubtitle =>
+      'Guardar la clave de 256 bits vinculada al tenant (nunca su frase en texto plano)';
+
+  @override
+  String get webKeychainUnavailableNotice =>
+      'La configuración no sensible se guarda localmente. Los secretos permanecen solo en memoria y nunca se guardan en localStorage del navegador.';
+
+  @override
+  String get desktopKeychainUnavailableNotice =>
+      'El servicio de llavero del sistema no está disponible en esta sesión. Los secretos permanecen solo en memoria.';
+
+  @override
+  String get lockVaultButton => 'Bloquear bóveda';
+
+  @override
+  String get lockVaultSemantic =>
+      'Bloquear la bóveda y borrar la clave de cifrado de la memoria y del llavero';
+
+  @override
+  String get forgetCredentialsButton => 'Olvidar credenciales';
+
+  @override
+  String get forgetCredentialsSemantic =>
+      'Eliminar credenciales S3 y clave de bóveda guardadas del llavero y la memoria';
+
+  @override
+  String get vaultLockedAnnouncement =>
+      'Bóveda bloqueada y clave de cifrado borrada de la memoria.';
+
+  @override
+  String get credentialsForgottenAnnouncement =>
+      'Credenciales guardadas eliminadas del llavero del sistema y de la memoria.';
+
+  @override
+  String get defaultUploadDurabilityTitle =>
+      'Modo predeterminado de durabilidad de subida';
+
+  @override
+  String get defaultUploadDurabilitySubtitle =>
+      'Elija si las subidas nuevas se almacenan primero en spool o esperan confirmación síncrona en Autonomi';
 }

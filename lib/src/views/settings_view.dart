@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/cupertino.dart' as cupertino;
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/foundation.dart';
@@ -5,12 +6,14 @@ import 'package:flutter/material.dart';
 import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
+import '../utils/app_persistence.dart';
 import '../utils/theme_colors.dart';
 
 class SettingsView extends StatefulWidget {
   final S3NomiSession session;
   final bool showHeader;
   final VoidCallback? onThemeChanged;
+  final VoidCallback? onVaultLocked;
   final VoidCallback? onClose;
   final FocusNode? returnFocusNode;
 
@@ -19,6 +22,7 @@ class SettingsView extends StatefulWidget {
     required this.session,
     this.showHeader = true,
     this.onThemeChanged,
+    this.onVaultLocked,
     this.onClose,
     this.returnFocusNode,
   });
@@ -32,6 +36,7 @@ class _SettingsViewState extends State<SettingsView> {
   late AppThemeMode _currentThemeMode;
   late AppColorPreset _currentColorPreset;
   late AppScreenLayoutPreference _currentLayoutPref;
+  late bool _currentFastMode;
   FocusNode? _previousFocusNode;
 
   @override
@@ -42,6 +47,7 @@ class _SettingsViewState extends State<SettingsView> {
     _currentThemeMode = widget.session.getThemeMode();
     _currentColorPreset = widget.session.getColorPreset();
     _currentLayoutPref = widget.session.getScreenLayoutPreference();
+    _currentFastMode = widget.session.isFastMode();
     _refreshGatewayTelemetry();
   }
 
@@ -53,7 +59,13 @@ class _SettingsViewState extends State<SettingsView> {
       _currentThemeMode = widget.session.getThemeMode();
       _currentColorPreset = widget.session.getColorPreset();
       _currentLayoutPref = widget.session.getScreenLayoutPreference();
+      _currentFastMode = widget.session.isFastMode();
       _refreshGatewayTelemetry();
+    } else {
+      final latestFast = widget.session.isFastMode();
+      if (_currentFastMode != latestFast) {
+        _currentFastMode = latestFast;
+      }
     }
   }
 
@@ -129,6 +141,9 @@ class _SettingsViewState extends State<SettingsView> {
       _currentPref = system;
     });
     widget.session.setDesignSystem(system: system);
+    unawaited(
+      AppPersistenceService.instance.persistUiPreferencesFromSession(widget.session),
+    );
     final active = widget.session.activeDesignSystem(osName: defaultTargetPlatform.name);
     AppAccessibility.announce(
       context,
@@ -147,6 +162,9 @@ class _SettingsViewState extends State<SettingsView> {
       _currentThemeMode = mode;
     });
     widget.session.setThemeMode(mode: mode);
+    unawaited(
+      AppPersistenceService.instance.persistUiPreferencesFromSession(widget.session),
+    );
     AppAccessibility.announce(
       context,
       l10n.themeModeChangedAnnouncement(_localizedThemeModeLabel(l10n, mode)),
@@ -194,6 +212,9 @@ class _SettingsViewState extends State<SettingsView> {
       _currentColorPreset = preset;
     });
     widget.session.setColorPreset(preset: preset);
+    unawaited(
+      AppPersistenceService.instance.persistUiPreferencesFromSession(widget.session),
+    );
     final details = getPresetDetails(preset: preset);
     AppAccessibility.announce(
       context,
@@ -208,11 +229,50 @@ class _SettingsViewState extends State<SettingsView> {
       _currentLayoutPref = pref;
     });
     widget.session.setScreenLayoutPreference(pref: pref);
+    unawaited(
+      AppPersistenceService.instance.persistUiPreferencesFromSession(widget.session),
+    );
     AppAccessibility.announce(
       context,
       l10n.screenLayoutUpdatedAnnouncement(_localizedLayoutPrefLabel(l10n, pref)),
     );
     widget.onThemeChanged?.call();
+  }
+
+  void _toggleFastMode(bool enabled) {
+    final l10n = context.l10n;
+    setState(() {
+      _currentFastMode = enabled;
+    });
+    widget.session.setFastMode(enabled: enabled);
+    unawaited(
+      AppPersistenceService.instance.persistUiPreferencesFromSession(widget.session),
+    );
+    AppAccessibility.announce(
+      context,
+      enabled ? l10n.fastModeEnabledAnnouncement : l10n.syncModeEnabledAnnouncement,
+    );
+    widget.onThemeChanged?.call();
+  }
+
+  Future<void> _handleSettingsLockVault() async {
+    await AppPersistenceService.instance.lockVault(widget.session);
+    if (!mounted) return;
+    final msg = context.l10n.vaultLockedAnnouncement;
+    AppAccessibility.announce(context, msg);
+    widget.onVaultLocked?.call();
+    widget.onThemeChanged?.call();
+    _handleClose();
+  }
+
+  Future<void> _handleSettingsForgetCredentials() async {
+    await AppPersistenceService.instance.forgetAllCredentials(widget.session);
+    if (!mounted) return;
+    final msg = context.l10n.credentialsForgottenAnnouncement;
+    AppAccessibility.announce(context, msg);
+    widget.onVaultLocked?.call();
+    widget.onThemeChanged?.call();
+    _handleClose();
   }
 
   @override
@@ -458,6 +518,80 @@ class _SettingsViewState extends State<SettingsView> {
                     ),
                   ],
                 ),
+              ),
+              const SizedBox(height: 24),
+
+              // UPLOAD DURABILITY & VAULT SECURITY SECTION
+              Semantics(
+                header: true,
+                child: Text(
+                  l10n.defaultUploadDurabilityTitle,
+                  style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Card(
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: BorderSide(color: theme.colorScheme.outlineVariant),
+                ),
+                child: SwitchListTile.adaptive(
+                  key: const Key('settings_fast_mode_toggle'),
+                  title: Text(
+                    _currentFastMode ? l10n.fastModeLabel : l10n.syncModeLabel,
+                    style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
+                  ),
+                  subtitle: Text(
+                    l10n.defaultUploadDurabilitySubtitle,
+                    style: theme.textTheme.bodySmall,
+                  ),
+                  value: _currentFastMode,
+                  onChanged: _toggleFastMode,
+                ),
+              ),
+              const SizedBox(height: 24),
+
+              Semantics(
+                header: true,
+                child: Text(
+                  l10n.credentialPersistenceSectionTitle,
+                  style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  Semantics(
+                    button: true,
+                    label: l10n.lockVaultSemantic,
+                    child: OutlinedButton.icon(
+                      key: const Key('btn_settings_lock_vault'),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(140, 48),
+                      ),
+                      onPressed: widget.session.hasVaultKey() ? _handleSettingsLockVault : null,
+                      icon: const Icon(Icons.lock_clock_outlined, size: 18),
+                      label: Text(l10n.lockVaultButton),
+                    ),
+                  ),
+                  Semantics(
+                    button: true,
+                    label: l10n.forgetCredentialsSemantic,
+                    child: OutlinedButton.icon(
+                      key: const Key('btn_settings_forget_credentials'),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(160, 48),
+                        foregroundColor: theme.colorScheme.error,
+                      ),
+                      onPressed: _handleSettingsForgetCredentials,
+                      icon: const Icon(Icons.delete_forever_outlined, size: 18),
+                      label: Text(l10n.forgetCredentialsButton),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),

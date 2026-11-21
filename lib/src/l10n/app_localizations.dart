@@ -2458,6 +2458,108 @@ abstract class AppLocalizations {
     int currentLine,
     String totalLines,
   );
+
+  /// No description provided for @passphraseVaultKeyReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Vault Key Ready'**
+  String get passphraseVaultKeyReady;
+
+  /// No description provided for @passphraseFeedbackKeychainReady.
+  ///
+  /// In en, this message translates to:
+  /// **'256-bit Argon2id vault key unlocked in memory. Enter a passphrase only to replace it.'**
+  String get passphraseFeedbackKeychainReady;
+
+  /// No description provided for @credentialPersistenceSectionTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'OS Keychain & Vault Lock'**
+  String get credentialPersistenceSectionTitle;
+
+  /// No description provided for @rememberCredentialsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Remember S3 Credentials in OS Keychain'**
+  String get rememberCredentialsTitle;
+
+  /// No description provided for @rememberCredentialsSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Store Access Key ID and Secret Access Key in your system keychain'**
+  String get rememberCredentialsSubtitle;
+
+  /// No description provided for @rememberVaultKeyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Remember Derived Vault Key in OS Keychain'**
+  String get rememberVaultKeyTitle;
+
+  /// No description provided for @rememberVaultKeySubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Store tenant-bound 256-bit key (never your cleartext passphrase) for faster unlock'**
+  String get rememberVaultKeySubtitle;
+
+  /// No description provided for @webKeychainUnavailableNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'Non-sensitive profile & appearance settings are saved locally. Secrets remain strictly in memory and are never written to browser localStorage.'**
+  String get webKeychainUnavailableNotice;
+
+  /// No description provided for @desktopKeychainUnavailableNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'OS Keychain service is unavailable on this session. Secrets remain strictly in memory.'**
+  String get desktopKeychainUnavailableNotice;
+
+  /// No description provided for @lockVaultButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Lock Vault'**
+  String get lockVaultButton;
+
+  /// No description provided for @lockVaultSemantic.
+  ///
+  /// In en, this message translates to:
+  /// **'Lock vault and wipe encryption key from memory and keychain'**
+  String get lockVaultSemantic;
+
+  /// No description provided for @forgetCredentialsButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Forget Credentials'**
+  String get forgetCredentialsButton;
+
+  /// No description provided for @forgetCredentialsSemantic.
+  ///
+  /// In en, this message translates to:
+  /// **'Forget saved S3 credentials and vault key from OS Keychain and memory'**
+  String get forgetCredentialsSemantic;
+
+  /// No description provided for @vaultLockedAnnouncement.
+  ///
+  /// In en, this message translates to:
+  /// **'Vault locked and encryption key wiped from memory.'**
+  String get vaultLockedAnnouncement;
+
+  /// No description provided for @credentialsForgottenAnnouncement.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved credentials removed from OS Keychain and memory.'**
+  String get credentialsForgottenAnnouncement;
+
+  /// No description provided for @defaultUploadDurabilityTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Default Upload Durability Mode'**
+  String get defaultUploadDurabilityTitle;
+
+  /// No description provided for @defaultUploadDurabilitySubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose whether new uploads spool locally first or wait for synchronous Autonomi commit'**
+  String get defaultUploadDurabilitySubtitle;
 }
 
 class _AppLocalizationsDelegate

@@ -859,6 +859,9 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
     void toggle() {
       _updateExplorerState(() => _fastMode = !_fastMode);
       widget.session.setFastMode(enabled: _fastMode);
+      unawaited(
+        AppPersistenceService.instance.persistUiPreferencesFromSession(widget.session),
+      );
       if (mounted) {
         AppAccessibility.announce(
           context,
@@ -980,6 +983,10 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
                     _fastMode = val;
                   });
                   widget.session.setFastMode(enabled: _fastMode);
+                  unawaited(
+                    AppPersistenceService.instance
+                        .persistUiPreferencesFromSession(widget.session),
+                  );
                   if (mounted) {
                     AppAccessibility.announce(
                       context,

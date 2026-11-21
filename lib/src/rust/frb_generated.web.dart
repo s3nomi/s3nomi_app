@@ -7,6 +7,7 @@
 // ignore_for_file: argument_type_not_assignable
 
 import 'api/client/config.dart';
+import 'api/client/keychain.dart';
 import 'api/client/local_server.dart';
 import 'api/client/metrics.dart';
 import 'api/client/session.dart';

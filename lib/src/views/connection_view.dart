@@ -1,16 +1,23 @@
+import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
+import '../utils/app_persistence.dart';
 
 class ConnectionView extends StatefulWidget {
   final S3NomiSession session;
   final VoidCallback onConnected;
+  final VoidCallback? onVaultLocked;
+  final int securityRevision;
 
   const ConnectionView({
     super.key,
     required this.session,
     required this.onConnected,
+    this.onVaultLocked,
+    this.securityRevision = 0,
   });
 
   @override
@@ -30,6 +37,8 @@ class _ConnectionViewState extends State<ConnectionView> {
   String? _statusMessage;
   bool _isSuccess = false;
   String _lastSyncedBucket = '';
+  bool _rememberCredentials = false;
+  bool _rememberVaultKey = false;
 
   @override
   void initState() {
@@ -43,13 +52,30 @@ class _ConnectionViewState extends State<ConnectionView> {
     _secretKeyCtrl = TextEditingController(text: cfg.secretKey);
     _passphraseCtrl = TextEditingController(text: cfg.passphrase);
     _endpointCtrl.addListener(_onFieldChanged);
+    _tenantCtrl.addListener(_onFieldChanged);
+    _accessKeyCtrl.addListener(_onFieldChanged);
+    _secretKeyCtrl.addListener(_onFieldChanged);
     _passphraseCtrl.addListener(_onFieldChanged);
+    unawaited(_syncPersistenceToggles());
+  }
+
+  Future<void> _syncPersistenceToggles() async {
+    final snap = await AppPersistenceService.instance.loadSnapshot();
+    if (!mounted) return;
+    if (_rememberCredentials != snap.rememberCredentials ||
+        _rememberVaultKey != snap.rememberVaultKey) {
+      setState(() {
+        _rememberCredentials = snap.rememberCredentials;
+        _rememberVaultKey = snap.rememberVaultKey;
+      });
+    }
   }
 
   @override
   void didUpdateWidget(ConnectionView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.session != oldWidget.session) {
+    if (widget.session != oldWidget.session ||
+        widget.securityRevision != oldWidget.securityRevision) {
       final cfg = widget.session.getConfig();
       _lastSyncedBucket = cfg.bucket.isNotEmpty ? cfg.bucket : widget.session.currentBucket();
       _endpointCtrl.text = cfg.endpoint;
@@ -58,6 +84,7 @@ class _ConnectionViewState extends State<ConnectionView> {
       _accessKeyCtrl.text = cfg.accessKey;
       _secretKeyCtrl.text = cfg.secretKey;
       _passphraseCtrl.text = cfg.passphrase;
+      unawaited(_syncPersistenceToggles());
       return;
     }
     final activeBucket = widget.session.currentBucket();
@@ -75,9 +102,25 @@ class _ConnectionViewState extends State<ConnectionView> {
     }
   }
 
+  bool _canPreservePrederivedKey() {
+    final prevCfg = widget.session.getConfig();
+    if (!widget.session.hasVaultKey() || prevCfg.passphrase.trim().isEmpty == false) {
+      return false;
+    }
+    final curEndpoint = _endpointCtrl.text.trim().replaceAll(RegExp(r'/+$'), '');
+    final prevEndpoint = prevCfg.endpoint.trim().replaceAll(RegExp(r'/+$'), '');
+    return curEndpoint == prevEndpoint &&
+        _tenantCtrl.text.trim() == prevCfg.tenant.trim() &&
+        _accessKeyCtrl.text.trim() == prevCfg.accessKey.trim() &&
+        _secretKeyCtrl.text.trim() == prevCfg.secretKey.trim();
+  }
+
   @override
   void dispose() {
     _endpointCtrl.removeListener(_onFieldChanged);
+    _tenantCtrl.removeListener(_onFieldChanged);
+    _accessKeyCtrl.removeListener(_onFieldChanged);
+    _secretKeyCtrl.removeListener(_onFieldChanged);
     _passphraseCtrl.removeListener(_onFieldChanged);
     _endpointCtrl.dispose();
     _tenantCtrl.dispose();
@@ -271,17 +314,7 @@ class _ConnectionViewState extends State<ConnectionView> {
       return;
     }
 
-    final prevCfg = widget.session.getConfig();
-    final endpointChanged = cfg.endpoint.replaceAll(RegExp(r'/+$'), '') !=
-        prevCfg.endpoint.trim().replaceAll(RegExp(r'/+$'), '');
-    final tenantChanged = cfg.tenant != prevCfg.tenant.trim();
-    final accessKeyChanged = cfg.accessKey != prevCfg.accessKey.trim();
-    final secretKeyChanged = cfg.secretKey != prevCfg.secretKey.trim();
-    final credsOrTenantChanged =
-        endpointChanged || tenantChanged || accessKeyChanged || secretKeyChanged;
-    final canPreservePrederivedKey = widget.session.hasVaultKey() &&
-        prevCfg.passphrase.trim().isEmpty &&
-        !credsOrTenantChanged;
+    final canPreservePrederivedKey = _canPreservePrederivedKey();
     if (cfg.passphrase.isEmpty && !canPreservePrederivedKey) {
       final err = l10n.missingPassphraseError;
       setState(() {
@@ -308,6 +341,11 @@ class _ConnectionViewState extends State<ConnectionView> {
       final status = await widget.session.verifyAndConnect();
 
       if (status.isConnected) {
+        await AppPersistenceService.instance.persistConnectionSuccess(
+          session: widget.session,
+          rememberCredentials: _rememberCredentials,
+          rememberVaultKey: _rememberVaultKey,
+        );
         if (mounted) {
           final activeBucket = widget.session.currentBucket();
           if (activeBucket.isNotEmpty && _bucketCtrl.text.trim() != activeBucket) {
@@ -350,6 +388,37 @@ class _ConnectionViewState extends State<ConnectionView> {
         });
       }
     }
+  }
+
+  Future<void> _handleLockVault() async {
+    await AppPersistenceService.instance.lockVault(widget.session);
+    _passphraseCtrl.clear();
+    if (!mounted) return;
+    final msg = context.l10n.vaultLockedAnnouncement;
+    setState(() {
+      _rememberVaultKey = false;
+      _isSuccess = false;
+      _statusMessage = msg;
+    });
+    AppAccessibility.announce(context, msg);
+    widget.onVaultLocked?.call();
+  }
+
+  Future<void> _handleForgetCredentials() async {
+    await AppPersistenceService.instance.forgetAllCredentials(widget.session);
+    _accessKeyCtrl.clear();
+    _secretKeyCtrl.clear();
+    _passphraseCtrl.clear();
+    if (!mounted) return;
+    final msg = context.l10n.credentialsForgottenAnnouncement;
+    setState(() {
+      _rememberCredentials = false;
+      _rememberVaultKey = false;
+      _isSuccess = false;
+      _statusMessage = msg;
+    });
+    AppAccessibility.announce(context, msg);
+    widget.onVaultLocked?.call();
   }
 
   @override
@@ -532,33 +601,41 @@ class _ConnectionViewState extends State<ConnectionView> {
                 builder: (context) {
                   final isDark = Theme.of(context).brightness == Brightness.dark;
                   final mutedText = isDark ? Colors.grey.shade300 : Colors.grey.shade800;
-                  final strength = evaluatePassphraseStrength(passphrase: _passphraseCtrl.text);
+                  final usingPrederivedKey =
+                      _passphraseCtrl.text.trim().isEmpty && _canPreservePrederivedKey();
                   Color color;
                   String label;
                   String localizedFeedback;
-                  switch (strength.rating) {
-                    case PassphraseRating.weak:
-                      color = isDark ? Colors.redAccent.shade100 : Colors.red.shade900;
-                      label = l10n.passphraseStrengthWeak;
-                      localizedFeedback = _passphraseCtrl.text.trim().isEmpty
-                          ? l10n.passphraseFeedbackEmpty
-                          : l10n.passphraseFeedbackWeak;
-                      break;
-                    case PassphraseRating.fair:
-                      color = isDark ? Colors.amber.shade200 : Colors.amber.shade900;
-                      label = l10n.passphraseStrengthFair;
-                      localizedFeedback = l10n.passphraseFeedbackFair;
-                      break;
-                    case PassphraseRating.good:
-                      color = isDark ? Colors.lightBlueAccent.shade100 : Colors.blue.shade900;
-                      label = l10n.passphraseStrengthGood;
-                      localizedFeedback = l10n.passphraseFeedbackGood;
-                      break;
-                    case PassphraseRating.strong:
-                      color = isDark ? Colors.greenAccent.shade200 : Colors.green.shade900;
-                      label = l10n.passphraseStrengthStrong;
-                      localizedFeedback = l10n.passphraseFeedbackStrong;
-                      break;
+                  if (usingPrederivedKey) {
+                    color = isDark ? Colors.greenAccent.shade200 : Colors.green.shade900;
+                    label = l10n.passphraseVaultKeyReady;
+                    localizedFeedback = l10n.passphraseFeedbackKeychainReady;
+                  } else {
+                    final strength = evaluatePassphraseStrength(passphrase: _passphraseCtrl.text);
+                    switch (strength.rating) {
+                      case PassphraseRating.weak:
+                        color = isDark ? Colors.redAccent.shade100 : Colors.red.shade900;
+                        label = l10n.passphraseStrengthWeak;
+                        localizedFeedback = _passphraseCtrl.text.trim().isEmpty
+                            ? l10n.passphraseFeedbackEmpty
+                            : l10n.passphraseFeedbackWeak;
+                        break;
+                      case PassphraseRating.fair:
+                        color = isDark ? Colors.amber.shade200 : Colors.amber.shade900;
+                        label = l10n.passphraseStrengthFair;
+                        localizedFeedback = l10n.passphraseFeedbackFair;
+                        break;
+                      case PassphraseRating.good:
+                        color = isDark ? Colors.lightBlueAccent.shade100 : Colors.blue.shade900;
+                        label = l10n.passphraseStrengthGood;
+                        localizedFeedback = l10n.passphraseFeedbackGood;
+                        break;
+                      case PassphraseRating.strong:
+                        color = isDark ? Colors.greenAccent.shade200 : Colors.green.shade900;
+                        label = l10n.passphraseStrengthStrong;
+                        localizedFeedback = l10n.passphraseFeedbackStrong;
+                        break;
+                    }
                   }
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -693,8 +770,181 @@ class _ConnectionViewState extends State<ConnectionView> {
                   },
                 ),
               ],
+              const SizedBox(height: 20),
+              _buildKeychainPersistenceCard(context, l10n),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildKeychainPersistenceCard(BuildContext context, AppLocalizations l10n) {
+    final theme = Theme.of(context);
+    final keychainSupported = AppPersistenceService.instance.isOsKeychainSupported();
+    final canLockVault =
+        widget.session.hasVaultKey() || _passphraseCtrl.text.trim().isNotEmpty;
+    final canForgetCreds = canLockVault ||
+        _accessKeyCtrl.text.trim().isNotEmpty ||
+        _secretKeyCtrl.text.trim().isNotEmpty ||
+        _rememberCredentials;
+
+    return Card(
+      key: const Key('card_keychain_persistence'),
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: theme.colorScheme.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(14.0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Semantics(
+              header: true,
+              child: Row(
+                children: [
+                  Icon(Icons.vpn_key_outlined, size: 18, color: theme.colorScheme.primary),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      l10n.credentialPersistenceSectionTitle,
+                      style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            if (keychainSupported) ...[
+              SwitchListTile.adaptive(
+                key: const Key('switch_remember_credentials'),
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  l10n.rememberCredentialsTitle,
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  l10n.rememberCredentialsSubtitle,
+                  style: const TextStyle(fontSize: 12),
+                ),
+                value: _rememberCredentials,
+                onChanged: (_isConnecting || _isStartingServer)
+                    ? null
+                    : (val) {
+                        final nextVault = val ? _rememberVaultKey : false;
+                        setState(() {
+                          _rememberCredentials = val;
+                          _rememberVaultKey = nextVault;
+                        });
+                        unawaited(
+                          AppPersistenceService.instance.setRememberToggles(
+                            rememberCredentials: val,
+                            rememberVaultKey: nextVault,
+                          ),
+                        );
+                      },
+              ),
+              SwitchListTile.adaptive(
+                key: const Key('switch_remember_vault_key'),
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  l10n.rememberVaultKeyTitle,
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  l10n.rememberVaultKeySubtitle,
+                  style: const TextStyle(fontSize: 12),
+                ),
+                value: _rememberVaultKey,
+                onChanged: (!_rememberCredentials || _isConnecting || _isStartingServer)
+                    ? null
+                    : (val) {
+                        setState(() {
+                          _rememberVaultKey = val;
+                        });
+                        unawaited(
+                          AppPersistenceService.instance.setRememberToggles(
+                            rememberCredentials: _rememberCredentials,
+                            rememberVaultKey: val,
+                          ),
+                        );
+                      },
+              ),
+            ] else ...[
+              Container(
+                key: const Key('notice_keychain_unavailable'),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHighest.withAlpha(80),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.info_outline,
+                      size: 18,
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        kIsWeb
+                            ? l10n.webKeychainUnavailableNotice
+                            : l10n.desktopKeychainUnavailableNotice,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                Semantics(
+                  button: true,
+                  label: l10n.lockVaultSemantic,
+                  child: OutlinedButton.icon(
+                    key: const Key('btn_lock_vault'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(140, 48),
+                    ),
+                    onPressed:
+                        (!canLockVault || _isConnecting || _isStartingServer)
+                            ? null
+                            : _handleLockVault,
+                    icon: const Icon(Icons.lock_clock_outlined, size: 18),
+                    label: Text(l10n.lockVaultButton),
+                  ),
+                ),
+                Semantics(
+                  button: true,
+                  label: l10n.forgetCredentialsSemantic,
+                  child: OutlinedButton.icon(
+                    key: const Key('btn_forget_credentials'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(160, 48),
+                      foregroundColor: theme.colorScheme.error,
+                    ),
+                    onPressed:
+                        (!canForgetCreds || _isConnecting || _isStartingServer)
+                            ? null
+                            : _handleForgetCredentials,
+                    icon: const Icon(Icons.delete_forever_outlined, size: 18),
+                    label: Text(l10n.forgetCredentialsButton),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );

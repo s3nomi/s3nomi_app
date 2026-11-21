@@ -41,6 +41,7 @@ class _FluentShellState extends State<FluentShell> with ShellNavigationMixin<Flu
       context: context,
       session: widget.session,
       onThemeChanged: widget.onThemeChanged,
+      onVaultLocked: handleShellVaultLocked,
       backgroundColor: FluentTheme.of(context).scaffoldBackgroundColor,
       isFluent: true,
       returnFocusNode: settingsButtonFocusNode,

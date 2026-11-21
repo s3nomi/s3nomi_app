@@ -9,6 +9,9 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import android.webkit.MimeTypeMap
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -19,10 +22,15 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.security.KeyStore
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -546,6 +554,41 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+            "keystoreWrite" -> {
+                val account = call.argument<String>("account")?.trim()
+                val value = call.argument<String>("value")
+                if (account.isNullOrEmpty() || value == null) {
+                    result.error("invalid_args", "Missing account or value", null)
+                    return
+                }
+                runIo(result) {
+                    keystoreWriteSecret(account, value)
+                    true
+                }
+            }
+
+            "keystoreRead" -> {
+                val account = call.argument<String>("account")?.trim()
+                if (account.isNullOrEmpty()) {
+                    result.error("invalid_args", "Missing account", null)
+                    return
+                }
+                runIo(result) {
+                    keystoreReadSecret(account)
+                }
+            }
+
+            "keystoreDelete" -> {
+                val account = call.argument<String>("account")?.trim()
+                if (account.isNullOrEmpty()) {
+                    result.error("invalid_args", "Missing account", null)
+                    return
+                }
+                runIo(result) {
+                    keystoreDeleteSecret(account)
+                }
+            }
+
             else -> result.notImplemented()
         }
     }
@@ -872,5 +915,93 @@ class MainActivity : FlutterActivity() {
             }
         }
         return out
+    }
+
+    private val keystoreLock = Any()
+
+    private fun getOrCreateKeystoreSecretKey(): SecretKey {
+        val alias = "com.autonomi.s3nomi.keystore_master_v1"
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = ks.getEntry(alias, null) as? KeyStore.SecretKeyEntry
+        if (existing != null) {
+            return existing.secretKey
+        }
+        val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        val spec = KeyGenParameterSpec.Builder(
+            alias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setRandomizedEncryptionRequired(true)
+            .build()
+        keyGen.init(spec)
+        return keyGen.generateKey()
+    }
+
+    private fun keystoreWriteSecret(account: String, value: String) {
+        synchronized(keystoreLock) {
+            val plain = value.toByteArray(Charsets.UTF_8)
+            try {
+                val key = getOrCreateKeystoreSecretKey()
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.ENCRYPT_MODE, key)
+                cipher.updateAAD(account.toByteArray(Charsets.UTF_8))
+                val iv = cipher.iv
+                if (iv == null || iv.size != 12) {
+                    throw IOException("Unexpected AES-GCM IV size from AndroidKeyStore")
+                }
+                val ciphertext = cipher.doFinal(plain)
+                val combined = ByteArray(12 + ciphertext.size)
+                System.arraycopy(iv, 0, combined, 0, 12)
+                System.arraycopy(ciphertext, 0, combined, 12, ciphertext.size)
+                val encoded = Base64.encodeToString(combined, Base64.NO_WRAP)
+                val prefs = getSharedPreferences("com.autonomi.s3nomi.keystore_blobs_v1", MODE_PRIVATE)
+                if (!prefs.edit().putString(account, encoded).commit()) {
+                    throw IOException("Failed committing encrypted secret to private keystore store")
+                }
+            } finally {
+                plain.fill(0)
+            }
+        }
+    }
+
+    private fun keystoreReadSecret(account: String): String? {
+        synchronized(keystoreLock) {
+            val prefs = getSharedPreferences("com.autonomi.s3nomi.keystore_blobs_v1", MODE_PRIVATE)
+            val encoded = prefs.getString(account, null) ?: return null
+            return try {
+                val combined = Base64.decode(encoded, Base64.NO_WRAP)
+                if (combined.size < 28) {
+                    prefs.edit().remove(account).commit()
+                    return null
+                }
+                val iv = combined.copyOfRange(0, 12)
+                val ciphertext = combined.copyOfRange(12, combined.size)
+                val key = getOrCreateKeystoreSecretKey()
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+                cipher.updateAAD(account.toByteArray(Charsets.UTF_8))
+                val plain = cipher.doFinal(ciphertext)
+                try {
+                    String(plain, Charsets.UTF_8)
+                } finally {
+                    plain.fill(0)
+                }
+            } catch (_: Exception) {
+                prefs.edit().remove(account).commit()
+                null
+            }
+        }
+    }
+
+    private fun keystoreDeleteSecret(account: String): Boolean {
+        synchronized(keystoreLock) {
+            val prefs = getSharedPreferences("com.autonomi.s3nomi.keystore_blobs_v1", MODE_PRIVATE)
+            val existed = prefs.contains(account)
+            prefs.edit().remove(account).commit()
+            return existed
+        }
     }
 }

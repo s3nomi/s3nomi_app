@@ -382,5 +382,22 @@
   "downloadedEmptyFolderStatus": "Carpeta vacía descargada (100%)",
   "downloadedWithFailuresStatus": "{downloaded} descargados, {failed} fallidos",
   "drmCompactLinePosition": "L{currentLine}/{totalLines}",
-  "drmSplitPaneLineTelemetry": "{paneLabel}: L{currentLine}/{totalLines}"
+  "drmSplitPaneLineTelemetry": "{paneLabel}: L{currentLine}/{totalLines}",
+  "passphraseVaultKeyReady": "Clave de bóveda lista",
+  "passphraseFeedbackKeychainReady": "Clave Argon2id de 256 bits activa en memoria. Ingrese una frase solo para reemplazarla.",
+  "credentialPersistenceSectionTitle": "Llavero del sistema y bloqueo de bóveda",
+  "rememberCredentialsTitle": "Recordar credenciales S3 en el llavero del sistema",
+  "rememberCredentialsSubtitle": "Guardar Access Key ID y Secret Access Key en el llavero seguro del sistema",
+  "rememberVaultKeyTitle": "Recordar clave derivada de bóveda en el llavero",
+  "rememberVaultKeySubtitle": "Guardar la clave de 256 bits vinculada al tenant (nunca su frase en texto plano)",
+  "webKeychainUnavailableNotice": "La configuración no sensible se guarda localmente. Los secretos permanecen solo en memoria y nunca se guardan en localStorage del navegador.",
+  "desktopKeychainUnavailableNotice": "El servicio de llavero del sistema no está disponible en esta sesión. Los secretos permanecen solo en memoria.",
+  "lockVaultButton": "Bloquear bóveda",
+  "lockVaultSemantic": "Bloquear la bóveda y borrar la clave de cifrado de la memoria y del llavero",
+  "forgetCredentialsButton": "Olvidar credenciales",
+  "forgetCredentialsSemantic": "Eliminar credenciales S3 y clave de bóveda guardadas del llavero y la memoria",
+  "vaultLockedAnnouncement": "Bóveda bloqueada y clave de cifrado borrada de la memoria.",
+  "credentialsForgottenAnnouncement": "Credenciales guardadas eliminadas del llavero del sistema y de la memoria.",
+  "defaultUploadDurabilityTitle": "Modo predeterminado de durabilidad de subida",
+  "defaultUploadDurabilitySubtitle": "Elija si las subidas nuevas se almacenan primero en spool o esperan confirmación síncrona en Autonomi"
 }

@@ -1,4 +1,5 @@
 pub mod config;
+pub mod keychain;
 pub mod local_server;
 pub mod metrics;
 pub mod session;
@@ -8,6 +9,7 @@ pub mod transfers;
 mod tests;
 
 pub use config::*;
+pub use keychain::*;
 pub use local_server::*;
 pub use metrics::*;
 pub use session::*;

@@ -45,6 +45,7 @@ dependencies:
   desktop_drop: ^0.8.4
   file_picker: ^13.1.0
   crypto: ^3.0.7
+  shared_preferences: ^2.3.5
 dev_dependencies:
   flutter_test:
     sdk: flutter

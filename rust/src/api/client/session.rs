@@ -78,6 +78,10 @@ pub(super) struct S3nomiSessionInner {
     pub(super) is_worker_session: bool,
     /// True when `set_transfer_cancelled(true)` was explicitly invoked on this session.
     pub(super) explicitly_cancelled: bool,
+    /// True only when this session has an active, verified (or pre-seeded) gateway connection
+    /// with an unlocked vault key — cleared on connection failure, `lock_vault()`, `forget_credentials()`,
+    /// or unverified startup profile restoration (`29.30`).
+    pub(super) gateway_session_active: bool,
 }
 
 impl Zeroize for S3nomiSessionInner {
@@ -476,6 +480,11 @@ impl S3nomiSession {
             Vec::new()
         };
 
+        let initially_ready = !config.endpoint.trim().is_empty()
+            && !config.access_key.trim().is_empty()
+            && !config.secret_key.trim().is_empty()
+            && !config.passphrase.trim().is_empty();
+
         let http_client = S3HttpClient::new(
             config.endpoint.clone(),
             config.access_key.clone(),
@@ -515,6 +524,7 @@ impl S3nomiSession {
                 pending_pre_metrics_bytes: std::collections::HashMap::new(),
                 is_worker_session: false,
                 explicitly_cancelled: false,
+                gateway_session_active: initially_ready,
             }),
         }
     }
@@ -526,7 +536,12 @@ impl S3nomiSession {
         config.passphrase.zeroize();
         let session = Self::new(config);
         session.set_derived_key(derived_key);
-        session.write_inner().is_worker_session = true;
+        {
+            let mut inner = session.write_inner();
+            inner.is_worker_session = true;
+            inner.gateway_session_active =
+                inner.http_client.is_configured() && inner.has_vault_key_configured();
+        }
         derived_key.zeroize();
         session
     }
@@ -537,12 +552,134 @@ impl S3nomiSession {
     pub fn set_derived_key(&self, mut derived_key: [u8; 32]) {
         let mut inner = self.write_inner();
         inner.config.passphrase.zeroize();
+        inner.config.passphrase.clear();
         if derived_key.iter().any(|&b| b != 0) {
             inner.derived_key = Some(Zeroizing::new(derived_key));
         } else {
             inner.derived_key = None;
+            inner.gateway_session_active = false;
         }
         derived_key.zeroize();
+    }
+
+    /// Returns whether the gateway session is currently active and unlocked (`29.30`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn is_gateway_session_active(&self) -> bool {
+        let inner = self.read_inner();
+        inner.gateway_session_active
+            && inner.http_client.is_configured()
+            && inner.has_vault_key_configured()
+    }
+
+    /// Explicitly marks the gateway session active or inactive (e.g., `false` after restoring
+    /// persisted startup credentials before the user clicks Connect).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn set_gateway_session_active(&self, active: bool) {
+        let mut inner = self.write_inner();
+        inner.gateway_session_active =
+            active && inner.http_client.is_configured() && inner.has_vault_key_configured();
+    }
+
+    /// Exports the cached 256-bit Argon2id vault key as a 64-character lowercase hex string
+    /// for opt-in OS Keychain storage (`None` if not yet derived).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn export_cached_vault_key_hex(&self) -> Option<String> {
+        let inner = self.read_inner();
+        inner
+            .derived_key
+            .as_ref()
+            .filter(|k| k.iter().any(|&b| b != 0))
+            .map(|k| hex::encode(&**k))
+    }
+
+    /// Imports a 64-character hex-encoded 256-bit vault key from the OS Keychain, zeroizing
+    /// the hex string buffer immediately and rejecting malformed or all-zero keys.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn import_vault_key_hex(&self, mut hex_key: String) -> Result<(), String> {
+        let trimmed = Zeroizing::new(hex_key.trim().to_string());
+        hex_key.zeroize();
+        if trimmed.len() != 64 {
+            return Err("Vault key hex must be exactly 64 hex characters (32 bytes)".to_string());
+        }
+        let mut decoded = Zeroizing::new([0u8; 32]);
+        hex::decode_to_slice(trimmed.as_bytes(), &mut *decoded)
+            .map_err(|_| "Vault key hex contains invalid hexadecimal characters".to_string())?;
+        if decoded.iter().all(|&b| b == 0) {
+            return Err("All-zero vault key is rejected".to_string());
+        }
+        self.set_derived_key(*decoded);
+        Ok(())
+    }
+
+    /// Locks the zero-knowledge vault in-place (`29.4`, `29.32`): aborts active transfers,
+    /// zeroizes `passphrase` and `derived_key` in Rust memory, clears cached object listings,
+    /// and marks the gateway session inactive while preserving non-secret profile settings.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn lock_vault(&self) {
+        let mut inner = self.write_inner();
+        inner.explicitly_cancelled = false;
+        let _ = inner.http_client.cancel_and_reset();
+        inner.config.passphrase.zeroize();
+        inner.config.passphrase.clear();
+        if let Some(mut key) = inner.derived_key.take() {
+            key.zeroize();
+        }
+        inner.objects.clear();
+        inner.bucket_objects.clear();
+        inner.overwritten_datamaps.clear();
+        inner.unverified_listed_pending.clear();
+        inner.unverified_pre_metrics_bytes.clear();
+        inner.pending_pre_metrics_bytes.clear();
+        inner.sync_seen_keys = None;
+        inner.sync_bucket.clear();
+        inner.gateway_session_active = false;
+    }
+
+    /// Zeroizes all S3 credentials (`access_key`, `secret_key`), `passphrase`, `derived_key`,
+    /// `http_client`, `metrics_token`, and cached bucket/object state in-place (`29.4`, `29.32`),
+    /// retaining only non-sensitive endpoint/tenant/bucket & UI preferences.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn forget_credentials(&self) {
+        let mut inner = self.write_inner();
+        inner.explicitly_cancelled = false;
+        let _ = inner.http_client.cancel_and_reset();
+        inner.config.access_key.zeroize();
+        inner.config.access_key.clear();
+        inner.config.secret_key.zeroize();
+        inner.config.secret_key.clear();
+        inner.config.passphrase.zeroize();
+        inner.config.passphrase.clear();
+        if let Some(mut key) = inner.derived_key.take() {
+            key.zeroize();
+        }
+        if let Some(mut tok) = inner.metrics_token.take() {
+            tok.zeroize();
+        }
+        inner.http_client.zeroize();
+        inner.http_client = S3HttpClient::new(
+            inner.config.endpoint.clone(),
+            String::new(),
+            String::new(),
+        );
+        inner.buckets.clear();
+        inner.deleted_buckets.clear();
+        inner.current_bucket.clear();
+        inner.objects.clear();
+        inner.bucket_objects.clear();
+        inner.overwritten_datamaps.clear();
+        inner.unverified_listed_pending.clear();
+        inner.unverified_pre_metrics_bytes.clear();
+        inner.pending_pre_metrics_bytes.clear();
+        inner.sync_seen_keys = None;
+        inner.sync_bucket.clear();
+        inner.server_quota_synced = false;
+        inner.tenant_used_bytes = None;
+        inner.monthly_used_bytes = None;
+        inner.monthly_quota_bytes = None;
+        inner.pending_uploads = None;
+        inner.spool_used_bytes = None;
+        inner.spool_max_bytes = None;
+        inner.gateway_session_active = false;
     }
 
     /// Returns whether this session has an active 256-bit vault encryption key configured
@@ -705,6 +842,15 @@ impl S3nomiSession {
     /// (with an optional Bearer token) to populate spool and tenant quota telemetry
     /// without failing the S3 connection if `/metrics` returns `401` or `403`.
     pub fn verify_and_connect(&self) -> Result<ConnectionStatus, String> {
+        let result = self.verify_and_connect_impl();
+        let mut inner = self.write_inner();
+        inner.gateway_session_active = result.is_ok()
+            && inner.http_client.is_configured()
+            && inner.has_vault_key_configured();
+        result
+    }
+
+    fn verify_and_connect_impl(&self) -> Result<ConnectionStatus, String> {
         let (endpoint, bucket, tenant, http_client, token, has_vault_key) = {
             let inner = self.read_inner();
             (
@@ -1033,6 +1179,17 @@ impl S3nomiSession {
         inner.http_client = http_client;
         inner.explicitly_cancelled = false;
         inner.config = config;
+        if context_changed
+            || secret_key_changed
+            || !inner.http_client.is_configured()
+            || !inner.has_vault_key_configured()
+        {
+            inner.gateway_session_active = !inner.config.endpoint.trim().is_empty()
+                && inner.http_client.is_configured()
+                && inner.has_vault_key_configured()
+                && !context_changed
+                && !secret_key_changed;
+        }
     }
 
     #[flutter_rust_bridge::frb(sync)]

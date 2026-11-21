@@ -574,4 +574,35 @@ abstract final class AndroidSafBridge {
       await FilePicker.clearTemporaryFiles();
     } catch (_) {}
   }
+
+  /// Encrypts and stores a UTF-8 secret using a 256-bit `AndroidKeyStore` AES-GCM master key.
+  static Future<void> keystoreWrite({
+    required String account,
+    required String value,
+  }) async {
+    await channel.invokeMethod<bool>(
+      'keystoreWrite',
+      <String, Object?>{
+        'account': account,
+        'value': value,
+      },
+    );
+  }
+
+  /// Reads and decrypts a secret protected by `AndroidKeyStore` (`null` if absent).
+  static Future<String?> keystoreRead({required String account}) async {
+    return await channel.invokeMethod<String>(
+      'keystoreRead',
+      <String, Object?>{'account': account},
+    );
+  }
+
+  /// Removes an encrypted secret entry from Android's keystore-backed store.
+  static Future<bool> keystoreDelete({required String account}) async {
+    final removed = await channel.invokeMethod<bool>(
+      'keystoreDelete',
+      <String, Object?>{'account': account},
+    );
+    return removed ?? false;
+  }
 }

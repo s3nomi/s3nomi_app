@@ -14,7 +14,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'transfers.dart';
 
-// These functions are ignored because they are not marked as `pub`: `adjust_local_pending_delta`, `adjust_local_quota_delta`, `apply_metrics_status`, `clone_http_client`, `effective_metrics_token`, `existing_objects_in_bucket_mut`, `has_vault_key_configured`, `local_counted_pending_uploads`, `local_multi_bucket_pending_uploads`, `local_multi_bucket_used_bytes`, `mark_existing_objects_pre_metrics`, `objects_in_bucket_mut`, `objects_in_bucket`, `promote_unverified_pending_keys`, `read_inner`, `reconcile_resolved_unverified_pending`, `require_http_client`, `resolve_target_bucket`, `stage_existing_objects_pre_metrics`, `switch_active_bucket`, `write_inner`
+// These functions are ignored because they are not marked as `pub`: `adjust_local_pending_delta`, `adjust_local_quota_delta`, `apply_metrics_status`, `clone_http_client`, `effective_metrics_token`, `existing_objects_in_bucket_mut`, `has_vault_key_configured`, `local_counted_pending_uploads`, `local_multi_bucket_pending_uploads`, `local_multi_bucket_used_bytes`, `mark_existing_objects_pre_metrics`, `objects_in_bucket_mut`, `objects_in_bucket`, `promote_unverified_pending_keys`, `read_inner`, `reconcile_resolved_unverified_pending`, `require_http_client`, `resolve_target_bucket`, `stage_existing_objects_pre_metrics`, `switch_active_bucket`, `verify_and_connect_impl`, `write_inner`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `S3nomiSessionInner`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `drop`, `fmt`, `zeroize`, `zeroize`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `add_object`, `add_objects_batch`, `is_transfer_cancelled`, `list_objects`, `remove_object_by_key`, `remove_object`, `set_transfer_cancelled`, `sync_from_gateway`
@@ -110,6 +110,10 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// without exposing the cleartext passphrase to Dart.
   void encryptPayloadEnvelope({required S3NomiPayload payload});
 
+  /// Exports the cached 256-bit Argon2id vault key as a 64-character lowercase hex string
+  /// for opt-in OS Keychain storage (`None` if not yet derived).
+  String? exportCachedVaultKeyHex();
+
   /// Network phase for gateway metadata (`list_buckets` and `/metrics` only).
   /// Pair with `stream_gateway_objects` for paginated object listing and
   /// `fetch_pending_datamaps` for datamap resolution.
@@ -120,6 +124,11 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// Ends a streamed object sync. Prunes local objects absent from the remote
   /// listing only when `complete` is true (i.e. the stream finished without error).
   BigInt finishObjectSync({required bool complete});
+
+  /// Zeroizes all S3 credentials (`access_key`, `secret_key`), `passphrase`, `derived_key`,
+  /// `http_client`, `metrics_token`, and cached bucket/object state in-place (`29.4`, `29.32`),
+  /// retaining only non-sensitive endpoint/tenant/bucket & UI preferences.
+  void forgetCredentials();
 
   AppColorPreset getColorPreset();
 
@@ -145,13 +154,25 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// (either already derived/cached in memory or derivable from a configured passphrase).
   bool hasVaultKey();
 
+  /// Imports a 64-character hex-encoded 256-bit vault key from the OS Keychain, zeroizing
+  /// the hex string buffer immediately and rejecting malformed or all-zero keys.
+  void importVaultKeyHex({required String hexKey});
+
   bool isFastMode();
+
+  /// Returns whether the gateway session is currently active and unlocked (`29.30`).
+  bool isGatewaySessionActive();
 
   List<String> listBuckets();
 
   S3FolderListing listFoldersAndFiles({required String prefix});
 
   List<ObjectMetadata> listObjects({String? bucket});
+
+  /// Locks the zero-knowledge vault in-place (`29.4`, `29.32`): aborts active transfers,
+  /// zeroizes `passphrase` and `derived_key` in Rust memory, clears cached object listings,
+  /// and marks the gateway session inactive while preserving non-secret profile settings.
+  void lockVault();
 
   factory S3NomiSession({required ConnectionConfig config}) => RustLib
       .instance
@@ -187,6 +208,10 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   void setDesignSystem({required AppDesignSystem system});
 
   void setFastMode({required bool enabled});
+
+  /// Explicitly marks the gateway session active or inactive (e.g., `false` after restoring
+  /// persisted startup credentials before the user clicks Connect).
+  void setGatewaySessionActive({required bool active});
 
   void setMetricsToken({String? token});
 

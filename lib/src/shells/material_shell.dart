@@ -38,6 +38,7 @@ class _MaterialShellState extends State<MaterialShell> with ShellNavigationMixin
       context: context,
       session: widget.session,
       onThemeChanged: widget.onThemeChanged,
+      onVaultLocked: handleShellVaultLocked,
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       returnFocusNode: settingsButtonFocusNode,
     );
