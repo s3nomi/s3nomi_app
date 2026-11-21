@@ -75,24 +75,24 @@ The application is engineered around a strict **Dual-Language Separation of Conc
 |  +-------------------------------+ +-----------------------------+ +---------------------------+  |
 |  | S3nomiSession (Opaque Handle) | | S3nomiPayload (Opaque Vault)| | DRM Anti-Exfiltration     |  |
 |  | - RwLock<S3nomiSessionInner>  | | - Zeroizing<Vec<u8>>        | | - 4-Share XOR Split Keys  |  |
-|  | - Local Server Child Manager  | | - Argon2id + BLAKE3 KDF     | | - ChaCha20-Poly1305 Vault |  |
-|  | - Scoped HEAD/DELETE Pools    | | - ChaCha20-Poly1305 (44B)   | | - Skrifa/ab_glyph RGBA    |  |
-|  | - Durability & Metrics Parser | | - O_NOFOLLOW + (dev,ino)    | | - Blue-LSB S3WM Watermark |  |
+|  | - Local Server Child Manager  | | - Argon2id (64MiB) + BLAKE3 | | - ChaCha20-Poly1305 Vault |  |
+|  | - Scoped HEAD/DELETE Pools    | | - ChaCha20-Poly1305 v3 AEAD | | - Skrifa/ab_glyph RGBA    |  |
+|  | - Durability & Metrics Parser | | - 8 MiB STREAM + Multipart  | | - Blue-LSB S3WM Watermark |  |
 |  +---------------+---------------+ +-------------+---------------+ +---------------------------+  |
 |                  |                               |                                                |
 |  +---------------v---------------+ +-------------v---------------------------------------------+  |
 |  | S3HttpClient (SigV4 Engine)   | | s3nomi_inspection (Shared with s3nomi Server Gateway)     |  |
 |  | - Native: reqwest::blocking   | | - 60+ Magic Signatures & Deep Structural Parsers          |  |
 |  | - WASM: Sync XMLHttpRequest   | | - Size-Scaled Adaptive Entropy Cap (256 KiB Window)       |  |
-|  | - Streaming quick-xml Parsers | | - PDF/7z/RAR/OLE2/ZIP/CMS/age Stream Extractors           |  |
+|  | - Multipart + Range/If-Match  | | - PDF/7z/RAR/OLE2/ZIP/CMS/age Stream Extractors           |  |
 |  +-------------------------------+ +-----------------------------------------------------------+  |
 +---------------------------------------------------------------------------------------------------+
 ```
 
 ### 1.1 Five Foundational Engineering Pillars
 
-1. **Zero-Knowledge Client-Side Envelope Cryptography (`rust/src/api/payload.rs`):**
-   Payloads live inside opaque `S3nomiPayload` handles backed by `zeroize::Zeroizing<Vec<u8>>`. Passphrases derive a 256-bit Master Key via **Argon2id v0x13** (`m_cost = 4096 KiB`, `t_cost = 2`, `p_cost = 1`, salt `b"s3nomi-v2-master"`), which in turn derives a unique 256-bit per-payload subkey via **BLAKE3 keyed PRF** (`b"s3nomi-v2-envelope-subkey:" || salt_16B`). Encryption uses IETF **ChaCha20-Poly1305** with a 44-byte envelope (`16B Salt || 12B Nonce || Ciphertext || 16B Tag`) computed **in place** without intermediate buffer reallocation.
+1. **Zero-Knowledge v3 Per-Tenant KDF & Chunked 8 MiB STREAM AEAD (`rust/src/api/payload.rs`):**
+   In-memory payloads live inside opaque `S3nomiPayload` handles backed by `zeroize::Zeroizing<Vec<u8>>` (capped at `64 MiB`), while local and browser file transfers stream in bounded `8 MiB` frames up to `~80 GiB`. Passphrases derive a 256-bit Master Key via **Argon2id v0x13** (`m_cost = 65_536 KiB` / `64 MiB`, `t_cost = 3`, `p_cost = 1` identically on Native and WASM) salted with a deterministic 16-byte per-tenant BLAKE3 salt (`blake3::derive_key("s3nomi-v3-argon2id-tenant-salt", tenant_id.trim())[..16]`; blank/whitespace `tenant_id` strictly rejected), which in turn derives a unique 256-bit per-object subkey via **BLAKE3 keyed PRF** (`b"s3nomi-v3-envelope-subkey:" || kdf_profile(0x01) || chunk_shift || salt_16B`). Encryption uses IETF **ChaCha20-Poly1305** with a 32-byte v3 header (`b"S3N\x03" || kdf_profile || chunk_shift || reserved[2] || salt[16] || base_nonce[8]`) bound into Poly1305 AAD alongside `(chunk_index, is_final)`, adding `48` bytes for single-frame payloads and preventing truncation, chunk reordering, and cross-tenant rainbow tables.
 2. **Compile-Time Server-Identical Payload Inspection (`rust/s3nomi_inspection/`):**
    Rather than re-implementing MIME or Shannon entropy heuristics on the client, `rust/s3nomi_inspection/build.rs` directly compiles `s3nomi/src/gateway/inspection.rs` and `s3nomi/patches/mimetype/src` when present alongside the repository, or falls back to a byte-identical snapshot verified by `test_fallback_sources_match_s3nomi_gateway_inspection`. Every pre-flight check in the Payload Studio matches the S3nomi gateway's admission control down to the last floating-point bit.
 3. **Anti-Exfiltration DRM Pixel Viewport & Steganographic Attribution (`rust/src/drm/`, `rust/build.rs`):**
@@ -141,10 +141,10 @@ flowchart TB
         direction TB
         SessionState["S3nomiSessionInner (RwLock<S3nomiSessionInner>)<br/>ConnectionConfig, VaultKey, Buckets, Metrics"]
         LocalSrv["local_server.rs<br/>Spawns s3nomi-onboard + s3nomi --devnet"]
-        CryptoEngine["payload.rs<br/>Argon2id (4096 KiB, t=2) + BLAKE3 Subkey<br/>ChaCha20-Poly1305 In-Place (44B Envelope)<br/>O_NOFOLLOW + (dev, ino) Anti-TOCTOU"]
+        CryptoEngine["payload.rs<br/>Argon2id (64 MiB, t=3, Tenant Salt) + BLAKE3 Subkey<br/>ChaCha20-Poly1305 v3 (32B Header + 8 MiB STREAM)<br/>O_NOFOLLOW + (dev, ino) Anti-TOCTOU"]
         InspectionCrate["s3nomi_inspection v0.1.0<br/>60+ Magic Signatures + Structural Parsers<br/>Size-Scaled Adaptive Entropy Cap (256 KiB Window)"]
         DrmEngine["drm::{vault, syntax, rasterizer, watermark}<br/>4-Share XOR Key + ChaCha20-Poly1305 Vault<br/>Anti-Debug (LD_PRELOAD / TracerPid)<br/>Skrifa + ab_glyph_rasterizer + S3WM Blue-LSB"]
-        S3Transport["s3_client.rs + s3_client/{wasm_http,xml}.rs + s3_utils.rs<br/>AWS4-HMAC-SHA256 Signing (S3HttpClient)<br/>reqwest::blocking (Native) / Sync XHR (WASM)<br/>Depth-Tracked quick-xml + /_s3nomi/manifest"]
+        S3Transport["s3_client.rs + s3_client/{wasm_http,xml}.rs + s3_utils.rs<br/>AWS4-HMAC-SHA256 Signing (S3HttpClient)<br/>Multipart Upload + HTTP Range/If-Match Streaming<br/>Depth-Tracked quick-xml + /_s3nomi/manifest"]
     end
 
     subgraph Gateway["S3nomi Gateway & Autonomi Network"]
@@ -187,11 +187,11 @@ sequenceDiagram
     participant Gateway as S3nomi Gateway
 
     User->>Studio: Select local file or generate random payload
-    alt Native File Path
+    alt Native Studio File Path (<= 64 MiB)
         Studio->>Payload: S3nomiPayload::from_file(file_path)
-        Payload->>Payload: Reject "..", NUL, >100 MiB; walk symlink_metadata
+        Payload->>Payload: Reject "..", NUL, >64 MiB; walk symlink_metadata
         Payload->>Payload: Open with O_NOFOLLOW | O_NONBLOCK; verify (dev, ino)
-        Payload->>Payload: Pre-allocate Vec(len + 44) wrapped in Zeroizing
+        Payload->>Payload: Pre-allocate Vec(len + 48) wrapped in Zeroizing
     else In-Memory Bytes / CSPRNG
         Studio->>Payload: S3nomiPayload::new(bytes) / random_bytes(size)
     end
@@ -202,17 +202,17 @@ sequenceDiagram
     Payload-->>Studio: Entropy gauge + validity status
 
     opt User Encrypts in Payload Studio or Session Encrypts on Upload
-        Studio->>Session: encrypt_payload_envelope(&mut payload) / encrypt_envelope(passphrase)
-        Session->>Payload: derive_vault_key() -> Argon2id(passphrase, "s3nomi-v2-master") -> master_key[32]
-        Payload->>Payload: generate_salt()[16], generate_nonce()[12]
-        Payload->>Payload: BLAKE3::new_keyed(master_key, "s3nomi-v2-envelope-subkey:" || salt) -> payload_key[32]
-        Payload->>Payload: ChaCha20Poly1305::encrypt_in_place_detached(nonce, b"", &mut data)
-        Payload->>Payload: copy_within(0..len, 28); write salt[16] || nonce[12] || ct || tag[16]
+        Studio->>Session: warm_vault_key() + encrypt_payload_envelope(&mut payload)
+        Session->>Payload: derive_vault_key() -> Argon2id(passphrase, tenant_salt_16B, m=64MiB, t=3, p=1)
+        Payload->>Payload: EnvelopeHeaderV3::new_random(chunk_shift = 23) -> header_32B
+        Payload->>Payload: BLAKE3::new_keyed(master_key, "s3nomi-v3-envelope-subkey:" || 0x01 || shift || salt)
+        Payload->>Payload: ChaCha20Poly1305::encrypt_in_place_detached(nonce_0, AAD=37B, &mut data)
+        Payload->>Payload: copy_within(0..len, 32); write header[32] || ct || tag[16] (or 8 MiB STREAM frames)
     end
 
     User->>Studio: Confirm Upload (Fast or Sync Mode)
-    Studio->>Session: upload_payload_mode(key, &payload, is_sync)
-    Session->>S3: put_object_advanced(bucket, key, encrypted_bytes, is_sync)
+    Studio->>Session: upload_payload_mode / upload_file_from_path_mode / StreamingUploadSession
+    Session->>S3: Single PutObject (<= 8 MiB) or S3 Multipart Upload (> 8 MiB up to ~80 GiB)
     S3->>S3: Compute SHA-256 payload hash & AWS4-HMAC-SHA256 Authorization header
     S3->>Gateway: PUT /{bucket}/{key} (x-s3nomi-sync: true if is_sync)
     Gateway-->>S3: 200 OK (ETag, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length)
@@ -265,7 +265,7 @@ sequenceDiagram
 
 The application entry point `main()` in `lib/main.dart` performs deterministic initialization steps before mounting the widget tree:
 
-1. **Flutter Engine Binding & Error Guards:** Calls `WidgetsFlutterBinding.ensureInitialized()`, installs `FlutterError.onError` and `ErrorWidget.builder` (rendering a high-contrast fallback banner with semantic error labels), and in non-release mode registers `registerWebDriverWalkthroughExtension` (`ext.flutter.driver`) for live end-to-end walkthrough automation.
+1. **Flutter Engine Binding & Error Guards:** Calls `WidgetsFlutterBinding.ensureInitialized()` and installs `FlutterError.onError` and `ErrorWidget.builder` (rendering a high-contrast fallback banner with semantic error labels). Production `lib/main.dart` ships zero `dart:developer` driver extensions or in-memory test hooks; end-to-end visual walkthroughs reside exclusively under `integration_test/`.
 2. **Semantics Tree Activation:** Calls `WidgetsBinding.instance.ensureSemantics()` and stores the returned `SemanticsHandle` in `_semanticsHandle` so assistive technologies, keyboard-only navigation, and automated accessibility harnesses have an active semantics tree from frame 0.
 3. **FFI / WASM Bridge & Session Bootstrap:** Calls `await RustLib.init()`, loading either the native dynamic/static library (`librust_lib_s3nomi_app.{so,dylib,dll}`) or the WebAssembly module (`rust_lib_s3nomi_app_bg.wasm`), instantiates `S3NomiSession(config: ConnectionConfig(...))` (pre-populating environment variables via `readPlatformEnv` when present), and registers `registerProcessSignalHandlers(session.shutdownAndCleanupServer)`.
 4. **Root Stateful Widget (`S3nomiApp` / `_S3nomiAppState`):** Manages reactive presentation state synchronized with the Rust `S3NomiSession`:
@@ -368,7 +368,7 @@ pub struct S3nomiSession {
 | Field | Rust Type | Default Value | Purpose & Invariants |
 | :--- | :--- | :--- | :--- |
 | `config` | `ConnectionConfig` | User/env config | `endpoint`, `tenant`, `bucket`, `access_key`, `secret_key`, `passphrase`. Implements `ZeroizeOnDrop` and redacts `secret_key` & `passphrase` as `"***REDACTED***"` in `Debug`. |
-| `derived_key` | `Option<Zeroizing<[u8; 32]>>` | `None` | Cached 32-byte Argon2id master key derived from `config.passphrase` (or injected via `with_derived_key` / `set_derived_key`). Rejects all-zero `[0u8; 32]` keys. |
+| `derived_key` | `Option<Zeroizing<[u8; 32]>>` | `None` | Cached 32-byte Argon2id (`64 MiB, t=3, p=1`) master key bound to `(config.passphrase, config.tenant.trim())` (or injected via `with_derived_key` / `set_derived_key`). Invalidated whenever either `passphrase` or `tenant` changes (`!tenant_changed`), warmed off the UI thread via `warm_vault_key()` / `verify_and_connect()`, and rejects all-zero `[0u8; 32]` keys. |
 | `http_client` | `S3HttpClient` | Configured from `config` | Pure-Rust SigV4 HTTP client with shared endpoint cancellation flag (`Arc<AtomicBool>`). |
 | `metrics_token` | `Option<Zeroizing<String>>` | `None` | Optional Bearer token for `GET /metrics` scraping, zeroized on update/drop. |
 | `buckets` | `Vec<String>` | Initial bucket | Discovered S3 buckets for the tenant. |
@@ -443,93 +443,101 @@ pub struct S3nomiPayload {
 - Because `data` is wrapped in `zeroize::Zeroizing<Vec<u8>>`, dropping `S3nomiPayload` (or calling `.dispose()` on the Dart `S3NomiPayload` handle) automatically overwrites the backing byte vector with zeroes before heap deallocation.
 - `into_bytes(self) -> Vec<u8>` moves the buffer out via `std::mem::take(&mut *d)` when explicitly requested.
 
-### 4.2 Two-Stage Key Derivation Hierarchy
+### 4.2 Two-Stage Per-Tenant Key Derivation Hierarchy (v3)
 
-To prevent passphrase brute-forcing while allowing fast per-file subkey derivation across multi-thousand-file directory transfers, `s3nomi_app` implements a two-stage key hierarchy:
+To defeat precomputed multi-tenant rainbow tables while keeping per-file subkey derivation sub-microsecond across multi-thousand-file directory transfers, `s3nomi_app` implements a domain-separated v3 two-stage key hierarchy with **identical cross-platform Argon2id parameters** on Native and WebAssembly:
 
-$$\text{MasterKey}_{32\text{B}} = \text{Argon2id}_{v=0\text{x}13}\!\left(\text{passphrase},\; \text{salt} = \texttt{"s3nomi-v2-master"},\; m = 4096\text{ KiB},\; t = 2,\; p = 1\right)$$
+$$\text{TenantSalt}_{16\text{B}} = \text{BLAKE3-DeriveKey}\!\left(\texttt{"s3nomi-v3-argon2id-tenant-salt"},\; \text{trim}(\text{tenant\_id})\right)[0..16]$$
 
-$$\text{SubKey}_{32\text{B}} = \text{BLAKE3-KeyedPRF}_{\text{MasterKey}}\!\left(\texttt{"s3nomi-v2-envelope-subkey:"} \;\|\; \text{Salt}_{16\text{B}}\right)$$
+$$\text{MasterKey}_{32\text{B}} = \text{Argon2id}_{v=0\text{x}13}\!\left(\text{passphrase},\; \text{salt} = \text{TenantSalt}_{16\text{B}},\; m = 65{,}536\text{ KiB } (64\text{ MiB}),\; t = 3,\; p = 1\right)$$
+
+$$\text{SubKey}_{32\text{B}} = \text{BLAKE3-KeyedPRF}_{\text{MasterKey}}\!\left(\texttt{"s3nomi-v3-envelope-subkey:"} \;\|\; \text{kdf\_profile } (\texttt{0x01}) \;\|\; \text{chunk\_shift} \;\|\; \text{Salt}_{16\text{B}}\right)$$
 
 ```
 +-----------------------------------------------------------------------------------+
-|                   TWO-STAGE ZERO-KNOWLEDGE KEY DERIVATION                         |
+|              V3 PER-TENANT TWO-STAGE ZERO-KNOWLEDGE KEY DERIVATION                |
 +-----------------------------------------------------------------------------------+
 |                                                                                   |
-|  User Passphrase (UTF-8)     Fixed Master Salt (16B): b"s3nomi-v2-master"         |
-|            |                                       |                              |
-|            +-------------------+-------------------+                              |
-|                                |                                                  |
-|                                v                                                  |
-|             Argon2id (Algorithm::Argon2id, Version::V0x13)                        |
-|             Params: m_cost = 4096 KiB, t_cost = 2, p_cost = 1, len = 32B          |
-|                                |                                                  |
-|                                v                                                  |
-|                  Master Key: Zeroizing<[u8; 32]>                                  |
-|                  (Cached per session or passed once to Isolate Pool)              |
-|                                |                                                  |
-|                                +--------------------+                             |
-|                                |                    | CSPRNG Per-File Salt (16B)  |
-|                                v                    v                             |
-|             BLAKE3::new_keyed(&MasterKey)                                         |
-|             Input: b"s3nomi-v2-envelope-subkey:" (26B) || Salt (16B)              |
-|                                |                                                  |
-|                                v                                                  |
-|                  Per-Payload Subkey: Zeroizing<[u8; 32]>                          |
-|                                |                                                  |
-|                                v                                                  |
-|             ChaCha20-Poly1305 IETF AEAD (12B CSPRNG Nonce, Empty AAD)             |
+|  Non-Empty Tenant ID (trimmed UTF-8)                                              |
+|            |                                                                      |
+|            v  BLAKE3::derive_key("s3nomi-v3-argon2id-tenant-salt", tenant)[..16]  |
+|  User Passphrase (UTF-8)          Per-Tenant Master Salt (16B)                    |
+|            |                                   |                                  |
+|            +-----------------+-----------------+                                  |
+|                              |                                                    |
+|                              v                                                    |
+|           Argon2id (Algorithm::Argon2id, Version::V0x13)                          |
+|           Unified Native & WASM: m_cost = 65536 KiB (64 MiB), t = 3, p = 1        |
+|                              |                                                    |
+|                              v                                                    |
+|                Master Key: Zeroizing<[u8; 32]>                                    |
+|                (Warmed off UI thread; invalidated if passphrase OR tenant changes)|
+|                              |                                                    |
+|                              +----------------------+                             |
+|                              |                      | CSPRNG Per-Object Salt (16B)|
+|                              v                      v                             |
+|           BLAKE3::new_keyed(&MasterKey)                                           |
+|           Input: b"s3nomi-v3-envelope-subkey:" || 0x01 || chunk_shift || Salt     |
+|                              |                                                    |
+|                              v                                                    |
+|                Per-Payload Subkey: Zeroizing<[u8; 32]>                            |
+|                              |                                                    |
+|                              v                                                    |
+|           ChaCha20-Poly1305 STREAM AEAD (12B Derived Chunk Nonce, 37B Header AAD) |
 +-----------------------------------------------------------------------------------+
 ```
 
-- **Passphrase Policy:** Rejects empty or whitespace-only passphrases (`!passphrase.trim().is_empty()`) before deriving keys or encrypting/decrypting payloads.
+- **Passphrase & Tenant Policy:** Strictly rejects empty or whitespace-only passphrases (`!passphrase.trim().is_empty()`) AND empty or whitespace-only tenant IDs (`!tenant_id.trim().is_empty()`) so key derivation can never fall back to a shared global salt.
 
-### 4.3 ChaCha20-Poly1305 Envelope Wire Format & Zero-Reallocation In-Place Encryption
+### 4.3 S3nomi v3 Authenticated Header & Chunked 8 MiB STREAM AEAD (`rust/src/api/payload.rs`)
 
-Every envelope-encrypted payload adds exactly **`ENVELOPE_OVERHEAD_LEN = 44` bytes** to the plaintext length $N$:
+Every v3 encrypted object begins with a **32-byte `EnvelopeHeaderV3`** (`b"S3N\x03"`), followed by $K \ge 1$ authenticated **ChaCha20-Poly1305 STREAM frames** of up to $2^{\text{chunk\_shift}}$ plaintext bytes each (`DEFAULT_STREAM_CHUNK_SHIFT = 23`, i.e. **`8 MiB` = `8,388,608` bytes**; single-frame payloads add **`ENVELOPE_OVERHEAD_LEN = 48` bytes** = `32B header + 16B tag`):
 
 ```
  0                   1                   2                   3
  0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|                                                               |
-|                  Per-Payload CSPRNG Salt (16 Bytes)           |
-|                       Bytes [0 .. 16)                         |
-|                                                               |
+|         Magic: "S3N\x03" (0x53, 0x33, 0x4E, 0x03)             | Bytes [0..4)
++-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+|kdf_prof (0x01)|chunk_shift(23)|       reserved (0x0000)       | Bytes [4..8)
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 |                                                               |
-|                 ChaCha20-Poly1305 CSPRNG Nonce (12 Bytes)     |
-|                       Bytes [16 .. 28)                        |
+|                  Per-Object CSPRNG Salt (16 Bytes)            | Bytes [8..24)
+|                                                               |
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+|                 CSPRNG Base Nonce Prefix (8 Bytes)            | Bytes [24..32)
 |                                                               |
-~                   ChaCha20 Ciphertext (N Bytes)               ~
-|                       Bytes [28 .. 28 + N)                    |
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|                                                               |
-|                  Poly1305 Authentication Tag (16 Bytes)       |
-|                     Bytes [28 + N .. 44 + N)                  |
-|                                                               |
+|             Frame 0 Ciphertext (0 .. 8,388,608 Bytes)         |
+~      + Frame 0 Poly1305 Tag (16B over 37B AAD + Ciphertext)   ~
++-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+|          Optional Frames 1 .. K-1 (for objects > 8 MiB)       |
+~    Each Frame i: [Ciphertext <= 8 MiB][Poly1305 Tag (16B)]    ~
+|     Final Frame K-1 authenticated with is_final == true       |
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 ```
 
-#### Zero-Reallocation In-Place Encryption Pipeline (`encrypt_envelope_with_key`)
-1. When `S3nomiPayload::from_file` reads a local file of length $N$, it pre-allocates `Vec::with_capacity(N + 44)`.
-2. `encrypt_envelope_with_key` generates `salt: [u8; 16]` (`generate_salt`) and `nonce: [u8; 12]` (`generate_nonce`) from OS CSPRNG (`getrandom::getrandom`).
-3. It calls `cipher.encrypt_in_place_detached(nonce_ref, b"", &mut self.data[..plaintext_len])`, encrypting the plaintext **in place** and returning the 16-byte Poly1305 `tag`.
-4. When `self.data.capacity() >= total_len`, it resizes `self.data` to `N + 44` with zero heap reallocations, shifts the ciphertext right by 28 bytes via `self.data.copy_within(0..plaintext_len, ENVELOPE_HEADER_LEN)`, writes `salt` into `0..16`, `nonce` into `16..28`, and `tag` into `(28 + N)..(44 + N)`. Otherwise it delegates to `encrypt_slice_to_envelope_with_key`, which allocates a single pre-sized `Vec::with_capacity(N + 44)` and encrypts in place.
-5. Decryption (`decrypt_envelope_with_key`) verifies `self.data.len() >= 44`, derives `payload_key` from `self.data[0..16]`, calls `cipher.decrypt_in_place_detached(nonce_ref, b"", &mut self.data[28..tag_offset], &tag)`, shifts the verified plaintext back to offset `0` via `self.data.copy_within(28..tag_offset, 0)`, zeroizes the trailing bytes `self.data[plaintext_len..].zeroize()`, and truncates `self.data` to `plaintext_len`. If authentication fails, `self.data` is untouched and an error is returned.
+- **Deterministic Non-Colliding Per-Chunk Nonce (`derive_stream_chunk_nonce`):**
+  $$\text{Nonce}_i = \text{base\_nonce}_{8\text{B}} \;\|\; \text{u32\_be}\!\left((\text{chunk\_index} \ll 1) \mathbin{|} \text{is\_final}\right)$$
+  where $\text{chunk\_index} \in [0, \texttt{0x7FFF\_FFFF}]$ and $\text{is\_final} \in \{0, 1\}$ (`theorem_stream_nonce_counter_injective`, Section 14.1).
+- **37-Byte Authenticated Additional Data (`build_stream_chunk_aad`):**
+  $$\text{AAD}_i = \text{Header}_{32\text{B}} \;\|\; \text{u32\_be}(\text{chunk\_index})_{4\text{B}} \;\|\; \text{u8}(\text{is\_final})_{1\text{B}}$$
+  Binding the full 32-byte header, zero-based `chunk_index`, and `is_final` byte into Poly1305 AAD prevents KDF-downgrade header tampering, chunk reordering, prefix/suffix truncation, and framing attacks.
+- **Zero-Reallocation Single-Frame In-Place Path & Streaming Reader/Writer:**
+  - For in-memory buffers $\le 8\text{ MiB}$ (`S3nomiPayload::encrypt_envelope_with_key`), when `self.data.capacity() >= N + 48` (pre-reserved by `S3nomiPayload::from_file`), encryption runs **in place** via `cipher.encrypt_in_place_detached(nonce_0, &aad_37b, &mut self.data[..N])`, resizes to `N + 48`, shifts ciphertext via `copy_within(0..N, 32)`, and writes the 32-byte v3 header + 16-byte tag with zero heap reallocations.
+  - For payloads $> 8\text{ MiB}$, `StreamEncryptorV3` / `StreamDecryptorV3` and `decrypt_v3_reader_to_writer` process one `8 MiB` frame at a time with a 1-byte EOF lookahead, rejecting trailing bytes after `is_final == 1` or premature EOF where the last frame had `is_final == 0`. Legacy v1/v2 envelopes are strictly rejected.
 
-### 4.4 Anti-Symlink & Anti-TOCTOU File Ingestion (`S3nomiPayload::from_file`)
+### 4.4 Anti-Symlink & Anti-TOCTOU File Ingestion (`open_verified_regular_file`)
 
-`S3nomiPayload::from_file` enforces six defense-in-depth filesystem checks before reading a single byte:
+`open_verified_regular_file` backs both `S3nomiPayload::from_file` (capped at `MAX_PAYLOAD_BUFFER_BYTES = 64 MiB` for in-memory Payload Studio buffers) and `S3nomiSession::upload_file_from_path_mode` (capped at `MAX_STREAM_UPLOAD_BYTES = 10,000 * 8 MiB` / `~80 GiB` for streaming S3 Multipart uploads), enforcing six defense-in-depth filesystem checks before reading a single byte:
 1. **Path Syntax Validation:** Rejects empty strings, NUL bytes (`'\0'`), and any `Component::ParentDir` (`".."`).
 2. **Component-by-Component Symlink Walk:** Iterates over `Path::new(trimmed).components()`, accumulating `cur: PathBuf` and calling `std::fs::symlink_metadata(&cur)` at every prefix component. If any directory component or the leaf file has `meta.file_type().is_symlink()`, ingestion aborts immediately with `"Path traversal error: refusing to follow symlink at '...'"`.
-3. **Regular File & Size Gate:** Verifies `metadata.is_file()` and `metadata.len() <= MAX_FILE_BYTES` (`100 MiB = 104,857,600` bytes).
+3. **Regular File & Size Gate:** Verifies `metadata.is_file()` and `metadata.len() <= max_bytes` (`64 MiB` for `S3nomiPayload::from_file`; `83,886,080,000` bytes / `~80 GiB` for streaming uploads).
 4. **Non-Following Open Flags:**
    - **Unix:** Opens with `OpenOptionsExt::custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)`.
    - **Windows:** Opens with `OpenOptionsExt::custom_flags(0x0020_0000)` (`FILE_FLAG_OPEN_REPARSE_POINT`).
 5. **Post-Open `(dev, ino)` TOCTOU Verification (Unix):** Compares `(fd_meta.dev(), fd_meta.ino())` of the opened file descriptor against `(metadata.dev(), metadata.ino())` from the pre-open `symlink_metadata`, defeating race conditions where a file is swapped between `lstat` and `open`.
-6. **Bounded Read (`Read::take`):** Reads at most `MAX_FILE_BYTES + 1` bytes via `file.take(MAX_FILE_BYTES + 1)` so a concurrently growing file cannot exhaust memory.
+6. **Bounded Read (`Read::take`):** Enforces exact byte-count bounds during streaming or studio reads so a concurrently growing file cannot exhaust memory or append unauthenticated tail chunks.
 
 ### 4.5 Shared Payload Inspection Subcrate (`rust/s3nomi_inspection/`)
 
@@ -626,11 +634,11 @@ $$\text{UploadTimeout}(\text{bytes}, \text{is\_sync}) = \text{data\_transfer\_ti
 
 $$\text{DownloadTimeout}(\text{expected\_bytes}) = \text{data\_transfer\_timeout } (300\text{s}) + \text{SizeAllowance}(\text{expected\_bytes})$$
 
-- **Bounded Retry Policy (`execute_with_retry`):**
-  - `put_object_advanced` retries up to `6` attempts; `delete_object` up to `5` attempts; `get_object_with_size_hint`, `head_object`, `fetch_list_objects_page`, `list_buckets`, and `get_bucket_manifest` up to `4` attempts on transient transport errors and `is_slow_down_response` (`status == 503 || status == 429 || err_text.contains("SlowDown" | "Rate limit" | "Server busy")`).
+- **Bounded Retry Policy (`execute_with_retry`) & S3 Multipart / `Range` Streaming:**
+  - `put_object_advanced` and `upload_part` retry up to `6` attempts; `delete_object` up to `5` attempts; `create_multipart_upload`, `complete_multipart_upload`, `get_object_with_size_hint`, `get_object_range`, `head_object`, `fetch_list_objects_page`, `list_buckets`, and `get_bucket_manifest` up to `4` attempts on transient transport errors and `is_slow_down_response` (`status == 503 || status == 429 || err_text.contains("SlowDown" | "Rate limit" | "Server busy")`).
   - Exponential backoff schedule: `base_ms = 100 * 2^(attempt - 1)` plus `0..50ms` subsecond jitter via `sleep_cancellable`.
-- **Hard Object Size Ceiling (`MAX_OBJECT_BYTES`):**
-  - `get_object_with_size_hint` enforces `MAX_OBJECT_BYTES = 1 GiB` (`1,073,741_824` bytes) via both a `Content-Length` pre-check and `resp.take(MAX_OBJECT_BYTES + 1).read_to_end(&mut buf)` to prevent OOM attacks from rogue endpoints.
+  - **S3 Multipart Upload (`> 8 MiB` up to `10,000` parts / `~80 GiB`):** `create_multipart_upload` (`POST /{bucket}/{key}?uploads`), `upload_part` (`PUT ?partNumber=N&uploadId=ID`), `complete_multipart_upload` (`POST ?uploadId=ID`), and RAII `MultipartAbortGuard` (`DELETE ?uploadId=ID` on error, cancellation, or drop).
+  - **Streaming Downloads (`stream_v3_object_to_file` & `get_object_range`):** Native file downloads stream the `reqwest::blocking::Response` reader directly through `decrypt_v3_reader_to_writer` (`~8 MiB` buffer, up to `MAX_STREAM_DOWNLOAD_WIRE_BYTES` / `~80 GiB`); Web downloads fetch `8 MiB` ciphertext frames via `Range: bytes=start-end` paired with `If-Match: <etag>` on chunks $\ge 1$ (`412 Precondition Failed` immediately aborts concurrent overwrites; gateway CORS exposes `ETag, Content-Length, Content-Range, Accept-Ranges`), writing to `FileSystemWritableFileStream` (`showSaveFilePicker`) or a `1 GiB`-capped multi-part `Blob` fallback. In-memory `get_object_with_size_hint` retains a `1 GiB` (`MAX_OBJECT_BYTES`) transport ceiling (and `64 MiB` `MAX_PAYLOAD_BUFFER_BYTES` ceiling in `download_object_to_payload`).
 
 ### 5.5 Streaming Depth-Tracked XML State Machines (`rust/src/s3_client/xml.rs`)
 
@@ -642,7 +650,9 @@ All S3 XML responses are parsed using zero-DOM streaming `quick_xml::Reader` sta
    - **Pagination Loop Guard (`list_objects_paged`):** Enforces `MAX_PAGES = 100_000` and tracks `seen_tokens: HashSet<String>` on every page to prevent infinite pagination loops against broken S3 servers.
 2. **`parse_list_buckets_xml` (`ListBuckets`):**
    - Verifies root `<ListAllMyBucketsResult>` at `root_depth == 1`, tracks `<Buckets>` at `root_depth == 2` and `<Bucket>` at `root_depth == 3`, extracting `<Name>` only at `root_depth == 4`.
-3. **Manifest JSON Fast-Path (`get_bucket_manifest`):**
+3. **`parse_initiate_multipart_upload_xml` & `parse_complete_multipart_upload_xml` (S3 Multipart):**
+   - Verifies `<InitiateMultipartUploadResult>` (`<UploadId>`) and `<CompleteMultipartUploadResult>` (`<ETag>`), explicitly detecting and rejecting S3 `<Error>` XML bodies returned with HTTP `200 OK` during `CompleteMultipartUpload`.
+4. **Manifest JSON Fast-Path (`get_bucket_manifest`):**
    - Queries `GET /_s3nomi/manifest/{bucket}`, parsing `Vec<ManifestEntry>` (`key`, `size`, `etag`, `datamap`, `batch_offset`, `file_length`, `is_latest`) via `serde_json` to resolve committed `autonomi://` datamaps and container offsets in a single round-trip.
 
 ---
@@ -694,8 +704,8 @@ flowchart LR
 
 When uploading a local directory on Linux, macOS, Windows, iOS, or Android (`runDirectoryUploadPool` / `directoryUploadWorkerEntryPoint`):
 
-1. **Single-Pass Master Key Pre-Derivation:**
-   Before spawning workers, the main isolate obtains the 32-byte master key once (`session.deriveVaultKey()`) and passes a per-worker copy `derivedKey: Uint8List(32)` to each worker isolate, wiping all copies (`fillRange(0, 32, 0)`) in `finally` blocks. This eliminates redundant Argon2id computations across $N$ files.
+1. **Asynchronous Master Key Warm-Up & Pre-Derivation:**
+   Before spawning workers, if `!session.hasCachedVaultKey()`, the orchestrator awaits `await session.warmVaultKey()` so the `64 MiB` Argon2id derivation runs once on FRB's background worker pool off the UI thread, then obtains the 32-byte master key (`session.deriveVaultKey()`) and passes a per-worker copy `derivedKey: Uint8List(32)` to each worker isolate, wiping all copies (`fillRange(0, 32, 0)`) in `finally` blocks. On Web, files stream in `8 MiB` `Blob.slice` (`openRead(offset, end)`) chunks via `beginStreamingUpload` -> `uploadStreamingChunk` -> `abortStreamingUpload`.
 2. **Round-Robin Stride Partitioning Across $W \in [1, 4]$ Isolates:**
    - Given $F$ files and $W = \text{acquiredSlots.clamp}(1, \text{desiredWorkers}) \in [1, 4]$ workers:
    - Worker $w \in [0, W-1]$ receives every $W$-th file (`for (int i = w; i < filePaths.length; i += workerCount)`), balancing large and small files evenly across isolates.
@@ -729,10 +739,11 @@ Both datamap polling and bulk object deletions bypass single-request serializati
   Defined in `lib/src/models/folder_transfer_models.dart`, `doTransferPrefixesOverlap(prefixA, prefixB)` returns `true` iff normalized `cleanA.startsWith(cleanB) || cleanB.startsWith(cleanA)`. Overlapping concurrent folder uploads, downloads, or deletions are rejected at admission.
 - **Endpoint-Scoped Cancellation Registry (`ENDPOINT_CANCEL_FLAGS`):**
   `S3nomiSession::cancel_active_transfers()` triggers `S3HttpClient::cancel_and_reset()`, which sets the shared `AtomicBool` in `ENDPOINT_CANCEL_FLAGS` for that endpoint across all active worker isolates and installs a fresh `Arc<AtomicBool>` for subsequent transfers.
-- **Symlink-Safe & Atomic Downloads (`write_downloaded_payload_to_path` in `rust/src/api/client/transfers.rs`):**
+- **Symlink-Safe Streaming `.part` Downloads (`download_object_to_path` & `commit_part_file_to_target` in `rust/src/api/client/transfers.rs`):**
   - Verifies no component of `file_path` or `resolved_target` is a symlink (`verify_no_symlink_components` + `prepare_and_canonicalize_download_target`).
-  - When `overwrite == false`: Opens `resolved_target` with `OpenOptions::new().write(true).create_new(true)` + `libc::O_NOFOLLOW` (Unix) / `FILE_FLAG_OPEN_REPARSE_POINT` (Windows), verifies `(fd_meta.dev(), fd_meta.ino()) == (path_meta.dev(), path_meta.ino())`, and writes + `sync_all()`.
-  - When `overwrite == true`: Creates a sibling temporary file `.s3nomi_dl_tmp_{pid}_{rand_hex}` with mode `0600` + `create_new(true)` + `O_NOFOLLOW`, writes + `sync_all()`, re-verifies no symlinks along the target path, and atomically replaces the target via `std::fs::rename(&temp_path, &resolved_target)`.
+  - Creates a sibling `.filename.<pid>.<rand_hex>.s3nomi.part` file in the same canonical parent directory (`0600`, `create_new(true)` / `O_EXCL`, `libc::O_NOFOLLOW` on Unix / `FILE_FLAG_OPEN_REPARSE_POINT` on Windows) so commit never crosses mount points (`EXDEV`), streams and authenticates all `8 MiB` v3 frames (requiring `is_final == 1` on the final frame and exact wire byte count), and calls `temp_file.sync_all()`.
+  - When `overwrite == false`: Commits via `std::fs::hard_link(&temp_path, &resolved_target)` followed by `std::fs::remove_file(&temp_path)` on Unix (`MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` on Windows) so a concurrently created destination file can never be clobbered (`AlreadyExists` preserves `temp_path` during `download_object_to_downloads_folder` `stem (n).ext` retries so collisions never trigger re-downloads).
+  - When `overwrite == true`: Re-verifies no symlinks along the target path and atomically replaces the target via `std::fs::rename(&temp_path, &resolved_target)`.
 
 ---
 
@@ -885,7 +896,7 @@ Every rendered DRM frame is signed and watermarked in-place via `apply_forensic_
   - Zoom Out (`Key('btn_drm_zoom_out')`), Zoom Reset (`Key('btn_drm_zoom_reset')`, `100%` = `14.0px`), and Zoom In (`Key('btn_drm_zoom_in')`) adjust `_fontSize` in `_zoomStep = 1.4` (`10%`) increments across `[_minFontSize (7.0), _maxFontSize (28.0)]` and re-rasterize all visible panes immediately.
 - **Zero-Plaintext S3 Object Preview (`render_drm_viewport_from_payload` & `render_drm_viewport_from_s3_object`):**
   - Any object in `BucketExplorerView` can be opened directly in `SecureCodeView`.
-  - `S3nomiSession::download_object_to_payload` downloads and decrypts the object inside Rust into an opaque `S3nomiPayload`.
+  - `S3nomiSession::download_object_to_payload` downloads and decrypts objects $\le 64\text{ MiB}$ inside Rust into an opaque `S3nomiPayload`; for multi-gigabyte streamed S3 objects exceeding `64 MiB`, `render_drm_viewport_from_s3_object` automatically falls back to `download_object_first_chunk_preview_in_bucket`, fetching and authenticating only Chunk 0 (`<= 8 MiB`) via HTTP `Range`.
   - `render_drm_viewport_from_payload` formats the payload inside Rust (`format_payload_for_drm`: UTF-8 source up to `MAX_DRM_UTF8_FORMAT_BYTES = 2 MiB`, or a 16-byte-per-row hex/ASCII dump up to `MAX_DRM_BINARY_HEX_BYTES = 4096` bytes for binary/control-character blobs), tokenizes, rasterizes, and watermarks the frame, returning only a `DrmViewportFrame` RGBA8888 image to Flutter.
 - **Anti-Scraping Semantics Barrier:**
   - Every `RawImage` displaying a `DrmViewportFrame` is wrapped in `ExcludeSemantics(excluding: true)` so OS accessibility tree scrapers cannot extract source text from the viewport.
@@ -898,14 +909,19 @@ Every rendered DRM frame is signed and watermarked in-place via `apply_forensic_
 
 | Constant Identifier | Defined In | Exact Value | Purpose & Enforcement Boundary |
 | :--- | :--- | :--- | :--- |
-| `MASTER_SALT` | `rust/src/api/payload.rs` | `b"s3nomi-v2-master"` (16B) | Fixed domain-separation salt for Argon2id v0x13 master key derivation. |
-| `SUBKEY_DOMAIN` | `rust/src/api/payload.rs` | `b"s3nomi-v2-envelope-subkey:"` (26B) | Domain-separation prefix for per-payload BLAKE3 keyed subkey derivation. |
-| `ENVELOPE_SALT_LEN` | `rust/src/api/payload.rs` | `16` bytes | Per-payload CSPRNG salt length at envelope offset `[0..16)`. |
-| `ENVELOPE_NONCE_LEN` | `rust/src/api/payload.rs` | `12` bytes | ChaCha20-Poly1305 CSPRNG nonce length at envelope offset `[16..28)`. |
-| `ENVELOPE_HEADER_LEN` | `rust/src/api/payload.rs` | `28` bytes | `ENVELOPE_SALT_LEN + ENVELOPE_NONCE_LEN`. |
-| `ENVELOPE_TAG_LEN` | `rust/src/api/payload.rs` | `16` bytes | Poly1305 authentication tag appended after ciphertext. |
-| `ENVELOPE_OVERHEAD_LEN` | `rust/src/api/payload.rs` | `44` bytes | Total envelope byte expansion (`28B header + 16B tag`). |
-| `MAX_FILE_BYTES` | `rust/src/api/payload.rs` | `104_857_600` (`100 MiB`) | Maximum local file size accepted by `S3nomiPayload::from_file` and `random_bytes`. |
+| `ENVELOPE_MAGIC_V3` | `rust/src/api/payload.rs` | `b"S3N\x03"` (4B) | Versioned magic prefix at offset `[0..4)` of every S3nomi v3 envelope header. |
+| `KDF_PROFILE_ARGON2ID_64MIB` | `rust/src/api/payload.rs` | `0x01` (1B) | Cross-platform Argon2id profile (`m = 65,536 KiB`, `t = 3`, `p = 1`) at header offset `4`. |
+| `TENANT_MASTER_SALT_CONTEXT` | `rust/src/api/payload.rs` | `"s3nomi-v3-argon2id-tenant-salt"` | BLAKE3 `derive_key` context deriving the 16B per-tenant Argon2id salt from `tenant_id.trim()`. |
+| `ARGON2ID_M_COST_KIB` / `T_COST` | `rust/src/api/payload.rs` | `65_536` KiB (`64 MiB`), `t = 3`, `p = 1` | Unified Native & WASM Argon2id memory and iteration parameters. |
+| `SUBKEY_DOMAIN_V3` | `rust/src/api/payload.rs` | `b"s3nomi-v3-envelope-subkey:"` (26B) | Domain-separation prefix for per-object BLAKE3 keyed subkey derivation. |
+| `ENVELOPE_SALT_LEN` | `rust/src/api/payload.rs` | `16` bytes | Per-object CSPRNG salt length at header offset `[8..24)`. |
+| `ENVELOPE_BASE_NONCE_LEN` | `rust/src/api/payload.rs` | `8` bytes | Per-object CSPRNG STREAM base nonce prefix at header offset `[24..32)`. |
+| `ENVELOPE_HEADER_LEN` | `rust/src/api/payload.rs` | `32` bytes | Full v3 header (`4B magic + 1B kdf + 1B shift + 2B reserved + 16B salt + 8B base_nonce`). |
+| `ENVELOPE_TAG_LEN` | `rust/src/api/payload.rs` | `16` bytes | Poly1305 authentication tag appended after each STREAM frame's ciphertext. |
+| `ENVELOPE_OVERHEAD_LEN` | `rust/src/api/payload.rs` | `48` bytes | Single-frame envelope byte expansion (`32B header + 16B tag`). |
+| `DEFAULT_STREAM_CHUNK_SHIFT` | `rust/src/api/payload.rs` | `23` (`8 MiB` = `8,388,608` B) | Default STREAM plaintext frame size (`STREAM_FRAME_WIRE_LEN = 8,388,624` B). |
+| `MAX_PAYLOAD_BUFFER_BYTES` | `rust/src/api/payload.rs` | `67_108_864` (`64 MiB`) | Maximum in-memory `S3nomiPayload` studio buffer (`from_file`, `random_bytes`, `download_object_to_payload`). |
+| `MAX_STREAM_UPLOAD_BYTES` | `rust/src/api/payload.rs` | `83_886_080_000` (`~80 GiB`) | Maximum streaming file upload size (`10,000` S3 Multipart parts $\times$ `8 MiB`). |
 | `MAX_INSPECTION_BYTES` | `rust/s3nomi_inspection/src/lib.rs` | `262_144` (`256 KiB`) | Maximum prefix slice inspected for MIME magic and Shannon entropy. |
 | `DEFAULT_ENTROPY_THRESHOLD` | `rust/s3nomi_inspection/src/lib.rs` | `7.9` bits/byte | Base Shannon entropy threshold for payloads $\ge 8\text{ KiB}$. |
 | `WATERMARK_MAGIC` | `rust/src/drm/watermark.rs` | `b"S3WM"` (4B) | Magic header of the steganographic forensic watermark frame. |
@@ -925,7 +941,8 @@ Every rendered DRM frame is signed and watermarked in-place via `apply_forensic_
 | `DEFAULT_SYNC_COMMIT_EXTRA_TIMEOUT` | `rust/src/s3_client.rs` | `120` seconds | Additional timeout allowance when `is_sync == true` (Autonomi commit). |
 | `DEFAULT_METRICS_TIMEOUT` | `rust/src/s3_client.rs` | `5` seconds | Timeout for `GET /metrics` Prometheus scraping. |
 | `MIN_TRANSFER_THROUGHPUT_BYTES_PER_SEC` | `rust/src/s3_client.rs` | `524_288` (`512 KiB/s`) | Floor throughput used to scale per-request `PUT`/`GET` timeouts. |
-| `MAX_OBJECT_BYTES` | `rust/src/s3_client.rs` | `1_073_741_824` (`1 GiB`) | Hard upper bound on downloaded S3 object size. |
+| `MAX_OBJECT_BYTES` | `rust/src/s3_client.rs` | `1_073_741_824` (`1 GiB`) | Hard upper bound on single buffered HTTP `GET` body (and Web `Blob` fallback ceiling). |
+| `MAX_STREAM_DOWNLOAD_WIRE_BYTES` | `rust/src/s3_client.rs` | `~80 GiB` (`10,000` frames) | Upper bound on streaming `stream_v3_object_to_file` / `StreamingDownloadSession` transfers. |
 | `MAX_PAGES` | `rust/src/s3_client.rs` | `100_000` pages | Maximum `ListObjectsV2` continuation pages before loop abort. |
 | `MAX_CONCURRENT_HEADS` | `rust/src/api/client/transfers.rs` | `16` threads | Maximum scoped threads in `collect_datamap_updates_via_head_with_verified`. |
 | `MAX_CONCURRENT_DELETES` | `rust/src/api/client/transfers.rs` | `16` threads | Maximum scoped threads in `delete_folder_in_bucket` and `delete_bucket`. |
@@ -1008,8 +1025,8 @@ erDiagram
 | :--- | :--- | :--- | :--- |
 | **Endpoint & SSRF Guard (`api/client/config.rs`)** | Non-HTTPS remote endpoint or private/metadata IP (`169.254.169.254`, `fd00:ec2::254`, etc.) | `Err("Endpoint must use HTTPS for non-loopback hosts")` / `Err("SSRF protection: ... is blocked")` | Rejects connection attempt before any socket is opened; displays error banner in `ConnectionView`. |
 | **Payload Inspection (`s3nomi_inspection`)** | Unencrypted format (`UnencryptedPlaintext`) or low Shannon entropy (`LowEntropyUnencrypted`) | `is_entropy_valid() == false` | Highlights security warning in `UploadDialog` and prompts user to apply client-side ChaCha20-Poly1305 encryption. |
-| **Cryptographic Vault (`api::payload`)** | Missing/wrong passphrase or tampered Poly1305 tag | `Err("Decryption failure: ...")` / `Err("Payload too short for ChaCha20-Poly1305 envelope")` | Preserves original buffer untouched; surfaces localized decryption error dialog. |
-| **Filesystem Guard (`api::payload`, `transfers.rs`)** | Symlink component, `".."`, NUL, or `(dev, ino)` mismatch | `Err("Path traversal error: refusing to follow symlink at '...'")` / `Err("File changed concurrently during open (TOCTOU detected): ...")` | Immediately aborts file read/write; unlinks any partial `.s3nomi_dl_tmp_*` file. |
+| **Cryptographic Vault (`api::payload`)** | Missing/wrong passphrase, blank tenant ID, non-v3 header, or tampered Poly1305 tag | `Err("Decryption failure: ...")` / `Err("Unsupported or unencrypted envelope header ...")` / `Err("Tenant ID is required ...")` | Preserves original buffer untouched; surfaces localized decryption error dialog. |
+| **Filesystem Guard (`api::payload`, `transfers.rs`)** | Symlink component, `".."`, NUL, `(dev, ino)` mismatch, or existing target when `overwrite == false` | `Err("Path traversal error: refusing to follow symlink at '...'")` / `Err("Refusing to overwrite existing file: ...")` | Immediately aborts file read/write; unlinks any partial `.s3nomi.part` sibling file. |
 | **S3 Gateway HTTP (`s3_client.rs`)** | HTTP `429` / `503 SlowDown` | Retried in Rust (`100ms * 2^(attempt-1)` + jitter) + adaptive isolate backoff (`50..500ms`) | Transparently recovers transient rate-limit spikes; downgrades sync-commit timeouts (`400`/`408`) to `"spooled"`. |
 | **DRM Vault (`drm::vault`)** | `LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, or `TracerPid != 0` | `Err("DRM Security Violation: ...")` | Refuses to decrypt vault entry or render viewport; displays error state in `SecureCodeView`. |
 | **Transfer Cancellation (`s3_client.rs`, `transfers.rs`)** | `cancel_active_transfers()` / bucket switch | `Err("Transfer cancelled")` within $\le 25\text{ ms}$ | Unwinds worker threads/isolates cleanly; releases `TransferWorkerPoolLimiter` slots. |
@@ -1072,7 +1089,7 @@ flowchart LR
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `flutter_rust_bridge` | `=2.13.0` | `2.13.0` | `24a973d15b8fc7de9fb29cdfbec58a2ac41f6252492d3b882abfdc603e32b34f` | All (`cdylib`, `staticlib`, `wasm32`) | `rust/src/frb_generated.rs`, `#[frb]` macros across `api/*` | **High** — Generates C-ABI / Dart FFI & WebAssembly bindings. |
 | `s3nomi_inspection` | `path = "s3nomi_inspection"` | `0.1.0` | Local workspace subcrate | All | `rust/src/api/payload.rs` | **Core Owned** — Shared byte-for-byte with `s3nomi` server gateway. |
-| `argon2` | `0.6.0` | `0.6.0` | `134c52ddac6d63c576bef8168db10c83c49c26444ecbc68060fef078925a901c` | All (Runtime + Build) | `rust/src/api/payload.rs` (`derive_argon2id_key`, `derive_key_from_passphrase`) | **Medium** — RFC 9106 Argon2id v0x13 (`m=4096, t=2, p=1`). |
+| `argon2` | `0.6.0` | `0.6.0` | `134c52ddac6d63c576bef8168db10c83c49c26444ecbc68060fef078925a901c` | All (Runtime + Build) | `rust/src/api/payload.rs` (`derive_argon2id_key`, `derive_key_from_passphrase`) | **Medium** — RFC 9106 Argon2id v0x13 (`m=65536 KiB / 64 MiB, t=3, p=1`, `[profile.dev.package.argon2] opt-level = 3`). |
 | `blake3` | `1.8.5` (`zeroize`) | `1.8.7` | `6d9e454fc11f76977dc803893aff6304ed33d6a26efae8696573bea74baa27ae` | All (Runtime + Build) | `payload.rs` (`derive_payload_key`), `vault.rs` (`decrypt_vault_file`), `watermark.rs` (`compute_watermark_mac`), `build.rs` | **Low** — Keyed PRF (`Hasher::new_keyed`) & 64-bit MAC. |
 | `chacha20poly1305` | `0.10.1` | `0.10.1` | `10cd79432192d1c0f4e1a0fef9527696cc039165d729fb41b3f4f4f354c2dc35` | All (Runtime + Build) | `payload.rs` (`encrypt_envelope_with_key`, `decrypt_envelope_with_key`), `vault.rs` (`decrypt_vault_file`), `build.rs` | **Low** — RFC 8439 IETF AEAD (`96-bit` nonce, `128-bit` Poly1305 tag). |
 | `zeroize` | `1.8` (`derive`) | `1.9.1` | `e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879` | All | `payload.rs` (`Zeroizing<Vec<u8>>`), `config.rs` (`ConnectionConfig`), `session.rs` (`S3nomiSessionInner`), `vault.rs`, `watermark.rs` | **Trivial** — Volatile wipe + compiler fence. |
@@ -1124,35 +1141,49 @@ flowchart LR
 
 Every binary format produced or consumed by `s3nomi_app` is parsed and serialized **without derive macros**, using explicit big-endian/fixed-offset slice arithmetic so that every byte offset is amenable to formal verification (see Part IV).
 
-### 12.1 ChaCha20-Poly1305 44-Byte Envelope Codec (`rust/src/api/payload.rs`)
+### 12.1 ChaCha20-Poly1305 32-Byte Header / 48-Byte Single-Frame v3 Envelope Codec (`rust/src/api/payload.rs`)
 
 ```rust
+pub const ENVELOPE_MAGIC_V3: [u8; 4] = *b"S3N\x03";
+pub const KDF_PROFILE_ARGON2ID_64MIB: u8 = 0x01;
 pub const ENVELOPE_SALT_LEN: usize = 16;
-pub const ENVELOPE_NONCE_LEN: usize = 12;
-pub const ENVELOPE_HEADER_LEN: usize = ENVELOPE_SALT_LEN + ENVELOPE_NONCE_LEN; // 28
+pub const ENVELOPE_BASE_NONCE_LEN: usize = 8;
+pub const ENVELOPE_HEADER_LEN: usize = 32; // 4B magic + 1B kdf + 1B shift + 2B reserved + 16B salt + 8B base_nonce
 pub const ENVELOPE_TAG_LEN: usize = 16;
-pub const ENVELOPE_OVERHEAD_LEN: usize = ENVELOPE_HEADER_LEN + ENVELOPE_TAG_LEN; // 44
+pub const ENVELOPE_OVERHEAD_LEN: usize = ENVELOPE_HEADER_LEN + ENVELOPE_TAG_LEN; // 48
+pub const MAX_PAYLOAD_BUFFER_BYTES: usize = 67_108_864; // 64 MiB
 
-/// Pure structural parser for an S3nomi v2 Envelope frame.
-/// Wire layout: [salt: 16B][nonce: 12B][ciphertext: N bytes][tag: 16B]
-/// Formally verified in Section 15.6 (`exec_parse_envelope_frame`) against `spec_parse_envelope` (Section 14.1).
-pub struct ParsedEnvelope<'a> {
+/// Pure structural parser for an S3nomi v3 Single-Frame Envelope.
+/// Wire layout: [b"S3N\x03": 4B][kdf_profile: 1B][chunk_shift: 1B][reserved: 2B]
+///              [salt: 16B][base_nonce: 8B][ciphertext: N bytes][tag: 16B]
+/// Formally verified in Section 15.6 (`exec_parse_envelope_v3_frame`) against `spec_parse_envelope_v3` (Section 14.1).
+pub struct ParsedEnvelopeV3<'a> {
+    pub kdf_profile: u8,
+    pub chunk_shift: u8,
     pub salt: &'a [u8; 16],
-    pub nonce: &'a [u8; 12],
+    pub base_nonce: &'a [u8; 8],
     pub ciphertext: &'a [u8],
     pub tag: &'a [u8; 16],
 }
 
-pub fn parse_envelope_frame(buf: &[u8]) -> Result<ParsedEnvelope<'_>, &'static str> {
-    if buf.len() < ENVELOPE_OVERHEAD_LEN {
-        return Err("Ciphertext is too short to be a valid S3nomi envelope (minimum 44 bytes)");
+pub fn parse_envelope_v3_frame(buf: &[u8]) -> Result<ParsedEnvelopeV3<'_>, &'static str> {
+    if buf.len() < ENVELOPE_OVERHEAD_LEN || buf.len() > MAX_PAYLOAD_BUFFER_BYTES + ENVELOPE_OVERHEAD_LEN {
+        return Err("Ciphertext length out of bounds for an in-memory S3nomi v3 envelope");
+    }
+    if &buf[0..4] != &ENVELOPE_MAGIC_V3 {
+        return Err("Envelope magic mismatch (expected S3N\\x03)");
+    }
+    let kdf_profile = buf[4];
+    let chunk_shift = buf[5];
+    if kdf_profile != KDF_PROFILE_ARGON2ID_64MIB || !(16..=24).contains(&chunk_shift) || buf[6] != 0 || buf[7] != 0 {
+        return Err("Invalid or unsupported S3nomi v3 header parameters");
     }
     let ct_len = buf.len() - ENVELOPE_OVERHEAD_LEN;
-    let salt: &[u8; 16] = buf[0..16].try_into().unwrap();
-    let nonce: &[u8; 12] = buf[16..28].try_into().unwrap();
-    let ciphertext: &[u8] = &buf[28..28 + ct_len];
-    let tag: &[u8; 16] = buf[28 + ct_len..44 + ct_len].try_into().unwrap();
-    Ok(ParsedEnvelope { salt, nonce, ciphertext, tag })
+    let salt: &[u8; 16] = buf[8..24].try_into().unwrap();
+    let base_nonce: &[u8; 8] = buf[24..32].try_into().unwrap();
+    let ciphertext: &[u8] = &buf[32..32 + ct_len];
+    let tag: &[u8; 16] = buf[32 + ct_len..48 + ct_len].try_into().unwrap();
+    Ok(ParsedEnvelopeV3 { kdf_profile, chunk_shift, salt, base_nonce, ciphertext, tag })
 }
 ```
 
@@ -1253,7 +1284,7 @@ pub fn reconstruct_xor_4_shares(
 
 # Part IV: Reference Formal Verification Model (Verus)
 
-> **Scope Note:** Parts IV and V provide the **reference formal specification (Verus SMT proofs)** and **target seL4 Microkit enclave decomposition** corresponding to `s3nomi_app`'s pure-Rust codecs and isolation boundaries, paired with the workspace-grounded Master Invariant Catalog (`Section 18`). Every `spec`, `proof`, and `exec` item in Sections 14 and 15 is verified directly by `verus` (`0.2026.08.09`, `44 verified, 0 errors`).
+> **Scope Note:** Parts IV and V provide the **reference formal specification (Verus SMT proofs)** and **target seL4 Microkit enclave decomposition** corresponding to `s3nomi_app`'s pure-Rust codecs and isolation boundaries, paired with the workspace-grounded Master Invariant Catalog (`Section 18`). Every `spec`, `proof`, and `exec` item in Sections 14 and 15 is verified directly by `verus` (`0.2026.08.09`, `48 verified, 0 errors`).
 
 ## 13. Verification Boundary & Trusted Computing Base (TCB)
 
@@ -1262,8 +1293,8 @@ To model high-assurance mathematical guarantees over client-side cryptography, w
 ```mermaid
 flowchart TB
     subgraph VerifiedCore["Formally Modeled Pure-Rust Core (Verus — Zero I/O, Panic-Free)"]
-        V1["Wire Frame Specifications & Bijection Proofs<br/>- S3nomi v2 44-Byte Envelope Frame (14.1)<br/>- S3WM Forensic Watermark Frame (14.2)<br/>- 4-Share XOR Key Reconstruction Bijection (15.2)"]
-        V2["Verus Functional & Executable Codec Proofs<br/>- In-Place copy_within(0..N, 28) Disjoint/Preservation (15.1)<br/>- LSB Blue-Channel Stride Injection & Non-Collision (15.3, 15.4)<br/>- Prefix Overlap & Exec Codec Refinement (15.5, 15.6)"]
+        V1["Wire Frame Specifications & Bijection Proofs<br/>- S3nomi v3 32B-Header / 48B Envelope & STREAM Nonce (14.1)<br/>- S3WM Forensic Watermark Frame (14.2)<br/>- 4-Share XOR Key Reconstruction Bijection (15.2)"]
+        V2["Verus Functional & Executable Codec Proofs<br/>- In-Place copy_within(0..N, 32) v3 Shift Preservation (15.1)<br/>- LSB Blue-Channel Stride Injection & Non-Collision (15.3, 15.4)<br/>- Prefix Overlap & Exec Codec Refinement (15.5, 15.6)"]
     end
 
     subgraph TCB["Trusted Cryptographic & Runtime Primitives (Audited TCB)"]
@@ -1285,10 +1316,11 @@ flowchart TB
 
 ## 14. Bidirectional Wire Frame Specifications in Verus
 
-We specify both the **44-Byte S3nomi v2 Envelope** (`rust/src/api/payload.rs`) and the **`S3WM` Forensic Watermark Frame** (`rust/src/drm/watermark.rs`) as Verus `Seq<u8>` slice specifications, proving:
+We specify both the **32-Byte Header / 48-Byte Overhead S3nomi v3 Envelope & STREAM Nonce Counter** (`rust/src/api/payload.rs`) and the **`S3WM` Forensic Watermark Frame** (`rust/src/drm/watermark.rs`) as Verus `Seq<u8>` slice specifications, proving:
 1. **Parse-Serialize Round-Trip Identity:** $\forall \text{msg}.\; \text{parse}(\text{serialize}(\text{msg})) == \text{Some}(\text{msg})$.
 2. **Canonical Unambiguous Serialization (Non-Malleability):** $\forall b.\; \text{parse}(b) == \text{Some}(\text{msg}) \implies \text{serialize}(\text{msg}) == b$.
-3. **Panic-Freedom & Arithmetic Overflow Safety:** Every slice index is statically bounded within `0..buf.len()`.
+3. **STREAM Nonce Counter Injectivity:** Distinct `(chunk_index, is_final)` pairs in `[0..=0x7FFF_FFFF] x {0, 1}` never collide under `(chunk_index << 1) | is_final`.
+4. **Panic-Freedom & Arithmetic Overflow Safety:** Every slice index is statically bounded within `0..buf.len()`.
 
 ```rust
 use vstd::prelude::*;
@@ -1296,64 +1328,121 @@ use vstd::prelude::*;
 verus! {
 
 // ============================================================================
-// 14.1 S3nomi v2 Envelope Combinator: [Salt: 16B][Nonce: 12B][Ciphertext: N][Tag: 16B]
+// 14.1 S3nomi v3 Envelope Combinator:
+//      Header (32B): [Magic "S3N\x03": 4B][kdf_profile: 1B (0x01)][chunk_shift: 1B (16..=24)]
+//                    [reserved: 2B (0, 0)][salt: 16B][base_nonce: 8B]
+//      Frame 0 Wire: [Header: 32B][Ciphertext: N][Tag: 16B]  (total >= 48B)
 // ============================================================================
 
-pub struct SpecEnvelopeFrame {
+pub struct SpecEnvelopeFrameV3 {
+    pub kdf_profile: u8,
+    pub chunk_shift: u8,
     pub salt: Seq<u8>,       // len == 16
-    pub nonce: Seq<u8>,      // len == 12
-    pub ciphertext: Seq<u8>, // len == N
+    pub base_nonce: Seq<u8>, // len == 8
+    pub ciphertext: Seq<u8>, // len == N <= 67_108_864 (64 MiB MAX_PAYLOAD_BUFFER_BYTES)
     pub tag: Seq<u8>,        // len == 16
 }
 
-pub open spec fn well_formed_envelope(e: SpecEnvelopeFrame) -> bool {
+pub open spec fn spec_envelope_v3_magic() -> Seq<u8> {
+    seq![0x53u8, 0x33u8, 0x4Eu8, 0x03u8]
+}
+
+pub open spec fn well_formed_envelope_v3(e: SpecEnvelopeFrameV3) -> bool {
+    &&& e.kdf_profile == 0x01u8
+    &&& 16u8 <= e.chunk_shift <= 24u8
     &&& e.salt.len() == 16
-    &&& e.nonce.len() == 12
+    &&& e.base_nonce.len() == 8
     &&& e.tag.len() == 16
-    &&& e.ciphertext.len() <= 104_857_600 // MAX_FILE_BYTES (100 MiB)
+    &&& e.ciphertext.len() <= 67_108_864
 }
 
-pub open spec fn spec_serialize_envelope(e: SpecEnvelopeFrame) -> Seq<u8>
-    recommends well_formed_envelope(e)
+pub open spec fn spec_serialize_envelope_v3_header(e: SpecEnvelopeFrameV3) -> Seq<u8> {
+    spec_envelope_v3_magic()
+        .add(seq![e.kdf_profile, e.chunk_shift, 0u8, 0u8])
+        .add(e.salt)
+        .add(e.base_nonce)
+}
+
+pub open spec fn spec_serialize_envelope_v3(e: SpecEnvelopeFrameV3) -> Seq<u8>
+    recommends well_formed_envelope_v3(e)
 {
-    e.salt.add(e.nonce).add(e.ciphertext).add(e.tag)
+    spec_serialize_envelope_v3_header(e).add(e.ciphertext).add(e.tag)
 }
 
-pub open spec fn spec_parse_envelope(buf: Seq<u8>) -> Option<SpecEnvelopeFrame> {
-    if buf.len() < 44 {
+pub open spec fn spec_parse_envelope_v3(buf: Seq<u8>) -> Option<SpecEnvelopeFrameV3> {
+    if buf.len() < 48 || buf.len() > 67_108_864 + 48 {
+        None
+    } else if buf.subrange(0, 4) != spec_envelope_v3_magic() {
+        None
+    } else if buf[4] != 0x01u8 || buf[5] < 16u8 || buf[5] > 24u8 || buf[6] != 0u8 || buf[7] != 0u8 {
         None
     } else {
-        let ct_len = (buf.len() - 44) as int;
-        Some(SpecEnvelopeFrame {
-            salt: buf.subrange(0, 16),
-            nonce: buf.subrange(16, 28),
-            ciphertext: buf.subrange(28, 28 + ct_len),
-            tag: buf.subrange(28 + ct_len, 44 + ct_len),
+        let ct_len = (buf.len() - 48) as int;
+        Some(SpecEnvelopeFrameV3 {
+            kdf_profile: buf[4],
+            chunk_shift: buf[5],
+            salt: buf.subrange(8, 24),
+            base_nonce: buf.subrange(24, 32),
+            ciphertext: buf.subrange(32, 32 + ct_len),
+            tag: buf.subrange(32 + ct_len, 48 + ct_len),
         })
     }
 }
 
-pub proof fn theorem_envelope_roundtrip_bijection(e: SpecEnvelopeFrame, wire: Seq<u8>)
+pub proof fn theorem_envelope_v3_roundtrip_bijection(e: SpecEnvelopeFrameV3, wire: Seq<u8>)
     requires
-        well_formed_envelope(e),
+        well_formed_envelope_v3(e),
     ensures
-        spec_parse_envelope(spec_serialize_envelope(e)) == Some(e),
-        wire.len() >= 44 ==> (
-            spec_serialize_envelope(spec_parse_envelope(wire).unwrap()) == wire
+        spec_parse_envelope_v3(spec_serialize_envelope_v3(e)) == Some(e),
+        spec_parse_envelope_v3(wire).is_some() ==> (
+            spec_serialize_envelope_v3(spec_parse_envelope_v3(wire).unwrap()) == wire
         ),
 {
-    let s = spec_serialize_envelope(e);
-    assert(s.len() == 44 + e.ciphertext.len());
-    assert(s.subrange(0, 16) =~= e.salt);
-    assert(s.subrange(16, 28) =~= e.nonce);
-    assert(s.subrange(28, 28 + e.ciphertext.len() as int) =~= e.ciphertext);
-    assert(s.subrange(28 + e.ciphertext.len() as int, 44 + e.ciphertext.len() as int) =~= e.tag);
+    let s = spec_serialize_envelope_v3(e);
+    let n = e.ciphertext.len() as int;
+    assert(s.len() == 48 + n);
+    assert(s.subrange(0, 4) =~= spec_envelope_v3_magic());
+    assert(s[4] == e.kdf_profile);
+    assert(s[5] == e.chunk_shift);
+    assert(s[6] == 0u8 && s[7] == 0u8);
+    assert(s.subrange(8, 24) =~= e.salt);
+    assert(s.subrange(24, 32) =~= e.base_nonce);
+    assert(s.subrange(32, 32 + n) =~= e.ciphertext);
+    assert(s.subrange(32 + n, 48 + n) =~= e.tag);
 
-    if wire.len() >= 44 {
-        let parsed = spec_parse_envelope(wire).unwrap();
-        let rebuilt = spec_serialize_envelope(parsed);
+    if spec_parse_envelope_v3(wire).is_some() {
+        let parsed = spec_parse_envelope_v3(wire).unwrap();
+        let rebuilt = spec_serialize_envelope_v3(parsed);
         assert(rebuilt =~= wire);
     }
+}
+
+pub open spec fn spec_stream_counter_word(chunk_index: u32, is_final: u32) -> u32 {
+    (chunk_index << 1) | is_final
+}
+
+pub proof fn theorem_stream_nonce_counter_injective(
+    idx1: u32,
+    fin1: u32,
+    idx2: u32,
+    fin2: u32,
+)
+    requires
+        idx1 <= 0x7FFF_FFFFu32,
+        idx2 <= 0x7FFF_FFFFu32,
+        fin1 == 0u32 || fin1 == 1u32,
+        fin2 == 0u32 || fin2 == 1u32,
+        idx1 != idx2 || fin1 != fin2,
+    ensures
+        spec_stream_counter_word(idx1, fin1) != spec_stream_counter_word(idx2, fin2),
+{
+    assert((((idx1 << 1) | fin1) == ((idx2 << 1) | fin2)) ==> (idx1 == idx2 && fin1 == fin2))
+        by (bit_vector)
+        requires
+            idx1 <= 0x7FFF_FFFFu32,
+            idx2 <= 0x7FFF_FFFFu32,
+            fin1 == 0u32 || fin1 == 1u32,
+            fin2 == 0u32 || fin2 == 1u32;
 }
 
 // ============================================================================
@@ -1550,41 +1639,37 @@ pub proof fn theorem_watermark_roundtrip_bijection(w: SpecWatermarkFrame, wire: 
 
 Beyond wire framing, Verus verifies five critical algorithmic invariants of `s3nomi_app` (Sections 15.1–15.5) and connects them directly to the executable Rust `exec` codecs from Part III (Section 15.6):
 
-### 15.1 In-Place `copy_within` Envelope Shift Preservation Proof (`payload.rs`)
+### 15.1 In-Place `copy_within` v3 Envelope Shift Preservation Proof (`payload.rs`)
 
-When `encrypt_envelope_with_key` encrypts a plaintext buffer of length $N$ in place and shifts bytes `0..N` to `28..28+N` inside a buffer resized to $N + 44$, Verus proves that the shifted slice is byte-for-byte identical to the AEAD ciphertext output and no indices overflow `usize::MAX`:
+When `encrypt_envelope_with_key` encrypts a single-frame plaintext buffer of length $N \le 8\text{ MiB}$ (`<= 64 MiB` studio bound) in place and shifts bytes `0..N` to `32..32+N` inside a buffer resized to $N + 48$, Verus proves that the shifted slice is byte-for-byte identical to the AEAD ciphertext output, the 32-byte authenticated header occupies `0..32`, and no indices overflow `usize::MAX`:
 
 ```rust
 verus! {
 
-pub proof fn theorem_in_place_envelope_shift_preserves_ciphertext(
+pub proof fn theorem_in_place_v3_envelope_shift_preserves_ciphertext(
     ct_initial: Seq<u8>,
-    salt: Seq<u8>,
-    nonce: Seq<u8>,
+    header_32b: Seq<u8>,
     tag: Seq<u8>,
 )
     requires
-        ct_initial.len() <= 104_857_600,
-        salt.len() == 16,
-        nonce.len() == 12,
+        ct_initial.len() <= 67_108_864,
+        header_32b.len() == 32,
         tag.len() == 16,
     ensures ({
         let n = ct_initial.len() as int;
-        // Simulate resize(n + 44, 0), copy_within(0..n, 28), and write headers/tag:
-        let final_buf = salt.add(nonce).add(ct_initial).add(tag);
-        &&& final_buf.len() == n + 44
-        &&& final_buf.subrange(28, 28 + n) =~= ct_initial
-        &&& final_buf.subrange(0, 16) =~= salt
-        &&& final_buf.subrange(16, 28) =~= nonce
-        &&& final_buf.subrange(28 + n, 44 + n) =~= tag
+        // Simulate resize(n + 48, 0), copy_within(0..n, 32), and write 32B header / 16B tag:
+        let final_buf = header_32b.add(ct_initial).add(tag);
+        &&& final_buf.len() == n + 48
+        &&& final_buf.subrange(0, 32) =~= header_32b
+        &&& final_buf.subrange(32, 32 + n) =~= ct_initial
+        &&& final_buf.subrange(32 + n, 48 + n) =~= tag
     })
 {
     let n = ct_initial.len() as int;
-    let final_buf = salt.add(nonce).add(ct_initial).add(tag);
-    assert(final_buf.subrange(0, 16) =~= salt);
-    assert(final_buf.subrange(16, 28) =~= nonce);
-    assert(final_buf.subrange(28, 28 + n) =~= ct_initial);
-    assert(final_buf.subrange(28 + n, 44 + n) =~= tag);
+    let final_buf = header_32b.add(ct_initial).add(tag);
+    assert(final_buf.subrange(0, 32) =~= header_32b);
+    assert(final_buf.subrange(32, 32 + n) =~= ct_initial);
+    assert(final_buf.subrange(32 + n, 48 + n) =~= tag);
 }
 
 // ============================================================================
@@ -1703,39 +1788,60 @@ pub proof fn theorem_prefix_overlap_reflexive_and_symmetric(a: Seq<char>, b: Seq
 // ============================================================================
 
 pub const ENVELOPE_SALT_LEN: usize = 16;
-pub const ENVELOPE_NONCE_LEN: usize = 12;
-pub const ENVELOPE_HEADER_LEN: usize = 28;
+pub const ENVELOPE_BASE_NONCE_LEN: usize = 8;
+pub const ENVELOPE_HEADER_LEN: usize = 32;
 pub const ENVELOPE_TAG_LEN: usize = 16;
-pub const ENVELOPE_OVERHEAD_LEN: usize = 44;
+pub const ENVELOPE_OVERHEAD_LEN: usize = 48;
+pub const MAX_PAYLOAD_BUFFER_BYTES: usize = 67_108_864;
 
-pub struct ExecParsedEnvelope<'a> {
+pub struct ExecParsedEnvelopeV3<'a> {
+    pub kdf_profile: u8,
+    pub chunk_shift: u8,
     pub salt: &'a [u8],
-    pub nonce: &'a [u8],
+    pub base_nonce: &'a [u8],
     pub ciphertext: &'a [u8],
     pub tag: &'a [u8],
 }
 
-pub fn exec_parse_envelope_frame<'a>(buf: &'a [u8]) -> (res: Option<ExecParsedEnvelope<'a>>)
+pub fn exec_parse_envelope_v3_frame<'a>(buf: &'a [u8]) -> (res: Option<ExecParsedEnvelopeV3<'a>>)
     ensures
-        buf@.len() < 44 ==> res.is_none() && spec_parse_envelope(buf@).is_none(),
-        buf@.len() >= 44 ==> (
+        spec_parse_envelope_v3(buf@).is_none() ==> res.is_none(),
+        spec_parse_envelope_v3(buf@).is_some() ==> (
             res.is_some()
-            && spec_parse_envelope(buf@).is_some()
-            && res.unwrap().salt@ == spec_parse_envelope(buf@).unwrap().salt
-            && res.unwrap().nonce@ == spec_parse_envelope(buf@).unwrap().nonce
-            && res.unwrap().ciphertext@ == spec_parse_envelope(buf@).unwrap().ciphertext
-            && res.unwrap().tag@ == spec_parse_envelope(buf@).unwrap().tag
+            && res.unwrap().kdf_profile == spec_parse_envelope_v3(buf@).unwrap().kdf_profile
+            && res.unwrap().chunk_shift == spec_parse_envelope_v3(buf@).unwrap().chunk_shift
+            && res.unwrap().salt@ == spec_parse_envelope_v3(buf@).unwrap().salt
+            && res.unwrap().base_nonce@ == spec_parse_envelope_v3(buf@).unwrap().base_nonce
+            && res.unwrap().ciphertext@ == spec_parse_envelope_v3(buf@).unwrap().ciphertext
+            && res.unwrap().tag@ == spec_parse_envelope_v3(buf@).unwrap().tag
         ),
 {
-    if buf.len() < ENVELOPE_OVERHEAD_LEN {
+    if buf.len() < ENVELOPE_OVERHEAD_LEN || buf.len() > MAX_PAYLOAD_BUFFER_BYTES + ENVELOPE_OVERHEAD_LEN {
+        return None;
+    }
+    if buf[0] != 0x53u8 || buf[1] != 0x33u8 || buf[2] != 0x4Eu8 || buf[3] != 0x03u8 {
+        assert(buf@.subrange(0, 4) != spec_envelope_v3_magic());
+        return None;
+    }
+    assert(buf@.subrange(0, 4) =~= spec_envelope_v3_magic());
+    let kdf_profile = buf[4];
+    let chunk_shift = buf[5];
+    if kdf_profile != 0x01u8 || chunk_shift < 16u8 || chunk_shift > 24u8 || buf[6] != 0u8 || buf[7] != 0u8 {
         return None;
     }
     let ct_len = buf.len() - ENVELOPE_OVERHEAD_LEN;
-    let salt = vstd::slice::slice_subrange(buf, 0, 16);
-    let nonce = vstd::slice::slice_subrange(buf, 16, 28);
-    let ciphertext = vstd::slice::slice_subrange(buf, 28, 28 + ct_len);
-    let tag = vstd::slice::slice_subrange(buf, 28 + ct_len, 44 + ct_len);
-    Some(ExecParsedEnvelope { salt, nonce, ciphertext, tag })
+    let salt = vstd::slice::slice_subrange(buf, 8, 24);
+    let base_nonce = vstd::slice::slice_subrange(buf, 24, 32);
+    let ciphertext = vstd::slice::slice_subrange(buf, 32, 32 + ct_len);
+    let tag = vstd::slice::slice_subrange(buf, 32 + ct_len, 48 + ct_len);
+    Some(ExecParsedEnvelopeV3 {
+        kdf_profile,
+        chunk_shift,
+        salt,
+        base_nonce,
+        ciphertext,
+        tag,
+    })
 }
 
 pub struct ExecParsedWatermark<'a> {
@@ -1865,12 +1971,12 @@ flowchart TB
 
         PD4["PD 4: S3_SigV4_Net_PD (Protocol & Transport Enclave)<br/>- Signs canonical requests via HMAC-SHA256<br/>- Parses ListObjectsV2 / ListBuckets streaming XML<br/>- Drives 4 parallel transfer channels with adaptive timeouts"]
 
-        PD5["PD 5: FS_Guard_PD (Symlink-Safe Local Storage Enclave)<br/>- Enforces component-wise lstat + O_NOFOLLOW + (dev, ino)<br/>- Manages atomic .s3nomi_dl_tmp_{pid}_{rand_hex} writes & unlinks"]
+        PD5["PD 5: FS_Guard_PD (Symlink-Safe Local Storage Enclave)<br/>- Enforces component-wise lstat + O_NOFOLLOW + (dev, ino)<br/>- Manages sibling .s3nomi.part sync_all() + hard_link / rename"]
 
         PD1 <-->|SHM: Control_Ring (64 KiB)| PD2
         PD1 <-->|SHM: DRM_Framebuffer_RGBA (64 MiB Read-Only to PD1)| PD3
-        PD2 <-->|SHM: Ciphertext_Ring (104 MiB)| PD4
-        PD2 <-->|SHM: Plaintext_Ingest_Ring (100 MiB)| PD5
+        PD2 <-->|SHM: Ciphertext_Ring (16 MiB Streaming / 68 MiB Studio)| PD4
+        PD2 <-->|SHM: Plaintext_Ingest_Ring (16 MiB Streaming / 64 MiB Studio)| PD5
         PD4 <-->|SHM: Download_Stream_Ring (16 MiB)| PD5
     end
 ```
@@ -1882,21 +1988,21 @@ flowchart TB
 | **`UI_Compositor_PD`** | `lib/main.dart`, `lib/src/shells/*`, `lib/src/views/*` | `RW` `Control_Ring`; `RO` `DRM_Framebuffer_RGBA` | Cannot read `derived_key`, `ConnectionConfig.secret_key`, or raw DRM source strings; can only see already-watermarked RGBA8888 pixels. |
 | **`Crypto_Vault_PD`** | `rust/src/api/payload.rs`, `rust/s3nomi_inspection/` | `RW` `Plaintext_Ingest_Ring`, `RW` `Ciphertext_Ring` | No network or display capabilities; zeroes all buffers via `Zeroizing` before releasing ring descriptors. |
 | **`DRM_Raster_PD`** | `rust/src/drm/{vault,syntax,rasterizer,watermark}.rs` | `RO` Embedded `.rodata` Vault, `WO` `DRM_Framebuffer_RGBA` | Never exports UTF-8 text; every pixel written to `DRM_Framebuffer_RGBA` carries a keyed-BLAKE3 `S3WM` watermark. |
-| **`S3_SigV4_Net_PD`** | `rust/src/s3_client.rs`, `wasm_http.rs`, `xml.rs`, `s3_utils.rs` | `RO` `Ciphertext_Ring`, `WO` `Download_Stream_Ring` | Sees only envelope-encrypted ciphertext during zero-knowledge transfers; bounded by `MAX_PAGES = 100,000` and `MAX_OBJECT_BYTES = 1 GiB`. |
-| **`FS_Guard_PD`** | `S3nomiPayload::from_file`, `write_downloaded_payload_to_path` | Host VFS capability (`O_NOFOLLOW`, `O_CREAT \| O_EXCL`) | Defeats symlink traversal and TOCTOU file swaps via `(dev, ino)` verification and atomic `.s3nomi_dl_tmp_{pid}_{rand_hex}` rename. |
+| **`S3_SigV4_Net_PD`** | `rust/src/s3_client.rs`, `wasm_http.rs`, `xml.rs`, `s3_utils.rs` | `RO` `Ciphertext_Ring`, `WO` `Download_Stream_Ring` | Sees only v3 STREAM ciphertext during zero-knowledge transfers; bounded by `MAX_PAGES = 100,000` and `10,000` multipart frames (`~80 GiB`). |
+| **`FS_Guard_PD`** | `open_verified_regular_file`, `commit_part_file_to_target` | Host VFS capability (`O_NOFOLLOW`, `O_CREAT \| O_EXCL`, `hard_link`) | Defeats symlink traversal and TOCTOU swaps via `(dev, ino)` verification and sibling `.s3nomi.part` `hard_link` / `rename` commit. |
 
-### 16.2 Shared-Memory Ring Sizing Profiles: Workstation Single-Buffer vs. Embedded Streaming SoC
+### 16.2 Shared-Memory Ring Sizing Profiles: Workstation Studio vs. Embedded Streaming SoC
 
-The static shared-memory (SHM) regions shown in the topology diagram (`Ciphertext_Ring = 104 MiB`, `Plaintext_Ingest_Ring = 100 MiB`, `DRM_Framebuffer_RGBA = 64 MiB`, `Download_Stream_Ring = 16 MiB`, `Control_Ring = 64 KiB`; `~284.06 MiB` total static SHM) are sized for zero-chunk, single-buffer `100 MiB` (`MAX_FILE_BYTES`) transfers and 4K/8K viewports on workstation or kiosk targets. For memory-constrained embedded/SoC boards, the transfer rings can be chunked into bounded `4 MiB` streaming ring-buffers while preserving the exact `100 MiB` logical object cap and `256 KiB` (`MAX_INSPECTION_BYTES`) pre-flight inspection window:
+Because v3 transfers already stream in `8 MiB` (`DEFAULT_STREAM_CHUNK_SHIFT = 23`) authenticated frames up to `~80 GiB`, both workstation and embedded seL4 deployments stream arbitrarily large files through bounded ring buffers while keeping the `256 KiB` (`MAX_INSPECTION_BYTES`) pre-flight inspection prefix inside Chunk 0:
 
-| Shared-Memory Region | Connected PDs | Workstation / Kiosk Profile (Single-Buffer) | Embedded / SoC Profile (`4 MiB` Streaming Rings) | Architectural Notes |
+| Shared-Memory Region | Connected PDs | Workstation Studio Profile | Embedded / SoC Streaming Profile | Architectural Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | **`Control_Ring`** | `PD1 <-> PD2` | `64 KiB` | `64 KiB` | Command/status RPC descriptors and progress telemetry. |
 | **`DRM_Framebuffer_RGBA`** | `PD3 -> PD1` (`RO`) | `64 MiB` (up to `4096 x 4096 x 4`) | `8 MiB` (`1920 x 1080 x 4` 1080p cap) | Watermarked RGBA8888 scanout; satisfies `total_pixels >= 2241` (`INV-19`). |
-| **`Ciphertext_Ring`** | `PD2 <-> PD4` | `104 MiB` (`100 MiB + 44B` + framing) | `4 MiB` (25-chunk streaming ring for `100 MiB`) | Streams AEAD envelope chunks to `S3_SigV4_Net_PD`. |
-| **`Plaintext_Ingest_Ring`** | `PD5 <-> PD2` | `100 MiB` (`MAX_FILE_BYTES`) | `4 MiB` (`>= 256 KiB` inspection prefix in chunk 0) | First chunk carries full `MAX_INSPECTION_BYTES` (`256 KiB`) sample for `s3nomi_inspection`. |
-| **`Download_Stream_Ring`** | `PD4 <-> PD5` | `16 MiB` | `4 MiB` | Streams verified chunks to atomic `.s3nomi_dl_tmp_{pid}_{rand_hex}` file. |
-| **Total Static SHM Footprint** | **All 5 PDs** | **`284.06 MiB`** | **`20.06 MiB`** | **$14.1\times$ static DMA reduction** while retaining the `100 MiB` logical file cap. |
+| **`Ciphertext_Ring`** | `PD2 <-> PD4` | `68 MiB` (`64 MiB` studio + `16 MiB` double-buffered stream) | `8.5 MiB` (`8 MiB + 48B` v3 STREAM frame) | Streams v3 AEAD frames (`S3N\x03`) to `S3_SigV4_Net_PD` (`PutObject` / `UploadPart`). |
+| **`Plaintext_Ingest_Ring`** | `PD5 <-> PD2` | `64 MiB` (`MAX_PAYLOAD_BUFFER_BYTES`) | `8 MiB` (`DEFAULT_STREAM_CHUNK_SHIFT = 23`) | First frame carries full `MAX_INSPECTION_BYTES` (`256 KiB`) sample for `s3nomi_inspection`. |
+| **`Download_Stream_Ring`** | `PD4 <-> PD5` | `16 MiB` (double-buffered `8 MiB` frames) | `8 MiB` (`1` v3 STREAM frame) | Streams authenticated plaintext frames to sibling `.s3nomi.part` file. |
+| **Total Static SHM Footprint** | **All 5 PDs** | **`212.06 MiB`** | **`32.56 MiB`** | Supports up to **`~80 GiB`** streaming objects with bounded static DMA memory. |
 
 ---
 
@@ -1906,14 +2012,15 @@ Every buffer in `s3nomi_app` has a strict compile-time or runtime-enforced upper
 
 | Subsystem / Allocation | Governing Constant | Formula | Exact Peak Byte Footprint |
 | :--- | :--- | :--- | :--- |
-| **Argon2id Working Memory** | `m_cost = 4096` KiB | $4096 \times 1024\text{ B}$ | `4,194,304` B (`4.00 MiB`, zeroized on completion) |
+| **Argon2id Working Memory** | `ARGON2ID_M_COST_KIB = 65_536` KiB | $65{,}536 \times 1024\text{ B}$ | `67,108,864` B (`64.00 MiB`, zeroized on completion) |
 | **Session Master Key Cache** | `derived_key` | `Zeroizing<[u8; 32]>` | `32` B |
-| **Single `S3nomiPayload` Vault Buffer** | `MAX_FILE_BYTES + ENVELOPE_OVERHEAD_LEN` | $104{,}857{,}600 + 44\text{ B}$ | `104,857,644` B (`100.000042 MiB`) |
+| **Streaming AEAD Frame Buffer** | `STREAM_FRAME_WIRE_LEN` (`chunk_shift = 23`) | $8{,}388{,}608 + 16\text{ B}$ (`+ 32B` on chunk 0) | `8,388,656` B (`8.000046 MiB` per active worker) |
+| **Single `S3nomiPayload` Studio Buffer** | `MAX_PAYLOAD_BUFFER_BYTES + ENVELOPE_OVERHEAD_LEN` | $67{,}108{,}864 + 48\text{ B}$ | `67,108,912` B (`64.000046 MiB` studio ceiling) |
 | **Payload Inspection Prefix Slice** | `MAX_INSPECTION_BYTES` | $\min(\text{len}, 262{,}144)\text{ B}$ | `0` B copy (borrowed slice `&self.data[..262_144]`) |
 | **DRM Glyph Table (Per Font Size)** | `FontSizeGlyphTable` (`Box<[CachedGlyph; 128]>`) | $128 \times \text{CachedGlyph} \approx 128 \times 240\text{ B}$ | `~30,720` B (`30.0 KiB` per cached font size) |
 | **DRM RGBA8888 Framebuffer (Typical 1080p)** | `1920 x 1080 x 4` | $1920 \times 1080 \times 4\text{ B}$ | `8,294,400` B (`7.91 MiB`) |
 | **DRM RGBA8888 Framebuffer (Hard Cap)** | `width/height.clamp(1, 8192)` | $8192 \times 8192 \times 4\text{ B}$ | `268,435,456` B (`256.00 MiB` hard ceiling) |
-| **Downloaded S3 Object Ceiling** | `MAX_OBJECT_BYTES` | $\text{take}(1{,}073{,}741{,}824 + 1)\text{ B}$ | `1,073,741,824` B (`1.00 GiB` hard ceiling) |
+| **Web `Blob` Download Fallback Ceiling** | `_maxBlobFallbackBytes` / `MAX_OBJECT_BYTES` | $1{,}073{,}741{,}824\text{ B}$ | `1,073,741,824` B (`1.00 GiB`; unlimited via `showSaveFilePicker`) |
 | **Local Server Log Tail Buffer** | `read_log_tail(..., 4096)` | $\min(\text{log\_len}, 4096)\text{ B}$ | `4,096` B (`4.00 KiB`) |
 
 ---
@@ -1927,12 +2034,12 @@ Every buffer in `s3nomi_app` has a strict compile-time or runtime-enforced upper
 | **`INV-01`** | **Zeroization** | Every `S3nomiPayload` buffer is stored inside `zeroize::Zeroizing<Vec<u8>>` and overwritten with `0x00` on `dispose()` or Rust `Drop`. | `rust/src/api/payload.rs` (`S3nomiPayload`, `dispose`) |
 | **`INV-02`** | **Zeroization** | `ConnectionConfig` overwrites `access_key`, `secret_key`, and `passphrase` via `Zeroize` in `Drop` and redacts secrets in `fmt::Debug`. | `rust/src/api/client/config.rs` (`ConnectionConfig`) |
 | **`INV-03`** | **Zeroization** | All intermediate 32-byte master keys, per-payload subkeys, DRM file keys, and watermark keys are wrapped in `Zeroizing<[u8; 32]>`. | `payload.rs`, `drm/vault.rs`, `drm/watermark.rs` |
-| **`INV-04`** | **KDF Hierarchy** | Master keys are derived via Argon2id v0x13 (`m=4096 KiB, t=2, p=1`, salt `b"s3nomi-v2-master"`) and per-payload subkeys via `BLAKE3::new_keyed(master_key, b"s3nomi-v2-envelope-subkey:" \|\| salt_16B)`. | `rust/src/api/payload.rs` (`derive_key_from_passphrase`, `derive_key_with_salt`) |
-| **`INV-05`** | **Passphrase Gate** | Envelope encryption and key derivation reject any empty or whitespace-only passphrase (`!passphrase.trim().is_empty()`), while `evaluate_passphrase_strength` scores entropy across length and character diversity (`Weak`/`Fair`/`Good`/`Strong`). | `rust/src/api/payload.rs`, `rust/src/api/client/config.rs` |
-| **`INV-06`** | **AEAD Wire Format** | Every envelope-encrypted payload has exact layout `[16B Salt][12B Nonce][N-byte Ciphertext][16B Poly1305 Tag]` (`44B` overhead) and is idempotent if `self.envelope_encrypted` is already `true` (preventing double-encryption). | `rust/src/api/payload.rs` (`encrypt_envelope_with_key`) |
-| **`INV-07`** | **In-Place Crypto** | `S3nomiPayload::from_file` pre-allocates `file_len + 44` bytes and `encrypt_envelope_with_key` shifts ciphertext via `copy_within(0..N, 28)` with zero heap reallocations. | `rust/src/api/payload.rs` (`from_file`, `encrypt_envelope_with_key`) |
-| **`INV-08`** | **Anti-Symlink Read** | `S3nomiPayload::from_file` walks every path prefix via `symlink_metadata`, opens with `O_NOFOLLOW \| O_NONBLOCK` (Unix) / `FILE_FLAG_OPEN_REPARSE_POINT` (Windows), and verifies `(dev, ino)` identity. | `rust/src/api/payload.rs` (`from_file`) |
-| **`INV-09`** | **File Size Gate** | Local file ingestion rejects any file `> 100 MiB` (`MAX_FILE_BYTES = 104,857,600`) both pre-open (`metadata.len()`) and during read (`take(MAX_FILE_BYTES + 1)`). | `rust/src/api/payload.rs` (`from_file`) |
+| **`INV-04`** | **Per-Tenant KDF** | Master keys are derived via Argon2id v0x13 (`m=65_536 KiB / 64 MiB, t=3, p=1` across Native & WASM) salted with `BLAKE3::derive_key("s3nomi-v3-argon2id-tenant-salt", tenant_id.trim())[..16]`, invalidated if `passphrase` or `tenant` changes, and per-object subkeys via `BLAKE3::new_keyed(master_key, b"s3nomi-v3-envelope-subkey:" \|\| 0x01 \|\| chunk_shift \|\| salt_16B)`. | `rust/src/api/payload.rs`, `rust/src/api/client/session.rs` |
+| **`INV-05`** | **Passphrase & Tenant Gate** | Key derivation and encryption reject any empty/whitespace-only passphrase OR empty/whitespace-only `tenant_id`, while `evaluate_passphrase_strength` scores entropy across length and character diversity (`Weak`/`Fair`/`Good`/`Strong`). | `rust/src/api/payload.rs`, `rust/src/api/client/config.rs` |
+| **`INV-06`** | **v3 STREAM Wire Format** | Every encrypted object starts with the 32B `EnvelopeHeaderV3` (`b"S3N\x03"`) bound into 37B per-chunk Poly1305 AAD (`header \|\| chunk_index_be \|\| is_final`) with `8 MiB` STREAM frames (`48B` single-frame overhead), rejecting non-v3 ciphertexts, truncation, and chunk reordering. | `rust/src/api/payload.rs` (`EnvelopeHeaderV3`, `StreamEncryptorV3`, `StreamDecryptorV3`) |
+| **`INV-07`** | **In-Place & Stream Crypto** | Single-frame buffers pre-allocate `file_len + 48` bytes (`copy_within(0..N, 32)` with zero heap reallocations), while files `> 8 MiB` stream via `StreamEncryptorV3` + S3 Multipart Upload (`<= 10,000` parts / `~80 GiB`) guarded by `MultipartAbortGuard`. | `rust/src/api/payload.rs`, `rust/src/api/client/transfers.rs` |
+| **`INV-08`** | **Anti-Symlink Read** | `open_verified_regular_file` walks every path prefix via `symlink_metadata`, opens with `O_NOFOLLOW \| O_NONBLOCK` (Unix) / `FILE_FLAG_OPEN_REPARSE_POINT` (Windows), and verifies `(dev, ino)` identity. | `rust/src/api/payload.rs` (`open_verified_regular_file`) |
+| **`INV-09`** | **Size Gates** | In-memory `S3nomiPayload::from_file` caps buffers at `64 MiB` (`MAX_PAYLOAD_BUFFER_BYTES`), while streaming file uploads enforce `MAX_STREAM_UPLOAD_BYTES` (`~80 GiB`) both pre-open (`metadata.len()`) and during `Read::take`. | `rust/src/api/payload.rs`, `rust/src/api/client/transfers.rs` |
 | **`INV-10`** | **Shared Inspection** | Client pre-flight MIME & Shannon entropy inspection executes the exact `s3nomi` server gateway code over `&data[..min(len, 262_144)]`, verified by `test_fallback_sources_match_s3nomi_gateway_inspection`. | `rust/s3nomi_inspection/build.rs`, `src/lib.rs` |
 | **`INV-11`** | **Size-Scaled Entropy** | `effective_entropy_threshold_with_cap` scales thresholds by evaluated sample length (`((eval_len as f64).log2() * 0.82).min(entropy_threshold)` = `2.72..6.56` for `10..256B`, `6.60` for `256..512B`, `7.10` for `512..1024B`, `7.50` for `1024..2048B`, `7.75` for `2048..4096B`, `7.85` for `4096..8192B`, and `7.90` for `>=8192B`) and extracts inner container streams (PDF, ZIP, 7z, RAR, OLE2, CMS, age) before measuring entropy. | `rust/s3nomi_inspection/src/lib.rs`, `fallback/inspection.rs` |
 | **`INV-12`** | **Pre-Flight Gate** | `S3nomiSession::upload_payload` and `UploadDialog` inspect payloads locally and ensure client-side ChaCha20-Poly1305 envelope encryption before transmitting to the S3 gateway. | `rust/src/api/client/transfers.rs`, `lib/src/dialogs/upload_dialog.dart` |
@@ -1949,10 +2056,10 @@ Every buffer in `s3nomi_app` has a strict compile-time or runtime-enforced upper
 | **`INV-23`** | **Cancellable Sleep** | All retry backoffs sleep in `25ms` slices checking `cancel_flag`; on `wasm32` Web Workers, `Atomics.wait` on a 4-byte `Int32Array(SharedArrayBuffer(4))` achieves 0% CPU sleep. | `rust/src/s3_client.rs` (`sleep_cancellable`) |
 | **`INV-24`** | **COOP/COEP Isolation** | `web/mini-coi.js` injects `COOP: same-origin`, `COEP: require-corp`, and `CORP: cross-origin` via Service Worker before `flutter_bootstrap.js` boots. | `web/mini-coi.js`, `web/index.html` |
 | **`INV-25`** | **Depth-Tracked XML** | `parse_list_objects_page_xml` and `parse_list_buckets_xml` track exact XML tag depth, and `list_objects_paged` aborts pagination on duplicate continuation tokens (`seen_tokens`) or `> 100,000` pages (`MAX_PAGES`). | `rust/src/s3_client/xml.rs`, `rust/src/s3_client.rs` |
-| **`INV-26`** | **Download Size Cap** | `get_object_with_size_hint` (and `get_object`) rejects responses with `Content-Length > 1 GiB` or streaming bodies exceeding `1 GiB` (`MAX_OBJECT_BYTES`). | `rust/src/s3_client.rs` (`get_object_with_size_hint`) |
-| **`INV-27`** | **Atomic Temp Write** | Native downloads with `overwrite == true` write to `.s3nomi_dl_tmp_{pid}_{rand_hex}` opened with `create_new(true)` (`O_EXCL`) + `O_NOFOLLOW` (`0600`), `sync_all()`, re-verify `verify_no_symlink_components`, and atomically `std::fs::rename` over `resolved_target` (unlinking temp file on error). | `rust/src/api/client/transfers.rs` (`write_downloaded_payload_to_path`) |
+| **`INV-26`** | **Streaming & Range Caps** | Native `stream_v3_object_to_file` and Web `Range` + `If-Match` (`412` guard) stream up to `~80 GiB` in `~8 MiB` RAM; single buffered `get_object_with_size_hint` and Web `Blob` fallback enforce a `1 GiB` ceiling (`64 MiB` for `download_object_to_payload`). | `rust/src/s3_client.rs`, `lib/src/utils/platform_io_web.dart` |
+| **`INV-27`** | **Atomic `.part` Commit** | Native downloads stream into a sibling `.filename.<pid>.<rand>.s3nomi.part` (`0600`, `create_new`, `O_NOFOLLOW`), verify `is_final == 1` + exact wire byte count, call `sync_all()`, and commit via non-clobbering `hard_link` + `remove_file` (`overwrite == false`) or `rename` (`overwrite == true`). | `rust/src/api/client/transfers.rs` (`create_sibling_part_file`, `commit_part_file_to_target`) |
 | **`INV-28`** | **Worker Pool Cap** | `TransferWorkerPoolLimiter` caps total concurrent directory upload/download workers to `maxGlobalWorkers = 4` with FIFO waiter wakeup and abort hooks. | `lib/src/models/folder_transfer_models.dart` |
-| **`INV-29`** | **Single Argon2id** | Directory uploads derive the 32-byte master key once before spawning isolates (`session.deriveVaultKey()`) and pass per-worker copies into `S3NomiSession.withDerivedKey`, wiping all key arrays in `finally`. | `lib/src/views/explorer/explorer_transfer_orchestrator.dart`, `folder_transfer_workers_io.dart` |
+| **`INV-29`** | **Async Key Warm-Up** | Directory uploads warm the `64 MiB` Argon2id master key asynchronously off the UI thread (`warmVaultKey()`), pass per-worker 32B copies into `S3NomiSession.withDerivedKey`, and wipe all key arrays in `finally`. | `lib/src/views/explorer/explorer_transfer_orchestrator.dart`, `folder_transfer_workers_io.dart` |
 | **`INV-30`** | **Isolate Batching** | Isolate upload workers flush `pendingSuccesses` pre-upload when `elapsed >= 60ms` or `fileSize >= 256 KiB` and post-upload when `pendingSuccesses.length >= 32` or `elapsed >= 60ms` (with a trailing `60ms` `Timer`). | `lib/src/utils/folder_transfer_workers_io.dart` |
 | **`INV-31`** | **Rate-Limit Backoff** | Isolate and Web upload workers back off exponentially (`50ms -> 100ms -> 200ms -> 400ms -> 500ms`, via `.clamp(10, 500)`) on `SlowDown`/`503`/`Rate limit`, decay delay by `* 0.9` on success, and abort after `>= 50` consecutive errors. | `lib/src/utils/folder_transfer_workers_io.dart`, `_web.dart` |
 | **`INV-32`** | **Scoped Delete Pool** | Native folder deletions and bucket purges parallelize across up to `16` scoped Rust threads (`delete_folder_in_bucket`, `delete_bucket`). | `rust/src/api/client/transfers.rs` |
@@ -1970,9 +2077,9 @@ Every buffer in `s3nomi_app` has a strict compile-time or runtime-enforced upper
 | Edge-Case Scenario | Triggering Input / Condition | Expected Deterministic System Behavior | Verified By (Test / Proof) |
 | :--- | :--- | :--- | :--- |
 | **1. Symlink swap during local file upload (TOCTOU)** | Attacker replaces regular file with symlink or swaps inode between path check and `open()` | `S3nomiPayload::from_file` opens with `O_NOFOLLOW \| O_NONBLOCK` and compares `(fd_meta.dev(), fd_meta.ino()) == (metadata.dev(), metadata.ino())`, aborting immediately on mismatch. | `payload/tests.rs::test_from_file_and_get_data_branches` + `INV-08` |
-| **2. Symlink in parent directory of download target** | `download_object_to_path` given `/tmp/symlink_dir/secret.txt` | `verify_no_symlink_components` and `prepare_and_canonicalize_download_target` walk every component via `symlink_metadata` and reject before creating `.s3nomi_dl_tmp_{pid}_{rand_hex}`. | `transfers.rs` unit tests + `INV-27` |
+| **2. Symlink in parent directory of download target** | `download_object_to_path` given `/tmp/symlink_dir/secret.txt` | `verify_no_symlink_components` and `prepare_and_canonicalize_download_target` walk every component via `symlink_metadata` and reject before creating the sibling `.s3nomi.part` file. | `transfers.rs` unit tests + `INV-27` |
 | **3. Double envelope encryption attempt** | `encrypt_envelope_with_key` called on an already `envelope_encrypted` `S3nomiPayload` | Idempotently zeroizes `key` and returns `Ok(())` without re-encrypting or modifying `self.data`. | `payload/tests.rs::test_single_allocation_in_place_envelope_and_zero_copy_bytes_pipeline` + `INV-06` |
-| **4. Wrong passphrase or 1-bit flipped ciphertext** | `decrypt_envelope_with_key` / `decrypt_envelope` called with wrong passphrase or mutated byte in `data[28..]` | Poly1305 tag verification fails; `self.data` remains intact in its encrypted state and returns `Err("Decryption failure: ...")`. | `payload/tests.rs::test_passphrase_decryption_failure_with_wrong_passphrase` + `INV-06` |
+| **4. Wrong passphrase, wrong tenant, or 1-bit flipped header/ciphertext** | `decrypt_envelope_with_key` / `decrypt_envelope` called with wrong passphrase, different `tenant_id`, or mutated byte in `data[0..]` | Poly1305 tag verification over 37-byte header AAD + ciphertext fails; `self.data` remains intact in its encrypted state and returns `Err("Decryption failure: ...")`. | `payload/tests.rs::test_v3_per_tenant_argon2id_salt_isolation_and_header_aad_tamper_rejection` + `INV-04`, `INV-06` |
 | **5. High-entropy encrypted blob disguised as `.txt` or `.jpg`** | Uploading unencrypted or format-mismatched payload in `UploadDialog` | `s3nomi_inspection` classifies format/entropy via `check_slice_security_status` (`256 KiB` window) and `UploadDialog` / `S3nomiSession::upload_payload` ensures envelope encryption before upload. | `s3nomi_inspection` tests + `transfers.rs` + `INV-10..12` |
 | **6. Valid encrypted PDF / ZIP / 7z container** | Inspecting an encrypted `.pdf`, `.zip`, `.7z`, `.rar`, or OLE2 container | Structural container stream extractors (`extract_encrypted_container_payload`) extract the inner ciphertext stream and validate entropy without false-positive rejection. | `payload/tests.rs::test_shared_s3nomi_inspection_container_bypass_and_detector_parity` + `INV-11` |
 | **7. `LD_PRELOAD` or `gdb`/`lldb` attached during DRM view** | Launching app with `LD_PRELOAD=/tmp/hook.so` or attaching `ptrace` debugger on Linux | `verify_runtime_integrity` detects obfuscated env var / non-zero `TracerPid` and blocks vault decryption and viewport rendering. | `drm/vault.rs` + `INV-15` |
