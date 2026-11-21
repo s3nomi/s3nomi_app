@@ -989,6 +989,18 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                             isSync: !_fastMode,
                             bucket: initialBucket,
                           );
+                        } else if (kIsWeb) {
+                          await streamUploadSlicesOnWeb(
+                            session: widget.session,
+                            getLength: xfile.length,
+                            openRead: xfile.openRead,
+                            key: targetKey,
+                            isSync: !_fastMode,
+                            bucket: initialBucket,
+                            shouldAbort: () =>
+                                !mounted ||
+                                !_isSameBucketSession(initialBucket, initialBucketGen),
+                          );
                         } else {
                           final bytes = await xfile.readAsBytes();
                           try {

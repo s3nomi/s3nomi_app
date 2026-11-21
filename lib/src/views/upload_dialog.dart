@@ -96,7 +96,10 @@ class _UploadDialogState extends State<UploadDialog> {
     }
   }
 
-  void _encryptPayloadEnvelope(S3NomiPayload payload) {
+  Future<void> _encryptPayloadEnvelope(S3NomiPayload payload) async {
+    if (!widget.session.hasCachedVaultKey() && !isFlutterTestEnvironment()) {
+      await widget.session.warmVaultKey();
+    }
     widget.session.encryptPayloadEnvelope(payload: payload);
   }
 
@@ -134,13 +137,18 @@ class _UploadDialogState extends State<UploadDialog> {
     _recomputePayload();
   }
 
-  void _generateRandomPayload() {
+  Future<void> _generateRandomPayload() async {
     if (_isUploading) return;
     final l10n = context.l10n;
     S3NomiPayload? payload;
     try {
       payload = S3NomiPayload.randomBytes(len: BigInt.from(4096));
-      _encryptPayloadEnvelope(payload);
+      await _encryptPayloadEnvelope(payload);
+      if (!mounted) {
+        payload.dispose();
+        payload = null;
+        return;
+      }
       final entropy = payload.computeEntropy();
       final valid = payload.isEntropyValid();
       final hash = payload.blake3Digest();
@@ -274,15 +282,17 @@ class _UploadDialogState extends State<UploadDialog> {
     }
   }
 
-  void _encryptInPlace() {
+  Future<void> _encryptInPlace() async {
     if (_isUploading || _payload == null || _isEncrypted) return;
     final l10n = context.l10n;
+    final targetPayload = _payload!;
 
     try {
-      _encryptPayloadEnvelope(_payload!);
-      final entropy = _payload!.computeEntropy();
-      final valid = _payload!.isEntropyValid();
-      final hash = _payload!.blake3Digest();
+      await _encryptPayloadEnvelope(targetPayload);
+      if (!mounted || !identical(_payload, targetPayload)) return;
+      final entropy = targetPayload.computeEntropy();
+      final valid = targetPayload.isEntropyValid();
+      final hash = targetPayload.blake3Digest();
 
       setState(() {
         _isEncrypted = true;

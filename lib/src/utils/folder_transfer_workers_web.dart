@@ -2,7 +2,6 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
-import '../rust/api/payload.dart';
 import '../rust/frb_generated.dart';
 import 'platform_io.dart';
 

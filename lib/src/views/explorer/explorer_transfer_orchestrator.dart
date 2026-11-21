@@ -781,7 +781,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           final cfg = widget.session.getConfig();
           Uint8List? derivedVaultKey;
           if (widget.session.hasVaultKey()) {
-            final rawKey = widget.session.deriveVaultKey();
+            final rawKey = widget.session.hasCachedVaultKey()
+                ? widget.session.deriveVaultKey()
+                : await widget.session.warmVaultKey();
             derivedVaultKey = Uint8List.fromList(rawKey);
             rawKey.fillRange(0, rawKey.length, 0);
           }
@@ -1099,6 +1101,17 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             file.path!,
             isSync: !_fastMode,
             bucket: initialBucket,
+          );
+        } else if (kIsWeb) {
+          await streamUploadSlicesOnWeb(
+            session: widget.session,
+            getLength: file.xFile.length,
+            openRead: file.xFile.openRead,
+            key: targetKey,
+            isSync: !_fastMode,
+            bucket: initialBucket,
+            shouldAbort: () =>
+                !mounted || !_isSameBucketSession(initialBucket, initialBucketGen),
           );
         } else {
           final bytes = await file.xFile.readAsBytes();
@@ -1427,23 +1440,16 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
     try {
       final String savedPath;
       if (kIsWeb) {
-        final payload = await widget.session.downloadObjectToPayload(
-          key: key,
-          bucket: initialBucket,
-        );
-        final Uint8List bytes;
-        try {
-          bytes = payload.intoBytes();
-        } finally {
-          payload.dispose();
-        }
         final leafName = cleanKey.contains('/')
             ? cleanKey.substring(cleanKey.lastIndexOf('/') + 1)
             : cleanKey;
-        if (!triggerBrowserDownload(leafName, bytes)) {
-          throw StateError('Browser download failed for $leafName');
-        }
-        savedPath = 'Downloads/$leafName';
+        savedPath = await streamDownloadObjectOnWeb(
+          session: widget.session,
+          key: key,
+          targetPathOrName: leafName,
+          bucket: initialBucket,
+          allowFilePicker: true,
+        );
       } else {
         savedPath = await widget.session.downloadObjectToDownloadsFolder(
           key: key,
@@ -1667,20 +1673,13 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
 
                 try {
                   if (kIsWeb) {
-                    final payload = await widget.session.downloadObjectToPayload(
+                    await streamDownloadObjectOnWeb(
+                      session: widget.session,
                       key: obj.key,
+                      targetPathOrName: targetFilePath,
                       bucket: initialBucket,
+                      allowFilePicker: false,
                     );
-                    final Uint8List bytes;
-                    try {
-                      bytes = payload.intoBytes();
-                    } finally {
-                      payload.dispose();
-                    }
-                    createLocalParentDirectorySync(targetFilePath);
-                    if (!triggerBrowserDownload(targetFilePath, bytes)) {
-                      throw StateError('Browser download failed for $fileName');
-                    }
                   } else {
                     createLocalParentDirectorySync(targetFilePath);
                     await widget.session.downloadObjectToPath(

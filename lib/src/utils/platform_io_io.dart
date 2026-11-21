@@ -1,5 +1,22 @@
 import 'dart:io';
-import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
+import '../rust/api/client.dart';
+
+/// Streaming-friendly download observer used exclusively by `integration_test/` on Web (`null` in production).
+class WebDownloadObserver {
+  final void Function(String fileName, int chunkIndex, Uint8List chunkBytes)?
+      onDownloadChunk;
+  final void Function(String fileName, int totalBytes, String blake3Hex)?
+      onDownloadComplete;
+
+  const WebDownloadObserver({
+    this.onDownloadChunk,
+    this.onDownloadComplete,
+  });
+}
+
+@visibleForTesting
+void setDebugWebDownloadObserver(WebDownloadObserver? observer) {}
 
 int toPlatformInt64(int value) => value;
 
@@ -138,6 +155,28 @@ void clearLocalSymlinksSync() {}
 
 bool triggerBrowserDownload(String fileName, Uint8List bytes) => false;
 
+Future<String> streamDownloadObjectOnWeb({
+  required S3NomiSession session,
+  required String key,
+  required String targetPathOrName,
+  String? bucket,
+  bool allowFilePicker = false,
+}) {
+  throw UnsupportedError('streamDownloadObjectOnWeb is only used on Web');
+}
+
+Future<ObjectMetadata> streamUploadSlicesOnWeb({
+  required S3NomiSession session,
+  required Future<int> Function() getLength,
+  required Stream<List<int>> Function([int? start, int? end]) openRead,
+  required String key,
+  required bool isSync,
+  String? bucket,
+  bool Function()? shouldAbort,
+}) {
+  throw UnsupportedError('streamUploadSlicesOnWeb is only used on Web');
+}
+
 List<String> listLocalDirectoryFilesSync(String dirPath) {
   if (dirPath.isEmpty) return const <String>[];
   try {
@@ -173,4 +212,3 @@ List<String> listLocalDirectorySubdirsSync(String dirPath) {
     return const <String>[];
   }
 }
-
