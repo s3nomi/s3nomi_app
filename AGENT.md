@@ -132,21 +132,21 @@ A high-security, zero-knowledge cloud storage client that bridges user workflows
 ### Detailed Functional Specification
 
 #### 1. Zero-Knowledge Cryptographic Vault
-* **Passphrase-derived keys**: Master key derived using Argon2id / HKDF; zeroized immediately when dropped (`zeroize::Zeroizing`).
-* **In-Place AEAD**: Uses ChaCha20-Poly1305. Nonce is prepended or tracked per part.
-* **Pre-Upload Entropy Enforcement**: Computes Shannon entropy $H$ in Rust using identical logic to `s3nomi/src/gateway.rs`. Prevents any upload with $H < 7.9$ bits/byte to avoid `HTTP 403 AccessDenied`.
+* **Per-Tenant Argon2id Master Keys**: Master key derived asynchronously off the UI thread (`warm_vault_key` / `verify_and_connect`) using Argon2id v0x13 (`m = 64 MiB, t = 3, p = 1` across Native and Web/WASM) with a domain-separated `tenant_id` salt (`"s3nomi-v3-argon2id-tenant-salt"`); zeroized immediately when dropped (`zeroize::Zeroizing`) and invalidated whenever `passphrase` or `tenant` changes.
+* **Versioned v3 STREAM AEAD**: Uses ChaCha20-Poly1305 in `8 MiB` (`1 << 23`) authenticated segments prefixed with a 32-byte `EnvelopeHeaderV3` (`b"S3N\x03"`, `kdf_profile = 0x01`, `chunk_shift = 23`, 16B CSPRNG salt, 8B CSPRNG base nonce; `48B` single-frame overhead) bound with `chunk_index` and `is_final` into Poly1305 AAD.
+* **Pre-Upload Entropy Enforcement**: Computes Shannon entropy $H$ in Rust using identical logic to `s3nomi/src/gateway.rs` over the leading `256 KiB` window (`s3nomi_inspection`). Prevents any upload failing inspection to avoid `HTTP 403 AccessDenied`.
 
-#### 2. Zero-Copy Opaque Memory Model
+#### 2. Zero-Copy Opaque & Streaming Memory Model
 * **Web/WASM Reality**: Zero-copy across the Dart $\leftrightarrow$ WASM boundary is not supported by `flutter_rust_bridge` (buffers are copied if passed by value).
-* **Architecture Solution**: Payload bytes stay inside `S3nomiPayload` (`RustAutoOpaque`). Slicing chunks (`sliceChunk`) creates new opaque handles without memory serialization.
+* **Architecture Solution**: Payload Studio buffers (`<= 64 MiB`) stay inside `S3nomiPayload` (`RustAutoOpaque`), while file uploads and downloads up to `~80 GiB` stream in bounded `8 MiB` chunks (`Blob.slice` + `FileSystemWritableFileStream` / `Range` + `If-Match` on Web; streaming file readers + sibling `.part` + `sync_all()` + atomic `hard_link`/`rename` on Native).
 
 #### 3. Web Worker Threading & Isolation
-* On Web, all compute tasks run via `flutter_rust_bridge`'s `WorkerPool` across Web Workers.
+* On Web, all compute tasks run via `flutter_rust_bridge`'s `WorkerPool` across Web Workers (`maximum: 16384` WASM pages = 1 GiB shared memory).
 * [`web/mini-coi.js`](web/mini-coi.js) guarantees `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` headers so `SharedArrayBuffer` operates in any browser environment.
 
 #### 4. S3 Operations & Multipart Streaming
-* **Standard S3 APIs**: `ListBuckets`, `CreateBucket`, `ListObjectsV2`, `PutObject`, `GetObject`, `DeleteObject`.
-* **Multipart Engine**: For files larger than 16MB, streams into 5MB chunks (`sliceChunk`), uploads each part concurrently via `UploadPart`, and finalizes with `CompleteMultipartUpload`.
+* **Standard S3 APIs**: `ListBuckets`, `ListObjectsV2`, `PutObject`, `GetObject` (`Range` + `If-Match`), `HeadObject`, `DeleteObject`, `CreateMultipartUpload`, `UploadPart`, `CompleteMultipartUpload`, `AbortMultipartUpload`.
+* **Multipart Engine**: Files `<= 8 MiB` upload in a single `PutObject`; files `> 8 MiB` (up to `10,000` parts / `~80 GiB`) stream 8 MiB v3 AEAD chunks via S3 Multipart Upload with automatic RAII `AbortMultipartUpload` cleanup on error or cancellation.
 
 #### 5. Autonomi Durability & DR Verification
 * Extracts custom coordinate metadata from S3nomi response headers:
@@ -231,7 +231,8 @@ To guarantee reliability, avoid regressions, and prove accessibility:
 | **Accessibility Driver Tests (WCAG AAA)** | `integration_test/accessibility_driver_test.dart` | Validates in a live application window: Semantics tree annotations, live regions, touch target dimensions (≥48×48 dp), and zero layout overflow under extreme 2.0× font scaling across all views and `SettingsView`. | `flutter test -d linux integration_test/accessibility_driver_test.dart` |
 | **Folder Upload Timeout Driver Tests** | `integration_test/folder_upload_timeout_driver_test.dart` | Exercises folder upload timeouts, cancellation tokens, background worker cleanup, and graceful recovery. | `flutter test -d linux integration_test/folder_upload_timeout_driver_test.dart` |
 | **Theme & Responsive Mode Driver Tests** | `integration_test/theme_and_responsive_driver_test.dart` | Validates in a live application window: all 6 color presets, light/dark/system mode dynamic switching, responsive screen mode auto-breakpoint switching (Desktop $\ge 800\text{ dp}$ vs Compact $< 800\text{ dp}$), and explicit layout mode overrides. | `flutter test -d linux integration_test/theme_and_responsive_driver_test.dart` |
-| **Error Handling & Exception Driver Tests** | `integration_test/error_handling_driver_test.dart` | Validates in a live application window: offline gateway fallback, low-entropy upload disablement with warning badges, Rust memory allocation cap (>100MB) rejection, and out-of-bounds slicing safety. | `flutter test -d linux integration_test/error_handling_driver_test.dart` |
+| **Error Handling & Exception Driver Tests** | `integration_test/error_handling_driver_test.dart` | Validates in a live application window: offline gateway fallback, low-entropy upload disablement with warning badges, Rust Payload Studio allocation cap (>64MB) rejection, and out-of-bounds slicing safety. | `flutter test -d linux integration_test/error_handling_driver_test.dart` |
+| **Live End-to-End Walkthrough Driver Tests** | `integration_test/live_driver_walkthrough_test.dart` | Drives the full end-to-end visual walkthrough on Linux or Chrome (`./tool/drive_chrome.sh walkthrough`) with zero driver code shipped in `lib/main.dart`. | `flutter test -d linux integration_test/live_driver_walkthrough_test.dart` |
 
 ---
 
