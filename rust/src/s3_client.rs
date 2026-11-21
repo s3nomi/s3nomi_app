@@ -266,6 +266,24 @@ pub struct HeadObjectResult {
     pub file_length: u64,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct RangeObjectResult {
+    pub bytes: Vec<u8>,
+    pub total_object_size: u64,
+    pub etag: String,
+}
+
+/// Parses `Content-Range: bytes <start>-<end>/<total>` returning `<total>` when numeric.
+pub fn parse_content_range_total(header_val: &str) -> Option<u64> {
+    let trimmed = header_val.trim();
+    let (_, total_part) = trimmed.rsplit_once('/')?;
+    let clean_total = total_part.trim();
+    if clean_total == "*" || clean_total.is_empty() {
+        return None;
+    }
+    clean_total.parse::<u64>().ok()
+}
+
 fn deserialize_non_negative_u64<'de, D>(deserializer: D) -> Result<u64, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -855,6 +873,598 @@ impl S3HttpClient {
                 }
 
                 RetryDecision::Fail(format!("S3 PUT returned status {}: {}", status, err_text))
+            },
+        )
+    }
+
+    /// Initiates an S3 Multipart Upload (`POST /{bucket}/{key}?uploads=`) carrying S3nomi CSE metadata.
+    pub fn create_multipart_upload(&self, bucket: &str, key: &str) -> Result<String, String> {
+        let clean_bucket = normalize_bucket_name(bucket);
+        if !clean_bucket.is_empty() {
+            validate_bucket_name(clean_bucket)?;
+        }
+        let clean_key = normalize_object_key(key);
+        let path = object_path(bucket, clean_key);
+        let query = "uploads=";
+        let url = format!("{}{}?{}", self.endpoint, path, query);
+        let extra_headers = [
+            ("content-type", "application/octet-stream"),
+            ("x-amz-meta-x-amz-key", "chacha20-poly1305"),
+            ("x-amz-meta-x-amz-key-v2", "chacha20-poly1305"),
+        ];
+
+        let xml = self.execute_with_retry(
+            "S3 CreateMultipartUpload",
+            4,
+            |_| {
+                let headers =
+                    self.sign_request("POST", &path, query, &extra_headers, &[], None);
+                self.client
+                    .post(&url)
+                    .headers(headers)
+                    .timeout(self.control_plane_timeout)
+                    .send()
+            },
+            |attempt, max_attempts, resp| {
+                let status = resp.status();
+                if status.is_success() {
+                    return match resp.bytes() {
+                        Ok(raw) => RetryDecision::Done(String::from_utf8_lossy(&raw).into_owned()),
+                        Err(e) => {
+                            if attempt < max_attempts {
+                                RetryDecision::Retry
+                            } else {
+                                RetryDecision::Fail(format!(
+                                    "Failed reading CreateMultipartUpload response: {e}"
+                                ))
+                            }
+                        }
+                    };
+                }
+                let err_text = resp.text().unwrap_or_default();
+                if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
+                {
+                    return RetryDecision::Retry;
+                }
+                RetryDecision::Fail(format!(
+                    "S3 CreateMultipartUpload returned status {}: {}",
+                    status, err_text
+                ))
+            },
+        )?;
+
+        parse_initiate_multipart_upload_xml(&xml)
+    }
+
+    /// Uploads a single encrypted multipart frame (`PUT /{bucket}/{key}?partNumber=N&uploadId=ID`),
+    /// returning the part's normalized `ETag`.
+    pub fn upload_part(
+        &self,
+        bucket: &str,
+        key: &str,
+        upload_id: &str,
+        part_number: i32,
+        part_bytes: bytes::Bytes,
+    ) -> Result<String, String> {
+        if !(1..=10_000).contains(&part_number) {
+            return Err(format!(
+                "Invalid multipart partNumber {part_number} (expected 1..=10000)"
+            ));
+        }
+        if upload_id.trim().is_empty() {
+            return Err("Multipart uploadId cannot be empty".to_string());
+        }
+        let clean_bucket = normalize_bucket_name(bucket);
+        if !clean_bucket.is_empty() {
+            validate_bucket_name(clean_bucket)?;
+        }
+        let clean_key = normalize_object_key(key);
+        let path = object_path(bucket, clean_key);
+        // Sorted canonical query parameters: `partNumber` < `uploadId`
+        let query = format!(
+            "partNumber={}&uploadId={}",
+            part_number,
+            uri_encode(upload_id.trim(), false)
+        );
+        let url = format!("{}{}?{}", self.endpoint, path, query);
+        let payload_hash = sha256_hex(&part_bytes);
+        let req_timeout = self.upload_timeout_for(part_bytes.len() as u64, false);
+
+        self.execute_with_retry(
+            "S3 UploadPart",
+            6,
+            |_| {
+                let headers = self.sign_request_with_payload_hash(
+                    "PUT",
+                    &path,
+                    &query,
+                    &[("content-type", "application/octet-stream")],
+                    &payload_hash,
+                    None,
+                );
+                self.client
+                    .put(&url)
+                    .headers(headers)
+                    .body(part_bytes.clone())
+                    .timeout(req_timeout)
+                    .send()
+            },
+            |attempt, max_attempts, resp| {
+                let status = resp.status();
+                if status.is_success() {
+                    let etag = normalize_etag(
+                        resp.headers()
+                            .get("etag")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or(""),
+                    );
+                    let _ = resp.bytes();
+                    if etag.is_empty() {
+                        return RetryDecision::Fail(
+                            "S3 UploadPart succeeded without an ETag header".to_string(),
+                        );
+                    }
+                    return RetryDecision::Done(etag);
+                }
+                let err_text = resp.text().unwrap_or_default();
+                if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
+                {
+                    return RetryDecision::Retry;
+                }
+                RetryDecision::Fail(format!(
+                    "S3 UploadPart (part {}) returned status {}: {}",
+                    part_number, status, err_text
+                ))
+            },
+        )
+    }
+
+    /// Finalizes a multipart upload (`POST /{bucket}/{key}?uploadId=ID`), honoring `is_sync`
+    /// (`x-s3nomi-sync: true`) and returning committed or spooled S3nomi durability metadata.
+    pub fn complete_multipart_upload(
+        &self,
+        bucket: &str,
+        key: &str,
+        upload_id: &str,
+        parts: &[(i32, String)],
+        is_sync: bool,
+        total_wire_bytes: u64,
+    ) -> Result<PutObjectResult, String> {
+        if parts.is_empty() {
+            return Err("CompleteMultipartUpload requires at least one uploaded part".to_string());
+        }
+        if upload_id.trim().is_empty() {
+            return Err("Multipart uploadId cannot be empty".to_string());
+        }
+        let clean_bucket = normalize_bucket_name(bucket);
+        if !clean_bucket.is_empty() {
+            validate_bucket_name(clean_bucket)?;
+        }
+        let clean_key = normalize_object_key(key);
+        let path = object_path(bucket, clean_key);
+        let query = format!("uploadId={}", uri_encode(upload_id.trim(), false));
+        let url = format!("{}{}?{}", self.endpoint, path, query);
+
+        let xml_body = bytes::Bytes::from(format_complete_multipart_upload_xml(parts));
+        let payload_hash = sha256_hex(&xml_body);
+        let mut extra_headers = vec![("content-type", "application/xml")];
+        if is_sync {
+            extra_headers.push(("x-s3nomi-sync", "true"));
+        }
+        let req_timeout = self.upload_timeout_for(total_wire_bytes, is_sync);
+
+        self.execute_with_retry(
+            "S3 CompleteMultipartUpload",
+            4,
+            |_| {
+                let headers = self.sign_request_with_payload_hash(
+                    "POST",
+                    &path,
+                    &query,
+                    &extra_headers,
+                    &payload_hash,
+                    None,
+                );
+                self.client
+                    .post(&url)
+                    .headers(headers)
+                    .body(xml_body.clone())
+                    .timeout(req_timeout)
+                    .send()
+            },
+            |attempt, max_attempts, resp| {
+                let status = resp.status();
+                if status.is_success() {
+                    let resp_headers = resp.headers().clone();
+                    let body_str = match resp.bytes() {
+                        Ok(raw) => String::from_utf8_lossy(&raw).into_owned(),
+                        Err(e) => {
+                            if attempt < max_attempts {
+                                return RetryDecision::Retry;
+                            }
+                            return RetryDecision::Fail(format!(
+                                "Failed reading CompleteMultipartUpload XML: {e}"
+                            ));
+                        }
+                    };
+                    let xml_etag = match parse_complete_multipart_upload_xml(&body_str) {
+                        Ok(t) => t,
+                        Err(e) => return RetryDecision::Fail(e),
+                    };
+                    let header_etag = normalize_etag(
+                        resp_headers
+                            .get("etag")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or(""),
+                    );
+                    let etag = if !xml_etag.is_empty() {
+                        xml_etag
+                    } else {
+                        header_etag
+                    };
+                    let data_map = resolve_put_response_datamap(
+                        resp_headers
+                            .get("x-amz-meta-datamap")
+                            .and_then(|v| v.to_str().ok()),
+                        clean_key,
+                        is_sync,
+                    );
+                    let batch_offset = resp_headers
+                        .get("x-amz-meta-batch-offset")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(0);
+                    let file_length = resp_headers
+                        .get("x-amz-meta-file-length")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(total_wire_bytes);
+
+                    return RetryDecision::Done(PutObjectResult {
+                        key: clean_key.to_string(),
+                        etag,
+                        data_map,
+                        batch_offset,
+                        file_length,
+                    });
+                }
+
+                let etag = normalize_etag(
+                    resp.headers()
+                        .get("etag")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or(""),
+                );
+                let err_text = resp.text().unwrap_or_default();
+                let is_sync_commit_timeout = is_sync
+                    && (status.as_u16() == 400 || status.as_u16() == 408)
+                    && (err_text.contains("RequestTimeout")
+                        || err_text.contains("Upload spooled but timed out")
+                        || err_text
+                            .contains("timed out waiting for decentralized Autonomi commit"));
+                if is_sync_commit_timeout {
+                    return RetryDecision::Done(PutObjectResult {
+                        key: clean_key.to_string(),
+                        etag,
+                        data_map: SPOOLED_DATAMAP.to_string(),
+                        batch_offset: 0,
+                        file_length: total_wire_bytes,
+                    });
+                }
+                if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
+                {
+                    return RetryDecision::Retry;
+                }
+                RetryDecision::Fail(format!(
+                    "S3 CompleteMultipartUpload returned status {}: {}",
+                    status, err_text
+                ))
+            },
+        )
+    }
+
+    /// Best-effort `AbortMultipartUpload` (`DELETE /{bucket}/{key}?uploadId=ID`) that executes
+    /// EVEN WHEN `self.is_cancelled()` is true so user cancellations and failed uploads clean up
+    /// orphaned `.part` spool files on the gateway.
+    pub fn abort_multipart_upload(
+        &self,
+        bucket: &str,
+        key: &str,
+        upload_id: &str,
+    ) -> Result<(), String> {
+        if upload_id.trim().is_empty() {
+            return Ok(());
+        }
+        let clean_bucket = normalize_bucket_name(bucket);
+        if !clean_bucket.is_empty() {
+            validate_bucket_name(clean_bucket)?;
+        }
+        let clean_key = normalize_object_key(key);
+        let path = object_path(bucket, clean_key);
+        let query = format!("uploadId={}", uri_encode(upload_id.trim(), false));
+        let url = format!("{}{}?{}", self.endpoint, path, query);
+        let abort_timeout = self.control_plane_timeout.min(Duration::from_secs(10));
+
+        for attempt in 1..=2u32 {
+            let headers = self.sign_request("DELETE", &path, &query, &[], &[], None);
+            match self
+                .client
+                .delete(&url)
+                .headers(headers)
+                .timeout(abort_timeout)
+                .send()
+            {
+                Ok(resp) => {
+                    let status = resp.status().as_u16();
+                    let _ = resp.bytes();
+                    if (200..300).contains(&status) || status == 404 {
+                        return Ok(());
+                    }
+                    if attempt == 2 {
+                        return Err(format!("S3 AbortMultipartUpload returned status {status}"));
+                    }
+                }
+                Err(e) => {
+                    if attempt == 2 {
+                        return Err(format!("S3 AbortMultipartUpload failed: {e}"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Fetches a bounded byte range `[start..=end_inclusive]` (`Range: bytes=start-end`) with an
+    /// optional `If-Match` precondition so mid-download overwrites fail immediately with `412`.
+    pub fn get_object_range(
+        &self,
+        bucket: &str,
+        key: &str,
+        start: u64,
+        end_inclusive: u64,
+        if_match_etag: Option<&str>,
+    ) -> Result<RangeObjectResult, String> {
+        use std::io::Read;
+
+        if end_inclusive < start {
+            return Err(format!(
+                "Invalid byte range {start}..={end_inclusive}"
+            ));
+        }
+        let max_slice = end_inclusive
+            .saturating_sub(start)
+            .saturating_add(1);
+        if max_slice > MAX_OBJECT_BYTES {
+            return Err(format!(
+                "Requested Range slice ({max_slice} bytes) exceeds limit {MAX_OBJECT_BYTES}"
+            ));
+        }
+        let clean_bucket = normalize_bucket_name(bucket);
+        if !clean_bucket.is_empty() {
+            validate_bucket_name(clean_bucket)?;
+        }
+        let clean_key = normalize_object_key(key);
+        let path = object_path(bucket, clean_key);
+        let url = format!("{}{}", self.endpoint, path);
+        let range_val = format!("bytes={start}-{end_inclusive}");
+        let quoted_if_match = if_match_etag
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .map(|e| {
+                if e.starts_with('"') && e.ends_with('"') {
+                    e.to_string()
+                } else {
+                    format!("\"{}\"", e.trim_matches('"'))
+                }
+            });
+        let req_timeout = self.download_timeout_for(max_slice);
+
+        self.execute_with_retry(
+            "S3 GET Range",
+            4,
+            |_| {
+                let mut extra: Vec<(&str, &str)> = vec![("range", range_val.as_str())];
+                if let Some(ref im) = quoted_if_match {
+                    extra.push(("if-match", im.as_str()));
+                }
+                let headers = self.sign_request("GET", &path, "", &extra, &[], None);
+                self.client
+                    .get(&url)
+                    .headers(headers)
+                    .timeout(req_timeout)
+                    .send()
+            },
+            |attempt, max_attempts, resp| {
+                let status = resp.status();
+                if status.as_u16() == 412 {
+                    let err_text = resp.text().unwrap_or_default();
+                    return RetryDecision::Fail(format!(
+                        "Object '{clean_key}' changed concurrently during streaming download (412 Precondition Failed): {err_text}"
+                    ));
+                }
+                if status.as_u16() == 206 {
+                    let resp_headers = resp.headers().clone();
+                    let etag = normalize_etag(
+                        resp_headers
+                            .get("etag")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or(""),
+                    );
+                    let declared = resp.content_length();
+                    let total_from_cr = resp_headers
+                        .get("content-range")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(parse_content_range_total);
+                    let mut buf = Vec::with_capacity(declared.unwrap_or(0).min(16 << 20) as usize);
+                    return match resp.take(max_slice + 1).read_to_end(&mut buf) {
+                        Ok(_) => {
+                            if let Some(expected_len) = declared {
+                                if (buf.len() as u64) < expected_len {
+                                    if attempt < max_attempts {
+                                        return RetryDecision::Retry;
+                                    }
+                                    return RetryDecision::Fail(format!(
+                                        "Incomplete 206 Range body: received {} of {} bytes",
+                                        buf.len(),
+                                        expected_len
+                                    ));
+                                }
+                            }
+                            let total_object_size = total_from_cr
+                                .unwrap_or_else(|| start.saturating_add(buf.len() as u64));
+                            RetryDecision::Done(RangeObjectResult {
+                                bytes: buf,
+                                total_object_size,
+                                etag,
+                            })
+                        }
+                        Err(e) => {
+                            if attempt < max_attempts {
+                                RetryDecision::Retry
+                            } else {
+                                RetryDecision::Fail(format!("Failed reading Range body: {e}"))
+                            }
+                        }
+                    };
+                }
+                if status.as_u16() == 200 {
+                    // Fallback if a lightweight test server ignores Range and returns 200 OK full body
+                    let resp_headers = resp.headers().clone();
+                    let etag = normalize_etag(
+                        resp_headers
+                            .get("etag")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or(""),
+                    );
+                    let declared = resp.content_length();
+                    let mut full = Vec::new();
+                    return match resp.take(MAX_OBJECT_BYTES + 1).read_to_end(&mut full) {
+                        Ok(_) => {
+                            if let Some(expected_len) = declared {
+                                if (full.len() as u64) < expected_len {
+                                    if attempt < max_attempts {
+                                        return RetryDecision::Retry;
+                                    }
+                                    return RetryDecision::Fail(format!(
+                                        "Incomplete 200 GET body: received {} of {} bytes",
+                                        full.len(),
+                                        expected_len
+                                    ));
+                                }
+                            }
+                            let total_len = full.len() as u64;
+                            if start >= total_len {
+                                return RetryDecision::Fail(format!(
+                                    "Range start {start} exceeds object size {total_len}"
+                                ));
+                            }
+                            let slice_end = (end_inclusive.saturating_add(1)).min(total_len) as usize;
+                            let sliced = full[start as usize..slice_end].to_vec();
+                            RetryDecision::Done(RangeObjectResult {
+                                bytes: sliced,
+                                total_object_size: total_len,
+                                etag,
+                            })
+                        }
+                        Err(e) => {
+                            if attempt < max_attempts {
+                                RetryDecision::Retry
+                            } else {
+                                RetryDecision::Fail(format!("Failed reading GET body: {e}"))
+                            }
+                        }
+                    };
+                }
+
+                let err_text = resp.text().unwrap_or_default();
+                if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
+                {
+                    return RetryDecision::Retry;
+                }
+                RetryDecision::Fail(format!(
+                    "S3 GET Range returned status {}: {}",
+                    status, err_text
+                ))
+            },
+        )
+    }
+
+    /// Streams and authenticates a v3 encrypted S3 object directly into `part_file` on Native
+    /// targets with bounded single-chunk (~8 MiB) memory. On transient network retry, rewinds
+    /// and truncates `part_file` to byte 0 before re-streaming.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn stream_v3_object_to_file(
+        &self,
+        bucket: &str,
+        key: &str,
+        expected_size_bytes: u64,
+        master_key: [u8; 32],
+        part_file: &mut std::fs::File,
+    ) -> Result<u64, String> {
+        use std::io::{Seek, SeekFrom};
+
+        let clean_bucket = normalize_bucket_name(bucket);
+        if !clean_bucket.is_empty() {
+            validate_bucket_name(clean_bucket)?;
+        }
+        let clean_key = normalize_object_key(key);
+        let path = object_path(bucket, clean_key);
+        let url = format!("{}{}", self.endpoint, path);
+        let req_timeout = self.download_timeout_for(expected_size_bytes);
+        let key_guard = Zeroizing::new(master_key);
+
+        self.execute_with_retry(
+            "S3 GET stream",
+            4,
+            |_| {
+                let headers = self.sign_request("GET", &path, "", &[], &[], None);
+                self.client
+                    .get(&url)
+                    .headers(headers)
+                    .timeout(req_timeout)
+                    .send()
+            },
+            |attempt, max_attempts, resp| {
+                let status = resp.status();
+                if status.is_success() {
+                    if let Err(e) = part_file
+                        .set_len(0)
+                        .and_then(|()| part_file.seek(SeekFrom::Start(0)).map(|_| ()))
+                    {
+                        return RetryDecision::Fail(format!(
+                            "Failed resetting download part file: {e}"
+                        ));
+                    }
+                    let declared = resp.content_length();
+                    return match crate::api::payload::decrypt_v3_reader_to_writer(
+                        resp,
+                        part_file,
+                        *key_guard,
+                        declared,
+                        Some(&self.cancel_flag),
+                    ) {
+                        Ok(plain_bytes) => RetryDecision::Done(plain_bytes),
+                        Err(e) => {
+                            let retryable_io = (e.starts_with("Stream read failure:")
+                                || e.starts_with("Truncated response stream:"))
+                                && !self.is_cancelled();
+                            if retryable_io && attempt < max_attempts {
+                                RetryDecision::Retry
+                            } else {
+                                RetryDecision::Fail(format!(
+                                    "Failed to decrypt '{clean_key}': {e}"
+                                ))
+                            }
+                        }
+                    };
+                }
+
+                let err_text = resp.text().unwrap_or_default();
+                if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
+                {
+                    return RetryDecision::Retry;
+                }
+                RetryDecision::Fail(format!("S3 GET returned status {}: {}", status, err_text))
             },
         )
     }

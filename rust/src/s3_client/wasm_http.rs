@@ -113,6 +113,9 @@ impl ReqwestClient {
     pub fn put(&self, url: &str) -> RequestBuilder {
         RequestBuilder::new("PUT", url, self.default_timeout, self.connect_timeout)
     }
+    pub fn post(&self, url: &str) -> RequestBuilder {
+        RequestBuilder::new("POST", url, self.default_timeout, self.connect_timeout)
+    }
     pub fn head(&self, url: &str) -> RequestBuilder {
         RequestBuilder::new("HEAD", url, self.default_timeout, self.connect_timeout)
     }

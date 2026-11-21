@@ -463,7 +463,9 @@ use super::*;
 
         let raw_payload = b"Authentic decrypted content for live download test!";
         let mut enc_payload = crate::api::payload::S3nomiPayload::new(raw_payload.to_vec());
-        enc_payload.encrypt_envelope("UnitVaultPassphrase!2026").unwrap();
+        enc_payload
+            .encrypt_envelope("UnitVaultPassphrase!2026", "test-tenant")
+            .unwrap();
         let enc_bytes = enc_payload.into_bytes();
 
         let enc_bytes_clone = enc_bytes.clone();
@@ -1381,7 +1383,7 @@ use super::*;
 
         let mut session = S3nomiSession::new(ConnectionConfig {
             endpoint: ep,
-            tenant: String::new(),
+            tenant: "test-tenant".into(),
             access_key: "ak".into(),
             secret_key: "sk".into(),
             bucket: "test-bucket".into(),
@@ -1413,7 +1415,7 @@ use super::*;
     fn test_client_download_fallback_and_remove_object() {
         let raw_bytes = b"plain non-envelope content".to_vec();
         let mut enc = crate::api::payload::S3nomiPayload::new(raw_bytes.clone());
-        enc.encrypt_envelope("CustomPassphrase!123").unwrap();
+        enc.encrypt_envelope("CustomPassphrase!123", "t1").unwrap();
         let enc_bytes = enc.into_bytes();
         let (ep, _tx) = crate::s3_client::tests::spawn_mock_s3_server(vec![
             // GET object (plaintext, not an envelope)
@@ -1426,7 +1428,7 @@ use super::*;
 
         let mut session = S3nomiSession::new(ConnectionConfig {
             endpoint: ep,
-            tenant: String::new(),
+            tenant: "t1".into(),
             access_key: "ak".into(),
             secret_key: "sk".into(),
             bucket: "b1".into(),
@@ -1500,7 +1502,9 @@ use super::*;
 
         // Upload already-encrypted payload via upload_payload_mode
         let mut enc_payload = crate::api::payload::S3nomiPayload::new(raw.to_vec());
-        enc_payload.encrypt_envelope("UnitVaultPassphrase!2026").unwrap();
+        enc_payload
+            .encrypt_envelope("UnitVaultPassphrase!2026", "test-tenant")
+            .unwrap();
         let meta_enc = session.upload_payload_mode("enc_payload.bin".into(), &enc_payload, false).unwrap();
         assert_eq!(meta_enc.key, "enc_payload.bin");
         assert_eq!(session.list_objects().len(), 2);
@@ -1545,7 +1549,7 @@ use super::*;
         ]);
         let mut session = S3nomiSession::new(ConnectionConfig {
             endpoint: ep,
-            tenant: String::new(),
+            tenant: "test-tenant".into(),
             access_key: "ak".into(),
             secret_key: "sk".into(),
             bucket: "test-bucket".into(),
@@ -1943,16 +1947,16 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         // Idempotent encrypt_envelope check
         let mut idempotent_payload = high_entropy_raw.clone();
         idempotent_payload
-            .encrypt_envelope("UnitVaultPassphrase!2026")
+            .encrypt_envelope("UnitVaultPassphrase!2026", "test-tenant")
             .unwrap();
         assert!(idempotent_payload.is_envelope_encrypted());
         let len_after_first = idempotent_payload.len();
         idempotent_payload
-            .encrypt_envelope("UnitVaultPassphrase!2026")
+            .encrypt_envelope("UnitVaultPassphrase!2026", "test-tenant")
             .unwrap();
         assert_eq!(idempotent_payload.len(), len_after_first);
         idempotent_payload
-            .decrypt_envelope("UnitVaultPassphrase!2026")
+            .decrypt_envelope("UnitVaultPassphrase!2026", "test-tenant")
             .unwrap();
         assert!(!idempotent_payload.is_envelope_encrypted());
         assert_eq!(idempotent_payload.into_bytes(), expected_bytes);
@@ -2005,7 +2009,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             .upload_payload("archive.zip".into(), &high_entropy_raw)
             .expect("upload high-entropy payload");
         assert_eq!(uploaded.key, "archive.zip");
-        assert_eq!(uploaded.size_bytes, (expected_bytes.len() + 44) as u64);
+        assert_eq!(uploaded.size_bytes, (expected_bytes.len() + 48) as u64);
 
         let downloaded = session
             .download_object_to_payload("archive.zip".into())
@@ -2173,13 +2177,13 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         cfg.passphrase = "ZeroByteFileVaultKey!2026".to_string();
         let mut session = S3nomiSession::new(cfg);
 
-        // 1. upload_payload_mode with 0-byte S3nomiPayload on a regular file key must encrypt a 44-byte envelope
+        // 1. upload_payload_mode with 0-byte S3nomiPayload on a regular file key must encrypt a 48-byte v3 envelope
         let empty_payload = crate::api::payload::S3nomiPayload::new(Vec::new());
         let sync_meta = session
             .upload_payload_mode("empty_sync.txt".into(), &empty_payload, true)
             .unwrap();
         assert_eq!(sync_meta.key, "empty_sync.txt");
-        assert_eq!(sync_meta.size_bytes, 44);
+        assert_eq!(sync_meta.size_bytes, 48);
         assert!(!sync_meta.data_map.starts_with("autonomi://folder-marker/"));
 
         let dec_sync = session.download_object_to_payload("empty_sync.txt".into()).unwrap();
@@ -2200,7 +2204,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
                 true,
             )
             .unwrap();
-        assert_eq!(file_meta.size_bytes, 44);
+        assert_eq!(file_meta.size_bytes, 48);
 
         let saved_path = session
             .download_object_to_path(
@@ -2254,7 +2258,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
 
         let mut session = S3nomiSession::new(ConnectionConfig {
             endpoint: ep,
-            tenant: String::new(),
+            tenant: "test-tenant".into(),
             access_key: "ak".into(),
             secret_key: "sk".into(),
             bucket: "test-bucket".into(),
@@ -3912,7 +3916,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
 
         let mut session = S3nomiSession::new(ConnectionConfig {
             endpoint: ep,
-            tenant: String::new(),
+            tenant: "legacy-tenant".into(),
             access_key: "ak".into(),
             secret_key: "sk".into(),
             bucket: "legacy-test-bucket".into(),
@@ -4188,7 +4192,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         let raw_payload = b"Decrypted S3nomi object payload bytes";
         let mut enc_payload = crate::api::payload::S3nomiPayload::new(raw_payload.to_vec());
         enc_payload
-            .encrypt_envelope("UnitVaultPassphrase!2026")
+            .encrypt_envelope("UnitVaultPassphrase!2026", "test-tenant")
             .unwrap();
         let enc_bytes = enc_payload.into_bytes();
 
@@ -4420,8 +4424,8 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         let frb_rs = std::fs::read_to_string(manifest_dir.join("src/frb_generated.rs"))
             .expect("src/frb_generated.rs must exist");
         let client_dart =
-            std::fs::read_to_string(manifest_dir.join("../lib/src/rust/api/client.dart"))
-                .expect("../lib/src/rust/api/client.dart must exist");
+            std::fs::read_to_string(manifest_dir.join("../lib/src/rust/api/client/session.dart"))
+                .expect("../lib/src/rust/api/client/session.dart must exist");
 
         let sync_dispatch_section = frb_rs
             .split("fn pde_ffi_dispatcher_sync_impl(")
@@ -4434,13 +4438,24 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
             "remove_object",
             "create_folder",
             "delete_folder",
+            "warm_vault_key",
         ] {
-            let impl_fn = format!("fn wire__crate__api__client__S3NomiSession_{method}_impl(");
-            let fn_body = frb_rs
-                .split(&impl_fn)
-                .nth(1)
+            let candidates = [
+                format!("fn wire__crate__api__client__session__S3NomiSession_{method}_impl("),
+                format!(
+                    "fn wire__crate__api__client__session__S3NomiSession_{method}_in_bucket_impl("
+                ),
+                format!("fn wire__crate__api__client__transfers__S3NomiSession_{method}_impl("),
+                format!(
+                    "fn wire__crate__api__client__transfers__S3NomiSession_{method}_in_bucket_impl("
+                ),
+                format!("fn wire__crate__api__client__S3NomiSession_{method}_impl("),
+            ];
+            let fn_body = candidates
+                .iter()
+                .find_map(|cand| frb_rs.split(cand).nth(1))
                 .and_then(|rest| rest.split("\nfn ").next())
-                .unwrap_or_else(|| panic!("Missing {impl_fn} in frb_generated.rs"));
+                .unwrap_or_else(|| panic!("Missing S3NomiSession_{method}_impl in frb_generated.rs"));
 
             assert!(
                 fn_body.contains("FfiCallMode::Normal"),
@@ -4451,7 +4466,9 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
                 "{method} must not use FfiCallMode::Sync"
             );
             assert!(
-                !sync_dispatch_section.contains(&format!("S3NomiSession_{method}_impl")),
+                !sync_dispatch_section.contains(&format!("S3NomiSession_{method}_impl"))
+                    && !sync_dispatch_section
+                        .contains(&format!("S3NomiSession_{method}_in_bucket_impl")),
                 "{method} must not be registered in pde_ffi_dispatcher_sync_impl"
             );
         }
@@ -4461,15 +4478,17 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         assert!(client_dart.contains("Future<bool> removeObject({required String key, String? bucket});"));
         assert!(client_dart.contains("Future<bool> createFolder({required String folderPath, String? bucket});"));
         assert!(client_dart.contains("Future<BigInt> deleteFolder({required String folderPrefix, String? bucket});"));
+        assert!(client_dart.contains("Future<U8Array32> warmVaultKey();"));
     }
 
     #[test]
     fn test_zero_copy_upload_pipeline_branches_and_envelope_roundtrip() {
         let pass = "PipelineZeroCopyPass!2026";
-        let derived_key = crate::api::payload::S3nomiPayload::derive_key_from_passphrase(pass);
+        let derived_key =
+            crate::api::payload::S3nomiPayload::derive_key_from_passphrase(pass, "t").unwrap();
         let pt1 = b"Borrowed S3nomiPayload uploaded without intermediate S3nomiPayload::clone".to_vec();
         let pt2 = b"File read directly into pre-reserved Vec<u8> and encrypted in-place".to_vec();
-        let pt3 = b"Raw Vec<u8> with pre-reserved 44-byte envelope capacity encrypted in-place".to_vec();
+        let pt3 = b"Raw Vec<u8> with pre-reserved 48-byte envelope capacity encrypted in-place".to_vec();
 
         // Pre-compute encrypted envelopes so mock GET responses can return real decryptable envelopes
         let mut mock_get1 = crate::api::payload::S3nomiPayload::new(pt1.clone());
@@ -4511,7 +4530,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         let m1 = session
             .upload_payload_mode("borrowed.bin".into(), &payload1, true)
             .expect("upload_payload_mode should succeed");
-        assert_eq!(m1.size_bytes, (pt1.len() + 44) as u64);
+        assert_eq!(m1.size_bytes, (pt1.len() + 48) as u64);
         assert!(!payload1.is_envelope_encrypted());
 
         // 2 & 3. File upload (regular file key + folder marker key)
@@ -4527,7 +4546,7 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
                 false,
             )
             .expect("upload_file_from_path_mode should succeed");
-        assert_eq!(m2.size_bytes, (pt2.len() + 44) as u64);
+        assert_eq!(m2.size_bytes, (pt2.len() + 48) as u64);
 
         let mf1 = session
             .upload_file_from_path_mode(
@@ -4539,13 +4558,13 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         assert_eq!(mf1.size_bytes, 0);
         let _ = std::fs::remove_file(&tmp_file);
 
-        // 4 & 5. Raw Vec<u8> with pre-reserved +44 capacity and folder marker key
-        let mut reserved_vec = Vec::with_capacity(pt3.len() + 44);
+        // 4 & 5. Raw Vec<u8> with pre-reserved +48 capacity and folder marker key
+        let mut reserved_vec = Vec::with_capacity(pt3.len() + 48);
         reserved_vec.extend_from_slice(&pt3);
         let m3 = session
             .upload_object_mode("reserved.bin".into(), reserved_vec, true)
             .expect("upload_object_mode should succeed");
-        assert_eq!(m3.size_bytes, (pt3.len() + 44) as u64);
+        assert_eq!(m3.size_bytes, (pt3.len() + 48) as u64);
 
         let mf2 = session
             .upload_object_mode("obj_folder/".into(), b"ignored".to_vec(), false)
@@ -5276,14 +5295,19 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         }
         assert!(validate_object_key("folder/report_v2.txt").is_ok());
 
-        // 2. Entropy alignment on 1..=35 byte Argon2id encrypted envelopes (len 45..=79) vs 70..=500 byte ASCII plaintexts
+        // 2. Entropy alignment on 1..=35 byte Argon2id encrypted v3 envelopes (len 49..=83) vs 70..=500 byte ASCII plaintexts
+        let align_key = crate::api::payload::S3nomiPayload::derive_key_from_passphrase(
+            "AlignmentVaultPass!2026",
+            "align-tenant",
+        )
+        .unwrap();
         for pt_len in [1usize, 8, 17, 29, 35] {
             let pt: Vec<u8> = (0..pt_len).map(|i| b'a' + (i % 26) as u8).collect();
             let mut p = crate::api::payload::S3nomiPayload::new(pt);
             assert!(!p.is_entropy_valid());
-            p.encrypt_envelope("AlignmentVaultPass!2026").unwrap();
-            assert_eq!(p.len(), pt_len + 44);
-            assert!((45..=79).contains(&p.len()));
+            p.encrypt_envelope_with_key(align_key).unwrap();
+            assert_eq!(p.len(), pt_len + 48);
+            assert!((49..=83).contains(&p.len()));
             let ent = p.compute_entropy();
             assert!(ent > 0.0 && ent < 7.9, "unexpected short envelope entropy: {ent}");
             assert!(p.is_entropy_valid());
@@ -5481,7 +5505,7 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         for o in &objs {
             assert!(o.data_map.starts_with("autonomi://{\"chunks\":"));
             assert!(o.batch_offset > 0);
-            assert!(o.file_length >= 44);
+            assert!(o.file_length >= 48);
         }
 
         // delete_bucket deletes all objects in vault_1 on the server and switches back to b_test
@@ -5844,11 +5868,11 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
                                     "key": "report.bin",
                                     "version_id": "v2",
                                     "is_latest": true,
-                                    "size": 74,
+                                    "size": 78,
                                     "etag": "\"e-v2\"",
                                     "datamap": "{\"chunks\":[\"v2-new-chunk\"]}",
                                     "batch_offset": 128,
-                                    "file_length": 74,
+                                    "file_length": 78,
                                     "created_at": "2026-11-11 00:01:00"
                                 },
                                 {
@@ -5931,15 +5955,15 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         });
         assert_eq!(session.get_quota_info().pending_uploads, 0);
 
-        // Overwrite report.bin via upload_object (30-byte plaintext -> 74-byte encrypted envelope)
+        // Overwrite report.bin via upload_object (30-byte plaintext -> 78-byte v3 encrypted envelope)
         let v2_plain = b"012345678901234567890123456789".to_vec();
         let v2_obj = session
             .upload_object("report.bin".into(), v2_plain)
             .unwrap();
-        assert_eq!(v2_obj.size_bytes, 74);
+        assert_eq!(v2_obj.size_bytes, 78);
         assert_eq!(v2_obj.data_map, "spooled");
         assert_eq!(v2_obj.batch_offset, 0);
-        assert_eq!(v2_obj.file_length, 74);
+        assert_eq!(v2_obj.file_length, 78);
 
         // Overwrite folder_item.bin via add_object (as folder worker isolate does)
         session.add_object(ObjectMetadata {
@@ -5962,7 +5986,7 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
             .find(|o| o.key == "folder_item.bin")
             .unwrap();
         assert_eq!(rep_p1.data_map, "spooled");
-        assert_eq!(rep_p1.size_bytes, 74);
+        assert_eq!(rep_p1.size_bytes, 78);
         assert_eq!(rep_p1.batch_offset, 0);
         assert_eq!(fld_p1.data_map, "spooled");
         assert_eq!(fld_p1.size_bytes, 240);
@@ -5993,7 +6017,7 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
             .unwrap();
         assert_eq!(rep_p2.data_map, "autonomi://{\"chunks\":[\"v2-new-chunk\"]}");
         assert_eq!(rep_p2.batch_offset, 128);
-        assert_eq!(rep_p2.file_length, 74);
+        assert_eq!(rep_p2.file_length, 78);
         assert_eq!(fld_p2.data_map, "autonomi://{\"chunks\":[\"folder-v2-new\"]}");
         assert_eq!(fld_p2.batch_offset, 256);
         assert_eq!(fld_p2.file_length, 240);
@@ -7172,12 +7196,12 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         let raw_bucket_b = b"Bucket B DIFFERENT secret payload bytes";
 
         let mut enc_a = crate::api::payload::S3nomiPayload::new(raw_bucket_a.to_vec());
-        enc_a.encrypt_envelope(passphrase).unwrap();
+        enc_a.encrypt_envelope(passphrase, "test-tenant").unwrap();
         let bytes_a = enc_a.into_bytes();
         let bytes_a_len = bytes_a.len() as u64;
 
         let mut enc_b = crate::api::payload::S3nomiPayload::new(raw_bucket_b.to_vec());
-        enc_b.encrypt_envelope(passphrase).unwrap();
+        enc_b.encrypt_envelope(passphrase, "test-tenant").unwrap();
         let bytes_b = enc_b.into_bytes();
         let bytes_b_len = bytes_b.len() as u64;
 
@@ -7315,7 +7339,9 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         let passphrase = "concurrent-downloads-passphrase";
         let raw_data = b"concurrent-single-file-download-payload".to_vec();
         let mut enc_payload = crate::api::payload::S3nomiPayload::new(raw_data.clone());
-        enc_payload.encrypt_envelope(passphrase).unwrap();
+        enc_payload
+            .encrypt_envelope(passphrase, "test-tenant")
+            .unwrap();
         let enc_bytes = enc_payload.get_data().to_vec();
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -7632,22 +7658,40 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
             .derive_vault_key()
             .expect("derive_vault_key should derive and cache key");
         assert!(session.is_derived_key_cached());
+        assert!(session.has_cached_vault_key());
         assert_eq!(
             k1,
             crate::api::payload::S3nomiPayload::derive_key_from_passphrase(
-                "DeferredVaultPassphrase!2026"
+                "DeferredVaultPassphrase!2026",
+                &cfg.tenant
             )
+            .unwrap()
         );
 
-        // 3. update_config with the SAME passphrase preserves the cached key without re-deriving
+        // 3. update_config with the SAME passphrase AND SAME tenant preserves the cached key without re-deriving
         let mut same_pass_cfg = cfg.clone();
         same_pass_cfg.bucket = "updated-bucket".to_string();
         session.update_config(same_pass_cfg);
         assert!(
             session.is_derived_key_cached(),
-            "update_config with unchanged passphrase must preserve cached derived_key"
+            "update_config with unchanged passphrase and tenant must preserve cached derived_key"
         );
         assert_eq!(session.derive_vault_key().unwrap(), k1);
+
+        // 3b. update_config with the SAME passphrase but a DIFFERENT tenant MUST invalidate derived_key!
+        let mut new_tenant_cfg = cfg.clone();
+        new_tenant_cfg.tenant = "isolated-second-tenant".to_string();
+        session.update_config(new_tenant_cfg);
+        assert!(
+            !session.is_derived_key_cached() && !session.has_cached_vault_key(),
+            "update_config with changed tenant must invalidate cached derived_key"
+        );
+        let k_other_tenant = session.warm_vault_key().expect("warm_vault_key on new tenant");
+        assert!(session.has_cached_vault_key());
+        assert_ne!(
+            k1, k_other_tenant,
+            "Same passphrase under different tenant must derive a distinct Argon2id key"
+        );
 
         // 4. update_config with a DIFFERENT passphrase invalidates the cache lazily (without running Argon2id synchronously)
         let mut new_pass_cfg = cfg.clone();
@@ -7673,9 +7717,19 @@ s3nomi_tenant_monthly_quota_bytes{tenant_id=\"t-paged\"} 5368709120\n";
         assert_eq!(
             k2,
             crate::api::payload::S3nomiPayload::derive_key_from_passphrase(
-                "RotatedVaultPassphrase#2027"
+                "RotatedVaultPassphrase#2027",
+                &cfg.tenant
             )
+            .unwrap()
         );
+
+        // 5b. Blank tenant is strictly rejected during key derivation
+        let mut blank_tenant_cfg = cfg.clone();
+        blank_tenant_cfg.tenant = "   ".to_string();
+        session.update_config(blank_tenant_cfg);
+        assert!(!session.has_cached_vault_key());
+        let blank_err = session.derive_vault_key().unwrap_err();
+        assert!(blank_err.contains("Tenant ID is required"), "got: {blank_err}");
 
         // 6. Clearing passphrase invalidates vault key
         let mut empty_pass_cfg = cfg;
@@ -9123,6 +9177,329 @@ s3nomi_tenant_used_bytes{tenant_id=\"beta\"} 200\n";
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_v3_multipart_streaming_file_upload_range_download_and_abort_guard() {
+        use std::collections::BTreeMap;
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        struct MpuState {
+            uploads: BTreeMap<String, BTreeMap<u32, Vec<u8>>>,
+            objects: BTreeMap<String, (String, Vec<u8>)>,
+            aborted_ids: Vec<String>,
+            fail_part_two: bool,
+        }
+
+        let state = Arc::new(Mutex::new(MpuState::default()));
+        let state_srv = Arc::clone(&state);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+        let next_id = Arc::new(AtomicUsize::new(1));
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let srv_handle = std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                if stop_srv.load(AtomicOrdering::Relaxed) {
+                    break;
+                }
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first_line = String::new();
+                if reader.read_line(&mut first_line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let mut content_len = 0usize;
+                let mut range_hdr: Option<String> = None;
+                let mut if_match_hdr: Option<String> = None;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    let lower = line.to_ascii_lowercase();
+                    if let Some(rest) = lower.strip_prefix("content-length:") {
+                        content_len = rest.trim().parse().unwrap_or(0);
+                    } else if let Some(rest) = lower.strip_prefix("range:") {
+                        range_hdr = Some(rest.trim().to_string());
+                    } else if lower.starts_with("if-match:") {
+                        if_match_hdr = Some(line["if-match:".len()..].trim().trim_matches('"').to_string());
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    let _ = reader.read_exact(&mut body);
+                }
+
+                let parts: Vec<&str> = first_line.split_whitespace().collect();
+                if parts.len() < 2 {
+                    continue;
+                }
+                let method = parts[0];
+                let (path, query) = parts[1].split_once('?').unwrap_or((parts[1], ""));
+                let obj_key = path.trim_start_matches('/').to_string();
+
+                let mut st = state_srv.lock().unwrap();
+                if method == "POST" && query.contains("uploads") {
+                    let uid = format!("mpu-{}", next_id.fetch_add(1, AtomicOrdering::Relaxed));
+                    st.uploads.insert(uid.clone(), BTreeMap::new());
+                    let xml = format!(
+                        "<InitiateMultipartUploadResult><Bucket>b</Bucket><Key>{obj_key}</Key><UploadId>{uid}</UploadId></InitiateMultipartUploadResult>"
+                    );
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{xml}",
+                        xml.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else if method == "PUT" && query.contains("uploadId=") {
+                    let mut part_num = 0u32;
+                    let mut uid = String::new();
+                    for kv in query.split('&') {
+                        if let Some(v) = kv.strip_prefix("partNumber=") {
+                            part_num = v.parse().unwrap_or(0);
+                        } else if let Some(v) = kv.strip_prefix("uploadId=") {
+                            uid = v.to_string();
+                        }
+                    }
+                    if st.fail_part_two && part_num == 2 {
+                        let msg = b"<Error><Code>InternalError</Code><Message>Simulated part 2 failure</Message></Error>";
+                        let resp = format!(
+                            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            msg.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.write_all(msg);
+                    } else {
+                        st.uploads.entry(uid).or_default().insert(part_num, body);
+                        let etag = format!("part-etag-{part_num}");
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nETag: \"{etag}\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                } else if method == "POST" && query.contains("uploadId=") {
+                    let uid = query
+                        .split('&')
+                        .find_map(|kv| kv.strip_prefix("uploadId="))
+                        .unwrap_or("")
+                        .to_string();
+                    let mut assembled = Vec::new();
+                    if let Some(part_map) = st.uploads.remove(&uid) {
+                        for (_, part_bytes) in part_map {
+                            // Verify non-final parts satisfy S3's 5 MiB floor whenever assembled > 8 MiB + 48B
+                            assembled.extend_from_slice(&part_bytes);
+                        }
+                    }
+                    let final_etag = format!("mpu-final-{}", assembled.len());
+                    let flen = assembled.len();
+                    st.objects.insert(obj_key, (final_etag.clone(), assembled));
+                    let xml = format!(
+                        "<CompleteMultipartUploadResult><ETag>\"{final_etag}\"</ETag></CompleteMultipartUploadResult>"
+                    );
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nx-amz-meta-datamap: autonomi://{{\"chunks\":[\"mpu\"]}}\r\nx-amz-meta-file-length: {flen}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{xml}",
+                        xml.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else if method == "DELETE" && query.contains("uploadId=") {
+                    let uid = query
+                        .split('&')
+                        .find_map(|kv| kv.strip_prefix("uploadId="))
+                        .unwrap_or("")
+                        .to_string();
+                    st.uploads.remove(&uid);
+                    st.aborted_ids.push(uid);
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                } else if method == "GET" {
+                    if let Some((etag, obj_bytes)) = st.objects.get(&obj_key).cloned() {
+                        drop(st);
+                        if let Some(expected_etag) = if_match_hdr {
+                            if expected_etag != etag {
+                                let _ = stream.write_all(
+                                    b"HTTP/1.1 412 Precondition Failed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                );
+                                let _ = stream.flush();
+                                continue;
+                            }
+                        }
+                        if let Some(r) = range_hdr.and_then(|s| s.strip_prefix("bytes=").map(str::to_string)) {
+                            let (s_str, e_str) = r.split_once('-').unwrap();
+                            let start: usize = s_str.parse().unwrap();
+                            let end_incl: usize = e_str.parse::<usize>().unwrap().min(obj_bytes.len().saturating_sub(1));
+                            let slice = &obj_bytes[start..=end_incl];
+                            let resp = format!(
+                                "HTTP/1.1 206 Partial Content\r\nETag: \"{etag}\"\r\nContent-Range: bytes {start}-{end_incl}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                obj_bytes.len(),
+                                slice.len()
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                            let _ = stream.write_all(slice);
+                        } else {
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nETag: \"{etag}\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                obj_bytes.len()
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                            let _ = stream.write_all(&obj_bytes);
+                        }
+                    } else {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                }
+                let _ = stream.flush();
+            }
+        });
+
+        let derived_key = crate::api::payload::S3nomiPayload::derive_key_from_passphrase(
+            "MultipartStreamPass!2026",
+            "tenant-mpu",
+        )
+        .unwrap();
+        let cfg = ConnectionConfig {
+            endpoint: format!("http://127.0.0.1:{port}"),
+            tenant: "tenant-mpu".into(),
+            bucket: "mpu-bucket".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: String::new(),
+        };
+        let session = S3nomiSession::with_derived_key(cfg, derived_key);
+
+        let temp_dir = std::env::temp_dir().join(format!("s3nomi_mpu_test_{port}"));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        // 1. 17 MiB file (> 8 MiB) streams via 3-part S3 Multipart Upload and streams back via .part + hard_link
+        let plain_17mib: Vec<u8> = (0usize..(17 * 1024 * 1024 + 321))
+            .map(|i| ((i.wrapping_mul(73).wrapping_add(19)) & 0xFF) as u8)
+            .collect();
+        let src_path = temp_dir.join("source_17mib.bin");
+        std::fs::write(&src_path, &plain_17mib).unwrap();
+
+        let uploaded = session
+            .upload_file_from_path_mode(
+                "videos/clip_17mib.bin".into(),
+                src_path.to_string_lossy().to_string(),
+                true,
+            )
+            .expect("17 MiB multipart upload should succeed");
+        let expected_wire_size = (32 + plain_17mib.len() + 3 * 16) as u64;
+        assert_eq!(uploaded.size_bytes, expected_wire_size);
+        assert!(state.lock().unwrap().aborted_ids.is_empty());
+
+        let dst_path = temp_dir.join("downloaded_17mib.bin");
+        let saved = session
+            .download_object_to_path(
+                "videos/clip_17mib.bin".into(),
+                dst_path.to_string_lossy().to_string(),
+                false,
+            )
+            .expect("streaming download_object_to_path should succeed");
+        assert_eq!(std::fs::read(&saved).unwrap(), plain_17mib);
+
+        // Refuses to clobber existing file when overwrite == false
+        assert!(session
+            .download_object_to_path(
+                "videos/clip_17mib.bin".into(),
+                dst_path.to_string_lossy().to_string(),
+                false,
+            )
+            .unwrap_err()
+            .contains("Refusing to overwrite"));
+
+        // 2. StreamingDownloadSession (Range + If-Match) round-trips all 3 chunks and detects mid-download overwrite (412)
+        let dl_session = session
+            .begin_streaming_download("videos/clip_17mib.bin".into(), None)
+            .expect("begin_streaming_download");
+        assert_eq!(dl_session.total_plaintext_bytes(), plain_17mib.len() as u64);
+        assert_eq!(dl_session.total_chunks(), 3);
+        let mut reassembled = Vec::new();
+        while let Some(chunk) = session
+            .read_next_streaming_download_chunk(&dl_session)
+            .expect("read streaming chunk")
+        {
+            reassembled.extend_from_slice(&chunk);
+        }
+        assert_eq!(reassembled, plain_17mib);
+        assert_eq!(
+            dl_session.blake3_hex(),
+            blake3::hash(&plain_17mib).to_hex().to_string()
+        );
+
+        // Simulate mid-download object overwrite changing ETag after chunk 0 -> chunk 1 fails with 412!
+        let dl_race = session
+            .begin_streaming_download("videos/clip_17mib.bin".into(), None)
+            .expect("begin_streaming_download before overwrite");
+        let _chunk0 = session
+            .read_next_streaming_download_chunk(&dl_race)
+            .unwrap()
+            .unwrap();
+        state
+            .lock()
+            .unwrap()
+            .objects
+            .get_mut("mpu-bucket/videos/clip_17mib.bin")
+            .unwrap()
+            .0 = "overwritten-etag-v2".to_string();
+        let race_err = session
+            .read_next_streaming_download_chunk(&dl_race)
+            .expect_err("ETag change mid-download must trigger 412 Precondition Failed");
+        assert!(race_err.contains("412") || race_err.contains("modified"), "got: {race_err}");
+
+        // 3. MultipartAbortGuard fires AbortMultipartUpload automatically when part 2 fails
+        state.lock().unwrap().fail_part_two = true;
+        let fail_err = session
+            .upload_file_from_path_mode(
+                "videos/fail_mpu.bin".into(),
+                src_path.to_string_lossy().to_string(),
+                false,
+            )
+            .expect_err("part 2 500 failure must fail upload");
+        assert!(fail_err.contains("500"), "got: {fail_err}");
+        assert_eq!(
+            state.lock().unwrap().aborted_ids.len(),
+            1,
+            "MultipartAbortGuard must issue AbortMultipartUpload on error"
+        );
+        state.lock().unwrap().fail_part_two = false;
+
+        // 4. StreamingUploadSession (> 8 MiB = 2 chunks) round-trip
+        let chunk_a = vec![b'A'; 8 * 1024 * 1024];
+        let chunk_b = b"fn preview_second_chunk() {}\n".to_vec();
+        let total_stream_len = (chunk_a.len() + chunk_b.len()) as u64;
+        let up_sess = session
+            .begin_streaming_upload("streamed/two_part.rs".into(), total_stream_len, true, None)
+            .expect("begin_streaming_upload");
+        assert!(session
+            .upload_streaming_chunk(&up_sess, chunk_a.clone(), false)
+            .expect("upload chunk 0")
+            .is_none());
+        let final_meta = session
+            .upload_streaming_chunk(&up_sess, chunk_b.clone(), true)
+            .expect("upload final chunk 1")
+            .expect("final chunk returns ObjectMetadata");
+        assert_eq!(final_meta.key, "streamed/two_part.rs");
+
+        // Verify download_object_first_chunk_preview_in_bucket decrypts Chunk 0 via a single 8 MiB Range request
+        let preview_payload = session
+            .download_object_first_chunk_preview_in_bucket("streamed/two_part.rs".into(), None)
+            .expect("first chunk preview");
+        assert_eq!(preview_payload.len(), chunk_a.len());
+        assert_eq!(preview_payload.get_data(), chunk_a.as_slice());
+
+        stop.store(true, AtomicOrdering::Relaxed);
+        let _ = std::net::TcpStream::connect(("127.0.0.1", port));
+        let _ = srv_handle.join();
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
 

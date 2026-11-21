@@ -4,7 +4,8 @@
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
 import '../frb_generated.dart';
-import 'client.dart';
+import 'client/config.dart';
+import 'client/session.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
@@ -12,6 +13,7 @@ import 'payload.dart';
 
 // These functions are ignored because they are not marked as `pub`: `format_payload_for_drm`, `render_zeroizing_code_to_frame`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `render_drm_viewport_from_s3_object`
 
 DrmPaletteInfo getDrmPaletteInfo({AppColorPreset? preset, bool? isDark}) =>
     RustLib.instance.api.crateApiDrmGetDrmPaletteInfo(
@@ -73,7 +75,7 @@ Future<DrmViewportFrame> renderDrmViewportFromS3Object({
   AppColorPreset? preset,
   bool? isDark,
   String? bucket,
-}) => RustLib.instance.api.crateApiDrmRenderDrmViewportFromS3Object(
+}) => RustLib.instance.api.crateApiDrmRenderDrmViewportFromS3ObjectInBucket(
   session: session,
   objectKey: objectKey,
   tenantId: tenantId,

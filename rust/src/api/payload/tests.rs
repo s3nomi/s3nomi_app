@@ -108,6 +108,10 @@ fn test_decryption_failure_branch() {
 
 #[test]
 fn test_allocation_cap_and_safe_slicing() {
+    let over_64mb = S3nomiPayload::random_bytes(65 * 1024 * 1024);
+    assert!(over_64mb.is_err());
+    assert!(over_64mb.unwrap_err().contains("exceeds maximum"));
+
     let excessive = S3nomiPayload::random_bytes(101 * 1024 * 1024);
     assert!(excessive.is_err());
     assert!(excessive.unwrap_err().contains("exceeds maximum"));
@@ -128,17 +132,20 @@ fn test_passphrase_encryption_and_csprng_nonce() {
     let plaintext = b"Confidential customer records to be stored zero-knowledge on Autonomi via S3nomi";
     let mut payload = S3nomiPayload::new(plaintext.to_vec());
     let passphrase = "CorrectHorseBatteryStaple!2026";
+    let tenant = "test-tenant";
 
-    // Encrypt using key derived from passphrase + fresh CSPRNG nonce
-    let nonce = payload.encrypt_with_passphrase(passphrase).expect("encrypt with passphrase");
+    // Encrypt using key derived from (passphrase, tenant) + fresh CSPRNG nonce
+    let nonce = payload
+        .encrypt_with_passphrase(passphrase, tenant)
+        .expect("encrypt with passphrase");
     assert_eq!(nonce.len(), 12);
     let ciphertext = payload.into_bytes();
     assert_ne!(ciphertext, plaintext);
 
-    // Recreate payload from ciphertext and decrypt with matching passphrase and nonce
+    // Recreate payload from ciphertext and decrypt with matching passphrase, tenant, and nonce
     let mut ciphertext_payload = S3nomiPayload::new(ciphertext);
     ciphertext_payload
-        .decrypt_with_passphrase(passphrase, nonce)
+        .decrypt_with_passphrase(passphrase, tenant, nonce)
         .expect("decrypt with passphrase");
     assert_eq!(ciphertext_payload.into_bytes(), plaintext);
 }
@@ -147,36 +154,55 @@ fn test_passphrase_encryption_and_csprng_nonce() {
 fn test_passphrase_decryption_failure_with_wrong_passphrase() {
     let mut payload = S3nomiPayload::new(b"Top secret vault data".to_vec());
     let nonce = payload
-        .encrypt_with_passphrase("CorrectPassphrase123")
+        .encrypt_with_passphrase("CorrectPassphrase123", "tenant-a")
         .expect("encrypt");
 
-    // Attempt decryption with incorrect passphrase
-    let err = payload.decrypt_with_passphrase("WrongPassphrase456", nonce);
+    // Attempt decryption with incorrect passphrase or incorrect tenant
+    let err = payload.decrypt_with_passphrase("WrongPassphrase456", "tenant-a", nonce);
     assert!(err.is_err());
     assert!(err.unwrap_err().contains("Decryption failure"));
+
+    let wrong_tenant_err = payload.decrypt_with_passphrase("CorrectPassphrase123", "tenant-b", nonce);
+    assert!(wrong_tenant_err.is_err());
+    assert!(wrong_tenant_err.unwrap_err().contains("Decryption failure"));
 }
 
 #[test]
 fn test_derive_key_and_nonce_properties() {
-    let key1 = S3nomiPayload::derive_key_from_passphrase("VaultPassword");
-    let key2 = S3nomiPayload::derive_key_from_passphrase("VaultPassword");
-    let key3 = S3nomiPayload::derive_key_from_passphrase("DifferentPassword");
+    let key1 = S3nomiPayload::derive_key_from_passphrase("VaultPassword", "tenant-1").expect("k1");
+    let key2 = S3nomiPayload::derive_key_from_passphrase("VaultPassword", "tenant-1").expect("k2");
+    let key3 =
+        S3nomiPayload::derive_key_from_passphrase("DifferentPassword", "tenant-1").expect("k3");
+    let key_other_tenant =
+        S3nomiPayload::derive_key_from_passphrase("VaultPassword", "tenant-2").expect("kt2");
     assert_eq!(key1, key2);
     assert_ne!(key1, key3);
+    assert_ne!(
+        key1, key_other_tenant,
+        "Domain-separated tenant salt must isolate Argon2id master keys across tenants"
+    );
 
     let salt1 = S3nomiPayload::generate_salt().expect("salt 1");
     let salt2 = S3nomiPayload::generate_salt().expect("salt 2");
     assert_ne!(salt1, salt2, "CSPRNG salts must be uniquely generated");
 
-    // Same passphrase with different 16-byte salts must produce distinct 32-byte keys via Argon2id
-    let salted_key_1a = S3nomiPayload::derive_key_with_salt("VaultPassword", salt1).expect("k1a");
-    let salted_key_1b = S3nomiPayload::derive_key_with_salt("VaultPassword", salt1).expect("k1b");
-    let salted_key_2 = S3nomiPayload::derive_key_with_salt("VaultPassword", salt2).expect("k2");
-    let salted_key_3 = S3nomiPayload::derive_key_with_salt("DifferentPassword", salt1).expect("k3");
+    // Same passphrase + tenant with different 16-byte object salts must produce distinct 32-byte subkeys
+    let salted_key_1a =
+        S3nomiPayload::derive_key_with_salt("VaultPassword", "tenant-1", salt1).expect("k1a");
+    let salted_key_1b =
+        S3nomiPayload::derive_key_with_salt("VaultPassword", "tenant-1", salt1).expect("k1b");
+    let salted_key_2 =
+        S3nomiPayload::derive_key_with_salt("VaultPassword", "tenant-1", salt2).expect("k2");
+    let salted_key_3 =
+        S3nomiPayload::derive_key_with_salt("DifferentPassword", "tenant-1", salt1).expect("k3");
     assert_eq!(salted_key_1a, salted_key_1b);
-    assert_ne!(salted_key_1a, salted_key_2, "Per-payload random salt must diversify derived keys");
+    assert_ne!(
+        salted_key_1a, salted_key_2,
+        "Per-payload random salt must diversify derived keys"
+    );
     assert_ne!(salted_key_1a, salted_key_3);
-    assert!(S3nomiPayload::derive_key_with_salt("   ", salt1).is_err());
+    assert!(S3nomiPayload::derive_key_with_salt("   ", "tenant-1", salt1).is_err());
+    assert!(S3nomiPayload::derive_key_with_salt("VaultPassword", "   ", salt1).is_err());
 
     let nonce1 = S3nomiPayload::generate_nonce().expect("nonce 1");
     let nonce2 = S3nomiPayload::generate_nonce().expect("nonce 2");
@@ -188,83 +214,116 @@ fn test_envelope_encryption_roundtrip() {
     let plaintext = b"Hello Autonomi zero-knowledge network envelope test!";
     let mut payload = S3nomiPayload::new(plaintext.to_vec());
     let pass = "SecurePassphrase!2026";
+    let tenant = "tenant-envelope-test";
+    let master_key = S3nomiPayload::derive_key_from_passphrase(pass, tenant).expect("master key");
 
-    payload.encrypt_envelope(pass).expect("envelope encryption");
+    payload
+        .encrypt_envelope_with_key(master_key)
+        .expect("envelope encryption");
     assert!(
         payload.is_entropy_valid(),
         "Envelope-encrypted small payload must satisfy entropy requirement: {}",
         payload.compute_entropy()
     );
     let encrypted = payload.into_bytes();
-    // [16-byte salt || 12-byte nonce || ciphertext || 16-byte Poly1305 tag] = plaintext + 44 bytes
-    assert_eq!(encrypted.len(), 16 + 12 + plaintext.len() + 16);
+    // v3 single-chunk layout: [32-byte header || ciphertext || 16-byte Poly1305 tag] = plaintext + 48 bytes
+    assert_eq!(encrypted.len(), ENVELOPE_HEADER_LEN + plaintext.len() + ENVELOPE_TAG_LEN);
+    assert_eq!(encrypted.len(), plaintext.len() + 48);
 
-    // Verify envelope wire layout: [16B salt || 12B nonce || ciphertext || 16B tag]
-    let salt: [u8; 16] = encrypted[..16].try_into().unwrap();
-    let nonce: [u8; 12] = encrypted[16..28].try_into().unwrap();
-    let derived_per_payload_key = S3nomiPayload::derive_key_with_salt(pass, salt).unwrap();
-    let mut manual_ct = S3nomiPayload::new(encrypted[28..].to_vec());
-    manual_ct
-        .decrypt_chacha20(derived_per_payload_key, nonce)
-        .expect("manual ChaCha20-Poly1305 decrypt with Argon2id salted key must succeed");
-    assert_eq!(manual_ct.into_bytes(), plaintext);
+    // Verify v3 32-byte header layout and manual Poly1305 AAD decryption
+    assert_eq!(&encrypted[0..4], &ENVELOPE_MAGIC_V3);
+    assert_eq!(encrypted[4], KDF_PROFILE_ARGON2ID_64MIB);
+    assert_eq!(encrypted[5], DEFAULT_STREAM_CHUNK_SHIFT);
+    assert_eq!(&encrypted[6..8], &[0u8, 0u8]);
+    let header_bytes: [u8; 32] = encrypted[..32].try_into().unwrap();
+    let salt: [u8; 16] = encrypted[8..24].try_into().unwrap();
+    let base_nonce: [u8; 8] = encrypted[24..32].try_into().unwrap();
+    let subkey = S3nomiPayload::derive_payload_key(&master_key, &salt);
+    let nonce_bytes = derive_stream_chunk_nonce(&base_nonce, 0, true).unwrap();
+    let aad = build_stream_chunk_aad(&header_bytes, 0, true);
+    let cipher = ChaCha20Poly1305::new((&subkey).into());
+    let manual_plain = cipher
+        .decrypt(
+            chacha20poly1305::Nonce::from_slice(&nonce_bytes),
+            Payload {
+                msg: &encrypted[32..],
+                aad: &aad,
+            },
+        )
+        .expect("manual ChaCha20-Poly1305 v3 AAD decrypt must succeed");
+    assert_eq!(manual_plain, plaintext);
 
-    // Encrypting identical plaintext with identical passphrase a second time must produce a
-    // distinct 16-byte random salt, distinct 12-byte nonce, distinct Argon2id key, and distinct ciphertext
+    // Encrypting identical plaintext a second time must produce distinct CSPRNG salt, base_nonce, subkey, and ciphertext
     let mut second_payload = S3nomiPayload::new(plaintext.to_vec());
-    second_payload.encrypt_envelope(pass).expect("second envelope encryption");
+    second_payload
+        .encrypt_envelope_with_key(master_key)
+        .expect("second envelope encryption");
     let encrypted2 = second_payload.into_bytes();
-    let salt2: [u8; 16] = encrypted2[..16].try_into().unwrap();
-    let nonce2: [u8; 12] = encrypted2[16..28].try_into().unwrap();
+    let salt2: [u8; 16] = encrypted2[8..24].try_into().unwrap();
+    let base_nonce2: [u8; 8] = encrypted2[24..32].try_into().unwrap();
     assert_ne!(salt, salt2, "Each envelope must have a fresh 16-byte CSPRNG salt");
-    assert_ne!(nonce, nonce2, "Each envelope must have a fresh 12-byte CSPRNG nonce");
-    assert_ne!(
-        derived_per_payload_key,
-        S3nomiPayload::derive_key_with_salt(pass, salt2).unwrap()
-    );
-    assert_ne!(&encrypted[28..], &encrypted2[28..]);
+    assert_ne!(base_nonce, base_nonce2, "Each envelope must have a fresh 8-byte CSPRNG base nonce");
+    assert_ne!(subkey, S3nomiPayload::derive_payload_key(&master_key, &salt2));
+    assert_ne!(&encrypted[32..], &encrypted2[32..]);
 
-    // 0-byte payload envelope encryption and decryption roundtrip
+    // 0-byte payload envelope encryption and decryption roundtrip (48 bytes)
     let mut empty_payload = S3nomiPayload::new(vec![]);
-    empty_payload.encrypt_envelope(pass).expect("empty envelope encryption");
-    assert_eq!(empty_payload.len(), 44);
+    empty_payload
+        .encrypt_envelope_with_key(master_key)
+        .expect("empty envelope encryption");
+    assert_eq!(empty_payload.len(), 48);
     assert!(empty_payload.is_entropy_valid());
-    empty_payload.decrypt_envelope(pass).expect("empty envelope decryption");
+    empty_payload
+        .decrypt_envelope_with_key(master_key)
+        .expect("empty envelope decryption");
     assert!(empty_payload.is_empty());
 
-    // >= 4096-byte payload envelope encryption exercises the direct buffer branch
+    // >= 4096-byte payload envelope encryption
     let mut large_payload = S3nomiPayload::new(vec![b'X'; 4096]);
-    large_payload.encrypt_envelope(pass).expect("large envelope encryption");
-    assert_eq!(large_payload.len(), 4096 + 44);
+    large_payload
+        .encrypt_envelope_with_key(master_key)
+        .expect("large envelope encryption");
+    assert_eq!(large_payload.len(), 4096 + 48);
     assert!(large_payload.is_entropy_valid());
-    large_payload.decrypt_envelope(pass).expect("large envelope decryption");
+    large_payload
+        .decrypt_envelope_with_key(master_key)
+        .expect("large envelope decryption");
     assert_eq!(large_payload.len(), 4096);
 
+    // Full passphrase + tenant encrypt_envelope / decrypt_envelope roundtrip
     let mut dec_payload = S3nomiPayload::new(encrypted.clone());
-    dec_payload.decrypt_envelope(pass).expect("envelope decryption");
+    dec_payload
+        .decrypt_envelope(pass, tenant)
+        .expect("envelope decryption");
     assert_eq!(dec_payload.into_bytes(), plaintext);
 
-    // Wrong passphrase must not corrupt the envelope so a retry with the right passphrase succeeds
+    // Wrong passphrase or wrong tenant must not corrupt the envelope so a retry succeeds
     let mut bad_pass_payload = S3nomiPayload::new(encrypted.clone());
-    assert!(bad_pass_payload.decrypt_envelope("WrongPassphrase").is_err());
+    assert!(bad_pass_payload
+        .decrypt_envelope("WrongPassphrase", tenant)
+        .is_err());
+    assert_eq!(bad_pass_payload.get_data(), encrypted.as_slice());
+    assert!(bad_pass_payload
+        .decrypt_envelope(pass, "wrong-tenant")
+        .is_err());
     assert_eq!(bad_pass_payload.get_data(), encrypted.as_slice());
     bad_pass_payload
-        .decrypt_envelope(pass)
-        .expect("retry envelope decryption after wrong passphrase");
+        .decrypt_envelope(pass, tenant)
+        .expect("retry envelope decryption after wrong passphrase/tenant");
     assert_eq!(bad_pass_payload.into_bytes(), plaintext);
 
-    // Payload too short (< 44 bytes, including legacy 28-byte v1 envelope size) must be rejected
-    // with zero legacy v1 fallback
-    for short_len in [0usize, 3, 28, 43] {
+    // Payload too short (< 48 bytes, including legacy 28B v1 and 44B v2 sizes) must be rejected
+    // with zero legacy fallback
+    for short_len in [0usize, 3, 28, 44, 47] {
         let mut too_short = S3nomiPayload::new(vec![0xAAu8; short_len]);
-        let err = too_short.decrypt_envelope(pass).unwrap_err();
-        assert_eq!(err, "Payload too short for ChaCha20-Poly1305 envelope");
+        let err = too_short.decrypt_envelope(pass, tenant).unwrap_err();
+        assert_eq!(err, "Payload too short for ChaCha20-Poly1305 v3 envelope");
     }
 
-    // Empty or whitespace-only passphrases must be rejected across all passphrase crypto methods
+    // Empty or whitespace-only passphrases and tenants must be rejected across all passphrase crypto methods
     let mut unenc = S3nomiPayload::new(plaintext.to_vec());
-    for empty_pass in ["", "   ", "\t\n"] {
-        let err_enc_env = unenc.encrypt_envelope(empty_pass).unwrap_err();
+    for empty_val in ["", "   ", "\t\n"] {
+        let err_enc_env = unenc.encrypt_envelope(empty_val, tenant).unwrap_err();
         assert_eq!(
             err_enc_env,
             "Vault passphrase is required for zero-knowledge encryption/decryption"
@@ -273,29 +332,43 @@ fn test_envelope_encryption_roundtrip() {
         assert!(!unenc.is_envelope_encrypted());
         assert_eq!(unenc.get_data(), plaintext);
 
-        let err_enc_pass = unenc.encrypt_with_passphrase(empty_pass).unwrap_err();
+        let err_tenant_env = unenc.encrypt_envelope(pass, empty_val).unwrap_err();
+        assert_eq!(
+            err_tenant_env,
+            "Tenant ID is required for domain-separated Argon2id key derivation"
+        );
+
+        let err_enc_pass = unenc.encrypt_with_passphrase(empty_val, tenant).unwrap_err();
         assert_eq!(
             err_enc_pass,
             "Vault passphrase is required for zero-knowledge encryption/decryption"
         );
+        assert!(unenc.encrypt_with_passphrase(pass, empty_val).is_err());
         assert!(!unenc.is_encrypted());
         assert_eq!(unenc.get_data(), plaintext);
 
         let mut env_copy = S3nomiPayload::new(encrypted.clone());
-        let err_dec_env = env_copy.decrypt_envelope(empty_pass).unwrap_err();
+        let err_dec_env = env_copy.decrypt_envelope(empty_val, tenant).unwrap_err();
         assert_eq!(
             err_dec_env,
             "Vault passphrase is required for zero-knowledge encryption/decryption"
         );
+        assert_eq!(
+            env_copy.decrypt_envelope(pass, empty_val).unwrap_err(),
+            "Tenant ID is required for domain-separated Argon2id key derivation"
+        );
         assert_eq!(env_copy.get_data(), encrypted.as_slice());
 
         let err_dec_pass = env_copy
-            .decrypt_with_passphrase(empty_pass, [0u8; 12])
+            .decrypt_with_passphrase(empty_val, tenant, [0u8; 12])
             .unwrap_err();
         assert_eq!(
             err_dec_pass,
             "Vault passphrase is required for zero-knowledge encryption/decryption"
         );
+        assert!(env_copy
+            .decrypt_with_passphrase(pass, empty_val, [0u8; 12])
+            .is_err());
     }
 }
 
@@ -368,10 +441,10 @@ fn test_from_file_and_get_data_branches() {
 #[test]
 fn test_small_encrypted_envelopes_vs_unencrypted_ascii_plaintexts() {
     let pass = "VaultPassphrase!2026";
-    let master_key = S3nomiPayload::derive_key_from_passphrase(pass);
+    let master_key = S3nomiPayload::derive_key_from_passphrase(pass, "tenant-small").unwrap();
 
     // 1. 1..=35 byte plaintexts encrypted via encrypt_envelope_with_key / encrypt_envelope
-    //    (45..=79 bytes with 16-byte Argon2id salt + 12-byte nonce + 16-byte tag) must compute
+    //    (49..=83 bytes with 32-byte v3 header + 16-byte tag) must compute
     //    real Shannon entropy (> 0.0 and < 7.9, without synthetic BLAKE3 XOF inflation)
     //    and pass is_entropy_valid().
     for pt_len in 1..=35usize {
@@ -385,8 +458,8 @@ fn test_small_encrypted_envelopes_vs_unencrypted_ascii_plaintexts() {
         payload.encrypt_envelope_with_key(master_key).expect("encrypt_envelope_with_key");
         assert!(payload.is_encrypted());
         assert!(payload.is_envelope_encrypted());
-        assert_eq!(payload.len(), pt_len + 44);
-        assert!((45..=79).contains(&payload.len()));
+        assert_eq!(payload.len(), pt_len + ENVELOPE_OVERHEAD_LEN);
+        assert!((49..=83).contains(&payload.len()));
         let entropy = payload.compute_entropy();
         let threshold = S3nomiPayload::effective_entropy_threshold(payload.len());
         assert!(
@@ -470,7 +543,8 @@ fn test_magic_headers_size_scaled_thresholds_and_skip_header_boundary() {
 
     // 3. Unencrypted magic headers followed by high-entropy bytes must be rejected until encrypted
     let high_entropy_tail: Vec<u8> = (0..1024usize).map(|i| (i & 0xFF) as u8).collect();
-    let magic_key = S3nomiPayload::derive_key_from_passphrase("MagicEncryptPass!2026");
+    let magic_key =
+        S3nomiPayload::derive_key_from_passphrase("MagicEncryptPass!2026", "tenant-magic").unwrap();
     let magic_prefixes: &[&[u8]] = &[
         b"%PDF-1.7\n",
         b"\xEF\xBB\xBF\n%PDF-1.7\n",
@@ -510,7 +584,8 @@ fn test_magic_headers_size_scaled_thresholds_and_skip_header_boundary() {
 
 #[test]
 fn test_encrypt_and_decrypt_envelope_with_prederived_key() {
-    let key = S3nomiPayload::derive_key_from_passphrase("WorkerIsolateVaultKey!2026");
+    let key = S3nomiPayload::derive_key_from_passphrase("WorkerIsolateVaultKey!2026", "tenant-w")
+        .unwrap();
     let plaintext = b"Secret file uploaded by worker isolate using pre-derived 32-byte key".to_vec();
     let mut payload = S3nomiPayload::new(plaintext.clone());
 
@@ -518,7 +593,7 @@ fn test_encrypt_and_decrypt_envelope_with_prederived_key() {
         .encrypt_envelope_with_key(key)
         .expect("encrypt_envelope_with_key should succeed");
     assert!(payload.is_envelope_encrypted());
-    assert_eq!(payload.len(), plaintext.len() + 44);
+    assert_eq!(payload.len(), plaintext.len() + ENVELOPE_OVERHEAD_LEN);
 
     // Idempotent when already envelope-encrypted
     let encrypted_snapshot = payload.data.clone();
@@ -527,8 +602,9 @@ fn test_encrypt_and_decrypt_envelope_with_prederived_key() {
         .expect("idempotent encrypt_envelope_with_key");
     assert_eq!(payload.data, encrypted_snapshot);
 
-    // Wrong key fails authentication and preserves 16-byte salt + 12-byte nonce prefix
-    let wrong_key = S3nomiPayload::derive_key_from_passphrase("WrongVaultKey!2026");
+    // Wrong key fails authentication and preserves 32-byte v3 header + ciphertext
+    let wrong_key =
+        S3nomiPayload::derive_key_from_passphrase("WrongVaultKey!2026", "tenant-w").unwrap();
     assert!(payload.decrypt_envelope_with_key(wrong_key).is_err());
     assert_eq!(payload.data, encrypted_snapshot);
 
@@ -538,8 +614,8 @@ fn test_encrypt_and_decrypt_envelope_with_prederived_key() {
         .expect("decrypt_envelope_with_key should succeed");
     assert_eq!(payload.into_bytes(), plaintext);
 
-    // Short buffers (< 44 bytes, including 28-byte legacy v1 size) fail cleanly
-    for short_len in [3usize, 28, 43] {
+    // Short buffers (< 48 bytes, including 28-byte v1 and 44-byte v2 sizes) fail cleanly
+    for short_len in [3usize, 28, 44, 47] {
         let mut short = S3nomiPayload::new(vec![1u8; short_len]);
         assert!(short.decrypt_envelope_with_key(key).is_err());
     }
@@ -547,7 +623,8 @@ fn test_encrypt_and_decrypt_envelope_with_prederived_key() {
 
 #[test]
 fn test_single_allocation_in_place_envelope_and_zero_copy_bytes_pipeline() {
-    let key = S3nomiPayload::derive_key_from_passphrase("ZeroCopyPipelineKey!2026");
+    let key =
+        S3nomiPayload::derive_key_from_passphrase("ZeroCopyPipelineKey!2026", "tenant-zc").unwrap();
     let plaintext: Vec<u8> = (0..8192usize)
         .map(|i| ((i.wrapping_mul(37).wrapping_add(13)) & 0xFF) as u8)
         .collect();
@@ -621,7 +698,7 @@ fn test_single_allocation_in_place_envelope_and_zero_copy_bytes_pipeline() {
     let mut verify_borrowed = S3nomiPayload::new(borrowed_bytes.to_vec());
     let decrypt_ptr = verify_borrowed.get_data().as_ptr();
     // Wrong key fails authentication in-place without reallocating or mutating the buffer
-    let wrong_key = S3nomiPayload::derive_key_from_passphrase("WrongKey!2026");
+    let wrong_key = S3nomiPayload::derive_key_from_passphrase("WrongKey!2026", "tenant-zc").unwrap();
     assert!(verify_borrowed.decrypt_envelope_with_key(wrong_key).is_err());
     assert_eq!(verify_borrowed.get_data().as_ptr(), decrypt_ptr);
     assert_eq!(verify_borrowed.get_data(), &borrowed_bytes[..]);
@@ -659,8 +736,10 @@ fn test_single_allocation_in_place_envelope_and_zero_copy_bytes_pipeline() {
 
 #[test]
 fn test_derive_payload_key_and_entropy_reuse() {
-    let master1 = S3nomiPayload::derive_key_from_passphrase("MasterPass-Alpha!2026");
-    let master2 = S3nomiPayload::derive_key_from_passphrase("MasterPass-Beta!2026");
+    let master1 =
+        S3nomiPayload::derive_key_from_passphrase("MasterPass-Alpha!2026", "tenant-prf").unwrap();
+    let master2 =
+        S3nomiPayload::derive_key_from_passphrase("MasterPass-Beta!2026", "tenant-prf").unwrap();
     let salt1 = [0x11u8; 16];
     let salt2 = [0x22u8; 16];
 
@@ -674,7 +753,7 @@ fn test_derive_payload_key_and_entropy_reuse() {
     assert_ne!(sub1, sub_diff_salt);
     assert_ne!(sub1, sub_diff_master);
     assert_eq!(
-        S3nomiPayload::derive_key_with_salt("MasterPass-Alpha!2026", salt1).unwrap(),
+        S3nomiPayload::derive_key_with_salt("MasterPass-Alpha!2026", "tenant-prf", salt1).unwrap(),
         sub1
     );
 
@@ -944,4 +1023,188 @@ fn test_blake3_zeroize_feature_clears_keyed_hasher_and_hash_output() {
     let k2 = S3nomiPayload::derive_payload_key(&master_key, &salt);
     assert_eq!(k1, k2);
     assert_ne!(k1, [0u8; 32]);
+}
+
+#[test]
+fn test_v3_per_tenant_argon2id_salt_isolation_and_header_aad_tamper_rejection() {
+    // 1. Domain-separated tenant salt trims whitespace, rejects blank strings, and isolates tenants
+    let salt_a = S3nomiPayload::derive_tenant_master_salt("tenant-alpha").unwrap();
+    let salt_a_trimmed = S3nomiPayload::derive_tenant_master_salt("  tenant-alpha \n").unwrap();
+    let salt_b = S3nomiPayload::derive_tenant_master_salt("tenant-beta").unwrap();
+    assert_eq!(salt_a, salt_a_trimmed);
+    assert_ne!(salt_a, salt_b);
+    for blank in ["", "   ", "\t\r\n"] {
+        assert!(S3nomiPayload::derive_tenant_master_salt(blank).is_err());
+    }
+
+    // 2. Every byte of the 32-byte EnvelopeHeaderV3 is authenticated via Poly1305 AAD + parser checks
+    let master_key = [0x3Cu8; 32];
+    let plaintext = b"Authenticated v3 header AAD test payload".to_vec();
+    let mut p = S3nomiPayload::new(plaintext.clone());
+    p.encrypt_envelope_with_key(master_key).unwrap();
+    let valid_wire = p.into_bytes();
+    assert_eq!(valid_wire.len(), plaintext.len() + ENVELOPE_OVERHEAD_LEN);
+
+    for byte_idx in 0..ENVELOPE_HEADER_LEN {
+        let mut mutated = valid_wire.clone();
+        mutated[byte_idx] ^= 0x01;
+        let snapshot = mutated.clone();
+        let mut candidate = S3nomiPayload::new(mutated);
+        let err = candidate
+            .decrypt_envelope_with_key(master_key)
+            .expect_err(&format!("mutating header byte {byte_idx} must fail decryption"));
+        assert!(!err.is_empty());
+        assert_eq!(
+            candidate.get_data(),
+            snapshot.as_slice(),
+            "failed decryption must leave payload buffer intact"
+        );
+    }
+
+    // 3. Legacy v2-shaped unversioned ciphertext (>= 48 bytes without b"S3N\x03") is strictly rejected
+    let mut fake_v2 = vec![0x77u8; 64];
+    fake_v2[0..4].copy_from_slice(b"V2OLD"[..4].try_into().unwrap());
+    let mut legacy_payload = S3nomiPayload::new(fake_v2);
+    let legacy_err = legacy_payload.decrypt_envelope_with_key(master_key).unwrap_err();
+    assert!(legacy_err.contains("expected S3N\\x03 v3 magic"), "got: {legacy_err}");
+}
+
+#[test]
+fn test_v3_stream_encryptor_decryptor_reader_layout_and_tamper_resistance() {
+    let master_key = [0x91u8; 32];
+
+    // 1. Test StreamEncryptorV3 + StreamDecryptorV3 + V3WireLayout + decrypt_v3_reader_to_writer
+    //    across 0B, exact 1-chunk (64 KiB), exact 2-chunk (128 KiB), and 3-chunk non-multiple (150 KiB)
+    let shift = MIN_STREAM_CHUNK_SHIFT; // 16 => 64 KiB frames
+    let chunk_size = 1usize << (shift as usize);
+    for plain_len in [0usize, 1, chunk_size, chunk_size * 2, chunk_size * 2 + 18_928] {
+        let plaintext: Vec<u8> = (0..plain_len)
+            .map(|i| ((i.wrapping_mul(131).wrapping_add(17)) & 0xFF) as u8)
+            .collect();
+
+        let mut enc = StreamEncryptorV3::new(master_key, shift).expect("init encryptor");
+        let mut wire = Vec::new();
+        if plaintext.is_empty() {
+            wire.extend_from_slice(&enc.encrypt_chunk(&[], true).expect("encrypt 0B final"));
+        } else {
+            let num_chunks = plaintext.len().div_ceil(chunk_size);
+            for (idx, slice) in plaintext.chunks(chunk_size).enumerate() {
+                let is_final = idx + 1 == num_chunks;
+                wire.extend_from_slice(&enc.encrypt_chunk(slice, is_final).expect("encrypt chunk"));
+            }
+        }
+        assert!(enc.is_finished());
+        assert!(enc.encrypt_chunk(b"extra", true).is_err());
+
+        // Verify V3WireLayout math
+        let header = EnvelopeHeaderV3::decode(&wire).expect("decode header");
+        let layout = V3WireLayout::compute(header, wire.len() as u64).expect("compute layout");
+        assert_eq!(layout.total_plaintext_len, plain_len as u64);
+
+        // Verify decrypt_first_chunk_preview works using ONLY chunk 0's byte range
+        let (start0, end0) = layout.chunk_wire_range(0).unwrap();
+        assert_eq!(start0, 0);
+        let preview = S3nomiPayload::decrypt_first_chunk_preview(
+            &wire[..end0 as usize],
+            wire.len() as u64,
+            master_key,
+        )
+        .expect("decrypt_first_chunk_preview");
+        assert_eq!(preview.get_data(), &plaintext[..plain_len.min(chunk_size)]);
+
+        // Verify streaming reader -> writer decryption
+        let mut streamed_out = Vec::new();
+        let written = decrypt_v3_reader_to_writer(
+            std::io::Cursor::new(&wire),
+            &mut streamed_out,
+            master_key,
+            Some(wire.len() as u64),
+            None,
+        )
+        .expect("decrypt_v3_reader_to_writer");
+        assert_eq!(written, plain_len as u64);
+        assert_eq!(streamed_out, plaintext);
+
+        // Verify S3nomiPayload::decrypt_envelope_with_key also handles arbitrary chunk_shift streams
+        let mut in_mem = S3nomiPayload::new(wire);
+        in_mem
+            .decrypt_envelope_with_key(master_key)
+            .expect("in-memory multi-chunk decrypt");
+        assert_eq!(in_mem.into_bytes(), plaintext);
+    }
+
+    // 2. Anti-truncation, anti-reordering, and anti-append on a 3-chunk stream
+    let plain_3 = vec![0x42u8; chunk_size * 2 + 500];
+    let mut enc3 = StreamEncryptorV3::new(master_key, shift).unwrap();
+    let frame0 = enc3.encrypt_chunk(&plain_3[..chunk_size], false).unwrap();
+    let frame1 = enc3
+        .encrypt_chunk(&plain_3[chunk_size..chunk_size * 2], false)
+        .unwrap();
+    let frame2 = enc3.encrypt_chunk(&plain_3[chunk_size * 2..], true).unwrap();
+
+    // 2a. Truncated after non-final frame1 (missing final frame2 with is_final == 1) -> MUST FAIL
+    let mut truncated_wire = Vec::new();
+    truncated_wire.extend_from_slice(&frame0);
+    truncated_wire.extend_from_slice(&frame1);
+    let mut sink = Vec::new();
+    assert!(
+        decrypt_v3_reader_to_writer(
+            std::io::Cursor::new(&truncated_wire),
+            &mut sink,
+            master_key,
+            None,
+            None,
+        )
+        .is_err(),
+        "Truncated stream missing is_final == 1 frame must fail authentication"
+    );
+
+    // 2b. Reordered frames (frame0 || frame2 || frame1) -> MUST FAIL
+    let mut reordered_wire = Vec::new();
+    reordered_wire.extend_from_slice(&frame0);
+    reordered_wire.extend_from_slice(&frame2);
+    reordered_wire.extend_from_slice(&frame1);
+    sink.clear();
+    assert!(
+        decrypt_v3_reader_to_writer(
+            std::io::Cursor::new(&reordered_wire),
+            &mut sink,
+            master_key,
+            None,
+            None,
+        )
+        .is_err(),
+        "Reordered STREAM chunks must fail authentication"
+    );
+
+    // 2c. Appended trailing bytes after final frame2 -> MUST FAIL
+    let mut appended_wire = Vec::new();
+    appended_wire.extend_from_slice(&frame0);
+    appended_wire.extend_from_slice(&frame1);
+    appended_wire.extend_from_slice(&frame2);
+    appended_wire.extend_from_slice(&frame1);
+    sink.clear();
+    assert!(
+        decrypt_v3_reader_to_writer(
+            std::io::Cursor::new(&appended_wire),
+            &mut sink,
+            master_key,
+            None,
+            None,
+        )
+        .is_err(),
+        "Appended bytes after is_final == 1 frame must fail authentication"
+    );
+
+    // 3. Default 8 MiB chunk_shift = 23 multi-chunk (> 8 MiB) round-trip
+    let multi_8mib_len = STREAM_CHUNK_PLAIN_LEN + 4096;
+    let multi_8mib_plain: Vec<u8> = (0..multi_8mib_len).map(|i| (i & 0xFF) as u8).collect();
+    let mut big_payload = S3nomiPayload::new(multi_8mib_plain.clone());
+    big_payload.encrypt_envelope_with_key(master_key).unwrap();
+    assert_eq!(
+        big_payload.len(),
+        ENVELOPE_HEADER_LEN + multi_8mib_len + 2 * ENVELOPE_TAG_LEN
+    );
+    big_payload.decrypt_envelope_with_key(master_key).unwrap();
+    assert_eq!(big_payload.into_bytes(), multi_8mib_plain);
 }

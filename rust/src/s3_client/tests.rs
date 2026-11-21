@@ -1842,3 +1842,91 @@ fn test_manifest_and_list_objects_page_404_disambiguation_and_reserved_bucket_re
     }
 }
 
+#[test]
+fn test_multipart_xml_parsers_content_range_and_http_range_if_match() {
+    // 1. InitiateMultipartUploadResult XML parser
+    let init_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+        <Bucket>vault-b</Bucket>
+        <Key>big.bin</Key>
+        <UploadId>upload-id-xyz-987</UploadId>
+    </InitiateMultipartUploadResult>"#;
+    assert_eq!(
+        parse_initiate_multipart_upload_xml(init_xml).unwrap(),
+        "upload-id-xyz-987"
+    );
+    assert!(parse_initiate_multipart_upload_xml("<InitiateMultipartUploadResult/>").is_err());
+    assert!(parse_initiate_multipart_upload_xml("<WrongRoot><UploadId>x</UploadId></WrongRoot>").is_err());
+
+    // 2. CompleteMultipartUpload XML formatter & parser (including HTTP 200 <Error> rejection)
+    let req_xml = format_complete_multipart_upload_xml(&[
+        (1, "etag-part-1".to_string()),
+        (2, "\"etag-part-2\"".to_string()),
+    ]);
+    assert!(req_xml.contains("<Part><PartNumber>1</PartNumber><ETag>\"etag-part-1\"</ETag></Part>"));
+    assert!(req_xml.contains("<Part><PartNumber>2</PartNumber><ETag>\"etag-part-2\"</ETag></Part>"));
+
+    let comp_ok = r#"<CompleteMultipartUploadResult><Bucket>b</Bucket><Key>k</Key><ETag>"final-mpu-etag"</ETag></CompleteMultipartUploadResult>"#;
+    assert_eq!(
+        parse_complete_multipart_upload_xml(comp_ok).unwrap(),
+        "final-mpu-etag"
+    );
+    let comp_200_err =
+        r#"<Error><Code>InternalError</Code><Message>Part assembly failed</Message></Error>"#;
+    let err_msg = parse_complete_multipart_upload_xml(comp_200_err).unwrap_err();
+    assert!(err_msg.contains("InternalError"), "got: {err_msg}");
+
+    // 3. Content-Range total size parser
+    assert_eq!(parse_content_range_total("bytes 0-8388655/25165904"), Some(25_165_904));
+    assert_eq!(parse_content_range_total("bytes 0-47/*"), None);
+    assert_eq!(parse_content_range_total("invalid"), None);
+
+    // 4. S3HttpClient::get_object_range (206 Partial Content, 412 If-Match mismatch, 200 OK fallback)
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv = std::thread::spawn(move || {
+        for step in 0..3 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+            match step {
+                0 => {
+                    assert!(req.contains("range: bytes=0-3\r\n"), "req: {req}");
+                    let resp = "HTTP/1.1 206 Partial Content\r\nETag: \"v1-etag\"\r\nContent-Range: bytes 0-3/10\r\nContent-Length: 4\r\nConnection: close\r\n\r\nABCD";
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+                1 => {
+                    assert!(req.contains("if-match: \"v1-etag\"\r\n"), "req: {req}");
+                    let resp = "HTTP/1.1 412 Precondition Failed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+                _ => {
+                    let resp = "HTTP/1.1 200 OK\r\nETag: \"v2-etag\"\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123456789";
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }
+            let _ = stream.flush();
+        }
+    });
+
+    let client = S3HttpClient::new(format!("http://127.0.0.1:{port}"), "ak".into(), "sk".into());
+    let r0 = client.get_object_range("b1", "obj.bin", 0, 3, None).unwrap();
+    assert_eq!(r0.bytes, b"ABCD");
+    assert_eq!(r0.total_object_size, 10);
+    assert_eq!(r0.etag, "v1-etag");
+
+    let r412 = client
+        .get_object_range("b1", "obj.bin", 4, 9, Some("v1-etag"))
+        .unwrap_err();
+    assert!(r412.contains("412") || r412.contains("modified"), "got: {r412}");
+
+    let r200 = client.get_object_range("b1", "obj.bin", 2, 5, None).unwrap();
+    assert_eq!(r200.bytes, b"2345");
+    assert_eq!(r200.total_object_size, 10);
+    assert_eq!(r200.etag, "v2-etag");
+    srv.join().unwrap();
+}
+
+

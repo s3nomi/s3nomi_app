@@ -514,3 +514,283 @@ pub fn parse_list_buckets_xml(xml: &str) -> Result<Vec<String>, String> {
 
     Ok(buckets)
 }
+
+fn escape_xml_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Builds the `<CompleteMultipartUpload>` XML request body sorting parts strictly by `part_number`.
+pub fn format_complete_multipart_upload_xml(parts: &[(i32, String)]) -> String {
+    let mut sorted = parts.to_vec();
+    sorted.sort_by_key(|(pn, _)| *pn);
+    let mut xml = String::with_capacity(64 + sorted.len() * 96);
+    xml.push_str("<CompleteMultipartUpload>");
+    for (part_number, etag) in sorted {
+        let quoted_etag = if etag.starts_with('"') && etag.ends_with('"') {
+            etag
+        } else {
+            format!("\"{}\"", etag.trim_matches('"'))
+        };
+        xml.push_str("<Part><PartNumber>");
+        xml.push_str(&part_number.to_string());
+        xml.push_str("</PartNumber><ETag>");
+        xml.push_str(&escape_xml_text(&quoted_etag));
+        xml.push_str("</ETag></Part>");
+    }
+    xml.push_str("</CompleteMultipartUpload>");
+    xml
+}
+
+/// Parses `<InitiateMultipartUploadResult>` XML returning the non-empty `<UploadId>`.
+pub fn parse_initiate_multipart_upload_xml(xml: &str) -> Result<String, String> {
+    use quick_xml::events::Event;
+    use quick_xml::Reader;
+
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(false);
+
+    let mut root_seen = false;
+    let mut root_closed = false;
+    let mut root_depth = 0usize;
+    let mut in_upload_id = false;
+    let mut upload_id = String::new();
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let local = e.local_name();
+                let name = local.as_ref();
+                if root_depth == 0 {
+                    if root_closed {
+                        return Err(
+                            "Invalid InitiateMultipartUpload XML: unexpected element after closing root"
+                                .to_string(),
+                        );
+                    }
+                    if name != "InitiateMultipartUploadResult" {
+                        return Err(format!(
+                            "Invalid InitiateMultipartUpload XML: expected <InitiateMultipartUploadResult>, found <{name}>"
+                        ));
+                    }
+                    root_seen = true;
+                    root_depth = 1;
+                } else if root_depth == 1 {
+                    root_depth = 2;
+                    if name == "UploadId" {
+                        in_upload_id = true;
+                        upload_id.clear();
+                    } else {
+                        in_upload_id = false;
+                    }
+                } else {
+                    root_depth += 1;
+                    in_upload_id = false;
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                let local = e.local_name();
+                let name = local.as_ref();
+                if root_depth == 0 {
+                    return Err(format!(
+                        "Invalid InitiateMultipartUpload XML: empty root <{name}/> missing <UploadId>"
+                    ));
+                } else if root_depth == 1 && name == "UploadId" {
+                    upload_id.clear();
+                }
+            }
+            Ok(Event::Text(t)) => {
+                if root_depth == 0 {
+                    if !t.xml10_content().trim().is_empty() {
+                        return Err(
+                            "Invalid InitiateMultipartUpload XML: unexpected text outside root"
+                                .to_string(),
+                        );
+                    }
+                } else if in_upload_id && root_depth == 2 {
+                    upload_id.push_str(&t.xml10_content());
+                }
+            }
+            Ok(Event::CData(c)) => {
+                if root_depth == 0 {
+                    return Err(
+                        "Invalid InitiateMultipartUpload XML: unexpected CDATA outside root"
+                            .to_string(),
+                    );
+                } else if in_upload_id && root_depth == 2 {
+                    upload_id.push_str(&c);
+                }
+            }
+            Ok(Event::GeneralRef(r)) => {
+                if root_depth == 0 {
+                    return Err(
+                        "Invalid InitiateMultipartUpload XML: unexpected entity outside root"
+                            .to_string(),
+                    );
+                } else if in_upload_id && root_depth == 2 {
+                    append_xml_general_ref(&mut upload_id, &r);
+                }
+            }
+            Ok(Event::End(_)) => {
+                if root_depth == 1 {
+                    root_depth = 0;
+                    root_closed = true;
+                    in_upload_id = false;
+                } else if root_depth == 2 {
+                    root_depth = 1;
+                    in_upload_id = false;
+                } else {
+                    root_depth = root_depth.saturating_sub(1);
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(format!("Invalid InitiateMultipartUpload XML: {e}")),
+            _ => {}
+        }
+    }
+
+    if !root_seen || !root_closed || root_depth != 0 {
+        return Err(
+            "Invalid InitiateMultipartUpload XML: missing or unclosed <InitiateMultipartUploadResult>"
+                .to_string(),
+        );
+    }
+    let clean = upload_id.trim();
+    if clean.is_empty() {
+        return Err("Invalid InitiateMultipartUpload XML: missing <UploadId>".to_string());
+    }
+    Ok(clean.to_string())
+}
+
+/// Parses `<CompleteMultipartUploadResult>` XML returning the normalized `<ETag>`
+/// (and rejecting S3 `<Error>` bodies returned on HTTP 200).
+pub fn parse_complete_multipart_upload_xml(xml: &str) -> Result<String, String> {
+    use quick_xml::events::Event;
+    use quick_xml::Reader;
+
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(false);
+
+    let mut root_seen = false;
+    let mut root_closed = false;
+    let mut root_depth = 0usize;
+    let mut in_etag = false;
+    let mut etag = String::new();
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let local = e.local_name();
+                let name = local.as_ref();
+                if root_depth == 0 {
+                    if root_closed {
+                        return Err(
+                            "Invalid CompleteMultipartUpload XML: unexpected element after closing root"
+                                .to_string(),
+                        );
+                    }
+                    if name == "Error" {
+                        return Err(format!(
+                            "S3 CompleteMultipartUpload returned in-body error: {}",
+                            xml.trim()
+                        ));
+                    }
+                    if name != "CompleteMultipartUploadResult" {
+                        return Err(format!(
+                            "Invalid CompleteMultipartUpload XML: expected <CompleteMultipartUploadResult>, found <{name}>"
+                        ));
+                    }
+                    root_seen = true;
+                    root_depth = 1;
+                } else if root_depth == 1 {
+                    root_depth = 2;
+                    if name == "ETag" {
+                        in_etag = true;
+                        etag.clear();
+                    } else {
+                        in_etag = false;
+                    }
+                } else {
+                    root_depth += 1;
+                    in_etag = false;
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                let local = e.local_name();
+                let name = local.as_ref();
+                if root_depth == 0 {
+                    if name != "CompleteMultipartUploadResult" {
+                        return Err(format!(
+                            "Invalid CompleteMultipartUpload XML: expected <CompleteMultipartUploadResult>, found <{name}/>"
+                        ));
+                    }
+                    root_seen = true;
+                    root_closed = true;
+                }
+            }
+            Ok(Event::Text(t)) => {
+                if root_depth == 0 {
+                    if !t.xml10_content().trim().is_empty() {
+                        return Err(
+                            "Invalid CompleteMultipartUpload XML: unexpected text outside root"
+                                .to_string(),
+                        );
+                    }
+                } else if in_etag && root_depth == 2 {
+                    etag.push_str(&t.xml10_content());
+                }
+            }
+            Ok(Event::CData(c)) => {
+                if root_depth == 0 {
+                    return Err(
+                        "Invalid CompleteMultipartUpload XML: unexpected CDATA outside root"
+                            .to_string(),
+                    );
+                } else if in_etag && root_depth == 2 {
+                    etag.push_str(&c);
+                }
+            }
+            Ok(Event::GeneralRef(r)) => {
+                if root_depth == 0 {
+                    return Err(
+                        "Invalid CompleteMultipartUpload XML: unexpected entity outside root"
+                            .to_string(),
+                    );
+                } else if in_etag && root_depth == 2 {
+                    append_xml_general_ref(&mut etag, &r);
+                }
+            }
+            Ok(Event::End(_)) => {
+                if root_depth == 1 {
+                    root_depth = 0;
+                    root_closed = true;
+                    in_etag = false;
+                } else if root_depth == 2 {
+                    root_depth = 1;
+                    in_etag = false;
+                } else {
+                    root_depth = root_depth.saturating_sub(1);
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(format!("Invalid CompleteMultipartUpload XML: {e}")),
+            _ => {}
+        }
+    }
+
+    if !root_seen || !root_closed || root_depth != 0 {
+        return Err(
+            "Invalid CompleteMultipartUpload XML: missing or unclosed <CompleteMultipartUploadResult>"
+                .to_string(),
+        );
+    }
+    Ok(normalize_etag(&etag))
+}

@@ -38,6 +38,7 @@ impl std::fmt::Debug for GatewayListSource {
 
 /// Streams the bucket listing to Dart one page at a time instead of buffering the
 /// whole catalog in Rust. Errors surface as a stream error so the caller can skip pruning.
+#[flutter_rust_bridge::frb(ignore, name = "_rust_stream_gateway_objects")]
 pub fn stream_gateway_objects(
     source: GatewayListSource,
     sink: crate::frb_generated::StreamSink<Vec<ObjectMetadata>>,
@@ -46,7 +47,7 @@ pub fn stream_gateway_objects(
 }
 
 /// Streams the bucket listing (optionally filtered by `prefix`) to Dart one page at a time.
-#[flutter_rust_bridge::frb(ignore)]
+#[flutter_rust_bridge::frb(name = "streamGatewayObjects")]
 pub fn stream_gateway_objects_with_prefix(
     source: GatewayListSource,
     prefix: Option<String>,
@@ -314,6 +315,22 @@ pub(super) fn trigger_wasm_browser_download(payload_bytes: &[u8], target_path: &
     let u8_array = js_sys::Uint8Array::new_with_length(payload_bytes.len() as u32);
     u8_array.copy_from(payload_bytes);
 
+    // Invoke optional `@visibleForTesting` Chrome download observer hook when installed
+    // (`globalThis.__s3nomiTestDownloadHook(targetPath, chunkIndex, chunkBytes, isComplete, totalBytes, blake3Hex)`).
+    if let Ok(hook_val) = js_sys::Reflect::get(&global, &JsValue::from_str("__s3nomiTestDownloadHook")) {
+        if let Ok(hook_fn) = hook_val.dyn_into::<js_sys::Function>() {
+            let blake3_hex = blake3::hash(payload_bytes).to_hex().to_string();
+            let args = js_sys::Array::new();
+            args.push(&JsValue::from_str(target_path));
+            args.push(&JsValue::from_f64(0.0));
+            args.push(&u8_array);
+            args.push(&JsValue::from_bool(true));
+            args.push(&JsValue::from_f64(payload_bytes.len() as f64));
+            args.push(&JsValue::from_str(&blake3_hex));
+            let _ = js_sys::Reflect::apply(&hook_fn, &global, &args);
+        }
+    }
+
     let parts = js_sys::Array::new();
     parts.push(&u8_array);
 
@@ -420,7 +437,126 @@ pub(super) fn trigger_wasm_browser_download(payload_bytes: &[u8], target_path: &
 }
 
 
+struct MultipartAbortGuard<'a> {
+    http_client: &'a S3HttpClient,
+    bucket: &'a str,
+    key: &'a str,
+    upload_id: &'a str,
+    active: bool,
+}
+
+impl<'a> MultipartAbortGuard<'a> {
+    fn new(
+        http_client: &'a S3HttpClient,
+        bucket: &'a str,
+        key: &'a str,
+        upload_id: &'a str,
+    ) -> Self {
+        Self {
+            http_client,
+            bucket,
+            key,
+            upload_id,
+            active: true,
+        }
+    }
+
+    fn defuse(&mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for MultipartAbortGuard<'_> {
+    fn drop(&mut self) {
+        if self.active && !self.upload_id.is_empty() {
+            let _ = self
+                .http_client
+                .abort_multipart_upload(self.bucket, self.key, self.upload_id);
+        }
+    }
+}
+
+struct StreamingUploadInner {
+    http_client: S3HttpClient,
+    target_bucket: String,
+    clean_key: String,
+    is_sync: bool,
+    upload_id: Option<String>,
+    encryptor: crate::api::payload::StreamEncryptorV3,
+    completed_parts: Vec<(i32, String)>,
+    total_wire_bytes: u64,
+    finished_or_aborted: bool,
+}
+
+impl Drop for StreamingUploadInner {
+    fn drop(&mut self) {
+        if !self.finished_or_aborted {
+            if let Some(ref uid) = self.upload_id {
+                let _ = self.http_client.abort_multipart_upload(
+                    &self.target_bucket,
+                    &self.clean_key,
+                    uid,
+                );
+            }
+            self.finished_or_aborted = true;
+        }
+    }
+}
+
+/// Opaque handle for chunked streaming AEAD + S3 Multipart uploads (e.g. Web `Blob.slice` uploads).
+/// Automatically fires `AbortMultipartUpload` on drop if not finalized.
+#[flutter_rust_bridge::frb(opaque)]
+pub struct StreamingUploadSession {
+    inner: std::sync::Mutex<StreamingUploadInner>,
+}
+
+struct StreamingDownloadInner {
+    http_client: S3HttpClient,
+    target_bucket: String,
+    clean_key: String,
+    etag: String,
+    layout: crate::api::payload::V3WireLayout,
+    decryptor: crate::api::payload::StreamDecryptorV3,
+    buffered_first_chunk: Option<Zeroizing<Vec<u8>>>,
+    yielded_chunks: u32,
+    hasher: blake3::Hasher,
+}
+
+impl Drop for StreamingDownloadInner {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.hasher.zeroize();
+    }
+}
+
+/// Opaque handle for chunked Range (`If-Match`) streaming AEAD downloads with ~8 MiB peak memory.
+#[flutter_rust_bridge::frb(opaque)]
+pub struct StreamingDownloadSession {
+    inner: std::sync::Mutex<StreamingDownloadInner>,
+    total_plaintext_bytes: u64,
+    total_chunks: u32,
+}
+
+impl StreamingDownloadSession {
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn total_plaintext_bytes(&self) -> u64 {
+        self.total_plaintext_bytes
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn total_chunks(&self) -> u32 {
+        self.total_chunks
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn blake3_hex(&self) -> String {
+        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        guard.hasher.finalize().to_hex().to_string()
+    }
+}
+
 impl S3nomiSession {
+    #[flutter_rust_bridge::frb(ignore, name = "_rust_upload_payload")]
     pub fn upload_payload(
         &self,
         key: String,
@@ -429,7 +565,7 @@ impl S3nomiSession {
         self.upload_payload_in_bucket(key, payload, None)
     }
 
-    #[flutter_rust_bridge::frb(ignore)]
+    #[flutter_rust_bridge::frb(name = "upload_payload")]
     pub fn upload_payload_in_bucket(
         &self,
         key: String,
@@ -440,6 +576,7 @@ impl S3nomiSession {
         self.upload_payload_mode_in_bucket(key, payload, is_sync, bucket)
     }
 
+    #[flutter_rust_bridge::frb(ignore, name = "_rust_upload_payload_mode")]
     pub fn upload_payload_mode(
         &self,
         key: String,
@@ -449,7 +586,7 @@ impl S3nomiSession {
         self.upload_payload_mode_in_bucket(key, payload, is_sync, None)
     }
 
-    #[flutter_rust_bridge::frb(ignore)]
+    #[flutter_rust_bridge::frb(name = "upload_payload_mode")]
     pub fn upload_payload_mode_in_bucket(
         &self,
         key: String,
@@ -469,6 +606,7 @@ impl S3nomiSession {
         self.upload_payload_internal(clean_key, encrypted_bytes, is_sync, bucket)
     }
 
+    #[flutter_rust_bridge::frb(ignore, name = "_rust_upload_file_from_path")]
     pub fn upload_file_from_path(
         &self,
         key: String,
@@ -477,7 +615,7 @@ impl S3nomiSession {
         self.upload_file_from_path_in_bucket(key, file_path, None)
     }
 
-    #[flutter_rust_bridge::frb(ignore)]
+    #[flutter_rust_bridge::frb(name = "upload_file_from_path")]
     pub fn upload_file_from_path_in_bucket(
         &self,
         key: String,
@@ -488,6 +626,7 @@ impl S3nomiSession {
         self.upload_file_from_path_mode_in_bucket(key, file_path, is_sync, bucket)
     }
 
+    #[flutter_rust_bridge::frb(ignore, name = "_rust_upload_file_from_path_mode")]
     pub fn upload_file_from_path_mode(
         &self,
         key: String,
@@ -497,7 +636,7 @@ impl S3nomiSession {
         self.upload_file_from_path_mode_in_bucket(key, file_path, is_sync, None)
     }
 
-    #[flutter_rust_bridge::frb(ignore)]
+    #[flutter_rust_bridge::frb(name = "upload_file_from_path_mode")]
     pub fn upload_file_from_path_mode_in_bucket(
         &self,
         key: String,
@@ -506,16 +645,531 @@ impl S3nomiSession {
         bucket: Option<String>,
     ) -> Result<ObjectMetadata, String> {
         let clean_key = validate_and_normalize_object_key(&key)?;
-        let payload = crate::api::payload::S3nomiPayload::from_file(&file_path)?;
-        let encrypted_bytes = if clean_key.ends_with('/') {
-            bytes::Bytes::new()
-        } else {
+        if clean_key.ends_with('/') {
+            let _ = crate::api::payload::S3nomiPayload::from_file(&file_path)?;
+            return self.upload_payload_internal(clean_key, bytes::Bytes::new(), is_sync, bucket);
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            let payload = crate::api::payload::S3nomiPayload::from_file(&file_path)?;
             let derived_key = Zeroizing::new(self.derive_vault_key()?);
-            payload.into_envelope_bytes_with_key(*derived_key)?
-        };
-        self.upload_payload_internal(clean_key, encrypted_bytes, is_sync, bucket)
+            let encrypted_bytes = payload.into_envelope_bytes_with_key(*derived_key)?;
+            return self.upload_payload_internal(clean_key, encrypted_bytes, is_sync, bucket);
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use std::io::Read;
+            use crate::api::payload::{
+                StreamEncryptorV3, S3nomiPayload, DEFAULT_STREAM_CHUNK_SHIFT,
+                ENVELOPE_OVERHEAD_LEN, MAX_STREAM_UPLOAD_BYTES, STREAM_CHUNK_PLAIN_LEN,
+            };
+
+            let (mut file, file_len) =
+                S3nomiPayload::open_verified_regular_file(&file_path, MAX_STREAM_UPLOAD_BYTES)?;
+            let derived_key = Zeroizing::new(self.derive_vault_key()?);
+
+            if file_len <= STREAM_CHUNK_PLAIN_LEN as u64 {
+                let cap = (file_len as usize).saturating_add(ENVELOPE_OVERHEAD_LEN);
+                let mut raw = Vec::with_capacity(cap);
+                (&mut file)
+                    .take((STREAM_CHUNK_PLAIN_LEN as u64) + 1)
+                    .read_to_end(&mut raw)
+                    .map_err(|e| format!("Failed to read file {file_path}: {e}"))?;
+                if raw.len() <= STREAM_CHUNK_PLAIN_LEN {
+                    let payload = S3nomiPayload::new(raw);
+                    let encrypted_bytes = payload.into_envelope_bytes_with_key(*derived_key)?;
+                    return self
+                        .upload_payload_internal(clean_key, encrypted_bytes, is_sync, bucket);
+                }
+                // File grew past 8 MiB concurrently: fall through to streaming multipart after rewind
+                use std::io::{Seek, SeekFrom};
+                file.seek(SeekFrom::Start(0))
+                    .map_err(|e| format!("Failed to seek {file_path}: {e}"))?;
+            }
+
+            let (http_client, target_bucket) = {
+                let inner = self.read_inner();
+                let http_client = inner.require_http_client()?;
+                let target_bucket = inner.resolve_target_bucket(bucket);
+                if !target_bucket.is_empty() {
+                    validate_bucket_name(&target_bucket)?;
+                }
+                (http_client, target_bucket)
+            };
+
+            let upload_id = http_client.create_multipart_upload(&target_bucket, &clean_key)?;
+            let mut abort_guard =
+                MultipartAbortGuard::new(&http_client, &target_bucket, &clean_key, &upload_id);
+            let mut encryptor = StreamEncryptorV3::new(*derived_key, DEFAULT_STREAM_CHUNK_SHIFT)?;
+            let mut plain_buf: Zeroizing<Vec<u8>> =
+                Zeroizing::new(vec![0u8; STREAM_CHUNK_PLAIN_LEN]);
+            let mut parts: Vec<(i32, String)> = Vec::new();
+            let mut total_wire_bytes: u64 = 0;
+            let mut carry_byte: Option<u8> = None;
+
+            loop {
+                if http_client.is_cancelled() {
+                    return Err("Transfer cancelled".to_string());
+                }
+                plain_buf.resize(STREAM_CHUNK_PLAIN_LEN, 0);
+                let mut filled = 0usize;
+                if let Some(b) = carry_byte.take() {
+                    plain_buf[0] = b;
+                    filled = 1;
+                }
+                while filled < STREAM_CHUNK_PLAIN_LEN {
+                    match file.read(&mut plain_buf[filled..]) {
+                        Ok(0) => break,
+                        Ok(n) => filled += n,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(format!("Failed reading {file_path}: {e}")),
+                    }
+                }
+                plain_buf.truncate(filled);
+
+                // 1-byte EOF lookahead so exact 8 MiB multiples mark the final 8 MiB chunk `is_final = true`
+                let mut lookahead = [0u8; 1];
+                let peek_n = loop {
+                    match file.read(&mut lookahead) {
+                        Ok(n) => break n,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(format!("Failed reading {file_path}: {e}")),
+                    }
+                };
+                let is_final = if peek_n == 0 {
+                    true
+                } else {
+                    carry_byte = Some(lookahead[0]);
+                    false
+                };
+
+                let part_number = (encryptor.next_chunk_index() as i32)
+                    .checked_add(1)
+                    .ok_or_else(|| "Multipart part number overflow".to_string())?;
+                if part_number > crate::api::payload::MAX_STREAM_PARTS as i32 {
+                    return Err(format!(
+                        "File exceeds maximum S3 Multipart Upload limit of {} parts",
+                        crate::api::payload::MAX_STREAM_PARTS
+                    ));
+                }
+
+                let enc_frame = encryptor.encrypt_chunk(&plain_buf, is_final)?;
+                plain_buf.zeroize();
+                total_wire_bytes = total_wire_bytes.saturating_add(enc_frame.len() as u64);
+                let etag = http_client.upload_part(
+                    &target_bucket,
+                    &clean_key,
+                    &upload_id,
+                    part_number,
+                    bytes::Bytes::from(enc_frame),
+                )?;
+                parts.push((part_number, etag));
+
+                if is_final {
+                    break;
+                }
+            }
+
+            // If file shrunk concurrently to <= 1 part during read, abort multipart and single-PUT if 1 part
+            if parts.len() == 1 {
+                // Single-part CompleteMultipartUpload is valid on S3/s3nomi (`part_rows.len() == 1` skips 5 MiB check!)
+            }
+
+            let res = http_client.complete_multipart_upload(
+                &target_bucket,
+                &clean_key,
+                &upload_id,
+                &parts,
+                is_sync,
+                total_wire_bytes,
+            )?;
+            abort_guard.defuse();
+            drop(abort_guard);
+            Ok(self.record_uploaded_object_metadata(target_bucket, clean_key, total_wire_bytes, res))
+        }
     }
 
+    /// Starts a chunked streaming AEAD upload session (used on Web with `Blob.slice` to upload
+    /// multi-GB files without materializing the whole file in JS or WASM memory).
+    pub fn begin_streaming_upload(
+        &self,
+        key: String,
+        total_plaintext_bytes: u64,
+        is_sync: bool,
+        bucket: Option<String>,
+    ) -> Result<StreamingUploadSession, String> {
+        use crate::api::payload::{
+            StreamEncryptorV3, DEFAULT_STREAM_CHUNK_SHIFT, MAX_STREAM_UPLOAD_BYTES,
+            STREAM_CHUNK_PLAIN_LEN,
+        };
+
+        let clean_key = validate_and_normalize_object_key(&key)?;
+        if clean_key.ends_with('/') {
+            return Err("Folder markers should be created with createFolder".to_string());
+        }
+        if total_plaintext_bytes > MAX_STREAM_UPLOAD_BYTES {
+            return Err(format!(
+                "File size ({} MB) exceeds maximum supported streaming upload size ({} MB)",
+                total_plaintext_bytes / (1024 * 1024),
+                MAX_STREAM_UPLOAD_BYTES / (1024 * 1024)
+            ));
+        }
+
+        let derived_key = Zeroizing::new(self.derive_vault_key()?);
+        let (http_client, target_bucket) = {
+            let inner = self.read_inner();
+            let http_client = inner.require_http_client()?;
+            let target_bucket = inner.resolve_target_bucket(bucket);
+            if !target_bucket.is_empty() {
+                validate_bucket_name(&target_bucket)?;
+            }
+            (http_client, target_bucket)
+        };
+
+        let encryptor = StreamEncryptorV3::new(*derived_key, DEFAULT_STREAM_CHUNK_SHIFT)?;
+        let upload_id = if total_plaintext_bytes > STREAM_CHUNK_PLAIN_LEN as u64 {
+            Some(http_client.create_multipart_upload(&target_bucket, &clean_key)?)
+        } else {
+            None
+        };
+
+        Ok(StreamingUploadSession {
+            inner: std::sync::Mutex::new(StreamingUploadInner {
+                http_client,
+                target_bucket,
+                clean_key,
+                is_sync,
+                upload_id,
+                encryptor,
+                completed_parts: Vec::new(),
+                total_wire_bytes: 0,
+                finished_or_aborted: false,
+            }),
+        })
+    }
+
+    /// Encrypts and uploads the next `<= 8 MiB` plaintext chunk for `upload`.
+    /// Returns `Ok(Some(ObjectMetadata))` when `is_final == true`, or `Ok(None)` for intermediate parts.
+    pub fn upload_streaming_chunk(
+        &self,
+        upload: &StreamingUploadSession,
+        mut plaintext_chunk: Vec<u8>,
+        is_final: bool,
+    ) -> Result<Option<ObjectMetadata>, String> {
+        use zeroize::Zeroize;
+
+        let mut guard = upload.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.finished_or_aborted {
+            plaintext_chunk.zeroize();
+            return Err("Streaming upload session is already finalized or aborted".to_string());
+        }
+        if guard.http_client.is_cancelled() {
+            plaintext_chunk.zeroize();
+            if let Some(ref uid) = guard.upload_id {
+                let _ = guard.http_client.abort_multipart_upload(
+                    &guard.target_bucket,
+                    &guard.clean_key,
+                    uid,
+                );
+            }
+            guard.finished_or_aborted = true;
+            return Err("Transfer cancelled".to_string());
+        }
+
+        let part_number = (guard.encryptor.next_chunk_index() as i32) + 1;
+        let enc_res = guard.encryptor.encrypt_chunk(&plaintext_chunk, is_final);
+        plaintext_chunk.zeroize();
+        let enc_frame = match enc_res {
+            Ok(f) => f,
+            Err(e) => {
+                if let Some(ref uid) = guard.upload_id {
+                    let _ = guard.http_client.abort_multipart_upload(
+                        &guard.target_bucket,
+                        &guard.clean_key,
+                        uid,
+                    );
+                }
+                guard.finished_or_aborted = true;
+                return Err(e);
+            }
+        };
+        guard.total_wire_bytes = guard.total_wire_bytes.saturating_add(enc_frame.len() as u64);
+
+        if guard.upload_id.is_none() {
+            if !is_final {
+                // Caller passed more than 1 chunk despite `total_plaintext_bytes <= 8 MiB`: promote to Multipart!
+                let uid = guard
+                    .http_client
+                    .create_multipart_upload(&guard.target_bucket, &guard.clean_key)?;
+                guard.upload_id = Some(uid);
+            } else {
+                let target_bucket = guard.target_bucket.clone();
+                let clean_key = guard.clean_key.clone();
+                let is_sync = guard.is_sync;
+                let total_wire = guard.total_wire_bytes;
+                let res = guard.http_client.put_object_advanced(
+                    &target_bucket,
+                    &clean_key,
+                    bytes::Bytes::from(enc_frame),
+                    is_sync,
+                );
+                guard.finished_or_aborted = true;
+                let put_res = res?;
+                drop(guard);
+                return Ok(Some(self.record_uploaded_object_metadata(
+                    target_bucket,
+                    clean_key,
+                    total_wire,
+                    put_res,
+                )));
+            }
+        }
+
+        let uid = guard.upload_id.clone().unwrap_or_default();
+        let etag = match guard.http_client.upload_part(
+            &guard.target_bucket,
+            &guard.clean_key,
+            &uid,
+            part_number,
+            bytes::Bytes::from(enc_frame),
+        ) {
+            Ok(t) => t,
+            Err(e) => {
+                let _ = guard.http_client.abort_multipart_upload(
+                    &guard.target_bucket,
+                    &guard.clean_key,
+                    &uid,
+                );
+                guard.finished_or_aborted = true;
+                return Err(e);
+            }
+        };
+        guard.completed_parts.push((part_number, etag));
+
+        if !is_final {
+            return Ok(None);
+        }
+
+        let target_bucket = guard.target_bucket.clone();
+        let clean_key = guard.clean_key.clone();
+        let is_sync = guard.is_sync;
+        let total_wire = guard.total_wire_bytes;
+        let parts = guard.completed_parts.clone();
+        let complete_res = guard.http_client.complete_multipart_upload(
+            &target_bucket,
+            &clean_key,
+            &uid,
+            &parts,
+            is_sync,
+            total_wire,
+        );
+        if complete_res.is_err() {
+            let _ = guard
+                .http_client
+                .abort_multipart_upload(&target_bucket, &clean_key, &uid);
+        }
+        guard.finished_or_aborted = true;
+        let put_res = complete_res?;
+        drop(guard);
+        Ok(Some(self.record_uploaded_object_metadata(
+            target_bucket,
+            clean_key,
+            total_wire,
+            put_res,
+        )))
+    }
+
+    /// Explicitly aborts an in-flight `StreamingUploadSession` and removes gateway `.part` files.
+    pub fn abort_streaming_upload(&self, upload: &StreamingUploadSession) -> Result<(), String> {
+        let mut guard = upload.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.finished_or_aborted {
+            return Ok(());
+        }
+        guard.finished_or_aborted = true;
+        if let Some(ref uid) = guard.upload_id {
+            guard
+                .http_client
+                .abort_multipart_upload(&guard.target_bucket, &guard.clean_key, uid)?;
+        }
+        Ok(())
+    }
+
+    /// Begins a chunked Range (`If-Match`) streaming download, fetching and authenticating Chunk 0
+    /// immediately so passphrase or corruption errors fail before opening a local output stream.
+    pub fn begin_streaming_download(
+        &self,
+        key: String,
+        bucket: Option<String>,
+    ) -> Result<StreamingDownloadSession, String> {
+        use crate::api::payload::{
+            EnvelopeHeaderV3, StreamDecryptorV3, V3WireLayout, ENVELOPE_HEADER_LEN,
+            STREAM_FRAME_WIRE_LEN,
+        };
+
+        let trimmed_key = normalize_object_key(&key);
+        if is_empty_or_slash_only_key(trimmed_key) {
+            return Err("Object key cannot be empty".to_string());
+        }
+        if trimmed_key.ends_with('/') {
+            return Err("Cannot download a folder marker as a single file".to_string());
+        }
+
+        let (http_client, target_bucket) = {
+            let inner = self.read_inner();
+            let target_bucket = inner.resolve_target_bucket(bucket);
+            if inner.http_client.is_configured() && !inner.has_vault_key_configured() {
+                return Err(
+                    "Vault passphrase is required for zero-knowledge encryption/decryption"
+                        .to_string(),
+                );
+            }
+            let http_client = inner.require_http_client()?;
+            if target_bucket.trim().is_empty() {
+                return Err("Target bucket cannot be empty".to_string());
+            }
+            (http_client, target_bucket)
+        };
+        let derived_key = Zeroizing::new(self.derive_vault_key()?);
+
+        let chunk0_max_end = ((ENVELOPE_HEADER_LEN + STREAM_FRAME_WIRE_LEN) as u64) - 1;
+        let first_range = http_client.get_object_range(
+            &target_bucket,
+            trimmed_key,
+            0,
+            chunk0_max_end,
+            None,
+        )?;
+        if first_range.bytes.len() < ENVELOPE_HEADER_LEN {
+            return Err(format!(
+                "Failed to decrypt '{trimmed_key}': Payload too short for ChaCha20-Poly1305 v3 envelope"
+            ));
+        }
+
+        let header = EnvelopeHeaderV3::decode(&first_range.bytes[..ENVELOPE_HEADER_LEN])
+            .map_err(|e| format!("Failed to decrypt '{trimmed_key}': {e}"))?;
+        let layout = V3WireLayout::compute(header, first_range.total_object_size)
+            .map_err(|e| format!("Failed to decrypt '{trimmed_key}': {e}"))?;
+        let (_, expected_end0) = layout.chunk_wire_range(0)?;
+
+        // If header configured a larger `chunk_shift` (e.g. 24 = 16 MiB) than our initial 8 MiB probe,
+        // fetch the exact remainder of chunk 0 using `If-Match`.
+        let mut raw_chunk0 = first_range.bytes;
+        if (raw_chunk0.len() as u64) < expected_end0 {
+            let extra = http_client.get_object_range(
+                &target_bucket,
+                trimmed_key,
+                raw_chunk0.len() as u64,
+                expected_end0 - 1,
+                if first_range.etag.is_empty() {
+                    None
+                } else {
+                    Some(first_range.etag.as_str())
+                },
+            )?;
+            raw_chunk0.extend_from_slice(&extra.bytes);
+        } else if (raw_chunk0.len() as u64) > expected_end0 {
+            raw_chunk0.truncate(expected_end0 as usize);
+        }
+        if (raw_chunk0.len() as u64) != expected_end0 {
+            return Err(format!(
+                "Failed to decrypt '{trimmed_key}': truncated chunk 0 ({} of {expected_end0} bytes)",
+                raw_chunk0.len()
+            ));
+        }
+
+        let mut decryptor =
+            StreamDecryptorV3::from_header_bytes(*derived_key, &raw_chunk0[..ENVELOPE_HEADER_LEN])
+                .map_err(|e| format!("Failed to decrypt '{trimmed_key}': {e}"))?;
+        let is_final = layout.total_chunks == 1;
+        let mut frame0 = Zeroizing::new(raw_chunk0[ENVELOPE_HEADER_LEN..].to_vec());
+        decryptor
+            .decrypt_chunk_in_place(&mut frame0, is_final)
+            .map_err(|e| format!("Failed to decrypt '{trimmed_key}': {e}"))?;
+
+        Ok(StreamingDownloadSession {
+            total_plaintext_bytes: layout.total_plaintext_len,
+            total_chunks: layout.total_chunks,
+            inner: std::sync::Mutex::new(StreamingDownloadInner {
+                http_client,
+                target_bucket,
+                clean_key: trimmed_key.to_string(),
+                etag: first_range.etag,
+                layout,
+                decryptor,
+                buffered_first_chunk: Some(frame0),
+                yielded_chunks: 0,
+                hasher: blake3::Hasher::new(),
+            }),
+        })
+    }
+
+    /// Reads, authenticates, and decrypts the next chunk (`<= 8 MiB`) from an active
+    /// `StreamingDownloadSession`, returning `Ok(None)` after the final authenticated frame.
+    pub fn read_next_streaming_download_chunk(
+        &self,
+        download: &StreamingDownloadSession,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let mut guard = download.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.http_client.is_cancelled() {
+            return Err("Transfer cancelled".to_string());
+        }
+        if guard.yielded_chunks >= guard.layout.total_chunks {
+            if !guard.decryptor.is_finished() {
+                return Err(
+                    "Decryption failure: stream ended without authenticated final frame"
+                        .to_string(),
+                );
+            }
+            return Ok(None);
+        }
+
+        if guard.yielded_chunks == 0 {
+            if let Some(mut first) = guard.buffered_first_chunk.take() {
+                guard.hasher.update(&first);
+                guard.yielded_chunks = 1;
+                return Ok(Some(std::mem::take(&mut *first)));
+            }
+        }
+
+        let idx = guard.yielded_chunks;
+        let (start, end_excl) = guard.layout.chunk_wire_range(idx)?;
+        let if_match = if guard.etag.is_empty() {
+            None
+        } else {
+            Some(guard.etag.as_str())
+        };
+        let range_res = guard.http_client.get_object_range(
+            &guard.target_bucket,
+            &guard.clean_key,
+            start,
+            end_excl - 1,
+            if_match,
+        )?;
+        let expected_len = (end_excl - start) as usize;
+        if range_res.bytes.len() != expected_len {
+            return Err(format!(
+                "Failed to decrypt '{}': incomplete Range frame {} ({} of {expected_len} bytes)",
+                guard.clean_key,
+                idx,
+                range_res.bytes.len()
+            ));
+        }
+
+        let is_final = idx + 1 == guard.layout.total_chunks;
+        let mut frame = Zeroizing::new(range_res.bytes);
+        let clean_key_copy = guard.clean_key.clone();
+        guard
+            .decryptor
+            .decrypt_chunk_in_place(&mut frame, is_final)
+            .map_err(|e| format!("Failed to decrypt '{clean_key_copy}': {e}"))?;
+        guard.hasher.update(&frame);
+        guard.yielded_chunks = idx + 1;
+        Ok(Some(std::mem::take(&mut *frame)))
+    }
+
+    #[flutter_rust_bridge::frb(ignore, name = "_rust_upload_object")]
     pub fn upload_object(
         &self,
         key: String,
@@ -524,7 +1178,7 @@ impl S3nomiSession {
         self.upload_object_in_bucket(key, raw_bytes, None)
     }
 
-    #[flutter_rust_bridge::frb(ignore)]
+    #[flutter_rust_bridge::frb(name = "upload_object")]
     pub fn upload_object_in_bucket(
         &self,
         key: String,
@@ -535,6 +1189,7 @@ impl S3nomiSession {
         self.upload_object_mode_in_bucket(key, raw_bytes, is_sync, bucket)
     }
 
+    #[flutter_rust_bridge::frb(ignore, name = "_rust_upload_object_mode")]
     pub fn upload_object_mode(
         &self,
         key: String,
@@ -544,7 +1199,7 @@ impl S3nomiSession {
         self.upload_object_mode_in_bucket(key, raw_bytes, is_sync, None)
     }
 
-    #[flutter_rust_bridge::frb(ignore)]
+    #[flutter_rust_bridge::frb(name = "upload_object_mode")]
     pub fn upload_object_mode_in_bucket(
         &self,
         key: String,
@@ -563,6 +1218,7 @@ impl S3nomiSession {
         self.upload_payload_internal(clean_key, encrypted_bytes, is_sync, bucket)
     }
 
+    #[flutter_rust_bridge::frb(ignore, name = "_rust_upload_object_sync")]
     pub fn upload_object_sync(
         &self,
         key: String,
@@ -571,7 +1227,7 @@ impl S3nomiSession {
         self.upload_object_sync_in_bucket(key, raw_bytes, None)
     }
 
-    #[flutter_rust_bridge::frb(ignore)]
+    #[flutter_rust_bridge::frb(name = "upload_object_sync")]
     pub fn upload_object_sync_in_bucket(
         &self,
         key: String,
@@ -605,11 +1261,12 @@ impl S3nomiSession {
 
     /// Network phase: HEADs every object lacking a real datamap. Takes `&self` so
     /// flutter_rust_bridge only holds a shared read lock during the HTTP calls.
+    #[flutter_rust_bridge::frb(ignore, name = "_rust_fetch_pending_datamaps")]
     pub fn fetch_pending_datamaps(&self) -> Vec<ObjectMetadata> {
         self.fetch_pending_datamaps_in_bucket(None)
     }
 
-    #[flutter_rust_bridge::frb(ignore)]
+    #[flutter_rust_bridge::frb(name = "fetch_pending_datamaps")]
     pub fn fetch_pending_datamaps_in_bucket(
         &self,
         bucket: Option<String>,
@@ -920,12 +1577,12 @@ impl S3nomiSession {
 
     /// Local-state phase; fast, so the write lock is held briefly.
     /// Returns the number of objects updated.
-    #[flutter_rust_bridge::frb(sync)]
+    #[flutter_rust_bridge::frb(ignore, name = "_rust_apply_datamap_updates")]
     pub fn apply_datamap_updates(&self, updates: Vec<ObjectMetadata>) -> usize {
         self.apply_datamap_updates_in_bucket(updates, None)
     }
 
-    #[flutter_rust_bridge::frb(ignore)]
+    #[flutter_rust_bridge::frb(sync, name = "apply_datamap_updates")]
     pub fn apply_datamap_updates_in_bucket(
         &self,
         updates: Vec<ObjectMetadata>,
@@ -1003,29 +1660,13 @@ impl S3nomiSession {
         updated_count
     }
 
-    pub(super) fn upload_payload_internal(
+    pub(super) fn record_uploaded_object_metadata(
         &self,
+        target_bucket: String,
         clean_key: String,
-        encrypted_bytes: bytes::Bytes,
-        is_sync: bool,
-        bucket: Option<String>,
-    ) -> Result<ObjectMetadata, String> {
-        let payload_len = encrypted_bytes.len() as u64;
-        let (http_client, target_bucket) = {
-            let inner = self.read_inner();
-            let http_client = inner.require_http_client()?;
-            let target_bucket = inner.resolve_target_bucket(bucket);
-            if !target_bucket.is_empty() {
-                validate_bucket_name(&target_bucket)?;
-            }
-            (http_client, target_bucket)
-        };
-        let res = http_client.put_object_advanced(
-            &target_bucket,
-            &clean_key,
-            encrypted_bytes,
-            is_sync,
-        )?;
+        payload_len: u64,
+        res: crate::s3_client::PutObjectResult,
+    ) -> ObjectMetadata {
         let data_map = committed_or_spooled_datamap(&res.data_map);
         let batch_offset = res.batch_offset;
         let file_length = res.file_length;
@@ -1087,12 +1728,80 @@ impl S3nomiSession {
             inner.adjust_local_quota_delta(before_local, after_local);
             inner.adjust_local_pending_delta(before_pending, after_pending);
         }
-        Ok(meta)
+        meta
+    }
+
+    pub(super) fn upload_payload_internal(
+        &self,
+        clean_key: String,
+        encrypted_bytes: bytes::Bytes,
+        is_sync: bool,
+        bucket: Option<String>,
+    ) -> Result<ObjectMetadata, String> {
+        use crate::api::payload::{
+            EnvelopeHeaderV3, V3WireLayout, ENVELOPE_HEADER_LEN, STREAM_FRAME_WIRE_LEN,
+        };
+
+        let payload_len = encrypted_bytes.len() as u64;
+        let (http_client, target_bucket) = {
+            let inner = self.read_inner();
+            let http_client = inner.require_http_client()?;
+            let target_bucket = inner.resolve_target_bucket(bucket);
+            if !target_bucket.is_empty() {
+                validate_bucket_name(&target_bucket)?;
+            }
+            (http_client, target_bucket)
+        };
+
+        let res = if !clean_key.ends_with('/')
+            && encrypted_bytes.len() > ENVELOPE_HEADER_LEN + STREAM_FRAME_WIRE_LEN
+        {
+            let header = EnvelopeHeaderV3::decode(&encrypted_bytes[..ENVELOPE_HEADER_LEN])?;
+            let layout = V3WireLayout::compute(header, payload_len)?;
+            let upload_id = http_client.create_multipart_upload(&target_bucket, &clean_key)?;
+            let mut abort_guard =
+                MultipartAbortGuard::new(&http_client, &target_bucket, &clean_key, &upload_id);
+            let mut parts = Vec::with_capacity(layout.total_chunks as usize);
+            for chunk_idx in 0..layout.total_chunks {
+                if http_client.is_cancelled() {
+                    return Err("Transfer cancelled".to_string());
+                }
+                let (start, end) = layout.chunk_wire_range(chunk_idx)?;
+                let part_number = (chunk_idx as i32) + 1;
+                let part_slice = encrypted_bytes.slice(start as usize..end as usize);
+                let etag = http_client.upload_part(
+                    &target_bucket,
+                    &clean_key,
+                    &upload_id,
+                    part_number,
+                    part_slice,
+                )?;
+                parts.push((part_number, etag));
+            }
+            let complete = http_client.complete_multipart_upload(
+                &target_bucket,
+                &clean_key,
+                &upload_id,
+                &parts,
+                is_sync,
+                payload_len,
+            )?;
+            abort_guard.defuse();
+            drop(abort_guard);
+            complete
+        } else {
+            http_client.put_object_advanced(&target_bucket, &clean_key, encrypted_bytes, is_sync)?
+        };
+
+        Ok(self.record_uploaded_object_metadata(target_bucket, clean_key, payload_len, res))
     }
 
 
-    /// Saves an object to `target_path`. If the file already exists the call fails
-    /// unless `overwrite` is true (callers should confirm with the user first).
+    /// Saves an object to `target_path`, streaming and authenticating 8 MiB v3 frames directly
+    /// into a sibling `.part` file (`O_NOFOLLOW`, `0600`), calling `sync_all()`, and committing
+    /// atomically on the same filesystem (`hard_link` + `remove_file` when `overwrite == false`,
+    /// `rename` when `overwrite == true`).
+    #[flutter_rust_bridge::frb(ignore, name = "_rust_download_object_to_path")]
     pub fn download_object_to_path(
         &self,
         key: String,
@@ -1102,7 +1811,171 @@ impl S3nomiSession {
         self.download_object_to_path_in_bucket(key, target_path, overwrite, None)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[flutter_rust_bridge::frb(ignore)]
+    fn create_sibling_part_file(
+        parent_dir: &std::path::Path,
+        display_target: &std::path::Path,
+    ) -> Result<(std::path::PathBuf, std::fs::File), String> {
+        let mut rand_bytes = [0u8; 8];
+        let _ = getrandom::getrandom(&mut rand_bytes);
+        let rand_suffix = u64::from_le_bytes(rand_bytes);
+        let base_label = display_target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("download");
+        let temp_name = format!(
+            ".{}.{}.{:016x}.s3nomi.part",
+            base_label,
+            std::process::id(),
+            rand_suffix
+        );
+        let temp_path = parent_dir.join(temp_name);
+
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            opts.custom_flags(0x0020_0000);
+        }
+        let temp_file = opts
+            .open(&temp_path)
+            .map_err(|e| format!("Failed to write to {}: {e}", display_target.display()))?;
+
+        let fd_meta = temp_file.metadata().map_err(|e| {
+            let _ = std::fs::remove_file(&temp_path);
+            format!(
+                "Failed to inspect temp file for {}: {e}",
+                display_target.display()
+            )
+        })?;
+        if fd_meta.file_type().is_symlink() || !fd_meta.file_type().is_file() {
+            drop(temp_file);
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(format!(
+                "Path traversal error: temporary file for '{}' is not a regular file",
+                display_target.display()
+            ));
+        }
+        Ok((temp_path, temp_file))
+    }
+
+    /// Commits a verified, `sync_all()`-flushed sibling `.part` file to `resolved_target`.
+    /// When `overwrite == false`, uses `hard_link` + `remove_file` so an existing file at
+    /// `resolved_target` is NEVER overwritten; on `AlreadyExists`, `temp_path` is left intact
+    /// if `remove_part_on_already_exists == false` so `download_object_to_downloads_folder`
+    /// can immediately retry `stem (n+1).ext` without re-downloading.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[flutter_rust_bridge::frb(ignore)]
+    fn commit_part_file_to_target(
+        temp_path: &std::path::Path,
+        resolved_target: &std::path::Path,
+        original_file_path: &std::path::Path,
+        overwrite: bool,
+        remove_part_on_already_exists: bool,
+    ) -> Result<(), String> {
+        if let Err(e) = verify_no_symlink_components(resolved_target, overwrite)
+            .and_then(|()| verify_no_symlink_components(original_file_path, overwrite))
+        {
+            if remove_part_on_already_exists
+                || !e.starts_with("Refusing to overwrite existing file:")
+            {
+                let _ = std::fs::remove_file(temp_path);
+            }
+            return Err(e);
+        }
+
+        if !overwrite {
+            match std::fs::symlink_metadata(resolved_target) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    let _ = std::fs::remove_file(temp_path);
+                    return Err(format!(
+                        "Path traversal error: refusing to follow symlink at '{}'",
+                        original_file_path.display()
+                    ));
+                }
+                Ok(_) => {
+                    if remove_part_on_already_exists {
+                        let _ = std::fs::remove_file(temp_path);
+                    }
+                    return Err(format!(
+                        "Refusing to overwrite existing file: {}",
+                        original_file_path.display()
+                    ));
+                }
+                Err(_) => {}
+            }
+
+            match std::fs::hard_link(temp_path, resolved_target) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(temp_path);
+                    return Ok(());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if remove_part_on_already_exists {
+                        let _ = std::fs::remove_file(temp_path);
+                    }
+                    return Err(format!(
+                        "Refusing to overwrite existing file: {}",
+                        original_file_path.display()
+                    ));
+                }
+                #[cfg(unix)]
+                Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
+                    let _ = std::fs::remove_file(temp_path);
+                    return Err(format!(
+                        "Path traversal error: refusing to follow symlink at '{}': {e}",
+                        original_file_path.display()
+                    ));
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(temp_path);
+                    return Err(format!(
+                        "Failed to write to {}: {e}",
+                        original_file_path.display()
+                    ));
+                }
+            }
+        }
+
+        if let Ok(target_meta) = std::fs::symlink_metadata(resolved_target) {
+            if target_meta.file_type().is_symlink() {
+                let _ = std::fs::remove_file(temp_path);
+                return Err(format!(
+                    "Path traversal error: refusing to follow symlink at '{}'",
+                    original_file_path.display()
+                ));
+            }
+            if target_meta.file_type().is_dir() {
+                let _ = std::fs::remove_file(temp_path);
+                return Err(format!(
+                    "Target path '{}' is a directory",
+                    original_file_path.display()
+                ));
+            }
+            #[cfg(unix)]
+            if target_meta.file_type().is_file() {
+                let _ = std::fs::set_permissions(temp_path, target_meta.permissions());
+            }
+        }
+
+        if let Err(e) = std::fs::rename(temp_path, resolved_target) {
+            let _ = std::fs::remove_file(temp_path);
+            return Err(format!(
+                "Failed to write to {}: {e}",
+                original_file_path.display()
+            ));
+        }
+        Ok(())
+    }
+
+    #[flutter_rust_bridge::frb(name = "download_object_to_path")]
     pub fn download_object_to_path_in_bucket(
         &self,
         key: String,
@@ -1132,7 +2005,7 @@ impl S3nomiSession {
             return Err("Target path cannot be a directory".to_string());
         }
 
-        let target_bucket = {
+        let (http_client, target_bucket, expected_size) = {
             let inner = self.read_inner();
             let target_bucket = inner.resolve_target_bucket(bucket);
             if inner.http_client.is_configured() && !inner.has_vault_key_configured() {
@@ -1155,13 +2028,18 @@ impl S3nomiSession {
             } else if target_bucket.trim().is_empty() {
                 return Err("Target bucket cannot be empty".to_string());
             }
-            target_bucket
+            let expected_size = obj_meta
+                .map(|o| o.size_bytes.max(o.file_length))
+                .unwrap_or(0);
+            let http_client = inner.require_http_client()?;
+            (http_client, target_bucket, expected_size)
         };
 
         #[cfg(target_arch = "wasm32")]
         {
-            let payload =
-                self.download_object_to_payload_in_bucket(trimmed_key.to_string(), Some(target_bucket))?;
+            let _ = (http_client, expected_size);
+            let payload = self
+                .download_object_to_payload_in_bucket(trimmed_key.to_string(), Some(target_bucket))?;
             return Self::write_downloaded_payload_to_path(
                 payload.get_data(),
                 trimmed_target,
@@ -1173,10 +2051,73 @@ impl S3nomiSession {
         {
             let file_path = std::path::Path::new(trimmed_target);
             verify_no_symlink_components(file_path, overwrite)?;
+            let resolved_target = prepare_and_canonicalize_download_target(file_path, overwrite)?;
+            if !overwrite {
+                match std::fs::symlink_metadata(&resolved_target) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        return Err(format!(
+                            "Path traversal error: refusing to follow symlink at '{}'",
+                            file_path.display()
+                        ));
+                    }
+                    Ok(_) => {
+                        return Err(format!(
+                            "Refusing to overwrite existing file: {}",
+                            file_path.display()
+                        ));
+                    }
+                    Err(_) => {}
+                }
+            } else if let Ok(existing_meta) = std::fs::symlink_metadata(&resolved_target) {
+                if existing_meta.file_type().is_symlink() {
+                    return Err(format!(
+                        "Path traversal error: refusing to follow symlink at '{}'",
+                        file_path.display()
+                    ));
+                }
+                if existing_meta.file_type().is_dir() {
+                    return Err(format!(
+                        "Target path '{}' is a directory",
+                        file_path.display()
+                    ));
+                }
+            }
 
-            let payload = self
-                .download_object_to_payload_in_bucket(trimmed_key.to_string(), Some(target_bucket))?;
-            Self::write_downloaded_payload_to_path(payload.get_data(), trimmed_target, overwrite)
+            let derived_key = Zeroizing::new(self.derive_vault_key()?);
+            let parent_dir = resolved_target
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."));
+            let (temp_path, mut temp_file) =
+                Self::create_sibling_part_file(parent_dir, file_path)?;
+
+            let stream_res = http_client
+                .stream_v3_object_to_file(
+                    &target_bucket,
+                    trimmed_key,
+                    expected_size,
+                    *derived_key,
+                    &mut temp_file,
+                )
+                .and_then(|_| {
+                    temp_file
+                        .sync_all()
+                        .map_err(|e| format!("Failed to sync {}: {e}", file_path.display()))
+                });
+            drop(temp_file);
+            if let Err(e) = stream_res {
+                let _ = std::fs::remove_file(&temp_path);
+                return Err(e);
+            }
+
+            Self::commit_part_file_to_target(
+                &temp_path,
+                &resolved_target,
+                file_path,
+                overwrite,
+                true,
+            )?;
+            Ok(resolved_target.to_string_lossy().to_string())
         }
     }
 
@@ -1199,205 +2140,81 @@ impl S3nomiSession {
             let file_path = std::path::Path::new(trimmed_target);
             verify_no_symlink_components(file_path, overwrite)?;
             let resolved_target = prepare_and_canonicalize_download_target(file_path, overwrite)?;
-
             if !overwrite {
-                let mut opts = std::fs::OpenOptions::new();
-                // create_new closes the check-then-write race on the exists() check above.
-                opts.write(true).create_new(true);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    opts.custom_flags(libc::O_NOFOLLOW);
-                }
-                #[cfg(windows)]
-                {
-                    use std::os::windows::fs::OpenOptionsExt;
-                    opts.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
-                }
-                let mut f = opts.open(&resolved_target).map_err(|e| {
-                    #[cfg(unix)]
-                    if e.raw_os_error() == Some(libc::ELOOP) {
-                        return format!(
-                            "Path traversal error: refusing to follow symlink at '{}': {e}",
+                match std::fs::symlink_metadata(&resolved_target) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        return Err(format!(
+                            "Path traversal error: refusing to follow symlink at '{}'",
                             file_path.display()
-                        );
+                        ));
                     }
-                    if e.kind() == std::io::ErrorKind::AlreadyExists {
-                        return format!(
+                    Ok(_) => {
+                        return Err(format!(
                             "Refusing to overwrite existing file: {}",
                             file_path.display()
-                        );
+                        ));
                     }
-                    format!("Failed to write to {}: {e}", file_path.display())
-                })?;
-
-                let fd_meta = f.metadata().map_err(|e| {
-                    format!("Failed to inspect opened file {}: {e}", file_path.display())
-                })?;
-                if fd_meta.file_type().is_symlink() || !fd_meta.file_type().is_file() {
-                    let _ = std::fs::remove_file(&resolved_target);
-                    return Err(format!(
-                        "Path traversal error: target '{}' is not a regular file",
-                        file_path.display()
-                    ));
+                    Err(_) => {}
                 }
-                let path_meta = std::fs::symlink_metadata(&resolved_target).map_err(|e| {
-                    format!(
-                        "Failed to verify opened target '{}': {e}",
-                        file_path.display()
-                    )
-                })?;
-                if path_meta.file_type().is_symlink() {
+            } else if let Ok(existing_meta) = std::fs::symlink_metadata(&resolved_target) {
+                if existing_meta.file_type().is_symlink() {
                     return Err(format!(
                         "Path traversal error: refusing to follow symlink at '{}'",
                         file_path.display()
                     ));
                 }
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    if fd_meta.dev() != path_meta.dev() || fd_meta.ino() != path_meta.ino() {
-                        return Err(format!(
-                            "Path traversal error: TOCTOU race detected on '{}'",
-                            file_path.display()
-                        ));
-                    }
-                }
-                verify_no_symlink_components(&resolved_target, true)?;
-                verify_no_symlink_components(file_path, true)?;
-
-                if let Err(e) = f
-                    .write_all(payload_bytes)
-                    .and_then(|()| f.sync_all())
-                {
-                    drop(f);
-                    let _ = std::fs::remove_file(&resolved_target);
-                    return Err(format!("Failed to write to {}: {e}", file_path.display()));
-                }
-            } else {
-                // Atomic overwrite: write to a sibling temporary file with create_new(true) + O_NOFOLLOW,
-                // flush to disk via sync_all(), re-verify no symlinks in the target path, and atomically
-                // rename over resolved_target so an existing file is never truncated in-place before the
-                // new payload is completely written.
-                if let Ok(existing_meta) = std::fs::symlink_metadata(&resolved_target) {
-                    if existing_meta.file_type().is_symlink() {
-                        return Err(format!(
-                            "Path traversal error: refusing to follow symlink at '{}'",
-                            file_path.display()
-                        ));
-                    }
-                    if existing_meta.file_type().is_dir() {
-                        return Err(format!(
-                            "Target path '{}' is a directory",
-                            file_path.display()
-                        ));
-                    }
-                }
-
-                let parent_dir = resolved_target
-                    .parent()
-                    .filter(|p| !p.as_os_str().is_empty())
-                    .unwrap_or_else(|| std::path::Path::new("."));
-                let mut rand_bytes = [0u8; 8];
-                let _ = getrandom::getrandom(&mut rand_bytes);
-                let rand_suffix = u64::from_le_bytes(rand_bytes);
-                let temp_name = format!(
-                    ".s3nomi_dl_tmp_{}_{:016x}",
-                    std::process::id(),
-                    rand_suffix
-                );
-                let temp_path = parent_dir.join(temp_name);
-
-                let mut opts = std::fs::OpenOptions::new();
-                opts.write(true).create_new(true);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-                }
-                #[cfg(windows)]
-                {
-                    use std::os::windows::fs::OpenOptionsExt;
-                    opts.custom_flags(0x0020_0000);
-                }
-                let mut temp_file = opts
-                    .open(&temp_path)
-                    .map_err(|e| format!("Failed to write to {}: {e}", file_path.display()))?;
-
-                let write_res: Result<(), String> = (|| {
-                    let fd_meta = temp_file.metadata().map_err(|e| {
-                        format!("Failed to inspect temp file for {}: {e}", file_path.display())
-                    })?;
-                    if fd_meta.file_type().is_symlink() || !fd_meta.file_type().is_file() {
-                        return Err(format!(
-                            "Path traversal error: temporary file for '{}' is not a regular file",
-                            file_path.display()
-                        ));
-                    }
-                    #[cfg(unix)]
-                    if let Ok(existing_meta) = std::fs::symlink_metadata(&resolved_target) {
-                        if existing_meta.file_type().is_file() {
-                            let _ = temp_file.set_permissions(existing_meta.permissions());
-                        }
-                    }
-
-                    temp_file
-                        .write_all(payload_bytes)
-                        .map_err(|e| format!("Failed to write to {}: {e}", file_path.display()))?;
-                    temp_file
-                        .sync_all()
-                        .map_err(|e| format!("Failed to sync {}: {e}", file_path.display()))?;
-                    Ok(())
-                })();
-                drop(temp_file);
-                if let Err(e) = write_res {
-                    let _ = std::fs::remove_file(&temp_path);
-                    return Err(e);
-                }
-
-                if let Err(e) = verify_no_symlink_components(&resolved_target, true)
-                    .and_then(|()| verify_no_symlink_components(file_path, true))
-                {
-                    let _ = std::fs::remove_file(&temp_path);
-                    return Err(e);
-                }
-                if let Ok(target_meta) = std::fs::symlink_metadata(&resolved_target) {
-                    if target_meta.file_type().is_symlink() {
-                        let _ = std::fs::remove_file(&temp_path);
-                        return Err(format!(
-                            "Path traversal error: refusing to follow symlink at '{}'",
-                            file_path.display()
-                        ));
-                    }
-                    if target_meta.file_type().is_dir() {
-                        let _ = std::fs::remove_file(&temp_path);
-                        return Err(format!(
-                            "Target path '{}' is a directory",
-                            file_path.display()
-                        ));
-                    }
-                }
-
-                if let Err(e) = std::fs::rename(&temp_path, &resolved_target) {
-                    let _ = std::fs::remove_file(&temp_path);
-                    return Err(format!("Failed to write to {}: {e}", file_path.display()));
+                if existing_meta.file_type().is_dir() {
+                    return Err(format!(
+                        "Target path '{}' is a directory",
+                        file_path.display()
+                    ));
                 }
             }
 
+            let parent_dir = resolved_target
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."));
+            let (temp_path, mut temp_file) =
+                Self::create_sibling_part_file(parent_dir, file_path)?;
+
+            let write_res = temp_file
+                .write_all(payload_bytes)
+                .and_then(|()| temp_file.sync_all())
+                .map_err(|e| format!("Failed to write to {}: {e}", file_path.display()));
+            drop(temp_file);
+            if let Err(e) = write_res {
+                let _ = std::fs::remove_file(&temp_path);
+                return Err(e);
+            }
+
+            Self::commit_part_file_to_target(
+                &temp_path,
+                &resolved_target,
+                file_path,
+                overwrite,
+                true,
+            )?;
             Ok(resolved_target.to_string_lossy().to_string())
         }
     }
 
+    #[flutter_rust_bridge::frb(ignore, name = "_rust_download_object_to_payload")]
     pub fn download_object_to_payload(&self, key: String) -> Result<crate::api::payload::S3nomiPayload, String> {
         self.download_object_to_payload_in_bucket(key, None)
     }
 
-    #[flutter_rust_bridge::frb(ignore)]
+    #[flutter_rust_bridge::frb(name = "download_object_to_payload")]
     pub fn download_object_to_payload_in_bucket(
         &self,
         key: String,
         bucket: Option<String>,
     ) -> Result<crate::api::payload::S3nomiPayload, String> {
+        use crate::api::payload::{
+            ENVELOPE_HEADER_LEN, ENVELOPE_TAG_LEN, MAX_PAYLOAD_BUFFER_BYTES,
+            STREAM_CHUNK_PLAIN_LEN,
+        };
+
         let trimmed_key = normalize_object_key(&key);
         if is_empty_or_slash_only_key(trimmed_key) {
             return Err("Object key cannot be empty".to_string());
@@ -1405,6 +2222,11 @@ impl S3nomiSession {
         if trimmed_key.ends_with('/') {
             return Err("Cannot download a folder marker as a single file".to_string());
         }
+
+        let max_in_memory_wire_bytes = (ENVELOPE_HEADER_LEN
+            + MAX_PAYLOAD_BUFFER_BYTES
+            + (MAX_PAYLOAD_BUFFER_BYTES.div_ceil(STREAM_CHUNK_PLAIN_LEN) + 1) * ENVELOPE_TAG_LEN)
+            as u64;
 
         let (http_client, target_bucket, expected_size) = {
             let inner = self.read_inner();
@@ -1436,10 +2258,23 @@ impl S3nomiSession {
             }
             (http_client, target_bucket, expected_size)
         };
-        let derived_key = Zeroizing::new(self.derive_vault_key()?);
+        if expected_size > max_in_memory_wire_bytes {
+            return Err(format!(
+                "Object too large to buffer in memory ({expected_size} bytes, limit {} MB); use streaming download instead",
+                MAX_PAYLOAD_BUFFER_BYTES / (1024 * 1024)
+            ));
+        }
 
+        let derived_key = Zeroizing::new(self.derive_vault_key()?);
         let enc_bytes =
             http_client.get_object_with_size_hint(&target_bucket, trimmed_key, expected_size)?;
+        if enc_bytes.len() as u64 > max_in_memory_wire_bytes {
+            return Err(format!(
+                "Object too large to buffer in memory ({} bytes, limit {} MB); use streaming download instead",
+                enc_bytes.len(),
+                MAX_PAYLOAD_BUFFER_BYTES / (1024 * 1024)
+            ));
+        }
 
         let mut payload = crate::api::payload::S3nomiPayload::new(enc_bytes);
         payload
@@ -1448,11 +2283,49 @@ impl S3nomiSession {
         Ok(payload)
     }
 
+    /// Fetches and decrypts only Chunk 0 (`<= 8 MiB`) of a large remote S3 object via HTTP `Range`
+    /// so `SecureCodeView` can preview multi-gigabyte S3 objects without whole-file buffering.
+    #[flutter_rust_bridge::frb(ignore)]
+    pub fn download_object_first_chunk_preview_in_bucket(
+        &self,
+        key: String,
+        bucket: Option<String>,
+    ) -> Result<crate::api::payload::S3nomiPayload, String> {
+        use crate::api::payload::{ENVELOPE_HEADER_LEN, STREAM_FRAME_WIRE_LEN};
+
+        let trimmed_key = normalize_object_key(&key);
+        let (http_client, target_bucket) = {
+            let inner = self.read_inner();
+            let target_bucket = inner.resolve_target_bucket(bucket);
+            let http_client = inner.require_http_client()?;
+            if target_bucket.trim().is_empty() {
+                return Err("Target bucket cannot be empty".to_string());
+            }
+            (http_client, target_bucket)
+        };
+        let derived_key = Zeroizing::new(self.derive_vault_key()?);
+        let end_inclusive = ((ENVELOPE_HEADER_LEN + STREAM_FRAME_WIRE_LEN) as u64) - 1;
+        let range_res = http_client.get_object_range(
+            &target_bucket,
+            trimmed_key,
+            0,
+            end_inclusive,
+            None,
+        )?;
+        crate::api::payload::S3nomiPayload::decrypt_first_chunk_preview(
+            &range_res.bytes,
+            range_res.total_object_size,
+            *derived_key,
+        )
+        .map_err(|e| format!("Failed to decrypt '{trimmed_key}': {e}"))
+    }
+
+    #[flutter_rust_bridge::frb(ignore, name = "_rust_download_object_to_downloads_folder")]
     pub fn download_object_to_downloads_folder(&self, key: String) -> Result<String, String> {
         self.download_object_to_downloads_folder_in_bucket(key, None)
     }
 
-    #[flutter_rust_bridge::frb(ignore)]
+    #[flutter_rust_bridge::frb(name = "download_object_to_downloads_folder")]
     pub fn download_object_to_downloads_folder_in_bucket(
         &self,
         key: String,
@@ -1471,54 +2344,130 @@ impl S3nomiSession {
         let base = std::path::Path::new(&sanitized);
         let stem = base.file_stem().and_then(|s| s.to_str()).unwrap_or(&sanitized);
         let ext = base.extension().and_then(|e| e.to_str());
+
         #[cfg(target_arch = "wasm32")]
-        let target_exists = |_: &std::path::Path| -> bool { false };
-        #[cfg(not(target_arch = "wasm32"))]
-        let target_exists = |p: &std::path::Path| -> bool {
-            p.exists() || p.symlink_metadata().is_ok()
-        };
-
-        // Download and decrypt the payload once so a concurrent filename collision
-        // (`AlreadyExists` on `create_new(true)`) can immediately retry the next
-        // `stem (n).ext` candidate without re-fetching from the S3 gateway.
-        let payload = self.download_object_to_payload_in_bucket(trimmed_key.to_string(), bucket)?;
-
-        let mut n = 0u32;
-        loop {
-            let candidate = if n == 0 {
-                dir.join(&sanitized)
-            } else {
-                let name = match ext {
-                    Some(e) => format!("{} ({}).{}", stem, n, e),
-                    None => format!("{} ({})", stem, n),
-                };
-                dir.join(name)
-            };
-            if target_exists(&candidate) {
-                n = n.saturating_add(1);
-                continue;
-            }
-            match Self::write_downloaded_payload_to_path(
+        {
+            let payload = self.download_object_to_payload_in_bucket(trimmed_key.to_string(), bucket)?;
+            let candidate = dir.join(&sanitized);
+            return Self::write_downloaded_payload_to_path(
                 payload.get_data(),
                 &candidate.to_string_lossy(),
                 false,
-            ) {
-                Ok(saved_path) => return Ok(saved_path),
-                Err(e) if e.starts_with("Refusing to overwrite existing file:") => {
+            );
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (http_client, target_bucket, expected_size) = {
+                let inner = self.read_inner();
+                let target_bucket = inner.resolve_target_bucket(bucket);
+                if inner.http_client.is_configured() && !inner.has_vault_key_configured() {
+                    return Err(
+                        "Vault passphrase is required for zero-knowledge encryption/decryption"
+                            .to_string(),
+                    );
+                }
+                let bucket_objs = inner.objects_in_bucket(&target_bucket);
+                let obj_meta =
+                    bucket_objs.and_then(|objs| objs.iter().find(|o| o.key == trimmed_key));
+                if !inner.http_client.is_configured() {
+                    if bucket_objs.map(|objs| objs.is_empty()).unwrap_or(true) {
+                        let _ = inner.require_http_client()?;
+                    }
+                    if obj_meta.is_none() {
+                        return Err(format!(
+                            "Object '{trimmed_key}' not found in bucket '{target_bucket}'"
+                        ));
+                    }
+                }
+                let expected_size = obj_meta
+                    .map(|o| o.size_bytes.max(o.file_length))
+                    .unwrap_or(0);
+                let http_client = inner.require_http_client()?;
+                if target_bucket.trim().is_empty() {
+                    return Err("Target bucket cannot be empty".to_string());
+                }
+                (http_client, target_bucket, expected_size)
+            };
+
+            let derived_key = Zeroizing::new(self.derive_vault_key()?);
+            let probe_candidate = dir.join(&sanitized);
+            verify_no_symlink_components(&probe_candidate, true)?;
+            let canonical_probe =
+                prepare_and_canonicalize_download_target(&probe_candidate, true)?;
+            let canonical_dir = canonical_probe
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(dir);
+
+            // Stream and authenticate once into a sibling `.part` file (`~8 MiB` RAM), flush via
+            // `sync_all()`, then atomically link into the first available `stem (n).ext` slot!
+            let (temp_path, mut temp_file) =
+                Self::create_sibling_part_file(canonical_dir, &probe_candidate)?;
+            let stream_res = http_client
+                .stream_v3_object_to_file(
+                    &target_bucket,
+                    trimmed_key,
+                    expected_size,
+                    *derived_key,
+                    &mut temp_file,
+                )
+                .and_then(|_| {
+                    temp_file.sync_all().map_err(|e| {
+                        format!("Failed to sync {}: {e}", probe_candidate.display())
+                    })
+                });
+            drop(temp_file);
+            if let Err(e) = stream_res {
+                let _ = std::fs::remove_file(&temp_path);
+                return Err(e);
+            }
+
+            let mut n = 0u32;
+            loop {
+                let candidate_name = if n == 0 {
+                    sanitized.clone()
+                } else {
+                    match ext {
+                        Some(e) => format!("{} ({}).{}", stem, n, e),
+                        None => format!("{} ({})", stem, n),
+                    }
+                };
+                let resolved_candidate = canonical_dir.join(&candidate_name);
+                if resolved_candidate.exists()
+                    || resolved_candidate.symlink_metadata().is_ok()
+                {
                     n = n.saturating_add(1);
                     continue;
                 }
-                Err(e) => return Err(e),
+                match Self::commit_part_file_to_target(
+                    &temp_path,
+                    &resolved_candidate,
+                    &resolved_candidate,
+                    false,
+                    false,
+                ) {
+                    Ok(()) => return Ok(resolved_candidate.to_string_lossy().to_string()),
+                    Err(e) if e.starts_with("Refusing to overwrite existing file:") => {
+                        n = n.saturating_add(1);
+                        continue;
+                    }
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&temp_path);
+                        return Err(e);
+                    }
+                }
             }
         }
     }
 
 
+    #[flutter_rust_bridge::frb(ignore, name = "_rust_create_folder")]
     pub fn create_folder(&self, folder_path: String) -> Result<bool, String> {
         self.create_folder_in_bucket(folder_path, None)
     }
 
-    #[flutter_rust_bridge::frb(ignore)]
+    #[flutter_rust_bridge::frb(name = "create_folder")]
     pub fn create_folder_in_bucket(
         &self,
         folder_path: String,
@@ -1569,11 +2518,12 @@ impl S3nomiSession {
     /// Network phase of a batch delete. Takes `&self` so flutter_rust_bridge only
     /// holds a shared read lock while HTTP requests are in flight, keeping other
     /// session reads (theme, listings) responsive.
+    #[flutter_rust_bridge::frb(ignore, name = "_rust_delete_remote_objects")]
     pub fn delete_remote_objects(&self, keys: Vec<String>) -> Result<(), String> {
         self.delete_remote_objects_in_bucket(keys, None)
     }
 
-    #[flutter_rust_bridge::frb(ignore)]
+    #[flutter_rust_bridge::frb(name = "delete_remote_objects")]
     pub fn delete_remote_objects_in_bucket(
         &self,
         keys: Vec<String>,
@@ -1664,12 +2614,12 @@ impl S3nomiSession {
     }
 
     /// Local-state phase of a batch delete; fast, so the write lock is held briefly.
-    #[flutter_rust_bridge::frb(sync)]
+    #[flutter_rust_bridge::frb(ignore, name = "_rust_remove_local_objects")]
     pub fn remove_local_objects(&self, keys: Vec<String>) -> usize {
         self.remove_local_objects_in_bucket(keys, None)
     }
 
-    #[flutter_rust_bridge::frb(ignore)]
+    #[flutter_rust_bridge::frb(sync, name = "remove_local_objects")]
     pub fn remove_local_objects_in_bucket(
         &self,
         keys: Vec<String>,
@@ -1726,11 +2676,12 @@ impl S3nomiSession {
     }
 
     /// Convenience wrapper running both folder-delete phases back to back on a worker thread.
+    #[flutter_rust_bridge::frb(ignore, name = "_rust_delete_folder")]
     pub fn delete_folder(&self, folder_prefix: String) -> Result<usize, String> {
         self.delete_folder_in_bucket(folder_prefix, None)
     }
 
-    #[flutter_rust_bridge::frb(ignore)]
+    #[flutter_rust_bridge::frb(name = "delete_folder")]
     pub fn delete_folder_in_bucket(
         &self,
         folder_prefix: String,
@@ -1743,11 +2694,12 @@ impl S3nomiSession {
 
     /// Network phase of a folder delete. Takes `&self` so flutter_rust_bridge only
     /// holds a shared read lock while HTTP requests are in flight.
+    #[flutter_rust_bridge::frb(ignore, name = "_rust_delete_folder_remote")]
     pub fn delete_folder_remote(&self, folder_prefix: String) -> Result<(), String> {
         self.delete_folder_remote_in_bucket(folder_prefix, None)
     }
 
-    #[flutter_rust_bridge::frb(ignore)]
+    #[flutter_rust_bridge::frb(name = "delete_folder_remote")]
     pub fn delete_folder_remote_in_bucket(
         &self,
         folder_prefix: String,
@@ -1800,12 +2752,12 @@ impl S3nomiSession {
 
     /// Local-state phase of a folder delete; fast, so the write lock is held briefly.
     /// Returns the number of local objects removed.
-    #[flutter_rust_bridge::frb(sync)]
+    #[flutter_rust_bridge::frb(ignore, name = "_rust_remove_local_folder")]
     pub fn remove_local_folder(&self, folder_prefix: String) -> usize {
         self.remove_local_folder_in_bucket(folder_prefix, None)
     }
 
-    #[flutter_rust_bridge::frb(ignore)]
+    #[flutter_rust_bridge::frb(sync, name = "remove_local_folder")]
     pub fn remove_local_folder_in_bucket(
         &self,
         folder_prefix: String,

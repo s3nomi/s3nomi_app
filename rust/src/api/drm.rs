@@ -225,6 +225,7 @@ pub fn render_drm_viewport_from_payload(
     )
 }
 
+#[flutter_rust_bridge::frb(ignore, name = "_rust_render_drm_viewport_from_s3_object")]
 #[allow(clippy::too_many_arguments)]
 pub fn render_drm_viewport_from_s3_object(
     session: &S3nomiSession,
@@ -251,7 +252,7 @@ pub fn render_drm_viewport_from_s3_object(
     )
 }
 
-#[flutter_rust_bridge::frb(ignore)]
+#[flutter_rust_bridge::frb(name = "renderDrmViewportFromS3Object")]
 #[allow(clippy::too_many_arguments)]
 pub fn render_drm_viewport_from_s3_object_in_bucket(
     session: &S3nomiSession,
@@ -266,7 +267,13 @@ pub fn render_drm_viewport_from_s3_object_in_bucket(
     bucket: Option<String>,
 ) -> Result<DrmViewportFrame, String> {
     crate::drm::vault::verify_runtime_integrity()?;
-    let payload = session.download_object_to_payload_in_bucket(object_key, bucket)?;
+    let payload = match session.download_object_to_payload_in_bucket(object_key.clone(), bucket.clone()) {
+        Ok(p) => p,
+        Err(e) if e.contains("Object too large to buffer in memory") => {
+            session.download_object_first_chunk_preview_in_bucket(object_key, bucket)?
+        }
+        Err(e) => return Err(e),
+    };
     let effective_tenant = if tenant_id.trim().is_empty() {
         let cfg = session.get_config();
         let cfg_tenant = cfg.tenant.trim();
@@ -494,7 +501,7 @@ mod tests {
     fn test_render_drm_viewport_from_s3_object_end_to_end() {
         let mut enc_payload = S3nomiPayload::new(b"fn zero_knowledge_s3() -> u32 {\n    42\n}".to_vec());
         enc_payload
-            .encrypt_envelope("StrongVaultPass!2026")
+            .encrypt_envelope("StrongVaultPass!2026", "config-tenant-id")
             .expect("encrypt envelope");
         let body_bytes = enc_payload.into_bytes();
 
@@ -568,14 +575,18 @@ mod tests {
         assert_eq!(frame2.tenant_id, "config-tenant-id");
 
         // 3. Both explicit and config tenant empty falls back to s3nomi-licensed-tenant
-        let anon_session = S3nomiSession::new(ConnectionConfig {
-            endpoint: format!("http://127.0.0.1:{port}"),
-            tenant: "   ".to_string(),
-            bucket: "drm-bucket".to_string(),
-            access_key: "ak".to_string(),
-            secret_key: "sk".to_string(),
-            passphrase: "StrongVaultPass!2026".to_string(),
-        });
+        let derived_key = session.derive_vault_key().expect("derive vault key");
+        let anon_session = S3nomiSession::with_derived_key(
+            ConnectionConfig {
+                endpoint: format!("http://127.0.0.1:{port}"),
+                tenant: "   ".to_string(),
+                bucket: "drm-bucket".to_string(),
+                access_key: "ak".to_string(),
+                secret_key: "sk".to_string(),
+                passphrase: String::new(),
+            },
+            derived_key,
+        );
         anon_session.add_object(crate::api::client::ObjectMetadata {
             key: "src/secret_mod.rs".to_string(),
             size_bytes: 40,
@@ -773,7 +784,7 @@ mod tests {
         let mut enc_payload =
             S3nomiPayload::new(b"fn cross_bucket_drm() -> usize {\n    777\n}".to_vec());
         enc_payload
-            .encrypt_envelope("StrongVaultPass!2026")
+            .encrypt_envelope("StrongVaultPass!2026", "tenant-alpha")
             .expect("encrypt envelope");
         let body_bytes = enc_payload.into_bytes();
 

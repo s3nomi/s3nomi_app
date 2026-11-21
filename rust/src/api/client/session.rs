@@ -590,10 +590,27 @@ impl S3nomiSession {
         self.read_inner().clone_http_client().is_cancelled()
     }
 
+    /// Returns `true` if the Argon2id vault master key has already been derived and cached
+    /// in memory for the current `(passphrase, tenant)` configuration.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn has_cached_vault_key(&self) -> bool {
+        self.read_inner()
+            .derived_key
+            .as_ref()
+            .map(|k| k.iter().any(|&b| b != 0))
+            .unwrap_or(false)
+    }
+
+    /// Asynchronously derives and caches the 256-bit Argon2id vault master key on FRB's
+    /// background worker pool / Web Worker so the UI thread never blocks on 64 MiB Argon2id.
+    pub fn warm_vault_key(&self) -> Result<[u8; 32], String> {
+        self.derive_vault_key()
+    }
+
     /// Returns the session's 256-bit vault encryption key derived once in Rust and cached.
     #[flutter_rust_bridge::frb(sync)]
     pub fn derive_vault_key(&self) -> Result<[u8; 32], String> {
-        let passphrase = {
+        let (passphrase, tenant) = {
             let inner = self.read_inner();
             if let Some(key) = inner
                 .derived_key
@@ -608,11 +625,23 @@ impl S3nomiSession {
                         .to_string(),
                 );
             }
-            Zeroizing::new(inner.config.passphrase.clone())
+            if inner.config.tenant.trim().is_empty() {
+                return Err(
+                    "Tenant ID is required for domain-separated Argon2id key derivation"
+                        .to_string(),
+                );
+            }
+            (
+                Zeroizing::new(inner.config.passphrase.clone()),
+                inner.config.tenant.trim().to_string(),
+            )
         };
 
         let derived = Zeroizing::new(
-            crate::api::payload::S3nomiPayload::derive_key_from_passphrase(&passphrase),
+            crate::api::payload::S3nomiPayload::derive_key_from_passphrase_sync(
+                &passphrase,
+                &tenant,
+            )?,
         );
         let mut inner = self.write_inner();
         if let Some(existing) = inner
@@ -620,13 +649,21 @@ impl S3nomiSession {
             .as_ref()
             .filter(|k| k.iter().any(|&b| b != 0))
         {
-            return Ok(**existing);
+            if inner.config.tenant.trim() == tenant {
+                return Ok(**existing);
+            }
         }
-        if inner.config.passphrase.as_str() == passphrase.as_str() {
+        if inner.config.passphrase.as_str() == passphrase.as_str()
+            && inner.config.tenant.trim() == tenant
+        {
             inner.derived_key = Some(derived.clone());
         } else if inner.config.passphrase.trim().is_empty() {
             return Err(
                 "Vault passphrase is required for zero-knowledge encryption/decryption".to_string(),
+            );
+        } else if inner.config.tenant.trim().is_empty() {
+            return Err(
+                "Tenant ID is required for domain-separated Argon2id key derivation".to_string(),
             );
         }
         Ok(*derived)
@@ -698,9 +735,6 @@ impl S3nomiSession {
             );
         }
 
-        // Pre-warm and cache the Argon2id-derived vault master key on the background worker thread.
-        let _ = Zeroizing::new(self.derive_vault_key()?);
-
         let (remote_buckets, quota_hdrs) = http_client.list_buckets_with_quota()?;
         let effective_tenant = if !tenant.trim().is_empty() {
             tenant
@@ -744,6 +778,10 @@ impl S3nomiSession {
                 }
             }
         }
+
+        // Pre-warm and cache the tenant-salted Argon2id vault master key on the background worker
+        // thread AFTER `ListBuckets` has populated `inner.config.tenant` (when blank in the UI).
+        let _ = Zeroizing::new(self.derive_vault_key()?);
 
         match http_client.fetch_metrics(token.as_deref().map(String::as_str)) {
             Ok((200, body)) => {
@@ -928,7 +966,10 @@ impl S3nomiSession {
         let creds_or_tenant_changed = context_changed || secret_key_changed;
         let new_pass_trimmed = config.passphrase.trim();
         let derived_key = if !new_pass_trimmed.is_empty() {
-            if config.passphrase == inner.config.passphrase && inner.derived_key.is_some() {
+            if config.passphrase == inner.config.passphrase
+                && !tenant_changed
+                && inner.derived_key.is_some()
+            {
                 inner.derived_key.clone()
             } else {
                 None
@@ -1100,12 +1141,12 @@ impl S3nomiSession {
     }
 
 
-    #[flutter_rust_bridge::frb(sync)]
+    #[flutter_rust_bridge::frb(ignore, name = "_rust_list_objects")]
     pub fn list_objects(&self) -> Vec<ObjectMetadata> {
         self.list_objects_in_bucket(None)
     }
 
-    #[flutter_rust_bridge::frb(ignore)]
+    #[flutter_rust_bridge::frb(sync, name = "list_objects")]
     pub fn list_objects_in_bucket(&self, bucket: Option<String>) -> Vec<ObjectMetadata> {
         let inner = self.read_inner();
         let target_bucket = inner.resolve_target_bucket(bucket);
@@ -1115,22 +1156,22 @@ impl S3nomiSession {
             .unwrap_or_default()
     }
 
-    #[flutter_rust_bridge::frb(sync)]
+    #[flutter_rust_bridge::frb(ignore, name = "_rust_add_object")]
     pub fn add_object(&self, item: ObjectMetadata) {
         self.add_object_in_bucket(item, None);
     }
 
-    #[flutter_rust_bridge::frb(ignore)]
+    #[flutter_rust_bridge::frb(sync, name = "add_object")]
     pub fn add_object_in_bucket(&self, item: ObjectMetadata, bucket: Option<String>) {
         self.add_objects_batch_in_bucket(vec![item], bucket);
     }
 
-    #[flutter_rust_bridge::frb(sync)]
+    #[flutter_rust_bridge::frb(ignore, name = "_rust_add_objects_batch")]
     pub fn add_objects_batch(&self, items: Vec<ObjectMetadata>) {
         self.add_objects_batch_in_bucket(items, None);
     }
 
-    #[flutter_rust_bridge::frb(ignore)]
+    #[flutter_rust_bridge::frb(sync, name = "add_objects_batch")]
     pub fn add_objects_batch_in_bucket(
         &self,
         items: Vec<ObjectMetadata>,
@@ -1235,11 +1276,12 @@ impl S3nomiSession {
         inner.adjust_local_pending_delta(before_pending, after_pending);
     }
 
+    #[flutter_rust_bridge::frb(ignore, name = "_rust_remove_object")]
     pub fn remove_object(&self, key: String) -> Result<bool, String> {
         self.remove_object_in_bucket(key, None)
     }
 
-    #[flutter_rust_bridge::frb(ignore)]
+    #[flutter_rust_bridge::frb(name = "remove_object")]
     pub fn remove_object_in_bucket(
         &self,
         key: String,

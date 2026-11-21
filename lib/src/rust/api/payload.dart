@@ -5,14 +5,13 @@
 
 import '../frb_generated.dart';
 import '../lib.dart';
-export '../lib.dart' show U8Array12;
 
-import 'package:collection/collection.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `has_unencrypted_magic_header`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `fmt`
-// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `derive_argon2id_key`, `derive_key_with_salt`, `effective_entropy_threshold`, `encrypt_slice_to_envelope_with_key`, `generate_salt`, `get_data`, `into_envelope_bytes_with_key`, `is_encrypted`, `is_envelope_encrypted`, `to_envelope_bytes_with_key`
+// These functions are ignored because they are not marked as `pub`: `inspection_slice`, `read_exact_or_eof`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `EnvelopeHeaderV3`, `StreamDecryptorV3`, `StreamEncryptorV3`, `V3WireLayout`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `drop`, `drop`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `zeroize`, `zeroize`
+// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `build_stream_chunk_aad`, `chunk_plain_len`, `chunk_plain_len`, `chunk_plain_len`, `chunk_wire_len`, `chunk_wire_len`, `chunk_wire_range`, `compute`, `decode`, `decrypt_chunk_in_place`, `decrypt_first_chunk_preview`, `decrypt_v3_reader_to_writer`, `derive_argon2id_key`, `derive_key_from_passphrase_sync`, `derive_key_with_salt`, `derive_payload_key_v3`, `derive_payload_key`, `derive_stream_chunk_nonce`, `derive_tenant_master_salt`, `effective_entropy_threshold`, `encode`, `encrypt_chunk`, `encrypt_slice_to_envelope_with_key`, `finish`, `from_header_bytes`, `generate_base_nonce`, `generate_salt`, `get_data`, `header_bytes`, `header`, `header`, `into_envelope_bytes_with_key`, `is_encrypted`, `is_entropy_valid_for_entropy`, `is_envelope_encrypted`, `is_finished`, `is_finished`, `new`, `new`, `next_chunk_index`, `next_chunk_index`, `open_verified_regular_file`, `to_envelope_bytes_with_key`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiPayload>>
 abstract class S3NomiPayload implements RustOpaqueInterface {
@@ -20,62 +19,72 @@ abstract class S3NomiPayload implements RustOpaqueInterface {
   String blake3Digest();
 
   /// Calculates Shannon entropy of the payload in bits/byte,
-  /// matching `s3nomi::gateway::inspection::calculate_content_entropy`.
+  /// delegating directly to `s3nomi_inspection::compute_slice_entropy`.
   double computeEntropy();
 
   /// Performs in-place ChaCha20-Poly1305 decryption on the buffer.
   void decryptChacha20({required U8Array32 key, required U8Array12 nonce});
 
-  /// Performs zero-knowledge ChaCha20-Poly1305 decryption using Argon2id key derivation,
-  /// extracting the prepended 16-byte salt and 12-byte nonce (`[16B salt || 12B nonce || ciphertext || 16B tag]`).
-  void decryptEnvelope({required String passphrase});
+  /// Performs v3 ChaCha20-Poly1305 envelope decryption using tenant-salted Argon2id key derivation
+  /// (runs asynchronously off the UI thread).
+  Future<void> decryptEnvelope({
+    required String passphrase,
+    required String tenantId,
+  });
 
-  /// Performs zero-knowledge ChaCha20-Poly1305 envelope decryption using Argon2id,
-  /// extracting the prepended 16-byte salt and 12-byte nonce from
-  /// `[16-byte salt || 12-byte nonce || ciphertext || 16-byte Poly1305 tag]`.
+  /// Performs v3 STREAM ChaCha20-Poly1305 envelope decryption using a 256-bit master key.
+  /// Single-frame envelopes decrypt completely in-place without reallocating or mutating
+  /// `self.data` on authentication failure; multi-frame v3 buffers verify every frame in order
+  /// including `is_final == 1` on the terminal frame.
   void decryptEnvelopeWithKey({required U8Array32 key});
 
-  /// Performs zero-knowledge ChaCha20-Poly1305 in-place decryption using a key derived
-  /// from the vault passphrase and the specified 12-byte nonce, securely zeroizing the key.
-  void decryptWithPassphrase({
+  /// Performs zero-knowledge ChaCha20-Poly1305 decryption using a tenant-salted Argon2id key
+  /// and the specified 12-byte nonce (runs asynchronously off the UI thread).
+  Future<void> decryptWithPassphrase({
     required String passphrase,
+    required String tenantId,
     required U8Array12 nonce,
   });
 
-  /// Derives a cryptographically secure 256-bit vault key from a passphrase using Argon2id.
-  static U8Array32 deriveKeyFromPassphrase({required String passphrase}) =>
+  /// Derives a cryptographically secure 256-bit vault master key from `(passphrase, tenant_id)`
+  /// using Argon2id (`m = 64 MiB`, `t = 3`, `p = 1`) off the main UI thread.
+  static Future<U8Array32> deriveKeyFromPassphrase({
+    required String passphrase,
+    required String tenantId,
+  }) =>
       RustLib.instance.api.crateApiPayloadS3NomiPayloadDeriveKeyFromPassphrase(
         passphrase: passphrase,
+        tenantId: tenantId,
       );
 
   /// Performs in-place zero-knowledge ChaCha20-Poly1305 encryption on the buffer.
   /// Appends the 16-byte Poly1305 MAC tag to the payload.
   void encryptChacha20({required U8Array32 key, required U8Array12 nonce});
 
-  /// Performs zero-knowledge ChaCha20-Poly1305 encryption using Argon2id key derivation,
-  /// prepending a 16-byte CSPRNG salt and 12-byte CSPRNG nonce (`[16B salt || 12B nonce || ciphertext || 16B tag]`).
-  void encryptEnvelope({required String passphrase});
+  /// Performs v3 ChaCha20-Poly1305 envelope encryption using tenant-salted Argon2id key derivation
+  /// (runs asynchronously off the UI thread).
+  Future<void> encryptEnvelope({
+    required String passphrase,
+    required String tenantId,
+  });
 
-  /// Performs zero-knowledge ChaCha20-Poly1305 envelope encryption using Argon2id with a fresh
-  /// 16-byte CSPRNG salt and 12-byte CSPRNG nonce prepended to the ciphertext:
-  /// `[16-byte salt || 12-byte nonce || ciphertext || 16-byte Poly1305 tag]` (44-byte overhead).
+  /// Performs v3 STREAM ChaCha20-Poly1305 envelope encryption using a pre-derived 256-bit vault key.
   ///
-  /// If `self.data` already has reserved capacity for the 44-byte envelope overhead (e.g. from
-  /// `S3nomiPayload::from_file`), encrypts and shifts the buffer completely in-place with zero
-  /// additional heap allocations. Otherwise, allocates a single pre-sized `Vec<u8>` and encrypts
-  /// in-place via `AeadInPlace::encrypt_in_place_detached`.
+  /// Single-chunk payloads (`<= 8 MiB`) with pre-reserved capacity (`from_file`) encrypt completely
+  /// in-place with zero additional heap allocations, binding the 32-byte v3 header + chunk index +
+  /// `is_final` flag into Poly1305 AAD.
   void encryptEnvelopeWithKey({required U8Array32 key});
 
-  /// Performs zero-knowledge ChaCha20-Poly1305 in-place encryption using a key derived
-  /// from the vault passphrase and a fresh CSPRNG nonce.
-  /// Returns the 12-byte nonce (which must be stored alongside the ciphertext),
-  /// and securely zeroizes the derived key in memory.
-  U8Array12 encryptWithPassphrase({required String passphrase});
+  /// Performs zero-knowledge ChaCha20-Poly1305 encryption using a tenant-salted Argon2id key
+  /// and a fresh CSPRNG 12-byte nonce (runs asynchronously off the UI thread).
+  Future<U8Array12> encryptWithPassphrase({
+    required String passphrase,
+    required String tenantId,
+  });
 
-  /// Create a new payload by reading a file directly from the filesystem on the Rust side,
-  /// avoiding moving any bytes across the Dart/FFI bridge.
-  /// Pre-allocates `file_len + 44` bytes so subsequent in-place envelope encryption
-  /// (`[16B salt || 12B nonce || ciphertext || 16B tag]`) requires zero additional allocations.
+  /// Create a new in-memory payload (up to 64 MiB, e.g. for Payload Studio) by reading a file
+  /// directly from the filesystem on the Rust side. Larger files (> 64 MiB up to ~80 GiB) stream
+  /// via `S3nomiSession::upload_file_from_path`.
   static S3NomiPayload fromFile({required String filePath}) => RustLib
       .instance
       .api
@@ -91,7 +100,8 @@ abstract class S3NomiPayload implements RustOpaqueInterface {
   /// Check if the payload is empty.
   bool isEmpty();
 
-  /// Returns whether this payload satisfies S3nomi's zero-knowledge encryption and entropy inspection rules.
+  /// Returns whether this payload satisfies S3nomi's zero-knowledge encryption and entropy inspection rules,
+  /// delegating directly to `s3nomi_inspection::is_slice_entropy_valid`.
   bool isEntropyValid();
 
   /// Return the length in bytes of the payload without moving data across the bridge.
@@ -108,16 +118,4 @@ abstract class S3NomiPayload implements RustOpaqueInterface {
   /// Slices a chunk out of the buffer, returning a new opaque S3nomiPayload
   /// without serializing or copying bytes over the Dart bridge.
   S3NomiPayload sliceChunk({required BigInt offset, required BigInt length});
-}
-
-class U8Array32 extends NonGrowableListView<int> {
-  static const arraySize = 32;
-
-  @internal
-  Uint8List get inner => _inner;
-  final Uint8List _inner;
-
-  U8Array32(this._inner) : assert(_inner.length == arraySize), super(_inner);
-
-  U8Array32.init() : this(Uint8List(arraySize));
 }
