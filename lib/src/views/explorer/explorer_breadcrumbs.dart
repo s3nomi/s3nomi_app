@@ -148,13 +148,17 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
                 color: isDark ? Colors.white : Colors.black87,
               ),
               const SizedBox(width: 6),
-              Text(
-                l10n.newFolderButton,
-                style: TextStyle(
-                  fontFamily: '.SF Pro Text',
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: isDark ? Colors.white : Colors.black87,
+              Flexible(
+                child: Text(
+                  l10n.newFolderButton,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: '.SF Pro Text',
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: isDark ? Colors.white : Colors.black87,
+                  ),
                 ),
               ),
             ],
@@ -207,95 +211,105 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: containerDecoration,
-      child: Row(
-        children: [
-          if (currentPrefix.isNotEmpty)
-            Semantics(
-              button: true,
-              label: l10n.navigateToParentFolderSemantic,
-              child: upButton,
-            ),
-          Expanded(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Semantics(
-                    button: true,
-                    selected: currentPrefix.isEmpty,
-                    label: selectedBucket.isNotEmpty ? selectedBucket : l10n.rootCrumbLabel,
-                    child: InkWell(
-                      key: const Key('crumb_root'),
-                      onTap: () => onNavigateToPrefix(''),
-                      borderRadius: BorderRadius.circular(4),
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              rootIcon,
-                              const SizedBox(width: 4),
-                              Text(
-                                selectedBucket.isNotEmpty ? selectedBucket : l10n.rootCrumbLabel,
-                                style: TextStyle(
-                                  fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
-                                  fontWeight: currentPrefix.isEmpty ? FontWeight.bold : FontWeight.normal,
-                                  color: currentPrefix.isEmpty
-                                      ? activeCrumbColor
-                                      : Theme.of(context).colorScheme.onSurface,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  for (final seg in segments) ...[
-                    chevronIcon,
-                    Semantics(
-                      button: true,
-                      selected: seg.value == currentPrefix,
-                      label: seg.key,
-                      child: InkWell(
-                        key: Key(seenSegmentNames.add(seg.key) ? 'crumb_${seg.key}' : 'crumb_${seg.value}'),
-                        onTap: () => onNavigateToPrefix(seg.value),
-                        borderRadius: BorderRadius.circular(4),
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                            child: Center(
-                              child: Text(
-                                seg.key,
-                                style: TextStyle(
-                                  fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
-                                  fontWeight: seg.value == currentPrefix ? FontWeight.bold : FontWeight.normal,
-                                  color: seg.value == currentPrefix
-                                      ? activeCrumbColor
-                                      : Theme.of(context).colorScheme.onSurface,
-                                ),
+      child: LayoutBuilder(
+        builder: (context, barConstraints) {
+          final maxNewFolderWidth = barConstraints.maxWidth.isFinite
+              ? (barConstraints.maxWidth * 0.52).clamp(96.0, 240.0)
+              : 240.0;
+          return Row(
+            children: [
+              if (currentPrefix.isNotEmpty)
+                Semantics(
+                  button: true,
+                  label: l10n.navigateToParentFolderSemantic,
+                  child: upButton,
+                ),
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Semantics(
+                        button: true,
+                        selected: currentPrefix.isEmpty,
+                        label: selectedBucket.isNotEmpty ? selectedBucket : l10n.rootCrumbLabel,
+                        child: InkWell(
+                          key: const Key('crumb_root'),
+                          onTap: () => onNavigateToPrefix(''),
+                          borderRadius: BorderRadius.circular(4),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  rootIcon,
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    selectedBucket.isNotEmpty ? selectedBucket : l10n.rootCrumbLabel,
+                                    style: TextStyle(
+                                      fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                                      fontWeight: currentPrefix.isEmpty ? FontWeight.bold : FontWeight.normal,
+                                      color: currentPrefix.isEmpty
+                                          ? activeCrumbColor
+                                          : Theme.of(context).colorScheme.onSurface,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                  ],
-                ],
+                      for (final seg in segments) ...[
+                        chevronIcon,
+                        Semantics(
+                          button: true,
+                          selected: seg.value == currentPrefix,
+                          label: seg.key,
+                          child: InkWell(
+                            key: Key(seenSegmentNames.add(seg.key) ? 'crumb_${seg.key}' : 'crumb_${seg.value}'),
+                            onTap: () => onNavigateToPrefix(seg.value),
+                            borderRadius: BorderRadius.circular(4),
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                child: Center(
+                                  child: Text(
+                                    seg.key,
+                                    style: TextStyle(
+                                      fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                                      fontWeight: seg.value == currentPrefix ? FontWeight.bold : FontWeight.normal,
+                                      color: seg.value == currentPrefix
+                                          ? activeCrumbColor
+                                          : Theme.of(context).colorScheme.onSurface,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
               ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Semantics(
-            button: true,
-            label: l10n.createNewFolderSemantic,
-            child: newFolderButton,
-          ),
-        ],
+              const SizedBox(width: 8),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: maxNewFolderWidth),
+                child: Semantics(
+                  button: true,
+                  label: l10n.createNewFolderSemantic,
+                  child: newFolderButton,
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }

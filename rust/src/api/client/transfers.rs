@@ -126,13 +126,16 @@ pub(super) fn stream_gateway_objects_inner(
 pub(super) fn verify_no_symlink_components(file_path: &std::path::Path, overwrite: bool) -> Result<(), String> {
     use std::path::{Component, PathBuf};
 
-    let _ = file_path
+    let normalized = super::local_server::normalize_platform_system_root_path(file_path);
+    let scan_path = normalized.as_path();
+
+    let _ = scan_path
         .file_name()
         .filter(|n| !n.is_empty() && *n != "." && *n != "..")
         .ok_or_else(|| "Target path must specify a valid file name".to_string())?;
 
     let mut cur = PathBuf::new();
-    let mut components = file_path.components().peekable();
+    let mut components = scan_path.components().peekable();
     while let Some(comp) = components.next() {
         let is_last = components.peek().is_none();
         match comp {
@@ -199,12 +202,15 @@ pub(super) fn prepare_and_canonicalize_download_target(
 ) -> Result<std::path::PathBuf, String> {
     use std::path::{Component, Path, PathBuf};
 
-    let file_name = file_path
+    let normalized = super::local_server::normalize_platform_system_root_path(file_path);
+    let scan_path = normalized.as_path();
+
+    let file_name = scan_path
         .file_name()
         .filter(|n| !n.is_empty() && *n != "." && *n != "..")
         .ok_or_else(|| "Target path must specify a valid file name".to_string())?;
 
-    let parent = file_path.parent().unwrap_or_else(|| Path::new(""));
+    let parent = scan_path.parent().unwrap_or_else(|| Path::new(""));
     let mut cur = PathBuf::new();
     for comp in parent.components() {
         match comp {
@@ -284,7 +290,7 @@ pub(super) fn prepare_and_canonicalize_download_target(
 
     let resolved_target = canonical_parent.join(file_name);
     verify_no_symlink_components(&resolved_target, overwrite)?;
-    verify_no_symlink_components(file_path, overwrite)?;
+    verify_no_symlink_components(scan_path, overwrite)?;
 
     Ok(resolved_target)
 }

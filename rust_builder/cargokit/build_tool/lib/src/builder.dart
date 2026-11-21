@@ -193,6 +193,28 @@ class RustBuilder {
     if (target.android != null) {
       return _buildAndroidEnv();
     }
+    if (target.darwinPlatform != null) {
+      return _buildDarwinEnv();
+    }
+    return {};
+  }
+
+  Map<String, String> _buildDarwinEnv() {
+    if (target.darwinPlatform == 'macosx') {
+      final existing = Platform.environment['MACOSX_DEPLOYMENT_TARGET']?.trim();
+      return {
+        'MACOSX_DEPLOYMENT_TARGET':
+            (existing != null && existing.isNotEmpty) ? existing : '12.0',
+      };
+    }
+    if (target.darwinPlatform == 'iphoneos' ||
+        target.darwinPlatform == 'iphonesimulator') {
+      final existing = Platform.environment['IPHONEOS_DEPLOYMENT_TARGET']?.trim();
+      return {
+        'IPHONEOS_DEPLOYMENT_TARGET':
+            (existing != null && existing.isNotEmpty) ? existing : '15.0',
+      };
+    }
     return {};
   }
 

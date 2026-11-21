@@ -8,7 +8,7 @@
 PRODUCT_NAME = s3nomi_app
 
 // The application's bundle identifier
-PRODUCT_BUNDLE_IDENTIFIER = com.example.s3nomiApp
+PRODUCT_BUNDLE_IDENTIFIER = com.autonomi.s3nomi
 
 // The copyright displayed in application information
-PRODUCT_COPYRIGHT = Copyright © 2026 com.example. All rights reserved.
+PRODUCT_COPYRIGHT = Copyright © 2026 Autonomi. All rights reserved.

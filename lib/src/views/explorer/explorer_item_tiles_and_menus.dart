@@ -901,13 +901,17 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
                     color: cupFastFg,
                   ),
                   const SizedBox(width: 5),
-                  Text(
-                    _fastMode ? l10n.fastModeLabel : l10n.syncModeLabel,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: cupFastFg,
-                      fontFamily: '.SF Pro Text',
+                  Flexible(
+                    child: Text(
+                      _fastMode ? l10n.fastModeLabel : l10n.syncModeLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: cupFastFg,
+                        fontFamily: '.SF Pro Text',
+                      ),
                     ),
                   ),
                 ],

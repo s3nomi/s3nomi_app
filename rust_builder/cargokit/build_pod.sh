@@ -4,48 +4,49 @@ set -e
 BASEDIR=$(dirname "$0")
 
 # Workaround for https://github.com/dart-lang/pub/issues/4010
-BASEDIR=$(cd "$BASEDIR" ; pwd -P)
+BASEDIR=$(cd "$BASEDIR" && pwd -P)
 
-# Remove XCode SDK from path. Otherwise this breaks tool compilation when building iOS project
-NEW_PATH=`echo $PATH | tr ":" "\n" | grep -v "Contents/Developer/" | tr "\n" ":"`
-
-export PATH=${NEW_PATH%?} # remove trailing :
-
-env
+# Remove Xcode SDK from PATH; otherwise Dart tool kernel compilation can pick up Xcode's toolchains.
+NEW_PATH=$(printf '%s' "$PATH" | tr ":" "\n" | grep -v "Contents/Developer/" | tr "\n" ":")
+export PATH="${NEW_PATH%:}"
 
 # Platform name (macosx, iphoneos, iphonesimulator)
-export CARGOKIT_DARWIN_PLATFORM_NAME=$PLATFORM_NAME
+export CARGOKIT_DARWIN_PLATFORM_NAME="$PLATFORM_NAME"
 
-# Arctive architectures (arm64, armv7, x86_64), space separated.
-export CARGOKIT_DARWIN_ARCHS=$ARCHS
+# Active architectures (arm64, x86_64), space separated.
+export CARGOKIT_DARWIN_ARCHS="$ARCHS"
 
-# Current build configuration (Debug, Release)
-export CARGOKIT_CONFIGURATION=$CONFIGURATION
+# Forward minimum OS deployment targets so Rust C/sys crates link cleanly without SDK mismatch warnings.
+if [ "$PLATFORM_NAME" = "macosx" ]; then
+  export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
+elif [ "$PLATFORM_NAME" = "iphoneos" ] || [ "$PLATFORM_NAME" = "iphonesimulator" ]; then
+  export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-15.0}"
+fi
+
+# Current build configuration (Debug, Profile, Release)
+export CARGOKIT_CONFIGURATION="$CONFIGURATION"
 
 # Path to directory containing Cargo.toml.
-export CARGOKIT_MANIFEST_DIR=$PODS_TARGET_SRCROOT/$1
+export CARGOKIT_MANIFEST_DIR="$PODS_TARGET_SRCROOT/$1"
 
 # Temporary directory for build artifacts.
-export CARGOKIT_TARGET_TEMP_DIR=$TARGET_TEMP_DIR
+export CARGOKIT_TARGET_TEMP_DIR="$TARGET_TEMP_DIR"
 
 # Output directory for final artifacts.
-export CARGOKIT_OUTPUT_DIR=$PODS_CONFIGURATION_BUILD_DIR/$PRODUCT_NAME
+export CARGOKIT_OUTPUT_DIR="$PODS_CONFIGURATION_BUILD_DIR/$PRODUCT_NAME"
 
 # Directory to store built tool artifacts.
-export CARGOKIT_TOOL_TEMP_DIR=$TARGET_TEMP_DIR/build_tool
+export CARGOKIT_TOOL_TEMP_DIR="$TARGET_TEMP_DIR/build_tool"
 
 # Directory inside root project. Not necessarily the top level directory of root project.
-export CARGOKIT_ROOT_PROJECT_DIR=$SRCROOT
+export CARGOKIT_ROOT_PROJECT_DIR="$SRCROOT"
 
-FLUTTER_EXPORT_BUILD_ENVIRONMENT=(
-  "$PODS_ROOT/../Flutter/ephemeral/flutter_export_environment.sh" # macOS
-  "$PODS_ROOT/../Flutter/flutter_export_environment.sh" # iOS
-)
-
-for path in "${FLUTTER_EXPORT_BUILD_ENVIRONMENT[@]}"
+for path in \
+  "$PODS_ROOT/../Flutter/ephemeral/flutter_export_environment.sh" \
+  "$PODS_ROOT/../Flutter/flutter_export_environment.sh"
 do
-  if [[ -f "$path" ]]; then
-    source "$path"
+  if [ -f "$path" ]; then
+    . "$path"
   fi
 done
 

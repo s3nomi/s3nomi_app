@@ -9709,3 +9709,152 @@ s3nomi_tenant_used_bytes{tenant_id=\"beta\"} 200\n";
         let _ = std::fs::remove_dir_all(&sandbox);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn test_apple_darwin_ssv_root_normalization_and_sandbox_downloads_resolution() {
+        use std::os::unix::fs::symlink;
+
+        let sandbox = std::env::temp_dir().join(format!(
+            "s3nomi_apple_darwin_test_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let fake_root = sandbox.join("darwin_root");
+        let private_var = fake_root.join("private").join("var");
+        let private_tmp = fake_root.join("private").join("tmp");
+        let ios_container_home = private_var
+            .join("mobile")
+            .join("Containers")
+            .join("Data")
+            .join("Application")
+            .join("A1B2C3D4-E5F6-7890-ABCD-EF1234567890");
+        let ios_documents = ios_container_home.join("Documents");
+        std::fs::create_dir_all(&ios_documents).unwrap();
+        std::fs::create_dir_all(&private_tmp).unwrap();
+
+        // Simulate Apple Signed System Volume root symlinks: `/var -> private/var` and `/tmp -> private/tmp`.
+        symlink("private/var", fake_root.join("var")).unwrap();
+        symlink("private/tmp", fake_root.join("tmp")).unwrap();
+
+        // 1. `/var/mobile/.../Documents` normalizes cleanly to `/private/var/mobile/.../Documents`.
+        let var_ios_home = fake_root
+            .join("var")
+            .join("mobile")
+            .join("Containers")
+            .join("Data")
+            .join("Application")
+            .join("A1B2C3D4-E5F6-7890-ABCD-EF1234567890");
+        let var_ios_docs = var_ios_home.join("Documents");
+        let norm_docs = normalize_darwin_system_root_path(&var_ios_docs, &fake_root);
+        assert_eq!(norm_docs, ios_documents);
+        verify_no_symlink_components(&norm_docs.join("vault_export.pdf"), false)
+            .expect("normalized iOS Documents path must have zero symlink components");
+
+        // Any attacker symlink INSIDE `/private/var/.../Documents/evil_link` MUST still be rejected!
+        let outside_secret = sandbox.join("outside_secret");
+        std::fs::create_dir_all(&outside_secret).unwrap();
+        let evil_nested_link = ios_documents.join("evil_link");
+        symlink(&outside_secret, &evil_nested_link).unwrap();
+        let nested_norm = normalize_darwin_system_root_path(
+            &var_ios_docs.join("evil_link").join("pwn.txt"),
+            &fake_root,
+        );
+        let symlink_err = verify_no_symlink_components(&nested_norm, false)
+            .expect_err("nested symlink inside iOS Documents must still be rejected");
+        assert!(symlink_err.contains("refusing to follow symlink"));
+
+        // 2. If `/var` points somewhere unexpected (NOT `private/var`), normalization MUST NOT rewrite it.
+        let rogue_root = sandbox.join("rogue_root");
+        std::fs::create_dir_all(rogue_root.join("private").join("var")).unwrap();
+        symlink(&outside_secret, rogue_root.join("var")).unwrap();
+        let rogue_var_path = rogue_root.join("var").join("file.txt");
+        assert_eq!(
+            normalize_darwin_system_root_path(&rogue_var_path, &rogue_root),
+            rogue_var_path
+        );
+
+        // 3. iOS `resolve_apple_platform_downloads_dir(is_ios: true, ...)` resolves to `Documents/`
+        //    (NEVER `$HOME/Downloads`) and normalizes `/var` -> `/private/var`.
+        let ios_resolved = resolve_apple_platform_downloads_dir(
+            true,
+            Some(&var_ios_home),
+            Some(&var_ios_docs),
+            Some(&var_ios_home.join("Downloads")),
+            &fake_root,
+        )
+        .expect("iOS downloads dir must resolve to container Documents/");
+        assert_eq!(ios_resolved, ios_documents);
+
+        let ios_fallback_from_home = resolve_apple_platform_downloads_dir(
+            true,
+            Some(&var_ios_home),
+            None,
+            None,
+            &fake_root,
+        )
+        .unwrap();
+        assert_eq!(ios_fallback_from_home, ios_documents);
+
+        // 4. macOS App Sandbox container `$HOME` (`<real_home>/Library/Containers/com.autonomi.s3nomi/Data`)
+        //    unwraps `Data/Downloads -> ../../../../Downloads` to real `<real_home>/Downloads`.
+        let mac_user_home = fake_root.join("Users").join("alice");
+        let mac_real_downloads = mac_user_home.join("Downloads");
+        let mac_container_data = mac_user_home
+            .join("Library")
+            .join("Containers")
+            .join("com.autonomi.s3nomi")
+            .join("Data");
+        std::fs::create_dir_all(&mac_real_downloads).unwrap();
+        std::fs::create_dir_all(&mac_container_data).unwrap();
+        symlink(
+            "../../../../Downloads",
+            mac_container_data.join("Downloads"),
+        )
+        .unwrap();
+
+        assert_eq!(
+            extract_macos_sandbox_real_home(&mac_container_data),
+            Some(mac_user_home.clone())
+        );
+        assert!(extract_macos_sandbox_real_home(&mac_user_home).is_none());
+        assert!(extract_macos_sandbox_real_home(
+            &mac_user_home
+                .join("Library")
+                .join("Containers")
+                .join("invalid_no_dot")
+                .join("Data")
+        )
+        .is_none());
+
+        let mac_resolved = resolve_apple_platform_downloads_dir(
+            false,
+            Some(&mac_container_data),
+            Some(&mac_container_data.join("Documents")),
+            Some(&mac_container_data.join("Downloads")),
+            &fake_root,
+        )
+        .expect("sandboxed macOS must unwrap container Downloads symlink to real ~/Downloads");
+        assert_eq!(mac_resolved, mac_real_downloads);
+        verify_no_symlink_components(&mac_resolved.join("report.bin"), false)
+            .expect("unwrapped macOS real ~/Downloads must pass symlink verification");
+
+        // 5. If a tampered container `Data/Downloads` symlink points outside `<real_home>/Downloads`,
+        //    `resolve_apple_platform_downloads_dir` refuses to follow it (`None`).
+        std::fs::remove_file(mac_container_data.join("Downloads")).unwrap();
+        symlink(&outside_secret, mac_container_data.join("Downloads")).unwrap();
+        assert!(
+            resolve_apple_platform_downloads_dir(
+                false,
+                Some(&mac_container_data),
+                None,
+                Some(&mac_container_data.join("Downloads")),
+                &fake_root,
+            )
+            .is_none(),
+            "tampered container Downloads symlink pointing outside <real_home>/Downloads must be rejected"
+        );
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+

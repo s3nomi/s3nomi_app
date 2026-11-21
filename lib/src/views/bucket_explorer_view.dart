@@ -11,6 +11,7 @@ import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
 import '../utils/android_saf_bridge.dart';
+import '../utils/apple_storage_bridge.dart';
 import '../utils/folder_transfer_workers.dart';
 import '../utils/platform_io.dart';
 import 'explorer/explorer_breadcrumbs.dart';
@@ -927,7 +928,28 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                   String? dropError;
                   for (final xfile in detail.files) {
                     if (!_isSameBucketSession(initialBucket, initialBucketGen)) break;
+                    Uint8List? macosSecurityBookmark;
+                    bool macosBookmarkStarted = false;
+                    if (AppleStorageBridge.isMacOSPlatform) {
+                      final bm = xfile.extraAppleBookmark;
+                      if (bm != null && bm.isNotEmpty) {
+                        macosSecurityBookmark = bm;
+                      }
+                    }
                     try {
+                      if (macosSecurityBookmark != null) {
+                        try {
+                          macosBookmarkStarted = await DesktopDrop.instance
+                              .startAccessingSecurityScopedResource(
+                                bookmark: macosSecurityBookmark,
+                              );
+                        } on MissingPluginException {
+                          macosBookmarkStarted = false;
+                        } catch (e) {
+                          debugPrint('macOS startAccessingSecurityScopedResource warning: $e');
+                        }
+                      }
+
                       if (localDirectoryExistsSync(xfile.path)) {
                         final baseDirName = localDirectoryLeafName(xfile.path, fallback: 'folder');
                         final result = await _uploadDirectoryRecursive(
@@ -938,7 +960,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                         );
                         uploadedCount += result.uploadedCount;
                         partialErrorCount += result.errorCount;
-                      } else if (xfile is DropItemDirectory) {
+                      } else if (kIsWeb && xfile is DropItemDirectory) {
                         final baseDirName = xfile.name.isNotEmpty
                             ? xfile.name
                             : localDirectoryLeafName(xfile.path, fallback: 'folder');
@@ -1023,6 +1045,26 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                     } catch (e) {
                       dropError = e.toString();
                       debugPrint('Error reading dropped item: $e');
+                    } finally {
+                      if (macosBookmarkStarted && macosSecurityBookmark != null) {
+                        try {
+                          await DesktopDrop.instance.stopAccessingSecurityScopedResource(
+                            bookmark: macosSecurityBookmark,
+                          );
+                        } catch (_) {}
+                      }
+                      if (AppleStorageBridge.isMacOSPlatform &&
+                          xfile.fromPromise &&
+                          xfile.path.replaceAll('\\', '/').contains('/Drops/')) {
+                        if (localDirectoryExistsSync(xfile.path)) {
+                          for (final f in listLocalDirectoryFilesSync(xfile.path)) {
+                            scrubAndDeleteLocalTempFileSync(f);
+                          }
+                          deleteLocalDirectorySync(xfile.path);
+                        } else {
+                          scrubAndDeleteLocalTempFileSync(xfile.path);
+                        }
+                      }
                     }
                   }
                   if (!context.mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) {
@@ -1218,39 +1260,82 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                               children: [
                                 Semantics(
                                   header: true,
-                                  child: Row(
-                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          _currentPrefix.isEmpty
-                                              ? l10n.rootContentsHeader(
-                                                  _selectedBucket,
-                                                  totalFolderCount,
-                                                  _files.length,
-                                                )
-                                              : l10n.prefixContentsHeader(
-                                                  _selectedBucket,
-                                                  _currentPrefix,
-                                                  totalFolderCount,
-                                                  _files.length,
+                                  child: availableWidth < 520
+                                      ? Wrap(
+                                          alignment: WrapAlignment.spaceBetween,
+                                          crossAxisAlignment: WrapCrossAlignment.center,
+                                          spacing: 8,
+                                          runSpacing: 8,
+                                          children: [
+                                            Text(
+                                              _currentPrefix.isEmpty
+                                                  ? l10n.rootContentsHeader(
+                                                      _selectedBucket,
+                                                      totalFolderCount,
+                                                      _files.length,
+                                                    )
+                                                  : l10n.prefixContentsHeader(
+                                                      _selectedBucket,
+                                                      _currentPrefix,
+                                                      totalFolderCount,
+                                                      _files.length,
+                                                    ),
+                                              style: const TextStyle(
+                                                fontSize: 18,
+                                                fontWeight: FontWeight.bold,
+                                              ),
+                                            ),
+                                            ConstrainedBox(
+                                              constraints: BoxConstraints(maxWidth: availableWidth),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Flexible(child: _buildFastModeToggle()),
+                                                  const SizedBox(width: 8),
+                                                  _buildRefreshButton(),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
+                                        )
+                                      : Row(
+                                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                _currentPrefix.isEmpty
+                                                    ? l10n.rootContentsHeader(
+                                                        _selectedBucket,
+                                                        totalFolderCount,
+                                                        _files.length,
+                                                      )
+                                                    : l10n.prefixContentsHeader(
+                                                        _selectedBucket,
+                                                        _currentPrefix,
+                                                        totalFolderCount,
+                                                        _files.length,
+                                                      ),
+                                                style: const TextStyle(
+                                                  fontSize: 18,
+                                                  fontWeight: FontWeight.bold,
                                                 ),
-                                          style: const TextStyle(
-                                            fontSize: 18,
-                                            fontWeight: FontWeight.bold,
-                                          ),
+                                              ),
+                                            ),
+                                            ConstrainedBox(
+                                              constraints: BoxConstraints(
+                                                maxWidth: availableWidth * 0.65,
+                                              ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Flexible(child: _buildFastModeToggle()),
+                                                  const SizedBox(width: 8),
+                                                  _buildRefreshButton(),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
                                         ),
-                                      ),
-                                      Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          _buildFastModeToggle(),
-                                          const SizedBox(width: 8),
-                                          _buildRefreshButton(),
-                                        ],
-                                      ),
-                                    ],
-                                  ),
                                 ),
                                 const Divider(),
                                 if (_gatewaySyncError != null)

@@ -22,6 +22,185 @@ fn platform_downloads_dir_override_store() -> &'static std::sync::RwLock<Option<
     OVERRIDE.get_or_init(|| std::sync::RwLock::new(None))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn normalize_darwin_system_root_path(
+    path: &std::path::Path,
+    fs_root: &std::path::Path,
+) -> std::path::PathBuf {
+    use std::path::{Component, Path, PathBuf};
+
+    let Ok(rel) = path.strip_prefix(fs_root) else {
+        return path.to_path_buf();
+    };
+    let mut comps = rel.components();
+    let Some(Component::Normal(first_os)) = comps.next() else {
+        return path.to_path_buf();
+    };
+    let Some(first_str) = first_os.to_str() else {
+        return path.to_path_buf();
+    };
+    if !matches!(first_str, "var" | "tmp" | "etc") {
+        return path.to_path_buf();
+    }
+
+    let root_link = fs_root.join(first_str);
+    let private_parent = fs_root.join("private");
+    let private_target = private_parent.join(first_str);
+
+    let is_expected_ssv_link = root_link
+        .symlink_metadata()
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+        && std::fs::read_link(&root_link)
+            .map(|target| target == Path::new("private").join(first_str) || target == private_target)
+            .unwrap_or(false)
+        && private_parent
+            .symlink_metadata()
+            .map(|m| m.file_type().is_dir() && !m.file_type().is_symlink())
+            .unwrap_or(false)
+        && private_target
+            .symlink_metadata()
+            .map(|m| m.file_type().is_dir() && !m.file_type().is_symlink())
+            .unwrap_or(false);
+
+    if !is_expected_ssv_link {
+        return path.to_path_buf();
+    }
+
+    let mut rewritten = PathBuf::from(&private_target);
+    for rem in comps {
+        rewritten.push(rem.as_os_str());
+    }
+    rewritten
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn normalize_platform_system_root_path(
+    path: &std::path::Path,
+) -> std::path::PathBuf {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        return normalize_darwin_system_root_path(path, std::path::Path::new("/"));
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    {
+        path.to_path_buf()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn extract_macos_sandbox_real_home(
+    home: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    use std::path::{Component, PathBuf};
+
+    let comps: Vec<Component<'_>> = home.components().collect();
+    if comps.len() < 5 {
+        return None;
+    }
+    let n = comps.len();
+    let (
+        Component::Normal(lib_os),
+        Component::Normal(containers_os),
+        Component::Normal(bundle_os),
+        Component::Normal(data_os),
+    ) = (comps[n - 4], comps[n - 3], comps[n - 2], comps[n - 1])
+    else {
+        return None;
+    };
+    if lib_os != "Library" || containers_os != "Containers" || data_os != "Data" {
+        return None;
+    }
+    let bundle_id = bundle_os.to_str()?;
+    if bundle_id.is_empty()
+        || !bundle_id.contains('.')
+        || bundle_id.starts_with('.')
+        || bundle_id.ends_with('.')
+        || bundle_id.contains("..")
+        || !bundle_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
+    {
+        return None;
+    }
+
+    let mut real_home = PathBuf::new();
+    for c in &comps[..n - 4] {
+        real_home.push(c.as_os_str());
+    }
+    if real_home.as_os_str().is_empty() {
+        None
+    } else {
+        Some(real_home)
+    }
+}
+
+/// Resolves the canonical writable user-visible Downloads/Documents directory on Apple platforms:
+/// - **iOS**: resolves container `Documents/` (`UIFileSharingEnabled` / Files app root) instead of
+///   `$HOME/Downloads` (which is unwritable/invisible at the iOS container root), normalizing `/var` -> `/private/var`.
+/// - **macOS**: unwraps App Sandbox container `$HOME` (`<real_home>/Library/Containers/<bundle_id>/Data/Downloads`
+///   symlink created by `containermanagerd`) to `<real_home>/Downloads` after verifying canonical target identity.
+#[cfg(not(target_arch = "wasm32"))]
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn resolve_apple_platform_downloads_dir(
+    is_ios: bool,
+    home_dir: Option<&std::path::Path>,
+    document_dir: Option<&std::path::Path>,
+    download_dir: Option<&std::path::Path>,
+    fs_root: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    if is_ios {
+        let doc = document_dir
+            .map(std::path::Path::to_path_buf)
+            .or_else(|| home_dir.map(|h| h.join("Documents")))?;
+        return Some(normalize_darwin_system_root_path(&doc, fs_root));
+    }
+
+    if let Some(raw_home) = home_dir {
+        let norm_home = normalize_darwin_system_root_path(raw_home, fs_root);
+        if let Some(real_home) = extract_macos_sandbox_real_home(&norm_home) {
+            let real_downloads =
+                normalize_darwin_system_root_path(&real_home.join("Downloads"), fs_root);
+            let container_downloads = norm_home.join("Downloads");
+            let real_downloads_safe = real_downloads
+                .symlink_metadata()
+                .map(|m| m.file_type().is_dir() && !m.file_type().is_symlink())
+                .unwrap_or(false);
+            if real_downloads_safe {
+                match container_downloads.symlink_metadata() {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        if let (Ok(canon_container), Ok(canon_real)) = (
+                            std::fs::canonicalize(&container_downloads),
+                            std::fs::canonicalize(&real_downloads),
+                        ) {
+                            if canon_container == canon_real {
+                                return Some(real_downloads);
+                            }
+                        }
+                        // Refuse container symlink if it points outside `<real_home>/Downloads`.
+                        return None;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        return Some(real_downloads);
+                    }
+                    Ok(meta) if meta.file_type().is_dir() => {
+                        return Some(container_downloads);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let dl = download_dir
+        .map(std::path::Path::to_path_buf)
+        .or_else(|| home_dir.map(|h| h.join("Downloads")))?;
+    Some(normalize_darwin_system_root_path(&dl, fs_root))
+}
+
 #[flutter_rust_bridge::frb(ignore)]
 pub(crate) fn validate_downloads_dir_path(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
@@ -39,9 +218,9 @@ pub(crate) fn validate_downloads_dir_path(raw: &str) -> Result<String, String> {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let p = std::path::Path::new(trimmed);
+        let normalized_p = normalize_platform_system_root_path(std::path::Path::new(trimmed));
         let mut cur = std::path::PathBuf::new();
-        for comp in p.components() {
+        for comp in normalized_p.components() {
             match comp {
                 std::path::Component::Prefix(pref) => cur.push(pref.as_os_str()),
                 std::path::Component::RootDir => cur.push(comp.as_os_str()),
@@ -75,7 +254,9 @@ pub(crate) fn validate_downloads_dir_path(raw: &str) -> Result<String, String> {
                 }
             }
         }
+        return Ok(normalized_p.to_string_lossy().to_string());
     }
+    #[cfg(target_arch = "wasm32")]
     Ok(trimmed.to_string())
 }
 
@@ -189,6 +370,24 @@ pub fn get_platform_downloads_dir() -> String {
                 ) {
                     return android_dir.to_string_lossy().to_string();
                 }
+            }
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            let env_home = std::env::var_os("HOME")
+                .filter(|h| !h.is_empty())
+                .map(std::path::PathBuf::from);
+            let home_dir = env_home.or_else(dirs::home_dir);
+            let doc_dir = dirs::document_dir();
+            let dl_dir = dirs::download_dir();
+            if let Some(apple_dir) = resolve_apple_platform_downloads_dir(
+                cfg!(target_os = "ios"),
+                home_dir.as_deref(),
+                doc_dir.as_deref(),
+                dl_dir.as_deref(),
+                std::path::Path::new("/"),
+            ) {
+                return apple_dir.to_string_lossy().to_string();
             }
         }
         if let Some(dir) = dirs::download_dir() {

@@ -1092,9 +1092,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       final files = await FilePicker.pickFiles();
       if (files.isEmpty || !_isSameBucketSession(initialBucket, initialBucketGen)) {
         if (files.isNotEmpty) {
-          await AndroidSafBridge.wipeAndClearAndroidPickedFiles(
-            files.map((f) => f.path),
-          );
+          final paths = files.map((f) => f.path).toList(growable: false);
+          await AndroidSafBridge.wipeAndClearAndroidPickedFiles(paths);
+          await AppleStorageBridge.wipeAndClearIOSPickedFiles(paths);
         }
         return;
       }
@@ -1143,6 +1143,11 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
               file.path!.replaceAll('\\', '/').contains('/file_picker/')) {
             scrubAndDeleteLocalTempFileSync(file.path!);
           }
+          if (AppleStorageBridge.isIOSPlatform &&
+              file.path != null &&
+              file.path!.replaceAll('\\', '/').contains('/flutter_file_picker/')) {
+            scrubAndDeleteLocalTempFileSync(file.path!);
+          }
         }
         if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) break;
         count++;
@@ -1187,6 +1192,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       }
     } finally {
       await AndroidSafBridge.wipeAndClearAndroidPickedFiles(pickedAndroidPaths);
+      await AppleStorageBridge.wipeAndClearIOSPickedFiles(pickedAndroidPaths);
     }
   }
 
@@ -1198,15 +1204,24 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
     final initialBucket = widget.session.currentBucket();
     final initialBucketGen = _bucketSwitchGeneration;
     final initialPrefix = _currentPrefix;
+    AppleSecurityScopedDirectory? iosScopedDir;
     try {
-      final selectedDirectory = widget.onPickDirectory != null
-          ? await widget.onPickDirectory!()
-          : await FilePicker.getDirectoryPath();
+      final String? selectedDirectory;
+      if (widget.onPickDirectory != null) {
+        selectedDirectory = await widget.onPickDirectory!();
+      } else if (AppleStorageBridge.isIOSPlatform) {
+        iosScopedDir = await AppleStorageBridge.pickSecurityScopedDirectory();
+        selectedDirectory = iosScopedDir?.path;
+      } else {
+        selectedDirectory = await FilePicker.getDirectoryPath();
+      }
       if (selectedDirectory == null || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
 
       if (!await localDirectoryExists(selectedDirectory) || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
 
-      final baseDirName = localDirectoryLeafName(selectedDirectory, fallback: 'folder');
+      final baseDirName = (iosScopedDir != null && iosScopedDir.displayName.trim().isNotEmpty)
+          ? iosScopedDir.displayName.trim()
+          : localDirectoryLeafName(selectedDirectory, fallback: 'folder');
       final result = await _uploadDirectoryRecursive(
         selectedDirectory,
         baseDirName,
@@ -1254,6 +1269,8 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         );
         AppAccessibility.announce(context, l10n.folderPickerUploadErrorSnackbar('$e'));
       }
+    } finally {
+      await iosScopedDir?.release();
     }
   }
 
@@ -1279,11 +1296,17 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                     _pickFiles();
                   },
                   child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       const Icon(cupertino.CupertinoIcons.doc, size: 20, color: cupertino.CupertinoColors.activeBlue),
                       const SizedBox(width: 8),
-                      Text(l10n.uploadFilesOptionTitle),
+                      Flexible(
+                        child: Text(
+                          l10n.uploadFilesOptionTitle,
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -1294,11 +1317,17 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                     _pickFolder();
                   },
                   child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       const Icon(cupertino.CupertinoIcons.folder, size: 20, color: cupertino.CupertinoColors.systemYellow),
                       const SizedBox(width: 8),
-                      Text(l10n.uploadFolderOptionTitle),
+                      Flexible(
+                        child: Text(
+                          l10n.uploadFolderOptionTitle,
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -1310,11 +1339,17 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                     _showUploadDialog();
                   },
                   child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       const Icon(cupertino.CupertinoIcons.shield, size: 20, color: cupertino.CupertinoColors.systemTeal),
                       const SizedBox(width: 8),
-                      Text(l10n.payloadStudioOptionTitle),
+                      Flexible(
+                        child: Text(
+                          l10n.payloadStudioOptionTitle,
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -1487,6 +1522,20 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           return;
         }
         savedPath = androidSaved;
+      } else if (AppleStorageBridge.isIOSPlatform) {
+        final leafName = cleanKey.contains('/')
+            ? cleanKey.substring(cleanKey.lastIndexOf('/') + 1)
+            : cleanKey;
+        final iosSaved = await AppleStorageBridge.streamDownloadObjectOnIOS(
+          session: widget.session,
+          key: key,
+          suggestedFileName: leafName,
+          bucket: initialBucket,
+        );
+        if (iosSaved == null) {
+          return;
+        }
+        savedPath = iosSaved;
       } else {
         savedPath = await widget.session.downloadObjectToDownloadsFolder(
           key: key,
@@ -1551,10 +1600,19 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
     DownloadingFolderItem? downloadItem;
     String? reservedTargetDir;
     VoidCallback? cancelDownload;
+    AppleSecurityScopedDirectory? iosScopedDir;
     try {
-      final selectedDirectory = widget.onPickDirectory != null
-          ? await widget.onPickDirectory!()
-          : (kIsWeb ? 'Downloads' : await FilePicker.getDirectoryPath());
+      final String? selectedDirectory;
+      if (widget.onPickDirectory != null) {
+        selectedDirectory = await widget.onPickDirectory!();
+      } else if (kIsWeb) {
+        selectedDirectory = 'Downloads';
+      } else if (AppleStorageBridge.isIOSPlatform) {
+        iosScopedDir = await AppleStorageBridge.pickSecurityScopedDirectory();
+        selectedDirectory = iosScopedDir?.path;
+      } else {
+        selectedDirectory = await FilePicker.getDirectoryPath();
+      }
       if (!mounted ||
           selectedDirectory == null ||
           !_isSameBucketSession(initialBucket, initialBucketGen)) {
@@ -1895,6 +1953,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         AppAccessibility.announce(context, l10n.downloadFolderFailedSnackbar('$e'));
       }
     } finally {
+      await iosScopedDir?.release();
       if (cancelDownload != null) {
         _activeTransferCancels.remove(cancelDownload);
       }
