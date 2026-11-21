@@ -389,25 +389,25 @@ void main() {
       expect(validLazySession.getQuotaInfo().totalBytes, greaterThan(BigInt.zero));
       expect(validLazySession.currentBucket(), equals('brand-new-unmaterialized-bucket'));
 
-      // 4. Underscored s3nomi bucket names ('b_test', 'vault_1') are accepted by validateBucketName,
-      //    addBucket, s3nomi-onboard, and preserved from live s3nomi ListBuckets in verifyAndConnect
+      // 4. Dotted/hyphenated s3nomi bucket names ('b.test', 'vault.1') and underscored tenants are
+      //    accepted by s3nomi-onboard and preserved from live s3nomi ListBuckets in verifyAndConnect
       //    and applyGatewaySnapshot, while reserved names ('__batch__', '__system__') are rejected.
-      expect(() => validateBucketName(name: 'b_test'), returnsNormally);
-      expect(() => validateBucketName(name: 'vault_1'), returnsNormally);
+      expect(() => validateBucketName(name: 'b.test'), returnsNormally);
+      expect(() => validateBucketName(name: 'vault.1'), returnsNormally);
       expect(() => validateBucketName(name: '__batch__'), throwsA(anything));
       expect(() => validateBucketName(name: '__system__'), throwsA(anything));
       await expectLater(validLazySession.addBucket(name: '__batch__'), throwsA(anything));
       await expectLater(validLazySession.addBucket(name: '__system__'), throwsA(anything));
-      expect(await validLazySession.addBucket(name: 'vault_1'), isTrue);
-      expect(validLazySession.currentBucket(), equals('vault_1'));
+      expect(await validLazySession.addBucket(name: 'vault.1'), isTrue);
+      expect(validLazySession.currentBucket(), equals('vault.1'));
 
       final onboardedUnderscore = await fixture.onboardTenant(
         'tenant_underscore',
-        'vault_underscore_1',
+        'vault.tenant-1',
         quotaGb: 10,
         metricsToken: 'live-s3nomi-metrics-secret-2026',
       );
-      expect(onboardedUnderscore.bucket, equals('vault_underscore_1'));
+      expect(onboardedUnderscore.bucket, equals('vault.tenant-1'));
 
       // 4b. Live s3nomi is now running with --metrics-token:
       //     - Unauthenticated GET /metrics returns 401 Unauthorized on the live server.
@@ -455,7 +455,7 @@ void main() {
 
       validLazySession.setMetricsToken(token: 'live-s3nomi-metrics-secret-2026');
 
-      // Connecting with an empty bucket discovers 'b_test' (provisioned via s3nomi-onboard) from
+      // Connecting with an empty bucket discovers 'b.test' (provisioned via s3nomi-onboard) from
       // live s3nomi ListBuckets without dropping it in verifyAndConnect or applyGatewaySnapshot.
       final discoverySession = S3NomiSession(
         config: ConnectionConfig(
@@ -471,12 +471,12 @@ void main() {
       discoverySession.setMetricsToken(token: 'live-s3nomi-metrics-secret-2026');
       final discoveryStatus = await discoverySession.verifyAndConnect();
       expect(discoveryStatus.isConnected, isTrue);
-      expect(discoverySession.listBuckets(), contains('b_test'));
+      expect(discoverySession.listBuckets(), contains('b.test'));
 
       final snapshot = await discoverySession.fetchGatewayMetadata();
-      expect(snapshot.buckets, contains('b_test'));
+      expect(snapshot.buckets, contains('b.test'));
       discoverySession.applyGatewaySnapshot(snapshot: snapshot);
-      expect(discoverySession.listBuckets(), contains('b_test'));
+      expect(discoverySession.listBuckets(), contains('b.test'));
 
       // 5. Object key validation aligns with s3nomi::gateway::validate_and_sanitize_s3_key:
       //    rejects '..' substrings, '.' and '..' segments, dot-only keys, and 0x7F DEL.
@@ -510,12 +510,15 @@ void main() {
       expect(unencryptedAscii.computeEntropy(), lessThan(6.0));
       expect(unencryptedAscii.isEntropyValid(), isFalse);
 
-      final shortPlaintext = utf8.encode('TinyVaultKey#1'); // 14 bytes -> 58-byte encrypted envelope
+      final shortPlaintext = utf8.encode('TinyVaultKey#1'); // 14 bytes -> 62-byte v3 encrypted envelope
       final shortPayload = S3NomiPayload(data: shortPlaintext);
       addTearDown(shortPayload.dispose);
       expect(shortPayload.isEntropyValid(), isFalse);
-      shortPayload.encryptEnvelope(passphrase: 'MasterVaultPassphrase!2026');
-      expect(shortPayload.len(), equals(BigInt.from(14 + 44)));
+      await shortPayload.encryptEnvelope(
+        passphrase: 'MasterVaultPassphrase!2026',
+        tenantId: fixture.credentials.tenant,
+      );
+      expect(shortPayload.len(), equals(BigInt.from(14 + 48)));
       expect(shortPayload.computeEntropy(), greaterThan(0.0));
       expect(shortPayload.computeEntropy(), lessThan(7.9));
       expect(shortPayload.isEntropyValid(), isTrue);
@@ -526,7 +529,7 @@ void main() {
         payload: shortPayload,
       );
       expect(uploadedShort.key, equals('tiny/short_secret.bin'));
-      expect(uploadedShort.sizeBytes, equals(BigInt.from(14 + 44)));
+      expect(uploadedShort.sizeBytes, equals(BigInt.from(14 + 48)));
       final downloadedShort = await validLazySession.downloadObjectToPayload(
         key: 'tiny/short_secret.bin',
       );
@@ -559,7 +562,7 @@ void main() {
       expect(quotaAfterShort.usedBytes, greaterThanOrEqualTo(BigInt.from(42)));
 
       // Switching to an empty second bucket must preserve tenant-wide usedBytes across buckets
-      expect(validLazySession.selectBucket(name: 'vault_1'), isTrue);
+      expect(validLazySession.selectBucket(name: 'vault.1'), isTrue);
       expect(validLazySession.listObjects(), isEmpty);
       expect(
         validLazySession.getQuotaInfo().usedBytes,
@@ -653,7 +656,7 @@ void main() {
           expect(obj.fileLength, equals(BigInt.zero));
         } else {
           expect(obj.fileLength, equals(obj.sizeBytes));
-          expect(obj.fileLength, greaterThan(BigInt.from(44)));
+          expect(obj.fileLength, greaterThan(BigInt.from(48)));
         }
       }
       expect(
@@ -787,7 +790,7 @@ HTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()" "\$PORT_ARG"
             'scripts/test_server.sh',
             '$scriptPort',
             'script-tenant',
-            'script_bucket',
+            'script-bucket',
             '15',
           ],
           environment: {
@@ -803,7 +806,7 @@ HTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()" "\$PORT_ARG"
         expect(Directory('sqlite:').existsSync(), isFalse);
 
         final envContent = File('${scriptRunDir.path}/credentials.env').readAsStringSync();
-        expect(envContent, contains('export S3NOMI_TEST_BUCKET="script_bucket"'));
+        expect(envContent, contains('export S3NOMI_TEST_BUCKET="script-bucket"'));
         expect(envContent, contains('export S3NOMI_TEST_TENANT="script-tenant"'));
       } finally {
         final pidFile = File('${scriptRunDir.path}/server.pid');

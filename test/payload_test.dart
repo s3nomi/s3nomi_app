@@ -116,28 +116,47 @@ void main() {
       );
     });
 
-    test('Passphrase encryption with fresh CSPRNG nonce and BLAKE3 KDF roundtrip', () {
+    test('Passphrase encryption with fresh CSPRNG nonce and tenant-salted Argon2id KDF roundtrip', () async {
       final raw = Uint8List.fromList(List.filled(4096, 88));
       final payload = S3NomiPayload(data: raw);
       addTearDown(payload.dispose);
       const passphrase = 'UltraSecureVaultPassphrase!2026';
+      const tenant = 'test-tenant';
 
-      // Verify KDF consistency and CSPRNG nonce uniqueness across bridge
-      final key1 = S3NomiPayload.deriveKeyFromPassphrase(passphrase: passphrase);
-      final key2 = S3NomiPayload.deriveKeyFromPassphrase(passphrase: passphrase);
+      // Verify KDF consistency, per-tenant isolation, and CSPRNG nonce uniqueness across bridge
+      final key1 = await S3NomiPayload.deriveKeyFromPassphrase(
+        passphrase: passphrase,
+        tenantId: tenant,
+      );
+      final key2 = await S3NomiPayload.deriveKeyFromPassphrase(
+        passphrase: passphrase,
+        tenantId: tenant,
+      );
+      final keyOtherTenant = await S3NomiPayload.deriveKeyFromPassphrase(
+        passphrase: passphrase,
+        tenantId: 'other-tenant',
+      );
       expect(key1, equals(key2));
+      expect(key1, isNot(equals(keyOtherTenant)));
 
       final nonce1 = S3NomiPayload.generateNonce();
       final nonce2 = S3NomiPayload.generateNonce();
       expect(nonce1, isNot(equals(nonce2)));
 
-      // Encrypt with passphrase
-      final nonce = payload.encryptWithPassphrase(passphrase: passphrase);
+      // Encrypt with passphrase + tenantId
+      final nonce = await payload.encryptWithPassphrase(
+        passphrase: passphrase,
+        tenantId: tenant,
+      );
       expect(payload.isEntropyValid(), isTrue);
       expect(payload.computeEntropy(), greaterThanOrEqualTo(7.9));
 
-      // Decrypt with passphrase and nonce
-      payload.decryptWithPassphrase(passphrase: passphrase, nonce: nonce);
+      // Decrypt with passphrase, tenantId, and nonce
+      await payload.decryptWithPassphrase(
+        passphrase: passphrase,
+        tenantId: tenant,
+        nonce: nonce,
+      );
       expect(payload.intoBytes(), equals(raw));
     });
 
@@ -167,7 +186,7 @@ void main() {
       final unconfiguredSession = S3NomiSession(
         config: ConnectionConfig(
           endpoint: d.endpoint,
-          tenant: d.tenant,
+          tenant: 'unconfigured-tenant',
           bucket: d.bucket,
           accessKey: d.accessKey,
           secretKey: d.secretKey,
@@ -245,7 +264,7 @@ void main() {
       addTearDown(payload.dispose);
       final meta1 = await session.uploadPayload(key: 'opaque_payload.bin', payload: payload);
       expect(meta1.key, equals('opaque_payload.bin'));
-      expect(meta1.sizeBytes, BigInt.from(1024 + 44)); // 1024 + 16-byte Argon2id salt + 12-byte nonce + 16-byte Poly1305 MAC
+      expect(meta1.sizeBytes, BigInt.from(1024 + 48)); // 1024 + 32-byte v3 header + 16-byte Poly1305 MAC
 
       // 2. Upload via file path directly in Rust
       final tempDir = Directory.systemTemp.createTempSync('s3nomi_upload_file_');
@@ -254,7 +273,7 @@ void main() {
 
       final meta2 = await session.uploadFileFromPath(key: 'direct_disk.bin', filePath: file.path);
       expect(meta2.key, equals('direct_disk.bin'));
-      expect(meta2.sizeBytes, BigInt.from(512 + 44)); // 512 + 16-byte Argon2id salt + 12-byte nonce + 16-byte Poly1305 MAC
+      expect(meta2.sizeBytes, BigInt.from(512 + 48)); // 512 + 32-byte v3 header + 16-byte Poly1305 MAC
 
       // Mode variations
       final meta3 = await session.uploadFileFromPathMode(key: 'disk_sync.bin', filePath: file.path, isSync: true);
@@ -263,20 +282,23 @@ void main() {
       final meta4 = await session.uploadPayloadMode(key: 'payload_sync.bin', payload: payload, isSync: true);
       expect(meta4.key, equals('payload_sync.bin'));
 
-      // 3. 0-byte file upload must produce a 44-byte encrypted envelope and not a folder-marker
+      // 3. 0-byte file upload must produce a 48-byte v3 encrypted envelope and not a folder-marker
       final emptyFile = File('${tempDir.path}/empty_zero.txt');
       emptyFile.writeAsBytesSync(const []);
       final emptyPayload = S3NomiPayload.fromFile(filePath: emptyFile.path);
       addTearDown(emptyPayload.dispose);
       expect(emptyPayload.isEmpty(), isTrue);
       expect(emptyPayload.isEntropyValid(), isFalse);
-      emptyPayload.encryptEnvelope(passphrase: 'TestVaultPass!2026');
-      expect(emptyPayload.len(), BigInt.from(44));
+      await emptyPayload.encryptEnvelope(
+        passphrase: 'TestVaultPass!2026',
+        tenantId: 'test-tenant',
+      );
+      expect(emptyPayload.len(), BigInt.from(48));
       expect(emptyPayload.isEntropyValid(), isTrue);
 
       final metaEmpty = await session.uploadFileFromPath(key: 'empty_zero.txt', filePath: emptyFile.path);
       expect(metaEmpty.key, equals('empty_zero.txt'));
-      expect(metaEmpty.sizeBytes, BigInt.from(44));
+      expect(metaEmpty.sizeBytes, BigInt.from(48));
       expect(metaEmpty.dataMap.startsWith('autonomi://folder-marker/'), isFalse);
 
       final emptySyncPayload = S3NomiPayload(data: Uint8List(0));
@@ -287,7 +309,7 @@ void main() {
         isSync: true,
       );
       expect(metaEmptyPayloadSync.key, equals('empty_sync.txt'));
-      expect(metaEmptyPayloadSync.sizeBytes, BigInt.from(44));
+      expect(metaEmptyPayloadSync.sizeBytes, BigInt.from(48));
       expect(metaEmptyPayloadSync.dataMap.startsWith('autonomi://folder-marker/'), isFalse);
 
       final metaEmptyFileSync = await session.uploadFileFromPathMode(
@@ -296,7 +318,7 @@ void main() {
         isSync: true,
       );
       expect(metaEmptyFileSync.key, equals('empty_file_sync.txt'));
-      expect(metaEmptyFileSync.sizeBytes, BigInt.from(44));
+      expect(metaEmptyFileSync.sizeBytes, BigInt.from(48));
       expect(metaEmptyFileSync.dataMap.startsWith('autonomi://folder-marker/'), isFalse);
 
       tempDir.deleteSync(recursive: true);
@@ -362,10 +384,10 @@ void main() {
         isSync: true,
       );
       expect(metaPayload.key, equals('genuine_payload.bin'));
-      expect(metaPayload.sizeBytes, equals(BigInt.from(expectedPayloadBytes.length + 44)));
+      expect(metaPayload.sizeBytes, equals(BigInt.from(expectedPayloadBytes.length + 48)));
       expect(metaPayload.dataMap, equals('autonomi://{"key":"genuine_payload.bin"}'));
       expect(syncHeaders['genuine_payload.bin'], equals('true'));
-      expect(storedObjects['genuine_payload.bin']?.length, equals(expectedPayloadBytes.length + 44));
+      expect(storedObjects['genuine_payload.bin']?.length, equals(expectedPayloadBytes.length + 48));
 
       final downloadedPayload = await session.downloadObjectToPayload(key: 'genuine_payload.bin');
       addTearDown(downloadedPayload.dispose);
@@ -391,7 +413,7 @@ void main() {
         isSync: false,
       );
       expect(metaFile.key, equals('genuine_file.bin'));
-      expect(metaFile.sizeBytes, equals(BigInt.from(expectedFileBytes.length + 44)));
+      expect(metaFile.sizeBytes, equals(BigInt.from(expectedFileBytes.length + 48)));
       expect(syncHeaders['genuine_file.bin'], isNull);
 
       final savedPath = await session.downloadObjectToPath(
@@ -402,8 +424,12 @@ void main() {
       expect(File(savedPath).readAsBytesSync(), equals(expectedFileBytes));
     });
 
-    test('1..35 byte encrypted envelopes pass entropy validation while 70..500 byte unencrypted ASCII plaintexts are rejected', () {
-      // 1. 1..35 byte plaintexts encrypted via encryptEnvelope (len 45..79 with 16-byte Argon2id salt)
+    test('1..35 byte encrypted envelopes pass entropy validation while 70..500 byte unencrypted ASCII plaintexts are rejected', () async {
+      final smallKey = await S3NomiPayload.deriveKeyFromPassphrase(
+        passphrase: 'SmallEnvelopePass!2026',
+        tenantId: 'test-tenant',
+      );
+      // 1. 1..35 byte plaintexts encrypted via v3 envelope (len 49..83 with 32-byte header + 16-byte tag)
       //    compute genuine Shannon entropy (> 0.0 and < 7.9, without synthetic BLAKE3 XOF)
       //    and satisfy isEntropyValid().
       for (final ptLen in [1, 5, 12, 24, 35]) {
@@ -412,9 +438,9 @@ void main() {
         addTearDown(payload.dispose);
         expect(payload.isEntropyValid(), isFalse);
 
-        payload.encryptEnvelope(passphrase: 'SmallEnvelopePass!2026');
-        expect(payload.len(), BigInt.from(ptLen + 44));
-        expect(payload.len().toInt(), inInclusiveRange(45, 79));
+        payload.encryptEnvelopeWithKey(key: smallKey);
+        expect(payload.len(), BigInt.from(ptLen + 48));
+        expect(payload.len().toInt(), inInclusiveRange(49, 83));
         final entropy = payload.computeEntropy();
         expect(entropy, greaterThan(0.0));
         expect(entropy, lessThan(7.9));
@@ -442,35 +468,48 @@ void main() {
       );
       addTearDown(pdfPayload.dispose);
       expect(pdfPayload.isEntropyValid(), isFalse);
-      pdfPayload.encryptEnvelope(passphrase: 'PdfVaultPass!2026');
+      await pdfPayload.encryptEnvelope(
+        passphrase: 'PdfVaultPass!2026',
+        tenantId: 'test-tenant',
+      );
       expect(pdfPayload.isEntropyValid(), isTrue);
     });
 
-    test('Empty or whitespace-only passphrases are rejected without falling back to a hardcoded default', () async {
+    test('Empty or whitespace-only passphrases and tenants are rejected without falling back to a hardcoded default', () async {
       final p = S3NomiPayload(data: Uint8List.fromList('confidential'.codeUnits));
       addTearDown(p.dispose);
       final dummyNonce = U8Array12(Uint8List(12)..fillRange(0, 12, 1));
       for (final blank in ['', '   ']) {
-        expect(
-          () => p.encryptEnvelope(passphrase: blank),
+        await expectLater(
+          () => p.encryptEnvelope(passphrase: blank, tenantId: 'test-tenant'),
           throwsA(predicate((e) => e.toString().contains(
             'Vault passphrase is required for zero-knowledge encryption/decryption',
           ))),
         );
-        expect(
-          () => p.decryptEnvelope(passphrase: blank),
+        await expectLater(
+          () => p.encryptEnvelope(passphrase: 'ValidPass!2026', tenantId: blank),
+          throwsA(predicate((e) => e.toString().contains(
+            'Tenant ID is required for domain-separated Argon2id key derivation',
+          ))),
+        );
+        await expectLater(
+          () => p.decryptEnvelope(passphrase: blank, tenantId: 'test-tenant'),
           throwsA(predicate((e) => e.toString().contains(
             'Vault passphrase is required for zero-knowledge encryption/decryption',
           ))),
         );
-        expect(
-          () => p.encryptWithPassphrase(passphrase: blank),
+        await expectLater(
+          () => p.encryptWithPassphrase(passphrase: blank, tenantId: 'test-tenant'),
           throwsA(predicate((e) => e.toString().contains(
             'Vault passphrase is required for zero-knowledge encryption/decryption',
           ))),
         );
-        expect(
-          () => p.decryptWithPassphrase(passphrase: blank, nonce: dummyNonce),
+        await expectLater(
+          () => p.decryptWithPassphrase(
+            passphrase: blank,
+            tenantId: 'test-tenant',
+            nonce: dummyNonce,
+          ),
           throwsA(predicate((e) => e.toString().contains(
             'Vault passphrase is required for zero-knowledge encryption/decryption',
           ))),
@@ -493,7 +532,7 @@ void main() {
       );
     });
 
-    test('Pre-derived 32-byte key APIs encrypt and decrypt without exposing cleartext passphrase', () {
+    test('Pre-derived 32-byte key APIs encrypt and decrypt without exposing cleartext passphrase', () async {
       final parentCfg = ConnectionConfig(
         endpoint: mockServer.endpoint,
         tenant: 'test-tenant',
@@ -515,18 +554,21 @@ void main() {
       addTearDown(payload.dispose);
       parentSession.encryptPayloadEnvelope(payload: payload);
       expect(payload.isEntropyValid(), isTrue);
-      expect(payload.len().toInt(), equals(plaintext.length + 44));
+      expect(payload.len().toInt(), equals(plaintext.length + 48));
 
       // Decrypt via pre-derived 32-byte key on S3NomiPayload
       payload.decryptEnvelopeWithKey(key: derivedKey);
       expect(payload.intoBytes(), equals(plaintext));
 
-      // Encrypt via S3NomiPayload.encryptEnvelopeWithKey and decrypt with passphrase
+      // Encrypt via S3NomiPayload.encryptEnvelopeWithKey and decrypt with passphrase + matching tenantId
       final payload2 = S3NomiPayload(data: plaintext);
       addTearDown(payload2.dispose);
       payload2.encryptEnvelopeWithKey(key: derivedKey);
       expect(payload2.isEntropyValid(), isTrue);
-      payload2.decryptEnvelope(passphrase: 'SessionVaultMasterKey!2026');
+      await payload2.decryptEnvelope(
+        passphrase: 'SessionVaultMasterKey!2026',
+        tenantId: 'test-tenant',
+      );
       expect(payload2.intoBytes(), equals(plaintext));
 
       // Worker session initialized with empty passphrase and pre-derived 32-byte key
@@ -552,63 +594,71 @@ void main() {
       expect(workerPayload.isEntropyValid(), isTrue);
     });
 
-    test('Argon2id envelope encryption prepends 16-byte random salt and 12-byte nonce (44-byte overhead) and rejects legacy v1 envelopes', () {
+    test('v3 STREAM envelope encryption prepends authenticated 32-byte header (48-byte overhead) and rejects legacy v1/v2 envelopes', () async {
       const passphrase = 'Argon2idRandomSaltPassphrase!2026';
+      const tenant = 'tenant-v3-envelope';
       final plaintext = Uint8List.fromList('Identical plaintext encrypted twice with same passphrase'.codeUnits);
 
       final p1 = S3NomiPayload(data: plaintext);
       addTearDown(p1.dispose);
-      p1.encryptEnvelope(passphrase: passphrase);
+      await p1.encryptEnvelope(passphrase: passphrase, tenantId: tenant);
       final env1 = p1.intoBytes();
 
       final p2 = S3NomiPayload(data: plaintext);
       addTearDown(p2.dispose);
-      p2.encryptEnvelope(passphrase: passphrase);
+      await p2.encryptEnvelope(passphrase: passphrase, tenantId: tenant);
       final env2 = p2.intoBytes();
 
-      // Layout: [16-byte salt || 12-byte nonce || ciphertext || 16-byte Poly1305 tag] -> 44-byte overhead
-      expect(env1.length, equals(plaintext.length + 44));
-      expect(env2.length, equals(plaintext.length + 44));
+      // Layout: [32-byte v3 header (S3N\x03 || kdf || shift || rsv || 16B salt || 8B base_nonce) || ciphertext || 16B Poly1305 tag] -> 48-byte overhead
+      expect(env1.length, equals(plaintext.length + 48));
+      expect(env2.length, equals(plaintext.length + 48));
+      expect(env1.sublist(0, 4), equals([0x53, 0x33, 0x4E, 0x03]));
 
-      final salt1 = env1.sublist(0, 16);
-      final nonce1 = env1.sublist(16, 28);
-      final ct1 = env1.sublist(28);
+      final salt1 = env1.sublist(8, 24);
+      final baseNonce1 = env1.sublist(24, 32);
+      final ct1 = env1.sublist(32);
 
-      final salt2 = env2.sublist(0, 16);
-      final nonce2 = env2.sublist(16, 28);
-      final ct2 = env2.sublist(28);
+      final salt2 = env2.sublist(8, 24);
+      final baseNonce2 = env2.sublist(24, 32);
+      final ct2 = env2.sublist(32);
 
       expect(salt1, isNot(equals(salt2)), reason: 'Each envelope must use a fresh 16-byte CSPRNG salt');
-      expect(nonce1, isNot(equals(nonce2)), reason: 'Each envelope must use a fresh 12-byte CSPRNG nonce');
+      expect(baseNonce1, isNot(equals(baseNonce2)), reason: 'Each envelope must use a fresh 8-byte CSPRNG base nonce');
       expect(ct1, isNot(equals(ct2)));
 
-      // Swapping the 16-byte salt between two envelopes with the same passphrase must fail Poly1305 authentication
-      // because Argon2id derives a distinct 32-byte key from each random salt.
-      final swappedSaltEnvelope = Uint8List.fromList([...salt2, ...nonce1, ...ct1]);
+      // Swapping the 16-byte salt inside the 32-byte header must fail Poly1305 AAD + subkey authentication
+      final swappedSaltEnvelope = Uint8List.fromList([
+        ...env1.sublist(0, 8),
+        ...salt2,
+        ...baseNonce1,
+        ...ct1,
+      ]);
       final swappedPayload = S3NomiPayload(data: swappedSaltEnvelope);
       addTearDown(swappedPayload.dispose);
-      expect(
-        () => swappedPayload.decryptEnvelope(passphrase: passphrase),
+      await expectLater(
+        () => swappedPayload.decryptEnvelope(passphrase: passphrase, tenantId: tenant),
         throwsA(predicate((e) => e.toString().contains('Decryption failure'))),
       );
-      // Failed decryption must preserve the full 44-byte-overhead envelope in-place
+      // Failed decryption must preserve the full 48-byte-overhead envelope in-place
       expect(swappedPayload.intoBytes(), equals(swappedSaltEnvelope));
 
       // Authentic envelopes decrypt back to exact plaintext
-      final dec1 = S3NomiPayload(data: env1)..decryptEnvelope(passphrase: passphrase);
+      final dec1 = S3NomiPayload(data: env1);
       addTearDown(dec1.dispose);
-      final dec2 = S3NomiPayload(data: env2)..decryptEnvelope(passphrase: passphrase);
+      await dec1.decryptEnvelope(passphrase: passphrase, tenantId: tenant);
+      final dec2 = S3NomiPayload(data: env2);
       addTearDown(dec2.dispose);
+      await dec2.decryptEnvelope(passphrase: passphrase, tenantId: tenant);
       expect(dec1.intoBytes(), equals(plaintext));
       expect(dec2.intoBytes(), equals(plaintext));
 
-      // Legacy v1 28-byte envelope (or any buffer < 44 bytes) must be rejected with zero legacy fallback
-      for (final invalidLen in [0, 12, 28, 43]) {
+      // Legacy v1 (28B), legacy v2 (44B), or any buffer < 48 bytes must be rejected with zero legacy fallback
+      for (final invalidLen in [0, 12, 28, 44, 47]) {
         final legacyShort = S3NomiPayload(data: Uint8List(invalidLen));
         addTearDown(legacyShort.dispose);
-        expect(
-          () => legacyShort.decryptEnvelope(passphrase: passphrase),
-          throwsA(predicate((e) => e.toString().contains('Payload too short for ChaCha20-Poly1305 envelope'))),
+        await expectLater(
+          () => legacyShort.decryptEnvelope(passphrase: passphrase, tenantId: tenant),
+          throwsA(predicate((e) => e.toString().contains('Payload too short for ChaCha20-Poly1305 v3 envelope'))),
         );
       }
     });
@@ -663,7 +713,7 @@ void main() {
       addTearDown(session.dispose);
 
       // 1. Borrowed unencrypted S3NomiPayload uploaded twice via uploadPayloadMode:
-      //    must not mutate the borrowed handle and must produce distinct 44-byte-overhead envelopes.
+      //    must not mutate the borrowed handle and must produce distinct 48-byte-overhead envelopes.
       final plaintext = Uint8List.fromList(
         List<int>.generate(65536, (i) => (i * 73 + 19) & 0xFF),
       );
@@ -683,27 +733,27 @@ void main() {
       );
       expect(borrowed.len(), equals(BigInt.from(plaintext.length)));
       expect(borrowed.blake3Digest(), equals(originalHash));
-      expect(m1.sizeBytes, equals(BigInt.from(plaintext.length + 44)));
-      expect(m2.sizeBytes, equals(BigInt.from(plaintext.length + 44)));
-      expect(storedBodies['borrowed_1.bin']!.length, equals(plaintext.length + 44));
-      expect(storedBodies['borrowed_2.bin']!.length, equals(plaintext.length + 44));
+      expect(m1.sizeBytes, equals(BigInt.from(plaintext.length + 48)));
+      expect(m2.sizeBytes, equals(BigInt.from(plaintext.length + 48)));
+      expect(storedBodies['borrowed_1.bin']!.length, equals(plaintext.length + 48));
+      expect(storedBodies['borrowed_2.bin']!.length, equals(plaintext.length + 48));
       expect(storedBodies['borrowed_1.bin'], isNot(equals(storedBodies['borrowed_2.bin'])));
 
       // 2. Pre-encrypted S3NomiPayload uploaded via uploadPayloadMode:
-      //    must transmit exact envelope bytes without double-encrypting (+44, not +88).
+      //    must transmit exact envelope bytes without double-encrypting (+48, not +96).
       final preEncrypted = S3NomiPayload(data: plaintext);
       addTearDown(preEncrypted.dispose);
       session.encryptPayloadEnvelope(payload: preEncrypted);
-      expect(preEncrypted.len(), equals(BigInt.from(plaintext.length + 44)));
+      expect(preEncrypted.len(), equals(BigInt.from(plaintext.length + 48)));
       final mPre = await session.uploadPayloadMode(
         key: 'pre_encrypted.bin',
         payload: preEncrypted,
         isSync: false,
       );
-      expect(mPre.sizeBytes, equals(BigInt.from(plaintext.length + 44)));
-      expect(storedBodies['pre_encrypted.bin']!.length, equals(plaintext.length + 44));
+      expect(mPre.sizeBytes, equals(BigInt.from(plaintext.length + 48)));
+      expect(storedBodies['pre_encrypted.bin']!.length, equals(plaintext.length + 48));
 
-      // 3. File upload via uploadFileFromPathMode (uses from_file pre-reserved +44 capacity):
+      // 3. File upload via uploadFileFromPathMode (uses from_file pre-reserved +48 capacity):
       final tempDir = Directory.systemTemp.createTempSync('s3nomi_single_alloc_');
       addTearDown(() {
         if (tempDir.existsSync()) {
@@ -718,8 +768,8 @@ void main() {
         filePath: diskFile.path,
         isSync: false,
       );
-      expect(mDisk.sizeBytes, equals(BigInt.from(plaintext.length + 44)));
-      expect(storedBodies['disk_in_place.bin']!.length, equals(plaintext.length + 44));
+      expect(mDisk.sizeBytes, equals(BigInt.from(plaintext.length + 48)));
+      expect(storedBodies['disk_in_place.bin']!.length, equals(plaintext.length + 48));
 
       // All uploaded objects must decrypt back to exact plaintext
       for (final key in ['borrowed_1.bin', 'borrowed_2.bin', 'pre_encrypted.bin', 'disk_in_place.bin']) {
@@ -1538,22 +1588,22 @@ void main() {
                       'key': 'doc.bin',
                       'version_id': 'v2',
                       'is_latest': true,
-                      'size': 64,
+                      'size': 68,
                       'etag': '"etag-v2"',
                       'datamap': '{"chunks":["v2-chunk"]}',
                       'batch_offset': 96,
-                      'file_length': 64,
+                      'file_length': 68,
                       'created_at': '2026-11-11 00:01:00',
                     },
                     {
                       'key': 'doc.bin',
                       'version_id': 'v1',
                       'is_latest': false,
-                      'size': 52,
+                      'size': 56,
                       'etag': '"etag-v1"',
                       'datamap': '{"chunks":["v1-chunk"]}',
                       'batch_offset': 16,
-                      'file_length': 52,
+                      'file_length': 56,
                       'created_at': '2026-11-11 00:00:00',
                     },
                   ])
@@ -1562,11 +1612,11 @@ void main() {
                       'key': 'doc.bin',
                       'version_id': 'v1',
                       'is_latest': false,
-                      'size': 52,
+                      'size': 56,
                       'etag': '"etag-v1"',
                       'datamap': '{"chunks":["v1-chunk"]}',
                       'batch_offset': 16,
-                      'file_length': 52,
+                      'file_length': 56,
                       'created_at': '2026-11-11 00:00:00',
                     },
                   ]);
@@ -1593,7 +1643,7 @@ void main() {
         );
         addTearDown(session.dispose);
 
-        // Seed committed v1 object (size 52 = 8-byte plaintext + 44-byte envelope)
+        // Seed committed v1 object (size 56 = 8-byte plaintext + 48-byte v3 envelope)
         session.applyGatewaySnapshot(
           snapshot: GatewaySnapshot(
             buckets: const ['overwrite-vault'],
@@ -1606,20 +1656,20 @@ void main() {
         session.addObject(
           item: ObjectMetadata(
             key: 'doc.bin',
-            sizeBytes: BigInt.from(52),
+            sizeBytes: BigInt.from(56),
             lastModifiedEpochMs: 1000,
             dataMap: 'autonomi://{"chunks":["v1-chunk"]}',
             batchOffset: BigInt.from(16),
-            fileLength: BigInt.from(52),
+            fileLength: BigInt.from(56),
           ),
         );
 
-        // Overwrite with a new 20-byte plaintext -> 64-byte encrypted envelope (spooled)
+        // Overwrite with a new 20-byte plaintext -> 68-byte v3 encrypted envelope (spooled)
         final overwritten = await session.uploadObject(
           key: 'doc.bin',
           rawBytes: List<int>.generate(20, (i) => 65 + i),
         );
-        expect(overwritten.sizeBytes, equals(BigInt.from(64)));
+        expect(overwritten.sizeBytes, equals(BigInt.from(68)));
         expect(overwritten.dataMap, equals('spooled'));
         expect(session.getQuotaInfo().pendingUploads, equals(BigInt.one));
 
@@ -1629,7 +1679,7 @@ void main() {
         expect(manifestQueries, equals(['versions=true']));
         final stillSpooled = session.listObjects().single;
         expect(stillSpooled.dataMap, equals('spooled'));
-        expect(stillSpooled.sizeBytes, equals(BigInt.from(64)));
+        expect(stillSpooled.sizeBytes, equals(BigInt.from(68)));
         expect(session.getQuotaInfo().pendingUploads, equals(BigInt.one));
 
         // Once v2 commits, manifest poll resolves to v2's autonomi:// datamap and offset
@@ -1643,7 +1693,7 @@ void main() {
         final resolved = session.listObjects().single;
         expect(resolved.dataMap, equals('autonomi://{"chunks":["v2-chunk"]}'));
         expect(resolved.batchOffset, equals(BigInt.from(96)));
-        expect(resolved.fileLength, equals(BigInt.from(64)));
+        expect(resolved.fileLength, equals(BigInt.from(68)));
         expect(session.getQuotaInfo().pendingUploads, equals(BigInt.zero));
       },
     );
@@ -2341,9 +2391,13 @@ void main() {
         );
 
         // 2. Session initialized with a pre-derived key (empty passphrase): changing tenant with empty passphrase must be rejected.
-        final prederivedKey = S3NomiPayload.deriveKeyFromPassphrase(
-          passphrase: 'PrederivedMasterKey!2026',
-        );
+        late U8Array32 prederivedKey;
+        await tester.runAsync(() async {
+          prederivedKey = await S3NomiPayload.deriveKeyFromPassphrase(
+            passphrase: 'PrederivedMasterKey!2026',
+            tenantId: 'tenant-one',
+          );
+        });
         final workerSession = S3NomiSession.withDerivedKey(
           config: const ConnectionConfig(
             endpoint: 'http://127.0.0.1:18080',
@@ -2472,6 +2526,75 @@ void main() {
         unregisteredAkSession.dispose();
         wrongSigSession.dispose();
         validSigSession.dispose();
+      },
+    );
+
+    test(
+      'Chunked v3 STREAM S3 Multipart Upload (> 8 MiB) and HTTP Range (If-Match) StreamingDownloadSession round-trip via MockS3Server',
+      () async {
+        final session = S3NomiSession(
+          config: mockServer.config(
+            bucket: 'multipart-v3-bucket',
+            tenant: 'mpu-dart-tenant',
+            passphrase: 'MultipartDartVaultPass!2026',
+          ),
+        );
+        addTearDown(session.dispose);
+        await session.warmVaultKey();
+        expect(session.hasCachedVaultKey(), isTrue);
+
+        final tempDir = Directory.systemTemp.createTempSync('s3nomi_dart_mpu_');
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        // 9 MiB + 123 bytes -> 2 STREAM frames (8 MiB + ~1 MiB) uploaded via S3 Multipart Upload
+        const totalPlainLen = 9 * 1024 * 1024 + 123;
+        final srcBytes = Uint8List(totalPlainLen);
+        for (int i = 0; i < totalPlainLen; i++) {
+          srcBytes[i] = ((i * 59) + 7) & 0xFF;
+        }
+        final srcFile = File('${tempDir.path}/large_9mib.bin')
+          ..writeAsBytesSync(srcBytes);
+
+        final uploaded = await session.uploadFileFromPathMode(
+          key: 'archives/large_9mib.bin',
+          filePath: srcFile.path,
+          isSync: true,
+        );
+        expect(uploaded.key, equals('archives/large_9mib.bin'));
+        // 32-byte header + totalPlainLen + 2 * 16-byte Poly1305 tags
+        expect(uploaded.sizeBytes, equals(BigInt.from(32 + totalPlainLen + 32)));
+
+        // 1. Streaming file download (.part + hard_link)
+        final dstFile = File('${tempDir.path}/restored_9mib.bin');
+        final savedPath = await session.downloadObjectToPath(
+          key: 'archives/large_9mib.bin',
+          targetPath: dstFile.path,
+          overwrite: false,
+        );
+        expect(File(savedPath).readAsBytesSync(), equals(srcBytes));
+
+        // 2. StreamingDownloadSession (Range + If-Match)
+        final dl = await session.beginStreamingDownload(
+          key: 'archives/large_9mib.bin',
+        );
+        try {
+          expect(dl.totalPlaintextBytes(), equals(BigInt.from(totalPlainLen)));
+          expect(dl.totalChunks(), equals(2));
+          final out = BytesBuilder(copy: false);
+          while (true) {
+            final chunk = await session.readNextStreamingDownloadChunk(download: dl);
+            if (chunk == null) break;
+            out.add(chunk);
+          }
+          expect(out.takeBytes(), equals(srcBytes));
+          expect(dl.blake3Hex().length, equals(64));
+        } finally {
+          dl.dispose();
+        }
       },
     );
   });

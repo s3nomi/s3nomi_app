@@ -280,9 +280,15 @@ void main() {
           ),
         );
 
-        // Advance past the 60ms scan delay so poolRunner starts and emits 'success' for file_0
+        // Advance past the 60ms scan delay and let real OS threads (scan + 64 MiB Argon2id warmVaultKey)
+        // complete without advancing FakeAsync's virtual clock past the 100ms UI throttle window.
         await tester.pump(const Duration(milliseconds: 70));
-        await tester.pump();
+        for (var i = 0; i < 60 && session.listObjects().isEmpty; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump();
+        }
 
         expect(session.listObjects().length, equals(1));
         expect(find.textContaining('1 of 4 files confirmed (25%)'), findsOneWidget);

@@ -5,7 +5,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
-import 'package:s3nomi_app/src/rust/api/payload.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/upload_dialog.dart';
@@ -308,8 +307,8 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       expect(uploadedItem, isNotNull);
-      // Exact 68-byte UTF-8 payload + 16-byte Argon2id salt + 12-byte nonce + 16-byte Poly1305 tag = 112 bytes (no 4096-byte NUL padding)
-      expect(uploadedItem!.sizeBytes.toInt(), equals(defaultText.length + 44));
+      // Exact 68-byte UTF-8 payload + 32-byte v3 header + 16-byte Poly1305 tag = 116 bytes (no 4096-byte NUL padding)
+      expect(uploadedItem!.sizeBytes.toInt(), equals(defaultText.length + 48));
 
       // Verify > 4096 byte text input is not truncated at 4096 bytes
       ObjectMetadata? largeUploadedItem;
@@ -341,7 +340,7 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       expect(largeUploadedItem, isNotNull);
-      expect(largeUploadedItem!.sizeBytes.toInt(), equals(6000 + 44));
+      expect(largeUploadedItem!.sizeBytes.toInt(), equals(6000 + 48));
 
       // Verify 70..500B unencrypted ASCII text (with 20+ distinct chars) is NOT falsely marked compliant,
       // and 1..35B plaintext (e.g. 15B -> 59B encrypted envelope) becomes compliant after Encrypt in Rust.
@@ -394,7 +393,7 @@ void main() {
       await tester.tap(submitBtn);
       await tester.pumpAndSettleAsync();
       expect(smallUploadedItem, isNotNull);
-      expect(smallUploadedItem!.sizeBytes.toInt(), equals(smallText.length + 44));
+      expect(smallUploadedItem!.sizeBytes.toInt(), equals(smallText.length + 48));
     });
 
     testWidgets('UploadDialog local file loader, random 4KB generator, read-only protection, and validation paths', (tester) async {
@@ -487,7 +486,7 @@ void main() {
 
       expect(uploadedItem, isNotNull);
       expect(uploadedItem!.key, equals('team/reports/local_secret.txt'));
-      expect(uploadedItem!.sizeBytes.toInt(), equals(fileContent.length + 44));
+      expect(uploadedItem!.sizeBytes.toInt(), equals(fileContent.length + 48));
 
       // 3. Generate 4KB Binary aligns displayed BLAKE3 hash & size with committed envelope state
       ObjectMetadata? randomUploadedItem;
@@ -540,7 +539,7 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       expect(randomUploadedItem, isNotNull);
-      expect(randomUploadedItem!.sizeBytes.toInt(), equals(4096 + 44));
+      expect(randomUploadedItem!.sizeBytes.toInt(), equals(4096 + 48));
       expect(secondDisplayedHash.length, greaterThanOrEqualTo(24));
       expect(
         randomUploadedItem!.dataMap,
@@ -1170,7 +1169,7 @@ void main() {
 
       expect(uploadedSpaced, isNotNull);
       expect(uploadedSpaced!.key, equals('spaced_dir/ spaced_local.txt '));
-      expect(uploadedSpaced!.sizeBytes.toInt(), equals(spacedContent.length + 44));
+      expect(uploadedSpaced!.sizeBytes.toInt(), equals(spacedContent.length + 48));
 
       // Verify StorageExplorerView.didUpdateWidget detects session swap even when bucket name matches
       final sessionB = S3NomiSession(

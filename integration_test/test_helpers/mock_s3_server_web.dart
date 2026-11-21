@@ -95,16 +95,44 @@ class MockS3Server {
     );
   }
 
-  String _envelopeBase64ForPassphrase(String passphrase) {
-    final existing = _cachedEnvelopesByPassphrase[passphrase];
-    if (existing != null) return existing;
+  String _envelopeBase64ForSession(S3NomiSession session) {
+    final cfg = session.getConfig();
+    final effectivePassphrase =
+        cfg.passphrase.isNotEmpty ? cfg.passphrase : defaultPassphrase;
+    final effectiveTenant =
+        cfg.tenant.trim().isNotEmpty ? cfg.tenant.trim() : 'test-tenant';
+    final cacheKey = '$effectiveTenant::$effectivePassphrase';
+    final existing = _cachedEnvelopesByPassphrase[cacheKey];
+    if (existing != null && session.hasVaultKey() && cfg.passphrase.isNotEmpty) {
+      return existing;
+    }
     final payload = S3NomiPayload(
       data: Uint8List.fromList(utf8.encode('Mock decrypted S3nomi object')),
     );
     try {
-      payload.encryptEnvelope(passphrase: passphrase);
+      if (session.hasVaultKey()) {
+        session.encryptPayloadEnvelope(payload: payload);
+      } else {
+        final fallbackSession = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: endpoint,
+            tenant: effectiveTenant,
+            bucket: 'seed-bucket',
+            accessKey: 'ak',
+            secretKey: 'sk',
+            passphrase: effectivePassphrase,
+          ),
+        );
+        try {
+          fallbackSession.encryptPayloadEnvelope(payload: payload);
+        } finally {
+          fallbackSession.dispose();
+        }
+      }
       final encoded = base64Encode(payload.intoBytes());
-      _cachedEnvelopesByPassphrase[passphrase] = encoded;
+      if (cfg.passphrase.isNotEmpty) {
+        _cachedEnvelopesByPassphrase[cacheKey] = encoded;
+      }
       return encoded;
     } finally {
       payload.dispose();
@@ -121,11 +149,12 @@ class MockS3Server {
       session.addObject(item: item, bucket: bucket);
     }
     final targetBucket = bucket ?? session.currentBucket();
-    final sessionPassphrase = session.getConfig().passphrase;
-    final effectivePassphrase = sessionPassphrase.isNotEmpty
-        ? sessionPassphrase
-        : defaultPassphrase;
-    final bytesBase64 = _envelopeBase64ForPassphrase(effectivePassphrase);
+    String bytesBase64 = '';
+    if (!item.key.endsWith('/')) {
+      try {
+        bytesBase64 = _envelopeBase64ForSession(session);
+      } catch (_) {}
+    }
     _sendControlSync(port, 'seed', <String, Object?>{
       'bucket': targetBucket,
       'key': item.key,

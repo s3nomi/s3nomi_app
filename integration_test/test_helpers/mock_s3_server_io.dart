@@ -152,9 +152,11 @@ Map<String, String> _defaultMockCredentials() => <String, String>{
 
 Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
   final buckets = <String, Map<String, _MockStoredObject>>{};
+  final multipartUploads = <String, Map<int, Uint8List>>{};
   final credentials = _defaultMockCredentials();
   final commandPort = ReceivePort();
   int putDelayMs = 0;
+  int mpuCounter = 0;
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
 
   commandPort.listen((msg) {
@@ -185,6 +187,7 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
       } else if (cmd == 'reset') {
         putDelayMs = 0;
         buckets.clear();
+        multipartUploads.clear();
         credentials
           ..clear()
           ..addAll(_defaultMockCredentials());
@@ -199,15 +202,15 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
     try {
       final reqHeaders = req.headers.value('access-control-request-headers');
       final allowHeaders = (reqHeaders != null && reqHeaders.isNotEmpty)
-          ? '$reqHeaders, authorization, x-amz-date, x-amz-content-sha256, x-s3nomi-sync, x-amz-meta-sync, content-type'
-          : 'authorization, x-amz-date, x-amz-content-sha256, x-s3nomi-sync, x-amz-meta-sync, content-type, *';
+          ? '$reqHeaders, authorization, x-amz-date, x-amz-content-sha256, x-s3nomi-sync, x-amz-meta-sync, range, if-match, content-type'
+          : 'authorization, x-amz-date, x-amz-content-sha256, x-s3nomi-sync, x-amz-meta-sync, range, if-match, content-type, *';
       req.response.headers
         ..set('Access-Control-Allow-Origin', '*')
         ..set('Access-Control-Allow-Methods', 'GET, PUT, HEAD, DELETE, POST, OPTIONS')
         ..set('Access-Control-Allow-Headers', allowHeaders)
         ..set(
           'Access-Control-Expose-Headers',
-          'etag, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, content-length, x-amz-request-id',
+          'etag, content-range, accept-ranges, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, content-length, x-amz-request-id',
         )
         ..set('Cross-Origin-Resource-Policy', 'cross-origin');
       if (req.method == 'OPTIONS') {
@@ -399,6 +402,86 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
         return;
       }
 
+      if (req.method == 'POST' && key.isNotEmpty && req.uri.queryParameters.containsKey('uploads')) {
+        final uploadId = 'mpu-${++mpuCounter}';
+        multipartUploads[uploadId] = <int, Uint8List>{};
+        req.response.statusCode = 200;
+        req.response.headers.contentType = ContentType('application', 'xml');
+        req.response.write(
+          '<InitiateMultipartUploadResult>'
+          '<Bucket>${_xmlEscape(bucket)}</Bucket>'
+          '<Key>${_xmlEscape(key)}</Key>'
+          '<UploadId>$uploadId</UploadId>'
+          '</InitiateMultipartUploadResult>',
+        );
+        await req.response.close();
+        return;
+      }
+
+      if (req.method == 'PUT' &&
+          key.isNotEmpty &&
+          req.uri.queryParameters.containsKey('uploadId')) {
+        if (putDelayMs > 0) {
+          await Future<void>.delayed(Duration(milliseconds: putDelayMs));
+        }
+        final uploadId = req.uri.queryParameters['uploadId']!;
+        final partNum = int.tryParse(req.uri.queryParameters['partNumber'] ?? '0') ?? 0;
+        multipartUploads.putIfAbsent(uploadId, () => <int, Uint8List>{})[partNum] = bodyBytes;
+        req.response.statusCode = 200;
+        req.response.headers.set('etag', '"part-etag-$partNum"');
+        await req.response.close();
+        return;
+      }
+
+      if (req.method == 'POST' &&
+          key.isNotEmpty &&
+          req.uri.queryParameters.containsKey('uploadId')) {
+        final uploadId = req.uri.queryParameters['uploadId']!;
+        final partsMap = multipartUploads.remove(uploadId) ?? const <int, Uint8List>{};
+        final sortedNums = partsMap.keys.toList()..sort();
+        final assembledBuilder = BytesBuilder(copy: false);
+        for (final pn in sortedNums) {
+          assembledBuilder.add(partsMap[pn]!);
+        }
+        final assembled = assembledBuilder.takeBytes();
+        final isSync = req.headers.value('x-s3nomi-sync') == 'true' ||
+            req.headers.value('x-amz-meta-sync') == 'true' ||
+            req.uri.queryParameters['sync'] == 'true';
+        final dataMap = isSync
+            ? 'autonomi://${jsonEncode({
+                'chunks': ['8f9d2a7b4c1e6f03a5d8e2b9c4f1a0e7d6c5b4a39281706f5e4d3c2b1a09f8e7'],
+                'bucket': bucket,
+                'key': key,
+              })}'
+            : 'spooled';
+        final etag = 'etag-${key.hashCode.abs()}-${assembled.length}';
+        buckets.putIfAbsent(bucket, () => {})[key] = _MockStoredObject(
+          key: key,
+          bytes: assembled,
+          size: assembled.length,
+          dataMap: dataMap,
+        );
+        req.response.statusCode = 200;
+        req.response.headers.contentType = ContentType('application', 'xml');
+        req.response.headers.set('etag', '"$etag"');
+        if (isSync) {
+          req.response.headers.set('x-amz-meta-datamap', dataMap);
+        }
+        req.response.headers.set('x-amz-meta-file-length', '${assembled.length}');
+        req.response.write('<CompleteMultipartUploadResult><ETag>"$etag"</ETag></CompleteMultipartUploadResult>');
+        await req.response.close();
+        return;
+      }
+
+      if (req.method == 'DELETE' &&
+          key.isNotEmpty &&
+          req.uri.queryParameters.containsKey('uploadId')) {
+        multipartUploads.remove(req.uri.queryParameters['uploadId']);
+        req.response.statusCode = 204;
+        await req.response.close();
+        return;
+      }
+
       if (req.method == 'PUT' && key.isNotEmpty) {
         if (putDelayMs > 0) {
           await Future<void>.delayed(Duration(milliseconds: putDelayMs));
@@ -441,6 +524,7 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
         }
         req.response.statusCode = 200;
         req.response.headers.set('etag', '"etag-${key.hashCode.abs()}"');
+        req.response.headers.set('accept-ranges', 'bytes');
         if (obj.dataMap.isNotEmpty && obj.dataMap != 'spooled') {
           req.response.headers.set('x-amz-meta-datamap', obj.dataMap);
         }
@@ -459,6 +543,38 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
         final payloadBytes = obj.bytes.isNotEmpty
             ? obj.bytes
             : init.defaultEnvelopeBytes;
+        final objEtag = 'etag-${key.hashCode.abs()}';
+        final ifMatch = req.headers.value('if-match')?.trim().replaceAll('"', '');
+        if (ifMatch != null && ifMatch.isNotEmpty && ifMatch != objEtag) {
+          req.response.statusCode = 412;
+          await req.response.close();
+          return;
+        }
+        req.response.headers.set('etag', '"$objEtag"');
+        req.response.headers.set('accept-ranges', 'bytes');
+        final rangeHdr = req.headers.value('range');
+        if (rangeHdr != null && rangeHdr.startsWith('bytes=') && payloadBytes.isNotEmpty) {
+          final spec = rangeHdr.substring('bytes='.length);
+          final dash = spec.indexOf('-');
+          if (dash > 0) {
+            final start = int.tryParse(spec.substring(0, dash)) ?? 0;
+            final endRaw = int.tryParse(spec.substring(dash + 1));
+            if (start < payloadBytes.length) {
+              final endIncl = ((endRaw ?? (payloadBytes.length - 1))
+                  .clamp(start, payloadBytes.length - 1));
+              final slice = payloadBytes.sublist(start, endIncl + 1);
+              req.response.statusCode = 206;
+              req.response.headers.set(
+                'content-range',
+                'bytes $start-$endIncl/${payloadBytes.length}',
+              );
+              req.response.contentLength = slice.length;
+              req.response.add(slice);
+              await req.response.close();
+              return;
+            }
+          }
+        }
         req.response.statusCode = 200;
         req.response.contentLength = payloadBytes.length;
         req.response.add(payloadBytes);
@@ -529,7 +645,10 @@ class MockS3Server {
     );
     final Uint8List defaultEnvelopeBytes;
     try {
-      defaultPayload.encryptEnvelope(passphrase: defaultPassphrase);
+      await defaultPayload.encryptEnvelope(
+        passphrase: defaultPassphrase,
+        tenantId: 'test-tenant',
+      );
       defaultEnvelopeBytes = defaultPayload.intoBytes();
     } finally {
       defaultPayload.dispose();
@@ -600,12 +719,29 @@ class MockS3Server {
       session.addObject(item: item, bucket: bucket);
     }
     final targetBucket = bucket ?? session.currentBucket();
+    Uint8List? seededBytes;
+    if (!item.key.endsWith('/')) {
+      try {
+        if (session.hasVaultKey()) {
+          final p = S3NomiPayload(
+            data: Uint8List.fromList(utf8.encode('Mock decrypted S3nomi object')),
+          );
+          try {
+            session.encryptPayloadEnvelope(payload: p);
+            seededBytes = p.intoBytes();
+          } finally {
+            p.dispose();
+          }
+        }
+      } catch (_) {}
+    }
     _commandPort.send({
       'cmd': 'seed',
       'bucket': targetBucket,
       'key': item.key,
       'size': item.sizeBytes.toInt(),
       'dataMap': item.dataMap,
+      'bytes': ?seededBytes,
     });
   }
 

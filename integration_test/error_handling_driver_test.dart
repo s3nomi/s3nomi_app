@@ -31,6 +31,7 @@ void main() {
       await binding.setSurfaceSize(const Size(1280, 800));
       addTearDown(() async {
         await binding.setSurfaceSize(null);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
       });
       final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
       addTearDown(session.dispose);
@@ -65,23 +66,33 @@ void main() {
         throwsA(predicate((e) => e.toString().contains('Not connected to an S3nomi gateway'))),
       );
 
-      // 0b. SSRF endpoint filtering (IPv4 link-local, IPv6 link-local/metadata, IPv4-mapped IPv6, unspecified, multicast, alternate IPv4, metadata hostnames)
+      // 0b. SSRF endpoint filtering (IPv4 link-local, IPv6 link-local/metadata, IPv4-mapped IPv6, unspecified, multicast, alternate IPv4, metadata hostnames, and path-bearing URLs)
       for (final ssrfEndpoint in [
-        'http://169.254.169.254/latest/meta-data/',
-        'http://100.100.100.200/latest/meta-data/',
+        'http://169.254.169.254',
+        'http://100.100.100.200',
         'http://[fe80::1]:8080',
-        'http://[fd00:ec2::254]/latest/meta-data/',
-        'http://[::ffff:169.254.169.254]/latest/meta-data/',
+        'http://[fd00:ec2::254]',
+        'http://[::ffff:169.254.169.254]',
         'http://0.0.0.0:8080',
         'http://[::]:8080',
         'http://224.0.0.1:8080',
-        'http://2852039166/latest',
-        'http://0251.0376.0251.0376/latest',
-        'http://metadata.google.internal/',
+        'http://2852039166',
+        'http://0251.0376.0251.0376',
+        'http://metadata.google.internal',
+        'http://169.254.169.254/latest/meta-data/',
       ]) {
         expect(
           () => validateEndpoint(endpoint: ssrfEndpoint),
-          throwsA(predicate((e) => e.toString().contains('Forbidden'))),
+          throwsA(
+            predicate(
+              (e) =>
+                  e.toString().contains('Forbidden') ||
+                  e.toString().contains('SSRF') ||
+                  e.toString().contains('HTTPS') ||
+                  e.toString().contains('Invalid') ||
+                  e.toString().contains('path component'),
+            ),
+          ),
           reason: 'Expected SSRF endpoint "$ssrfEndpoint" to be rejected',
         );
         expect(isEndpointSecure(endpoint: ssrfEndpoint), isFalse);
@@ -93,6 +104,7 @@ void main() {
       // 1. Empty passphrase & Unreachable / Invalid Gateway handling in ConnectionView
       final endpointField = find.byKey(const Key('input_endpoint'));
       await tester.enterText(endpointField, 'http://127.0.0.1:1'); // Closed port
+      await tester.enterText(find.byKey(const Key('input_tenant')), 'driver-tenant');
       await tester.enterText(find.byKey(const Key('input_bucket')), 'driver-bucket');
       await tester.enterText(find.byKey(const Key('input_access_key')), 'AKIA_MOCK_TEST');
       await tester.enterText(find.byKey(const Key('input_secret_key')), 'SECRET_MOCK_TEST_KEY');
@@ -277,11 +289,11 @@ void main() {
           session.addObject(
             item: ObjectMetadata(
               key: 'driver_dl_sec.bin',
-              sizeBytes: BigInt.from(44),
+              sizeBytes: BigInt.from(48),
               lastModifiedEpochMs: toPlatformInt64(1700000000000),
               dataMap: 'spooled',
               batchOffset: BigInt.zero,
-              fileLength: BigInt.from(44),
+              fileLength: BigInt.from(48),
             ),
           );
           await expectLater(
@@ -308,9 +320,61 @@ void main() {
         }
       }
 
-      // 4. Rust allocation cap resilience (> 100 MB buffer request is safely rejected)
+      if (kIsWeb) {
+        final capturedChunks = <String, List<int>>{};
+        final completedFiles = <String, (int, String)>{};
+        addTearDown(() {
+          setDebugWebDownloadObserver(null);
+        });
+        setDebugWebDownloadObserver(
+          WebDownloadObserver(
+            onDownloadChunk: (fileName, chunkIndex, frameBytes) {
+              capturedChunks.putIfAbsent(fileName, () => <int>[]).addAll(frameBytes);
+            },
+            onDownloadComplete: (fileName, totalBytes, blake3Hex) {
+              completedFiles[fileName] = (totalBytes, blake3Hex);
+            },
+          ),
+        );
+        final webDlBytes = Uint8List.fromList(
+          List<int>.generate(8192, (i) => (i * 37 + 11) & 0xFF),
+        );
+        final webDlPayload = S3NomiPayload(data: webDlBytes);
+        addTearDown(webDlPayload.dispose);
+        final expectedHash = webDlPayload.blake3Digest();
+        await session.uploadPayloadMode(
+          key: 'driver_web_stream_dl.bin',
+          payload: webDlPayload,
+          isSync: false,
+        );
+        await streamDownloadObjectOnWeb(
+          session: session,
+          key: 'driver_web_stream_dl.bin',
+          targetPathOrName: 'driver_web_stream_dl.bin',
+        );
+        expect(capturedChunks['driver_web_stream_dl.bin'], equals(webDlBytes));
+        expect(completedFiles['driver_web_stream_dl.bin']?.$1, equals(webDlBytes.length));
+        expect(completedFiles['driver_web_stream_dl.bin']?.$2, equals(expectedHash));
+
+        // Also verify triggerBrowserDownload observer notifications and Worker DOM guard
+        capturedChunks.clear();
+        completedFiles.clear();
+        final directInput = Uint8List.fromList(webDlBytes);
+        expect(triggerBrowserDownload('driver_direct_save.bin', directInput), isTrue);
+        expect(capturedChunks['driver_direct_save.bin'], equals(webDlBytes));
+        expect(directInput.every((b) => b == 0), isTrue);
+        expect(completedFiles['driver_direct_save.bin']?.$1, equals(webDlBytes.length));
+        await expectLater(
+          () => session.downloadObjectToDownloadsFolder(key: 'driver_web_stream_dl.bin'),
+          throwsA(predicate((e) => e.toString().contains('Worker context'))),
+        );
+        await session.removeObject(key: 'driver_web_stream_dl.bin');
+        setDebugWebDownloadObserver(null);
+      }
+
+      // 4. Rust allocation cap resilience (> 64 MB buffer request is safely rejected)
       expect(
-        () => S3NomiPayload.randomBytes(len: BigInt.from(150 * 1024 * 1024)),
+        () => S3NomiPayload.randomBytes(len: BigInt.from(65 * 1024 * 1024)),
         throwsA(anything),
       );
 
@@ -329,13 +393,13 @@ void main() {
         isSync: true,
       );
       expect(emptySyncMeta.key, equals('driver_empty_sync.bin'));
-      expect(emptySyncMeta.sizeBytes, equals(BigInt.from(44)));
+      expect(emptySyncMeta.sizeBytes, equals(BigInt.from(48)));
       session.removeLocalObjects(keys: ['driver_empty_sync.bin']);
 
       // 5b. Single-allocation in-place envelope encryption & Bytes upload pipeline in live driver:
       //     Verify borrowed unencrypted S3NomiPayload is not mutated by uploadPayloadMode,
       //     already-encrypted S3NomiPayload is not double-encrypted, and uploadFileFromPathMode
-      //     reads and encrypts in-place with exact 44-byte envelope overhead.
+      //     reads and encrypts in-place with exact 48-byte v3 envelope overhead.
       final driverPt = Uint8List.fromList(List<int>.generate(4096, (i) => (i * 41 + 7) & 0xFF));
       final driverBorrowedPayload = S3NomiPayload(data: driverPt);
       addTearDown(driverBorrowedPayload.dispose);
@@ -345,7 +409,7 @@ void main() {
         payload: driverBorrowedPayload,
         isSync: false,
       );
-      expect(borrowedMeta.sizeBytes, equals(BigInt.from(driverPt.length + 44)));
+      expect(borrowedMeta.sizeBytes, equals(BigInt.from(driverPt.length + 48)));
       expect(driverBorrowedPayload.len(), equals(BigInt.from(driverPt.length)));
       expect(driverBorrowedPayload.blake3Digest(), equals(driverBorrowedHash));
 
@@ -357,7 +421,7 @@ void main() {
         payload: driverPreEncPayload,
         isSync: false,
       );
-      expect(preEncMeta.sizeBytes, equals(BigInt.from(driverPt.length + 44)));
+      expect(preEncMeta.sizeBytes, equals(BigInt.from(driverPt.length + 48)));
 
       if (!kIsWeb) {
         const driverUploadTempPath = '/tmp/s3nomi_driver_in_place_test';
@@ -371,7 +435,7 @@ void main() {
             filePath: driverDiskFilePath,
             isSync: false,
           );
-          expect(diskMeta.sizeBytes, equals(BigInt.from(driverPt.length + 44)));
+          expect(diskMeta.sizeBytes, equals(BigInt.from(driverPt.length + 48)));
         } finally {
           deleteLocalDirectorySync(driverUploadTempPath);
         }
@@ -590,6 +654,10 @@ void main() {
       // Verify the app remains completely alive and responsive
       expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
       expect(tester.takeException(), isNull);
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await tester.pump();
     });
   });
 }

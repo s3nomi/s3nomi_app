@@ -545,21 +545,29 @@ void main() {
         });
       });
 
-      final session = S3NomiSession(
+      late U8Array32 fallbackDerivedKey;
+      await tester.runAsync(() async {
+        fallbackDerivedKey = await S3NomiPayload.deriveKeyFromPassphrase(
+          passphrase: 'pass',
+          tenantId: 's3nomi-licensed-tenant',
+        );
+      });
+      final session = S3NomiSession.withDerivedKey(
         config: ConnectionConfig(
           endpoint: 'http://127.0.0.1:${server.port}',
           tenant: '   ',
           bucket: 'vault-bucket',
           accessKey: 'ak',
           secretKey: 'sk',
-          passphrase: 'pass',
+          passphrase: '',
         ),
+        derivedKey: fallbackDerivedKey,
       );
       addTearDown(session.dispose);
       await tester.runAsync(() async {
         final emptyPayload = S3NomiPayload(data: Uint8List(0));
         try {
-          emptyPayload.encryptEnvelope(passphrase: 'pass');
+          emptyPayload.encryptEnvelopeWithKey(key: fallbackDerivedKey);
           await session.uploadPayload(key: 'empty_object.txt', payload: emptyPayload);
         } finally {
           emptyPayload.dispose();
@@ -567,7 +575,7 @@ void main() {
 
         final customPayload = S3NomiPayload(data: utf8.encode('fn preview() {}'));
         try {
-          customPayload.encryptEnvelope(passphrase: 'pass');
+          customPayload.encryptEnvelopeWithKey(key: fallbackDerivedKey);
           await session.uploadPayload(key: 'custom_s3_object.txt', payload: customPayload);
         } finally {
           customPayload.dispose();
@@ -826,7 +834,10 @@ void main() {
           data: utf8.encode('pub fn s3_line_1() {}\npub fn s3_line_2() {}\npub fn s3_line_3() {}'),
         );
         try {
-          utf8Payload.encryptEnvelope(passphrase: 'StrongPassphrase!2026');
+          await utf8Payload.encryptEnvelope(
+            passphrase: 'StrongPassphrase!2026',
+            tenantId: 'drm-s3-tenant',
+          );
           final meta1 = await session.uploadPayload(
             key: 's3_preview_doc.rs',
             payload: utf8Payload,
@@ -840,7 +851,10 @@ void main() {
           data: Uint8List.fromList([0xFF, 0xFE, 0xFD, 0x00, 0x80, 0x90]),
         );
         try {
-          binPayload.encryptEnvelope(passphrase: 'StrongPassphrase!2026');
+          await binPayload.encryptEnvelope(
+            passphrase: 'StrongPassphrase!2026',
+            tenantId: 'drm-s3-tenant',
+          );
           final meta2 = await session.uploadPayload(
             key: 's3_binary_blob.bin',
             payload: binPayload,
@@ -919,7 +933,10 @@ void main() {
             data: utf8.encode('recovered_line_1\nrecovered_line_2'),
           );
           try {
-            recoveredPayload.encryptEnvelope(passphrase: 'StrongPassphrase!2026');
+            await recoveredPayload.encryptEnvelope(
+              passphrase: 'StrongPassphrase!2026',
+              tenantId: 'drm-s3-tenant',
+            );
             await session.uploadPayload(
               key: 'missing_${system.name}.txt',
               payload: recoveredPayload,

@@ -111,8 +111,8 @@ if [[ $# -eq 0 ]]; then
   done
 elif [[ $# -eq 1 && "$1" == "walkthrough" ]]; then
   flutter drive \
-    --driver=test_driver/main_test.dart \
-    --target=lib/main.dart \
+    --driver=test_driver/integration_test.dart \
+    --target=integration_test/live_driver_walkthrough_test.dart \
     --driver-port="${PORT}" \
     -d chrome \
     --headless

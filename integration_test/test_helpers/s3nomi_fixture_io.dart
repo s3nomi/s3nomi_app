@@ -369,20 +369,20 @@ class S3nomiTestFixture {
     final spoolDir = Directory('${runDir.path}/spool')..createSync();
     final dbPath = '${runDir.path}/s3nomi.db';
 
-    // 1. Onboard tenant (including an underscored s3nomi bucket 'b_test' and the primary bucket)
-    final onboardUnderscoreRes = await Process.run(onboardBin, [
+    // 1. Onboard tenant (including a dotted s3nomi bucket 'b.test' and the primary bucket)
+    final onboardSecondaryRes = await Process.run(onboardBin, [
       '--db',
       dbPath,
       '--tenant',
       tenant,
       '--bucket',
-      'b_test',
+      'b.test',
       '--quota-gb',
       '10',
     ]);
-    if (onboardUnderscoreRes.exitCode != 0) {
+    if (onboardSecondaryRes.exitCode != 0) {
       await stop();
-      throw StateError('Onboard b_test failed: ${onboardUnderscoreRes.stderr}');
+      throw StateError('Onboard b.test failed: ${onboardSecondaryRes.stderr}');
     }
 
     final onboardRes = await Process.run(onboardBin, [

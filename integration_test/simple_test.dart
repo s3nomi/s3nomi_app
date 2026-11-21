@@ -1,5 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:desktop_drop/desktop_drop.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -146,10 +149,30 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
 
-    // 4. Download encrypted object to host Downloads directory and verify plaintext roundtrip
+    // 4. Download encrypted object to host Downloads directory (or streaming WebDownloadObserver on Chrome) and verify plaintext roundtrip
     final downloadsDir = getPlatformDownloadsDir();
     final downloadedPath = '$downloadsDir/confidential_document.txt';
-    deleteLocalFileSync(downloadedPath);
+    final webDownloadChunks = BytesBuilder(copy: false);
+    bool webDownloadDone = false;
+    if (kIsWeb) {
+      setDebugWebDownloadObserver(
+        WebDownloadObserver(
+          onDownloadChunk: (name, idx, bytes) {
+            if (name.endsWith('confidential_document.txt')) {
+              webDownloadChunks.add(Uint8List.fromList(bytes));
+            }
+          },
+          onDownloadComplete: (name, total, hash) {
+            if (name.endsWith('confidential_document.txt')) {
+              webDownloadDone = true;
+            }
+          },
+        ),
+      );
+      addTearDown(() => setDebugWebDownloadObserver(null));
+    } else {
+      deleteLocalFileSync(downloadedPath);
+    }
     await tester.tap(find.byKey(const Key('btn_object_options_0')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('menu_item_download_file')));
@@ -159,12 +182,21 @@ void main() {
         break;
       }
     }
-    expect(localFileExistsSync(downloadedPath), isTrue);
-    expect(
-      readLocalFileStringSync(downloadedPath),
-      equals('This is plaintext company data that must never be sent in the clear.'),
-    );
-    deleteLocalFileSync(downloadedPath);
+    if (kIsWeb) {
+      expect(webDownloadDone, isTrue);
+      expect(
+        utf8.decode(webDownloadChunks.takeBytes()),
+        equals('This is plaintext company data that must never be sent in the clear.'),
+      );
+      setDebugWebDownloadObserver(null);
+    } else {
+      expect(localFileExistsSync(downloadedPath), isTrue);
+      expect(
+        readLocalFileStringSync(downloadedPath),
+        equals('This is plaintext company data that must never be sent in the clear.'),
+      );
+      deleteLocalFileSync(downloadedPath);
+    }
     await tester.pumpAndSettle();
 
     // 5. Inspect Autonomi Decentralized Durability Coordinates

@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -152,7 +155,27 @@ void main() {
       // 4. Download to Platform Downloads Folder via options menu
       final downloadsDir = getPlatformDownloadsDir();
       final expectedDownloadedPath = '$downloadsDir/confidential_document.txt';
-      deleteLocalFileSync(expectedDownloadedPath);
+      final webDownloadedBytes = BytesBuilder(copy: false);
+      bool webDownloadFinished = false;
+      if (kIsWeb) {
+        setDebugWebDownloadObserver(
+          WebDownloadObserver(
+            onDownloadChunk: (name, idx, bytes) {
+              if (name.endsWith('confidential_document.txt')) {
+                webDownloadedBytes.add(Uint8List.fromList(bytes));
+              }
+            },
+            onDownloadComplete: (name, total, hash) {
+              if (name.endsWith('confidential_document.txt')) {
+                webDownloadFinished = true;
+              }
+            },
+          ),
+        );
+        addTearDown(() => setDebugWebDownloadObserver(null));
+      } else {
+        deleteLocalFileSync(expectedDownloadedPath);
+      }
 
       final optionsBtn = find.byKey(const Key('btn_object_options_0'));
       await tester.ensureVisible(optionsBtn);
@@ -167,14 +190,23 @@ void main() {
       }
       expect(find.byKey(const Key('snackbar_download_success')), findsOneWidget);
 
-      // Verify the downloaded file physically exists and matches exact unpadded UTF-8 bytes
-      expect(localFileExistsSync(expectedDownloadedPath), isTrue);
-      expect(
-        readLocalFileStringSync(expectedDownloadedPath),
-        equals('This is plaintext company data that must never be sent in the clear.'),
-      );
-      // Clean up after test verification
-      deleteLocalFileSync(expectedDownloadedPath);
+      // Verify the downloaded file physically exists (or streamed on Web) and matches exact unpadded UTF-8 bytes
+      if (kIsWeb) {
+        expect(webDownloadFinished, isTrue);
+        expect(
+          utf8.decode(webDownloadedBytes.takeBytes()),
+          equals('This is plaintext company data that must never be sent in the clear.'),
+        );
+        setDebugWebDownloadObserver(null);
+      } else {
+        expect(localFileExistsSync(expectedDownloadedPath), isTrue);
+        expect(
+          readLocalFileStringSync(expectedDownloadedPath),
+          equals('This is plaintext company data that must never be sent in the clear.'),
+        );
+        // Clean up after test verification
+        deleteLocalFileSync(expectedDownloadedPath);
+      }
 
       await tester.pumpAndSettle();
 
