@@ -435,6 +435,10 @@ void deleteLocalFileSync(String path) {
   }
 }
 
+void scrubAndDeleteLocalTempFileSync(String path) {
+  deleteLocalFileSync(path);
+}
+
 bool localDirectoryExistsSync(String path) {
   final norm = _normalizeWebPath(path);
   if (norm.isEmpty) return false;

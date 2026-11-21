@@ -1,0 +1,577 @@
+import 'dart:async';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import '../rust/api/client.dart';
+import 'platform_io.dart';
+
+/// 8 MiB chunk size matching `STREAM_CHUNK_PLAIN_LEN` (`1 << 23`).
+const int kAndroidSafStreamChunkBytes = 8 * 1024 * 1024;
+
+class AndroidSafPickedDocument {
+  final String uri;
+  final String displayName;
+
+  const AndroidSafPickedDocument({
+    required this.uri,
+    required this.displayName,
+  });
+}
+
+class AndroidSafPickedTree {
+  final String treeUri;
+  final String displayName;
+
+  const AndroidSafPickedTree({
+    required this.treeUri,
+    required this.displayName,
+  });
+}
+
+class AndroidSafTreeFileEntry {
+  final String uri;
+  final String relPath;
+  final int sizeBytes;
+
+  const AndroidSafTreeFileEntry({
+    required this.uri,
+    required this.relPath,
+    required this.sizeBytes,
+  });
+}
+
+class AndroidSafTreeListing {
+  final String treeName;
+  final List<AndroidSafTreeFileEntry> files;
+  final List<String> emptyDirs;
+
+  const AndroidSafTreeListing({
+    required this.treeName,
+    required this.files,
+    required this.emptyDirs,
+  });
+}
+
+class AndroidSafConflictCheck {
+  final bool folderExists;
+  final List<String> conflicts;
+
+  const AndroidSafConflictCheck({
+    required this.folderExists,
+    required this.conflicts,
+  });
+}
+
+/// Native Android Storage Access Framework (SAF) & app-scoped storage bridge
+/// communicating with `com.autonomi.s3nomi.MainActivity`.
+abstract final class AndroidSafBridge {
+  static const MethodChannel channel = MethodChannel('com.autonomi.s3nomi/storage');
+
+  static bool get isAndroidPlatform =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  static String _sanitizeFileName(String raw) {
+    final cleaned = raw
+        .trim()
+        .replaceAll(RegExp(r'[/\\\x00]'), '_')
+        .replaceAll(RegExp(r'^\.+$'), '_');
+    return cleaned.isEmpty ? 'download.bin' : cleaned;
+  }
+
+  /// Queries Android's app-scoped writable Downloads directory at startup and registers
+  /// it in Rust so `getPlatformDownloadsDir()` / `downloadObjectToDownloadsFolder()`
+  /// never fall back to read-only `/Downloads` on Android.
+  static Future<String?> initAndroidDownloadsDirBridge() async {
+    if (!isAndroidPlatform) return null;
+    try {
+      final dir = await channel.invokeMethod<String>('getAppDownloadsDir');
+      if (dir != null && dir.trim().isNotEmpty) {
+        setPlatformDownloadsDirOverride(path: dir.trim());
+        return dir.trim();
+      }
+    } on MissingPluginException {
+      // Headless widget tests without a registered storage mock channel.
+    } on PlatformException catch (e) {
+      debugPrint('AndroidSafBridge.initAndroidDownloadsDirBridge error: $e');
+    } catch (e) {
+      debugPrint('AndroidSafBridge.initAndroidDownloadsDirBridge unexpected error: $e');
+    }
+    return null;
+  }
+
+  static Future<AndroidSafPickedDocument?> createDocument({
+    required String fileName,
+    String? mimeType,
+  }) async {
+    final res = await channel.invokeMapMethod<Object?, Object?>(
+      'createDocument',
+      <String, Object?>{
+        'fileName': _sanitizeFileName(fileName),
+        'mimeType': mimeType,
+      },
+    );
+    if (res == null) return null;
+    final uri = res['uri'] as String?;
+    if (uri == null || uri.isEmpty) return null;
+    final displayName = (res['displayName'] as String?)?.trim();
+    return AndroidSafPickedDocument(
+      uri: uri,
+      displayName: (displayName != null && displayName.isNotEmpty)
+          ? displayName
+          : _sanitizeFileName(fileName),
+    );
+  }
+
+  static Future<AndroidSafPickedTree?> pickDocumentTree({
+    bool write = true,
+  }) async {
+    final res = await channel.invokeMapMethod<Object?, Object?>(
+      'pickDocumentTree',
+      <String, Object?>{'write': write},
+    );
+    if (res == null) return null;
+    final treeUri = res['treeUri'] as String?;
+    if (treeUri == null || treeUri.isEmpty) return null;
+    final displayName = (res['displayName'] as String?)?.trim();
+    return AndroidSafPickedTree(
+      treeUri: treeUri,
+      displayName: (displayName != null && displayName.isNotEmpty)
+          ? displayName
+          : 'folder',
+    );
+  }
+
+  static Future<AndroidSafConflictCheck> checkTreeConflicts({
+    required String treeUri,
+    required String folderDirName,
+    required List<String> relPaths,
+  }) async {
+    final res = await channel.invokeMapMethod<Object?, Object?>(
+      'checkTreeConflicts',
+      <String, Object?>{
+        'treeUri': treeUri,
+        'folderDirName': folderDirName,
+        'relPaths': relPaths,
+      },
+    );
+    if (res == null) {
+      return const AndroidSafConflictCheck(folderExists: false, conflicts: <String>[]);
+    }
+    final folderExists = res['folderExists'] == true;
+    final rawConflicts = res['conflicts'];
+    final conflicts = rawConflicts is List
+        ? rawConflicts.whereType<String>().toList()
+        : const <String>[];
+    return AndroidSafConflictCheck(
+      folderExists: folderExists,
+      conflicts: conflicts,
+    );
+  }
+
+  static Future<String> ensureTreeSubdirectories({
+    required String treeUri,
+    required String folderDirName,
+    required List<String> subdirs,
+  }) async {
+    final res = await channel.invokeMapMethod<Object?, Object?>(
+      'ensureTreeSubdirectories',
+      <String, Object?>{
+        'treeUri': treeUri,
+        'folderDirName': folderDirName,
+        'subdirs': subdirs,
+      },
+    );
+    final displayPath = (res?['displayPath'] as String?)?.trim();
+    if (displayPath != null && displayPath.isNotEmpty) {
+      return displayPath;
+    }
+    return folderDirName.isNotEmpty ? folderDirName : 'Downloads';
+  }
+
+  static Future<AndroidSafTreeListing> listTreeDocuments(String treeUri) async {
+    final res = await channel.invokeMapMethod<Object?, Object?>(
+      'listTreeDocuments',
+      <String, Object?>{'treeUri': treeUri},
+    );
+    if (res == null) {
+      throw StateError('Failed to enumerate selected Android folder');
+    }
+    final treeName = ((res['treeName'] as String?)?.trim().isNotEmpty ?? false)
+        ? (res['treeName'] as String).trim()
+        : 'folder';
+    final rawFiles = res['files'];
+    final files = <AndroidSafTreeFileEntry>[];
+    if (rawFiles is List) {
+      for (final item in rawFiles) {
+        if (item is Map) {
+          final uri = item['uri'] as String?;
+          final relPath = item['relPath'] as String?;
+          final sizeNum = item['size'] as num?;
+          if (uri != null &&
+              uri.isNotEmpty &&
+              relPath != null &&
+              relPath.isNotEmpty) {
+            final rawSize = sizeNum?.toInt() ?? 0;
+            files.add(
+              AndroidSafTreeFileEntry(
+                uri: uri,
+                relPath: relPath,
+                sizeBytes: rawSize < 0 ? 0 : rawSize,
+              ),
+            );
+          }
+        }
+      }
+    }
+    final rawEmptyDirs = res['emptyDirs'];
+    final emptyDirs = rawEmptyDirs is List
+        ? rawEmptyDirs.whereType<String>().toList()
+        : const <String>[];
+    return AndroidSafTreeListing(
+      treeName: treeName,
+      files: files,
+      emptyDirs: emptyDirs,
+    );
+  }
+
+  /// Streams a single S3 object on Android via SAF `ACTION_CREATE_DOCUMENT` in bounded
+  /// 8 MiB authenticated v3 chunks. Returns `null` when the user cancels the system dialog.
+  static Future<String?> streamDownloadObjectOnAndroid({
+    required S3NomiSession session,
+    required String key,
+    required String suggestedFileName,
+    String? bucket,
+  }) async {
+    final safeName = _sanitizeFileName(suggestedFileName);
+    final picked = await createDocument(fileName: safeName);
+    if (picked == null) {
+      return null;
+    }
+
+    int? handleId;
+    StreamingDownloadSession? dl;
+    try {
+      dl = await session.beginStreamingDownload(key: key, bucket: bucket);
+      handleId = await channel.invokeMethod<int>(
+        'openDocumentWriteStream',
+        <String, Object?>{'uri': picked.uri},
+      );
+      if (handleId == null) {
+        throw StateError('Android document provider did not return a write handle');
+      }
+
+      while (true) {
+        final chunk = await session.readNextStreamingDownloadChunk(download: dl);
+        if (chunk == null) break;
+        final bytes = Uint8List.fromList(chunk);
+        chunk.fillRange(0, chunk.length, 0);
+        try {
+          await channel.invokeMethod<int>(
+            'writeDocumentStreamChunk',
+            <String, Object?>{
+              'handleId': handleId,
+              'bytes': bytes,
+            },
+          );
+        } finally {
+          bytes.fillRange(0, bytes.length, 0);
+        }
+      }
+
+      final closedHandle = handleId;
+      handleId = null;
+      await channel.invokeMethod<bool>(
+        'closeDocumentWriteStream',
+        <String, Object?>{'handleId': closedHandle},
+      );
+      return picked.displayName;
+    } catch (_) {
+      try {
+        await channel.invokeMethod<bool>(
+          'abortDocumentWriteStream',
+          <String, Object?>{
+            'handleId': handleId,
+            'uri': picked.uri,
+            'deleteDocument': true,
+          },
+        );
+      } catch (_) {}
+      rethrow;
+    } finally {
+      dl?.dispose();
+    }
+  }
+
+  /// Streams a single S3 object into `{treeUri}/{folderDirName}/{relPath}` in bounded 8 MiB frames.
+  /// Authenticates Chunk 0 before creating or truncating the destination SAF document.
+  static Future<void> streamDownloadObjectToSafTreeFile({
+    required S3NomiSession session,
+    required String treeUri,
+    required String folderDirName,
+    required String relPath,
+    required String key,
+    required bool overwrite,
+    String? bucket,
+  }) async {
+    final dl = await session.beginStreamingDownload(key: key, bucket: bucket);
+    int? handleId;
+    String? docUri;
+    try {
+      final opened = await channel.invokeMapMethod<Object?, Object?>(
+        'openTreeFileWriteStream',
+        <String, Object?>{
+          'treeUri': treeUri,
+          'folderDirName': folderDirName,
+          'relPath': relPath,
+          'overwrite': overwrite,
+        },
+      );
+      handleId = opened?['handleId'] as int?;
+      docUri = opened?['uri'] as String?;
+      if (handleId == null) {
+        throw StateError('Failed to open SAF write stream for $relPath');
+      }
+
+      while (true) {
+        final chunk = await session.readNextStreamingDownloadChunk(download: dl);
+        if (chunk == null) break;
+        final bytes = Uint8List.fromList(chunk);
+        chunk.fillRange(0, chunk.length, 0);
+        try {
+          await channel.invokeMethod<int>(
+            'writeDocumentStreamChunk',
+            <String, Object?>{
+              'handleId': handleId,
+              'bytes': bytes,
+            },
+          );
+        } finally {
+          bytes.fillRange(0, bytes.length, 0);
+        }
+      }
+
+      final closedHandle = handleId;
+      handleId = null;
+      await channel.invokeMethod<bool>(
+        'closeDocumentWriteStream',
+        <String, Object?>{'handleId': closedHandle},
+      );
+    } catch (_) {
+      if (handleId != null || docUri != null) {
+        try {
+          await channel.invokeMethod<bool>(
+            'abortDocumentWriteStream',
+            <String, Object?>{
+              'handleId': handleId,
+              'uri': docUri,
+              'deleteDocument': true,
+            },
+          );
+        } catch (_) {}
+      }
+      rethrow;
+    } finally {
+      dl.dispose();
+    }
+  }
+
+  /// Streams an Android SAF `content://` document in 8 MiB chunks with 1-chunk EOF lookahead
+  /// directly into `beginStreamingUpload` -> `uploadStreamingChunk`, avoiding cleartext
+  /// `cacheDir` copies and tolerating providers with unknown/approximate `COLUMN_SIZE`.
+  static Future<ObjectMetadata> streamUploadSafDocument({
+    required S3NomiSession session,
+    required String uri,
+    required String key,
+    required int reportedSizeBytes,
+    required bool isSync,
+    String? bucket,
+    bool Function()? shouldAbort,
+  }) async {
+    validateObjectKey(key: key);
+    final handleId = await channel.invokeMethod<int>(
+      'openDocumentReadStream',
+      <String, Object?>{'uri': uri},
+    );
+    if (handleId == null) {
+      throw StateError('Failed to open Android SAF read stream for $key');
+    }
+
+    StreamingUploadSession? upload;
+    bool finalized = false;
+    Uint8List? currentChunk;
+    Uint8List? nextChunk;
+    try {
+      if (shouldAbort != null && shouldAbort()) {
+        throw StateError('Transfer cancelled');
+      }
+
+      currentChunk = await channel.invokeMethod<Uint8List>(
+        'readDocumentStreamChunk',
+        <String, Object?>{
+          'handleId': handleId,
+          'maxBytes': kAndroidSafStreamChunkBytes,
+        },
+      );
+
+      if (currentChunk == null || currentChunk.isEmpty) {
+        upload = await session.beginStreamingUpload(
+          key: key,
+          totalPlaintextBytes: BigInt.zero,
+          isSync: isSync,
+          bucket: bucket,
+        );
+        final meta = await session.uploadStreamingChunk(
+          upload: upload,
+          plaintextChunk: Uint8List(0),
+          isFinal: true,
+        );
+        finalized = true;
+        if (meta == null) {
+          throw StateError('Empty SAF streaming upload returned null metadata');
+        }
+        return meta;
+      }
+
+      if (currentChunk.length < kAndroidSafStreamChunkBytes) {
+        upload = await session.beginStreamingUpload(
+          key: key,
+          totalPlaintextBytes: BigInt.from(currentChunk.length),
+          isSync: isSync,
+          bucket: bucket,
+        );
+        final chunkToSend = currentChunk;
+        currentChunk = null;
+        try {
+          final meta = await session.uploadStreamingChunk(
+            upload: upload,
+            plaintextChunk: chunkToSend,
+            isFinal: true,
+          );
+          finalized = true;
+          if (meta == null) {
+            throw StateError('Single-chunk SAF streaming upload returned null metadata');
+          }
+          return meta;
+        } finally {
+          chunkToSend.fillRange(0, chunkToSend.length, 0);
+        }
+      }
+
+      // First chunk filled 8 MiB: peek next chunk to know with certainty if EOF was reached.
+      nextChunk = await channel.invokeMethod<Uint8List>(
+        'readDocumentStreamChunk',
+        <String, Object?>{
+          'handleId': handleId,
+          'maxBytes': kAndroidSafStreamChunkBytes,
+        },
+      );
+
+      if (nextChunk == null || nextChunk.isEmpty) {
+        upload = await session.beginStreamingUpload(
+          key: key,
+          totalPlaintextBytes: BigInt.from(currentChunk.length),
+          isSync: isSync,
+          bucket: bucket,
+        );
+        final chunkToSend = currentChunk;
+        currentChunk = null;
+        try {
+          final meta = await session.uploadStreamingChunk(
+            upload: upload,
+            plaintextChunk: chunkToSend,
+            isFinal: true,
+          );
+          finalized = true;
+          if (meta == null) {
+            throw StateError('Exact-chunk SAF streaming upload returned null metadata');
+          }
+          return meta;
+        } finally {
+          chunkToSend.fillRange(0, chunkToSend.length, 0);
+        }
+      }
+
+      final minKnownBytes = currentChunk.length + nextChunk.length;
+      final estTotal = reportedSizeBytes > minKnownBytes ? reportedSizeBytes : minKnownBytes;
+      upload = await session.beginStreamingUpload(
+        key: key,
+        totalPlaintextBytes: BigInt.from(estTotal),
+        isSync: isSync,
+        bucket: bucket,
+      );
+
+      while (currentChunk != null) {
+        if (shouldAbort != null && shouldAbort()) {
+          await session.abortStreamingUpload(upload: upload);
+          finalized = true;
+          throw StateError('Transfer cancelled');
+        }
+        final isFinal = nextChunk == null || nextChunk.isEmpty;
+        final chunkToSend = currentChunk;
+        currentChunk = null;
+        final ObjectMetadata? meta;
+        try {
+          meta = await session.uploadStreamingChunk(
+            upload: upload,
+            plaintextChunk: chunkToSend,
+            isFinal: isFinal,
+          );
+        } finally {
+          chunkToSend.fillRange(0, chunkToSend.length, 0);
+        }
+
+        if (isFinal) {
+          finalized = true;
+          if (meta == null) {
+            throw StateError('Final SAF multipart upload chunk returned null metadata');
+          }
+          return meta;
+        }
+
+        currentChunk = nextChunk;
+        nextChunk = await channel.invokeMethod<Uint8List>(
+          'readDocumentStreamChunk',
+          <String, Object?>{
+            'handleId': handleId,
+            'maxBytes': kAndroidSafStreamChunkBytes,
+          },
+        );
+      }
+
+      throw StateError('SAF streaming upload exited before final chunk');
+    } catch (_) {
+      if (!finalized && upload != null) {
+        try {
+          await session.abortStreamingUpload(upload: upload);
+        } catch (_) {}
+      }
+      rethrow;
+    } finally {
+      currentChunk?.fillRange(0, currentChunk.length, 0);
+      nextChunk?.fillRange(0, nextChunk.length, 0);
+      upload?.dispose();
+      try {
+        await channel.invokeMethod<bool>(
+          'closeDocumentReadStream',
+          <String, Object?>{'handleId': handleId},
+        );
+      } catch (_) {}
+    }
+  }
+
+  /// Scrubs and deletes temporary cleartext cache files created by `FilePicker.pickFiles()`
+  /// on Android (`cacheDir/file_picker/<uuid>/<name>`) and invokes `FilePicker.clearTemporaryFiles()`.
+  static Future<void> wipeAndClearAndroidPickedFiles(
+    Iterable<String?> cachedPaths,
+  ) async {
+    if (!isAndroidPlatform) return;
+    for (final p in cachedPaths) {
+      if (p != null && p.isNotEmpty && p.replaceAll('\\', '/').contains('/file_picker/')) {
+        scrubAndDeleteLocalTempFileSync(p);
+      }
+    }
+    try {
+      await FilePicker.clearTemporaryFiles();
+    } catch (_) {}
+  }
+}

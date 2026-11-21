@@ -82,16 +82,23 @@ class AndroidEnvironment {
   }
 
   Future<Map<String, String>> buildEnvironment() async {
-    final hostArch = Platform.isMacOS
-        ? "darwin-x86_64"
-        : (Platform.isLinux ? "linux-x86_64" : "windows-x86_64");
-
     final ndkPath = path.join(sdkPath, 'ndk', ndkVersion);
+    final prebuiltRoot = path.join(ndkPath, 'toolchains', 'llvm', 'prebuilt');
+    final String hostArch;
+    if (Platform.isMacOS) {
+      final arm64Dir = Directory(path.join(prebuiltRoot, 'darwin-arm64', 'bin'));
+      final x64Dir = Directory(path.join(prebuiltRoot, 'darwin-x86_64', 'bin'));
+      hostArch = (!x64Dir.existsSync() && arm64Dir.existsSync())
+          ? 'darwin-arm64'
+          : 'darwin-x86_64';
+    } else if (Platform.isLinux) {
+      hostArch = 'linux-x86_64';
+    } else {
+      hostArch = 'windows-x86_64';
+    }
+
     final toolchainPath = path.join(
-      ndkPath,
-      'toolchains',
-      'llvm',
-      'prebuilt',
+      prebuiltRoot,
       hostArch,
       'bin',
     );

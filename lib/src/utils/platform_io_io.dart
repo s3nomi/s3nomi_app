@@ -90,6 +90,41 @@ void deleteLocalFileSync(String path) {
   } catch (_) {}
 }
 
+/// Best-effort zero-fill scrub followed by deletion for temporary cleartext cache copies
+/// (such as Android `file_picker` cache files under `cacheDir/file_picker/`).
+void scrubAndDeleteLocalTempFileSync(String path) {
+  if (path.isEmpty) return;
+  try {
+    final f = File(path);
+    if (!f.existsSync()) return;
+    final stat = f.statSync();
+    if (stat.type == FileSystemEntityType.file && stat.size > 0) {
+      final raf = f.openSync(mode: FileMode.writeOnlyAppend);
+      try {
+        raf.setPositionSync(0);
+        final zeros = Uint8List(stat.size < 65536 ? stat.size : 65536);
+        int remaining = stat.size;
+        while (remaining > 0) {
+          final chunk = remaining < zeros.length ? remaining : zeros.length;
+          raf.writeFromSync(zeros, 0, chunk);
+          remaining -= chunk;
+        }
+        raf.flushSync();
+      } finally {
+        raf.closeSync();
+      }
+    }
+    f.deleteSync();
+  } catch (_) {
+    try {
+      final f = File(path);
+      if (f.existsSync()) {
+        f.deleteSync();
+      }
+    } catch (_) {}
+  }
+}
+
 bool localDirectoryExistsSync(String path) {
   if (path.isEmpty) return false;
   try {

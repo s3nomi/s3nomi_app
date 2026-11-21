@@ -1,0 +1,12 @@
+# Copy this file to android/key.properties (gitignored) for local release signing,
+# or supply the equivalent CI environment variables:
+#   S3NOMI_ANDROID_KEYSTORE_PATH
+#   S3NOMI_ANDROID_KEYSTORE_PASSWORD
+#   S3NOMI_ANDROID_KEY_ALIAS
+#   S3NOMI_ANDROID_KEY_PASSWORD
+# Set S3NOMI_REQUIRE_RELEASE_KEYSTORE=1 in release publishing pipelines to forbid debug fallback.
+
+storeFile=/absolute/or/android-relative/path/to/upload-keystore.jks
+storePassword=CHANGE_ME
+keyAlias=upload
+keyPassword=CHANGE_ME

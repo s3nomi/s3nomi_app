@@ -9502,8 +9502,210 @@ s3nomi_tenant_used_bytes{tenant_id=\"beta\"} 200\n";
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
+    #[test]
+    fn test_android_downloads_dir_resolution_and_override_validation() {
+        use crate::api::client::local_server::{
+            resolve_android_app_downloads_dir_from_proc, validate_downloads_dir_path,
+        };
 
+        assert!(validate_downloads_dir_path("").is_err());
+        assert!(validate_downloads_dir_path("   ").is_err());
+        assert!(validate_downloads_dir_path("/tmp/bad\0dir").is_err());
+        assert!(validate_downloads_dir_path("/tmp/../etc").is_err());
 
+        let sandbox = std::env::temp_dir().join(format!(
+            "s3nomi_android_dl_test_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&sandbox).unwrap();
+        let regular_file = sandbox.join("not_a_dir.txt");
+        std::fs::write(&regular_file, b"file").unwrap();
+        assert!(validate_downloads_dir_path(&regular_file.to_string_lossy()).is_err());
 
+        #[cfg(unix)]
+        {
+            let sym_dir = sandbox.join("symlink_dir");
+            let real_sub = sandbox.join("real_sub");
+            std::fs::create_dir_all(&real_sub).unwrap();
+            std::os::unix::fs::symlink(&real_sub, &sym_dir).unwrap();
+            assert!(validate_downloads_dir_path(&sym_dir.to_string_lossy()).is_err());
+        }
 
+        let ext_root = sandbox.join("storage_emulated");
+        let user_root = sandbox.join("data_user");
+        let legacy_root = sandbox.join("data_data");
+
+        assert!(resolve_android_app_downloads_dir_from_proc(
+            b"/usr/bin/s3nomi_app\0",
+            10234,
+            &ext_root,
+            &user_root,
+            &legacy_root,
+        )
+        .is_none());
+        assert!(resolve_android_app_downloads_dir_from_proc(
+            b"com..evil\0",
+            10234,
+            &ext_root,
+            &user_root,
+            &legacy_root,
+        )
+        .is_none());
+
+        let fallback = resolve_android_app_downloads_dir_from_proc(
+            b"com.autonomi.s3nomi:worker\0--flag\0",
+            1_010_234,
+            &ext_root,
+            &user_root,
+            &legacy_root,
+        )
+        .expect("valid Android package cmdline must resolve");
+        assert_eq!(
+            fallback,
+            user_root
+                .join("10")
+                .join("com.autonomi.s3nomi")
+                .join("files")
+                .join("Downloads")
+        );
+
+        let legacy_pkg = legacy_root.join("com.autonomi.s3nomi");
+        std::fs::create_dir_all(&legacy_pkg).unwrap();
+        let resolved_legacy = resolve_android_app_downloads_dir_from_proc(
+            b"com.autonomi.s3nomi\0",
+            10234,
+            &ext_root,
+            &user_root,
+            &legacy_root,
+        )
+        .unwrap();
+        assert_eq!(resolved_legacy, legacy_pkg.join("files").join("Downloads"));
+
+        let internal_pkg = user_root.join("0").join("com.autonomi.s3nomi");
+        std::fs::create_dir_all(&internal_pkg).unwrap();
+        let resolved_internal = resolve_android_app_downloads_dir_from_proc(
+            b"com.autonomi.s3nomi\0",
+            10234,
+            &ext_root,
+            &user_root,
+            &legacy_root,
+        )
+        .unwrap();
+        assert_eq!(
+            resolved_internal,
+            internal_pkg.join("files").join("Downloads")
+        );
+
+        let ext_pkg = ext_root
+            .join("0")
+            .join("Android")
+            .join("data")
+            .join("com.autonomi.s3nomi");
+        std::fs::create_dir_all(&ext_pkg).unwrap();
+        let resolved_ext = resolve_android_app_downloads_dir_from_proc(
+            b"com.autonomi.s3nomi\0",
+            10234,
+            &ext_root,
+            &user_root,
+            &legacy_root,
+        )
+        .unwrap();
+        assert_eq!(resolved_ext, ext_pkg.join("files").join("Download"));
+
+        let persistent_override_dir = std::env::temp_dir().join("s3nomi_shared_dl_override_test");
+        std::fs::create_dir_all(&persistent_override_dir).unwrap();
+        let override_str = persistent_override_dir.to_string_lossy().to_string();
+        set_platform_downloads_dir_override(Some(override_str.clone())).unwrap();
+        assert_eq!(get_platform_downloads_dir(), override_str);
+        set_platform_downloads_dir_override(None).unwrap();
+        assert!(!get_platform_downloads_dir().trim().is_empty());
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn test_commit_part_file_without_hard_link_for_fuse_and_vfat_mounts() {
+        let sandbox = std::env::temp_dir().join(format!(
+            "s3nomi_no_hardlink_test_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&sandbox).unwrap();
+
+        assert!(S3nomiSession::is_hard_link_unsupported_error(
+            &std::io::Error::from(std::io::ErrorKind::Unsupported)
+        ));
+        assert!(S3nomiSession::is_hard_link_unsupported_error(
+            &std::io::Error::from(std::io::ErrorKind::PermissionDenied)
+        ));
+        #[cfg(unix)]
+        {
+            assert!(S3nomiSession::is_hard_link_unsupported_error(
+                &std::io::Error::from_raw_os_error(libc::EPERM)
+            ));
+            assert!(S3nomiSession::is_hard_link_unsupported_error(
+                &std::io::Error::from_raw_os_error(libc::EOPNOTSUPP)
+            ));
+            assert!(S3nomiSession::is_hard_link_unsupported_error(
+                &std::io::Error::from_raw_os_error(libc::ENOSYS)
+            ));
+            assert!(!S3nomiSession::is_hard_link_unsupported_error(
+                &std::io::Error::from_raw_os_error(libc::ENOSPC)
+            ));
+        }
+
+        let part1 = sandbox.join(".dl1.s3nomi.part");
+        let dest1 = sandbox.join("report.pdf");
+        let payload1 = b"decrypted-zero-knowledge-content-1";
+        std::fs::write(&part1, payload1).unwrap();
+
+        S3nomiSession::commit_part_file_without_hard_link(&part1, &dest1, &dest1, false)
+            .expect("commit_part_file_without_hard_link must succeed when target does not exist");
+        assert!(!part1.exists(), "part file must be removed/moved on commit");
+        assert_eq!(std::fs::read(&dest1).unwrap(), payload1);
+
+        let part1_dup = sandbox.join(".dl1_dup.s3nomi.part");
+        std::fs::write(&part1_dup, b"new-payload-must-not-clobber").unwrap();
+        let err_keep = S3nomiSession::commit_part_file_without_hard_link(
+            &part1_dup, &dest1, &dest1, false,
+        )
+        .expect_err("must refuse to clobber existing target");
+        assert!(err_keep.starts_with("Refusing to overwrite existing file:"));
+        assert!(
+            part1_dup.exists(),
+            "part file must stay intact for Downloads (n+1) retry when remove_part_on_already_exists == false"
+        );
+        assert_eq!(std::fs::read(&dest1).unwrap(), payload1);
+
+        let err_rm =
+            S3nomiSession::commit_part_file_without_hard_link(&part1_dup, &dest1, &dest1, true)
+                .expect_err("must refuse to clobber existing target");
+        assert!(err_rm.starts_with("Refusing to overwrite existing file:"));
+        assert!(!part1_dup.exists());
+
+        let part2 = sandbox.join(".dl2.s3nomi.part");
+        let dest2 = sandbox.join("archive.bin");
+        let payload2: Vec<u8> = (0..(150 * 1024)).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&part2, &payload2).unwrap();
+
+        S3nomiSession::commit_part_file_exclusive_copy(&part2, &dest2, &dest2, false)
+            .expect("exclusive copy fallback must succeed on multi-block payload");
+        assert!(!part2.exists());
+        assert_eq!(std::fs::read(&dest2).unwrap(), payload2);
+
+        let part2_dup = sandbox.join(".dl2_dup.s3nomi.part");
+        std::fs::write(&part2_dup, b"should-not-overwrite").unwrap();
+        let err_copy_keep =
+            S3nomiSession::commit_part_file_exclusive_copy(&part2_dup, &dest2, &dest2, false)
+                .expect_err("exclusive copy must refuse to overwrite existing target");
+        assert!(err_copy_keep.starts_with("Refusing to overwrite existing file:"));
+        assert!(part2_dup.exists());
+        assert_eq!(std::fs::read(&dest2).unwrap(), payload2);
+
+        let _ = S3nomiSession::commit_part_file_exclusive_copy(&part2_dup, &dest2, &dest2, true);
+        assert!(!part2_dup.exists());
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
 

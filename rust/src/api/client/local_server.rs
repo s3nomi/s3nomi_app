@@ -16,22 +16,191 @@ use crate::s3_utils::{
 };
 use super::*;
 
+fn platform_downloads_dir_override_store() -> &'static std::sync::RwLock<Option<String>> {
+    static OVERRIDE: std::sync::OnceLock<std::sync::RwLock<Option<String>>> =
+        std::sync::OnceLock::new();
+    OVERRIDE.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn validate_downloads_dir_path(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Downloads directory override cannot be empty".to_string());
+    }
+    if trimmed.contains('\0') {
+        return Err("Downloads directory override cannot contain null bytes".to_string());
+    }
+    if trimmed.split(['/', '\\']).any(|seg| seg == "..") {
+        return Err(
+            "Path traversal error: downloads directory override cannot contain '..' segments"
+                .to_string(),
+        );
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let p = std::path::Path::new(trimmed);
+        let mut cur = std::path::PathBuf::new();
+        for comp in p.components() {
+            match comp {
+                std::path::Component::Prefix(pref) => cur.push(pref.as_os_str()),
+                std::path::Component::RootDir => cur.push(comp.as_os_str()),
+                std::path::Component::CurDir => {
+                    if cur.as_os_str().is_empty() {
+                        cur.push(".");
+                    }
+                }
+                std::path::Component::ParentDir => {
+                    return Err(
+                        "Path traversal error: downloads directory override cannot contain '..' segments"
+                            .to_string(),
+                    );
+                }
+                std::path::Component::Normal(seg) => {
+                    cur.push(seg);
+                    if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+                        if meta.file_type().is_symlink() {
+                            return Err(format!(
+                                "Path traversal error: refusing symlink in downloads directory override '{}'",
+                                cur.display()
+                            ));
+                        }
+                        if !meta.file_type().is_dir() {
+                            return Err(format!(
+                                "Downloads directory override '{}' is not a directory",
+                                cur.display()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Registers (or clears when `path` is `None`) a host-provided writable Downloads directory,
+/// used on mobile platforms such as Android where `dirs::download_dir()` and `$HOME` are unset.
+#[flutter_rust_bridge::frb(sync)]
+pub fn set_platform_downloads_dir_override(path: Option<String>) -> Result<(), String> {
+    let validated = match path {
+        Some(raw) => Some(validate_downloads_dir_path(&raw)?),
+        None => None,
+    };
+    let mut guard = platform_downloads_dir_override_store()
+        .write()
+        .unwrap_or_else(|p| p.into_inner());
+    *guard = validated;
+    Ok(())
+}
+
+/// Pure helper resolving an Android app-scoped writable Downloads directory from `/proc/self/cmdline`
+/// and effective UID (`user_id = euid / 100_000`) so Android never falls back to read-only `/Downloads`.
+#[cfg(not(target_arch = "wasm32"))]
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn resolve_android_app_downloads_dir_from_proc(
+    cmdline_bytes: &[u8],
+    euid: u32,
+    external_storage_root: &std::path::Path,
+    data_user_root: &std::path::Path,
+    data_legacy_root: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    let raw_arg0 = cmdline_bytes.split(|&b| b == 0).next().unwrap_or(&[]);
+    let proc_name = std::str::from_utf8(raw_arg0).ok()?.trim();
+    // Strip optional Android `:process_suffix` (e.g. `com.autonomi.s3nomi:background`).
+    let pkg = proc_name.split(':').next().unwrap_or("").trim();
+    if pkg.is_empty()
+        || !pkg.contains('.')
+        || pkg.starts_with('.')
+        || pkg.ends_with('.')
+        || pkg.contains("..")
+        || !pkg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_')
+    {
+        return None;
+    }
+
+    let user_id = euid / 100_000;
+    let ext_app_root = external_storage_root
+        .join(user_id.to_string())
+        .join("Android")
+        .join("data")
+        .join(pkg);
+    if ext_app_root
+        .symlink_metadata()
+        .map(|m| m.file_type().is_dir() && !m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Some(ext_app_root.join("files").join("Download"));
+    }
+
+    let internal_user_app = data_user_root.join(user_id.to_string()).join(pkg);
+    if internal_user_app
+        .symlink_metadata()
+        .map(|m| m.file_type().is_dir() && !m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Some(internal_user_app.join("files").join("Downloads"));
+    }
+
+    let legacy_app = data_legacy_root.join(pkg);
+    if legacy_app
+        .symlink_metadata()
+        .map(|m| m.file_type().is_dir() && !m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Some(legacy_app.join("files").join("Downloads"));
+    }
+
+    Some(internal_user_app.join("files").join("Downloads"))
+}
+
 #[flutter_rust_bridge::frb(sync)]
 pub fn get_platform_downloads_dir() -> String {
+    if let Some(override_dir) = platform_downloads_dir_override_store()
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+    {
+        return override_dir;
+    }
     #[cfg(target_arch = "wasm32")]
     {
         return "Downloads".to_string();
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(dir) = dirs::download_dir() {
-        dir.to_string_lossy().to_string()
-    } else if let Ok(home) = std::env::var("HOME") {
-        let path = std::path::Path::new(&home).join("Downloads");
-        path.to_string_lossy().to_string()
-    } else {
-        std::env::current_dir()
-            .map(|p| p.join("Downloads").to_string_lossy().to_string())
-            .unwrap_or_else(|_| "Downloads".to_string())
+    {
+        if let Ok(env_dir) = std::env::var("S3NOMI_DOWNLOADS_DIR") {
+            if let Ok(valid) = validate_downloads_dir_path(&env_dir) {
+                return valid;
+            }
+        }
+        #[cfg(target_os = "android")]
+        {
+            if let Ok(cmdline) = std::fs::read("/proc/self/cmdline") {
+                let euid = unsafe { libc::geteuid() };
+                if let Some(android_dir) = resolve_android_app_downloads_dir_from_proc(
+                    &cmdline,
+                    euid,
+                    std::path::Path::new("/storage/emulated"),
+                    std::path::Path::new("/data/user"),
+                    std::path::Path::new("/data/data"),
+                ) {
+                    return android_dir.to_string_lossy().to_string();
+                }
+            }
+        }
+        if let Some(dir) = dirs::download_dir() {
+            dir.to_string_lossy().to_string()
+        } else if let Ok(home) = std::env::var("HOME") {
+            let path = std::path::Path::new(&home).join("Downloads");
+            path.to_string_lossy().to_string()
+        } else {
+            std::env::current_dir()
+                .map(|p| p.join("Downloads").to_string_lossy().to_string())
+                .unwrap_or_else(|_| "Downloads".to_string())
+        }
     }
 }
 

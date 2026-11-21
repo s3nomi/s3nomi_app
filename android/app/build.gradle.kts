@@ -1,11 +1,61 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+if (keystorePropertiesFile.isFile) {
+    keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
+}
+
+fun resolveSigningValue(propKey: String, envKey: String): String? {
+    val fromProps = keystoreProperties.getProperty(propKey)?.trim()
+    if (!fromProps.isNullOrEmpty()) return fromProps
+    val fromEnv = System.getenv(envKey)?.trim()
+    return fromEnv?.takeIf { it.isNotEmpty() }
+}
+
+val releaseStoreFilePath = resolveSigningValue("storeFile", "S3NOMI_ANDROID_KEYSTORE_PATH")
+val releaseStorePassword = resolveSigningValue("storePassword", "S3NOMI_ANDROID_KEYSTORE_PASSWORD")
+val releaseKeyAlias = resolveSigningValue("keyAlias", "S3NOMI_ANDROID_KEY_ALIAS")
+val releaseKeyPassword = resolveSigningValue("keyPassword", "S3NOMI_ANDROID_KEY_PASSWORD")
+
+val suppliedSigningFields = listOfNotNull(
+    releaseStoreFilePath,
+    releaseStorePassword,
+    releaseKeyAlias,
+    releaseKeyPassword,
+)
+if (suppliedSigningFields.isNotEmpty() && suppliedSigningFields.size < 4) {
+    throw GradleException(
+        "Incomplete Android release signing configuration: provide all four of " +
+            "storeFile/storePassword/keyAlias/keyPassword in android/key.properties " +
+            "or S3NOMI_ANDROID_KEYSTORE_PATH / S3NOMI_ANDROID_KEYSTORE_PASSWORD / " +
+            "S3NOMI_ANDROID_KEY_ALIAS / S3NOMI_ANDROID_KEY_PASSWORD."
+    )
+}
+
+val resolvedReleaseStoreFile = releaseStoreFilePath?.let { pathStr ->
+    val candidate = File(pathStr)
+    if (candidate.isAbsolute) candidate else rootProject.file(pathStr)
+}
+if (resolvedReleaseStoreFile != null && !resolvedReleaseStoreFile.isFile) {
+    throw GradleException(
+        "Android release keystore file not found at: ${resolvedReleaseStoreFile.absolutePath}"
+    )
+}
+
+val hasReleaseKeystore = suppliedSigningFields.size == 4 && resolvedReleaseStoreFile?.isFile == true
+val requireReleaseKeystore =
+    (System.getenv("S3NOMI_REQUIRE_RELEASE_KEYSTORE")?.trim() in listOf("1", "true", "TRUE")) ||
+        (findProperty("requireReleaseKeystore")?.toString()?.trim() in listOf("1", "true", "TRUE"))
+
 android {
-    namespace = "com.example.s3nomi_app"
+    namespace = "com.autonomi.s3nomi"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -15,11 +65,8 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.example.s3nomi_app"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
+        applicationId = "com.autonomi.s3nomi"
+        minSdk = maxOf(flutter.minSdkVersion, 24)
         targetSdk = flutter.targetSdkVersion
         // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
         // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
@@ -29,11 +76,38 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                storeFile = resolvedReleaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            if (hasReleaseKeystore) {
+                signingConfig = signingConfigs.getByName("release")
+            } else if (requireReleaseKeystore) {
+                throw GradleException(
+                    "Release keystore is required (S3NOMI_REQUIRE_RELEASE_KEYSTORE=1), " +
+                        "but neither android/key.properties nor S3NOMI_ANDROID_* env vars were set."
+                )
+            } else {
+                logger.warn(
+                    "WARNING: Android release keystore not configured (android/key.properties or " +
+                        "S3NOMI_ANDROID_KEYSTORE_* env vars); falling back to debug signing for " +
+                        "local/CI smoke builds only. Set S3NOMI_REQUIRE_RELEASE_KEYSTORE=1 in release pipelines."
+                )
+                signingConfig = signingConfigs.getByName("debug")
+            }
         }
     }
 }

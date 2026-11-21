@@ -1866,6 +1866,238 @@ impl S3nomiSession {
         Ok((temp_path, temp_file))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[flutter_rust_bridge::frb(ignore)]
+    pub(crate) fn is_hard_link_unsupported_error(err: &std::io::Error) -> bool {
+        if matches!(
+            err.kind(),
+            std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
+        ) {
+            return true;
+        }
+        #[cfg(unix)]
+        if let Some(code) = err.raw_os_error() {
+            if matches!(
+                code,
+                libc::EPERM | libc::EOPNOTSUPP | libc::ENOSYS | libc::EXDEV | libc::EMLINK
+            ) {
+                return true;
+            }
+        }
+        #[cfg(windows)]
+        if let Some(code) = err.raw_os_error() {
+            // ERROR_INVALID_FUNCTION (1), ERROR_ACCESS_DENIED (5), ERROR_NOT_SAME_DEVICE (17),
+            // ERROR_NOT_SUPPORTED (50), ERROR_TOO_MANY_LINKS (1142)
+            if matches!(code, 1 | 5 | 17 | 50 | 1142) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Portable, symlink-safe, race-free non-overwriting fallback using `O_CREAT | O_EXCL | O_NOFOLLOW`
+    /// (`OpenOptions::create_new(true)`) + buffered copy + `sync_all()`, used when neither `hard_link`
+    /// nor kernel `RENAME_NOREPLACE`/`RENAME_EXCL` is supported by the mount (e.g. FUSE, FAT32, exFAT, SMB).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[flutter_rust_bridge::frb(ignore)]
+    pub(crate) fn commit_part_file_exclusive_copy(
+        temp_path: &std::path::Path,
+        resolved_target: &std::path::Path,
+        original_file_path: &std::path::Path,
+        remove_part_on_already_exists: bool,
+    ) -> Result<(), String> {
+        use std::io::{Read, Write};
+
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            opts.custom_flags(0x0020_0000);
+        }
+
+        let mut dest_file = match opts.open(resolved_target) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if remove_part_on_already_exists {
+                    let _ = std::fs::remove_file(temp_path);
+                }
+                return Err(format!(
+                    "Refusing to overwrite existing file: {}",
+                    original_file_path.display()
+                ));
+            }
+            #[cfg(unix)]
+            Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
+                let _ = std::fs::remove_file(temp_path);
+                return Err(format!(
+                    "Path traversal error: refusing to follow symlink at '{}': {e}",
+                    original_file_path.display()
+                ));
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(temp_path);
+                return Err(format!(
+                    "Failed to write to {}: {e}",
+                    original_file_path.display()
+                ));
+            }
+        };
+
+        let copy_res: Result<(), String> = (|| {
+            let fd_meta = dest_file.metadata().map_err(|e| {
+                format!(
+                    "Failed to inspect created target {}: {e}",
+                    original_file_path.display()
+                )
+            })?;
+            if fd_meta.file_type().is_symlink() || !fd_meta.file_type().is_file() {
+                return Err(format!(
+                    "Path traversal error: target '{}' is not a regular file",
+                    original_file_path.display()
+                ));
+            }
+            let mut src_file = std::fs::File::open(temp_path).map_err(|e| {
+                format!(
+                    "Failed to reopen staged download for {}: {e}",
+                    original_file_path.display()
+                )
+            })?;
+            let mut buf = vec![0u8; 64 * 1024];
+            let copy_inner: Result<(), String> = (|| {
+                loop {
+                    let n = src_file.read(&mut buf).map_err(|e| {
+                        format!(
+                            "Failed to read staged download for {}: {e}",
+                            original_file_path.display()
+                        )
+                    })?;
+                    if n == 0 {
+                        break;
+                    }
+                    dest_file.write_all(&buf[..n]).map_err(|e| {
+                        format!("Failed to write to {}: {e}", original_file_path.display())
+                    })?;
+                }
+                dest_file
+                    .sync_all()
+                    .map_err(|e| format!("Failed to sync {}: {e}", original_file_path.display()))
+            })();
+            buf.zeroize();
+            copy_inner
+        })();
+
+        drop(dest_file);
+        if let Err(e) = copy_res {
+            let _ = std::fs::remove_file(resolved_target);
+            let _ = std::fs::remove_file(temp_path);
+            return Err(e);
+        }
+        let _ = std::fs::remove_file(temp_path);
+        Ok(())
+    }
+
+    /// Commits `temp_path` to `resolved_target` without overwriting when `std::fs::hard_link`
+    /// is unsupported by the underlying filesystem (e.g. Android FUSE/`sdcardfs`, FAT32/exFAT, SMB).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[flutter_rust_bridge::frb(ignore)]
+    pub(crate) fn commit_part_file_without_hard_link(
+        temp_path: &std::path::Path,
+        resolved_target: &std::path::Path,
+        original_file_path: &std::path::Path,
+        remove_part_on_already_exists: bool,
+    ) -> Result<(), String> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            const RENAME_NOREPLACE_FLAG: libc::c_uint = 1;
+            if let (Ok(temp_c), Ok(target_c)) = (
+                std::ffi::CString::new(temp_path.as_os_str().as_bytes()),
+                std::ffi::CString::new(resolved_target.as_os_str().as_bytes()),
+            ) {
+                let rc = unsafe {
+                    libc::syscall(
+                        libc::SYS_renameat2,
+                        libc::AT_FDCWD,
+                        temp_c.as_ptr(),
+                        libc::AT_FDCWD,
+                        target_c.as_ptr(),
+                        RENAME_NOREPLACE_FLAG,
+                    )
+                };
+                if rc == 0 {
+                    return Ok(());
+                }
+                let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::AlreadyExists
+                    || err.raw_os_error() == Some(libc::EEXIST)
+                {
+                    if remove_part_on_already_exists {
+                        let _ = std::fs::remove_file(temp_path);
+                    }
+                    return Err(format!(
+                        "Refusing to overwrite existing file: {}",
+                        original_file_path.display()
+                    ));
+                }
+                if err.raw_os_error() == Some(libc::ELOOP) {
+                    let _ = std::fs::remove_file(temp_path);
+                    return Err(format!(
+                        "Path traversal error: refusing to follow symlink at '{}': {err}",
+                        original_file_path.display()
+                    ));
+                }
+            }
+        }
+
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            if let (Ok(temp_c), Ok(target_c)) = (
+                std::ffi::CString::new(temp_path.as_os_str().as_bytes()),
+                std::ffi::CString::new(resolved_target.as_os_str().as_bytes()),
+            ) {
+                let rc = unsafe {
+                    libc::renamex_np(temp_c.as_ptr(), target_c.as_ptr(), libc::RENAME_EXCL)
+                };
+                if rc == 0 {
+                    return Ok(());
+                }
+                let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::AlreadyExists
+                    || err.raw_os_error() == Some(libc::EEXIST)
+                {
+                    if remove_part_on_already_exists {
+                        let _ = std::fs::remove_file(temp_path);
+                    }
+                    return Err(format!(
+                        "Refusing to overwrite existing file: {}",
+                        original_file_path.display()
+                    ));
+                }
+                if err.raw_os_error() == Some(libc::ELOOP) {
+                    let _ = std::fs::remove_file(temp_path);
+                    return Err(format!(
+                        "Path traversal error: refusing to follow symlink at '{}': {err}",
+                        original_file_path.display()
+                    ));
+                }
+            }
+        }
+
+        Self::commit_part_file_exclusive_copy(
+            temp_path,
+            resolved_target,
+            original_file_path,
+            remove_part_on_already_exists,
+        )
+    }
+
     /// Commits a verified, `sync_all()`-flushed sibling `.part` file to `resolved_target`.
     /// When `overwrite == false`, uses `hard_link` + `remove_file` so an existing file at
     /// `resolved_target` is NEVER overwritten; on `AlreadyExists`, `temp_path` is left intact
@@ -1933,6 +2165,14 @@ impl S3nomiSession {
                         "Path traversal error: refusing to follow symlink at '{}': {e}",
                         original_file_path.display()
                     ));
+                }
+                Err(ref e) if Self::is_hard_link_unsupported_error(e) => {
+                    return Self::commit_part_file_without_hard_link(
+                        temp_path,
+                        resolved_target,
+                        original_file_path,
+                        remove_part_on_already_exists,
+                    );
                 }
                 Err(e) => {
                     let _ = std::fs::remove_file(temp_path);

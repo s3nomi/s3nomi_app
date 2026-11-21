@@ -8,6 +8,7 @@ import 'src/rust/frb_generated.dart';
 import 'src/shells/cupertino_shell.dart';
 import 'src/shells/fluent_shell.dart';
 import 'src/shells/material_shell.dart';
+import 'src/utils/android_saf_bridge.dart';
 import 'src/utils/platform_io.dart';
 
 Future<void> main() async {
@@ -76,6 +77,7 @@ Future<void> main() async {
   };
 
   await RustLib.init();
+  await AndroidSafBridge.initAndroidDownloadsDirBridge();
   final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
 
   // Gracefully clean up database and shutdown server on process signals

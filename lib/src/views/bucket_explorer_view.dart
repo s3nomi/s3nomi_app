@@ -10,6 +10,7 @@ import '../l10n/l10n.dart';
 import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
+import '../utils/android_saf_bridge.dart';
 import '../utils/folder_transfer_workers.dart';
 import '../utils/platform_io.dart';
 import 'explorer/explorer_breadcrumbs.dart';

@@ -7,9 +7,14 @@ import '../../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `collect_descendant_pids`, `ensure_secure_server_dir`, `is_pid_alive`, `open_secure_server_file_for_write`, `parse_credentials_env_file`, `path_references_run_dir`, `pid_uses_run_dir`, `read_secure_server_file_to_string`, `send_unix_signal`, `single_pid_uses_run_dir`, `terminate_existing_server_for_dir`, `verify_secure_server_dir_meta`, `write_secure_server_file`
+// These functions are ignored because they are not marked as `pub`: `collect_descendant_pids`, `ensure_secure_server_dir`, `is_pid_alive`, `open_secure_server_file_for_write`, `parse_credentials_env_file`, `path_references_run_dir`, `pid_uses_run_dir`, `platform_downloads_dir_override_store`, `read_secure_server_file_to_string`, `resolve_android_app_downloads_dir_from_proc`, `send_unix_signal`, `single_pid_uses_run_dir`, `terminate_existing_server_for_dir`, `validate_downloads_dir_path`, `verify_secure_server_dir_meta`, `write_secure_server_file`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `drop`, `eq`, `fmt`, `zeroize`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `find_s3nomi_binary`
+
+/// Registers (or clears when `path` is `None`) a host-provided writable Downloads directory,
+/// used on mobile platforms such as Android where `dirs::download_dir()` and `$HOME` are unset.
+void setPlatformDownloadsDirOverride({String? path}) => RustLib.instance.api
+    .crateApiClientLocalServerSetPlatformDownloadsDirOverride(path: path);
 
 String getPlatformDownloadsDir() =>
     RustLib.instance.api.crateApiClientLocalServerGetPlatformDownloadsDir();
