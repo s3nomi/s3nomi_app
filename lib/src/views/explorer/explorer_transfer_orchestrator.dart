@@ -773,6 +773,17 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         }
       }
 
+      if (widget.session.isVaultCanaryEnforcementActive() &&
+          initialBucket.trim().isNotEmpty) {
+        await widget.session.verifyBucketVault(
+          bucket: initialBucket,
+          createCanaryIfEmpty: true,
+        );
+        if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) {
+          return (uploadedCount: 0, errorCount: 0);
+        }
+      }
+
       try {
         bool isolateRan = false;
         final poolRunner = widget.directoryUploadPoolRunner ??

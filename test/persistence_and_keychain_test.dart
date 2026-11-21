@@ -273,6 +273,25 @@ void main() {
         await tester.tap(connectBtn);
         await tester.pump();
         await tester.runAsync(() async {
+          for (int i = 0;
+              i < 60 &&
+                  find.byKey(const Key('input_confirm_passphrase')).evaluate().isEmpty;
+              i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        });
+        await tester.pumpAndSettleAsync();
+
+        // Day-1 new vault confirmation step (29.5)
+        final confirmInput = find.byKey(const Key('input_confirm_passphrase'));
+        expect(confirmInput, findsOneWidget);
+        await tester.enterText(confirmInput, 'VaultMasterPass!2026');
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(connectBtn);
+        await tester.tap(connectBtn);
+        await tester.pump();
+        await tester.runAsync(() async {
           for (int i = 0; i < 60 && !session1.isGatewaySessionActive(); i++) {
             await Future<void>.delayed(const Duration(milliseconds: 50));
           }

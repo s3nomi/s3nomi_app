@@ -141,11 +141,27 @@ void main() {
       await tester.tap(connectBtn);
       for (int i = 0; i < 30; i++) {
         await tester.pump(const Duration(milliseconds: 100));
-        if (find.byKey(const Key('view_storage_explorer')).evaluate().isNotEmpty) {
+        if (find.byKey(const Key('input_confirm_passphrase')).evaluate().isNotEmpty ||
+            find.byKey(const Key('view_storage_explorer')).evaluate().isNotEmpty) {
           break;
         }
       }
       await tester.pumpAndSettle();
+      if (find.byKey(const Key('input_confirm_passphrase')).evaluate().isNotEmpty) {
+        await tester.enterText(
+          find.byKey(const Key('input_confirm_passphrase')),
+          'DriverVaultPass!2026',
+        );
+        await tester.ensureVisible(connectBtn);
+        await tester.tap(connectBtn);
+        for (int i = 0; i < 30; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+          if (find.byKey(const Key('view_storage_explorer')).evaluate().isNotEmpty) {
+            break;
+          }
+        }
+        await tester.pumpAndSettle();
+      }
 
       // 2. Upload Dialog: low-entropy warning, missing local file, invalid object key, random 4KB binary, and close button
       final uploadFab = find.byKey(const Key('fab_upload'));

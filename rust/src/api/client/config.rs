@@ -237,6 +237,12 @@ pub fn validate_object_key(key: &str) -> Result<(), String> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BucketVaultStatus {
+    VerifiedExistingVault,
+    UninitializedEmptyVault,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PassphraseRating {
     Weak,
     Fair,
@@ -254,8 +260,7 @@ pub struct PassphraseStrengthInfo {
 
 #[flutter_rust_bridge::frb(sync)]
 pub fn evaluate_passphrase_strength(passphrase: &str) -> PassphraseStrengthInfo {
-    let len = passphrase.len();
-    if len == 0 {
+    if passphrase.trim().is_empty() {
         return PassphraseStrengthInfo {
             rating: PassphraseRating::Weak,
             score: 0,
@@ -263,6 +268,7 @@ pub fn evaluate_passphrase_strength(passphrase: &str) -> PassphraseStrengthInfo 
             is_acceptable: false,
         };
     }
+    let len = passphrase.len();
 
     let has_lower = passphrase.chars().any(|c| c.is_ascii_lowercase());
     let has_upper = passphrase.chars().any(|c| c.is_ascii_uppercase());

@@ -78,6 +78,17 @@ void main() {
     await tester.tap(connectBtn);
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pumpAndSettle();
+    if (find.byKey(const Key('input_confirm_passphrase')).evaluate().isNotEmpty) {
+      final expectedPass = useLiveVm ? vmPassphrase : mockServer!.config().passphrase;
+      await tester.enterText(
+        find.byKey(const Key('input_confirm_passphrase')),
+        expectedPass,
+      );
+      await tester.ensureVisible(connectBtn);
+      await tester.tap(connectBtn);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+    }
 
     if (useLiveVm) {
       if (vmTenant.isNotEmpty) {

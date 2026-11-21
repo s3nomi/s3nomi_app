@@ -14,7 +14,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'transfers.dart';
 
-// These functions are ignored because they are not marked as `pub`: `adjust_local_pending_delta`, `adjust_local_quota_delta`, `apply_metrics_status`, `clone_http_client`, `effective_metrics_token`, `existing_objects_in_bucket_mut`, `has_vault_key_configured`, `local_counted_pending_uploads`, `local_multi_bucket_pending_uploads`, `local_multi_bucket_used_bytes`, `mark_existing_objects_pre_metrics`, `objects_in_bucket_mut`, `objects_in_bucket`, `promote_unverified_pending_keys`, `read_inner`, `reconcile_resolved_unverified_pending`, `require_http_client`, `resolve_target_bucket`, `stage_existing_objects_pre_metrics`, `switch_active_bucket`, `verify_and_connect_impl`, `write_inner`
+// These functions are ignored because they are not marked as `pub`: `adjust_local_pending_delta`, `adjust_local_quota_delta`, `apply_metrics_status`, `clear_verified_vault_cache`, `clone_http_client`, `compute_key_commitment`, `effective_metrics_token`, `existing_objects_in_bucket_mut`, `has_vault_key_configured`, `is_bucket_vault_verified`, `local_counted_pending_uploads`, `local_multi_bucket_pending_uploads`, `local_multi_bucket_used_bytes`, `mark_existing_objects_pre_metrics`, `normalized_endpoint_key`, `objects_in_bucket_mut`, `objects_in_bucket`, `promote_unverified_pending_keys`, `read_inner`, `reconcile_resolved_unverified_pending`, `record_bucket_vault_verified`, `require_http_client`, `resolve_target_bucket`, `stage_existing_objects_pre_metrics`, `switch_active_bucket`, `verify_and_connect_impl`, `verify_or_init_bucket_vault_internal`, `write_inner`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `S3nomiSessionInner`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `drop`, `fmt`, `zeroize`, `zeroize`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `add_object`, `add_objects_batch`, `is_transfer_cancelled`, `list_objects`, `remove_object_by_key`, `remove_object`, `set_transfer_cancelled`, `sync_from_gateway`
@@ -158,10 +158,17 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// the hex string buffer immediately and rejecting malformed or all-zero keys.
   void importVaultKeyHex({required String hexKey});
 
+  /// Explicitly writes and binds the per-bucket `.s3nomi-vault-canary.v3` sentinel on initial vault
+  /// creation after the user confirms their new Master Passphrase (`29.5`).
+  Future<bool> initializeBucketVaultCanary({String? bucket});
+
   bool isFastMode();
 
   /// Returns whether the gateway session is currently active and unlocked (`29.30`).
   bool isGatewaySessionActive();
+
+  /// Returns whether per-bucket vault canary verification is active on this session (`29.5`, `29.34`).
+  bool isVaultCanaryEnforcementActive();
 
   List<String> listBuckets();
 
@@ -182,6 +189,12 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// Snapshot of what is needed to stream the current bucket's listing. Owned, so
   /// the stream does not hold a lock on the session while pages are applied.
   GatewayListSource objectStreamSource();
+
+  /// Pre-flight check for `ConnectionView` (`29.5`): authenticates S3 credentials (`ListBuckets`),
+  /// checks bucket access, derives the Argon2id master key, and probes whether the target bucket
+  /// already contains a verified vault canary / encrypted object (`VerifiedExistingVault`) or is a
+  /// brand-new vault requiring double-entry passphrase confirmation (`UninitializedEmptyVault`).
+  Future<BucketVaultStatus> probeBucketVaultStatus();
 
   /// Reads, authenticates, and decrypts the next chunk (`<= 8 MiB`) from an active
   /// `StreamingDownloadSession`, returning `Ok(None)` after the final authenticated frame.
@@ -281,10 +294,18 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   /// Verifies S3 credentials (`access_key` + `secret_key`) via a SigV4-authenticated
   /// `ListBuckets` (`GET /`) request, verifies access to `config.bucket` if non-empty
   /// via `list_objects_page(bucket, None, 1)` (accepting `200 OK` or `404 NoSuchBucket`
-  /// for a new lazy bucket while rejecting `403 AccessDenied`), and fetches `/metrics`
+  /// for a new lazy bucket while rejecting `403 AccessDenied`), verifies or initializes
+  /// the per-bucket `.s3nomi-vault-canary.v3` key sentinel (`29.5`), and fetches `/metrics`
   /// (with an optional Bearer token) to populate spool and tenant quota telemetry
   /// without failing the S3 connection if `/metrics` returns `401` or `403`.
   Future<ConnectionStatus> verifyAndConnect();
+
+  /// Verifies (and optionally initializes if empty) the per-bucket v3 vault canary for `bucket`
+  /// (defaulting to `current_bucket`), rejecting mismatched passphrases before uploads (`29.5`, `29.34`).
+  Future<BucketVaultStatus> verifyBucketVault({
+    String? bucket,
+    required bool createCanaryIfEmpty,
+  });
 
   /// Asynchronously derives and caches the 256-bit Argon2id vault master key on FRB's
   /// background worker pool / Web Worker so the UI thread never blocks on 64 MiB Argon2id.

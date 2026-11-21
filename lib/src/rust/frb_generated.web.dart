@@ -183,6 +183,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt dco_decode_box_autoadd_u_64(dynamic raw);
 
   @protected
+  BucketVaultStatus dco_decode_bucket_vault_status(dynamic raw);
+
+  @protected
   ColorPresetDetails dco_decode_color_preset_details(dynamic raw);
 
   @protected
@@ -452,6 +455,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BigInt sse_decode_box_autoadd_u_64(SseDeserializer deserializer);
+
+  @protected
+  BucketVaultStatus sse_decode_bucket_vault_status(
+    SseDeserializer deserializer,
+  );
 
   @protected
   ColorPresetDetails sse_decode_color_preset_details(
@@ -773,6 +781,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_box_autoadd_u_64(BigInt self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_bucket_vault_status(
+    BucketVaultStatus self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_color_preset_details(

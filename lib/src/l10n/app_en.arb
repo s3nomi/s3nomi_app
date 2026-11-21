@@ -1709,5 +1709,38 @@
   "vaultLockedAnnouncement": "Vault locked and encryption key wiped from memory.",
   "credentialsForgottenAnnouncement": "Saved credentials removed from OS Keychain and memory.",
   "defaultUploadDurabilityTitle": "Default Upload Durability Mode",
-  "defaultUploadDurabilitySubtitle": "Choose whether new uploads spool locally first or wait for synchronous Autonomi commit"
+  "defaultUploadDurabilitySubtitle": "Choose whether new uploads spool locally first or wait for synchronous Autonomi commit",
+  "showSecretKeyTooltip": "Show secret key",
+  "hideSecretKeyTooltip": "Hide secret key",
+  "showSecretKeySemantic": "Show AWS Secret Access Key",
+  "hideSecretKeySemantic": "Hide AWS Secret Access Key",
+  "secretKeyVisibleAnnouncement": "AWS Secret Access Key shown",
+  "secretKeyHiddenAnnouncement": "AWS Secret Access Key hidden",
+  "showPassphraseTooltip": "Show passphrase",
+  "hidePassphraseTooltip": "Hide passphrase",
+  "showPassphraseSemantic": "Show master passphrase",
+  "hidePassphraseSemantic": "Hide master passphrase",
+  "passphraseVisibleAnnouncement": "Master passphrase shown",
+  "passphraseHiddenAnnouncement": "Master passphrase hidden",
+  "confirmMasterPassphraseLabel": "Confirm Master Passphrase (New Vault)",
+  "confirmMasterPassphraseSemantic": "Confirm Master Passphrase input for new zero-knowledge vault initialization",
+  "confirmMasterPassphraseHelper": "Re-enter your passphrase to verify there are no typos before initializing this vault",
+  "showConfirmPassphraseSemantic": "Show confirmation passphrase",
+  "hideConfirmPassphraseSemantic": "Hide confirmation passphrase",
+  "confirmPassphraseVisibleAnnouncement": "Confirmation passphrase shown",
+  "confirmPassphraseHiddenAnnouncement": "Confirmation passphrase hidden",
+  "newVaultConfirmPassphrasePrompt": "New vault detected for \"{bucket}\". Re-enter your Master Passphrase below to confirm and initialize the vault key canary.",
+  "@newVaultConfirmPassphrasePrompt": {
+    "placeholders": {
+      "bucket": {
+        "type": "String"
+      }
+    }
+  },
+  "passphraseConfirmationMismatchError": "Passphrases do not match. Re-enter the exact same Master Passphrase to initialize this vault.",
+  "passphrasesMatchBadge": "Passphrases Match",
+  "passphrasesMismatchBadge": "Passphrases Do Not Match",
+  "confirmPassphrasePendingBadge": "Confirmation Required",
+  "confirmAndInitializeVaultButton": "Confirm & Initialize Vault",
+  "confirmAndInitializeVaultSemantic": "Confirm passphrase and initialize zero-knowledge vault"
 }

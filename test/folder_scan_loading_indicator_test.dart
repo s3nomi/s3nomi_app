@@ -272,8 +272,17 @@ void main() {
       );
       expect(connectedCount, equals(0));
 
-      // Enter valid passphrase -> verifyAndConnect succeeds and invokes onConnected
+      // Enter valid passphrase -> new vault prompts for passphrase confirmation, then verifyAndConnect succeeds and invokes onConnected
       await tester.enterText(find.byKey(const Key('input_passphrase')), 'ValidPassphrase!2026');
+      await tester.ensureVisible(find.byKey(const Key('btn_connect')));
+      await tester.tap(find.byKey(const Key('btn_connect')));
+      await tester.pumpAndSettleAsync();
+      expect(find.byKey(const Key('input_confirm_passphrase')), findsOneWidget);
+      expect(connectedCount, equals(0));
+      await tester.enterText(
+        find.byKey(const Key('input_confirm_passphrase')),
+        'ValidPassphrase!2026',
+      );
       await tester.ensureVisible(find.byKey(const Key('btn_connect')));
       await tester.tap(find.byKey(const Key('btn_connect')));
       await tester.pumpAndSettleAsync();

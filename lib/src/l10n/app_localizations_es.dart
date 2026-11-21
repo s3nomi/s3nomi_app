@@ -1677,4 +1677,96 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get defaultUploadDurabilitySubtitle =>
       'Elija si las subidas nuevas se almacenan primero en spool o esperan confirmación síncrona en Autonomi';
+
+  @override
+  String get showSecretKeyTooltip => 'Mostrar clave secreta';
+
+  @override
+  String get hideSecretKeyTooltip => 'Ocultar clave secreta';
+
+  @override
+  String get showSecretKeySemantic => 'Mostrar AWS Secret Access Key';
+
+  @override
+  String get hideSecretKeySemantic => 'Ocultar AWS Secret Access Key';
+
+  @override
+  String get secretKeyVisibleAnnouncement => 'AWS Secret Access Key visible';
+
+  @override
+  String get secretKeyHiddenAnnouncement => 'AWS Secret Access Key oculta';
+
+  @override
+  String get showPassphraseTooltip => 'Mostrar frase de contraseña';
+
+  @override
+  String get hidePassphraseTooltip => 'Ocultar frase de contraseña';
+
+  @override
+  String get showPassphraseSemantic => 'Mostrar frase de contraseña maestra';
+
+  @override
+  String get hidePassphraseSemantic => 'Ocultar frase de contraseña maestra';
+
+  @override
+  String get passphraseVisibleAnnouncement =>
+      'Frase de contraseña maestra visible';
+
+  @override
+  String get passphraseHiddenAnnouncement =>
+      'Frase de contraseña maestra oculta';
+
+  @override
+  String get confirmMasterPassphraseLabel =>
+      'Confirmar Frase de Contraseña Maestra (Nueva Bóveda)';
+
+  @override
+  String get confirmMasterPassphraseSemantic =>
+      'Entrada de confirmación de frase de contraseña maestra para inicializar nueva bóveda';
+
+  @override
+  String get confirmMasterPassphraseHelper =>
+      'Vuelva a ingresar su frase de contraseña para verificar que no haya errores tipográficos';
+
+  @override
+  String get showConfirmPassphraseSemantic =>
+      'Mostrar confirmación de frase de contraseña';
+
+  @override
+  String get hideConfirmPassphraseSemantic =>
+      'Ocultar confirmación de frase de contraseña';
+
+  @override
+  String get confirmPassphraseVisibleAnnouncement =>
+      'Confirmación de frase de contraseña visible';
+
+  @override
+  String get confirmPassphraseHiddenAnnouncement =>
+      'Confirmación de frase de contraseña oculta';
+
+  @override
+  String newVaultConfirmPassphrasePrompt(String bucket) {
+    return 'Nueva bóveda detectada para \"$bucket\". Vuelva a ingresar su Frase de Contraseña Maestra para confirmar e inicializar el canario de clave.';
+  }
+
+  @override
+  String get passphraseConfirmationMismatchError =>
+      'Las frases de contraseña no coinciden. Vuelva a ingresar exactamente la misma frase para inicializar esta bóveda.';
+
+  @override
+  String get passphrasesMatchBadge => 'Las frases coinciden';
+
+  @override
+  String get passphrasesMismatchBadge => 'Las frases no coinciden';
+
+  @override
+  String get confirmPassphrasePendingBadge => 'Confirmación requerida';
+
+  @override
+  String get confirmAndInitializeVaultButton =>
+      'Confirmar e Inicializar Bóveda';
+
+  @override
+  String get confirmAndInitializeVaultSemantic =>
+      'Confirmar frase de contraseña e inicializar bóveda de conocimiento cero';
 }

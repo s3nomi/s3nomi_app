@@ -729,11 +729,17 @@ use super::*;
 
     #[test]
     fn test_passphrase_strength_evaluation_branches() {
-        // Empty
+        // Empty and multi-space whitespace-only (29.33)
         let empty = evaluate_passphrase_strength("");
         assert_eq!(empty.rating, PassphraseRating::Weak);
         assert_eq!(empty.score, 0);
         assert!(!empty.is_acceptable);
+
+        let whitespace_16 = evaluate_passphrase_strength("                ");
+        assert_eq!(whitespace_16.rating, PassphraseRating::Weak);
+        assert_eq!(whitespace_16.score, 0);
+        assert!(!whitespace_16.is_acceptable);
+        assert!(whitespace_16.feedback.contains("empty"));
 
         // Weak (< 8 chars)
         let weak = evaluate_passphrase_strength("short");
@@ -9030,6 +9036,16 @@ s3nomi_tenant_used_bytes{tenant_id=\"beta\"} 200\n";
                         body.len()
                     );
                     let _ = stream.write_all(resp.as_bytes());
+                } else if first_line.starts_with("GET /topup-vault?") {
+                    let body = "<ListBucketResult><Name>topup-vault</Name><KeyCount>0</KeyCount><IsTruncated>false</IsTruncated></ListBucketResult>";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else if first_line.starts_with("PUT /topup-vault/") {
+                    let resp = "HTTP/1.1 200 OK\r\nETag: \"etag-canary\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(resp.as_bytes());
                 } else {
                     let body = "<ListAllMyBucketsResult><Buckets><Bucket><Name>topup-vault</Name></Bucket></Buckets></ListAllMyBucketsResult>";
                     let resp = format!(
@@ -9945,6 +9961,383 @@ s3nomi_tenant_used_bytes{tenant_id=\"beta\"} 200\n";
         assert!(after_forget.access_key.is_empty());
         assert!(after_forget.secret_key.is_empty());
         assert!(after_forget.passphrase.is_empty());
+    }
+
+    #[test]
+    fn test_vault_canary_v3_codec_cross_bucket_binding_and_entropy() {
+        use crate::api::payload::S3nomiPayload;
+
+        let key_a = [0x42u8; 32];
+        let key_b = [0x99u8; 32];
+
+        // 1. Canary wire bytes must satisfy S3nomi zero-knowledge entropy inspection
+        let canary =
+            S3nomiPayload::build_vault_canary_v3(key_a, "vault-alpha", "tenant-1").unwrap();
+        let inspect_payload = S3nomiPayload::new(canary.to_vec());
+        assert!(
+            inspect_payload.is_entropy_valid(),
+            "vault canary v3 ciphertext must pass S3nomi inspection"
+        );
+
+        // 2. Valid key + matching bucket + matching tenant succeeds
+        S3nomiPayload::verify_vault_canary_v3(&canary, key_a, "vault-alpha", "tenant-1")
+            .expect("matching key, bucket, and tenant must verify");
+
+        // 3. Wrong master key fails with explicit passphrase mismatch diagnostic
+        let wrong_key_err =
+            S3nomiPayload::verify_vault_canary_v3(&canary, key_b, "vault-alpha", "tenant-1")
+                .unwrap_err();
+        assert!(wrong_key_err.contains("Vault passphrase mismatch"));
+
+        // 4. Cross-bucket canary transplant is rejected even under the same master key
+        let wrong_bucket_err =
+            S3nomiPayload::verify_vault_canary_v3(&canary, key_a, "vault-beta", "tenant-1")
+                .unwrap_err();
+        assert!(wrong_bucket_err.contains("canary belongs to bucket 'vault-alpha'"));
+
+        // 5. Mismatched tenant tag is rejected
+        let wrong_tenant_err =
+            S3nomiPayload::verify_vault_canary_v3(&canary, key_a, "vault-alpha", "tenant-2")
+                .unwrap_err();
+        assert!(wrong_tenant_err.contains("tenant mismatch"));
+
+        // 6. Corrupt / non-v3 header is rejected
+        let corrupt_err =
+            S3nomiPayload::verify_vault_canary_v3(b"not-a-v3-envelope", key_a, "vault-alpha", "tenant-1")
+                .unwrap_err();
+        assert!(corrupt_err.contains("Corrupt or unsupported vault canary"));
+    }
+
+    #[test]
+    fn test_per_bucket_vault_canary_verification_pre_canary_upgrade_bucket_switch_and_sentinel_isolation() {
+        use std::collections::BTreeMap;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+        use crate::s3_utils::VAULT_CANARY_OBJECT_KEY;
+
+        let store: Arc<Mutex<BTreeMap<String, BTreeMap<String, Vec<u8>>>>> =
+            Arc::new(Mutex::new(BTreeMap::new()));
+        store
+            .lock()
+            .unwrap()
+            .insert("vault-a".to_string(), BTreeMap::new());
+        store
+            .lock()
+            .unwrap()
+            .insert("vault-b".to_string(), BTreeMap::new());
+        store
+            .lock()
+            .unwrap()
+            .insert("legacy-vault".to_string(), BTreeMap::new());
+
+        // Pre-seed `legacy-vault` with an existing v3 encrypted object (and NO canary yet)
+        let legacy_key = [0x77u8; 32];
+        let legacy_cipher = crate::api::payload::S3nomiPayload::new(
+            b"Existing pre-canary confidential v3 object".to_vec(),
+        )
+        .into_envelope_bytes_with_key(legacy_key)
+        .unwrap();
+        store
+            .lock()
+            .unwrap()
+            .get_mut("legacy-vault")
+            .unwrap()
+            .insert("existing_record.bin".to_string(), legacy_cipher.to_vec());
+
+        let store_srv = Arc::clone(&store);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut req_buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut header_end = None;
+                let mut expected_body_len = 0usize;
+                loop {
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    req_buf.extend_from_slice(&chunk[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let end = pos + 4;
+                            header_end = Some(end);
+                            let hdr_str = String::from_utf8_lossy(&req_buf[..end]);
+                            for line in hdr_str.lines() {
+                                let lower = line.to_ascii_lowercase();
+                                if let Some(rest) = lower.strip_prefix("content-length:") {
+                                    expected_body_len = rest.trim().parse::<usize>().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end {
+                        if req_buf.len() >= end + expected_body_len {
+                            break;
+                        }
+                    }
+                }
+                let Some(hdr_end) = header_end else {
+                    continue;
+                };
+                let hdr_text = String::from_utf8_lossy(&req_buf[..hdr_end]);
+                let first_line = hdr_text.lines().next().unwrap_or("");
+                let parts: Vec<&str> = first_line.split_whitespace().collect();
+                if parts.len() < 2 {
+                    continue;
+                }
+                let method = parts[0];
+                let target = parts[1];
+                let (raw_path, raw_query) = match target.split_once('?') {
+                    Some((p, q)) => (p, q),
+                    None => (target, ""),
+                };
+                let body_bytes = &req_buf[hdr_end..hdr_end + expected_body_len];
+
+                if method == "GET" && raw_path == "/metrics" {
+                    let m = b"s3nomi_spool_used_bytes 0\ns3nomi_spool_max_bytes 10485760\n";
+                    let h = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        m.len()
+                    );
+                    let _ = stream.write_all(h.as_bytes());
+                    let _ = stream.write_all(m);
+                    continue;
+                }
+
+                if method == "GET" && raw_path == "/" {
+                    let guard = store_srv.lock().unwrap();
+                    let mut xml = String::from("<ListAllMyBucketsResult><Buckets>");
+                    for b in guard.keys() {
+                        xml.push_str(&format!("<Bucket><Name>{b}</Name></Bucket>"));
+                    }
+                    xml.push_str("</Buckets></ListAllMyBucketsResult>");
+                    let h = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        xml.len()
+                    );
+                    let _ = stream.write_all(h.as_bytes());
+                    let _ = stream.write_all(xml.as_bytes());
+                    continue;
+                }
+
+                let trimmed_path = raw_path.trim_start_matches('/');
+                let (bucket, obj_key_enc) = match trimmed_path.split_once('/') {
+                    Some((b, k)) => (b, k),
+                    None => (trimmed_path, ""),
+                };
+                let obj_key = obj_key_enc.replace("%2E", ".");
+
+                if method == "GET" && obj_key.is_empty() && raw_query.contains("list-type=2") {
+                    let guard = store_srv.lock().unwrap();
+                    if let Some(bmap) = guard.get(bucket) {
+                        let mut xml = format!(
+                            "<ListBucketResult><Name>{bucket}</Name><IsTruncated>false</IsTruncated>"
+                        );
+                        for (k, v) in bmap {
+                            xml.push_str(&format!(
+                                "<Contents><Key>{k}</Key><Size>{}</Size><ETag>\"e\"</ETag></Contents>",
+                                v.len()
+                            ));
+                        }
+                        xml.push_str("</ListBucketResult>");
+                        let h = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            xml.len()
+                        );
+                        let _ = stream.write_all(h.as_bytes());
+                        let _ = stream.write_all(xml.as_bytes());
+                    } else {
+                        let err = b"<Error><Code>NoSuchBucket</Code></Error>";
+                        let h = format!(
+                            "HTTP/1.1 404 Not Found\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            err.len()
+                        );
+                        let _ = stream.write_all(h.as_bytes());
+                        let _ = stream.write_all(err);
+                    }
+                    continue;
+                }
+
+                if method == "PUT" && !obj_key.is_empty() {
+                    store_srv
+                        .lock()
+                        .unwrap()
+                        .entry(bucket.to_string())
+                        .or_default()
+                        .insert(obj_key.clone(), body_bytes.to_vec());
+                    let h = "HTTP/1.1 200 OK\r\nETag: \"etag-put\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(h.as_bytes());
+                    continue;
+                }
+
+                if method == "GET" && !obj_key.is_empty() {
+                    let found = store_srv
+                        .lock()
+                        .unwrap()
+                        .get(bucket)
+                        .and_then(|m| m.get(&obj_key))
+                        .cloned();
+                    if let Some(bytes) = found {
+                        let h = format!(
+                            "HTTP/1.1 200 OK\r\nETag: \"etag-get\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            bytes.len()
+                        );
+                        let _ = stream.write_all(h.as_bytes());
+                        let _ = stream.write_all(&bytes);
+                    } else {
+                        let err = b"<Error><Code>NoSuchKey</Code></Error>";
+                        let h = format!(
+                            "HTTP/1.1 404 Not Found\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            err.len()
+                        );
+                        let _ = stream.write_all(h.as_bytes());
+                        let _ = stream.write_all(err);
+                    }
+                    continue;
+                }
+
+                if method == "DELETE" && !obj_key.is_empty() {
+                    if let Some(bmap) = store_srv.lock().unwrap().get_mut(bucket) {
+                        bmap.remove(&obj_key);
+                    }
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                    continue;
+                }
+            }
+        });
+
+        let endpoint = format!("http://{addr}");
+        let key_alpha = [0x11u8; 32];
+        let key_beta = [0x22u8; 32];
+
+        // 1. Brand-new empty bucket `vault-a`: probe_bucket_vault_status reports UninitializedEmptyVault without writing canary
+        let s_alpha = S3nomiSession::with_derived_key(
+            ConnectionConfig {
+                endpoint: endpoint.clone(),
+                tenant: "canary-tenant".into(),
+                bucket: "vault-a".into(),
+                access_key: "ak".into(),
+                secret_key: "sk".into(),
+                passphrase: String::new(),
+            },
+            key_alpha,
+        );
+        s_alpha.write_inner().is_worker_session = false;
+        assert_eq!(
+            s_alpha.probe_bucket_vault_status().unwrap(),
+            BucketVaultStatus::UninitializedEmptyVault
+        );
+        assert!(
+            !store.lock().unwrap()["vault-a"].contains_key(VAULT_CANARY_OBJECT_KEY),
+            "probe_bucket_vault_status must not materialize canary before user confirms passphrase"
+        );
+
+        // 2. verify_and_connect on materialized empty `vault-a` writes `.s3nomi-vault-canary.v3` and succeeds
+        let st = s_alpha.verify_and_connect().unwrap();
+        assert!(st.is_connected);
+        assert!(store.lock().unwrap()["vault-a"].contains_key(VAULT_CANARY_OBJECT_KEY));
+
+        // 3. Sentinel isolation (29.35): sync_from_gateway & list_objects must NEVER expose `.s3nomi-vault-canary.v3`
+        assert_eq!(s_alpha.sync_from_gateway().unwrap(), 0);
+        assert!(s_alpha.list_objects().is_empty());
+        assert!(
+            s_alpha
+                .upload_object(VAULT_CANARY_OBJECT_KEY.into(), vec![1, 2, 3])
+                .is_err(),
+            "direct upload targeting reserved canary key must be rejected"
+        );
+        assert!(
+            s_alpha.remove_object(VAULT_CANARY_OBJECT_KEY.into()).is_err(),
+            "direct remove_object targeting reserved canary key must be rejected"
+        );
+
+        // 4. Day-2 wrong key on `vault-a` is rejected by verify_and_connect AND probe_bucket_vault_status!
+        let s_wrong = S3nomiSession::with_derived_key(
+            ConnectionConfig {
+                endpoint: endpoint.clone(),
+                tenant: "canary-tenant".into(),
+                bucket: "vault-a".into(),
+                access_key: "ak".into(),
+                secret_key: "sk".into(),
+                passphrase: String::new(),
+            },
+            key_beta,
+        );
+        s_wrong.write_inner().is_worker_session = false;
+        let probe_err = s_wrong.probe_bucket_vault_status().unwrap_err();
+        assert!(probe_err.contains("Vault passphrase mismatch"));
+        let conn_err = s_wrong.verify_and_connect().unwrap_err();
+        assert!(conn_err.contains("Vault passphrase mismatch"));
+        assert!(!s_wrong.is_gateway_session_active());
+
+        // 5. Initialize `vault-b` under `key_beta`, then verify `s_alpha` (`key_alpha`) switching to `vault-b`
+        //    via `select_bucket` is blocked from uploading into `vault-b` (29.34 split-key prevention)!
+        let s_beta = S3nomiSession::with_derived_key(
+            ConnectionConfig {
+                endpoint: endpoint.clone(),
+                tenant: "canary-tenant".into(),
+                bucket: "vault-b".into(),
+                access_key: "ak".into(),
+                secret_key: "sk".into(),
+                passphrase: String::new(),
+            },
+            key_beta,
+        );
+        s_beta.write_inner().is_worker_session = false;
+        assert!(s_beta.verify_and_connect().unwrap().is_connected);
+        assert_eq!(
+            s_beta.probe_bucket_vault_status().unwrap(),
+            BucketVaultStatus::VerifiedExistingVault
+        );
+
+        assert!(s_alpha.select_bucket("vault-b".into()));
+        let split_err = s_alpha
+            .upload_object("split_attempt.bin".into(), b"must fail".to_vec())
+            .unwrap_err();
+        assert!(split_err.contains("Vault passphrase mismatch for bucket 'vault-b'"));
+        assert!(!store.lock().unwrap()["vault-b"].contains_key("split_attempt.bin"));
+
+        // 6. Pre-canary bucket `legacy-vault` (has `existing_record.bin` encrypted with `legacy_key`, no canary):
+        //    - Wrong key (`key_alpha`) fails Chunk 0 authentication
+        //    - Right key (`legacy_key`) succeeds and upgrades `legacy-vault` by writing `.s3nomi-vault-canary.v3`!
+        let s_legacy_wrong = S3nomiSession::with_derived_key(
+            ConnectionConfig {
+                endpoint: endpoint.clone(),
+                tenant: "canary-tenant".into(),
+                bucket: "legacy-vault".into(),
+                access_key: "ak".into(),
+                secret_key: "sk".into(),
+                passphrase: String::new(),
+            },
+            key_alpha,
+        );
+        s_legacy_wrong.write_inner().is_worker_session = false;
+        let leg_err = s_legacy_wrong.verify_and_connect().unwrap_err();
+        assert!(leg_err.contains("failed to decrypt existing encrypted object 'existing_record.bin'"));
+        assert!(!store.lock().unwrap()["legacy-vault"].contains_key(VAULT_CANARY_OBJECT_KEY));
+
+        let s_legacy_ok = S3nomiSession::with_derived_key(
+            ConnectionConfig {
+                endpoint,
+                tenant: "canary-tenant".into(),
+                bucket: "legacy-vault".into(),
+                access_key: "ak".into(),
+                secret_key: "sk".into(),
+                passphrase: String::new(),
+            },
+            legacy_key,
+        );
+        s_legacy_ok.write_inner().is_worker_session = false;
+        assert!(s_legacy_ok.verify_and_connect().unwrap().is_connected);
+        assert!(
+            store.lock().unwrap()["legacy-vault"].contains_key(VAULT_CANARY_OBJECT_KEY),
+            "verified pre-canary bucket must be upgraded with a v3 vault canary"
+        );
     }
 
 

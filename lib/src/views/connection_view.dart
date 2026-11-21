@@ -31,11 +31,19 @@ class _ConnectionViewState extends State<ConnectionView> {
   late TextEditingController _accessKeyCtrl;
   late TextEditingController _secretKeyCtrl;
   late TextEditingController _passphraseCtrl;
+  late TextEditingController _confirmPassphraseCtrl;
+  final FocusNode _confirmPassphraseFocusNode = FocusNode(debugLabel: 'input_confirm_passphrase');
 
   bool _isConnecting = false;
   bool _isStartingServer = false;
   String? _statusMessage;
   bool _isSuccess = false;
+  bool _isConfirmPromptBanner = false;
+  bool _showSecretKey = false;
+  bool _showPassphrase = false;
+  bool _showConfirmPassphrase = false;
+  bool _awaitingNewVaultConfirmation = false;
+  String _pendingConfirmationSignature = '';
   String _lastSyncedBucket = '';
   bool _rememberCredentials = false;
   bool _rememberVaultKey = false;
@@ -51,12 +59,30 @@ class _ConnectionViewState extends State<ConnectionView> {
     _accessKeyCtrl = TextEditingController(text: cfg.accessKey);
     _secretKeyCtrl = TextEditingController(text: cfg.secretKey);
     _passphraseCtrl = TextEditingController(text: cfg.passphrase);
+    _confirmPassphraseCtrl = TextEditingController();
     _endpointCtrl.addListener(_onFieldChanged);
     _tenantCtrl.addListener(_onFieldChanged);
+    _bucketCtrl.addListener(_onFieldChanged);
     _accessKeyCtrl.addListener(_onFieldChanged);
     _secretKeyCtrl.addListener(_onFieldChanged);
     _passphraseCtrl.addListener(_onFieldChanged);
+    _confirmPassphraseCtrl.addListener(_onFieldChanged);
     unawaited(_syncPersistenceToggles());
+  }
+
+  String _currentVaultContextSignature() {
+    final normEndpoint = _endpointCtrl.text.trim().replaceAll(RegExp(r'/+$'), '');
+    return '$normEndpoint\n${_tenantCtrl.text.trim()}\n${_bucketCtrl.text.trim()}\n${_accessKeyCtrl.text.trim()}';
+  }
+
+  void _resetSecretVisibilityAndConfirmation() {
+    _showSecretKey = false;
+    _showPassphrase = false;
+    _showConfirmPassphrase = false;
+    _awaitingNewVaultConfirmation = false;
+    _isConfirmPromptBanner = false;
+    _pendingConfirmationSignature = '';
+    _confirmPassphraseCtrl.clear();
   }
 
   Future<void> _syncPersistenceToggles() async {
@@ -84,6 +110,7 @@ class _ConnectionViewState extends State<ConnectionView> {
       _accessKeyCtrl.text = cfg.accessKey;
       _secretKeyCtrl.text = cfg.secretKey;
       _passphraseCtrl.text = cfg.passphrase;
+      _resetSecretVisibilityAndConfirmation();
       unawaited(_syncPersistenceToggles());
       return;
     }
@@ -97,6 +124,15 @@ class _ConnectionViewState extends State<ConnectionView> {
   }
 
   void _onFieldChanged() {
+    if (_awaitingNewVaultConfirmation) {
+      if (_passphraseCtrl.text.trim().isEmpty ||
+          _currentVaultContextSignature() != _pendingConfirmationSignature) {
+        _awaitingNewVaultConfirmation = false;
+        _isConfirmPromptBanner = false;
+        _pendingConfirmationSignature = '';
+        _confirmPassphraseCtrl.clear();
+      }
+    }
     if (mounted) {
       setState(() {});
     }
@@ -119,15 +155,19 @@ class _ConnectionViewState extends State<ConnectionView> {
   void dispose() {
     _endpointCtrl.removeListener(_onFieldChanged);
     _tenantCtrl.removeListener(_onFieldChanged);
+    _bucketCtrl.removeListener(_onFieldChanged);
     _accessKeyCtrl.removeListener(_onFieldChanged);
     _secretKeyCtrl.removeListener(_onFieldChanged);
     _passphraseCtrl.removeListener(_onFieldChanged);
+    _confirmPassphraseCtrl.removeListener(_onFieldChanged);
     _endpointCtrl.dispose();
     _tenantCtrl.dispose();
     _bucketCtrl.dispose();
     _accessKeyCtrl.dispose();
     _secretKeyCtrl.dispose();
     _passphraseCtrl.dispose();
+    _confirmPassphraseCtrl.dispose();
+    _confirmPassphraseFocusNode.dispose();
     super.dispose();
   }
 
@@ -245,13 +285,16 @@ class _ConnectionViewState extends State<ConnectionView> {
   }
 
   ConnectionConfig _buildConfig({bool persistToSession = true}) {
+    final rawPassphrase = _passphraseCtrl.text;
+    // Preserve non-whitespace-only passphrases verbatim (NIST SP 800-63B §5.1.1.2 / 29.33).
+    final effectivePassphrase = rawPassphrase.trim().isEmpty ? '' : rawPassphrase;
     final cfg = ConnectionConfig(
       endpoint: _endpointCtrl.text.trim(),
       tenant: _tenantCtrl.text.trim(),
       bucket: _bucketCtrl.text.trim(),
       accessKey: _accessKeyCtrl.text.trim(),
       secretKey: _secretKeyCtrl.text.trim(),
-      passphrase: _passphraseCtrl.text.trim(),
+      passphrase: effectivePassphrase,
     );
     if (persistToSession) {
       _lastSyncedBucket = cfg.bucket;
@@ -260,19 +303,30 @@ class _ConnectionViewState extends State<ConnectionView> {
     return cfg;
   }
 
+  static String _cleanBridgeError(Object e) {
+    var raw = e.toString().trim();
+    if (raw.startsWith('AnyhowException(') && raw.endsWith(')')) {
+      raw = raw.substring('AnyhowException('.length, raw.length - 1);
+    } else if (raw.startsWith('AnyhowException(')) {
+      raw = raw.substring('AnyhowException('.length);
+    }
+    return raw.trim();
+  }
+
   Future<void> _verifyConnection() async {
     if (_isConnecting || _isStartingServer) return;
     final l10n = context.l10n;
     final cfg = _buildConfig(persistToSession: false);
     setState(() {
       _isConnecting = true;
+      _isConfirmPromptBanner = false;
       _statusMessage = null;
     });
 
     try {
       validateEndpoint(endpoint: cfg.endpoint);
     } catch (e) {
-      final err = l10n.invalidEndpointConfig('$e');
+      final err = l10n.invalidEndpointConfig(_cleanBridgeError(e));
       setState(() {
         _isConnecting = false;
         _isSuccess = false;
@@ -288,7 +342,7 @@ class _ConnectionViewState extends State<ConnectionView> {
       try {
         validateBucketName(name: cfg.bucket);
       } catch (e) {
-        final err = l10n.invalidBucketConfig('$e');
+        final err = l10n.invalidBucketConfig(_cleanBridgeError(e));
         setState(() {
           _isConnecting = false;
           _isSuccess = false;
@@ -328,6 +382,24 @@ class _ConnectionViewState extends State<ConnectionView> {
       return;
     }
 
+    if (_awaitingNewVaultConfirmation && !canPreservePrederivedKey) {
+      if (_confirmPassphraseCtrl.text.isEmpty ||
+          _confirmPassphraseCtrl.text != cfg.passphrase) {
+        final err = l10n.passphraseConfirmationMismatchError;
+        setState(() {
+          _isConnecting = false;
+          _isSuccess = false;
+          _isConfirmPromptBanner = false;
+          _statusMessage = err;
+        });
+        if (mounted) {
+          AppAccessibility.announce(context, err);
+          _confirmPassphraseFocusNode.requestFocus();
+        }
+        return;
+      }
+    }
+
     widget.session.updateConfig(config: cfg);
 
     if (mounted) {
@@ -338,9 +410,44 @@ class _ConnectionViewState extends State<ConnectionView> {
     }
 
     try {
+      final confirmingNewVault = _awaitingNewVaultConfirmation && !canPreservePrederivedKey;
+      if (!canPreservePrederivedKey && !confirmingNewVault) {
+        final vaultStatus = await widget.session.probeBucketVaultStatus();
+        if (!mounted) return;
+        final resolvedTenant = widget.session.getConfig().tenant.trim();
+        if (resolvedTenant.isNotEmpty && _tenantCtrl.text.trim() != resolvedTenant) {
+          _tenantCtrl.text = resolvedTenant;
+        }
+        if (vaultStatus == BucketVaultStatus.uninitializedEmptyVault) {
+          final vaultLabel = cfg.bucket.isNotEmpty
+              ? cfg.bucket
+              : (widget.session.currentBucket().isNotEmpty
+                  ? widget.session.currentBucket()
+                  : 'default');
+          final prompt = context.l10n.newVaultConfirmPassphrasePrompt(vaultLabel);
+          setState(() {
+            _awaitingNewVaultConfirmation = true;
+            _pendingConfirmationSignature = _currentVaultContextSignature();
+            _isSuccess = false;
+            _isConfirmPromptBanner = true;
+            _statusMessage = prompt;
+          });
+          AppAccessibility.announce(context, prompt);
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _awaitingNewVaultConfirmation) {
+              _confirmPassphraseFocusNode.requestFocus();
+            }
+          });
+          return;
+        }
+      }
+
       final status = await widget.session.verifyAndConnect();
 
       if (status.isConnected) {
+        if (confirmingNewVault && widget.session.currentBucket().trim().isNotEmpty) {
+          await widget.session.initializeBucketVaultCanary();
+        }
         await AppPersistenceService.instance.persistConnectionSuccess(
           session: widget.session,
           rememberCredentials: _rememberCredentials,
@@ -356,6 +463,7 @@ class _ConnectionViewState extends State<ConnectionView> {
             _tenantCtrl.text = activeTenant;
           }
           setState(() {
+            _resetSecretVisibilityAndConfirmation();
             _isSuccess = true;
             _statusMessage = status.message;
           });
@@ -367,16 +475,29 @@ class _ConnectionViewState extends State<ConnectionView> {
           final errMsg = context.l10n.gatewayErrorStatus(status.message);
           setState(() {
             _isSuccess = false;
+            _isConfirmPromptBanner = false;
             _statusMessage = errMsg;
           });
           AppAccessibility.announce(context, errMsg);
         }
       }
     } catch (e) {
+      final cleanErr = _cleanBridgeError(e);
+      if (canPreservePrederivedKey && cleanErr.contains('Vault passphrase mismatch')) {
+        // 29.34: Stale OS Keychain derived key no longer matches re-initialized remote vault;
+        // clear the stale cached key immediately so the user can enter the current passphrase.
+        await AppPersistenceService.instance.lockVault(widget.session);
+        if (mounted) {
+          setState(() {
+            _rememberVaultKey = false;
+          });
+        }
+      }
       if (mounted) {
-        final errMsg = context.l10n.connectionFailedStatus('$e');
+        final errMsg = context.l10n.connectionFailedStatus(cleanErr);
         setState(() {
           _isSuccess = false;
+          _isConfirmPromptBanner = false;
           _statusMessage = errMsg;
         });
         AppAccessibility.announce(context, errMsg);
@@ -393,6 +514,7 @@ class _ConnectionViewState extends State<ConnectionView> {
   Future<void> _handleLockVault() async {
     await AppPersistenceService.instance.lockVault(widget.session);
     _passphraseCtrl.clear();
+    _resetSecretVisibilityAndConfirmation();
     if (!mounted) return;
     final msg = context.l10n.vaultLockedAnnouncement;
     setState(() {
@@ -409,6 +531,7 @@ class _ConnectionViewState extends State<ConnectionView> {
     _accessKeyCtrl.clear();
     _secretKeyCtrl.clear();
     _passphraseCtrl.clear();
+    _resetSecretVisibilityAndConfirmation();
     if (!mounted) return;
     final msg = context.l10n.credentialsForgottenAnnouncement;
     setState(() {
@@ -419,6 +542,72 @@ class _ConnectionViewState extends State<ConnectionView> {
     });
     AppAccessibility.announce(context, msg);
     widget.onVaultLocked?.call();
+  }
+
+  Widget _buildObscurableSecretField({
+    required BuildContext context,
+    required Key fieldKey,
+    required Key toggleKey,
+    required TextEditingController controller,
+    FocusNode? focusNode,
+    required bool isShown,
+    required VoidCallback onToggleVisibility,
+    required String fieldSemanticLabel,
+    required String labelText,
+    String? helperText,
+    required IconData prefixIcon,
+    required String showSemanticLabel,
+    required String hideSemanticLabel,
+    required String showTooltip,
+    required String hideTooltip,
+    required TextInputAction textInputAction,
+    ValueChanged<String>? onSubmitted,
+  }) {
+    return Stack(
+      alignment: Alignment.centerRight,
+      children: [
+        Semantics(
+          label: fieldSemanticLabel,
+          textField: true,
+          obscured: !isShown,
+          child: TextField(
+            key: fieldKey,
+            controller: controller,
+            focusNode: focusNode,
+            obscureText: !isShown,
+            enableSuggestions: false,
+            autocorrect: false,
+            textInputAction: textInputAction,
+            onSubmitted: onSubmitted,
+            decoration: InputDecoration(
+              labelText: labelText,
+              border: const OutlineInputBorder(),
+              prefixIcon: Icon(prefixIcon),
+              helperText: helperText,
+              helperMaxLines: 2,
+              suffixIcon: const SizedBox(width: 48, height: 48),
+            ),
+          ),
+        ),
+        Positioned(
+          top: 4,
+          right: 4,
+          child: Semantics(
+            button: true,
+            label: isShown ? hideSemanticLabel : showSemanticLabel,
+            child: IconButton(
+              key: toggleKey,
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              tooltip: isShown ? hideTooltip : showTooltip,
+              icon: Icon(
+                isShown ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+              ),
+              onPressed: onToggleVisibility,
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
   @override
@@ -561,41 +750,142 @@ class _ConnectionViewState extends State<ConnectionView> {
                 ),
               ),
               const SizedBox(height: 16),
-              Semantics(
-                label: l10n.awsSecretKeySemantic,
-                textField: true,
-                obscured: true,
-                child: TextField(
-                  key: const Key('input_secret_key'),
-                  controller: _secretKeyCtrl,
-                  obscureText: true,
-                  textInputAction: TextInputAction.next,
-                  decoration: InputDecoration(
-                    labelText: l10n.awsSecretKeyLabel,
-                    border: const OutlineInputBorder(),
-                    prefixIcon: const Icon(Icons.lock_outline),
-                  ),
-                ),
+              _buildObscurableSecretField(
+                context: context,
+                fieldKey: const Key('input_secret_key'),
+                toggleKey: const Key('btn_toggle_secret_key_visibility'),
+                controller: _secretKeyCtrl,
+                isShown: _showSecretKey,
+                onToggleVisibility: () {
+                  final next = !_showSecretKey;
+                  setState(() {
+                    _showSecretKey = next;
+                  });
+                  AppAccessibility.announce(
+                    context,
+                    next
+                        ? l10n.secretKeyVisibleAnnouncement
+                        : l10n.secretKeyHiddenAnnouncement,
+                  );
+                },
+                fieldSemanticLabel: l10n.awsSecretKeySemantic,
+                labelText: l10n.awsSecretKeyLabel,
+                prefixIcon: Icons.lock_outline,
+                showSemanticLabel: l10n.showSecretKeySemantic,
+                hideSemanticLabel: l10n.hideSecretKeySemantic,
+                showTooltip: l10n.showSecretKeyTooltip,
+                hideTooltip: l10n.hideSecretKeyTooltip,
+                textInputAction: TextInputAction.next,
               ),
               const SizedBox(height: 16),
-              Semantics(
-                label: l10n.masterPassphraseSemantic,
-                textField: true,
-                obscured: true,
-                child: TextField(
-                  key: const Key('input_passphrase'),
-                  controller: _passphraseCtrl,
-                  obscureText: true,
+              _buildObscurableSecretField(
+                context: context,
+                fieldKey: const Key('input_passphrase'),
+                toggleKey: const Key('btn_toggle_passphrase_visibility'),
+                controller: _passphraseCtrl,
+                isShown: _showPassphrase,
+                onToggleVisibility: () {
+                  final next = !_showPassphrase;
+                  setState(() {
+                    _showPassphrase = next;
+                  });
+                  AppAccessibility.announce(
+                    context,
+                    next
+                        ? l10n.passphraseVisibleAnnouncement
+                        : l10n.passphraseHiddenAnnouncement,
+                  );
+                },
+                fieldSemanticLabel: l10n.masterPassphraseSemantic,
+                labelText: l10n.masterPassphraseLabel,
+                helperText: l10n.masterPassphraseHelper,
+                prefixIcon: Icons.security,
+                showSemanticLabel: l10n.showPassphraseSemantic,
+                hideSemanticLabel: l10n.hidePassphraseSemantic,
+                showTooltip: l10n.showPassphraseTooltip,
+                hideTooltip: l10n.hidePassphraseTooltip,
+                textInputAction: _awaitingNewVaultConfirmation
+                    ? TextInputAction.next
+                    : TextInputAction.done,
+                onSubmitted: (_) {
+                  if (_awaitingNewVaultConfirmation) {
+                    _confirmPassphraseFocusNode.requestFocus();
+                  } else {
+                    _verifyConnection();
+                  }
+                },
+              ),
+              if (_awaitingNewVaultConfirmation) ...[
+                const SizedBox(height: 16),
+                _buildObscurableSecretField(
+                  context: context,
+                  fieldKey: const Key('input_confirm_passphrase'),
+                  toggleKey: const Key('btn_toggle_confirm_passphrase_visibility'),
+                  controller: _confirmPassphraseCtrl,
+                  focusNode: _confirmPassphraseFocusNode,
+                  isShown: _showConfirmPassphrase,
+                  onToggleVisibility: () {
+                    final next = !_showConfirmPassphrase;
+                    setState(() {
+                      _showConfirmPassphrase = next;
+                    });
+                    AppAccessibility.announce(
+                      context,
+                      next
+                          ? l10n.confirmPassphraseVisibleAnnouncement
+                          : l10n.confirmPassphraseHiddenAnnouncement,
+                    );
+                  },
+                  fieldSemanticLabel: l10n.confirmMasterPassphraseSemantic,
+                  labelText: l10n.confirmMasterPassphraseLabel,
+                  helperText: l10n.confirmMasterPassphraseHelper,
+                  prefixIcon: Icons.verified_user_outlined,
+                  showSemanticLabel: l10n.showConfirmPassphraseSemantic,
+                  hideSemanticLabel: l10n.hideConfirmPassphraseSemantic,
+                  showTooltip: l10n.showPassphraseTooltip,
+                  hideTooltip: l10n.hidePassphraseTooltip,
                   textInputAction: TextInputAction.done,
                   onSubmitted: (_) => _verifyConnection(),
-                  decoration: InputDecoration(
-                    labelText: l10n.masterPassphraseLabel,
-                    border: const OutlineInputBorder(),
-                    prefixIcon: const Icon(Icons.security),
-                    helperText: l10n.masterPassphraseHelper,
-                  ),
                 ),
-              ),
+                const SizedBox(height: 8),
+                Builder(
+                  builder: (matchCtx) {
+                    final isDark = Theme.of(matchCtx).brightness == Brightness.dark;
+                    final confirmText = _confirmPassphraseCtrl.text;
+                    final primaryText = _passphraseCtrl.text;
+                    final bool isPending = confirmText.isEmpty;
+                    final bool isMatch = !isPending && confirmText == primaryText;
+                    final Color badgeColor = isPending
+                        ? (isDark ? Colors.amber.shade200 : Colors.amber.shade900)
+                        : (isMatch
+                            ? (isDark ? Colors.greenAccent.shade200 : Colors.green.shade900)
+                            : (isDark ? Colors.redAccent.shade100 : Colors.red.shade900));
+                    final String badgeText = isPending
+                        ? l10n.confirmPassphrasePendingBadge
+                        : (isMatch ? l10n.passphrasesMatchBadge : l10n.passphrasesMismatchBadge);
+                    return Align(
+                      alignment: Alignment.centerLeft,
+                      child: Container(
+                        key: const Key('passphrase_confirm_match_badge'),
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: badgeColor.withAlpha(30),
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(color: badgeColor),
+                        ),
+                        child: Text(
+                          badgeText,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: badgeColor,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ],
               const SizedBox(height: 8),
               Builder(
                 builder: (context) {
@@ -640,7 +930,10 @@ class _ConnectionViewState extends State<ConnectionView> {
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           Container(
                             key: const Key('passphrase_strength_badge'),
@@ -655,12 +948,9 @@ class _ConnectionViewState extends State<ConnectionView> {
                               style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: color),
                             ),
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              localizedFeedback,
-                              style: TextStyle(fontSize: 12, color: mutedText),
-                            ),
+                          Text(
+                            localizedFeedback,
+                            style: TextStyle(fontSize: 12, color: mutedText),
                           ),
                         ],
                       ),
@@ -680,26 +970,35 @@ class _ConnectionViewState extends State<ConnectionView> {
                 label: _isStartingServer
                     ? l10n.startingLocalServerSemantic
                     : l10n.startLocalServerSemantic,
-                child: FilledButton.icon(
+                child: FilledButton(
                   style: FilledButton.styleFrom(
                     backgroundColor: Colors.teal.shade700,
                     foregroundColor: Colors.white,
                     minimumSize: const Size(double.infinity, 48),
-                    fixedSize: const Size.fromHeight(48),
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                   ),
                   onPressed: (_isStartingServer || _isConnecting) ? null : _startLocalServer,
-                  icon: _isStartingServer
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                        )
-                      : const Icon(Icons.rocket_launch_outlined),
-                  label: Text(
-                    _isStartingServer
-                        ? l10n.startingLocalServerButton
-                        : l10n.startLocalServerButton,
-                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _isStartingServer
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                            )
+                          : const Icon(Icons.rocket_launch_outlined),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          _isStartingServer
+                              ? l10n.startingLocalServerButton
+                              : l10n.startLocalServerButton,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -709,21 +1008,40 @@ class _ConnectionViewState extends State<ConnectionView> {
                 button: true,
                 label: _isConnecting
                     ? l10n.connectingToGatewaySemantic
-                    : l10n.connectToGatewaySemantic,
-                child: ElevatedButton.icon(
+                    : (_awaitingNewVaultConfirmation
+                        ? l10n.confirmAndInitializeVaultSemantic
+                        : l10n.connectToGatewaySemantic),
+                child: ElevatedButton(
                   style: ElevatedButton.styleFrom(
                     minimumSize: const Size(double.infinity, 48),
-                    fixedSize: const Size.fromHeight(48),
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                   ),
                   onPressed: (_isConnecting || _isStartingServer) ? null : _verifyConnection,
-                  icon: _isConnecting
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.login),
-                  label: Text(l10n.connectToGatewayButton),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _isConnecting
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : Icon(
+                              _awaitingNewVaultConfirmation
+                                  ? Icons.verified_user_outlined
+                                  : Icons.login,
+                            ),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          _awaitingNewVaultConfirmation
+                              ? l10n.confirmAndInitializeVaultButton
+                              : l10n.connectToGatewayButton,
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
               if (_statusMessage != null) ...[
@@ -733,7 +1051,19 @@ class _ConnectionViewState extends State<ConnectionView> {
                     final isDark = Theme.of(statusCtx).brightness == Brightness.dark;
                     final statusFg = _isSuccess
                         ? (isDark ? Colors.greenAccent.shade200 : Colors.green.shade900)
-                        : (isDark ? Colors.redAccent.shade100 : Colors.red.shade900);
+                        : (_isConfirmPromptBanner
+                            ? (isDark ? Colors.amber.shade200 : const Color(0xFF78350F))
+                            : (isDark ? Colors.redAccent.shade100 : Colors.red.shade900));
+                    final statusBg = _isSuccess
+                        ? Colors.green.withAlpha(30)
+                        : (_isConfirmPromptBanner
+                            ? Colors.amber.withAlpha(30)
+                            : Colors.red.withAlpha(30));
+                    final statusIcon = _isSuccess
+                        ? Icons.check_circle
+                        : (_isConfirmPromptBanner
+                            ? Icons.verified_user_outlined
+                            : Icons.error_outline);
                     return Semantics(
                       liveRegion: true,
                       label: l10n.gatewayConnectionStatusSemantic(_statusMessage!),
@@ -741,7 +1071,7 @@ class _ConnectionViewState extends State<ConnectionView> {
                         key: const Key('status_banner'),
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
-                          color: _isSuccess ? Colors.green.withAlpha(30) : Colors.red.withAlpha(30),
+                          color: statusBg,
                           borderRadius: BorderRadius.circular(8),
                           border: Border.all(
                             color: statusFg,
@@ -750,7 +1080,7 @@ class _ConnectionViewState extends State<ConnectionView> {
                         child: Row(
                           children: [
                             Icon(
-                              _isSuccess ? Icons.check_circle : Icons.error_outline,
+                              statusIcon,
                               color: statusFg,
                             ),
                             const SizedBox(width: 12),
@@ -912,34 +1242,48 @@ class _ConnectionViewState extends State<ConnectionView> {
                 Semantics(
                   button: true,
                   label: l10n.lockVaultSemantic,
-                  child: OutlinedButton.icon(
+                  child: OutlinedButton(
                     key: const Key('btn_lock_vault'),
                     style: OutlinedButton.styleFrom(
                       minimumSize: const Size(140, 48),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                     ),
                     onPressed:
                         (!canLockVault || _isConnecting || _isStartingServer)
                             ? null
                             : _handleLockVault,
-                    icon: const Icon(Icons.lock_clock_outlined, size: 18),
-                    label: Text(l10n.lockVaultButton),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.lock_clock_outlined, size: 18),
+                        const SizedBox(width: 8),
+                        Flexible(child: Text(l10n.lockVaultButton)),
+                      ],
+                    ),
                   ),
                 ),
                 Semantics(
                   button: true,
                   label: l10n.forgetCredentialsSemantic,
-                  child: OutlinedButton.icon(
+                  child: OutlinedButton(
                     key: const Key('btn_forget_credentials'),
                     style: OutlinedButton.styleFrom(
                       minimumSize: const Size(160, 48),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                       foregroundColor: theme.colorScheme.error,
                     ),
                     onPressed:
                         (!canForgetCreds || _isConnecting || _isStartingServer)
                             ? null
                             : _handleForgetCredentials,
-                    icon: const Icon(Icons.delete_forever_outlined, size: 18),
-                    label: Text(l10n.forgetCredentialsButton),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.delete_forever_outlined, size: 18),
+                        const SizedBox(width: 8),
+                        Flexible(child: Text(l10n.forgetCredentialsButton)),
+                      ],
+                    ),
                   ),
                 ),
               ],

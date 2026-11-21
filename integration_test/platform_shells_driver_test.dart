@@ -65,6 +65,16 @@ void main() {
       await tester.tap(connectBtn);
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
+      if (find.byKey(const Key('input_confirm_passphrase')).evaluate().isNotEmpty) {
+        await tester.enterText(
+          find.byKey(const Key('input_confirm_passphrase')),
+          'TestPassphrase!2026',
+        );
+        await tester.ensureVisible(connectBtn);
+        await tester.tap(connectBtn);
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+      }
 
       expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
 

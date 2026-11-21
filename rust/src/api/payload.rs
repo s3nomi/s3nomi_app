@@ -47,6 +47,9 @@ pub const MAX_STREAM_PARTS: u32 = 10_000;
 pub const MAX_STREAM_UPLOAD_BYTES: u64 =
     (MAX_STREAM_PARTS as u64) * (STREAM_CHUNK_PLAIN_LEN as u64);
 
+/// Authenticated JSON domain marker inside per-bucket v3 vault canary objects (`29.5`).
+pub const VAULT_CANARY_MAGIC_V3: &str = "s3nomi-vault-canary-v3";
+
 /// Maximum number of leading bytes inspected for magic headers and Shannon entropy,
 /// shared directly with `s3nomi::gateway::inspection::MAX_INSPECTION_BYTES` (256 KiB).
 pub use s3nomi_inspection::MAX_INSPECTION_BYTES;
@@ -1324,6 +1327,99 @@ impl S3nomiPayload {
     #[frb(ignore)]
     pub fn is_envelope_encrypted(&self) -> bool {
         self.envelope_encrypted
+    }
+
+    #[frb(ignore)]
+    fn compute_vault_canary_tenant_tag(tenant_id: &str) -> String {
+        let trimmed = tenant_id.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        let mut raw = blake3::derive_key("s3nomi-v3-canary-tenant-tag", trimmed.as_bytes());
+        let hex_tag = hex::encode(raw);
+        raw.zeroize();
+        hex_tag
+    }
+
+    /// Constructs an authenticated v3 STREAM AEAD vault canary bound to `(master_key, bucket, tenant_id)` (`29.5`).
+    #[frb(ignore)]
+    pub fn build_vault_canary_v3(
+        mut master_key: [u8; 32],
+        bucket: &str,
+        tenant_id: &str,
+    ) -> Result<bytes::Bytes, String> {
+        let clean_bucket = crate::s3_utils::normalize_bucket_name(bucket);
+        if clean_bucket.is_empty() {
+            master_key.zeroize();
+            return Err("Bucket name cannot be empty for vault canary initialization".to_string());
+        }
+        let tenant_tag = Self::compute_vault_canary_tenant_tag(tenant_id);
+        let plain_json = serde_json::to_vec(&serde_json::json!({
+            "magic": VAULT_CANARY_MAGIC_V3,
+            "version": 3u8,
+            "bucket": clean_bucket,
+            "tenant_tag": tenant_tag,
+        }))
+        .map_err(|e| {
+            master_key.zeroize();
+            format!("Failed encoding vault canary metadata: {e}")
+        })?;
+        let payload = Self::new(plain_json);
+        payload.into_envelope_bytes_with_key(master_key)
+    }
+
+    /// Decrypts and verifies a per-bucket v3 vault canary against `master_key`, `expected_bucket`,
+    /// and `expected_tenant`, rejecting wrong passphrases, corrupt envelopes, and cross-bucket
+    /// canary transplants (`29.5`, `29.35`).
+    #[frb(ignore)]
+    pub fn verify_vault_canary_v3(
+        wire_bytes: &[u8],
+        mut master_key: [u8; 32],
+        expected_bucket: &str,
+        expected_tenant: &str,
+    ) -> Result<(), String> {
+        let clean_bucket = crate::s3_utils::normalize_bucket_name(expected_bucket);
+        if wire_bytes.len() < ENVELOPE_OVERHEAD_LEN || wire_bytes[..4] != ENVELOPE_MAGIC_V3 {
+            master_key.zeroize();
+            return Err(format!(
+                "Corrupt or unsupported vault canary in bucket '{clean_bucket}'"
+            ));
+        }
+        let mut payload = Self::new(wire_bytes.to_vec());
+        if payload.decrypt_envelope_with_key(master_key).is_err() {
+            return Err(format!(
+                "Vault passphrase mismatch for bucket '{clean_bucket}': failed to unlock existing vault canary. Enter the passphrase used when this vault was created."
+            ));
+        }
+        let parsed: serde_json::Value = serde_json::from_slice(&payload.data).map_err(|_| {
+            format!("Corrupt vault canary payload in bucket '{clean_bucket}'")
+        })?;
+        let magic = parsed.get("magic").and_then(|v| v.as_str()).unwrap_or("");
+        let version = parsed.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
+        if magic != VAULT_CANARY_MAGIC_V3 || version != 3 {
+            return Err(format!(
+                "Unsupported vault canary format in bucket '{clean_bucket}'"
+            ));
+        }
+        let canary_bucket = parsed.get("bucket").and_then(|v| v.as_str()).unwrap_or("");
+        if canary_bucket != clean_bucket {
+            return Err(format!(
+                "Vault canary integrity error: canary belongs to bucket '{canary_bucket}' rather than '{clean_bucket}'"
+            ));
+        }
+        let stored_tenant_tag = parsed
+            .get("tenant_tag")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if !expected_tenant.trim().is_empty() && !stored_tenant_tag.is_empty() {
+            let expected_tag = Self::compute_vault_canary_tenant_tag(expected_tenant);
+            if stored_tenant_tag != expected_tag {
+                return Err(format!(
+                    "Vault canary tenant mismatch for bucket '{clean_bucket}': canary was initialized under a different tenant identifier."
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Opens a regular local file with component-by-component symlink rejection, `O_NOFOLLOW`,

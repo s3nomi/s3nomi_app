@@ -1473,6 +1473,17 @@ void main() {
           req.response.statusCode = 200;
           req.response.headers.set('etag', '"etag-$k"');
           await req.response.close();
+        } else if (req.method == 'GET') {
+          final existing = remoteBuckets[b]?[k];
+          if (existing != null) {
+            req.response.statusCode = 200;
+            req.response.contentLength = existing.length;
+            req.response.add(existing);
+          } else {
+            req.response.statusCode = 404;
+            req.response.write('<Error><Code>NoSuchKey</Code></Error>');
+          }
+          await req.response.close();
         } else if (req.method == 'DELETE') {
           remoteBuckets[b]?.remove(k);
           req.response.statusCode = 204;
@@ -1557,7 +1568,14 @@ void main() {
 
       await alignSession.uploadObject(key: 'obj1.bin', rawBytes: [1, 2, 3, 4]);
       await alignSession.uploadObject(key: 'obj2.bin', rawBytes: [5, 6, 7, 8]);
-      expect(remoteBuckets['vault_1']?.keys.toSet(), equals({'obj1.bin', 'obj2.bin'}));
+      expect(
+        remoteBuckets['vault_1']?.keys.toSet(),
+        equals({'.s3nomi-vault-canary.v3', 'obj1.bin', 'obj2.bin'}),
+      );
+      expect(
+        alignSession.listObjects().map((o) => o.key).toSet(),
+        equals({'obj1.bin', 'obj2.bin'}),
+      );
 
       expect(await alignSession.deleteBucket(name: 'vault_1'), isTrue);
       expect(alignSession.currentBucket(), equals('b_test'));

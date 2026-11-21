@@ -4,10 +4,11 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 use crate::s3_client::S3HttpClient;
 use crate::s3_utils::{
     committed_or_spooled_datamap, is_committed_datamap as s3_is_committed_datamap,
-    is_empty_or_slash_only_key, normalize_folder_prefix as s3_normalize_folder_prefix,
-    normalize_listing_prefix, normalize_manifest_datamap as s3_normalize_manifest_datamap,
-    normalize_object_key, sanitize_download_filename, validate_and_normalize_folder_key,
-    validate_and_normalize_object_key, SPOOLED_DATAMAP,
+    is_empty_or_slash_only_key, is_vault_canary_key,
+    normalize_folder_prefix as s3_normalize_folder_prefix, normalize_listing_prefix,
+    normalize_manifest_datamap as s3_normalize_manifest_datamap, normalize_object_key,
+    sanitize_download_filename, validate_and_normalize_folder_key,
+    validate_and_normalize_object_key, SPOOLED_DATAMAP, VAULT_CANARY_OBJECT_KEY,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::s3_utils::{
@@ -82,6 +83,12 @@ pub(super) struct S3nomiSessionInner {
     /// with an unlocked vault key — cleared on connection failure, `lock_vault()`, `forget_credentials()`,
     /// or unverified startup profile restoration (`29.30`).
     pub(super) gateway_session_active: bool,
+    /// True once per-bucket vault canary verification has been activated on this session (`29.5`, `29.34`).
+    pub(super) vault_canary_guard_enabled: bool,
+    /// `(normalized_endpoint, trimmed_tenant, blake3_hash(derived_key))` binding for `verified_vault_buckets`.
+    pub(super) verified_vault_context: Option<(String, String, [u8; 32])>,
+    /// Buckets verified or initialized under `verified_vault_context`.
+    pub(super) verified_vault_buckets: std::collections::HashSet<String>,
 }
 
 impl Zeroize for S3nomiSessionInner {
@@ -99,6 +106,8 @@ impl Zeroize for S3nomiSessionInner {
         if let Some(srv) = self.spawned_server.as_mut() {
             srv.zeroize();
         }
+        self.clear_verified_vault_cache();
+        self.vault_canary_guard_enabled = false;
     }
 }
 
@@ -123,6 +132,60 @@ impl ZeroizeOnDrop for S3nomiSession {}
 
 
 impl S3nomiSessionInner {
+    pub(super) fn compute_key_commitment(derived_key: &[u8; 32]) -> [u8; 32] {
+        *blake3::hash(derived_key).as_bytes()
+    }
+
+    pub(super) fn normalized_endpoint_key(&self) -> String {
+        self.config.endpoint.trim().trim_end_matches('/').to_string()
+    }
+
+    pub(super) fn clear_verified_vault_cache(&mut self) {
+        if let Some((mut ep, mut ten, mut kh)) = self.verified_vault_context.take() {
+            ep.zeroize();
+            ten.zeroize();
+            kh.zeroize();
+        }
+        self.verified_vault_buckets.clear();
+    }
+
+    pub(super) fn is_bucket_vault_verified(&self, bucket: &str, key_hash: &[u8; 32]) -> bool {
+        let clean_bucket = crate::s3_utils::normalize_bucket_name(bucket);
+        if clean_bucket.is_empty() {
+            return false;
+        }
+        let Some((ref ep, ref ten, ref kh)) = self.verified_vault_context else {
+            return false;
+        };
+        ep == &self.normalized_endpoint_key()
+            && ten == self.config.tenant.trim()
+            && kh == key_hash
+            && self.verified_vault_buckets.contains(clean_bucket)
+    }
+
+    pub(super) fn record_bucket_vault_verified(
+        &mut self,
+        bucket: &str,
+        tenant: &str,
+        key_hash: [u8; 32],
+    ) {
+        let clean_bucket = crate::s3_utils::normalize_bucket_name(bucket);
+        if clean_bucket.is_empty() {
+            return;
+        }
+        let ep = self.normalized_endpoint_key();
+        let clean_tenant = tenant.trim().to_string();
+        let matches_ctx = self
+            .verified_vault_context
+            .as_ref()
+            .is_some_and(|(e, t, k)| e == &ep && t == &clean_tenant && k == &key_hash);
+        if !matches_ctx {
+            self.clear_verified_vault_cache();
+            self.verified_vault_context = Some((ep, clean_tenant, key_hash));
+        }
+        self.verified_vault_buckets.insert(clean_bucket.to_string());
+    }
+
     pub(super) fn has_vault_key_configured(&self) -> bool {
         self.derived_key
             .as_ref()
@@ -525,6 +588,9 @@ impl S3nomiSession {
                 is_worker_session: false,
                 explicitly_cancelled: false,
                 gateway_session_active: initially_ready,
+                vault_canary_guard_enabled: false,
+                verified_vault_context: None,
+                verified_vault_buckets: std::collections::HashSet::new(),
             }),
         }
     }
@@ -554,8 +620,17 @@ impl S3nomiSession {
         inner.config.passphrase.zeroize();
         inner.config.passphrase.clear();
         if derived_key.iter().any(|&b| b != 0) {
+            let new_hash = S3nomiSessionInner::compute_key_commitment(&derived_key);
+            if inner
+                .verified_vault_context
+                .as_ref()
+                .is_some_and(|(_, _, kh)| kh != &new_hash)
+            {
+                inner.clear_verified_vault_cache();
+            }
             inner.derived_key = Some(Zeroizing::new(derived_key));
         } else {
+            inner.clear_verified_vault_cache();
             inner.derived_key = None;
             inner.gateway_session_active = false;
         }
@@ -632,6 +707,8 @@ impl S3nomiSession {
         inner.pending_pre_metrics_bytes.clear();
         inner.sync_seen_keys = None;
         inner.sync_bucket.clear();
+        inner.clear_verified_vault_cache();
+        inner.vault_canary_guard_enabled = false;
         inner.gateway_session_active = false;
     }
 
@@ -679,6 +756,8 @@ impl S3nomiSession {
         inner.pending_uploads = None;
         inner.spool_used_bytes = None;
         inner.spool_max_bytes = None;
+        inner.clear_verified_vault_cache();
+        inner.vault_canary_guard_enabled = false;
         inner.gateway_session_active = false;
     }
 
@@ -835,10 +914,288 @@ impl S3nomiSession {
         self.read_inner().metrics_token.as_ref().map(|t| (**t).clone())
     }
 
+    /// Returns whether per-bucket vault canary verification is active on this session (`29.5`, `29.34`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn is_vault_canary_enforcement_active(&self) -> bool {
+        self.read_inner().vault_canary_guard_enabled
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub(super) fn verify_or_init_bucket_vault_internal(
+        &self,
+        http_client: &S3HttpClient,
+        bucket: &str,
+        effective_tenant: &str,
+        derived_key: [u8; 32],
+        create_canary_if_empty: bool,
+    ) -> Result<BucketVaultStatus, String> {
+        use crate::api::payload::{
+            S3nomiPayload, ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, ENVELOPE_OVERHEAD_LEN,
+            STREAM_FRAME_WIRE_LEN,
+        };
+
+        let clean_bucket = crate::s3_utils::normalize_bucket_name(bucket).to_string();
+        if clean_bucket.is_empty() {
+            let mut k = derived_key;
+            k.zeroize();
+            return Ok(BucketVaultStatus::UninitializedEmptyVault);
+        }
+        validate_bucket_name(&clean_bucket)?;
+        let key_guard = Zeroizing::new(derived_key);
+        let key_hash = S3nomiSessionInner::compute_key_commitment(&key_guard);
+
+        if !create_canary_if_empty {
+            let inner = self.read_inner();
+            if inner.is_bucket_vault_verified(&clean_bucket, &key_hash) {
+                return Ok(BucketVaultStatus::VerifiedExistingVault);
+            }
+        } else {
+            let inner = self.read_inner();
+            if inner.is_bucket_vault_verified(&clean_bucket, &key_hash) {
+                return Ok(BucketVaultStatus::VerifiedExistingVault);
+            }
+        }
+
+        // 1. Inspect the bucket's leading objects (`max-keys=16`):
+        //    - Rejects cross-tenant `403 AccessDenied`
+        //    - Accepts unmaterialized lazy buckets (`404 NoSuchBucket` -> empty page)
+        //    - Detects `.s3nomi-vault-canary.v3` or pre-canary encrypted v3 objects in 1 round-trip
+        let page = http_client.list_objects_page(&clean_bucket, None, 16)?;
+        let listed_has_canary = page.objects.iter().any(|o| is_vault_canary_key(&o.key));
+
+        if listed_has_canary || !page.objects.is_empty() {
+            if let Some(canary_bytes) =
+                http_client.get_object_optional(&clean_bucket, VAULT_CANARY_OBJECT_KEY, 65_536)?
+            {
+                if !canary_bytes.is_empty() {
+                    if let Err(err) = S3nomiPayload::verify_vault_canary_v3(
+                        &canary_bytes,
+                        *key_guard,
+                        &clean_bucket,
+                        effective_tenant,
+                    ) {
+                        let mut inner = self.write_inner();
+                        inner.verified_vault_buckets.remove(&clean_bucket);
+                        if inner.current_bucket == clean_bucket {
+                            inner.gateway_session_active = false;
+                        }
+                        return Err(err);
+                    }
+                    self.write_inner().record_bucket_vault_verified(
+                        &clean_bucket,
+                        effective_tenant,
+                        key_hash,
+                    );
+                    return Ok(BucketVaultStatus::VerifiedExistingVault);
+                }
+            } else if listed_has_canary {
+                // Canary was listed moments ago; if missing on GET (concurrent delete), fall through to object check.
+            }
+
+            // 2. Pre-canary non-empty bucket fallback (`29.5` Root Cause #2):
+            //    Verify Chunk 0 AEAD authentication against an existing encrypted v3 object in the bucket.
+            if let Some(sample) = page.objects.iter().find(|o| {
+                !is_vault_canary_key(&o.key)
+                    && !o.key.ends_with('/')
+                    && o.size_bytes >= (ENVELOPE_OVERHEAD_LEN as u64)
+            }) {
+                let chunk0_end = ((ENVELOPE_HEADER_LEN + STREAM_FRAME_WIRE_LEN) as u64) - 1;
+                match http_client.get_object_range(&clean_bucket, &sample.key, 0, chunk0_end, None) {
+                    Ok(range)
+                        if range.bytes.len() >= ENVELOPE_OVERHEAD_LEN
+                            && range.bytes[..4] == ENVELOPE_MAGIC_V3 =>
+                    {
+                        if S3nomiPayload::decrypt_first_chunk_preview(
+                            &range.bytes,
+                            range.total_object_size,
+                            *key_guard,
+                        )
+                        .is_err()
+                        {
+                            let mut inner = self.write_inner();
+                            inner.verified_vault_buckets.remove(&clean_bucket);
+                            if inner.current_bucket == clean_bucket {
+                                inner.gateway_session_active = false;
+                            }
+                            return Err(format!(
+                                "Vault passphrase mismatch for bucket '{clean_bucket}': failed to decrypt existing encrypted object '{}'. Enter the passphrase used when this vault was created.",
+                                sample.key
+                            ));
+                        }
+                        if create_canary_if_empty {
+                            let canary_wire = S3nomiPayload::build_vault_canary_v3(
+                                *key_guard,
+                                &clean_bucket,
+                                effective_tenant,
+                            )?;
+                            let _ = http_client.put_object_advanced(
+                                &clean_bucket,
+                                VAULT_CANARY_OBJECT_KEY,
+                                canary_wire,
+                                false,
+                            )?;
+                        }
+                        self.write_inner().record_bucket_vault_verified(
+                            &clean_bucket,
+                            effective_tenant,
+                            key_hash,
+                        );
+                        return Ok(BucketVaultStatus::VerifiedExistingVault);
+                    }
+                    Ok(_) => {}
+                    Err(e)
+                        if e.contains("404")
+                            || e.contains("NoSuchKey")
+                            || e.contains("NoSuchBucket") => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+
+        // 3. Bucket is empty / uninitialized: write `.s3nomi-vault-canary.v3` when requested.
+        if create_canary_if_empty {
+            let canary_wire = S3nomiPayload::build_vault_canary_v3(
+                *key_guard,
+                &clean_bucket,
+                effective_tenant,
+            )?;
+            let _ = http_client.put_object_advanced(
+                &clean_bucket,
+                VAULT_CANARY_OBJECT_KEY,
+                canary_wire,
+                false,
+            )?;
+            self.write_inner().record_bucket_vault_verified(
+                &clean_bucket,
+                effective_tenant,
+                key_hash,
+            );
+            return Ok(BucketVaultStatus::VerifiedExistingVault);
+        }
+
+        Ok(BucketVaultStatus::UninitializedEmptyVault)
+    }
+
+    /// Pre-flight check for `ConnectionView` (`29.5`): authenticates S3 credentials (`ListBuckets`),
+    /// checks bucket access, derives the Argon2id master key, and probes whether the target bucket
+    /// already contains a verified vault canary / encrypted object (`VerifiedExistingVault`) or is a
+    /// brand-new vault requiring double-entry passphrase confirmation (`UninitializedEmptyVault`).
+    pub fn probe_bucket_vault_status(&self) -> Result<BucketVaultStatus, String> {
+        let (endpoint, bucket, tenant, http_client, has_vault_key) = {
+            let inner = self.read_inner();
+            (
+                inner.config.endpoint.clone(),
+                inner.config.bucket.trim().to_string(),
+                inner.config.tenant.clone(),
+                inner.clone_http_client(),
+                inner.has_vault_key_configured(),
+            )
+        };
+
+        validate_endpoint(&endpoint)?;
+        if !bucket.is_empty() {
+            validate_bucket_name(&bucket)?;
+        }
+        if !http_client.is_configured() {
+            return Err(
+                "AWS Access Key ID and Secret Access Key are required to authenticate with S3nomi"
+                    .to_string(),
+            );
+        }
+        if !has_vault_key {
+            return Err(
+                "Vault passphrase is required for zero-knowledge encryption/decryption".to_string(),
+            );
+        }
+
+        let (remote_buckets, quota_hdrs) = http_client.list_buckets_with_quota()?;
+        let effective_tenant = if !tenant.trim().is_empty() {
+            tenant.trim().to_string()
+        } else {
+            quota_hdrs.tenant_id.clone().unwrap_or_default().trim().to_string()
+        };
+
+        let target_bucket = if !bucket.is_empty() {
+            bucket
+        } else {
+            remote_buckets
+                .iter()
+                .map(|b| b.trim().to_string())
+                .find(|b| !b.is_empty() && validate_bucket_name(b).is_ok())
+                .unwrap_or_default()
+        };
+
+        {
+            let mut inner = self.write_inner();
+            inner.vault_canary_guard_enabled = true;
+            if inner.config.tenant.trim().is_empty() && !effective_tenant.is_empty() {
+                inner.config.tenant = effective_tenant.clone();
+            }
+        }
+
+        let derived_key = Zeroizing::new(self.derive_vault_key()?);
+        if target_bucket.is_empty() {
+            return Ok(BucketVaultStatus::UninitializedEmptyVault);
+        }
+        self.verify_or_init_bucket_vault_internal(
+            &http_client,
+            &target_bucket,
+            &effective_tenant,
+            *derived_key,
+            false,
+        )
+    }
+
+    /// Verifies (and optionally initializes if empty) the per-bucket v3 vault canary for `bucket`
+    /// (defaulting to `current_bucket`), rejecting mismatched passphrases before uploads (`29.5`, `29.34`).
+    pub fn verify_bucket_vault(
+        &self,
+        bucket: Option<String>,
+        create_canary_if_empty: bool,
+    ) -> Result<BucketVaultStatus, String> {
+        let (http_client, target_bucket, effective_tenant) = {
+            let mut inner = self.write_inner();
+            inner.vault_canary_guard_enabled = true;
+            if inner.http_client.is_configured() && !inner.has_vault_key_configured() {
+                return Err(
+                    "Vault passphrase is required for zero-knowledge encryption/decryption"
+                        .to_string(),
+                );
+            }
+            let http_client = inner.require_http_client()?;
+            let target_bucket = inner.resolve_target_bucket(bucket);
+            let effective_tenant = inner.config.tenant.trim().to_string();
+            (http_client, target_bucket, effective_tenant)
+        };
+        if target_bucket.trim().is_empty() {
+            return Ok(BucketVaultStatus::UninitializedEmptyVault);
+        }
+        let derived_key = Zeroizing::new(self.derive_vault_key()?);
+        self.verify_or_init_bucket_vault_internal(
+            &http_client,
+            &target_bucket,
+            &effective_tenant,
+            *derived_key,
+            create_canary_if_empty,
+        )
+    }
+
+    /// Explicitly writes and binds the per-bucket `.s3nomi-vault-canary.v3` sentinel on initial vault
+    /// creation after the user confirms their new Master Passphrase (`29.5`).
+    pub fn initialize_bucket_vault_canary(&self, bucket: Option<String>) -> Result<bool, String> {
+        let target_bucket = self.read_inner().resolve_target_bucket(bucket);
+        if target_bucket.trim().is_empty() {
+            return Ok(false);
+        }
+        let _ = self.verify_bucket_vault(Some(target_bucket), true)?;
+        Ok(true)
+    }
+
     /// Verifies S3 credentials (`access_key` + `secret_key`) via a SigV4-authenticated
     /// `ListBuckets` (`GET /`) request, verifies access to `config.bucket` if non-empty
     /// via `list_objects_page(bucket, None, 1)` (accepting `200 OK` or `404 NoSuchBucket`
-    /// for a new lazy bucket while rejecting `403 AccessDenied`), and fetches `/metrics`
+    /// for a new lazy bucket while rejecting `403 AccessDenied`), verifies or initializes
+    /// the per-bucket `.s3nomi-vault-canary.v3` key sentinel (`29.5`), and fetches `/metrics`
     /// (with an optional Bearer token) to populate spool and tenant quota telemetry
     /// without failing the S3 connection if `/metrics` returns `401` or `403`.
     pub fn verify_and_connect(&self) -> Result<ConnectionStatus, String> {
@@ -888,12 +1245,19 @@ impl S3nomiSession {
             quota_hdrs.tenant_id.clone().unwrap_or_default()
         };
 
-        if !bucket.is_empty() && !remote_buckets.iter().any(|b| b.trim() == bucket) {
+        let remote_bucket_set: std::collections::HashSet<String> = remote_buckets
+            .iter()
+            .map(|b| b.trim().to_string())
+            .filter(|b| !b.is_empty())
+            .collect();
+
+        if !bucket.is_empty() && !remote_bucket_set.contains(&bucket) {
             http_client.list_objects_page(&bucket, None, 1)?;
         }
 
-        {
+        let active_bucket_for_canary = {
             let mut inner = self.write_inner();
+            inner.vault_canary_guard_enabled = true;
             if inner.config.tenant.trim().is_empty() {
                 if let Some(ref tid) = quota_hdrs.tenant_id {
                     let trimmed_tid = tid.trim();
@@ -923,11 +1287,27 @@ impl S3nomiSession {
                     inner.switch_active_bucket(first);
                 }
             }
-        }
+            inner.current_bucket.clone()
+        };
 
         // Pre-warm and cache the tenant-salted Argon2id vault master key on the background worker
         // thread AFTER `ListBuckets` has populated `inner.config.tenant` (when blank in the UI).
-        let _ = Zeroizing::new(self.derive_vault_key()?);
+        let derived_key = Zeroizing::new(self.derive_vault_key()?);
+
+        // Verify per-bucket `.s3nomi-vault-canary.v3` (or pre-existing encrypted v3 object header)
+        // before permitting gateway session activation (`29.5`). For already-materialized empty
+        // buckets, initialize the canary immediately; unmaterialized lazy buckets stay lazy until
+        // first object write or explicit `initialize_bucket_vault_canary()`.
+        if !active_bucket_for_canary.is_empty() {
+            let is_materialized_remotely = remote_bucket_set.contains(&active_bucket_for_canary);
+            self.verify_or_init_bucket_vault_internal(
+                &http_client,
+                &active_bucket_for_canary,
+                &effective_tenant,
+                *derived_key,
+                is_materialized_remotely,
+            )?;
+        }
 
         match http_client.fetch_metrics(token.as_deref().map(String::as_str)) {
             Ok((200, body)) => {
@@ -1175,6 +1555,12 @@ impl S3nomiSession {
             config.bucket = trimmed_bucket;
         }
 
+        if context_changed || secret_key_changed || derived_key.is_none() {
+            inner.clear_verified_vault_cache();
+        }
+        if context_changed || secret_key_changed {
+            inner.vault_canary_guard_enabled = false;
+        }
         inner.derived_key = derived_key;
         inner.http_client = http_client;
         inner.explicitly_cancelled = false;
@@ -1268,6 +1654,7 @@ impl S3nomiSession {
             let before_local = inner.local_multi_bucket_used_bytes();
             let before_pending = inner.local_counted_pending_uploads();
             inner.deleted_buckets.insert(trimmed.to_string());
+            inner.verified_vault_buckets.remove(trimmed);
             inner.buckets.remove(pos);
             inner.bucket_objects.remove(trimmed);
             inner.overwritten_datamaps.retain(|(b, _), _| b != trimmed);
@@ -1309,7 +1696,12 @@ impl S3nomiSession {
         let target_bucket = inner.resolve_target_bucket(bucket);
         inner
             .objects_in_bucket(&target_bucket)
-            .cloned()
+            .map(|objs| {
+                objs.iter()
+                    .filter(|o| !is_vault_canary_key(&o.key))
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -1338,7 +1730,7 @@ impl S3nomiSession {
             .into_iter()
             .filter_map(|mut item| {
                 item.key = normalize_object_key(&item.key).to_string();
-                if is_empty_or_slash_only_key(&item.key) {
+                if is_empty_or_slash_only_key(&item.key) || is_vault_canary_key(&item.key) {
                     None
                 } else {
                     Some(item)
@@ -1445,6 +1837,11 @@ impl S3nomiSession {
         bucket: Option<String>,
     ) -> Result<bool, String> {
         let clean_key = normalize_object_key(&key).to_string();
+        if is_vault_canary_key(&clean_key) {
+            return Err(format!(
+                "Object key '{VAULT_CANARY_OBJECT_KEY}' is reserved for S3nomi vault key verification"
+            ));
+        }
         let (http_client, target_bucket) = {
             let inner = self.read_inner();
             let http_client = inner.require_http_client()?;
@@ -1614,7 +2011,11 @@ impl S3nomiSession {
                 .into_iter()
                 .filter_map(|mut rec| {
                     rec.key = validate_and_normalize_object_key(&rec.key).ok()?;
-                    Some(rec)
+                    if is_vault_canary_key(&rec.key) {
+                        None
+                    } else {
+                        Some(rec)
+                    }
                 })
                 .collect();
 
@@ -1882,6 +2283,9 @@ impl S3nomiSession {
             let Ok(clean_key) = validate_and_normalize_object_key(&rec.key) else {
                 continue;
             };
+            if is_vault_canary_key(&clean_key) {
+                continue;
+            }
             rec.key = clean_key;
             if let Some(seen) = inner.sync_seen_keys.as_mut() {
                 seen.insert(rec.key.clone());
@@ -2089,6 +2493,9 @@ impl S3nomiSession {
         {
             let inner = self.read_inner();
             for obj in &inner.objects {
+                if is_vault_canary_key(&obj.key) {
+                    continue;
+                }
                 if obj.key.starts_with(&clean_prefix) {
                     let remainder = &obj.key[clean_prefix.len()..];
                     if remainder.is_empty() {

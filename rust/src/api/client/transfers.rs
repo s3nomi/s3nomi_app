@@ -4,10 +4,11 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 use crate::s3_client::S3HttpClient;
 use crate::s3_utils::{
     committed_or_spooled_datamap, is_committed_datamap as s3_is_committed_datamap,
-    is_empty_or_slash_only_key, normalize_folder_prefix as s3_normalize_folder_prefix,
-    normalize_listing_prefix, normalize_manifest_datamap as s3_normalize_manifest_datamap,
-    normalize_object_key, sanitize_download_filename, validate_and_normalize_folder_key,
-    validate_and_normalize_object_key, SPOOLED_DATAMAP,
+    is_empty_or_slash_only_key, is_vault_canary_key,
+    normalize_folder_prefix as s3_normalize_folder_prefix, normalize_listing_prefix,
+    normalize_manifest_datamap as s3_normalize_manifest_datamap, normalize_object_key,
+    sanitize_download_filename, validate_and_normalize_folder_key,
+    validate_and_normalize_object_key, SPOOLED_DATAMAP, VAULT_CANARY_OBJECT_KEY,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::s3_utils::{
@@ -99,6 +100,7 @@ where
     http_client.list_objects_paged(bucket, &clean_prefix, |page| {
         let metas: Vec<ObjectMetadata> = page
             .into_iter()
+            .filter(|rec| !is_vault_canary_key(&rec.key))
             .map(|rec| ObjectMetadata {
                 key: rec.key,
                 size_bytes: rec.size_bytes,
@@ -108,7 +110,11 @@ where
                 file_length: rec.file_length,
             })
             .collect();
-        on_page(metas)
+        if metas.is_empty() {
+            Ok(())
+        } else {
+            on_page(metas)
+        }
     })
 }
 
@@ -562,6 +568,43 @@ impl StreamingDownloadSession {
 }
 
 impl S3nomiSession {
+    #[flutter_rust_bridge::frb(ignore)]
+    pub(super) fn reject_reserved_canary_key(clean_key: &str) -> Result<(), String> {
+        if is_vault_canary_key(clean_key) {
+            return Err(format!(
+                "Object key '{VAULT_CANARY_OBJECT_KEY}' is reserved for S3nomi vault key verification"
+            ));
+        }
+        Ok(())
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub(super) fn ensure_bucket_vault_verified_for_write(
+        &self,
+        target_bucket: &str,
+    ) -> Result<(), String> {
+        let clean_bucket = crate::s3_utils::normalize_bucket_name(target_bucket);
+        if clean_bucket.is_empty() {
+            return Ok(());
+        }
+        let should_verify = {
+            let inner = self.read_inner();
+            if !inner.vault_canary_guard_enabled || inner.is_worker_session {
+                return Ok(());
+            }
+            if let Some(ref key) = inner.derived_key {
+                let kh = S3nomiSessionInner::compute_key_commitment(key);
+                !inner.is_bucket_vault_verified(clean_bucket, &kh)
+            } else {
+                true
+            }
+        };
+        if should_verify {
+            let _ = self.verify_bucket_vault(Some(clean_bucket.to_string()), true)?;
+        }
+        Ok(())
+    }
+
     #[flutter_rust_bridge::frb(ignore, name = "_rust_upload_payload")]
     pub fn upload_payload(
         &self,
@@ -601,6 +644,7 @@ impl S3nomiSession {
         bucket: Option<String>,
     ) -> Result<ObjectMetadata, String> {
         let clean_key = validate_and_normalize_object_key(&key)?;
+        Self::reject_reserved_canary_key(&clean_key)?;
         let encrypted_bytes = if clean_key.ends_with('/') {
             bytes::Bytes::new()
         } else if payload.is_envelope_encrypted() {
@@ -651,6 +695,7 @@ impl S3nomiSession {
         bucket: Option<String>,
     ) -> Result<ObjectMetadata, String> {
         let clean_key = validate_and_normalize_object_key(&key)?;
+        Self::reject_reserved_canary_key(&clean_key)?;
         if clean_key.ends_with('/') {
             let _ = crate::api::payload::S3nomiPayload::from_file(&file_path)?;
             return self.upload_payload_internal(clean_key, bytes::Bytes::new(), is_sync, bucket);
@@ -704,6 +749,7 @@ impl S3nomiSession {
                 }
                 (http_client, target_bucket)
             };
+            self.ensure_bucket_vault_verified_for_write(&target_bucket)?;
 
             let upload_id = http_client.create_multipart_upload(&target_bucket, &clean_key)?;
             let mut abort_guard =
@@ -812,6 +858,7 @@ impl S3nomiSession {
         };
 
         let clean_key = validate_and_normalize_object_key(&key)?;
+        Self::reject_reserved_canary_key(&clean_key)?;
         if clean_key.ends_with('/') {
             return Err("Folder markers should be created with createFolder".to_string());
         }
@@ -833,6 +880,7 @@ impl S3nomiSession {
             }
             (http_client, target_bucket)
         };
+        self.ensure_bucket_vault_verified_for_write(&target_bucket)?;
 
         let encryptor = StreamEncryptorV3::new(*derived_key, DEFAULT_STREAM_CHUNK_SHIFT)?;
         let upload_id = if total_plaintext_bytes > STREAM_CHUNK_PLAIN_LEN as u64 {
@@ -1018,6 +1066,7 @@ impl S3nomiSession {
         if is_empty_or_slash_only_key(trimmed_key) {
             return Err("Object key cannot be empty".to_string());
         }
+        Self::reject_reserved_canary_key(trimmed_key)?;
         if trimmed_key.ends_with('/') {
             return Err("Cannot download a folder marker as a single file".to_string());
         }
@@ -1215,6 +1264,7 @@ impl S3nomiSession {
     ) -> Result<ObjectMetadata, String> {
         let payload = crate::api::payload::S3nomiPayload::new(raw_bytes);
         let clean_key = validate_and_normalize_object_key(&key)?;
+        Self::reject_reserved_canary_key(&clean_key)?;
         let encrypted_bytes = if clean_key.ends_with('/') {
             bytes::Bytes::new()
         } else {
@@ -1299,7 +1349,10 @@ impl S3nomiSession {
                 .objects_in_bucket(&target_bucket)
                 .map(|objs| {
                     objs.iter()
-                        .filter(|o| !Self::is_committed_datamap(&o.data_map))
+                        .filter(|o| {
+                            !is_vault_canary_key(&o.key)
+                                && !Self::is_committed_datamap(&o.data_map)
+                        })
                         .cloned()
                         .collect()
                 })
@@ -1758,6 +1811,9 @@ impl S3nomiSession {
             }
             (http_client, target_bucket)
         };
+        if !clean_key.ends_with('/') && !is_vault_canary_key(&clean_key) {
+            self.ensure_bucket_vault_verified_for_write(&target_bucket)?;
+        }
 
         let res = if !clean_key.ends_with('/')
             && encrypted_bytes.len() > ENVELOPE_HEADER_LEN + STREAM_FRAME_WIRE_LEN
@@ -2233,6 +2289,7 @@ impl S3nomiSession {
         if is_empty_or_slash_only_key(trimmed_key) {
             return Err("Object key cannot be empty".to_string());
         }
+        Self::reject_reserved_canary_key(trimmed_key)?;
         if trimmed_key.ends_with('/') {
             return Err("Cannot download a folder marker as a single file".to_string());
         }
@@ -2465,6 +2522,7 @@ impl S3nomiSession {
         if is_empty_or_slash_only_key(trimmed_key) {
             return Err("Object key cannot be empty".to_string());
         }
+        Self::reject_reserved_canary_key(trimmed_key)?;
         if trimmed_key.ends_with('/') {
             return Err("Cannot download a folder marker as a single file".to_string());
         }
@@ -2581,6 +2639,7 @@ impl S3nomiSession {
         if is_empty_or_slash_only_key(trimmed_key) {
             return Err("Object key cannot be empty".to_string());
         }
+        Self::reject_reserved_canary_key(trimmed_key)?;
         if trimmed_key.ends_with('/') {
             return Err("Cannot download a folder marker as a single file".to_string());
         }
@@ -2796,7 +2855,7 @@ impl S3nomiSession {
                     return Err("Transfer cancelled".to_string());
                 }
                 let clean_k = normalize_object_key(k);
-                if !is_empty_or_slash_only_key(clean_k) {
+                if !is_empty_or_slash_only_key(clean_k) && !is_vault_canary_key(clean_k) {
                     http_client.delete_object(&current_bucket, clean_k)?;
                 }
             }
@@ -2835,7 +2894,9 @@ impl S3nomiSession {
                         match keys_ref.get(i) {
                             Some(k) => {
                                 let clean_k = normalize_object_key(k);
-                                if !is_empty_or_slash_only_key(clean_k) {
+                                if !is_empty_or_slash_only_key(clean_k)
+                                    && !is_vault_canary_key(clean_k)
+                                {
                                     if let Err(e) = client_ref.delete_object(bucket_ref, clean_k) {
                                         abort_ref.store(true, AtomicOrdering::Relaxed);
                                         let mut guard = err_ref.lock().unwrap_or_else(|e| e.into_inner());

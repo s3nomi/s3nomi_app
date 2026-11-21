@@ -77,7 +77,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
-      // ConnectionView must reject wrong S3 credentials even when /metrics is reachable
+      // ConnectionView must reject wrong S3 credentials during probe even when /metrics is reachable
+      expect(find.byKey(const Key('input_confirm_passphrase')), findsNothing);
       expect(find.byKey(const Key('view_connection')), findsOneWidget);
       expect(find.byKey(const Key('status_banner')), findsOneWidget);
       expect(find.textContaining('Connection failed:'), findsOneWidget);
@@ -90,6 +91,16 @@ void main() {
       await tester.tap(connectBtn);
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
+      if (find.byKey(const Key('input_confirm_passphrase')).evaluate().isNotEmpty) {
+        await tester.enterText(
+          find.byKey(const Key('input_confirm_passphrase')),
+          'TestPassphrase!2026',
+        );
+        await tester.ensureVisible(connectBtn);
+        await tester.tap(connectBtn);
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+      }
 
       // 2. Storage Explorer View: exercise explorer presence
       expect(find.byKey(const Key('view_storage_explorer')), findsOneWidget);

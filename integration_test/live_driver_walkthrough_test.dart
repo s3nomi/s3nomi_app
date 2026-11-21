@@ -90,6 +90,20 @@ Future<List<String>> runLiveDriverWalkthrough({
     await _tapByKey(tester, const Key('btn_connect'), failures);
     await _waitForKey(
       tester,
+      const Key('input_confirm_passphrase'),
+      failures,
+      'Confirm Master Passphrase input on new vault',
+    );
+    await _enterTextByKey(
+      tester,
+      const Key('input_confirm_passphrase'),
+      'Correct-Horse-Battery-Staple!2026#ZK',
+      failures,
+    );
+    await _pause(tester, 150);
+    await _tapByKey(tester, const Key('btn_connect'), failures);
+    await _waitForKey(
+      tester,
       const Key('view_storage_explorer'),
       failures,
       'StorageExplorerView after connect',

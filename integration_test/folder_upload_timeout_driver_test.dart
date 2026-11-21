@@ -96,6 +96,16 @@ void main() {
       await tester.tap(connectBtn);
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
+      if (find.byKey(const Key('input_confirm_passphrase')).evaluate().isNotEmpty) {
+        await tester.enterText(
+          find.byKey(const Key('input_confirm_passphrase')),
+          'MasterVaultPassphrase!2026',
+        );
+        await tester.ensureVisible(connectBtn);
+        await tester.tap(connectBtn);
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+      }
 
       // Step 2: Storage Explorer View is active
       expect(find.byKey(const Key('view_storage_explorer')), findsOneWidget);

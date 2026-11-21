@@ -7,6 +7,14 @@ pub const SPOOLED_DATAMAP: &str = "spooled";
 /// Canonical URI scheme prefix for committed Autonomi DataMap coordinates.
 pub const AUTONOMI_URI_PREFIX: &str = "autonomi://";
 
+/// Reserved per-bucket v3 zero-knowledge vault canary object key (`29.5`, `29.35`).
+pub const VAULT_CANARY_OBJECT_KEY: &str = ".s3nomi-vault-canary.v3";
+
+/// Returns `true` if `key` matches the reserved per-bucket vault canary sentinel (`29.5`, `29.35`).
+pub fn is_vault_canary_key(key: &str) -> bool {
+    normalize_object_key(key) == VAULT_CANARY_OBJECT_KEY
+}
+
 /// Encodes arbitrary bytes as a lowercase hexadecimal string.
 pub fn hex_encode(bytes: impl AsRef<[u8]>) -> String {
     hex::encode(bytes.as_ref())
@@ -507,5 +515,11 @@ mod tests {
         let escaped = escape_shell_double_quoted(raw);
         assert_eq!(escaped, "secret\\\"with\\\\special\\$chars\\`and\\`quotes");
         assert_eq!(unescape_shell_double_quoted(&escaped), raw);
+
+        assert!(validate_object_key(VAULT_CANARY_OBJECT_KEY).is_ok());
+        assert!(is_vault_canary_key(VAULT_CANARY_OBJECT_KEY));
+        assert!(is_vault_canary_key("///.s3nomi-vault-canary.v3"));
+        assert!(!is_vault_canary_key("nested/.s3nomi-vault-canary.v3"));
+        assert!(!is_vault_canary_key("doc.bin"));
     }
 }

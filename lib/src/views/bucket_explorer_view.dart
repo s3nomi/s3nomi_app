@@ -612,6 +612,18 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           if (!mounted || generation != _syncGeneration) return;
           widget.session.applyGatewaySnapshot(snapshot: meta);
           final syncBucket = widget.session.currentBucket();
+          if (syncBucket.trim().isNotEmpty &&
+              widget.session.isVaultCanaryEnforcementActive()) {
+            await widget.session.verifyBucketVault(
+              bucket: syncBucket,
+              createCanaryIfEmpty: false,
+            );
+            if (!mounted ||
+                generation != _syncGeneration ||
+                widget.session.currentBucket() != syncBucket) {
+              return;
+            }
+          }
           widget.session.beginObjectSync();
           var complete = false;
           try {

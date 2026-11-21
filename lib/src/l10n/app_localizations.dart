@@ -2560,6 +2560,162 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Choose whether new uploads spool locally first or wait for synchronous Autonomi commit'**
   String get defaultUploadDurabilitySubtitle;
+
+  /// No description provided for @showSecretKeyTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Show secret key'**
+  String get showSecretKeyTooltip;
+
+  /// No description provided for @hideSecretKeyTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide secret key'**
+  String get hideSecretKeyTooltip;
+
+  /// No description provided for @showSecretKeySemantic.
+  ///
+  /// In en, this message translates to:
+  /// **'Show AWS Secret Access Key'**
+  String get showSecretKeySemantic;
+
+  /// No description provided for @hideSecretKeySemantic.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide AWS Secret Access Key'**
+  String get hideSecretKeySemantic;
+
+  /// No description provided for @secretKeyVisibleAnnouncement.
+  ///
+  /// In en, this message translates to:
+  /// **'AWS Secret Access Key shown'**
+  String get secretKeyVisibleAnnouncement;
+
+  /// No description provided for @secretKeyHiddenAnnouncement.
+  ///
+  /// In en, this message translates to:
+  /// **'AWS Secret Access Key hidden'**
+  String get secretKeyHiddenAnnouncement;
+
+  /// No description provided for @showPassphraseTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Show passphrase'**
+  String get showPassphraseTooltip;
+
+  /// No description provided for @hidePassphraseTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide passphrase'**
+  String get hidePassphraseTooltip;
+
+  /// No description provided for @showPassphraseSemantic.
+  ///
+  /// In en, this message translates to:
+  /// **'Show master passphrase'**
+  String get showPassphraseSemantic;
+
+  /// No description provided for @hidePassphraseSemantic.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide master passphrase'**
+  String get hidePassphraseSemantic;
+
+  /// No description provided for @passphraseVisibleAnnouncement.
+  ///
+  /// In en, this message translates to:
+  /// **'Master passphrase shown'**
+  String get passphraseVisibleAnnouncement;
+
+  /// No description provided for @passphraseHiddenAnnouncement.
+  ///
+  /// In en, this message translates to:
+  /// **'Master passphrase hidden'**
+  String get passphraseHiddenAnnouncement;
+
+  /// No description provided for @confirmMasterPassphraseLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm Master Passphrase (New Vault)'**
+  String get confirmMasterPassphraseLabel;
+
+  /// No description provided for @confirmMasterPassphraseSemantic.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm Master Passphrase input for new zero-knowledge vault initialization'**
+  String get confirmMasterPassphraseSemantic;
+
+  /// No description provided for @confirmMasterPassphraseHelper.
+  ///
+  /// In en, this message translates to:
+  /// **'Re-enter your passphrase to verify there are no typos before initializing this vault'**
+  String get confirmMasterPassphraseHelper;
+
+  /// No description provided for @showConfirmPassphraseSemantic.
+  ///
+  /// In en, this message translates to:
+  /// **'Show confirmation passphrase'**
+  String get showConfirmPassphraseSemantic;
+
+  /// No description provided for @hideConfirmPassphraseSemantic.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide confirmation passphrase'**
+  String get hideConfirmPassphraseSemantic;
+
+  /// No description provided for @confirmPassphraseVisibleAnnouncement.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirmation passphrase shown'**
+  String get confirmPassphraseVisibleAnnouncement;
+
+  /// No description provided for @confirmPassphraseHiddenAnnouncement.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirmation passphrase hidden'**
+  String get confirmPassphraseHiddenAnnouncement;
+
+  /// No description provided for @newVaultConfirmPassphrasePrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'New vault detected for \"{bucket}\". Re-enter your Master Passphrase below to confirm and initialize the vault key canary.'**
+  String newVaultConfirmPassphrasePrompt(String bucket);
+
+  /// No description provided for @passphraseConfirmationMismatchError.
+  ///
+  /// In en, this message translates to:
+  /// **'Passphrases do not match. Re-enter the exact same Master Passphrase to initialize this vault.'**
+  String get passphraseConfirmationMismatchError;
+
+  /// No description provided for @passphrasesMatchBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Passphrases Match'**
+  String get passphrasesMatchBadge;
+
+  /// No description provided for @passphrasesMismatchBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Passphrases Do Not Match'**
+  String get passphrasesMismatchBadge;
+
+  /// No description provided for @confirmPassphrasePendingBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirmation Required'**
+  String get confirmPassphrasePendingBadge;
+
+  /// No description provided for @confirmAndInitializeVaultButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm & Initialize Vault'**
+  String get confirmAndInitializeVaultButton;
+
+  /// No description provided for @confirmAndInitializeVaultSemantic.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm passphrase and initialize zero-knowledge vault'**
+  String get confirmAndInitializeVaultSemantic;
 }
 
 class _AppLocalizationsDelegate

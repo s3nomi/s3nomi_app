@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 class MockS3TimeoutServer {
   final SendPort commandPort;
@@ -64,6 +65,7 @@ void _runServerIsolate(SendPort sendPort) async {
   bool returnTimeout = true;
   int reqCount = 0;
   final spooledSyncKeys = <String>{};
+  final storedObjects = <String, Uint8List>{};
 
   cmdPort.listen((msg) {
     if (msg == 'stop') {
@@ -79,6 +81,11 @@ void _runServerIsolate(SendPort sendPort) async {
   await for (final request in server) {
     final method = request.method;
     final path = request.uri.path;
+    final bodyBuilder = BytesBuilder(copy: false);
+    await for (final chunk in request) {
+      bodyBuilder.add(chunk);
+    }
+    final bodyBytes = bodyBuilder.takeBytes();
     reqCount++;
 
     if (path == '/metrics') {
@@ -138,11 +145,12 @@ void _runServerIsolate(SendPort sendPort) async {
       continue;
     }
 
-    if (method == 'GET' && path.startsWith('/driver-bucket')) {
-      final contentsXml = spooledSyncKeys
+    if (method == 'GET' && (path == '/driver-bucket' || path == '/driver-bucket/')) {
+      final allKeys = <String>{...storedObjects.keys, ...spooledSyncKeys};
+      final contentsXml = allKeys
           .map(
             (k) =>
-                '  <Contents><Key>${_xmlEscape(k)}</Key><Size>128</Size><ETag>"spooled-etag"</ETag></Contents>',
+                '  <Contents><Key>${_xmlEscape(k)}</Key><Size>${storedObjects[k]?.length ?? 128}</Size><ETag>"spooled-etag"</ETag></Contents>',
           )
           .join('\n');
       request.response
@@ -152,11 +160,29 @@ void _runServerIsolate(SendPort sendPort) async {
 <ListBucketResult>
   <Name>driver-bucket</Name>
   <Prefix></Prefix>
-  <KeyCount>${spooledSyncKeys.length}</KeyCount>
+  <KeyCount>${allKeys.length}</KeyCount>
   <MaxKeys>1000</MaxKeys>
   <IsTruncated>false</IsTruncated>
 $contentsXml
 </ListBucketResult>''');
+      await request.response.close();
+      continue;
+    }
+
+    if (method == 'GET' && path.startsWith('/driver-bucket/')) {
+      final objKey = Uri.decodeComponent(path.substring('/driver-bucket/'.length));
+      final bytes = storedObjects[objKey];
+      if (bytes == null) {
+        request.response
+          ..statusCode = HttpStatus.notFound
+          ..headers.contentType = ContentType('application', 'xml')
+          ..write('<Error><Code>NoSuchKey</Code></Error>');
+      } else {
+        request.response
+          ..statusCode = HttpStatus.ok
+          ..contentLength = bytes.length
+          ..add(bytes);
+      }
       await request.response.close();
       continue;
     }
@@ -166,10 +192,14 @@ $contentsXml
       final key = path.startsWith('/driver-bucket/')
           ? Uri.decodeComponent(path.substring('/driver-bucket/'.length))
           : '';
-      if (isSyncHeader && key.isNotEmpty) {
-        spooledSyncKeys.add(key);
+      final isVaultCanary = key == '.s3nomi-vault-canary.v3';
+      if (isVaultCanary || (!returnTimeout && key.isNotEmpty)) {
+        storedObjects[key] = bodyBytes;
       }
-      if (returnTimeout) {
+      if (returnTimeout && !isVaultCanary) {
+        if (isSyncHeader && key.isNotEmpty) {
+          spooledSyncKeys.add(key);
+        }
         request.response
           ..statusCode = HttpStatus.badRequest
           ..headers.contentType = ContentType('application', 'xml')

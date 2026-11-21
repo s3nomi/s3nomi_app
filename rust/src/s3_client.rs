@@ -14,9 +14,9 @@ use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 pub use crate::s3_utils::{
     bucket_list_path, bucket_manifest_path, hex_encode, is_empty_or_slash_only_key,
-    normalize_bucket_name, normalize_etag, normalize_object_key, object_path,
+    is_vault_canary_key, normalize_bucket_name, normalize_etag, normalize_object_key, object_path,
     resolve_put_response_datamap, sha256_hex, uri_encode, validate_bucket_name,
-    validate_object_key, SPOOLED_DATAMAP,
+    validate_object_key, SPOOLED_DATAMAP, VAULT_CANARY_OBJECT_KEY,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1639,6 +1639,95 @@ impl S3HttpClient {
 
     pub fn get_object(&self, bucket: &str, key: &str) -> Result<Vec<u8>, String> {
         self.get_object_with_size_hint(bucket, key, 0)
+    }
+
+    /// Fetches an S3 object up to `max_bytes`, returning `Ok(None)` when the bucket or key
+    /// does not exist (`404 NoSuchKey` / `404 NoSuchBucket`) instead of failing.
+    pub fn get_object_optional(
+        &self,
+        bucket: &str,
+        key: &str,
+        max_bytes: u64,
+    ) -> Result<Option<Vec<u8>>, String> {
+        use std::io::Read;
+        let clean_bucket = normalize_bucket_name(bucket);
+        if !clean_bucket.is_empty() {
+            validate_bucket_name(clean_bucket)?;
+        }
+        let clean_key = normalize_object_key(key);
+        let path = object_path(bucket, clean_key);
+        let url = format!("{}{}", self.endpoint, path);
+        let cap = max_bytes.clamp(1, MAX_OBJECT_BYTES);
+
+        self.execute_with_retry(
+            "S3 GET optional",
+            4,
+            |_| {
+                let headers = self.sign_request("GET", &path, "", &[], &[], None);
+                self.client
+                    .get(&url)
+                    .headers(headers)
+                    .timeout(self.control_plane_timeout)
+                    .send()
+            },
+            |attempt, max_attempts, resp| {
+                let status = resp.status();
+                if status.as_u16() == 404 {
+                    let _ = resp.bytes();
+                    return RetryDecision::Done(None);
+                }
+                if status.is_success() {
+                    let declared = resp.content_length();
+                    if let Some(len) = declared {
+                        if len > cap {
+                            return RetryDecision::Fail(format!(
+                                "Object '{clean_key}' exceeds maximum expected size ({len} > {cap} bytes)"
+                            ));
+                        }
+                    }
+                    let mut buf = Vec::with_capacity(declared.unwrap_or(0).min(cap).min(64 << 10) as usize);
+                    return match resp.take(cap + 1).read_to_end(&mut buf) {
+                        Ok(_) => {
+                            if buf.len() as u64 > cap {
+                                return RetryDecision::Fail(format!(
+                                    "Object '{clean_key}' exceeds maximum expected size ({cap} bytes)"
+                                ));
+                            }
+                            if let Some(expected_len) = declared {
+                                if (buf.len() as u64) < expected_len {
+                                    if attempt < max_attempts {
+                                        return RetryDecision::Retry;
+                                    }
+                                    return RetryDecision::Fail(format!(
+                                        "Incomplete response body: received {} of {} bytes",
+                                        buf.len(),
+                                        expected_len
+                                    ));
+                                }
+                            }
+                            RetryDecision::Done(Some(buf))
+                        }
+                        Err(e) => {
+                            if attempt < max_attempts {
+                                RetryDecision::Retry
+                            } else {
+                                RetryDecision::Fail(format!("Failed to read response body: {e}"))
+                            }
+                        }
+                    };
+                }
+
+                let err_text = resp.text().unwrap_or_default();
+                if err_text.contains("NoSuchBucket") || err_text.contains("NoSuchKey") {
+                    return RetryDecision::Done(None);
+                }
+                if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
+                {
+                    return RetryDecision::Retry;
+                }
+                RetryDecision::Fail(format!("S3 GET returned status {}: {}", status, err_text))
+            },
+        )
     }
 
     pub fn get_object_with_size_hint(

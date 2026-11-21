@@ -1659,4 +1659,91 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get defaultUploadDurabilitySubtitle =>
       'Choose whether new uploads spool locally first or wait for synchronous Autonomi commit';
+
+  @override
+  String get showSecretKeyTooltip => 'Show secret key';
+
+  @override
+  String get hideSecretKeyTooltip => 'Hide secret key';
+
+  @override
+  String get showSecretKeySemantic => 'Show AWS Secret Access Key';
+
+  @override
+  String get hideSecretKeySemantic => 'Hide AWS Secret Access Key';
+
+  @override
+  String get secretKeyVisibleAnnouncement => 'AWS Secret Access Key shown';
+
+  @override
+  String get secretKeyHiddenAnnouncement => 'AWS Secret Access Key hidden';
+
+  @override
+  String get showPassphraseTooltip => 'Show passphrase';
+
+  @override
+  String get hidePassphraseTooltip => 'Hide passphrase';
+
+  @override
+  String get showPassphraseSemantic => 'Show master passphrase';
+
+  @override
+  String get hidePassphraseSemantic => 'Hide master passphrase';
+
+  @override
+  String get passphraseVisibleAnnouncement => 'Master passphrase shown';
+
+  @override
+  String get passphraseHiddenAnnouncement => 'Master passphrase hidden';
+
+  @override
+  String get confirmMasterPassphraseLabel =>
+      'Confirm Master Passphrase (New Vault)';
+
+  @override
+  String get confirmMasterPassphraseSemantic =>
+      'Confirm Master Passphrase input for new zero-knowledge vault initialization';
+
+  @override
+  String get confirmMasterPassphraseHelper =>
+      'Re-enter your passphrase to verify there are no typos before initializing this vault';
+
+  @override
+  String get showConfirmPassphraseSemantic => 'Show confirmation passphrase';
+
+  @override
+  String get hideConfirmPassphraseSemantic => 'Hide confirmation passphrase';
+
+  @override
+  String get confirmPassphraseVisibleAnnouncement =>
+      'Confirmation passphrase shown';
+
+  @override
+  String get confirmPassphraseHiddenAnnouncement =>
+      'Confirmation passphrase hidden';
+
+  @override
+  String newVaultConfirmPassphrasePrompt(String bucket) {
+    return 'New vault detected for \"$bucket\". Re-enter your Master Passphrase below to confirm and initialize the vault key canary.';
+  }
+
+  @override
+  String get passphraseConfirmationMismatchError =>
+      'Passphrases do not match. Re-enter the exact same Master Passphrase to initialize this vault.';
+
+  @override
+  String get passphrasesMatchBadge => 'Passphrases Match';
+
+  @override
+  String get passphrasesMismatchBadge => 'Passphrases Do Not Match';
+
+  @override
+  String get confirmPassphrasePendingBadge => 'Confirmation Required';
+
+  @override
+  String get confirmAndInitializeVaultButton => 'Confirm & Initialize Vault';
+
+  @override
+  String get confirmAndInitializeVaultSemantic =>
+      'Confirm passphrase and initialize zero-knowledge vault';
 }

@@ -747,6 +747,7 @@ Future<HttpServer?> _startTimeoutServerOnPort(int port) async {
   bool returnTimeout = true;
   int reqCount = 0;
   final spooledSyncKeys = <String>{};
+  final storedObjects = <String, Uint8List>{};
 
   server.listen((HttpRequest request) async {
     try {
@@ -854,11 +855,12 @@ Future<HttpServer?> _startTimeoutServerOnPort(int port) async {
         return;
       }
 
-      if (method == 'GET' && path.startsWith('/driver-bucket')) {
-        final contentsXml = spooledSyncKeys
+      if (method == 'GET' && (path == '/driver-bucket' || path == '/driver-bucket/')) {
+        final allKeys = <String>{...storedObjects.keys, ...spooledSyncKeys};
+        final contentsXml = allKeys
             .map(
               (k) =>
-                  '  <Contents><Key>${_xmlEscape(k)}</Key><Size>128</Size><ETag>"spooled-etag"</ETag></Contents>',
+                  '  <Contents><Key>${_xmlEscape(k)}</Key><Size>${storedObjects[k]?.length ?? 128}</Size><ETag>"spooled-etag"</ETag></Contents>',
             )
             .join('\n');
         request.response
@@ -868,7 +870,7 @@ Future<HttpServer?> _startTimeoutServerOnPort(int port) async {
 <ListBucketResult>
   <Name>driver-bucket</Name>
   <Prefix></Prefix>
-  <KeyCount>${spooledSyncKeys.length}</KeyCount>
+  <KeyCount>${allKeys.length}</KeyCount>
   <MaxKeys>1000</MaxKeys>
   <IsTruncated>false</IsTruncated>
 $contentsXml
@@ -877,14 +879,37 @@ $contentsXml
         return;
       }
 
+      if (method == 'GET' && path.startsWith('/driver-bucket/')) {
+        final objKey = Uri.decodeComponent(path.substring('/driver-bucket/'.length));
+        final bytes = storedObjects[objKey];
+        if (bytes == null) {
+          request.response
+            ..statusCode = HttpStatus.notFound
+            ..headers.contentType = ContentType('application', 'xml')
+            ..write('<Error><Code>NoSuchKey</Code></Error>');
+        } else {
+          request.response
+            ..statusCode = HttpStatus.ok
+            ..contentLength = bytes.length
+            ..add(bytes);
+        }
+        await request.response.close();
+        return;
+      }
+
       if (method == 'PUT') {
+        final isSyncHeader = request.headers.value('x-s3nomi-sync') == 'true';
         final key = path.startsWith('/driver-bucket/')
             ? Uri.decodeComponent(path.substring('/driver-bucket/'.length))
             : '';
-        if (key.isNotEmpty) {
-          spooledSyncKeys.add(key);
+        final isVaultCanary = key == '.s3nomi-vault-canary.v3';
+        if (isVaultCanary || (!returnTimeout && key.isNotEmpty)) {
+          storedObjects[key] = bodyBytes;
         }
-        if (returnTimeout) {
+        if (returnTimeout && !isVaultCanary) {
+          if (isSyncHeader && key.isNotEmpty) {
+            spooledSyncKeys.add(key);
+          }
           request.response
             ..statusCode = HttpStatus.badRequest
             ..headers.contentType = ContentType('application', 'xml')
