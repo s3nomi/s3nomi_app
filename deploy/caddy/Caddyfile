@@ -1,0 +1,59 @@
+# Hardened Production Caddyfile for S3nomi Web Client + S3nomi Gateway
+#
+# Replace `app.s3nomi.example.com` and `s3.s3nomi.example.com` with your production domains.
+
+app.s3nomi.example.com {
+	root * /var/www/s3nomi_app/build/web
+	encode zstd gzip
+
+	# Mandatory Cross-Origin Isolation headers for WebAssembly `SharedArrayBuffer` threads
+	header {
+		Cross-Origin-Opener-Policy "same-origin"
+		Cross-Origin-Embedder-Policy "require-corp"
+		Cross-Origin-Resource-Policy "same-origin"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+	}
+
+	@entrypoints path / /index.html /flutter_bootstrap.js /flutter.js /mini-coi.js /flutter_service_worker.js /manifest.json /version.json
+	header @entrypoints Cache-Control "no-cache, must-revalidate"
+
+	try_files {path} /index.html
+	file_server
+}
+
+s3.s3nomi.example.com {
+	@cors_preflight {
+		method OPTIONS
+		header Origin https://app.s3nomi.example.com
+	}
+
+	@trusted_origin header Origin https://app.s3nomi.example.com
+
+	header {
+		Vary "Origin"
+		Cache-Control "private, no-store"
+		Cross-Origin-Resource-Policy "cross-origin"
+		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+	}
+
+	header @trusted_origin {
+		Access-Control-Allow-Origin "https://app.s3nomi.example.com"
+		Access-Control-Allow-Methods "GET, HEAD, PUT, POST, DELETE, OPTIONS"
+		Access-Control-Allow-Headers "Authorization, Cache-Control, Pragma, Content-Type, Range, If-Match, If-None-Match, If-Range, x-amz-date, x-amz-content-sha256, x-amz-meta-x-amz-key, x-amz-meta-x-amz-key-v2, x-s3nomi-sync"
+		# Explicit header list (WHATWG Fetch does not support `x-s3nomi-*` prefix wildcards)
+		Access-Control-Expose-Headers "ETag, Content-Range, Accept-Ranges, Content-Length, x-amz-request-id, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, x-s3nomi-tenant-id, x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes"
+		Access-Control-Max-Age "86400"
+	}
+
+	respond @cors_preflight 204
+
+	reverse_proxy 127.0.0.1:8080 {
+		flush_interval -1
+		transport http {
+			read_timeout 600s
+			write_timeout 600s
+		}
+	}
+}

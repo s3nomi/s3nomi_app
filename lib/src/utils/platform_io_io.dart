@@ -15,8 +15,68 @@ class WebDownloadObserver {
   });
 }
 
+class WebFolderFileEntry {
+  final String key;
+  final String relPath;
+  final int expectedSizeBytes;
+
+  const WebFolderFileEntry({
+    required this.key,
+    required this.relPath,
+    required this.expectedSizeBytes,
+  });
+}
+
+class WebFolderDownloadResult {
+  final String destinationLabel;
+  final int downloadedFiles;
+  final int failedFiles;
+  final String? lastError;
+  final bool usedZipArchive;
+
+  const WebFolderDownloadResult({
+    required this.destinationLabel,
+    required this.downloadedFiles,
+    required this.failedFiles,
+    this.lastError,
+    required this.usedZipArchive,
+  });
+}
+
+class WebUploadFileSliceSource {
+  final String relPath;
+  final int sizeBytes;
+  final Future<int> Function() getLength;
+  final Stream<List<int>> Function([int? start, int? end]) openRead;
+
+  const WebUploadFileSliceSource({
+    required this.relPath,
+    required this.sizeBytes,
+    required this.getLength,
+    required this.openRead,
+  });
+}
+
+class WebPickedDirectoryForUpload {
+  final String folderName;
+  final List<WebUploadFileSliceSource> files;
+  final List<String> emptyDirs;
+
+  const WebPickedDirectoryForUpload({
+    required this.folderName,
+    required this.files,
+    required this.emptyDirs,
+  });
+}
+
 @visibleForTesting
 void setDebugWebDownloadObserver(WebDownloadObserver? observer) {}
+
+@visibleForTesting
+Future<String?> debugVerifyWebFileSystemAccessMocks(S3NomiSession session) async =>
+    null;
+
+int getEffectiveWebTransferWorkers() => 4;
 
 int toPlatformInt64(int value) => value;
 
@@ -190,7 +250,7 @@ void clearLocalSymlinksSync() {}
 
 bool triggerBrowserDownload(String fileName, Uint8List bytes) => false;
 
-Future<String> streamDownloadObjectOnWeb({
+Future<String?> streamDownloadObjectOnWeb({
   required S3NomiSession session,
   required String key,
   required String targetPathOrName,
@@ -198,6 +258,29 @@ Future<String> streamDownloadObjectOnWeb({
   bool allowFilePicker = false,
 }) {
   throw UnsupportedError('streamDownloadObjectOnWeb is only used on Web');
+}
+
+Future<WebFolderDownloadResult?> downloadFolderOnWeb({
+  required S3NomiSession session,
+  required String folderDirName,
+  required List<WebFolderFileEntry> files,
+  required List<String> emptySubdirs,
+  required int maxWorkers,
+  required Future<bool> Function(int conflictCount, String targetPreviewPath)
+      confirmOverwrite,
+  required void Function(
+    String? currentFileName,
+    int completedFiles,
+    int failedFiles,
+  ) onProgress,
+  required bool Function() shouldAbort,
+  String? bucket,
+}) {
+  throw UnsupportedError('downloadFolderOnWeb is only used on Web');
+}
+
+Future<WebPickedDirectoryForUpload?> pickDirectoryForUploadOnWeb() {
+  throw UnsupportedError('pickDirectoryForUploadOnWeb is only used on Web');
 }
 
 Future<ObjectMetadata> streamUploadSlicesOnWeb({

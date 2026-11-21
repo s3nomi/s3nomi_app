@@ -1929,4 +1929,128 @@ fn test_multipart_xml_parsers_content_range_and_http_range_if_match() {
     srv.join().unwrap();
 }
 
+#[test]
+fn test_wasm_cors_expose_headers_diagnostics_and_cross_origin_detection() {
+    use reqwest::header::{HeaderMap, HeaderValue};
+
+    // 1. Missing Content-Range on 206 Partial Content fails explicitly when CORS-sensitive (wasm32)
+    let empty_headers = HeaderMap::new();
+    let missing_cr_err =
+        resolve_206_total_object_size(&empty_headers, 0, 8_388_656, true).unwrap_err();
+    assert!(
+        missing_cr_err.contains("without an exposed Content-Range header")
+            && missing_cr_err.contains("Access-Control-Expose-Headers")
+            && missing_cr_err.contains("x-s3nomi-tenant-id"),
+        "unexpected error: {missing_cr_err}"
+    );
+    // Non-wasm fallback preserves start + received_len for minimal synthetic sockets
+    assert_eq!(
+        resolve_206_total_object_size(&empty_headers, 100, 50, false).unwrap(),
+        150
+    );
+
+    // 2. Wildcard '*' Content-Range total on 206 fails explicitly on wasm32
+    let mut star_headers = HeaderMap::new();
+    star_headers.insert("content-range", HeaderValue::from_static("bytes 0-47/*"));
+    let star_err = resolve_206_total_object_size(&star_headers, 0, 48, true).unwrap_err();
+    assert!(
+        star_err.contains("invalid or unknown-total Content-Range"),
+        "unexpected error: {star_err}"
+    );
+
+    // 3. Exposed valid Content-Range succeeds on both wasm32 and native
+    let mut valid_headers = HeaderMap::new();
+    valid_headers.insert(
+        "content-range",
+        HeaderValue::from_static("bytes 0-8388655/25165904"),
+    );
+    assert_eq!(
+        resolve_206_total_object_size(&valid_headers, 0, 8_388_656, true).unwrap(),
+        25_165_904
+    );
+
+    // 4. UploadPart missing ETag surfaces explicit Access-Control-Expose-Headers diagnostic
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 2048];
+        let _ = stream.read(&mut buf);
+        let resp = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let _ = stream.write_all(resp.as_bytes());
+        let _ = stream.flush();
+    });
+    let client = S3HttpClient::new(format!("http://127.0.0.1:{port}"), "ak".into(), "sk".into());
+    let etag_err = client
+        .upload_part("b1", "large.bin", "upload-1", 1, bytes::Bytes::from_static(b"part"))
+        .unwrap_err();
+    assert!(
+        etag_err.contains("S3 UploadPart succeeded without an ETag header")
+            && etag_err.contains("Access-Control-Expose-Headers"),
+        "unexpected UploadPart error: {etag_err}"
+    );
+    srv.join().unwrap();
+
+    // 5. Cross-origin detection for wasm_http status-0 diagnostics
+    assert!(!is_cross_origin_request_url(
+        "https://vault.example.com/bucket/key",
+        Some("https://vault.example.com")
+    ));
+    assert!(!is_cross_origin_request_url(
+        "http://127.0.0.1:8080/bucket/key",
+        Some("http://127.0.0.1:8080")
+    ));
+    assert!(is_cross_origin_request_url(
+        "http://127.0.0.1:9120/bucket/key",
+        Some("http://127.0.0.1:8080")
+    ));
+    assert!(is_cross_origin_request_url(
+        "https://s3nomi-gateway.example.com/bucket/key",
+        Some("https://app.example.com")
+    ));
+    assert!(!is_cross_origin_request_url(
+        "https://s3nomi-gateway.example.com/bucket/key",
+        None
+    ));
+
+    // 6. wasm32 Range header construction keeps `range` and `if-match` unsigned so browser
+    //    `206 Partial Content` sparse-cache clamping (`bytes=0-8388655` -> `bytes=0-71`) never
+    //    corrupts SigV4 `SignedHeaders` (`29.29`), while native still signs both headers.
+    let wasm_hdrs = client.build_range_request_headers(
+        "/b1/alpha.txt",
+        "bytes=0-8388655",
+        Some("\"etag-alpha\""),
+        false,
+    );
+    let wasm_auth = wasm_hdrs
+        .get("authorization")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        wasm_auth.contains("SignedHeaders=host;x-amz-content-sha256;x-amz-date,"),
+        "wasm32 SignedHeaders must exclude transport range/if-match: {wasm_auth}"
+    );
+    assert_eq!(wasm_hdrs.get("range").unwrap(), "bytes=0-8388655");
+    assert_eq!(wasm_hdrs.get("if-match").unwrap(), "\"etag-alpha\"");
+
+    let native_hdrs = client.build_range_request_headers(
+        "/b1/alpha.txt",
+        "bytes=0-8388655",
+        Some("\"etag-alpha\""),
+        true,
+    );
+    let native_auth = native_hdrs
+        .get("authorization")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        native_auth.contains("SignedHeaders=host;if-match;range;x-amz-content-sha256;x-amz-date,"),
+        "native SignedHeaders must sign if-match and range: {native_auth}"
+    );
+}
+
+
 

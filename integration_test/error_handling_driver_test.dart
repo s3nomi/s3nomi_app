@@ -368,6 +368,68 @@ void main() {
           () => session.downloadObjectToDownloadsFolder(key: 'driver_web_stream_dl.bin'),
           throwsA(predicate((e) => e.toString().contains('Worker context'))),
         );
+
+        // Verify Web folder download single `.zip` streaming fallback (29.3 #4)
+        final nestedA = Uint8List.fromList('Alpha nested file on Web'.codeUnits);
+        final nestedB = Uint8List.fromList('Deep beta file on Web'.codeUnits);
+        final pA = S3NomiPayload(data: nestedA);
+        final pB = S3NomiPayload(data: nestedB);
+        addTearDown(pA.dispose);
+        addTearDown(pB.dispose);
+        await session.uploadPayloadMode(
+          key: 'web_zip_bundle/alpha.txt',
+          payload: pA,
+          isSync: false,
+        );
+        await session.uploadPayloadMode(
+          key: 'web_zip_bundle/sub/beta.txt',
+          payload: pB,
+          isSync: false,
+        );
+        await session.createFolder(folderPath: 'web_zip_bundle/empty_sub/');
+        capturedChunks.clear();
+        completedFiles.clear();
+        final zipOutcome = await downloadFolderOnWeb(
+          session: session,
+          folderDirName: 'web_zip_bundle',
+          files: const <WebFolderFileEntry>[
+            WebFolderFileEntry(
+              key: 'web_zip_bundle/alpha.txt',
+              relPath: 'alpha.txt',
+              expectedSizeBytes: 24,
+            ),
+            WebFolderFileEntry(
+              key: 'web_zip_bundle/sub/beta.txt',
+              relPath: 'sub/beta.txt',
+              expectedSizeBytes: 21,
+            ),
+          ],
+          emptySubdirs: const <String>['empty_sub/'],
+          maxWorkers: 2,
+          confirmOverwrite: (_, _) async => true,
+          onProgress: (_, _, _) {},
+          shouldAbort: () => false,
+        );
+        expect(zipOutcome, isNotNull);
+        expect(zipOutcome!.usedZipArchive, isTrue);
+        expect(zipOutcome.downloadedFiles, equals(2));
+        expect(zipOutcome.failedFiles, equals(0));
+        final zipBytes = Uint8List.fromList(capturedChunks['web_zip_bundle.zip'] ?? const <int>[]);
+        expect(zipBytes.length, greaterThan(120));
+        // PK\x03\x04 local header signature & embedded relative paths + plaintext bytes
+        expect(zipBytes.sublist(0, 4), equals(<int>[0x50, 0x4B, 0x03, 0x04]));
+        final zipAscii = String.fromCharCodes(zipBytes);
+        expect(zipAscii, contains('web_zip_bundle/alpha.txt'));
+        expect(zipAscii, contains('web_zip_bundle/sub/beta.txt'));
+        expect(zipAscii, contains('web_zip_bundle/empty_sub/'));
+        expect(zipAscii, contains('Alpha nested file on Web'));
+        expect(zipAscii, contains('Deep beta file on Web'));
+
+        // Verify Chromium File System Access showSaveFilePicker AbortError & showDirectoryPicker tree download
+        final fsaCheckFailure = await debugVerifyWebFileSystemAccessMocks(session);
+        expect(fsaCheckFailure, isNull, reason: fsaCheckFailure);
+
+        await session.deleteFolder(folderPrefix: 'web_zip_bundle/');
         await session.removeObject(key: 'driver_web_stream_dl.bin');
         setDebugWebDownloadObserver(null);
       }

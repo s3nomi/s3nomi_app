@@ -245,6 +245,25 @@ impl RequestBuilder {
                 let _ = set_header_fn.call2(&xhr, &JsValue::from_str(k), &JsValue::from_str(v));
             }
         }
+        // Force browser HTTP cache revalidation on `GET` / `Range` requests (`LOAD_VALIDATE_CACHE`
+        // via `no-cache` + `max-age=0` and `no-store` to discourage disk persistence) so overwritten
+        // S3 objects are never served stale from a prior `206 Partial Content` sparse cache entry.
+        if self.method.eq_ignore_ascii_case("GET") {
+            if !self.headers.contains_key("cache-control") {
+                let _ = set_header_fn.call2(
+                    &xhr,
+                    &JsValue::from_str("cache-control"),
+                    &JsValue::from_str("no-cache, no-store, max-age=0"),
+                );
+            }
+            if !self.headers.contains_key("pragma") {
+                let _ = set_header_fn.call2(
+                    &xhr,
+                    &JsValue::from_str("pragma"),
+                    &JsValue::from_str("no-cache"),
+                );
+            }
+        }
 
         let send_fn: js_sys::Function = js_sys::Reflect::get(&xhr, &JsValue::from_str("send"))
             .map_err(|e| HttpError::request(format!("XHR.send missing: {:?}", e)))?
@@ -253,6 +272,17 @@ impl RequestBuilder {
             Some(b) if !b.is_empty() => js_sys::Uint8Array::from(b.as_ref()).into(),
             _ => JsValue::NULL,
         };
+        let page_origin = js_sys::Reflect::get(&global, &JsValue::from_str("location"))
+            .ok()
+            .filter(|v| !v.is_undefined() && !v.is_null())
+            .and_then(|loc| js_sys::Reflect::get(&loc, &JsValue::from_str("origin")).ok())
+            .and_then(|v| v.as_string());
+        let cors_hint = if is_cross_origin_request_url(&self.url, page_origin.as_deref()) {
+            " (cross-origin request blocked or gateway unreachable: verify S3nomi reverse-proxy CORS headers Access-Control-Allow-Origin, Access-Control-Allow-Methods, Access-Control-Allow-Headers, and Cross-Origin-Resource-Policy: cross-origin)"
+        } else {
+            ""
+        };
+
         let start_ms = js_sys::Date::now();
         if let Err(e) = send_fn.call1(&xhr, &body_val) {
             let elapsed_ms = (js_sys::Date::now() - start_ms).max(0.0) as u128;
@@ -268,7 +298,10 @@ impl RequestBuilder {
             if err_str.to_ascii_lowercase().contains("timeout") {
                 return Err(HttpError::timeout(format!("XHR timeout error: {}", err_str)));
             }
-            return Err(HttpError::connect(format!("XHR network error: {}", err_str)));
+            return Err(HttpError::connect(format!(
+                "XHR network error: {}{}",
+                err_str, cors_hint
+            )));
         }
 
         let status_code = js_sys::Reflect::get(&xhr, &JsValue::from_str("status"))
@@ -285,7 +318,10 @@ impl RequestBuilder {
                     )));
                 }
             }
-            return Err(HttpError::connect("Network request failed (status 0)"));
+            return Err(HttpError::connect(format!(
+                "Network request failed (status 0){}",
+                cors_hint
+            )));
         }
         let status = reqwest::StatusCode::from_u16(status_code)
             .unwrap_or(reqwest::StatusCode::INTERNAL_SERVER_ERROR);

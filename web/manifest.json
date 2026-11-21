@@ -1,12 +1,12 @@
 {
-    "name": "s3nomi_app",
-    "short_name": "s3nomi_app",
+    "name": "S3nomi",
+    "short_name": "S3nomi",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
-    "orientation": "portrait-primary",
+    "background_color": "#0F172A",
+    "theme_color": "#0F172A",
+    "description": "Zero-knowledge encrypted S3 client for the decentralized Autonomi storage network.",
+    "orientation": "any",
     "prefer_related_applications": false,
     "icons": [
         {

@@ -3,6 +3,7 @@ import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'src/l10n/l10n.dart';
+import 'src/models/folder_transfer_models.dart';
 import 'src/rust/api/client.dart';
 import 'src/rust/frb_generated.dart';
 import 'src/shells/cupertino_shell.dart';
@@ -77,6 +78,9 @@ Future<void> main() async {
     );
   };
 
+  if (kIsWeb) {
+    TransferWorkerPoolLimiter.maxGlobalWorkers = getEffectiveWebTransferWorkers();
+  }
   await RustLib.init();
   await AndroidSafBridge.initAndroidDownloadsDirBridge();
   await AppleStorageBridge.initAppleDownloadsDirBridge();

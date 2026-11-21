@@ -4,8 +4,11 @@ import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
+import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
 import '../rust/api/payload.dart';
+import 'web_runtime_config.dart';
+import 'zip_stream_writer.dart';
 
 /// 8 MiB streaming frame size matching `STREAM_CHUNK_PLAIN_LEN` (`1 << 23`).
 const int kWebStreamChunkBytes = 8 * 1024 * 1024;
@@ -24,6 +27,60 @@ class WebDownloadObserver {
   const WebDownloadObserver({
     this.onDownloadChunk,
     this.onDownloadComplete,
+  });
+}
+
+class WebFolderFileEntry {
+  final String key;
+  final String relPath;
+  final int expectedSizeBytes;
+
+  const WebFolderFileEntry({
+    required this.key,
+    required this.relPath,
+    required this.expectedSizeBytes,
+  });
+}
+
+class WebFolderDownloadResult {
+  final String destinationLabel;
+  final int downloadedFiles;
+  final int failedFiles;
+  final String? lastError;
+  final bool usedZipArchive;
+
+  const WebFolderDownloadResult({
+    required this.destinationLabel,
+    required this.downloadedFiles,
+    required this.failedFiles,
+    this.lastError,
+    required this.usedZipArchive,
+  });
+}
+
+class WebUploadFileSliceSource {
+  final String relPath;
+  final int sizeBytes;
+  final Future<int> Function() getLength;
+  final Stream<List<int>> Function([int? start, int? end]) openRead;
+
+  const WebUploadFileSliceSource({
+    required this.relPath,
+    required this.sizeBytes,
+    required this.getLength,
+    required this.openRead,
+  });
+}
+
+class WebPickedDirectoryForUpload {
+  final String folderName;
+  final List<WebUploadFileSliceSource> files;
+  final List<String> emptyDirs;
+
+  const WebPickedDirectoryForUpload({
+    required this.folderName,
+    required this.files,
+    required this.emptyDirs,
   });
 }
 
@@ -70,8 +127,231 @@ void setDebugWebDownloadObserver(WebDownloadObserver? observer) {
   }
 }
 
+/// Resolves bounded concurrent Web transfer workers (`2` on mobile/iPadOS/low-memory Web,
+/// `4` on desktop Web), matching the Rust WASM `WorkerPool` cap in `rust/src/api/mod.rs`.
+@visibleForTesting
+Future<String?> debugVerifyWebFileSystemAccessMocks(S3NomiSession session) async {
+  final prevSavePicker = globalContext.getProperty<JSAny?>('showSaveFilePicker'.toJS);
+  final prevDirPicker = globalContext.getProperty<JSAny?>('showDirectoryPicker'.toJS);
+  final prevAllow =
+      globalContext.getProperty<JSAny?>('__s3nomiAllowPickerInWebDriver'.toJS);
+
+  try {
+    globalContext.setProperty('__s3nomiAllowPickerInWebDriver'.toJS, true.toJS);
+
+    // 1. Verify 29.17: showSaveFilePicker AbortError returns null BEFORE fetching Chunk 0
+    final domExCtor = globalContext.getProperty<JSFunction>('DOMException'.toJS);
+    globalContext.setProperty(
+      'showSaveFilePicker'.toJS,
+      (([JSAny? _]) {
+        return Future<JSObject>.error(
+          domExCtor.callAsConstructor<JSObject>(
+            'The user aborted a request.'.toJS,
+            'AbortError'.toJS,
+          ),
+        ).toJS;
+      }).toJS,
+    );
+    final cancelResult = await streamDownloadObjectOnWeb(
+      session: session,
+      key: 'non_existent_key_must_not_be_fetched_on_cancel.bin',
+      targetPathOrName: 'cancel_test.bin',
+      allowFilePicker: true,
+    );
+    if (cancelResult != null) {
+      return 'Expected null on showSaveFilePicker AbortError, got $cancelResult';
+    }
+
+    // 2. Verify 29.3 #4: showDirectoryPicker nested hierarchy, conflict detection & streaming writes
+    final writtenFiles = <String, BytesBuilder>{};
+    final createdDirs = <String>{};
+
+    JSObject makeFakeDirHandle(String dirPath, String name) {
+      final dirObj = JSObject();
+      dirObj.setProperty('kind'.toJS, 'directory'.toJS);
+      dirObj.setProperty('name'.toJS, name.toJS);
+      dirObj.setProperty(
+        'getDirectoryHandle'.toJS,
+        ((JSString childNameJs, [JSObject? opts]) {
+          final childName = childNameJs.toDart;
+          final create = opts?.getProperty<JSBoolean?>('create'.toJS)?.toDart ?? false;
+          final childPath = dirPath.isEmpty ? childName : '$dirPath/$childName';
+          if (!createdDirs.contains(childPath)) {
+            if (!create) {
+              return Future<JSObject>.error(
+                domExCtor.callAsConstructor<JSObject>(
+                  'Directory not found'.toJS,
+                  'NotFoundError'.toJS,
+                ),
+              ).toJS;
+            }
+            createdDirs.add(childPath);
+          }
+          return Future<JSObject>.value(makeFakeDirHandle(childPath, childName)).toJS;
+        }).toJS,
+      );
+      dirObj.setProperty(
+        'getFileHandle'.toJS,
+        ((JSString fileNameJs, [JSObject? opts]) {
+          final fName = fileNameJs.toDart;
+          final create = opts?.getProperty<JSBoolean?>('create'.toJS)?.toDart ?? false;
+          final filePath = dirPath.isEmpty ? fName : '$dirPath/$fName';
+          if (!writtenFiles.containsKey(filePath) && !create) {
+            return Future<JSObject>.error(
+              domExCtor.callAsConstructor<JSObject>(
+                'File not found'.toJS,
+                'NotFoundError'.toJS,
+              ),
+            ).toJS;
+          }
+          final fileHandle = JSObject();
+          fileHandle.setProperty('kind'.toJS, 'file'.toJS);
+          fileHandle.setProperty('name'.toJS, fName.toJS);
+          fileHandle.setProperty(
+            'createWritable'.toJS,
+            (([JSAny? _]) {
+              final staging = BytesBuilder(copy: false);
+              final writable = JSObject();
+              writable.setProperty(
+                'write'.toJS,
+                ((JSUint8Array chunk) {
+                  staging.add(Uint8List.fromList(chunk.toDart));
+                  return Future<JSAny?>.value(null).toJS;
+                }).toJS,
+              );
+              writable.setProperty(
+                'close'.toJS,
+                (() {
+                  writtenFiles[filePath] = staging;
+                  return Future<JSAny?>.value(null).toJS;
+                }).toJS,
+              );
+              writable.setProperty(
+                'abort'.toJS,
+                (([JSAny? _]) => Future<JSAny?>.value(null).toJS).toJS,
+              );
+              return Future<JSObject>.value(writable).toJS;
+            }).toJS,
+          );
+          return Future<JSObject>.value(fileHandle).toJS;
+        }).toJS,
+      );
+      return dirObj;
+    }
+
+    // Seed an existing file to verify conflict prompt firing
+    createdDirs.add('web_zip_bundle');
+    writtenFiles['web_zip_bundle/alpha.txt'] =
+        BytesBuilder()..add('stale'.codeUnits);
+
+    globalContext.setProperty(
+      'showDirectoryPicker'.toJS,
+      (([JSAny? _]) {
+        return Future<JSObject>.value(
+          makeFakeDirHandle('', 'MockWorkspace'),
+        ).toJS;
+      }).toJS,
+    );
+
+    int seenConflicts = 0;
+    final fsaOutcome = await downloadFolderOnWeb(
+      session: session,
+      folderDirName: 'web_zip_bundle',
+      files: const <WebFolderFileEntry>[
+        WebFolderFileEntry(
+          key: 'web_zip_bundle/alpha.txt',
+          relPath: 'alpha.txt',
+          expectedSizeBytes: 24,
+        ),
+        WebFolderFileEntry(
+          key: 'web_zip_bundle/sub/beta.txt',
+          relPath: 'sub/beta.txt',
+          expectedSizeBytes: 21,
+        ),
+      ],
+      emptySubdirs: const <String>['empty_sub/'],
+      maxWorkers: 2,
+      confirmOverwrite: (count, _) async {
+        seenConflicts = count;
+        return true;
+      },
+      onProgress: (_, _, _) {},
+      shouldAbort: () => false,
+    );
+
+    if (fsaOutcome == null || fsaOutcome.usedZipArchive) {
+      return 'Expected File System Access directory outcome, got $fsaOutcome';
+    }
+    if (fsaOutcome.failedFiles != 0 || fsaOutcome.downloadedFiles != 2) {
+      return 'FSA worker failed (${fsaOutcome.failedFiles} failed, ${fsaOutcome.downloadedFiles} ok): ${fsaOutcome.lastError}';
+    }
+    if (seenConflicts != 1) {
+      return 'Expected 1 conflict for existing alpha.txt, got $seenConflicts';
+    }
+    if (!createdDirs.contains('web_zip_bundle/empty_sub')) {
+      return 'Expected empty subdirectory web_zip_bundle/empty_sub to be created';
+    }
+    final alphaStr = utf8.decode(
+      writtenFiles['web_zip_bundle/alpha.txt']?.toBytes() ?? const <int>[],
+    );
+    final betaStr = utf8.decode(
+      writtenFiles['web_zip_bundle/sub/beta.txt']?.toBytes() ?? const <int>[],
+    );
+    if (alphaStr != 'Alpha nested file on Web' ||
+        betaStr != 'Deep beta file on Web') {
+      return 'Decoded FSA file mismatch: alpha="$alphaStr", beta="$betaStr"';
+    }
+    return null;
+  } finally {
+    if (prevSavePicker == null) {
+      globalContext.delete('showSaveFilePicker'.toJS);
+    } else {
+      globalContext.setProperty('showSaveFilePicker'.toJS, prevSavePicker);
+    }
+    if (prevDirPicker == null) {
+      globalContext.delete('showDirectoryPicker'.toJS);
+    } else {
+      globalContext.setProperty('showDirectoryPicker'.toJS, prevDirPicker);
+    }
+    if (prevAllow == null) {
+      globalContext.delete('__s3nomiAllowPickerInWebDriver'.toJS);
+    } else {
+      globalContext.setProperty('__s3nomiAllowPickerInWebDriver'.toJS, prevAllow);
+    }
+  }
+}
+
+int getEffectiveWebTransferWorkers() {
+  try {
+    final nav = globalContext.getProperty<JSObject?>('navigator'.toJS);
+    if (nav == null) return 4;
+    final ua =
+        nav.getProperty<JSString?>('userAgent'.toJS)?.toDart ?? '';
+    final hcRaw = nav.getProperty<JSAny?>('hardwareConcurrency'.toJS);
+    final hc = (hcRaw != null && hcRaw.isA<JSNumber>())
+        ? (hcRaw as JSNumber).toDartDouble.toInt()
+        : null;
+    final dmRaw = nav.getProperty<JSAny?>('deviceMemory'.toJS);
+    final dm = (dmRaw != null && dmRaw.isA<JSNumber>())
+        ? (dmRaw as JSNumber).toDartDouble
+        : null;
+    final tpRaw = nav.getProperty<JSAny?>('maxTouchPoints'.toJS);
+    final tp = (tpRaw != null && tpRaw.isA<JSNumber>())
+        ? (tpRaw as JSNumber).toDartDouble.toInt()
+        : 0;
+    return resolveRecommendedWebWorkerCount(
+      userAgent: ua,
+      hardwareConcurrency: hc,
+      deviceMemoryGb: dm,
+      maxTouchPoints: tp,
+    );
+  } catch (_) {
+    return 4;
+  }
+}
+
 /// Virtual staging filesystem used strictly for explicit `writeLocalFile*` /
-/// `DropItemDirectory` staging on Web (never populated by browser downloads).
+/// test staging on Web (never populated by browser downloads).
 final Map<String, Uint8List> _webStagedFiles = <String, Uint8List>{};
 final Set<String> _webStagedDirectories = <String>{};
 
@@ -103,6 +383,16 @@ String _sanitizeDownloadFileName(String pathOrKey) {
   final raw = segs.isNotEmpty ? segs.last : 'download.bin';
   final cleaned = raw.replaceAll(RegExp(r'[\x00-\x1f<>:"|?*]'), '_');
   return cleaned.trim().isEmpty ? 'download.bin' : cleaned;
+}
+
+String _sanitizeSegmentName(String segment, {String fallback = 'folder'}) {
+  final cleaned = segment
+      .replaceAll(RegExp(r'[\x00-\x1f<>:"|?*\\/]'), '_')
+      .trim();
+  if (cleaned.isEmpty || cleaned == '.' || cleaned == '..') {
+    return fallback;
+  }
+  return cleaned;
 }
 
 bool _triggerAnchorDownloadFromParts(String safeName, JSArray<JSAny?> parts) {
@@ -176,6 +466,13 @@ bool triggerBrowserDownload(String fileName, Uint8List bytes) {
 
 bool _isAutomatedWebDriver() {
   try {
+    final allowOverride =
+        globalContext.getProperty<JSAny?>('__s3nomiAllowPickerInWebDriver'.toJS);
+    if (allowOverride != null &&
+        allowOverride.isA<JSBoolean>() &&
+        (allowOverride as JSBoolean).toDart) {
+      return false;
+    }
     final nav = globalContext.getProperty<JSObject?>('navigator'.toJS);
     if (nav == null) return false;
     final wd = nav.getProperty<JSAny?>('webdriver'.toJS);
@@ -185,11 +482,45 @@ bool _isAutomatedWebDriver() {
   }
 }
 
+WebPickerFailureKind _classifyJsPickerException(Object error) {
+  String? name;
+  String msg = error.toString();
+  try {
+    final jsVal = error.jsify();
+    if (jsVal != null && jsVal.isA<JSObject>()) {
+      final obj = jsVal as JSObject;
+      name = obj.getProperty<JSString?>('name'.toJS)?.toDart;
+      final jsMsg = obj.getProperty<JSString?>('message'.toJS)?.toDart;
+      if (jsMsg != null && jsMsg.isNotEmpty) {
+        msg = jsMsg;
+      }
+    }
+  } catch (_) {}
+  return classifyWebPickerFailure(errorName: name, errorMessage: msg);
+}
+
+bool _canUseInteractiveFileSystemAccess(String pickerPropertyName) {
+  if (_isAutomatedWebDriver()) return false;
+  final allowWithObserver =
+      globalContext.getProperty<JSAny?>('__s3nomiAllowPickerInWebDriver'.toJS);
+  final observerBypassed = allowWithObserver != null &&
+      allowWithObserver.isA<JSBoolean>() &&
+      (allowWithObserver as JSBoolean).toDart;
+  if (_debugWebDownloadObserver != null && !observerBypassed) {
+    return false;
+  }
+  final fn = globalContext.getProperty<JSAny?>(pickerPropertyName.toJS);
+  return fn != null && fn.isA<JSFunction>();
+}
+
 /// Streams a remote S3 object in authenticated 8 MiB HTTP `Range` (`If-Match`) frames on Web.
-/// Uses `showSaveFilePicker` -> `FileSystemWritableFileStream` when supported and interactive
-/// (zero JS heap accumulation for multi-10-GB files), or falls back to a multi-part `Blob`
-/// capped cleanly at `kMaxWebBlobDownloadBytes` (1 GiB).
-Future<String> streamDownloadObjectOnWeb({
+///
+/// - Prompts `window.showSaveFilePicker()` **immediately** while transient user activation is
+///   active (before `beginStreamingDownload` fetches Chunk 0), returning `null` cleanly if the
+///   user cancels (`AbortError`) so no false error snackbar is shown and zero bandwidth is wasted.
+/// - Falls back seamlessly to a multi-part `Blob` download capped at `kMaxWebBlobDownloadBytes`
+///   (`1 GiB`) when `showSaveFilePicker` is unavailable or blocked by browser policy.
+Future<String?> streamDownloadObjectOnWeb({
   required S3NomiSession session,
   required String key,
   required String targetPathOrName,
@@ -197,61 +528,96 @@ Future<String> streamDownloadObjectOnWeb({
   bool allowFilePicker = false,
 }) async {
   final safeName = _sanitizeDownloadFileName(targetPathOrName);
+
+  JSObject? pickedFileHandle;
+  String effectiveSavedName = safeName;
+  if (allowFilePicker &&
+      _canUseInteractiveFileSystemAccess('showSaveFilePicker')) {
+    if (!session.hasVaultKey()) {
+      throw StateError(
+        'Vault passphrase is required for zero-knowledge encryption/decryption',
+      );
+    }
+    final pickerFn =
+        globalContext.getProperty<JSFunction>('showSaveFilePicker'.toJS);
+    final opts = JSObject()..setProperty('suggestedName'.toJS, safeName.toJS);
+    try {
+      final fileHandlePromise =
+          pickerFn.callAsFunction(globalContext, opts)! as JSPromise<JSObject>;
+      pickedFileHandle = await fileHandlePromise.toDart;
+      final pickedName =
+          pickedFileHandle.getProperty<JSString?>('name'.toJS)?.toDart;
+      if (pickedName != null && pickedName.trim().isNotEmpty) {
+        effectiveSavedName = pickedName.trim();
+      }
+    } catch (pickerErr) {
+      final kind = _classifyJsPickerException(pickerErr);
+      if (kind == WebPickerFailureKind.userCancelled) {
+        return null;
+      }
+      if (kind != WebPickerFailureKind.unsupportedOrBlocked) {
+        rethrow;
+      }
+      pickedFileHandle = null;
+    }
+  }
+
+  if (pickedFileHandle != null) {
+    final writablePromise =
+        pickedFileHandle.callMethod<JSPromise<JSObject>>('createWritable'.toJS);
+    final writable = await writablePromise.toDart;
+    StreamingDownloadSession? dl;
+    int chunkIdx = 0;
+    int writtenBytes = 0;
+    try {
+      dl = await session.beginStreamingDownload(key: key, bucket: bucket);
+      while (true) {
+        final chunk =
+            await session.readNextStreamingDownloadChunk(download: dl);
+        if (chunk == null) break;
+        try {
+          final jsChunk = Uint8List.fromList(chunk).toJS;
+          final writePromise =
+              writable.callMethod<JSPromise<JSAny?>>('write'.toJS, jsChunk);
+          await writePromise.toDart;
+          _debugWebDownloadObserver?.onDownloadChunk
+              ?.call(targetPathOrName, chunkIdx, chunk);
+          writtenBytes += chunk.length;
+          chunkIdx++;
+        } finally {
+          chunk.fillRange(0, chunk.length, 0);
+        }
+      }
+      final closePromise =
+          writable.callMethod<JSPromise<JSAny?>>('close'.toJS);
+      await closePromise.toDart;
+      _debugWebDownloadObserver?.onDownloadComplete
+          ?.call(targetPathOrName, writtenBytes, dl.blake3Hex());
+      return effectiveSavedName;
+    } catch (e) {
+      try {
+        final abortPromise =
+            writable.callMethod<JSPromise<JSAny?>>('abort'.toJS);
+        await abortPromise.toDart;
+      } catch (_) {}
+      try {
+        final removeFn =
+            pickedFileHandle.getProperty<JSAny?>('remove'.toJS);
+        if (removeFn != null && removeFn.isA<JSFunction>()) {
+          final rmPromise =
+              pickedFileHandle.callMethod<JSPromise<JSAny?>>('remove'.toJS);
+          await rmPromise.toDart;
+        }
+      } catch (_) {}
+      rethrow;
+    } finally {
+      dl?.dispose();
+    }
+  }
+
   final dl = await session.beginStreamingDownload(key: key, bucket: bucket);
   try {
     final totalPlain = dl.totalPlaintextBytes().toInt();
-    final pickerFn = globalContext.getProperty<JSAny?>('showSaveFilePicker'.toJS);
-    final canUsePicker = allowFilePicker &&
-        pickerFn != null &&
-        pickerFn.isA<JSFunction>() &&
-        !_isAutomatedWebDriver() &&
-        _debugWebDownloadObserver == null;
-
-    if (canUsePicker) {
-      final opts = JSObject();
-      opts.setProperty('suggestedName'.toJS, safeName.toJS);
-      final fileHandle = (pickerFn as JSFunction)
-          .callAsFunction(globalContext, opts)! as JSPromise<JSObject>;
-      final handleObj = await fileHandle.toDart;
-      final writablePromise =
-          handleObj.callMethod<JSPromise<JSObject>>('createWritable'.toJS);
-      final writable = await writablePromise.toDart;
-      int chunkIdx = 0;
-      int writtenBytes = 0;
-      try {
-        while (true) {
-          final chunk =
-              await session.readNextStreamingDownloadChunk(download: dl);
-          if (chunk == null) break;
-          try {
-            final jsChunk = Uint8List.fromList(chunk).toJS;
-            final writePromise =
-                writable.callMethod<JSPromise<JSAny?>>('write'.toJS, jsChunk);
-            await writePromise.toDart;
-            _debugWebDownloadObserver?.onDownloadChunk
-                ?.call(targetPathOrName, chunkIdx, chunk);
-            writtenBytes += chunk.length;
-            chunkIdx++;
-          } finally {
-            chunk.fillRange(0, chunk.length, 0);
-          }
-        }
-        final closePromise =
-            writable.callMethod<JSPromise<JSAny?>>('close'.toJS);
-        await closePromise.toDart;
-      } catch (e) {
-        try {
-          final abortPromise =
-              writable.callMethod<JSPromise<JSAny?>>('abort'.toJS);
-          await abortPromise.toDart;
-        } catch (_) {}
-        rethrow;
-      }
-      _debugWebDownloadObserver?.onDownloadComplete
-          ?.call(targetPathOrName, writtenBytes, dl.blake3Hex());
-      return safeName;
-    }
-
     if (totalPlain > kMaxWebBlobDownloadBytes) {
       throw StateError(
         'Browser Blob download size ($totalPlain bytes) exceeds 1 GiB tab-memory safety limit; '
@@ -284,10 +650,754 @@ Future<String> streamDownloadObjectOnWeb({
     }
     _debugWebDownloadObserver?.onDownloadComplete
         ?.call(targetPathOrName, totalWritten, dl.blake3Hex());
-    return targetPathOrName.contains('/') ? targetPathOrName : 'Downloads/$safeName';
+    return targetPathOrName.contains('/')
+        ? targetPathOrName
+        : 'Downloads/$safeName';
   } finally {
     dl.dispose();
   }
+}
+
+Future<JSObject?> _getSubdirectoryHandle(
+  JSObject parentDir,
+  String rawSegment, {
+  required bool create,
+}) async {
+  final safeSeg = _sanitizeSegmentName(rawSegment, fallback: 'folder');
+  final opts = JSObject()..setProperty('create'.toJS, create.toJS);
+  try {
+    final p = parentDir.callMethod<JSPromise<JSObject>>(
+      'getDirectoryHandle'.toJS,
+      safeSeg.toJS,
+      opts,
+    );
+    return await p.toDart;
+  } catch (_) {
+    if (!create) return null;
+    rethrow;
+  }
+}
+
+Future<bool> _directoryTreeFileExists(
+  JSObject baseFolderHandle,
+  String relPath,
+) async {
+  final segs = relPath
+      .replaceAll(r'\', '/')
+      .split('/')
+      .where((s) => s.isNotEmpty && s != '.' && s != '..')
+      .toList();
+  if (segs.isEmpty) return false;
+  JSObject currentDir = baseFolderHandle;
+  for (int i = 0; i < segs.length - 1; i++) {
+    final nextDir = await _getSubdirectoryHandle(
+      currentDir,
+      segs[i],
+      create: false,
+    );
+    if (nextDir == null) return false;
+    currentDir = nextDir;
+  }
+  final leaf = _sanitizeDownloadFileName(segs.last);
+  final opts = JSObject()..setProperty('create'.toJS, false.toJS);
+  try {
+    final p = currentDir.callMethod<JSPromise<JSObject>>(
+      'getFileHandle'.toJS,
+      leaf.toJS,
+      opts,
+    );
+    await p.toDart;
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+Future<JSObject> _ensureNestedParentDir(
+  JSObject baseFolderHandle,
+  List<String> dirSegments,
+) async {
+  JSObject current = baseFolderHandle;
+  for (final seg in dirSegments) {
+    final next = await _getSubdirectoryHandle(current, seg, create: true);
+    current = next!;
+  }
+  return current;
+}
+
+/// Downloads an S3 folder hierarchy on Web without per-file `<a download>` popup storms:
+///
+/// 1. **Chromium File System Access (`window.showDirectoryPicker`):** Prompts immediately while
+///    transient user activation is active, writes nested subdirectories and empty folders into
+///    `<pickedDir>/<folderDirName>/...` with conflict detection, and streams 8 MiB authenticated
+///    chunks directly to disk (`null` return on user cancel).
+/// 2. **Single Streaming `.zip` Fallback (Safari, Mobile Safari, Firefox, or WebDriver):**
+///    Streams all files and empty subdirectories into a single `<folderDirName>.zip` archive
+///    preserving full nested paths (`showSaveFilePicker` stream if available, or 1 GiB-capped
+///    single `Blob` download).
+Future<WebFolderDownloadResult?> downloadFolderOnWeb({
+  required S3NomiSession session,
+  required String folderDirName,
+  required List<WebFolderFileEntry> files,
+  required List<String> emptySubdirs,
+  required int maxWorkers,
+  required Future<bool> Function(int conflictCount, String targetPreviewPath)
+      confirmOverwrite,
+  required void Function(
+    String? currentFileName,
+    int completedFiles,
+    int failedFiles,
+  ) onProgress,
+  required bool Function() shouldAbort,
+  String? bucket,
+}) async {
+  final safeFolderName =
+      _sanitizeSegmentName(folderDirName, fallback: 'downloaded_folder');
+
+  JSObject? pickedRootDirHandle;
+  if (_canUseInteractiveFileSystemAccess('showDirectoryPicker')) {
+    if (files.isNotEmpty && !session.hasVaultKey()) {
+      throw StateError(
+        'Vault passphrase is required for zero-knowledge encryption/decryption',
+      );
+    }
+    final dirPickerFn =
+        globalContext.getProperty<JSFunction>('showDirectoryPicker'.toJS);
+    final opts = JSObject()..setProperty('mode'.toJS, 'readwrite'.toJS);
+    try {
+      final dirPromise =
+          dirPickerFn.callAsFunction(globalContext, opts)! as JSPromise<JSObject>;
+      pickedRootDirHandle = await dirPromise.toDart;
+    } catch (pickerErr) {
+      final kind = _classifyJsPickerException(pickerErr);
+      if (kind == WebPickerFailureKind.userCancelled) {
+        return null;
+      }
+      if (kind != WebPickerFailureKind.unsupportedOrBlocked) {
+        rethrow;
+      }
+      pickedRootDirHandle = null;
+    }
+  }
+
+  if (pickedRootDirHandle != null) {
+    final parentName =
+        pickedRootDirHandle.getProperty<JSString?>('name'.toJS)?.toDart ??
+            'Selected Folder';
+    final previewPath = '$parentName/$safeFolderName';
+    final existingBaseDir = await _getSubdirectoryHandle(
+      pickedRootDirHandle,
+      safeFolderName,
+      create: false,
+    );
+    if (existingBaseDir != null && files.isNotEmpty) {
+      int conflictCount = 0;
+      for (final f in files) {
+        if (shouldAbort()) return null;
+        if (await _directoryTreeFileExists(existingBaseDir, f.relPath)) {
+          conflictCount++;
+        }
+      }
+      if (conflictCount > 0) {
+        final confirmed = await confirmOverwrite(conflictCount, previewPath);
+        if (!confirmed || shouldAbort()) {
+          return null;
+        }
+      }
+    }
+
+    final targetFolderHandle = (await _getSubdirectoryHandle(
+      pickedRootDirHandle,
+      safeFolderName,
+      create: true,
+    ))!;
+
+    for (final emptyRel in emptySubdirs) {
+      if (shouldAbort()) return null;
+      final dirSegs = emptyRel
+          .replaceAll(r'\', '/')
+          .split('/')
+          .where((s) => s.isNotEmpty && s != '.' && s != '..')
+          .toList();
+      if (dirSegs.isNotEmpty) {
+        await _ensureNestedParentDir(targetFolderHandle, dirSegs);
+      }
+    }
+
+    if (files.isEmpty) {
+      return WebFolderDownloadResult(
+        destinationLabel: previewPath,
+        downloadedFiles: 0,
+        failedFiles: 0,
+        usedZipArchive: false,
+      );
+    }
+
+    int downloadedFiles = 0;
+    int failedFiles = 0;
+    String? lastError;
+
+    final effectiveCap = maxWorkers.clamp(1, getEffectiveWebTransferWorkers());
+    final desiredWorkers = files.length.clamp(1, effectiveCap);
+    final acquiredSlots = await TransferWorkerPoolLimiter.acquireWorkerSlots(
+      desiredWorkers,
+      shouldAbort: shouldAbort,
+    );
+    if (acquiredSlots <= 0 || shouldAbort()) {
+      if (acquiredSlots > 0) {
+        TransferWorkerPoolLimiter.releaseWorkerSlots(acquiredSlots);
+      }
+      return null;
+    }
+    final workerCount = acquiredSlots.clamp(1, desiredWorkers);
+    if (acquiredSlots > workerCount) {
+      TransferWorkerPoolLimiter.releaseWorkerSlots(acquiredSlots - workerCount);
+    }
+
+    int nextIdx = 0;
+    Future<void> runFsaWorker() async {
+      try {
+        while (!shouldAbort()) {
+          final idx = nextIdx++;
+          if (idx >= files.length) break;
+          final entry = files[idx];
+          final segs = entry.relPath
+              .replaceAll(r'\', '/')
+              .split('/')
+              .where((s) => s.isNotEmpty && s != '.' && s != '..')
+              .toList();
+          if (segs.isEmpty) continue;
+          final leafName = _sanitizeDownloadFileName(segs.last);
+          onProgress(leafName, downloadedFiles, failedFiles);
+
+          JSObject? parentDir;
+          JSObject? writable;
+          bool existedBefore = false;
+          StreamingDownloadSession? dl;
+          try {
+            parentDir = await _ensureNestedParentDir(
+              targetFolderHandle,
+              segs.sublist(0, segs.length - 1),
+            );
+            try {
+              final probeOpts = JSObject()
+                ..setProperty('create'.toJS, false.toJS);
+              await parentDir
+                  .callMethod<JSPromise<JSObject>>(
+                    'getFileHandle'.toJS,
+                    leafName.toJS,
+                    probeOpts,
+                  )
+                  .toDart;
+              existedBefore = true;
+            } catch (_) {
+              existedBefore = false;
+            }
+
+            final createOpts = JSObject()
+              ..setProperty('create'.toJS, true.toJS);
+            final fileHandle = await parentDir
+                .callMethod<JSPromise<JSObject>>(
+                  'getFileHandle'.toJS,
+                  leafName.toJS,
+                  createOpts,
+                )
+                .toDart;
+            writable = await fileHandle
+                .callMethod<JSPromise<JSObject>>('createWritable'.toJS)
+                .toDart;
+
+            dl = await session.beginStreamingDownload(
+              key: entry.key,
+              bucket: bucket,
+            );
+            int chunkIdx = 0;
+            int written = 0;
+            while (true) {
+              if (shouldAbort()) {
+                throw StateError('Transfer cancelled');
+              }
+              final chunk =
+                  await session.readNextStreamingDownloadChunk(download: dl);
+              if (chunk == null) break;
+              try {
+                final jsChunk = Uint8List.fromList(chunk).toJS;
+                await writable
+                    .callMethod<JSPromise<JSAny?>>('write'.toJS, jsChunk)
+                    .toDart;
+                _debugWebDownloadObserver?.onDownloadChunk?.call(
+                  '$safeFolderName/${entry.relPath}',
+                  chunkIdx,
+                  chunk,
+                );
+                written += chunk.length;
+                chunkIdx++;
+              } finally {
+                chunk.fillRange(0, chunk.length, 0);
+              }
+            }
+            await writable
+                .callMethod<JSPromise<JSAny?>>('close'.toJS)
+                .toDart;
+            writable = null;
+            _debugWebDownloadObserver?.onDownloadComplete?.call(
+              '$safeFolderName/${entry.relPath}',
+              written,
+              dl.blake3Hex(),
+            );
+            downloadedFiles++;
+          } catch (e) {
+            if (writable != null) {
+              try {
+                await writable
+                    .callMethod<JSPromise<JSAny?>>('abort'.toJS)
+                    .toDart;
+              } catch (_) {}
+            }
+            if (!existedBefore && parentDir != null) {
+              try {
+                await parentDir
+                    .callMethod<JSPromise<JSAny?>>(
+                      'removeEntry'.toJS,
+                      leafName.toJS,
+                    )
+                    .toDart;
+              } catch (_) {}
+            }
+            if (shouldAbort()) break;
+            failedFiles++;
+            lastError = e.toString();
+          } finally {
+            dl?.dispose();
+          }
+          onProgress(leafName, downloadedFiles, failedFiles);
+        }
+      } finally {
+        TransferWorkerPoolLimiter.releaseWorkerSlots(1);
+      }
+    }
+
+    await Future.wait(
+      List<Future<void>>.generate(workerCount, (_) => runFsaWorker()),
+    );
+
+    if (shouldAbort()) return null;
+    return WebFolderDownloadResult(
+      destinationLabel: previewPath,
+      downloadedFiles: downloadedFiles,
+      failedFiles: failedFiles,
+      lastError: lastError,
+      usedZipArchive: false,
+    );
+  }
+
+  // Fallback Mode: Stream a single `<folderDirName>.zip` archive preserving nested paths.
+  final zipFileName = '$safeFolderName.zip';
+  JSObject? zipSaveHandle;
+  String savedZipLabel = 'Downloads/$zipFileName';
+  if (_canUseInteractiveFileSystemAccess('showSaveFilePicker')) {
+    if (files.isNotEmpty && !session.hasVaultKey()) {
+      throw StateError(
+        'Vault passphrase is required for zero-knowledge encryption/decryption',
+      );
+    }
+    final savePickerFn =
+        globalContext.getProperty<JSFunction>('showSaveFilePicker'.toJS);
+    final opts = JSObject()
+      ..setProperty('suggestedName'.toJS, zipFileName.toJS);
+    try {
+      final p = savePickerFn.callAsFunction(globalContext, opts)!
+          as JSPromise<JSObject>;
+      zipSaveHandle = await p.toDart;
+      final chosenName =
+          zipSaveHandle.getProperty<JSString?>('name'.toJS)?.toDart;
+      if (chosenName != null && chosenName.trim().isNotEmpty) {
+        savedZipLabel = chosenName.trim();
+      }
+    } catch (pickerErr) {
+      final kind = _classifyJsPickerException(pickerErr);
+      if (kind == WebPickerFailureKind.userCancelled) {
+        return null;
+      }
+      if (kind != WebPickerFailureKind.unsupportedOrBlocked) {
+        rethrow;
+      }
+      zipSaveHandle = null;
+    }
+  }
+
+  JSObject? zipWritable;
+  final zipBlobParts = <JSAny?>[].toJS;
+  int zipAccumulatedBytes = 0;
+  int zipObserverChunkIdx = 0;
+
+  if (zipSaveHandle != null) {
+    zipWritable = await zipSaveHandle
+        .callMethod<JSPromise<JSObject>>('createWritable'.toJS)
+        .toDart;
+  }
+
+  final acquiredSlot = await TransferWorkerPoolLimiter.acquireWorkerSlots(
+    1,
+    shouldAbort: shouldAbort,
+  );
+  if (acquiredSlot <= 0 || shouldAbort()) {
+    if (acquiredSlot > 0) {
+      TransferWorkerPoolLimiter.releaseWorkerSlots(acquiredSlot);
+    }
+    if (zipWritable != null) {
+      try {
+        await zipWritable.callMethod<JSPromise<JSAny?>>('abort'.toJS).toDart;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  int downloadedFiles = 0;
+  int failedFiles = 0;
+  String? lastError;
+
+  try {
+    final zipWriter = ZipStreamWriter(
+      onChunk: (Uint8List zipSegment) async {
+        if (shouldAbort()) {
+          throw StateError('Transfer cancelled');
+        }
+        if (zipWritable != null) {
+          final jsSeg = Uint8List.fromList(zipSegment).toJS;
+          await zipWritable
+              .callMethod<JSPromise<JSAny?>>('write'.toJS, jsSeg)
+              .toDart;
+        } else {
+          if (zipAccumulatedBytes + zipSegment.length >
+              kMaxWebBlobDownloadBytes) {
+            throw StateError(
+              'Folder ZIP archive exceeds 1 GiB browser Blob memory safety limit; '
+              'use a Chromium browser supporting File System Access or the native desktop client.',
+            );
+          }
+          zipBlobParts.add(Uint8List.fromList(zipSegment).toJS);
+        }
+        _debugWebDownloadObserver?.onDownloadChunk
+            ?.call(zipFileName, zipObserverChunkIdx++, zipSegment);
+        zipAccumulatedBytes += zipSegment.length;
+      },
+    );
+
+    await zipWriter.addDirectory('$safeFolderName/');
+    for (final emptyRel in emptySubdirs) {
+      if (shouldAbort()) throw StateError('Transfer cancelled');
+      await zipWriter.addDirectory('$safeFolderName/$emptyRel');
+    }
+
+    for (final entry in files) {
+      if (shouldAbort()) throw StateError('Transfer cancelled');
+      final leafName = entry.relPath.contains('/')
+          ? entry.relPath.substring(entry.relPath.lastIndexOf('/') + 1)
+          : entry.relPath;
+      onProgress(leafName, downloadedFiles, failedFiles);
+
+      StreamingDownloadSession? dl;
+      try {
+        dl = await session.beginStreamingDownload(
+          key: entry.key,
+          bucket: bucket,
+        );
+        final expectedPlain = dl.totalPlaintextBytes().toInt();
+        if (zipWritable == null &&
+            zipAccumulatedBytes + expectedPlain + 256 >
+                kMaxWebBlobDownloadBytes) {
+          throw StateError(
+            'Folder ZIP archive exceeds 1 GiB browser Blob memory safety limit; '
+            'use a Chromium browser supporting File System Access or the native desktop client.',
+          );
+        }
+        await zipWriter.writeFileFromChunkReader(
+          relativeFilePath: '$safeFolderName/${entry.relPath}',
+          expectedUncompressedSize: expectedPlain,
+          readNextChunk: () async {
+            if (shouldAbort()) {
+              throw StateError('Transfer cancelled');
+            }
+            return await session.readNextStreamingDownloadChunk(download: dl!);
+          },
+        );
+        downloadedFiles++;
+      } catch (e) {
+        if (shouldAbort()) rethrow;
+        failedFiles++;
+        lastError = e.toString();
+      } finally {
+        dl?.dispose();
+      }
+      onProgress(leafName, downloadedFiles, failedFiles);
+    }
+
+    if (downloadedFiles > 0 || files.isEmpty) {
+      await zipWriter.finish();
+      if (zipWritable != null) {
+        await zipWritable.callMethod<JSPromise<JSAny?>>('close'.toJS).toDart;
+        zipWritable = null;
+      } else {
+        if (!_triggerAnchorDownloadFromParts(zipFileName, zipBlobParts)) {
+          throw StateError('Browser ZIP download failed for $zipFileName');
+        }
+      }
+      _debugWebDownloadObserver?.onDownloadComplete
+          ?.call(zipFileName, zipAccumulatedBytes, '');
+    } else if (zipWritable != null) {
+      try {
+        await zipWritable.callMethod<JSPromise<JSAny?>>('abort'.toJS).toDart;
+      } catch (_) {}
+      zipWritable = null;
+    }
+
+    return WebFolderDownloadResult(
+      destinationLabel: savedZipLabel,
+      downloadedFiles: downloadedFiles,
+      failedFiles: failedFiles,
+      lastError: lastError,
+      usedZipArchive: true,
+    );
+  } catch (e) {
+    if (zipWritable != null) {
+      try {
+        await zipWritable.callMethod<JSPromise<JSAny?>>('abort'.toJS).toDart;
+      } catch (_) {}
+    }
+    if (shouldAbort()) return null;
+    rethrow;
+  } finally {
+    TransferWorkerPoolLimiter.releaseWorkerSlots(acquiredSlot);
+  }
+}
+
+Stream<List<int>> _openJsBlobSliceStream(
+  JSObject jsBlobOrFile, [
+  int? start,
+  int? end,
+]) {
+  return Stream<List<int>>.fromFuture(() async {
+    final fileSize =
+        jsBlobOrFile.getProperty<JSNumber>('size'.toJS).toDartDouble.toInt();
+    final sliceStart = (start ?? 0).clamp(0, fileSize);
+    final sliceEnd = (end ?? fileSize).clamp(sliceStart, fileSize);
+    if (sliceEnd <= sliceStart) {
+      return Uint8List(0);
+    }
+    final sliced = jsBlobOrFile.callMethod<JSObject>(
+      'slice'.toJS,
+      sliceStart.toJS,
+      sliceEnd.toJS,
+    );
+    final ab = await sliced
+        .callMethod<JSPromise<JSArrayBuffer>>('arrayBuffer'.toJS)
+        .toDart;
+    return ab.toDart.asUint8List();
+  }());
+}
+
+Future<void> _enumerateJsDirectoryHandleForUpload(
+  JSObject dirHandle,
+  String relPrefix,
+  List<WebUploadFileSliceSource> outFiles,
+  List<String> outEmptyDirs,
+) async {
+  final iterator = dirHandle.callMethod<JSObject>('entries'.toJS);
+  int childCount = 0;
+  while (true) {
+    final step =
+        await iterator.callMethod<JSPromise<JSObject>>('next'.toJS).toDart;
+    final done = step.getProperty<JSBoolean?>('done'.toJS)?.toDart ?? true;
+    if (done) break;
+    final pair = step.getProperty<JSArray<JSAny?>?>('value'.toJS);
+    if (pair == null || pair.length < 2) continue;
+    final entryName = (pair[0] as JSString).toDart.trim();
+    if (entryName.isEmpty || entryName == '.' || entryName == '..') continue;
+    final entryHandle = pair[1] as JSObject;
+    final kind = entryHandle.getProperty<JSString?>('kind'.toJS)?.toDart ?? '';
+    final childRel = relPrefix.isEmpty ? entryName : '$relPrefix/$entryName';
+    childCount++;
+    if (kind == 'directory') {
+      await _enumerateJsDirectoryHandleForUpload(
+        entryHandle,
+        childRel,
+        outFiles,
+        outEmptyDirs,
+      );
+    } else if (kind == 'file') {
+      final jsFile = await entryHandle
+          .callMethod<JSPromise<JSObject>>('getFile'.toJS)
+          .toDart;
+      final size =
+          jsFile.getProperty<JSNumber>('size'.toJS).toDartDouble.toInt();
+      outFiles.add(
+        WebUploadFileSliceSource(
+          relPath: childRel,
+          sizeBytes: size,
+          getLength: () async => size,
+          openRead: ([int? s, int? e]) => _openJsBlobSliceStream(jsFile, s, e),
+        ),
+      );
+    }
+  }
+  if (childCount == 0 && relPrefix.isNotEmpty) {
+    outEmptyDirs.add('$relPrefix/');
+  }
+}
+
+/// Picks a directory for recursive streaming upload on Web (`window.showDirectoryPicker`
+/// on Chromium, falling back to `<input type="file" webkitdirectory multiple>` on Safari /
+/// Mobile Safari / Firefox where `FilePicker.getDirectoryPath()` throws `UnimplementedError`).
+Future<WebPickedDirectoryForUpload?> pickDirectoryForUploadOnWeb() async {
+  if (_canUseInteractiveFileSystemAccess('showDirectoryPicker')) {
+    final dirPickerFn =
+        globalContext.getProperty<JSFunction>('showDirectoryPicker'.toJS);
+    final opts = JSObject()..setProperty('mode'.toJS, 'read'.toJS);
+    try {
+      final dirHandle = await (dirPickerFn.callAsFunction(
+        globalContext,
+        opts,
+      )! as JSPromise<JSObject>)
+          .toDart;
+      final rawName =
+          dirHandle.getProperty<JSString?>('name'.toJS)?.toDart ?? 'folder';
+      final folderName = _sanitizeSegmentName(rawName, fallback: 'folder');
+      final files = <WebUploadFileSliceSource>[];
+      final emptyDirs = <String>[];
+      await _enumerateJsDirectoryHandleForUpload(
+        dirHandle,
+        '',
+        files,
+        emptyDirs,
+      );
+      files.sort((a, b) => a.relPath.compareTo(b.relPath));
+      emptyDirs.sort();
+      return WebPickedDirectoryForUpload(
+        folderName: folderName,
+        files: files,
+        emptyDirs: emptyDirs,
+      );
+    } catch (pickerErr) {
+      final kind = _classifyJsPickerException(pickerErr);
+      if (kind == WebPickerFailureKind.userCancelled) {
+        return null;
+      }
+      if (kind != WebPickerFailureKind.unsupportedOrBlocked) {
+        rethrow;
+      }
+    }
+  }
+
+  // Fallback for Safari / Mobile Safari / Firefox: `<input type="file" webkitdirectory multiple>`
+  final doc = globalContext.getProperty<JSObject?>('document'.toJS);
+  if (doc == null) return null;
+  final input = doc.callMethod<JSObject>('createElement'.toJS, 'input'.toJS);
+  input.setProperty('type'.toJS, 'file'.toJS);
+  input.setProperty('multiple'.toJS, true.toJS);
+  input.setProperty('webkitdirectory'.toJS, true.toJS);
+  input.callMethod<JSAny?>(
+    'setAttribute'.toJS,
+    'webkitdirectory'.toJS,
+    ''.toJS,
+  );
+  final style = input.getProperty<JSObject?>('style'.toJS);
+  style?.setProperty('display'.toJS, 'none'.toJS);
+  final body = doc.getProperty<JSObject?>('body'.toJS);
+  body?.callMethod<JSAny?>('appendChild'.toJS, input);
+
+  final completer = Completer<WebPickedDirectoryForUpload?>();
+  void cleanupInput() {
+    try {
+      body?.callMethod<JSAny?>('removeChild'.toJS, input);
+    } catch (_) {}
+  }
+
+  input.callMethod<JSAny?>(
+    'addEventListener'.toJS,
+    'change'.toJS,
+    ((JSAny? _) {
+      if (completer.isCompleted) return;
+      try {
+        final fileList = input.getProperty<JSObject?>('files'.toJS);
+        final len = fileList
+                ?.getProperty<JSNumber?>('length'.toJS)
+                ?.toDartDouble
+                .toInt() ??
+            0;
+        if (fileList == null || len <= 0) {
+          completer.complete(null);
+          return;
+        }
+        String rootFolderName = 'folder';
+        final files = <WebUploadFileSliceSource>[];
+        for (int i = 0; i < len; i++) {
+          final jsFile =
+              fileList.callMethod<JSObject?>('item'.toJS, i.toJS);
+          if (jsFile == null) continue;
+          final webkitRel = jsFile
+                  .getProperty<JSString?>('webkitRelativePath'.toJS)
+                  ?.toDart ??
+              '';
+          final fallbackName =
+              jsFile.getProperty<JSString?>('name'.toJS)?.toDart ?? 'file_$i';
+          final segs = (webkitRel.isNotEmpty ? webkitRel : fallbackName)
+              .replaceAll(r'\', '/')
+              .split('/')
+              .where((s) => s.isNotEmpty && s != '.' && s != '..')
+              .toList();
+          if (segs.isEmpty) continue;
+          String relInsideFolder;
+          if (segs.length >= 2) {
+            if (i == 0) {
+              rootFolderName =
+                  _sanitizeSegmentName(segs.first, fallback: 'folder');
+            }
+            relInsideFolder = segs.sublist(1).join('/');
+          } else {
+            relInsideFolder = segs.first;
+          }
+          final size =
+              jsFile.getProperty<JSNumber>('size'.toJS).toDartDouble.toInt();
+          files.add(
+            WebUploadFileSliceSource(
+              relPath: relInsideFolder,
+              sizeBytes: size,
+              getLength: () async => size,
+              openRead: ([int? s, int? e]) =>
+                  _openJsBlobSliceStream(jsFile, s, e),
+            ),
+          );
+        }
+        files.sort((a, b) => a.relPath.compareTo(b.relPath));
+        completer.complete(
+          WebPickedDirectoryForUpload(
+            folderName: rootFolderName,
+            files: files,
+            emptyDirs: const <String>[],
+          ),
+        );
+      } catch (e, st) {
+        completer.completeError(e, st);
+      } finally {
+        cleanupInput();
+      }
+    }).toJS,
+  );
+
+  input.callMethod<JSAny?>(
+    'addEventListener'.toJS,
+    'cancel'.toJS,
+    ((JSAny? _) {
+      if (!completer.isCompleted) {
+        cleanupInput();
+        completer.complete(null);
+      }
+    }).toJS,
+  );
+
+  input.callMethod<JSAny?>('click'.toJS);
+  return completer.future;
 }
 
 /// Streams a browser `Blob` / `File` in 8 MiB `Blob.slice` frames (`openRead(start, end)`)

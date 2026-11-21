@@ -171,7 +171,13 @@ flutter run -d windows
 
 # Run in Chrome (with Web Workers & cross-origin isolation)
 flutter run -d chrome
+
+# Build production Web release (256 MiB bounded shared WASM memory + COI Service Worker)
+./tool/build_web_wasm.sh
+flutter build web --release
 ```
+
+For production Web deployments, serve `build/web/` with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`, and front cross-origin `s3nomi` gateways with the hardened Nginx ([deploy/nginx/s3nomi.conf](deploy/nginx/s3nomi.conf)) or Caddy ([deploy/caddy/Caddyfile](deploy/caddy/Caddyfile)) reverse-proxy configurations so `ETag`, `Content-Range`, `x-amz-meta-datamap`, and `x-s3nomi-tenant-*` headers are exposed via `Access-Control-Expose-Headers`.
 
 ---
 

@@ -131,6 +131,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       widget.session.activeDesignSystem(osName: defaultTargetPlatform.name);
   bool get _isCupertino => _activeDesignSystem == AppDesignSystem.cupertino;
   bool get _isFluent => _activeDesignSystem == AppDesignSystem.fluent;
+  int get _effectiveMaxUploadWorkers =>
+      kIsWeb ? getEffectiveWebTransferWorkers() : _maxUploadWorkers;
 
   bool _doesFolderRowHaveFocus(String folder) {
     return (_folderScopeFocusNodes[folder]?.hasFocus ?? false) ||
@@ -964,45 +966,52 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                         final baseDirName = xfile.name.isNotEmpty
                             ? xfile.name
                             : localDirectoryLeafName(xfile.path, fallback: 'folder');
-                        final stagedDirPath =
-                            '/web_drop/${DateTime.now().microsecondsSinceEpoch}_$baseDirName';
-                        Future<void> stageDropDir(
+                        final dropFiles = <WebUploadFileSliceSource>[];
+                        final dropEmptyDirs = <String>[];
+                        Future<void> collectDroppedWebDir(
                           DropItemDirectory dirItem,
-                          String targetDir,
+                          String relPrefix,
                         ) async {
-                          createLocalDirectorySync(targetDir);
+                          if (dirItem.children.isEmpty && relPrefix.isNotEmpty) {
+                            dropEmptyDirs.add('$relPrefix/');
+                            return;
+                          }
                           for (final child in dirItem.children) {
                             final childName = child.name.isNotEmpty
                                 ? child.name
                                 : localDirectoryLeafName(child.path, fallback: 'item');
-                            final childPath = '$targetDir/$childName';
+                            final childRel =
+                                relPrefix.isEmpty ? childName : '$relPrefix/$childName';
                             if (child is DropItemDirectory) {
-                              await stageDropDir(child, childPath);
+                              await collectDroppedWebDir(child, childRel);
                             } else {
-                              final childBytes = await child.readAsBytes();
-                              try {
-                                writeLocalFileBytesSync(childPath, childBytes);
-                              } finally {
-                                childBytes.fillRange(0, childBytes.length, 0);
-                              }
+                              final len = await child.length();
+                              dropFiles.add(
+                                WebUploadFileSliceSource(
+                                  relPath: childRel,
+                                  sizeBytes: len,
+                                  getLength: () async => len,
+                                  openRead: child.openRead,
+                                ),
+                              );
                             }
                           }
                         }
 
-                        try {
-                          await stageDropDir(xfile, stagedDirPath);
-                          if (!_isSameBucketSession(initialBucket, initialBucketGen)) break;
-                          final result = await _uploadDirectoryRecursive(
-                            stagedDirPath,
-                            baseDirName,
-                            bucket: initialBucket,
-                            prefix: initialPrefix,
-                          );
-                          uploadedCount += result.uploadedCount;
-                          partialErrorCount += result.errorCount;
-                        } finally {
-                          deleteLocalDirectorySync(stagedDirPath);
-                        }
+                        await collectDroppedWebDir(xfile, '');
+                        if (!_isSameBucketSession(initialBucket, initialBucketGen)) break;
+                        final result = await _uploadWebSliceEntriesRecursive(
+                          picked: WebPickedDirectoryForUpload(
+                            folderName: baseDirName,
+                            files: dropFiles,
+                            emptyDirs: dropEmptyDirs,
+                          ),
+                          bucket: initialBucket,
+                          prefix: initialPrefix,
+                          emitCompletionSnackbars: false,
+                        );
+                        uploadedCount += result.uploadedCount;
+                        partialErrorCount += result.errorCount;
                       } else {
                         final targetKey = '$initialPrefix${xfile.name}';
                         if (localFileExistsSync(xfile.path)) {

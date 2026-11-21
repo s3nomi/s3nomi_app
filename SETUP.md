@@ -197,13 +197,20 @@ flutter run -d macos
 flutter run -d windows
 ```
 
-### Running on Web
-The web build relies on Web Workers and `SharedArrayBuffer` for zero-knowledge cryptographic processing:
+### Running & Deploying on Web
+The Web build relies on Web Workers and `SharedArrayBuffer` (`4096` pages / `256 MiB` bounded shared WebAssembly linear memory) for zero-knowledge 64 MiB Argon2id KDF and 8 MiB streaming AEAD transfers:
 ```bash
-flutter run -d chrome --web-renderer canvaskit
+# Development run in Chrome
+flutter run -d chrome
+
+# Production Web build (compiles 256 MiB-capped WASM + Flutter Web bundle)
+./tool/build_web_wasm.sh
+flutter build web --release
 ```
-> [!NOTE]
-> `web/mini-coi.js` automatically handles ServiceWorker cross-origin isolation (`Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`) required for `SharedArrayBuffer`.
+> [!IMPORTANT]
+> **Mandatory Production Web & Reverse-Proxy Headers:**
+> 1. **Web Host (`build/web/`):** Configure your HTTP server to emit `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`, and `Cross-Origin-Resource-Policy: same-origin` so `SharedArrayBuffer` activates on first load without requiring a Service Worker reload (`web/mini-coi.js` and `web/flutter_service_worker.js` provide unified fallback isolation and legacy Flutter cache cleanup on static hosts).
+> 2. **`s3nomi` Gateway Reverse Proxy:** When the Web client connects cross-origin to an `s3nomi` gateway, front `s3nomi` with [`deploy/nginx/s3nomi.conf`](deploy/nginx/s3nomi.conf) or [`deploy/caddy/Caddyfile`](deploy/caddy/Caddyfile) to handle `OPTIONS` preflights, emit `Cross-Origin-Resource-Policy: cross-origin`, and explicitly expose `ETag`, `Content-Range`, `Accept-Ranges`, `Content-Length`, `x-amz-request-id`, `x-amz-meta-datamap`, `x-amz-meta-batch-offset`, `x-amz-meta-file-length`, `x-s3nomi-tenant-id`, `x-s3nomi-tenant-used-bytes`, `x-s3nomi-tenant-quota-bytes`, `x-s3nomi-tenant-monthly-used-bytes`, and `x-s3nomi-tenant-monthly-quota-bytes` in `Access-Control-Expose-Headers` (note: browsers do not treat `x-s3nomi-*` as a prefix wildcard).
 
 ---
 

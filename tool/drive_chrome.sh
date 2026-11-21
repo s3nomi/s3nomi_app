@@ -56,10 +56,8 @@ trap cleanup EXIT INT TERM
 
 acquire_lock
 
-if [[ ! -f "web/pkg/rust_lib_s3nomi_app_bg.wasm" || ! -f "web/pkg/rust_lib_s3nomi_app.js" ]]; then
-  echo "Building release WebAssembly package in web/pkg/..."
-  flutter_rust_bridge_codegen build-web --release
-  rm -f web/pkg/.gitignore
+if [[ ! -f "web/pkg/rust_lib_s3nomi_app_bg.wasm" || ! -f "web/pkg/rust_lib_s3nomi_app.js" ]] || grep -Eq "maximum:[[:space:]]*16384[^0-9]" web/pkg/rust_lib_s3nomi_app.js; then
+  ./tool/build_web_wasm.sh
 fi
 
 all_web_test_ports_listening() {

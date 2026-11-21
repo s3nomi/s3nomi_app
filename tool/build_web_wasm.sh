@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Builds the release threaded WebAssembly bundle in `web/pkg/` with a bounded
+# 256 MiB (`4096` * 64 KiB pages = `268435456` bytes) shared linear memory ceiling
+# instead of FRB's default 1 GiB (`16384` pages), preventing mobile Safari / WebKit
+# shared-memory OOM crashes while comfortably accommodating 64 MiB Argon2id +
+# bounded 8 MiB streaming workers.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+cd "${REPO_ROOT}"
+
+# 256 MiB = 268,435,456 bytes = 4,096 WASM 64 KiB pages.
+MAX_WASM_MEMORY_BYTES=268435456
+MAX_WASM_MEMORY_PAGES=$((MAX_WASM_MEMORY_BYTES / 65536))
+
+WASM_RUSTFLAGS="-C target-feature=+atomics,+bulk-memory,+mutable-globals \
+-C link-args=--shared-memory \
+-C link-args=--max-memory=${MAX_WASM_MEMORY_BYTES} \
+-C link-args=--import-memory \
+-C link-args=--export=__heap_base \
+-C link-args=--export=__wasm_init_tls \
+-C link-args=--export=__tls_size \
+-C link-args=--export=__tls_align \
+-C link-args=--export=__tls_base"
+
+echo "Building release WebAssembly package in web/pkg/ (max shared memory: ${MAX_WASM_MEMORY_PAGES} pages / 256 MiB)..."
+flutter_rust_bridge_codegen build-web \
+  --release \
+  --wasm-pack-rustflags "${WASM_RUSTFLAGS}"
+
+rm -f web/pkg/.gitignore
+
+if ! grep -Eq "maximum:[[:space:]]*${MAX_WASM_MEMORY_PAGES}[^0-9]" web/pkg/rust_lib_s3nomi_app.js; then
+  echo "Error: web/pkg/rust_lib_s3nomi_app.js does not have expected shared WebAssembly.Memory maximum=${MAX_WASM_MEMORY_PAGES}." >&2
+  grep -n "WebAssembly.Memory" web/pkg/rust_lib_s3nomi_app.js >&2 || true
+  exit 1
+fi
+
+echo "Verified web/pkg/rust_lib_s3nomi_app.js shared WebAssembly.Memory maximum=${MAX_WASM_MEMORY_PAGES} pages (256 MiB)."

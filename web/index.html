@@ -7,42 +7,28 @@
 
     The path provided below has to start and end with a slash "/" in order for
     it to work correctly.
-
-    For more details:
-    * https://developer.mozilla.org/en-US/docs/Web/HTML/Element/base
-
-    This is a placeholder for base href that will be replaced by the value of
-    the `--base-href` argument provided to `flutter build`.
   -->
   <base href="$FLUTTER_BASE_HREF">
 
   <meta charset="UTF-8">
   <script src="mini-coi.js"></script>
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="description" content="A new Flutter project.">
+  <meta name="description" content="S3nomi Zero-Knowledge Decentralized Cloud Storage Client">
 
   <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
-  <meta name="apple-mobile-web-app-title" content="s3nomi_app">
+  <meta name="apple-mobile-web-app-title" content="S3nomi">
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
 
   <!-- Favicon -->
   <link rel="icon" type="image/svg+xml" href="favicon.svg"/>
   <link rel="icon" type="image/png" href="favicon.png"/>
 
-  <title>s3nomi_app</title>
+  <title>S3nomi</title>
   <link rel="manifest" href="manifest.json">
 </head>
 <body>
-  <!--
-    You can customize the "flutter_bootstrap.js" script.
-    This is useful to provide a custom configuration to the Flutter loader
-    or to give the user feedback during the initialization process.
-
-    For more details:
-    * https://docs.flutter.dev/platform-integration/web/initialization
-  -->
   <script>
     (function () {
       let booted = false;
@@ -54,14 +40,20 @@
         s.async = true;
         document.body.appendChild(s);
       }
-      if (
-        window.crossOriginIsolated ||
-        !navigator.serviceWorker ||
-        navigator.serviceWorker.controller != null
-      ) {
+
+      let coiReloadAttempted = false;
+      try {
+        coiReloadAttempted = sessionStorage.getItem('__s3nomi_coi_reloaded') === '1';
+      } catch (_) {}
+
+      // Boot immediately when Cross-Origin Isolation (`SharedArrayBuffer`) is active,
+      // when Service Workers are unavailable, or if a one-shot COI reload already ran.
+      // Do NOT boot prematurely merely because an older non-isolating Service Worker
+      // controller is still attached while `mini-coi.js` is activating and reloading.
+      if (window.crossOriginIsolated || !navigator.serviceWorker || coiReloadAttempted) {
         loadFlutterBootstrap();
       } else {
-        setTimeout(loadFlutterBootstrap, 1500);
+        setTimeout(loadFlutterBootstrap, 1800);
       }
     })();
   </script>

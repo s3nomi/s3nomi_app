@@ -44,15 +44,18 @@ Map<String, String> _defaultCredentials() => <String, String>{
 void _applyCorsHeaders(HttpRequest req) {
   final reqHeaders = req.headers.value('access-control-request-headers');
   final allowHeaders = (reqHeaders != null && reqHeaders.isNotEmpty)
-      ? '$reqHeaders, authorization, x-amz-date, x-amz-content-sha256, x-s3nomi-sync, x-amz-meta-sync, range, if-match, content-type'
-      : 'authorization, x-amz-date, x-amz-content-sha256, x-s3nomi-sync, x-amz-meta-sync, range, if-match, content-type, *';
+      ? '$reqHeaders, authorization, cache-control, pragma, x-amz-date, x-amz-content-sha256, x-amz-meta-x-amz-key, x-amz-meta-x-amz-key-v2, x-s3nomi-sync, x-amz-meta-sync, range, if-match, if-none-match, if-range, content-type'
+      : 'authorization, cache-control, pragma, x-amz-date, x-amz-content-sha256, x-amz-meta-x-amz-key, x-amz-meta-x-amz-key-v2, x-s3nomi-sync, x-amz-meta-sync, range, if-match, if-none-match, if-range, content-type';
   req.response.headers
     ..set('Access-Control-Allow-Origin', '*')
     ..set('Access-Control-Allow-Methods', 'GET, PUT, HEAD, DELETE, POST, OPTIONS')
     ..set('Access-Control-Allow-Headers', allowHeaders)
     ..set(
       'Access-Control-Expose-Headers',
-      'etag, content-range, accept-ranges, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, content-length, x-amz-request-id',
+      'etag, content-range, accept-ranges, content-length, x-amz-request-id, '
+      'x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, '
+      'x-s3nomi-tenant-id, x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, '
+      'x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes',
     )
     ..set('Cross-Origin-Resource-Policy', 'cross-origin');
 }
@@ -661,6 +664,15 @@ Future<HttpServer?> _startMockS3ServerOnPort(
         }
         req.response.headers.set('x-amz-meta-batch-offset', '0');
         req.response.headers.set('x-amz-meta-file-length', '${obj.size}');
+        final ifNoneMatch =
+            req.headers.value('if-none-match')?.trim().replaceAll('"', '');
+        if (ifNoneMatch != null &&
+            ifNoneMatch.isNotEmpty &&
+            (ifNoneMatch == '*' || ifNoneMatch == objEtag)) {
+          req.response.statusCode = 304;
+          await req.response.close();
+          return;
+        }
         final rangeHdr = req.headers.value('range');
         if (rangeHdr != null && rangeHdr.startsWith('bytes=') && obj.bytes.isNotEmpty) {
           final spec = rangeHdr.substring('bytes='.length);
@@ -668,20 +680,27 @@ Future<HttpServer?> _startMockS3ServerOnPort(
           if (dash > 0) {
             final start = int.tryParse(spec.substring(0, dash)) ?? 0;
             final endRaw = int.tryParse(spec.substring(dash + 1));
-            if (start < obj.bytes.length) {
-              final endIncl = ((endRaw ?? (obj.bytes.length - 1))
-                  .clamp(start, obj.bytes.length - 1));
-              final slice = obj.bytes.sublist(start, endIncl + 1);
-              req.response.statusCode = 206;
+            if (start >= obj.bytes.length) {
+              req.response.statusCode = 416;
               req.response.headers.set(
                 'content-range',
-                'bytes $start-$endIncl/${obj.bytes.length}',
+                'bytes */${obj.bytes.length}',
               );
-              req.response.contentLength = slice.length;
-              req.response.add(slice);
               await req.response.close();
               return;
             }
+            final endIncl = ((endRaw ?? (obj.bytes.length - 1))
+                .clamp(start, obj.bytes.length - 1));
+            final slice = obj.bytes.sublist(start, endIncl + 1);
+            req.response.statusCode = 206;
+            req.response.headers.set(
+              'content-range',
+              'bytes $start-$endIncl/${obj.bytes.length}',
+            );
+            req.response.contentLength = slice.length;
+            req.response.add(slice);
+            await req.response.close();
+            return;
           }
         }
         req.response.statusCode = 200;
