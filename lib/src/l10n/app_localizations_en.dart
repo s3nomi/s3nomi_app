@@ -245,7 +245,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get insecureEndpointWarning =>
-      'Remote cleartext HTTP endpoint detected. Use HTTPS in production to prevent credential exposure.';
+      'Remote cleartext HTTP endpoint blocked. Use HTTPS (or loopback http://127.0.0.1, http://[::1], or http://localhost) to protect credentials.';
+
+  @override
+  String get insecureEndpointRejectedError =>
+      'Connection blocked: Gateway endpoint is not secure (HTTPS or loopback required to prevent cleartext credential exposure).';
 
   @override
   String get tenantIdSemantic => 'Tenant identifier input';

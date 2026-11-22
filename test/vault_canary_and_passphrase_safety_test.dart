@@ -804,5 +804,124 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      '29.8, 29.47, 29.50: ConnectionView blocks cleartext non-loopback HTTP before any network I/O, avoids false warning on HTTPS inputs, and validates local server u16 port bounds at 2.0x text scale',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(375, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        int lanServerRequests = 0;
+        HttpServer? lanServer;
+        String insecureEndpoint = 'http://192.0.2.55:9120';
+        await tester.runAsync(() async {
+          try {
+            final interfaces = await NetworkInterface.list(
+              includeLoopback: false,
+              type: InternetAddressType.IPv4,
+            );
+            for (final iface in interfaces) {
+              for (final addr in iface.addresses) {
+                if (!addr.isLoopback && !addr.isLinkLocal) {
+                  lanServer = await HttpServer.bind(addr, 0);
+                  lanServer!.listen((req) async {
+                    lanServerRequests++;
+                    req.response.statusCode = 200;
+                    await req.response.close();
+                  });
+                  insecureEndpoint = 'http://${addr.address}:${lanServer!.port}';
+                  break;
+                }
+              }
+              if (lanServer != null) break;
+            }
+          } catch (_) {
+            // Headless sandbox without non-loopback interface falls back to TEST-NET-1 `http://192.0.2.55:9120`.
+          }
+        });
+        addTearDown(() async {
+          await lanServer?.close(force: true);
+        });
+
+        final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+        addTearDown(session.dispose);
+
+        await tester.pumpWidget(
+          MediaQuery(
+            data: const MediaQueryData(textScaler: TextScaler.linear(2.0)),
+            child: S3nomiApp(session: session),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        final epField = find.byKey(const Key('input_endpoint'));
+
+        // 1. 29.50: Partial `https://`, HTTPS URL with path, and whitespace must NOT show cleartext-HTTP warning
+        for (final nonCleartext in [
+          '   ',
+          'https://',
+          'https://vault.example.com/v1',
+          'https://169.254.169.254',
+          'http://127.0.0.1:8080',
+          'http://[::1]:8080',
+          'http://localhost:9120',
+        ]) {
+          await tester.enterText(epField, nonCleartext);
+          await tester.pumpAndSettleAsync();
+          expect(
+            find.byKey(const Key('insecure_endpoint_warning')),
+            findsNothing,
+            reason: 'Input "$nonCleartext" must not render cleartext remote HTTP warning',
+          );
+          expect(tester.takeException(), isNull);
+        }
+
+        // 2. Entering a remote cleartext `http://` endpoint renders `insecure_endpoint_warning` cleanly at 2.0x scale
+        await tester.enterText(epField, insecureEndpoint);
+        await tester.enterText(find.byKey(const Key('input_tenant')), 'lan-tenant');
+        await tester.enterText(find.byKey(const Key('input_bucket')), 'lan-bucket');
+        await tester.enterText(find.byKey(const Key('input_access_key')), 'AKIA_LAN_SECRET');
+        await tester.enterText(find.byKey(const Key('input_secret_key')), 'SK_LAN_NEVER_SEND_CLEARTEXT');
+        await tester.enterText(find.byKey(const Key('input_passphrase')), 'Strong-Vault-Pass!2026');
+        await tester.pumpAndSettleAsync();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(const Key('insecure_endpoint_warning')), findsOneWidget);
+        expect(find.textContaining('Remote cleartext HTTP endpoint blocked'), findsOneWidget);
+
+        // 3. Clicking Connect rejects pre-flight with ZERO network requests, stays on ConnectionView,
+        //    and keeps `session.isGatewaySessionActive() == false`!
+        final connectBtn = find.byKey(const Key('btn_connect'));
+        await tester.ensureVisible(connectBtn);
+        await tester.tap(connectBtn);
+        await tester.pumpAndSettleAsync();
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 80)));
+        await tester.pumpAndSettleAsync();
+
+        expect(tester.takeException(), isNull);
+        expect(lanServerRequests, equals(0), reason: 'Zero HTTP requests may be sent over cleartext LAN HTTP');
+        expect(find.byKey(const Key('view_connection')), findsOneWidget);
+        expect(find.byKey(const Key('status_banner')), findsOneWidget);
+        expect(
+          find.textContaining('Gateway endpoint is not secure (HTTPS or loopback required'),
+          findsOneWidget,
+        );
+        expect(session.isGatewaySessionActive(), isFalse);
+        expect(find.textContaining('Devnet Active'), findsNothing);
+
+        // 4. 29.50: Out-of-range port (`http://127.0.0.1:99999`) on `btn_start_local_server`
+        //    reports a clean error in `status_banner` instead of an uncaught FRB `u16` RangeError!
+        await tester.enterText(epField, 'http://127.0.0.1:99999');
+        await tester.pumpAndSettleAsync();
+        final startSrvBtn = find.byKey(const Key('btn_start_local_server'));
+        await tester.ensureVisible(startSrvBtn);
+        await tester.tap(startSrvBtn);
+        await tester.pumpAndSettleAsync();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(const Key('status_banner')), findsOneWidget);
+        expect(find.textContaining('Invalid port 99999'), findsOneWidget);
+      },
+    );
   });
 }

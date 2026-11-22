@@ -548,9 +548,7 @@ impl S3nomiSessionInner {
             return Err("Not connected to an S3nomi gateway".to_string());
         }
         if !is_endpoint_secure(&self.config.endpoint) {
-            return Err(
-                "Gateway endpoint is not secure (HTTPS or loopback required)".to_string(),
-            );
+            return Err(INSECURE_ENDPOINT_ERROR.to_string());
         }
         Ok(self.clone_http_client())
     }
@@ -584,7 +582,7 @@ impl S3nomiSession {
             Vec::new()
         };
 
-        let initially_ready = !config.endpoint.trim().is_empty()
+        let initially_ready = is_endpoint_secure(&config.endpoint)
             && !config.access_key.trim().is_empty()
             && !config.secret_key.trim().is_empty()
             && !config.passphrase.trim().is_empty();
@@ -646,8 +644,9 @@ impl S3nomiSession {
         {
             let mut inner = session.write_inner();
             inner.is_worker_session = true;
-            inner.gateway_session_active =
-                inner.http_client.is_configured() && inner.has_vault_key_configured();
+            inner.gateway_session_active = is_endpoint_secure(&inner.config.endpoint)
+                && inner.http_client.is_configured()
+                && inner.has_vault_key_configured();
         }
         derived_key.zeroize();
         session
@@ -678,11 +677,12 @@ impl S3nomiSession {
         derived_key.zeroize();
     }
 
-    /// Returns whether the gateway session is currently active and unlocked (`29.30`).
+    /// Returns whether the gateway session is currently active and unlocked (`29.30`, `29.49`).
     #[flutter_rust_bridge::frb(sync)]
     pub fn is_gateway_session_active(&self) -> bool {
         let inner = self.read_inner();
         inner.gateway_session_active
+            && is_endpoint_secure(&inner.config.endpoint)
             && inner.http_client.is_configured()
             && inner.has_vault_key_configured()
     }
@@ -692,8 +692,10 @@ impl S3nomiSession {
     #[flutter_rust_bridge::frb(sync)]
     pub fn set_gateway_session_active(&self, active: bool) {
         let mut inner = self.write_inner();
-        inner.gateway_session_active =
-            active && inner.http_client.is_configured() && inner.has_vault_key_configured();
+        inner.gateway_session_active = active
+            && is_endpoint_secure(&inner.config.endpoint)
+            && inner.http_client.is_configured()
+            && inner.has_vault_key_configured();
     }
 
     /// Exports the cached 256-bit Argon2id vault key as a 64-character lowercase hex string
@@ -1117,11 +1119,20 @@ impl S3nomiSession {
         Ok(BucketVaultStatus::UninitializedEmptyVault)
     }
 
-    /// Pre-flight check for `ConnectionView` (`29.5`): authenticates S3 credentials (`ListBuckets`),
-    /// checks bucket access, derives the Argon2id master key, and probes whether the target bucket
-    /// already contains a verified vault canary / encrypted object (`VerifiedExistingVault`) or is a
-    /// brand-new vault requiring double-entry passphrase confirmation (`UninitializedEmptyVault`).
+    /// Pre-flight check for `ConnectionView` (`29.5`, `29.8`, `29.47`): enforces secure transport
+    /// (`HTTPS` or loopback), authenticates S3 credentials (`ListBuckets`), checks bucket access,
+    /// derives the Argon2id master key, and probes whether the target bucket already contains a
+    /// verified vault canary / encrypted object (`VerifiedExistingVault`) or is a brand-new vault
+    /// requiring double-entry passphrase confirmation (`UninitializedEmptyVault`).
     pub fn probe_bucket_vault_status(&self) -> Result<BucketVaultStatus, String> {
+        let res = self.probe_bucket_vault_status_impl();
+        if res.is_err() {
+            self.write_inner().gateway_session_active = false;
+        }
+        res
+    }
+
+    fn probe_bucket_vault_status_impl(&self) -> Result<BucketVaultStatus, String> {
         let (endpoint, bucket, tenant, http_client, has_vault_key) = {
             let inner = self.read_inner();
             (
@@ -1133,7 +1144,7 @@ impl S3nomiSession {
             )
         };
 
-        validate_endpoint(&endpoint)?;
+        ensure_endpoint_secure_transport(&endpoint)?;
         if !tenant.trim().is_empty() {
             validate_tenant_name(tenant.trim())?;
         }
@@ -1153,16 +1164,10 @@ impl S3nomiSession {
         }
 
         let (remote_buckets, quota_hdrs) = http_client.list_buckets_with_quota()?;
-        let effective_tenant = match S3nomiSessionInner::resolve_and_verify_gateway_tenant(
+        let effective_tenant = S3nomiSessionInner::resolve_and_verify_gateway_tenant(
             &tenant,
             quota_hdrs.tenant_id.as_deref(),
-        ) {
-            Ok(tid) => tid,
-            Err(err) => {
-                self.write_inner().gateway_session_active = false;
-                return Err(err);
-            }
-        };
+        )?;
 
         let target_bucket = if !bucket.is_empty() {
             bucket
@@ -1249,6 +1254,7 @@ impl S3nomiSession {
         let result = self.verify_and_connect_impl();
         let mut inner = self.write_inner();
         inner.gateway_session_active = result.is_ok()
+            && is_endpoint_secure(&inner.config.endpoint)
             && inner.http_client.is_configured()
             && inner.has_vault_key_configured();
         result
@@ -1267,7 +1273,7 @@ impl S3nomiSession {
             )
         };
 
-        validate_endpoint(&endpoint)?;
+        ensure_endpoint_secure_transport(&endpoint)?;
         if !tenant.trim().is_empty() {
             validate_tenant_name(tenant.trim())?;
         }
@@ -1609,10 +1615,11 @@ impl S3nomiSession {
         inner.config = config;
         if context_changed
             || secret_key_changed
+            || !is_endpoint_secure(&inner.config.endpoint)
             || !inner.http_client.is_configured()
             || !inner.has_vault_key_configured()
         {
-            inner.gateway_session_active = !inner.config.endpoint.trim().is_empty()
+            inner.gateway_session_active = is_endpoint_secure(&inner.config.endpoint)
                 && inner.http_client.is_configured()
                 && inner.has_vault_key_configured()
                 && !context_changed

@@ -10016,8 +10016,8 @@ s3nomi_tenant_used_bytes{tenant_id=\"beta\"} 200\n";
         use std::sync::{Arc, Mutex};
         use crate::s3_utils::VAULT_CANARY_OBJECT_KEY;
 
-        let store: Arc<Mutex<BTreeMap<String, BTreeMap<String, Vec<u8>>>>> =
-            Arc::new(Mutex::new(BTreeMap::new()));
+        type BucketStoreMap = BTreeMap<String, BTreeMap<String, Vec<u8>>>;
+        let store: Arc<Mutex<BucketStoreMap>> = Arc::new(Mutex::new(BTreeMap::new()));
         store
             .lock()
             .unwrap()
@@ -10767,6 +10767,228 @@ s3nomi_tenant_used_bytes{tenant_id=\"beta\"} 200\n";
         assert!(
             dl_stream_err.contains("Vault tenant mismatch"),
             "begin_streaming_download must diagnose Vault tenant mismatch, got: {dl_stream_err}"
+        );
+    }
+
+    #[test]
+    fn test_insecure_endpoint_blocked_across_connect_probe_session_and_uploads_29_8() {
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+        use std::sync::Arc;
+
+        // 1. ConnectionConfig::is_valid rejects cleartext non-loopback HTTP while accepting HTTPS & loopback (29.49)
+        let mut cfg = ConnectionConfig {
+            endpoint: "http://192.168.1.50:9120".into(),
+            tenant: "dev-tenant".into(),
+            bucket: "dev-bucket".into(),
+            access_key: "AKIA_TEST".into(),
+            secret_key: "SECRET_TEST_KEY".into(),
+            passphrase: "UnitVaultPassphrase!2026".into(),
+        };
+        assert!(validate_endpoint(&cfg.endpoint).is_ok());
+        assert!(!is_endpoint_secure(&cfg.endpoint));
+        assert!(
+            !cfg.is_valid(),
+            "ConnectionConfig::is_valid must reject cleartext non-loopback HTTP endpoints"
+        );
+
+        cfg.endpoint = "http://s3nomi.internal:8080".into();
+        assert!(!cfg.is_valid());
+
+        for secure_ep in [
+            "https://s3nomi.internal:8443",
+            "http://127.0.0.1:8080",
+            "http://[::1]:8080",
+            "http://localhost:9120",
+        ] {
+            cfg.endpoint = secure_ep.into();
+            assert!(
+                cfg.is_valid(),
+                "ConnectionConfig::is_valid must accept secure/loopback endpoint {secure_ep}"
+            );
+        }
+
+        // 2. Active-session guards (`new`, `with_derived_key`, `set_gateway_session_active`, `update_config`)
+        //    never report `is_gateway_session_active() == true` for insecure or SSRF endpoints (29.49)
+        for bad_ep in [
+            "http://192.168.1.50:9120",
+            "http://s3nomi.internal:8080",
+            "http://169.254.169.254",
+        ] {
+            let s_new = S3nomiSession::new(ConnectionConfig {
+                endpoint: bad_ep.into(),
+                tenant: "dev-tenant".into(),
+                bucket: "dev-bucket".into(),
+                access_key: "AKIA_TEST".into(),
+                secret_key: "SECRET_TEST_KEY".into(),
+                passphrase: "UnitVaultPassphrase!2026".into(),
+            });
+            assert!(
+                !s_new.is_gateway_session_active(),
+                "S3nomiSession::new must not mark {bad_ep} active"
+            );
+            s_new.set_gateway_session_active(true);
+            assert!(
+                !s_new.is_gateway_session_active(),
+                "set_gateway_session_active(true) must remain false on {bad_ep}"
+            );
+
+            let s_worker = S3nomiSession::with_derived_key(
+                ConnectionConfig {
+                    endpoint: bad_ep.into(),
+                    tenant: "dev-tenant".into(),
+                    bucket: "dev-bucket".into(),
+                    access_key: "AKIA_TEST".into(),
+                    secret_key: "SECRET_TEST_KEY".into(),
+                    passphrase: String::new(),
+                },
+                [0x42u8; 32],
+            );
+            assert!(
+                !s_worker.is_gateway_session_active(),
+                "S3nomiSession::with_derived_key must not mark {bad_ep} active"
+            );
+        }
+
+        // 3. Live non-loopback TCP listener proof (when host has a non-loopback interface IP) + LAN URL:
+        //    ZERO TCP packets / SigV4 headers / metrics tokens are ever transmitted over cleartext HTTP!
+        let accepted_connections = Arc::new(AtomicUsize::new(0));
+        let mut live_lan_listener: Option<(String, std::net::TcpListener)> = None;
+        if let Ok(udp) = std::net::UdpSocket::bind("0.0.0.0:0") {
+            if udp.connect("198.51.100.1:80").is_ok() {
+                if let Ok(local_addr) = udp.local_addr() {
+                    let ip = local_addr.ip();
+                    if !ip.is_loopback() && !ip.is_unspecified() {
+                        if let Ok(listener) = std::net::TcpListener::bind((ip, 0)) {
+                            let port = listener.local_addr().unwrap().port();
+                            let _ = listener.set_nonblocking(true);
+                            let ep = match ip {
+                                std::net::IpAddr::V4(v4) => format!("http://{v4}:{port}"),
+                                std::net::IpAddr::V6(v6) => format!("http://[{v6}]:{port}"),
+                            };
+                            live_lan_listener = Some((ep, listener));
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut test_endpoints = vec![
+            "http://192.0.2.50:9120".to_string(),
+            "http://s3nomi.internal:8080".to_string(),
+        ];
+        if let Some((ref lan_ep, _)) = live_lan_listener {
+            test_endpoints.insert(0, lan_ep.clone());
+        }
+
+        let tmp_upload_path = std::env::temp_dir().join(format!(
+            "s3nomi_insecure_ep_guard_{}.bin",
+            std::process::id()
+        ));
+        std::fs::write(&tmp_upload_path, b"confidential-zero-knowledge-bytes").unwrap();
+
+        for insecure_ep in &test_endpoints {
+            let session = S3nomiSession::new(ConnectionConfig {
+                endpoint: insecure_ep.clone(),
+                tenant: "dev-tenant".into(),
+                bucket: "dev-bucket".into(),
+                access_key: "AKIA_SENSITIVE_KEY".into(),
+                secret_key: "SECRET_SENSITIVE_KEY_NEVER_SEND_CLEARTEXT".into(),
+                passphrase: "UnitVaultPassphrase!2026".into(),
+            });
+            session.set_metrics_token(Some("super-secret-metrics-bearer-token".into()));
+
+            let probe_err = session
+                .probe_bucket_vault_status()
+                .expect_err("probe_bucket_vault_status must reject cleartext remote HTTP");
+            assert_eq!(
+                probe_err,
+                "Gateway endpoint is not secure (HTTPS or loopback required)"
+            );
+            assert!(!session.is_gateway_session_active());
+
+            let conn_err = session
+                .verify_and_connect()
+                .expect_err("verify_and_connect must reject cleartext remote HTTP");
+            assert_eq!(
+                conn_err,
+                "Gateway endpoint is not secure (HTTPS or loopback required)"
+            );
+            assert!(!session.is_gateway_session_active());
+
+            // 29.51: Upload entry points must fail fast via `require_http_client()` BEFORE
+            // running 64 MiB Argon2id (`!session.is_derived_key_cached()`)!
+            assert!(!session.is_derived_key_cached());
+            assert_eq!(
+                session
+                    .upload_object_mode("doc.bin".into(), vec![1, 2, 3, 4], false)
+                    .unwrap_err(),
+                "Gateway endpoint is not secure (HTTPS or loopback required)"
+            );
+            assert!(!session.is_derived_key_cached());
+
+            let unenc_payload = crate::api::payload::S3nomiPayload::new(vec![5, 6, 7, 8]);
+            assert_eq!(
+                session
+                    .upload_payload_mode("doc2.bin".into(), &unenc_payload, false)
+                    .unwrap_err(),
+                "Gateway endpoint is not secure (HTTPS or loopback required)"
+            );
+            assert!(!session.is_derived_key_cached());
+
+            assert_eq!(
+                session
+                    .upload_file_from_path_mode(
+                        "doc3.bin".into(),
+                        tmp_upload_path.to_string_lossy().to_string(),
+                        false,
+                    )
+                    .unwrap_err(),
+                "Gateway endpoint is not secure (HTTPS or loopback required)"
+            );
+            assert!(!session.is_derived_key_cached());
+
+            let stream_up_err = match session.begin_streaming_upload("doc4.bin".into(), 1024, false, None) {
+                Ok(_) => panic!("begin_streaming_upload must reject insecure HTTP"),
+                Err(e) => e,
+            };
+            assert_eq!(
+                stream_up_err,
+                "Gateway endpoint is not secure (HTTPS or loopback required)"
+            );
+            assert!(
+                !session.is_derived_key_cached(),
+                "Upload guards must reject insecure endpoints before 64 MiB Argon2id key derivation"
+            );
+        }
+
+        let _ = std::fs::remove_file(&tmp_upload_path);
+
+        if let Some((ref lan_ep, ref listener)) = live_lan_listener {
+            if listener.accept().is_ok() {
+                accepted_connections.fetch_add(1, AtomicOrdering::SeqCst);
+            }
+            assert_eq!(
+                accepted_connections.load(AtomicOrdering::SeqCst),
+                0,
+                "Zero TCP connections may be opened to cleartext non-loopback endpoint {lan_ep}"
+            );
+        }
+
+        // 4. 29.47: probe_bucket_vault_status clears stale `gateway_session_active` on pre-flight error
+        let active_loopback = S3nomiSession::new(ConnectionConfig {
+            endpoint: "http://127.0.0.1:8080".into(),
+            tenant: "dev-tenant".into(),
+            bucket: "dev-bucket".into(),
+            access_key: "AKIA_TEST".into(),
+            secret_key: "SECRET_TEST".into(),
+            passphrase: "UnitVaultPassphrase!2026".into(),
+        });
+        assert!(active_loopback.is_gateway_session_active());
+        active_loopback.write_inner().config.bucket = "../invalid".into();
+        assert!(active_loopback.probe_bucket_vault_status().is_err());
+        assert!(
+            !active_loopback.is_gateway_session_active(),
+            "Failed probe_bucket_vault_status must clear gateway_session_active"
         );
     }
 

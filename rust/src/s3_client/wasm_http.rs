@@ -326,6 +326,15 @@ impl RequestBuilder {
         let status = reqwest::StatusCode::from_u16(status_code)
             .unwrap_or(reqwest::StatusCode::INTERNAL_SERVER_ERROR);
 
+        let response_url = js_sys::Reflect::get(&xhr, &JsValue::from_str("responseURL"))
+            .ok()
+            .and_then(|v| v.as_string());
+        if let Err(redirect_err) =
+            super::validate_xhr_response_url(&self.url, response_url.as_deref())
+        {
+            return Err(HttpError::request(redirect_err));
+        }
+
         let mut resp_headers = HeaderMap::new();
         if let Ok(get_all_fn_val) =
             js_sys::Reflect::get(&xhr, &JsValue::from_str("getAllResponseHeaders"))

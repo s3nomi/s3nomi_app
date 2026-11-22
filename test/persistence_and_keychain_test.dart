@@ -118,6 +118,27 @@ void main() {
       expect(s3.getConfig().bucket, isEmpty);
       // Cross-endpoint/cross-tenant vault key must NOT be imported when endpoint/tenant changed!
       expect(s3.hasVaultKey(), isFalse);
+
+      // 29.49: Tamper SharedPreferences & Keychain with cleartext non-loopback HTTP endpoint ->
+      // rejected on restore (falls back to loopback default and scrubs insecure keychain secrets)
+      await rawPrefs.setString(
+        AppPersistenceService.prefKeyEndpoint,
+        'http://192.168.1.50:9120',
+      );
+      await keychain.writeSecret(
+        AppPersistenceService.keychainAccountS3Credentials,
+        '{"endpoint":"http://192.168.1.50:9120","accessKey":"AKIA_LEAK","secretKey":"SK_LEAK"}',
+      );
+      final s4 = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      addTearDown(s4.dispose);
+      await service.restoreIntoSession(s4);
+      expect(s4.getConfig().endpoint, equals(ConnectionConfig.defaultConfig().endpoint));
+      expect(s4.getConfig().accessKey, isEmpty);
+      expect(s4.getConfig().secretKey, isEmpty);
+      expect(
+        keychain.debugSecrets.containsKey(AppPersistenceService.keychainAccountS3Credentials),
+        isFalse,
+      );
     });
 
     test('Web mode strictly forbids secret persistence even when remember flags are passed (29.4)', () async {

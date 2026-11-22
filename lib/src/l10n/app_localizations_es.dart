@@ -249,7 +249,11 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get insecureEndpointWarning =>
-      'Se detectó un endpoint HTTP remoto sin cifrar. Use HTTPS en producción para evitar la exposición de credenciales.';
+      'Endpoint HTTP remoto sin cifrar bloqueado. Use HTTPS (o loopback http://127.0.0.1, http://[::1] o http://localhost) para proteger las credenciales.';
+
+  @override
+  String get insecureEndpointRejectedError =>
+      'Conexión bloqueada: El endpoint de la pasarela no es seguro (se requiere HTTPS o loopback para evitar la exposición de credenciales sin cifrar).';
 
   @override
   String get tenantIdSemantic => 'Entrada de identificador de inquilino';

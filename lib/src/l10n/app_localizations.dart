@@ -457,8 +457,14 @@ abstract class AppLocalizations {
   /// No description provided for @insecureEndpointWarning.
   ///
   /// In en, this message translates to:
-  /// **'Remote cleartext HTTP endpoint detected. Use HTTPS in production to prevent credential exposure.'**
+  /// **'Remote cleartext HTTP endpoint blocked. Use HTTPS (or loopback http://127.0.0.1, http://[::1], or http://localhost) to protect credentials.'**
   String get insecureEndpointWarning;
+
+  /// No description provided for @insecureEndpointRejectedError.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection blocked: Gateway endpoint is not secure (HTTPS or loopback required to prevent cleartext credential exposure).'**
+  String get insecureEndpointRejectedError;
 
   /// No description provided for @tenantIdSemantic.
   ///

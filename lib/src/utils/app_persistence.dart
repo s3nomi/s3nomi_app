@@ -343,6 +343,9 @@ class AppPersistenceService {
     final candidate = raw.trim();
     try {
       validateEndpoint(endpoint: candidate);
+      if (!isEndpointSecure(endpoint: candidate)) {
+        return fallback;
+      }
       return candidate;
     } catch (_) {
       return fallback;
@@ -456,11 +459,15 @@ class AppPersistenceService {
             final savedEndpoint = _normalizeEndpointKey('${decoded['endpoint'] ?? ''}');
             final ak = '${decoded['accessKey'] ?? ''}'.trim();
             final sk = '${decoded['secretKey'] ?? ''}'.trim();
-            if (savedEndpoint == _normalizeEndpointKey(snap.endpoint) &&
+            if (isEndpointSecure(endpoint: savedEndpoint) &&
+                savedEndpoint == _normalizeEndpointKey(snap.endpoint) &&
                 ak.isNotEmpty &&
                 sk.isNotEmpty) {
               restoredAccessKey = ak;
               restoredSecretKey = sk;
+            } else if (!isEndpointSecure(endpoint: savedEndpoint)) {
+              await _keychain.deleteSecret(keychainAccountS3Credentials);
+              await _keychain.deleteSecret(keychainAccountVaultDerivedKey);
             }
           }
         } catch (_) {
@@ -573,6 +580,7 @@ class AppPersistenceService {
     if (!keychainOk) return;
 
     if (effCreds &&
+        isEndpointSecure(endpoint: cfg.endpoint) &&
         cfg.accessKey.trim().isNotEmpty &&
         cfg.secretKey.trim().isNotEmpty) {
       final credsJson = jsonEncode(<String, String>{

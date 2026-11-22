@@ -2084,5 +2084,112 @@ fn test_wasm_cors_expose_headers_diagnostics_and_cross_origin_detection() {
     );
 }
 
+#[test]
+fn test_s3_client_blocks_cleartext_remote_http_and_forbids_3xx_redirects_29_48() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    // 1. Defense-in-depth: direct S3HttpClient network calls reject remote cleartext HTTP & SSRF
+    for bad_ep in ["http://192.0.2.99:9120", "http://169.254.169.254"] {
+        let cli = S3HttpClient::new(bad_ep.into(), "ak".into(), "sk".into());
+        assert!(cli.list_buckets_with_quota().is_err());
+        assert!(cli.fetch_metrics(Some("secret-bearer")).is_err());
+        assert!(cli
+            .put_object_advanced("b", "k", bytes::Bytes::from_static(b"x"), false)
+            .is_err());
+        assert!(cli.get_object("b", "k").is_err());
+        assert!(cli.abort_multipart_upload("b", "k", "uid-1").is_err());
+    }
+
+    // 2. Native reqwest client disables automatic 3xx redirect following (`Policy::none()`)
+    let target_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let target_port = target_listener.local_addr().unwrap().port();
+    let _ = target_listener.set_nonblocking(true);
+    let target_hits = Arc::new(AtomicUsize::new(0));
+
+    let redir_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let redir_port = redir_listener.local_addr().unwrap().port();
+    let target_loc = format!("http://127.0.0.1:{target_port}/redirected-target");
+    let redir_handle = std::thread::spawn(move || {
+        // Serve 2 redirect responses: one for ListBuckets (307 -> target_loc) and one for /metrics (302 -> SSRF IP)
+        for loc in [target_loc.as_str(), "http://169.254.169.254/latest/meta-data/"] {
+            if let Ok((mut stream, _)) = redir_listener.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let resp = format!(
+                    "HTTP/1.1 307 Temporary Redirect\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        }
+    });
+
+    let redir_cli = S3HttpClient::new(format!("http://127.0.0.1:{redir_port}"), "ak".into(), "sk".into());
+    let lb_err = redir_cli
+        .list_buckets_with_quota()
+        .expect_err("307 redirect on ListBuckets must not be followed");
+    assert!(
+        lb_err.contains("307"),
+        "expected unfollowed 307 status error, got: {lb_err}"
+    );
+    let (metrics_status, _) = redir_cli
+        .fetch_metrics(Some("secret-metrics-token"))
+        .expect("fetch_metrics returns raw 307 status without following SSRF redirect");
+    assert_eq!(metrics_status, 307);
+
+    redir_handle.join().unwrap();
+    if target_listener.accept().is_ok() {
+        target_hits.fetch_add(1, Ordering::SeqCst);
+    }
+    assert_eq!(
+        target_hits.load(Ordering::SeqCst),
+        0,
+        "S3HttpClient must never follow 3xx Location redirects"
+    );
+
+    // 3. wasm32 XHR `responseURL` validation rejects cross-origin, HTTPS-downgrade, and SSRF redirects
+    assert!(validate_xhr_response_url("https://vault.example.com/b/k", None).is_ok());
+    assert!(validate_xhr_response_url("https://vault.example.com/b/k", Some("")).is_ok());
+    assert!(validate_xhr_response_url(
+        "https://vault.example.com/b/k",
+        Some("https://vault.example.com/b/k")
+    )
+    .is_ok());
+    assert!(validate_xhr_response_url(
+        "http://127.0.0.1:8080/b/k",
+        Some("http://127.0.0.1:8080/b/k")
+    )
+    .is_ok());
+    // HTTPS -> HTTP downgrade on same hostname must fail
+    assert!(validate_xhr_response_url(
+        "https://vault.example.com/b/k",
+        Some("http://vault.example.com/b/k")
+    )
+    .unwrap_err()
+    .contains("different origin"));
+    // Cross-host redirect must fail
+    assert!(validate_xhr_response_url(
+        "https://vault.example.com/b/k",
+        Some("https://evil.example.com/b/k")
+    )
+    .unwrap_err()
+    .contains("different origin"));
+    // SSRF target must fail
+    assert!(validate_xhr_response_url(
+        "http://127.0.0.1:8080/b/k",
+        Some("http://169.254.169.254/latest/meta-data/")
+    )
+    .is_err());
+    // Malformed responseURL must fail
+    assert!(validate_xhr_response_url(
+        "https://vault.example.com/b/k",
+        Some("not a valid url")
+    )
+    .is_err());
+}
+
 
 

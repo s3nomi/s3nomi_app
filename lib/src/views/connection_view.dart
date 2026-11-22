@@ -202,6 +202,13 @@ class _ConnectionViewState extends State<ConnectionView> {
     try {
       final endpointStr = _endpointCtrl.text.trim();
       final parsedUri = Uri.tryParse(endpointStr);
+      if (parsedUri != null &&
+          parsedUri.hasPort &&
+          (parsedUri.port < 1 || parsedUri.port > 65535)) {
+        throw StateError(
+          'Invalid port ${parsedUri.port}: Port must be between 1 and 65535',
+        );
+      }
       final port = parsedUri != null && parsedUri.hasPort ? parsedUri.port : 8080;
       final tenant = _tenantCtrl.text.trim().isNotEmpty
           ? _tenantCtrl.text.trim()
@@ -295,6 +302,17 @@ class _ConnectionViewState extends State<ConnectionView> {
     return cfg;
   }
 
+  static bool _isCleartextRemoteHttpEndpoint(String rawEndpoint) {
+    final trimmed = rawEndpoint.trim();
+    if (trimmed.isEmpty) return false;
+    try {
+      validateEndpoint(endpoint: trimmed);
+      return !isEndpointSecure(endpoint: trimmed);
+    } catch (_) {
+      return false;
+    }
+  }
+
   static String _cleanBridgeError(Object e) {
     var raw = e.toString().trim();
     if (raw.startsWith('AnyhowException(') && raw.endsWith(')')) {
@@ -319,6 +337,19 @@ class _ConnectionViewState extends State<ConnectionView> {
       validateEndpoint(endpoint: cfg.endpoint);
     } catch (e) {
       final err = l10n.invalidEndpointConfig(_cleanBridgeError(e));
+      setState(() {
+        _isConnecting = false;
+        _isSuccess = false;
+        _statusMessage = err;
+      });
+      if (mounted) {
+        AppAccessibility.announce(context, err);
+      }
+      return;
+    }
+
+    if (!isEndpointSecure(endpoint: cfg.endpoint)) {
+      final err = l10n.insecureEndpointRejectedError;
       setState(() {
         _isConnecting = false;
         _isSuccess = false;
@@ -686,31 +717,34 @@ class _ConnectionViewState extends State<ConnectionView> {
                   ),
                 ),
               ),
-              if (!isEndpointSecure(endpoint: _endpointCtrl.text) && _endpointCtrl.text.isNotEmpty) ...[
+              if (_isCleartextRemoteHttpEndpoint(_endpointCtrl.text)) ...[
                 const SizedBox(height: 8),
                 Builder(
                   builder: (warnCtx) {
                     final isDark = Theme.of(warnCtx).brightness == Brightness.dark;
-                    final warnFg = isDark ? Colors.amber.shade200 : Colors.amber.shade900;
-                    return Container(
-                      key: const Key('insecure_endpoint_warning'),
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: Colors.amber.withAlpha(25),
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: warnFg),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(Icons.warning_amber_rounded, color: warnFg, size: 20),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              l10n.insecureEndpointWarning,
-                              style: TextStyle(fontSize: 12, color: warnFg, fontWeight: FontWeight.w500),
+                    final warnFg = isDark ? Colors.redAccent.shade100 : Colors.red.shade900;
+                    return Semantics(
+                      liveRegion: true,
+                      child: Container(
+                        key: const Key('insecure_endpoint_warning'),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: Colors.red.withAlpha(25),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: warnFg),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(Icons.gpp_bad_outlined, color: warnFg, size: 20),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                l10n.insecureEndpointWarning,
+                                style: TextStyle(fontSize: 12, color: warnFg, fontWeight: FontWeight.w600),
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     );
                   },

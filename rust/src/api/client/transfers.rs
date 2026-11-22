@@ -90,7 +90,7 @@ where
         return Err("Not connected to an S3nomi gateway".to_string());
     }
     if !is_endpoint_secure(&source.endpoint) {
-        return Err("Gateway endpoint is not secure (HTTPS or loopback required)".to_string());
+        return Err(INSECURE_ENDPOINT_ERROR.to_string());
     }
     let bucket = source.bucket.trim();
     if bucket.is_empty() {
@@ -690,10 +690,22 @@ impl S3nomiSession {
         let clean_key = validate_and_normalize_object_key(&key)?;
         Self::reject_reserved_canary_key(&clean_key)?;
         let encrypted_bytes = if clean_key.ends_with('/') {
+            let _ = self.read_inner().require_http_client()?;
             bytes::Bytes::new()
         } else if payload.is_envelope_encrypted() {
+            let _ = self.read_inner().require_http_client()?;
             bytes::Bytes::copy_from_slice(payload.get_data())
         } else {
+            {
+                let inner = self.read_inner();
+                if !inner.has_vault_key_configured() {
+                    return Err(
+                        "Vault passphrase is required for zero-knowledge encryption/decryption"
+                            .to_string(),
+                    );
+                }
+                let _ = inner.require_http_client()?;
+            }
             let derived_key = Zeroizing::new(self.derive_vault_key()?);
             payload.to_envelope_bytes_with_key(*derived_key)?
         };
@@ -741,8 +753,20 @@ impl S3nomiSession {
         let clean_key = validate_and_normalize_object_key(&key)?;
         Self::reject_reserved_canary_key(&clean_key)?;
         if clean_key.ends_with('/') {
+            let _ = self.read_inner().require_http_client()?;
             let _ = crate::api::payload::S3nomiPayload::from_file(&file_path)?;
             return self.upload_payload_internal(clean_key, bytes::Bytes::new(), is_sync, bucket);
+        }
+
+        {
+            let inner = self.read_inner();
+            if !inner.has_vault_key_configured() {
+                return Err(
+                    "Vault passphrase is required for zero-knowledge encryption/decryption"
+                        .to_string(),
+                );
+            }
+            let _ = inner.require_http_client()?;
         }
 
         #[cfg(target_arch = "wasm32")]
@@ -914,9 +938,14 @@ impl S3nomiSession {
             ));
         }
 
-        let derived_key = Zeroizing::new(self.derive_vault_key()?);
         let (http_client, target_bucket) = {
             let inner = self.read_inner();
+            if !inner.has_vault_key_configured() {
+                return Err(
+                    "Vault passphrase is required for zero-knowledge encryption/decryption"
+                        .to_string(),
+                );
+            }
             let http_client = inner.require_http_client()?;
             let target_bucket = inner.resolve_target_bucket(bucket);
             if !target_bucket.is_empty() {
@@ -924,6 +953,7 @@ impl S3nomiSession {
             }
             (http_client, target_bucket)
         };
+        let derived_key = Zeroizing::new(self.derive_vault_key()?);
         self.ensure_bucket_vault_verified_for_write(&target_bucket)?;
 
         let encryptor = StreamEncryptorV3::new(*derived_key, DEFAULT_STREAM_CHUNK_SHIFT)?;
@@ -1316,8 +1346,19 @@ impl S3nomiSession {
         let clean_key = validate_and_normalize_object_key(&key)?;
         Self::reject_reserved_canary_key(&clean_key)?;
         let encrypted_bytes = if clean_key.ends_with('/') {
+            let _ = self.read_inner().require_http_client()?;
             bytes::Bytes::new()
         } else {
+            {
+                let inner = self.read_inner();
+                if !inner.has_vault_key_configured() {
+                    return Err(
+                        "Vault passphrase is required for zero-knowledge encryption/decryption"
+                            .to_string(),
+                    );
+                }
+                let _ = inner.require_http_client()?;
+            }
             let derived_key = Zeroizing::new(self.derive_vault_key()?);
             payload.into_envelope_bytes_with_key(*derived_key)?
         };

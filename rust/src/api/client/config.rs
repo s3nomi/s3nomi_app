@@ -205,6 +205,17 @@ pub(super) fn parse_and_validate_endpoint(endpoint: &str) -> Result<url::Url, St
     }
 }
 
+pub(crate) const INSECURE_ENDPOINT_ERROR: &str =
+    "Gateway endpoint is not secure (HTTPS or loopback required)";
+
+pub(crate) fn ensure_endpoint_secure_transport(endpoint: &str) -> Result<(), String> {
+    validate_endpoint(endpoint)?;
+    if !is_endpoint_secure(endpoint) {
+        return Err(INSECURE_ENDPOINT_ERROR.to_string());
+    }
+    Ok(())
+}
+
 #[flutter_rust_bridge::frb(sync)]
 pub fn validate_endpoint(endpoint: &str) -> Result<(), String> {
     parse_and_validate_endpoint(endpoint).map(|_| ())
@@ -351,7 +362,7 @@ impl ConnectionConfig {
 
     #[flutter_rust_bridge::frb(sync)]
     pub fn is_valid(&self) -> bool {
-        validate_endpoint(&self.endpoint).is_ok()
+        is_endpoint_secure(&self.endpoint)
             && validate_tenant_name(self.tenant.trim()).is_ok()
             && validate_bucket_name(self.bucket.trim()).is_ok()
             && !self.access_key.trim().is_empty()

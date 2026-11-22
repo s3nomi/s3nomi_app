@@ -344,6 +344,38 @@ pub(crate) fn is_cross_origin_request_url(request_url: &str, page_origin: Option
         || req_u.port_or_known_default() != page_u.port_or_known_default()
 }
 
+/// Verifies that a completed browser `XMLHttpRequest` (`xhr.responseURL`) was not redirected
+/// to a different `(scheme, host, port)` origin or an SSRF / cleartext non-loopback `http://` URL.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn validate_xhr_response_url(
+    request_url: &str,
+    response_url: Option<&str>,
+) -> Result<(), String> {
+    let Some(resp_str) = response_url.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let Ok(resp_u) = url::Url::parse(resp_str) else {
+        return Err(format!(
+            "Security error: HTTP response returned an invalid final URL ('{resp_str}')"
+        ));
+    };
+    if is_cross_origin_request_url(resp_str, Some(request_url)) {
+        return Err(format!(
+            "Security error: HTTP redirect to a different origin ('{resp_str}') is forbidden"
+        ));
+    }
+    let origin_endpoint = match (resp_u.host_str(), resp_u.port()) {
+        (Some(h), Some(p)) => format!("{}://{}:{}", resp_u.scheme(), h, p),
+        (Some(h), None) => format!("{}://{}", resp_u.scheme(), h),
+        _ => {
+            return Err(format!(
+                "Security error: HTTP response URL missing host ('{resp_str}')"
+            ))
+        }
+    };
+    crate::api::client::config::ensure_endpoint_secure_transport(&origin_endpoint)
+}
+
 fn deserialize_non_negative_u64<'de, D>(deserializer: D) -> Result<u64, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -454,13 +486,17 @@ fn get_shared_client() -> ReqwestClient {
     static CLIENT: std::sync::OnceLock<ReqwestClient> = std::sync::OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            ReqwestClient::builder()
+            let builder = ReqwestClient::builder()
                 .connect_timeout(Duration::from_secs(5))
                 .pool_max_idle_per_host(32)
                 .pool_idle_timeout(Duration::from_secs(90))
-                .tcp_keepalive(Duration::from_secs(60))
-                .build()
-                .unwrap_or_default()
+                .tcp_keepalive(Duration::from_secs(60));
+            // Disable automatic 3xx redirect following (`29.48`): S3nomi path-style S3, manifest,
+            // and `/metrics` endpoints never issue HTTP redirects, and following unvalidated
+            // `Location` targets would bypass SSRF (`169.254.169.254`) and HTTPS-only checks.
+            #[cfg(not(target_arch = "wasm32"))]
+            let builder = builder.redirect(reqwest::redirect::Policy::none());
+            builder.build().unwrap_or_default()
         })
         .clone()
 }
@@ -787,6 +823,10 @@ impl S3HttpClient {
         msg
     }
 
+    fn ensure_secure_transport(&self) -> Result<(), String> {
+        crate::api::client::config::ensure_endpoint_secure_transport(&self.endpoint)
+    }
+
     fn execute_with_retry<T, F, H>(
         &self,
         op_label: &str,
@@ -798,6 +838,7 @@ impl S3HttpClient {
         F: FnMut(u32) -> Result<HttpResponse, HttpTransportError>,
         H: FnMut(u32, u32, HttpResponse) -> RetryDecision<T>,
     {
+        self.ensure_secure_transport()?;
         let mut attempt = 0u32;
         loop {
             if self.is_cancelled() {
@@ -1274,6 +1315,7 @@ impl S3HttpClient {
         if upload_id.trim().is_empty() {
             return Ok(());
         }
+        self.ensure_secure_transport()?;
         let clean_bucket = normalize_bucket_name(bucket);
         if !clean_bucket.is_empty() {
             validate_bucket_name(clean_bucket)?;
@@ -2019,6 +2061,7 @@ impl S3HttpClient {
     }
 
     pub fn fetch_metrics(&self, metrics_token: Option<&str>) -> Result<(u16, String), String> {
+        self.ensure_secure_transport()?;
         let url = format!("{}/metrics", self.endpoint);
         let mut req = self
             .client
