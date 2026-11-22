@@ -72,6 +72,11 @@ pub fn get_drm_palette_info(
 }
 
 #[flutter_rust_bridge::frb(sync)]
+pub fn is_vault_standalone_fallback() -> bool {
+    crate::drm::vault::is_standalone_fallback_vault()
+}
+
+#[flutter_rust_bridge::frb(sync)]
 pub fn list_vault_files() -> Vec<VaultFileInfo> {
     crate::drm::vault::list_vault_files()
         .into_iter()
@@ -339,16 +344,26 @@ mod tests {
     fn test_list_vault_files() {
         let files = list_vault_files();
         assert!(!files.is_empty());
-        assert!(files.iter().any(|f| f.path == "src/gateway.rs"));
-        assert!(files.iter().any(|f| f.path == "tests/integration_test.rs"));
-        assert!(files.iter().any(|f| f.path == "src/batcher.rs"));
+        if !is_vault_standalone_fallback() {
+            assert!(files.iter().any(|f| f.path == "src/gateway.rs"));
+            assert!(files.iter().any(|f| f.path == "tests/integration_test.rs"));
+            assert!(files.iter().any(|f| f.path == "src/batcher.rs"));
+        } else {
+            assert!(files.iter().any(|f| f.path == "src/lib.rs"));
+            assert!(files.iter().any(|f| f.path == "Cargo.toml"));
+        }
     }
 
     #[test]
     fn test_render_drm_viewport_from_vault_and_verify_watermark() {
         let tenant = "tenant-safe-sec-42";
+        let target_path = if !is_vault_standalone_fallback() {
+            "src/gateway.rs".to_string()
+        } else {
+            "src/s3_client.rs".to_string()
+        };
         let frame = render_drm_viewport_from_vault(
-            "src/gateway.rs".to_string(),
+            target_path,
             tenant.to_string(),
             0,
             900,
@@ -362,7 +377,11 @@ mod tests {
         assert_eq!(frame.width, 900);
         assert_eq!(frame.height, 600);
         assert_eq!(frame.pixels.len(), 900 * 600 * 4);
-        assert!(frame.total_lines > 2000, "gateway.rs has >2000 lines");
+        if !is_vault_standalone_fallback() {
+            assert!(frame.total_lines > 2000, "gateway.rs has >2000 lines");
+        } else {
+            assert!(frame.total_lines > 500, "s3_client.rs has >500 lines");
+        }
         assert!(frame.watermark_detected);
 
         let verification = verify_forensic_watermark(frame.clone(), tenant.to_string())
@@ -651,9 +670,15 @@ mod tests {
         let height = 800u32;
         let font_size = 13.5f32;
 
+        let bench_path = if !is_vault_standalone_fallback() {
+            "src/gateway.rs"
+        } else {
+            "src/s3_client.rs"
+        };
+
         // Warmup 1 frame (populates static font + ASCII glyph table)
         let warm = render_drm_viewport_from_vault(
-            "src/gateway.rs".to_string(),
+            bench_path.to_string(),
             "bench-tenant-01".to_string(),
             0,
             width,
@@ -673,7 +698,7 @@ mod tests {
             let offset = (i * max_offset) / frames.max(1);
             let t0 = Instant::now();
             let frame = render_drm_viewport_from_vault(
-                "src/gateway.rs".to_string(),
+                bench_path.to_string(),
                 "bench-tenant-01".to_string(),
                 offset,
                 width,
@@ -694,10 +719,10 @@ mod tests {
         let max_ms = frame_times[frames - 1].as_secs_f64() * 1000.0;
         let fps = 1000.0 / avg_ms;
 
-        // 2. Phase-by-phase breakdown at deep scroll offset (near bottom of 6885-line file)
+        // 2. Phase-by-phase breakdown at deep scroll offset
         let deep_offset = 6500.min(max_offset);
         let t_v0 = Instant::now();
-        let code = decrypt_vault_file("src/gateway.rs").expect("decrypt");
+        let code = decrypt_vault_file(bench_path).expect("decrypt");
         let vault_ms = t_v0.elapsed().as_secs_f64() * 1000.0;
 
         // Compare old full-tokenize pre-scan vs new advance_block_comment_state pre-scan on 0..deep_offset
@@ -736,7 +761,7 @@ mod tests {
         // 3. 1080p full-HD scroll frame at deep offset
         let t_hd0 = Instant::now();
         let hd_frame = render_drm_viewport_from_vault(
-            "src/gateway.rs".to_string(),
+            bench_path.to_string(),
             "bench-tenant-01".to_string(),
             deep_offset,
             1920,

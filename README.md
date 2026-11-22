@@ -138,14 +138,14 @@ cd ../s3nomi_app
 ```
 
 ### 3. Clone & Install `s3nomi_app` Dependencies
-Requires Flutter (`3.38+` / Dart `^3.14.0-211.1.beta`) and Rust `1.85+`:
+Requires Flutter `3.47+` (Dart `^3.13.0`) and Rust `1.85+` (`rust/build.rs` builds hermetically out of the box even if `../s3nomi` is not checked out):
 ```bash
 # Fetch Flutter dependencies
 flutter pub get
 
 # Optional: Install codegen (v2.13.0) and regenerate bridge glue if editing Rust API
 cargo install flutter_rust_bridge_codegen --version 2.13.0
-flutter_rust_bridge_codegen generate
+./tool/generate_frb.sh
 ```
 
 ### 4. Starting S3nomi with Local Devnet

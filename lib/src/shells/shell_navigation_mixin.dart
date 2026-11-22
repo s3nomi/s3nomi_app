@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'package:flutter/material.dart' show ScaffoldMessenger, SnackBar;
+import 'package:material_ui/material_ui.dart' show ScaffoldMessenger, SnackBar;
 import 'package:flutter/widgets.dart';
 import '../l10n/l10n.dart';
 import '../rust/api/client.dart';

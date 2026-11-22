@@ -1,3 +1,5 @@
+// ignore_for_file: deprecated_member_use
+
 // ignore: unused_import
 import 'package:intl/intl.dart' as intl;
 
@@ -1801,5 +1803,57 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String drmSplitDividerSemantic(int leftPane, int rightPane) {
     return 'Resize split panes $leftPane and $rightPane (double-tap to equalize)';
+  }
+
+  @override
+  String get diagnosticsSectionTitle => 'Local Diagnostics (Zero-Telemetry)';
+
+  @override
+  String get diagnosticsSectionSubtitle =>
+      'Unhandled framework and async errors are sanitized locally in memory (all credentials, keys, and tokens redacted) and never transmitted over the network.';
+
+  @override
+  String diagnosticsCountBadge(int count) {
+    return '$count recorded events';
+  }
+
+  @override
+  String get diagnosticsEmptyMessage =>
+      'No unhandled framework or async errors recorded in this session.';
+
+  @override
+  String get copyDiagnosticReportButton => 'Copy Bug Report';
+
+  @override
+  String get copyDiagnosticReportSemantic =>
+      'Copy sanitized local diagnostic bug report to clipboard';
+
+  @override
+  String get clearDiagnosticLogsButton => 'Clear Log';
+
+  @override
+  String get clearDiagnosticLogsSemantic =>
+      'Clear recorded local diagnostic log entries from memory';
+
+  @override
+  String get diagnosticReportCopiedSnackbar =>
+      'Sanitized diagnostic report copied to clipboard.';
+
+  @override
+  String get diagnosticReportCopiedAnnouncement =>
+      'Sanitized diagnostic report copied to clipboard.';
+
+  @override
+  String get diagnosticLogsClearedAnnouncement =>
+      'Local diagnostic log cleared.';
+
+  @override
+  String diagnosticEntrySemantic(
+    String id,
+    String source,
+    String timestamp,
+    String summary,
+  ) {
+    return 'Diagnostic event $id from $source at $timestamp: $summary';
   }
 }

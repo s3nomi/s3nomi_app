@@ -21,6 +21,9 @@ DrmPaletteInfo getDrmPaletteInfo({AppColorPreset? preset, bool? isDark}) =>
       isDark: isDark,
     );
 
+bool isVaultStandaloneFallback() =>
+    RustLib.instance.api.crateApiDrmIsVaultStandaloneFallback();
+
 List<VaultFileInfo> listVaultFiles() =>
     RustLib.instance.api.crateApiDrmListVaultFiles();
 

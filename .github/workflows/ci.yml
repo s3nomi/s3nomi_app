@@ -1,0 +1,225 @@
+name: S3nomi Client CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  FRB_CODEGEN_VERSION: "2.13.0"
+
+jobs:
+  rust-checks:
+    name: Rust Unit Tests, Clippy & Security Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "rust -> target"
+
+      - name: Verify hermetic standalone build & tracked source immutability
+        run: |
+          (cd rust && S3NOMI_DIR=/nonexistent/s3nomi cargo check --all-targets --locked)
+          git diff --exit-code rust/src/frb_generated.rs
+
+      - name: Run Rust unit tests
+        working-directory: rust
+        run: cargo test --locked
+
+      - name: Run cargo clippy
+        working-directory: rust
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Install cargo-audit
+        run: cargo install --locked cargo-audit
+
+      - name: Audit Cargo.lock dependencies against RustSec Advisory Database
+        run: |
+          (cd rust && cargo audit)
+          (cd rust/s3nomi_inspection && cargo audit)
+
+  wasm-verification:
+    name: WebAssembly Bundle & Bridge Freshness
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system packages (LLVM / Binaryen)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-dev binaryen
+
+      - name: Install Rust stable & nightly toolchains for threaded WASM
+        run: |
+          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+          rustup toolchain install nightly --profile minimal --component rust-src --target wasm32-unknown-unknown
+
+      - name: Set up Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install wasm-pack & flutter_rust_bridge_codegen
+        run: |
+          cargo install --locked wasm-pack
+          cargo install --locked flutter_rust_bridge_codegen --version "${FRB_CODEGEN_VERSION}"
+
+      - name: Verify Flutter-Rust Bridge bindings are up to date
+        run: |
+          flutter pub get
+          ./tool/generate_frb.sh
+          git diff --exit-code rust/src/frb_generated.rs lib/src/rust/
+
+      - name: Build & verify 256 MiB-bounded threaded WebAssembly bundle
+        run: |
+          ./tool/build_web_wasm.sh
+          test -f web/pkg/rust_lib_s3nomi_app_bg.wasm
+          test -f web/pkg/rust_lib_s3nomi_app.js
+
+  dart-analyze-and-test:
+    name: Flutter Analyze & Headless Test Suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux FFI & GTK dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "rust -> target"
+
+      - name: Set up Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build native Rust FFI cdylib/staticlib
+        working-directory: rust
+        run: cargo build --release --locked
+
+      - name: Fetch Dart packages & generate localizations
+        run: |
+          flutter pub get
+          flutter gen-l10n
+
+      - name: Run flutter analyze (zero warnings/deprecations)
+        run: flutter analyze --fatal-infos --fatal-warnings
+
+      - name: Run headless Dart & widget test suite
+        run: flutter test --concurrency=1 test/
+
+  release-smoke-builds:
+    name: Release Build Smoke Check (${{ matrix.target }})
+    needs: [rust-checks, dart-analyze-and-test]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: apk
+            os: ubuntu-latest
+            rust_targets: "aarch64-linux-android armv7-linux-androideabi x86_64-linux-android"
+            build_cmd: "flutter build apk --release"
+          - target: linux
+            os: ubuntu-latest
+            rust_targets: "x86_64-unknown-linux-gnu"
+            build_cmd: "flutter build linux --release"
+          - target: windows
+            os: windows-latest
+            rust_targets: "x86_64-pc-windows-msvc"
+            build_cmd: "flutter build windows --release"
+          - target: macos
+            os: macos-latest
+            rust_targets: "aarch64-apple-darwin x86_64-apple-darwin"
+            build_cmd: "flutter build macos --release"
+          - target: ios
+            os: macos-latest
+            rust_targets: "aarch64-apple-ios"
+            build_cmd: "flutter build ios --release --no-codesign"
+          - target: web
+            os: ubuntu-latest
+            rust_targets: "wasm32-unknown-unknown"
+            build_cmd: "flutter build web --release"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        if: matrix.target == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
+
+      - name: Set up Java 17 for Android Gradle build
+        if: matrix.target == 'apk'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Rust stable toolchain & cross-compilation targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_targets }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "rust -> target"
+
+      - name: Set up Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Fetch Flutter dependencies
+        run: flutter pub get
+
+      - name: Execute release smoke build (${{ matrix.target }})
+        shell: bash
+        run: ${{ matrix.build_cmd }}
+
+      - name: Verify Web COI Service Worker & WASM cap on Web release
+        if: matrix.target == 'web'
+        run: |
+          test -f build/web/flutter_service_worker.js
+          test -f build/web/mini-coi.js
+          grep -Eq "maximum:[[:space:]]*4096[^0-9]" build/web/pkg/rust_lib_s3nomi_app.js

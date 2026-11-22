@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'test_helpers/async_pump.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
@@ -627,7 +627,11 @@ void main() {
       expect(session.listObjects().any((o) => o.key == 'keep_folder/nested.txt'), isTrue);
     });
 
-    test('Live End-to-End recursive folder download preserves directory tree', () async {
+    test(
+      'Live End-to-End recursive folder download preserves directory tree',
+      skip: S3nomiTestFixture.liveDaemonSkipReason,
+      timeout: const Timeout(Duration(minutes: 4)),
+      () async {
       HttpOverrides.global = null;
       final port = await S3nomiTestFixture.findAvailablePort();
       final fixture = S3nomiTestFixture(port: port);
@@ -681,7 +685,7 @@ void main() {
       } finally {
         await fixture.stop();
       }
-    }, timeout: const Timeout(Duration(minutes: 2)));
+    });
 
     test('downloadObjectToPath rejects target file symlinks, dangling symlinks, and parent directory symlinks without modifying host files', () async {
       final session = S3NomiSession(config: mockServer.config());

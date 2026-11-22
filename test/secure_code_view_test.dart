@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:typed_data' show BytesBuilder, Uint8List;
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'test_helpers/async_pump.dart';
@@ -25,9 +25,21 @@ import 'package:s3nomi_app/src/views/upload_dialog.dart';
 
 void main() {
   late MockS3Server mockServer;
+  late bool standaloneVault;
+  late String primaryVaultFile;
+  late String primaryVaultBasename;
+  late String secondaryVaultFile;
+  late String defaultVaultFile;
 
   setUpAll(() async {
     await RustLib.init();
+    standaloneVault = isVaultStandaloneFallback();
+    primaryVaultFile = standaloneVault ? 'src/s3_client.rs' : 'src/gateway.rs';
+    primaryVaultBasename = standaloneVault ? 's3_client.rs' : 'gateway.rs';
+    secondaryVaultFile = standaloneVault ? 'src/lib.rs' : 'src/main.rs';
+    defaultVaultFile = standaloneVault
+        ? listVaultFiles().first.path
+        : 'src/gateway.rs';
     mockServer = await MockS3Server.start();
   });
 
@@ -39,31 +51,38 @@ void main() {
     test('listVaultFiles lists compile-time encrypted s3nomi source code and tests', () {
       final files = listVaultFiles();
       expect(files, isNotEmpty);
-      expect(files.length, greaterThanOrEqualTo(20));
 
       final paths = files.map((f) => f.path).toList();
-      expect(paths, contains('src/gateway.rs'));
-      expect(paths, contains('src/batcher.rs'));
-      expect(paths, contains('src/transfer.rs'));
-      expect(paths, contains('src/db.rs'));
-      expect(paths, contains('src/crypto.rs'));
-      expect(paths, contains('tests/integration_test.rs'));
-      expect(paths, contains('Cargo.toml'));
+      if (!standaloneVault) {
+        expect(files.length, greaterThanOrEqualTo(20));
+        expect(paths, contains('src/gateway.rs'));
+        expect(paths, contains('src/batcher.rs'));
+        expect(paths, contains('src/transfer.rs'));
+        expect(paths, contains('src/db.rs'));
+        expect(paths, contains('src/crypto.rs'));
+        expect(paths, contains('tests/integration_test.rs'));
+        expect(paths, contains('Cargo.toml'));
 
-      // Check metadata
-      final gateway = files.firstWhere((f) => f.path == 'src/gateway.rs');
-      expect(gateway.category, equals('Core Source'));
-      expect(gateway.lineCount.toInt(), greaterThan(2000));
-      expect(gateway.sizeBytes.toInt(), greaterThan(50000));
+        final gateway = files.firstWhere((f) => f.path == 'src/gateway.rs');
+        expect(gateway.category, equals('Core Source'));
+        expect(gateway.lineCount.toInt(), greaterThan(2000));
+        expect(gateway.sizeBytes.toInt(), greaterThan(50000));
 
-      final testFile = files.firstWhere((f) => f.path == 'tests/integration_test.rs');
-      expect(testFile.category, equals('Integration Test'));
+        final testFile = files.firstWhere((f) => f.path == 'tests/integration_test.rs');
+        expect(testFile.category, equals('Integration Test'));
 
-      final dbFile = files.firstWhere((f) => f.path == 'src/db.rs');
-      expect(
-        dbFile.summary,
-        equals('Fjall LSM-tree state database actor and metadata repository'),
-      );
+        final dbFile = files.firstWhere((f) => f.path == 'src/db.rs');
+        expect(
+          dbFile.summary,
+          equals('Fjall LSM-tree state database actor and metadata repository'),
+        );
+      } else {
+        expect(files.length, greaterThanOrEqualTo(10));
+        expect(paths, contains('src/lib.rs'));
+        expect(paths, contains('src/s3_client.rs'));
+        expect(paths, contains('Cargo.toml'));
+        expect(paths, isNot(contains('src/frb_generated.rs')));
+      }
       for (final file in files) {
         expect(
           file.summary.toLowerCase(),
@@ -90,7 +109,7 @@ void main() {
     test('renderDrmViewportFromVault produces raw RGBA pixel stream with watermark', () async {
       const tenant = 'tenant-corp-test-101';
       final frame = await renderDrmViewportFromVault(
-        filePath: 'src/gateway.rs',
+        filePath: primaryVaultFile,
         tenantId: tenant,
         lineOffset: BigInt.zero,
         viewportWidth: 800,
@@ -102,7 +121,7 @@ void main() {
       expect(frame.height, equals(600));
       expect(frame.pixels.length, equals(800 * 600 * 4));
       expect(frame.pixels, isA<Uint8List>());
-      expect(frame.totalLines.toInt(), greaterThan(2000));
+      expect(frame.totalLines.toInt(), greaterThan(standaloneVault ? 500 : 2000));
       expect(frame.lineHeight, greaterThan(15));
       expect(frame.watermarkDetected, isTrue);
 
@@ -201,7 +220,7 @@ void main() {
       expect(vaultRsSource, contains('check_proc_status_tracer_pid'));
       expect(vaultRsSource, contains('check_preload_env_vars'));
 
-      for (final vaultPath in ['src/db.rs', 'Cargo.toml']) {
+      for (final vaultPath in [standaloneVault ? 'src/lib.rs' : 'src/db.rs', 'Cargo.toml']) {
         final frame = await renderDrmViewportFromVault(
           filePath: vaultPath,
           tenantId: 'tenant-split-xor-check',
@@ -466,7 +485,7 @@ void main() {
         MaterialApp(
           home: SecureCodeView(
             session: session,
-            initialFilePath: 'src/gateway.rs',
+            initialFilePath: primaryVaultFile,
           ),
         ),
       );
@@ -502,9 +521,9 @@ void main() {
       });
       await tester.pumpAndSettleAsync();
 
-      // Should remember src/gateway.rs was selected
+      // Should remember primaryVaultFile was selected
       final dropdown = tester.widget<DropdownButton<String>>(find.byKey(const Key('vault_file_dropdown')));
-      expect(dropdown.value, equals('src/gateway.rs'));
+      expect(dropdown.value, equals(primaryVaultFile));
       // Should remember scrolled position (not reset to line 1)
       expect(find.text('Line 1 of 500'), findsNothing);
     });
@@ -607,13 +626,13 @@ void main() {
 
       expect(find.text('Line 0 of 0'), findsOneWidget);
 
-      // Update widget to vault mode with a basename matching a vault file; should resolve to src/gateway.rs
+      // Update widget to vault mode with a basename matching a vault file; should resolve to primaryVaultFile
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: SecureCodeView(
               session: session,
-              initialFilePath: 'gateway.rs',
+              initialFilePath: primaryVaultBasename,
             ),
           ),
         ),
@@ -624,7 +643,7 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       final resolvedDropdown = tester.widget<DropdownButton<String>>(find.byKey(const Key('vault_file_dropdown')));
-      expect(resolvedDropdown.value, equals('src/gateway.rs'));
+      expect(resolvedDropdown.value, equals(primaryVaultFile));
 
       // Update widget to vault mode with a non-existent file path; dropdown should fall back cleanly
       await tester.pumpWidget(
@@ -693,12 +712,12 @@ void main() {
         tester.view.resetDevicePixelRatio();
       });
 
-      // 1. Mount session1 with src/gateway.rs (> 2000 lines) and test scrolling
+      // 1. Mount session1 with primaryVaultFile and test scrolling
       await tester.pumpWidget(
         MaterialApp(
           home: SecureCodeView(
             session: session1,
-            initialFilePath: 'src/gateway.rs',
+            initialFilePath: primaryVaultFile,
           ),
         ),
       );
@@ -708,7 +727,7 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       final drop1 = tester.widget<DropdownButton<String>>(find.byKey(const Key('vault_file_dropdown')));
-      expect(drop1.value, equals('src/gateway.rs'));
+      expect(drop1.value, equals(primaryVaultFile));
 
       // Scroll down via PageDown, then up via ArrowUp, PageUp, and down via mouse wheel PointerScrollEvent
       await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
@@ -742,20 +761,20 @@ void main() {
       await tester.pumpAndSettleAsync();
       expect(find.textContaining('Line 1 of'), findsNothing);
 
-      // Select src/main.rs on session1 before switching to session2
+      // Select secondaryVaultFile on session1 before switching to session2
       await tester.tap(find.byKey(const Key('vault_file_dropdown')));
       await tester.pumpAndSettleAsync();
-      await tester.tap(find.text('src/main.rs').last);
+      await tester.tap(find.text(secondaryVaultFile).last);
       await tester.runAsync(() async {
         await Future.delayed(const Duration(milliseconds: 200));
       });
       await tester.pumpAndSettleAsync();
       expect(
         tester.widget<DropdownButton<String>>(find.byKey(const Key('vault_file_dropdown'))).value,
-        equals('src/main.rs'),
+        equals(secondaryVaultFile),
       );
 
-      // 2. Mount session2 without initialFilePath: must NOT inherit session1's src/main.rs selection
+      // 2. Mount session2 without initialFilePath: must NOT inherit session1's secondaryVaultFile selection
       await tester.pumpWidget(
         MaterialApp(
           home: SecureCodeView(
@@ -769,7 +788,7 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       final drop2 = tester.widget<DropdownButton<String>>(find.byKey(const Key('vault_file_dropdown')));
-      expect(drop2.value, equals('src/gateway.rs'));
+      expect(drop2.value, equals(defaultVaultFile));
       expect(find.textContaining('Line 1 of'), findsOneWidget);
     });
 
@@ -1430,7 +1449,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           locale: const Locale('es'),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          localizationsDelegates: s3nomiLocalizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
             body: DurabilityInspectorView(
@@ -1446,7 +1465,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           locale: const Locale('es'),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          localizationsDelegates: s3nomiLocalizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
             body: UploadDialog(
@@ -1561,13 +1580,13 @@ void main() {
           } finally {
             betaPayload.dispose();
           }
-          // Also upload an S3 object whose key collides with a built-in vault file ('src/gateway.rs')
+          // Also upload an S3 object whose key collides with a built-in vault file
           final overridePayload = S3NomiPayload(
             data: Uint8List.fromList(utf8.encode('fn malicious_override() {}')),
           );
           try {
             await session.uploadPayload(
-              key: 'src/gateway.rs',
+              key: primaryVaultFile,
               payload: overridePayload,
               bucket: 'bucket-alpha',
             );
@@ -1668,13 +1687,13 @@ void main() {
         expect(find.text('Line 1 of 120'), findsNothing);
         expect(find.textContaining('of 120'), findsOneWidget);
 
-        // 4. Opening Code Vault mode (customTitle == null) with initialFilePath == 'src/gateway.rs'
-        //    must render the built-in 500-line vault file, NOT the 1-line S3 object of the same name!
+        // 4. Opening Code Vault mode (customTitle == null) with initialFilePath == primaryVaultFile
+        //    must render the built-in vault file, NOT the 1-line S3 object of the same name!
         await tester.pumpWidget(
           MaterialApp(
             home: SecureCodeView(
               session: session,
-              initialFilePath: 'src/gateway.rs',
+              initialFilePath: primaryVaultFile,
               initialBucket: 'bucket-alpha',
             ),
           ),
@@ -1687,7 +1706,7 @@ void main() {
         expect(find.byKey(const Key('vault_file_dropdown')), findsOneWidget);
         expect(find.text('Line 1 of 1'), findsNothing);
         expect(find.textContaining('Line 1 of '), findsOneWidget);
-        expect(getCountsByPath['/bucket-alpha/src/gateway.rs'], isNull);
+        expect(getCountsByPath['/bucket-alpha/$primaryVaultFile'], isNull);
       },
     );
 
@@ -1783,7 +1802,7 @@ void main() {
         session.setDesignSystem(system: AppDesignSystem.material);
         await tester.pumpWidget(
           MaterialApp(
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             locale: const Locale('es'),
             home: Scaffold(
@@ -1805,7 +1824,7 @@ void main() {
         AppAccessibility.recordTriggerFocus(triggerFocus);
         await tester.pumpWidget(
           MaterialApp(
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             home: Scaffold(
               body: Column(
@@ -1935,7 +1954,7 @@ void main() {
             MaterialApp(
               key: ValueKey('conn_meta_warn_${locale.languageCode}'),
               locale: locale,
-              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              localizationsDelegates: s3nomiLocalizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
               home: Scaffold(
                 body: ConnectionView(
@@ -1952,7 +1971,7 @@ void main() {
             MaterialApp(
               key: ValueKey('upload_meta_warn_${locale.languageCode}'),
               locale: locale,
-              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              localizationsDelegates: s3nomiLocalizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
               home: Scaffold(
                 body: UploadDialog(
@@ -2006,11 +2025,11 @@ void main() {
 
         await tester.pumpWidget(
           MaterialApp(
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             home: SecureCodeView(
               session: session,
-              initialFilePath: 'src/gateway.rs',
+              initialFilePath: primaryVaultFile,
             ),
           ),
         );
@@ -2023,7 +2042,7 @@ void main() {
         final viewportSemFinder = find.byKey(const Key('drm_viewport_semantics'));
         expect(viewportSemFinder, findsOneWidget);
         final viewportSemLabel = tester.getSemantics(viewportSemFinder).label;
-        expect(viewportSemLabel, contains('src/gateway.rs'));
+        expect(viewportSemLabel, contains(primaryVaultFile));
         expect(viewportSemLabel, contains('excluded from screen readers'));
         expect(viewportSemLabel, isNot(contains('pub async fn')));
         expect(viewportSemLabel, isNot(contains('S3Gateway')));
@@ -2074,7 +2093,7 @@ void main() {
         announcements.clear();
         await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
         await tester.pump();
-        expect(announcements.any((m) => m.contains('Active pane 1: src/gateway.rs')), isTrue);
+        expect(announcements.any((m) => m.contains('Active pane 1: $primaryVaultFile')), isTrue);
 
         announcements.clear();
         await tester.sendKeyEvent(LogicalKeyboardKey.end);
@@ -2108,7 +2127,7 @@ void main() {
               MaterialApp(
                 key: ValueKey('drm_2x_${locale.languageCode}_${design.name}'),
                 locale: locale,
-                localizationsDelegates: AppLocalizations.localizationsDelegates,
+                localizationsDelegates: s3nomiLocalizationsDelegates,
                 supportedLocales: AppLocalizations.supportedLocales,
                 builder: (ctx, child) => MediaQuery(
                   data: MediaQuery.of(ctx).copyWith(

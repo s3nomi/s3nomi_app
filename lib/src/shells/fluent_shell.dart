@@ -1,6 +1,6 @@
 import 'dart:async' show unawaited;
 import 'package:fluent_ui/fluent_ui.dart';
-import 'package:flutter/material.dart'
+import 'package:material_ui/material_ui.dart'
     show Material, MaterialType, Scaffold, ScaffoldMessenger, Theme;
 import 'package:flutter/services.dart' show TextInputAction;
 import '../l10n/l10n.dart';
@@ -75,7 +75,7 @@ class _FluentShellState extends State<FluentShell> with ShellNavigationMixin<Flu
           ),
           localizationsDelegates: const [
             FluentLocalizations.delegate,
-            ...AppLocalizations.localizationsDelegates,
+            ...s3nomiLocalizationsDelegates,
           ],
           supportedLocales: AppLocalizations.supportedLocales,
           home: LayoutBuilder(

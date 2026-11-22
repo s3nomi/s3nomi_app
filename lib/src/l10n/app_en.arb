@@ -1827,5 +1827,40 @@
         "type": "int"
       }
     }
+  },
+  "diagnosticsSectionTitle": "Local Diagnostics (Zero-Telemetry)",
+  "diagnosticsSectionSubtitle": "Unhandled framework and async errors are sanitized locally in memory (all credentials, keys, and tokens redacted) and never transmitted over the network.",
+  "diagnosticsCountBadge": "{count} recorded events",
+  "@diagnosticsCountBadge": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "diagnosticsEmptyMessage": "No unhandled framework or async errors recorded in this session.",
+  "copyDiagnosticReportButton": "Copy Bug Report",
+  "copyDiagnosticReportSemantic": "Copy sanitized local diagnostic bug report to clipboard",
+  "clearDiagnosticLogsButton": "Clear Log",
+  "clearDiagnosticLogsSemantic": "Clear recorded local diagnostic log entries from memory",
+  "diagnosticReportCopiedSnackbar": "Sanitized diagnostic report copied to clipboard.",
+  "diagnosticReportCopiedAnnouncement": "Sanitized diagnostic report copied to clipboard.",
+  "diagnosticLogsClearedAnnouncement": "Local diagnostic log cleared.",
+  "diagnosticEntrySemantic": "Diagnostic event {id} from {source} at {timestamp}: {summary}",
+  "@diagnosticEntrySemantic": {
+    "placeholders": {
+      "id": {
+        "type": "String"
+      },
+      "source": {
+        "type": "String"
+      },
+      "timestamp": {
+        "type": "String"
+      },
+      "summary": {
+        "type": "String"
+      }
+    }
   }
 }

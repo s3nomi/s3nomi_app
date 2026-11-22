@@ -1,3 +1,5 @@
+// ignore_for_file: deprecated_member_use
+
 // ignore: unused_import
 import 'package:intl/intl.dart' as intl;
 
@@ -1824,5 +1826,57 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String drmSplitDividerSemantic(int leftPane, int rightPane) {
     return 'Redimensionar paneles divididos $leftPane y $rightPane (doble toque para igualar)';
+  }
+
+  @override
+  String get diagnosticsSectionTitle => 'Diagnóstico Local (Cero Telemetría)';
+
+  @override
+  String get diagnosticsSectionSubtitle =>
+      'Los errores no controlados se sanean localmente en memoria (credenciales, claves y tokens redactados) y nunca se transmiten por la red.';
+
+  @override
+  String diagnosticsCountBadge(int count) {
+    return '$count eventos registrados';
+  }
+
+  @override
+  String get diagnosticsEmptyMessage =>
+      'No se han registrado errores no controlados en esta sesión.';
+
+  @override
+  String get copyDiagnosticReportButton => 'Copiar Informe';
+
+  @override
+  String get copyDiagnosticReportSemantic =>
+      'Copiar informe de diagnóstico local saneado al portapapeles';
+
+  @override
+  String get clearDiagnosticLogsButton => 'Borrar Registro';
+
+  @override
+  String get clearDiagnosticLogsSemantic =>
+      'Borrar entradas de diagnóstico local registradas en memoria';
+
+  @override
+  String get diagnosticReportCopiedSnackbar =>
+      'Informe de diagnóstico saneado copiado al portapapeles.';
+
+  @override
+  String get diagnosticReportCopiedAnnouncement =>
+      'Informe de diagnóstico saneado copiado al portapapeles.';
+
+  @override
+  String get diagnosticLogsClearedAnnouncement =>
+      'Registro de diagnóstico local borrado.';
+
+  @override
+  String diagnosticEntrySemantic(
+    String id,
+    String source,
+    String timestamp,
+    String summary,
+  ) {
+    return 'Evento de diagnóstico $id de $source a las $timestamp: $summary';
   }
 }

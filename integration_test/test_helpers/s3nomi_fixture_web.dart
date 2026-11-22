@@ -74,6 +74,10 @@ class S3nomiTestFixture {
 
   static String? findBinary(String name) => null;
 
+  static String? get liveDaemonSkipReason => null;
+
+  Future<void> triggerImmediateBatchFlush() async {}
+
   Future<S3nomiCredentials> onboardTenant(
     String tenantName,
     String bucketName, {

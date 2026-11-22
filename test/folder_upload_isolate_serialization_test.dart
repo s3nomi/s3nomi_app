@@ -2,7 +2,7 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
@@ -1245,7 +1245,7 @@ void main() {
         final uploadedItems = <ObjectMetadata>[];
         await tester.pumpWidget(
           MaterialApp(
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             home: Scaffold(
               body: UploadDialog(
@@ -1340,7 +1340,7 @@ void main() {
         await tester.pumpWidget(
           MaterialApp(
             key: const ValueKey('unmount_mid_encrypt_app'),
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             home: Scaffold(
               body: UploadDialog(
@@ -1375,7 +1375,7 @@ void main() {
             MaterialApp(
               key: ValueKey('scale_2x_${locale.languageCode}'),
               locale: locale,
-              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              localizationsDelegates: s3nomiLocalizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
               builder: (ctx, child) => MediaQuery(
                 data: MediaQuery.of(ctx).copyWith(
@@ -1506,7 +1506,7 @@ void main() {
 
         await tester.pumpWidget(
           MaterialApp(
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             home: StorageExplorerView(
               session: session,

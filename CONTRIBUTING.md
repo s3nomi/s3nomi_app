@@ -62,7 +62,7 @@ Before submitting a PR, verify:
 
 - [ ] `cargo test --manifest-path rust/Cargo.toml` passes all unit tests.
 - [ ] `cargo +nightly llvm-cov --ignore-filename-regex "frb_generated"` shows 100% line and region coverage.
-- [ ] `flutter_rust_bridge_codegen generate` was run if Rust API signatures changed.
+- [ ] `./tool/generate_frb.sh` (and `./tool/build_web_wasm.sh` when Web FFI changes) was run if Rust API signatures changed.
 - [ ] `cargo build --release --manifest-path rust/Cargo.toml` and `flutter build linux --debug` succeeded.
 - [ ] `flutter test` passes all headless unit and backend tests.
 - [ ] All `integration_test/*.dart` suites pass on desktop.

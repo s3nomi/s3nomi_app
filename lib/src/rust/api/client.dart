@@ -3,6 +3,7 @@
 
 export '../lib.dart' show U8Array12, U8Array32;
 export 'client/config.dart';
+export 'client/diagnostics.dart';
 export 'client/keychain.dart';
 export 'client/local_server.dart';
 export 'client/metrics.dart';

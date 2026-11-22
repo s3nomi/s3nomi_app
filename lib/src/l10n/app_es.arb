@@ -436,5 +436,17 @@
   "drmSplitWidthsEqualizedAnnouncement": "Anchos de paneles divididos igualados",
   "drmActivePaneSwitchedAnnouncement": "Panel activo {paneNumber}: {filePath}",
   "drmJumpedToLineAnnouncement": "Línea {currentLine} de {totalLines}",
-  "drmSplitDividerSemantic": "Redimensionar paneles divididos {leftPane} y {rightPane} (doble toque para igualar)"
+  "drmSplitDividerSemantic": "Redimensionar paneles divididos {leftPane} y {rightPane} (doble toque para igualar)",
+  "diagnosticsSectionTitle": "Diagnóstico Local (Cero Telemetría)",
+  "diagnosticsSectionSubtitle": "Los errores no controlados se sanean localmente en memoria (credenciales, claves y tokens redactados) y nunca se transmiten por la red.",
+  "diagnosticsCountBadge": "{count} eventos registrados",
+  "diagnosticsEmptyMessage": "No se han registrado errores no controlados en esta sesión.",
+  "copyDiagnosticReportButton": "Copiar Informe",
+  "copyDiagnosticReportSemantic": "Copiar informe de diagnóstico local saneado al portapapeles",
+  "clearDiagnosticLogsButton": "Borrar Registro",
+  "clearDiagnosticLogsSemantic": "Borrar entradas de diagnóstico local registradas en memoria",
+  "diagnosticReportCopiedSnackbar": "Informe de diagnóstico saneado copiado al portapapeles.",
+  "diagnosticReportCopiedAnnouncement": "Informe de diagnóstico saneado copiado al portapapeles.",
+  "diagnosticLogsClearedAnnouncement": "Registro de diagnóstico local borrado.",
+  "diagnosticEntrySemantic": "Evento de diagnóstico {id} de {source} a las {timestamp}: {summary}"
 }

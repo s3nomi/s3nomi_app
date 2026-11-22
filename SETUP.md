@@ -13,8 +13,8 @@ This guide documents the setup process, system dependencies, local development e
 - **Web:** Modern Chromium-based browsers (Chrome, Edge, Brave), Firefox 120+, Safari 17+ (requires WebAssembly and `SharedArrayBuffer` support)
 
 ### Software & SDK Versions
-- **Flutter SDK:** Version `3.38+` (`beta` / `master` channel providing Dart `^3.14.0-211.1.beta` as specified in `pubspec.yaml`)
-- **Dart SDK:** Version `^3.14.0-211.1.beta` (bundled with Flutter)
+- **Flutter SDK:** Version `3.47.0+` (`stable` channel providing Dart `^3.13.0` as specified in `pubspec.yaml`)
+- **Dart SDK:** Version `^3.13.0` (bundled with Flutter)
 - **Rust Toolchain:** Version `1.85+` (both `stable` and `nightly` channels required for development and coverage testing)
 - **Foundry (`anvil`):** Required at runtime for local `s3nomi --devnet` P2P/EVM sandboxes (`curl -L https://foundry.paradigm.xyz | bash && foundryup`)
 - **Clang & LLVM:** Clang `14+` / LLVM `14+` (required by `flutter_rust_bridge_codegen` and native C-ABI bindings)
@@ -170,9 +170,9 @@ Ensure that the desktop toolchains for your platform (Linux, macOS, or Windows) 
 ### Step 4: Re-generate Flutter Rust Bridge (Optional / After Rust API edits)
 If you modify functions marked with `#[flutter_rust_bridge::frb]` in `rust/src/api/`:
 ```bash
-flutter_rust_bridge_codegen generate
+./tool/generate_frb.sh
 ```
-This generates:
+This runs `flutter_rust_bridge_codegen generate` and applies verified post-codegen bindings without mutating tracked files from `rust/build.rs`, updating:
 - Dart bindings: `lib/src/rust/api/*.dart` and `lib/src/rust/frb_generated.dart`
 - Rust C-ABI glue: `rust/src/frb_generated.rs`
 

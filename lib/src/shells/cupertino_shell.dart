@@ -1,6 +1,6 @@
 import 'dart:async' show unawaited;
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart'
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:material_ui/material_ui.dart'
     show Material, MaterialType, Scaffold, ScaffoldMessenger, Theme, Tooltip;
 import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
@@ -72,7 +72,7 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
               child: child ?? const SizedBox.shrink(),
             ),
           ),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          localizationsDelegates: s3nomiLocalizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: LayoutBuilder(
             builder: (homeContext, constraints) {

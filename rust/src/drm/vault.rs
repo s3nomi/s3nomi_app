@@ -87,6 +87,10 @@ pub struct VaultFileMetadata {
     pub original_size: usize,
 }
 
+pub fn is_standalone_fallback_vault() -> bool {
+    VAULT_IS_STANDALONE_FALLBACK
+}
+
 pub fn list_vault_files() -> Vec<VaultFileMetadata> {
     VAULT_FILES
         .iter()
@@ -178,26 +182,41 @@ mod tests {
     fn test_list_vault_files_contains_s3nomi_source_and_tests() {
         let list = list_vault_files();
         assert!(!list.is_empty(), "Vault must contain files");
-        assert!(
-            list.iter().any(|f| f.path == "src/gateway.rs"),
-            "Must contain gateway.rs"
-        );
-        assert!(
-            list.iter().any(|f| f.path == "src/batcher.rs"),
-            "Must contain batcher.rs"
-        );
-        assert!(
-            list.iter().any(|f| f.path == "tests/integration_test.rs"),
-            "Must contain integration_test.rs"
-        );
-        let db_entry = list
-            .iter()
-            .find(|f| f.path == "src/db.rs")
-            .expect("Must contain src/db.rs");
-        assert_eq!(
-            db_entry.summary,
-            "Fjall LSM-tree state database actor and metadata repository"
-        );
+        if !is_standalone_fallback_vault() {
+            assert!(
+                list.iter().any(|f| f.path == "src/gateway.rs"),
+                "Must contain gateway.rs"
+            );
+            assert!(
+                list.iter().any(|f| f.path == "src/batcher.rs"),
+                "Must contain batcher.rs"
+            );
+            assert!(
+                list.iter().any(|f| f.path == "tests/integration_test.rs"),
+                "Must contain integration_test.rs"
+            );
+            let db_entry = list
+                .iter()
+                .find(|f| f.path == "src/db.rs")
+                .expect("Must contain src/db.rs");
+            assert_eq!(
+                db_entry.summary,
+                "Fjall LSM-tree state database actor and metadata repository"
+            );
+        } else {
+            assert!(
+                list.iter().any(|f| f.path == "src/lib.rs"),
+                "Standalone fallback vault must contain src/lib.rs"
+            );
+            assert!(
+                list.iter().any(|f| f.path == "Cargo.toml"),
+                "Standalone fallback vault must contain Cargo.toml"
+            );
+            assert!(
+                !list.iter().any(|f| f.path.ends_with("frb_generated.rs")),
+                "Standalone fallback vault must exclude generated FFI glue"
+            );
+        }
         for entry in &list {
             assert!(
                 !entry.path.starts_with("patches/")
@@ -225,10 +244,17 @@ mod tests {
     #[test]
     fn test_decrypt_vault_file_roundtrip() {
         let content = decrypt_vault_file("src/lib.rs").expect("Failed to decrypt src/lib.rs");
-        assert!(
-            content.contains("pub mod gateway;"),
-            "Decrypted content must contain expected module declaration"
-        );
+        if !is_standalone_fallback_vault() {
+            assert!(
+                content.contains("pub mod gateway;"),
+                "Decrypted content must contain expected module declaration"
+            );
+        } else {
+            assert!(
+                content.contains("pub mod api;"),
+                "Decrypted standalone fallback src/lib.rs must contain expected module declaration"
+            );
+        }
 
         // Leading slash / whitespace and unique basename resolution also succeed
         let normalized_content =
@@ -239,9 +265,15 @@ mod tests {
             decrypt_vault_file("lib.rs").expect("Failed to decrypt unique basename lib.rs");
         assert_eq!(&*content, &*lib_basename_content);
 
-        let basename_content =
-            decrypt_vault_file("gateway.rs").expect("Failed to decrypt unique basename gateway.rs");
-        assert!(basename_content.contains("use crate::"));
+        if !is_standalone_fallback_vault() {
+            let basename_content =
+                decrypt_vault_file("gateway.rs").expect("Failed to decrypt unique basename gateway.rs");
+            assert!(basename_content.contains("use crate::"));
+        } else {
+            let basename_content = decrypt_vault_file("s3_utils.rs")
+                .expect("Failed to decrypt unique basename s3_utils.rs");
+            assert!(!basename_content.is_empty());
+        }
 
         // Unknown / empty paths fail cleanly
         assert!(decrypt_vault_file("").is_err());

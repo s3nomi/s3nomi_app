@@ -1,5 +1,5 @@
 import 'dart:async' show unawaited;
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/semantics.dart';
 
 /// Helper utility for accessible screen reader announcements and semantic events.

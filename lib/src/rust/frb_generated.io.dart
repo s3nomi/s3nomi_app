@@ -4,6 +4,7 @@
 // ignore_for_file: unused_import, unused_element, unnecessary_import, duplicate_ignore, invalid_use_of_internal_member, annotate_overrides, non_constant_identifier_names, curly_braces_in_flow_control_structures, prefer_const_literals_to_create_immutables, unused_field
 
 import 'api/client/config.dart';
+import 'api/client/diagnostics.dart';
 import 'api/client/keychain.dart';
 import 'api/client/local_server.dart';
 import 'api/client/metrics.dart';
@@ -193,6 +194,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ConnectionStatus dco_decode_connection_status(dynamic raw);
 
   @protected
+  DiagnosticLogEntry dco_decode_diagnostic_log_entry(dynamic raw);
+
+  @protected
   DrmPaletteInfo dco_decode_drm_palette_info(dynamic raw);
 
   @protected
@@ -226,6 +230,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ColorPresetDetails> dco_decode_list_color_preset_details(dynamic raw);
+
+  @protected
+  List<DiagnosticLogEntry> dco_decode_list_diagnostic_log_entry(dynamic raw);
 
   @protected
   List<ObjectMetadata> dco_decode_list_object_metadata(dynamic raw);
@@ -471,6 +478,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ConnectionStatus sse_decode_connection_status(SseDeserializer deserializer);
 
   @protected
+  DiagnosticLogEntry sse_decode_diagnostic_log_entry(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   DrmPaletteInfo sse_decode_drm_palette_info(SseDeserializer deserializer);
 
   @protected
@@ -506,6 +518,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ColorPresetDetails> sse_decode_list_color_preset_details(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<DiagnosticLogEntry> sse_decode_list_diagnostic_log_entry(
     SseDeserializer deserializer,
   );
 
@@ -805,6 +822,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_diagnostic_log_entry(
+    DiagnosticLogEntry self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_drm_palette_info(
     DrmPaletteInfo self,
     SseSerializer serializer,
@@ -852,6 +875,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_color_preset_details(
     List<ColorPresetDetails> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_diagnostic_log_entry(
+    List<DiagnosticLogEntry> self,
     SseSerializer serializer,
   );
 

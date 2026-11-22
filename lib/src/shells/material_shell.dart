@@ -1,5 +1,5 @@
 import 'dart:async' show unawaited;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
@@ -67,7 +67,7 @@ class _MaterialShellState extends State<MaterialShell> with ShellNavigationMixin
     return MaterialApp(
       onGenerateTitle: (ctx) => ctx.l10n.appTitle,
       locale: widget.locale,
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      localizationsDelegates: s3nomiLocalizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       debugShowCheckedModeBanner: false,
       themeMode: flutterThemeMode,

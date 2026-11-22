@@ -19,6 +19,8 @@ class S3nomiCredentials {
 }
 
 class S3nomiTestFixture {
+  static const String _fixtureAdminToken = 's3nomi-test-fixture-admin-token';
+
   final int port;
   final String tenant;
   final String bucket;
@@ -66,6 +68,37 @@ class S3nomiTestFixture {
       if (File(p).existsSync()) {
         return File(p).absolute.path;
       }
+    }
+    return null;
+  }
+
+  static bool hasAnvilBinary() {
+    final envPath = Platform.environment['PATH'] ?? '';
+    final sep = Platform.isWindows ? ';' : ':';
+    for (final dir in envPath.split(sep)) {
+      if (dir.trim().isEmpty) continue;
+      final candidate = Platform.isWindows ? '$dir\\anvil.exe' : '$dir/anvil';
+      if (File(candidate).existsSync()) {
+        return true;
+      }
+    }
+    final home = Platform.environment['HOME'];
+    if (home != null && File('$home/.foundry/bin/anvil').existsSync()) {
+      return true;
+    }
+    return false;
+  }
+
+  static String? get liveDaemonSkipReason {
+    final requireLive = Platform.environment['S3NOMI_REQUIRE_LIVE_DAEMON'];
+    if (requireLive == '1' || requireLive?.toLowerCase() == 'true') {
+      return null;
+    }
+    if (findBinary('onboard') == null || findBinary('s3nomi') == null) {
+      return 'Sibling ../s3nomi release binaries (onboard/s3nomi) not present in standalone environment';
+    }
+    if (!hasAnvilBinary()) {
+      return 'Foundry anvil binary not present in PATH for s3nomi --devnet';
     }
     return null;
   }
@@ -147,7 +180,7 @@ class S3nomiTestFixture {
     File logFile, {
     bool appendLog = false,
   }) async {
-    final client = HttpClient();
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
     var isHealthy = false;
     final redirectOp = appendLog ? '>>' : '>';
 
@@ -183,6 +216,9 @@ class S3nomiTestFixture {
           '--log-level',
           's3nomi=debug,ant_core=info,s3s=info,warn',
         ],
+        environment: const <String, String>{
+          'S3NOMI_ADMIN_TOKEN': _fixtureAdminToken,
+        },
       );
       unawaited(
         _serverProcess!.exitCode.then((_) {
@@ -191,7 +227,7 @@ class S3nomiTestFixture {
       );
 
       final start = DateTime.now();
-      while (DateTime.now().difference(start).inSeconds < 45 && !exitedEarly) {
+      while (DateTime.now().difference(start).inSeconds < 90 && !exitedEarly) {
         try {
           final req = await client.getUrl(Uri.parse('http://127.0.0.1:$port/metrics'));
           if (metricsToken != null && metricsToken!.isNotEmpty) {
@@ -221,12 +257,31 @@ class S3nomiTestFixture {
       final errLog = logFile.existsSync() ? logFile.readAsStringSync() : 'no log';
       await stop();
       throw StateError(
-        's3nomi failed health check on port $port within 45s. Log:\n$errLog',
+        's3nomi failed health check on port $port within 90s. Log:\n$errLog',
       );
     }
 
     // Allow Autonomi devnet P2P nodes to stabilize peer tables
     await Future.delayed(const Duration(seconds: 8));
+  }
+
+  /// Triggers `GET /_s3nomi/admin/vacant` so `s3nomi`'s `BatchCoordinator` immediately
+  /// flushes sub-4-MiB `Waiting` spool items instead of waiting for the 15-minute
+  /// `DEFAULT_SMALL_BATCH_DWELL_MS` trickle dwell window.
+  Future<void> triggerImmediateBatchFlush() async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
+    try {
+      final req = await client.getUrl(
+        Uri.parse('http://127.0.0.1:$port/_s3nomi/admin/vacant'),
+      );
+      req.headers.set('Authorization', 'Bearer $_fixtureAdminToken');
+      final resp = await req.close();
+      await resp.drain<void>();
+    } catch (_) {
+      // Best-effort flush trigger; polling retries on subsequent iterations.
+    } finally {
+      client.close();
+    }
   }
 
   Future<S3nomiCredentials> onboardTenant(

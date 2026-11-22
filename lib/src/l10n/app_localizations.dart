@@ -1,3 +1,4 @@
+// ignore_for_file: deprecated_member_use
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -2786,6 +2787,83 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Resize split panes {leftPane} and {rightPane} (double-tap to equalize)'**
   String drmSplitDividerSemantic(int leftPane, int rightPane);
+
+  /// No description provided for @diagnosticsSectionTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Local Diagnostics (Zero-Telemetry)'**
+  String get diagnosticsSectionTitle;
+
+  /// No description provided for @diagnosticsSectionSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Unhandled framework and async errors are sanitized locally in memory (all credentials, keys, and tokens redacted) and never transmitted over the network.'**
+  String get diagnosticsSectionSubtitle;
+
+  /// No description provided for @diagnosticsCountBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} recorded events'**
+  String diagnosticsCountBadge(int count);
+
+  /// No description provided for @diagnosticsEmptyMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'No unhandled framework or async errors recorded in this session.'**
+  String get diagnosticsEmptyMessage;
+
+  /// No description provided for @copyDiagnosticReportButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Bug Report'**
+  String get copyDiagnosticReportButton;
+
+  /// No description provided for @copyDiagnosticReportSemantic.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy sanitized local diagnostic bug report to clipboard'**
+  String get copyDiagnosticReportSemantic;
+
+  /// No description provided for @clearDiagnosticLogsButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear Log'**
+  String get clearDiagnosticLogsButton;
+
+  /// No description provided for @clearDiagnosticLogsSemantic.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear recorded local diagnostic log entries from memory'**
+  String get clearDiagnosticLogsSemantic;
+
+  /// No description provided for @diagnosticReportCopiedSnackbar.
+  ///
+  /// In en, this message translates to:
+  /// **'Sanitized diagnostic report copied to clipboard.'**
+  String get diagnosticReportCopiedSnackbar;
+
+  /// No description provided for @diagnosticReportCopiedAnnouncement.
+  ///
+  /// In en, this message translates to:
+  /// **'Sanitized diagnostic report copied to clipboard.'**
+  String get diagnosticReportCopiedAnnouncement;
+
+  /// No description provided for @diagnosticLogsClearedAnnouncement.
+  ///
+  /// In en, this message translates to:
+  /// **'Local diagnostic log cleared.'**
+  String get diagnosticLogsClearedAnnouncement;
+
+  /// No description provided for @diagnosticEntrySemantic.
+  ///
+  /// In en, this message translates to:
+  /// **'Diagnostic event {id} from {source} at {timestamp}: {summary}'**
+  String diagnosticEntrySemantic(
+    String id,
+    String source,
+    String timestamp,
+    String summary,
+  );
 }
 
 class _AppLocalizationsDelegate

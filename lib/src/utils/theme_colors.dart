@@ -1,6 +1,6 @@
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
-import 'package:flutter/cupertino.dart' as cupertino;
-import 'package:flutter/material.dart' as material;
+import 'package:cupertino_ui/cupertino_ui.dart' as cupertino;
+import 'package:material_ui/material_ui.dart' as material;
 import '../rust/api/client.dart';
 
 /// Helper utility for parsing theme colors, computing contrast compliant palettes,

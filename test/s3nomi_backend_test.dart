@@ -10,20 +10,25 @@ import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'test_helpers/s3nomi_fixture.dart';
 
 void main() {
+  final liveSkip = S3nomiTestFixture.liveDaemonSkipReason;
   late S3nomiTestFixture fixture;
 
   setUpAll(() async {
     await RustLib.init();
-    final port = await S3nomiTestFixture.findAvailablePort();
-    fixture = S3nomiTestFixture(port: port);
-    await fixture.start();
+    if (liveSkip == null) {
+      final port = await S3nomiTestFixture.findAvailablePort();
+      fixture = S3nomiTestFixture(port: port);
+      await fixture.start();
+    }
   });
 
   tearDownAll(() async {
-    await fixture.stop();
+    if (liveSkip == null) {
+      await fixture.stop();
+    }
   });
 
-  group('Real S3nomi Backend Integration', () {
+  group('Real S3nomi Backend Integration', skip: liveSkip, () {
     test('s3nomi daemon health metrics check', () async {
       final client = HttpClient();
       final req = await client.getUrl(
@@ -621,7 +626,10 @@ void main() {
       // 2. Poll fetchPendingDatamaps (which queries GET /_s3nomi/manifest/manifest-bucket)
       //    until the s3nomi background batcher commits the spooled objects and folder marker.
       var allCommitted = false;
-      for (var attempt = 0; attempt < 30; attempt++) {
+      for (var attempt = 0; attempt < 150; attempt++) {
+        if (attempt % 5 == 0) {
+          await fixture.triggerImmediateBatchFlush();
+        }
         final updates = await session.fetchPendingDatamaps();
         if (updates.isNotEmpty) {
           session.applyDatamapUpdates(updates: updates);

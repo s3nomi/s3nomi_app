@@ -1,12 +1,14 @@
 import 'dart:async';
-import 'package:flutter/cupertino.dart' as cupertino;
+import 'package:cupertino_ui/cupertino_ui.dart' as cupertino;
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
 import '../utils/app_persistence.dart';
+import '../utils/diagnostic_logger.dart';
 import '../utils/theme_colors.dart';
 
 class SettingsView extends StatefulWidget {
@@ -48,7 +50,14 @@ class _SettingsViewState extends State<SettingsView> {
     _currentColorPreset = widget.session.getColorPreset();
     _currentLayoutPref = widget.session.getScreenLayoutPreference();
     _currentFastMode = widget.session.isFastMode();
+    AppDiagnosticLogger.instance.addListener(_onDiagnosticsChanged);
     unawaited(_refreshGatewayTelemetry());
+  }
+
+  void _onDiagnosticsChanged() {
+    if (mounted) {
+      setState(() {});
+    }
   }
 
   @override
@@ -97,6 +106,7 @@ class _SettingsViewState extends State<SettingsView> {
 
   @override
   void dispose() {
+    AppDiagnosticLogger.instance.removeListener(_onDiagnosticsChanged);
     final returnNode = widget.returnFocusNode;
     final prevNode = _previousFocusNode;
     super.dispose();
@@ -376,35 +386,69 @@ class _SettingsViewState extends State<SettingsView> {
                 ),
               ),
               const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: _buildThemeModeOption(
-                      key: const Key('theme_mode_system'),
-                      mode: AppThemeMode.system,
-                      label: l10n.themeModeSystem,
-                      icon: Icons.brightness_auto,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: _buildThemeModeOption(
-                      key: const Key('theme_mode_light'),
-                      mode: AppThemeMode.light,
-                      label: l10n.themeModeLight,
-                      icon: Icons.light_mode,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: _buildThemeModeOption(
-                      key: const Key('theme_mode_dark'),
-                      mode: AppThemeMode.dark,
-                      label: l10n.themeModeDark,
-                      icon: Icons.dark_mode,
-                    ),
-                  ),
-                ],
+              LayoutBuilder(
+                builder: (modeCtx, modeConstraints) {
+                  final textScaled = MediaQuery.textScalerOf(modeCtx).scale(14.0);
+                  final stackCompact =
+                      modeConstraints.maxWidth < 420.0 || textScaled > 20.0;
+                  if (stackCompact) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _buildThemeModeOption(
+                          key: const Key('theme_mode_system'),
+                          mode: AppThemeMode.system,
+                          label: l10n.themeModeSystem,
+                          icon: Icons.brightness_auto,
+                        ),
+                        const SizedBox(height: 8),
+                        _buildThemeModeOption(
+                          key: const Key('theme_mode_light'),
+                          mode: AppThemeMode.light,
+                          label: l10n.themeModeLight,
+                          icon: Icons.light_mode,
+                        ),
+                        const SizedBox(height: 8),
+                        _buildThemeModeOption(
+                          key: const Key('theme_mode_dark'),
+                          mode: AppThemeMode.dark,
+                          label: l10n.themeModeDark,
+                          icon: Icons.dark_mode,
+                        ),
+                      ],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      Expanded(
+                        child: _buildThemeModeOption(
+                          key: const Key('theme_mode_system'),
+                          mode: AppThemeMode.system,
+                          label: l10n.themeModeSystem,
+                          icon: Icons.brightness_auto,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _buildThemeModeOption(
+                          key: const Key('theme_mode_light'),
+                          mode: AppThemeMode.light,
+                          label: l10n.themeModeLight,
+                          icon: Icons.light_mode,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _buildThemeModeOption(
+                          key: const Key('theme_mode_dark'),
+                          mode: AppThemeMode.dark,
+                          label: l10n.themeModeDark,
+                          icon: Icons.dark_mode,
+                        ),
+                      ),
+                    ],
+                  );
+                },
               ),
               const SizedBox(height: 24),
 
@@ -570,36 +614,256 @@ class _SettingsViewState extends State<SettingsView> {
                   Semantics(
                     button: true,
                     label: l10n.lockVaultSemantic,
-                    child: OutlinedButton.icon(
+                    child: OutlinedButton(
                       key: const Key('btn_settings_lock_vault'),
                       style: OutlinedButton.styleFrom(
                         minimumSize: const Size(140, 48),
                       ),
                       onPressed: widget.session.hasVaultKey() ? _handleSettingsLockVault : null,
-                      icon: const Icon(Icons.lock_clock_outlined, size: 18),
-                      label: Text(l10n.lockVaultButton),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.lock_clock_outlined, size: 18),
+                          const SizedBox(width: 8),
+                          Flexible(child: Text(l10n.lockVaultButton)),
+                        ],
+                      ),
                     ),
                   ),
                   Semantics(
                     button: true,
                     label: l10n.forgetCredentialsSemantic,
-                    child: OutlinedButton.icon(
+                    child: OutlinedButton(
                       key: const Key('btn_settings_forget_credentials'),
                       style: OutlinedButton.styleFrom(
                         minimumSize: const Size(160, 48),
                         foregroundColor: theme.colorScheme.error,
                       ),
                       onPressed: _handleSettingsForgetCredentials,
-                      icon: const Icon(Icons.delete_forever_outlined, size: 18),
-                      label: Text(l10n.forgetCredentialsButton),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.delete_forever_outlined, size: 18),
+                          const SizedBox(width: 8),
+                          Flexible(child: Text(l10n.forgetCredentialsButton)),
+                        ],
+                      ),
                     ),
                   ),
                 ],
               ),
+              const SizedBox(height: 24),
+
+              // LOCAL DIAGNOSTIC LOG VIEWER (ZERO-TELEMETRY)
+              _buildDiagnosticsSection(theme),
             ],
           ),
         ),
       ),
+    );
+  }
+
+  Future<void> _handleCopyDiagnostics() async {
+    final l10n = context.l10n;
+    final report = AppDiagnosticLogger.instance.exportReport(
+      platform: defaultTargetPlatform.name,
+    );
+    await Clipboard.setData(ClipboardData(text: report));
+    if (!mounted) return;
+    AppAccessibility.announce(context, l10n.diagnosticReportCopiedAnnouncement);
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(
+        key: const Key('snackbar_diagnostics_copied'),
+        content: Text(l10n.diagnosticReportCopiedSnackbar),
+        duration: const Duration(seconds: 3),
+      ),
+    );
+  }
+
+  void _handleClearDiagnostics() {
+    final l10n = context.l10n;
+    AppDiagnosticLogger.instance.clear();
+    AppAccessibility.announce(context, l10n.diagnosticLogsClearedAnnouncement);
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  Widget _buildDiagnosticsSection(ThemeData theme) {
+    final l10n = context.l10n;
+    final entries = AppDiagnosticLogger.instance.listEntries();
+    final previewEntries = entries.take(20).toList(growable: false);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Semantics(
+          header: true,
+          child: Text(
+            l10n.diagnosticsSectionTitle,
+            style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          l10n.diagnosticsSectionSubtitle,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Card(
+          key: const Key('card_diagnostic_logs'),
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(color: theme.colorScheme.outlineVariant),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(14.0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.bug_report_outlined,
+                      size: 20,
+                      color: theme.colorScheme.primary,
+                    ),
+                    Text(
+                      l10n.diagnosticsCountBadge(entries.length),
+                      key: const Key('text_diagnostic_log_count'),
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                if (previewEntries.isEmpty)
+                  Text(
+                    l10n.diagnosticsEmptyMessage,
+                    key: const Key('text_diagnostics_empty'),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  )
+                else
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 220),
+                    child: SingleChildScrollView(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          for (var i = 0; i < previewEntries.length; i++)
+                            Padding(
+                              padding: EdgeInsets.only(
+                                bottom: i + 1 < previewEntries.length ? 8.0 : 0.0,
+                              ),
+                              child: Semantics(
+                                container: true,
+                                key: Key('diagnostic_log_entry_$i'),
+                                label: l10n.diagnosticEntrySemantic(
+                                  '${previewEntries[i].id}',
+                                  previewEntries[i].source,
+                                  previewEntries[i].timestampUtc,
+                                  previewEntries[i].summary,
+                                ),
+                                child: Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.all(10.0),
+                                  decoration: BoxDecoration(
+                                    color: theme.colorScheme.surfaceContainerHighest
+                                        .withAlpha(110),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: theme.colorScheme.outlineVariant,
+                                    ),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        '[#${previewEntries[i].id} • ${previewEntries[i].source}] ${previewEntries[i].timestampUtc}',
+                                        style: theme.textTheme.labelSmall?.copyWith(
+                                          fontWeight: FontWeight.bold,
+                                          color: theme.colorScheme.primary,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        previewEntries[i].summary,
+                                        style: theme.textTheme.bodySmall,
+                                        maxLines: 4,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    Semantics(
+                      button: true,
+                      label: l10n.copyDiagnosticReportSemantic,
+                      child: OutlinedButton(
+                        key: const Key('btn_copy_diagnostic_logs'),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(140, 48),
+                        ),
+                        onPressed: _handleCopyDiagnostics,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.copy_outlined, size: 18),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(l10n.copyDiagnosticReportButton),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    Semantics(
+                      button: true,
+                      label: l10n.clearDiagnosticLogsSemantic,
+                      child: OutlinedButton(
+                        key: const Key('btn_clear_diagnostic_logs'),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(120, 48),
+                        ),
+                        onPressed: entries.isNotEmpty ? _handleClearDiagnostics : null,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.cleaning_services_outlined, size: 18),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(l10n.clearDiagnosticLogsButton),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -706,17 +970,18 @@ class _SettingsViewState extends State<SettingsView> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          Expanded(
-                            child: Text(
-                              presetName,
-                              style: theme.textTheme.titleSmall?.copyWith(
-                                fontWeight: FontWeight.bold,
-                                color: isSelected
-                                    ? theme.colorScheme.onPrimaryContainer
-                                    : theme.colorScheme.onSurface,
-                              ),
+                          Text(
+                            presetName,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.bold,
+                              color: isSelected
+                                  ? theme.colorScheme.onPrimaryContainer
+                                  : theme.colorScheme.onSurface,
                             ),
                           ),
                           Container(
