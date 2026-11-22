@@ -1,7 +1,7 @@
 # Security Policy & Cryptographic Architecture
 
 **Product:** S3nomi Client Application (`s3nomi_app`)  
-**Parent Gateway:** [S3nomi (`../s3nomi`)](https://github.com/autonomi/s3nomi)  
+**Parent Gateway:** [S3nomi (`../s3nomi`)](https://s3nomi.net)  
 **Storage Layer:** Autonomi Decentralized P2P Network  
 
 ---
@@ -60,7 +60,7 @@ We take the security of `s3nomi_app` and the decentralized Autonomi network seri
 
 If you believe you have discovered a vulnerability in `s3nomi_app`:
 1. **Do not disclose publicly** in GitHub issues or discussions.
-2. Report privately via **GitHub Security Advisories** on the repository (or contact **security@s3nomi.com**).
+2. Report privately via **GitHub Security Advisories** on the repository (or contact **info@s3nomi.net**).
 3. Include:
    - Detailed description of the vulnerability.
    - Proof of concept or reproduction steps.

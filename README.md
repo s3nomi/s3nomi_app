@@ -9,7 +9,7 @@
 [![Rust Tests: 73 Passed](https://img.shields.io/badge/Rust%20Tests-73%20Passed-brightgreen)](#1-rust-unit-tests--branch-coverage)
 [![Flutter Tests: 47 Passed](https://img.shields.io/badge/Flutter%20Tests-47%20Passed-brightgreen)](#2-flutter-unit--widget-tests)
 
-**`s3nomi_app`** is a high-performance, cross-platform client application for **[S3nomi](https://github.com/autonomi/s3nomi)**, an S3-compatible cloud storage gateway backed by the decentralized **Autonomi** peer-to-peer storage network.
+**`s3nomi_app`** is a high-performance, cross-platform client application for **[S3nomi](https://s3nomi.net)**, an S3-compatible cloud storage gateway backed by the decentralized **Autonomi** peer-to-peer storage network.
 
 Engineered with a **Pure-Rust domain core** and a **Pure-UI Flutter presentation layer**, `s3nomi_app` enforces zero-knowledge cryptographic privacy, universal accessibility, and native platform integration across Linux, Windows, macOS, Web, Android, and iOS.
 
@@ -130,8 +130,7 @@ Place `s3nomi` and `s3nomi_app` side by side in a shared parent directory (`pare
 # Install Foundry ('anvil' is required at runtime for s3nomi --devnet)
 curl -L https://foundry.paradigm.xyz | bash && foundryup
 
-# Clone and build ../s3nomi
-git clone https://github.com/autonomi/s3nomi.git ../s3nomi
+# Build ../s3nomi in release mode
 cd ../s3nomi
 cargo build --release
 cd ../s3nomi_app

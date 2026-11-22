@@ -10,9 +10,9 @@ Pod::Spec.new do |s|
 Pure-Rust FFI library providing Argon2id key derivation, v3 STREAM ChaCha20-Poly1305 AEAD,
 AWS SigV4 transport, and DRM viewport rendering for the S3nomi macOS application.
                        DESC
-  s.homepage         = 'https://s3nomi.com'
+  s.homepage         = 'https://s3nomi.net'
   s.license          = { :file => '../cargokit/LICENSE' }
-  s.author           = { 'S3nomi Contributors' => 'noreply@s3nomi.com' }
+  s.author           = { 'S3nomi Contributors' => 'info@s3nomi.net' }
 
   # This will ensure the source files in Classes/ are included in the native
   # builds of apps using this FFI plugin. Podspec does not support relative
