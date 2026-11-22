@@ -8,8 +8,21 @@ cmake_policy(SET CMP0079 NEW)
 set(PROJECT_NAME "rust_lib_s3nomi_app")
 project(${PROJECT_NAME} LANGUAGES CXX)
 
+if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.19")
+  file(REAL_PATH "${CMAKE_CURRENT_LIST_DIR}" _s3nomi_plugin_linux_dir)
+else()
+  get_filename_component(_s3nomi_plugin_linux_dir "${CMAKE_CURRENT_LIST_DIR}" REALPATH)
+endif()
+if(EXISTS "${_s3nomi_plugin_linux_dir}/../../rust/Cargo.toml")
+  set(S3NOMI_RUST_MANIFEST_DIR "${_s3nomi_plugin_linux_dir}/../../rust")
+elseif(EXISTS "${CMAKE_SOURCE_DIR}/../rust/Cargo.toml")
+  set(S3NOMI_RUST_MANIFEST_DIR "${CMAKE_SOURCE_DIR}/../rust")
+else()
+  set(S3NOMI_RUST_MANIFEST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../rust")
+endif()
+
 include("../cargokit/cmake/cargokit.cmake")
-apply_cargokit(${PROJECT_NAME} ../../rust rust_lib_s3nomi_app "")
+apply_cargokit(${PROJECT_NAME} "${S3NOMI_RUST_MANIFEST_DIR}" rust_lib_s3nomi_app "")
 target_link_libraries(${BINARY_NAME} PRIVATE "${${PROJECT_NAME}_cargokit_lib}")
 
 # List of absolute paths to libraries that should be bundled with the plugin.

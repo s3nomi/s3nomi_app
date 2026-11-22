@@ -37,7 +37,7 @@ class AppleSecurityScopedDirectory {
 /// Native iOS & macOS storage, streaming document-export, and security-scoped folder bridge
 /// communicating with `ios/Runner/AppDelegate.swift` and `macos/Runner/MainFlutterWindow.swift`.
 abstract final class AppleStorageBridge {
-  static const MethodChannel channel = MethodChannel('com.autonomi.s3nomi/apple_storage');
+  static const MethodChannel channel = MethodChannel('com.s3nomi.app/apple_storage');
 
   static bool get isIOSPlatform =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;

@@ -19,7 +19,7 @@ import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
 
 /// In-memory simulation of Android's Storage Access Framework (`MainActivity.kt`
-/// `com.autonomi.s3nomi/storage` `MethodChannel`) for deterministic end-to-end tests.
+/// `com.s3nomi.app/storage` `MethodChannel`) for deterministic end-to-end tests.
 class FakeAndroidSafProvider {
   String appDownloadsDir;
   bool cancelNextCreateDocument = false;
@@ -314,11 +314,12 @@ void main() {
       expect(extractionRules, contains('<device-transfer>'));
     });
 
-    test('Android Gradle config uses com.autonomi.s3nomi, keystore release signing, R8 rules, and zero com.example references', () {
+    test('Android Gradle config uses com.s3nomi.app, keystore release signing, R8 rules, and zero com.example or com.autonomi references', () {
       final gradleKts = File('android/app/build.gradle.kts').readAsStringSync();
       expect(gradleKts, isNot(contains('com.example')));
-      expect(gradleKts, contains('namespace = "com.autonomi.s3nomi"'));
-      expect(gradleKts, contains('applicationId = "com.autonomi.s3nomi"'));
+      expect(gradleKts, isNot(contains('com.autonomi')));
+      expect(gradleKts, contains('namespace = "com.s3nomi.app"'));
+      expect(gradleKts, contains('applicationId = "com.s3nomi.app"'));
       expect(gradleKts, contains('S3NOMI_ANDROID_KEYSTORE_PATH'));
       expect(gradleKts, contains('S3NOMI_REQUIRE_RELEASE_KEYSTORE'));
       expect(gradleKts, contains('signingConfigs.getByName("release")'));
@@ -327,27 +328,35 @@ void main() {
       expect(File('android/app/proguard-rules.pro').existsSync(), isTrue);
       expect(File('android/key.properties.example').existsSync(), isTrue);
       expect(Directory('android/app/src/main/kotlin/com/example').existsSync(), isFalse);
+      expect(Directory('android/app/src/main/kotlin/com/autonomi').existsSync(), isFalse);
 
       final mainActivityFile =
-          File('android/app/src/main/kotlin/com/autonomi/s3nomi/MainActivity.kt');
+          File('android/app/src/main/kotlin/com/s3nomi/app/MainActivity.kt');
       expect(mainActivityFile.existsSync(), isTrue);
       final mainActivitySrc = mainActivityFile.readAsStringSync();
-      expect(mainActivitySrc, contains('package com.autonomi.s3nomi'));
-      expect(mainActivitySrc, contains('com.autonomi.s3nomi/storage'));
+      expect(mainActivitySrc, contains('package com.s3nomi.app'));
+      expect(mainActivitySrc, contains('com.s3nomi.app/storage'));
+      expect(mainActivitySrc, isNot(contains('com.autonomi')));
       expect(mainActivitySrc, contains('Intent.ACTION_CREATE_DOCUMENT'));
       expect(mainActivitySrc, contains('Intent.ACTION_OPEN_DOCUMENT_TREE'));
 
-      // Verify zero com.example occurrences across the entire android/ tree.
+      // Verify zero com.example or com.autonomi occurrences across the entire android/ tree.
       for (final entity in Directory('android').listSync(recursive: true, followLinks: false)) {
         if (entity is File &&
             (entity.path.endsWith('.kt') ||
                 entity.path.endsWith('.kts') ||
                 entity.path.endsWith('.xml') ||
                 entity.path.endsWith('.pro'))) {
+          final src = entity.readAsStringSync();
           expect(
-            entity.readAsStringSync(),
+            src,
             isNot(contains('com.example')),
             reason: 'Found forbidden com.example identifier in ${entity.path}',
+          );
+          expect(
+            src,
+            isNot(contains('com.autonomi')),
+            reason: 'Found third-party com.autonomi identifier in ${entity.path}',
           );
         }
       }

@@ -99,16 +99,117 @@ pub fn normalize_etag(etag: &str) -> String {
     etag.trim().trim_matches('"').to_string()
 }
 
-/// Extracts and sanitizes a safe local download filename from an S3 object key.
+/// Returns `true` if `stem` (case-insensitively) matches a reserved Windows DOS/Win32
+/// device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`, `LPT1`..`LPT9`, and superscript
+/// variants `COM¹`/`COM²`/`COM³`/`LPT¹`/`LPT²`/`LPT³`).
+pub fn is_windows_reserved_device_stem(stem: &str) -> bool {
+    let trimmed = stem.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "COM\u{00B9}"
+            | "COM\u{00B2}"
+            | "COM\u{00B3}"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+            | "LPT\u{00B9}"
+            | "LPT\u{00B2}"
+            | "LPT\u{00B3}"
+    )
+}
+
+/// Sanitizes a single local filesystem path segment so it is safe across POSIX and
+/// Windows/NTFS/FAT32/exFAT filesystems (replacing `< > : " / \ | ? *` and control
+/// characters, stripping trailing dots/spaces, and prefixing `_` onto Windows DOS device names).
+pub fn sanitize_local_path_segment(segment: &str, fallback: &str) -> String {
+    let trimmed = segment.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return fallback.to_string();
+    }
+    let replaced: String = trimmed
+        .chars()
+        .map(|c| {
+            if c.is_control()
+                || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+            {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let cleaned = replaced.trim_end_matches(['.', ' ']).trim_start();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        return fallback.to_string();
+    }
+    let stem = cleaned.split('.').next().unwrap_or("");
+    if is_windows_reserved_device_stem(stem) {
+        format!("_{cleaned}")
+    } else {
+        cleaned.to_string()
+    }
+}
+
+/// Sanitizes a relative download path for `os_name` (normalizing `\` to `/`, stripping `.`/`..`
+/// segments, and applying Win32 filename sanitization on `"windows"` while preserving valid
+/// POSIX segments on Linux/macOS/iOS/Android).
+pub fn sanitize_download_relative_path(rel_path: &str, os_name: &str) -> String {
+    let is_win = os_name.trim().eq_ignore_ascii_case("windows");
+    let normalized = rel_path.replace('\\', "/");
+    let mut out_segments = Vec::new();
+    for raw_seg in normalized.split('/') {
+        if raw_seg.is_empty() || raw_seg == "." || raw_seg == ".." {
+            continue;
+        }
+        if is_win {
+            out_segments.push(sanitize_local_path_segment(raw_seg, "unnamed"));
+        } else {
+            let safe_posix: String = raw_seg
+                .chars()
+                .map(|c| if c.is_control() { '_' } else { c })
+                .collect();
+            if !safe_posix.is_empty() && safe_posix != "." && safe_posix != ".." {
+                out_segments.push(safe_posix);
+            }
+        }
+    }
+    out_segments.join("/")
+}
+
+/// Extracts and sanitizes a safe local download filename from an S3 object key across
+/// Linux, Windows (`Path::join("D:...")` drive prefixes, NTFS `:` Alternate Data Streams,
+/// `< > " | ? *`, trailing dots/spaces, and DOS device names), macOS, mobile, and Web.
 pub fn sanitize_download_filename(key: &str) -> String {
     let trimmed_key = normalize_object_key(key.trim());
-    let safe_filename = std::path::Path::new(trimmed_key)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(str::trim)
-        .filter(|n| !n.is_empty() && *n != "." && *n != "..")
-        .unwrap_or("downloaded_object");
-    safe_filename.replace(['/', '\\'], "_")
+    let leaf = trimmed_key
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or("");
+    sanitize_local_path_segment(leaf, "downloaded_object")
 }
 
 /// Builds the canonical S3 object request path `/{bucket}/{key}` with RFC 3986 encoding.
@@ -410,6 +511,31 @@ mod tests {
         assert_eq!(sanitize_download_filename("///"), "downloaded_object");
         assert_eq!(sanitize_download_filename("."), "downloaded_object");
         assert_eq!(sanitize_download_filename(".."), "downloaded_object");
+        // Windows drive-prefix traversal, NTFS ADS `:`, Win32 wildcards, trailing dots/spaces, and DOS devices (29.63)
+        assert_eq!(sanitize_download_filename("D:evil.exe"), "D_evil.exe");
+        assert_eq!(
+            sanitize_download_filename("logs/2026-11-22T10:00:00Z.json"),
+            "2026-11-22T10_00_00Z.json"
+        );
+        assert_eq!(
+            sanitize_download_filename("docs/what?<*>|\"file.txt"),
+            "what______file.txt"
+        );
+        assert_eq!(sanitize_download_filename("docs/NUL.txt"), "_NUL.txt");
+        assert_eq!(sanitize_download_filename("docs/con"), "_con");
+        assert_eq!(sanitize_download_filename("docs/aux.tar.gz"), "_aux.tar.gz");
+        assert_eq!(sanitize_download_filename("docs/lpt9.log"), "_lpt9.log");
+        assert_eq!(sanitize_download_filename("docs/console.txt"), "console.txt");
+        assert_eq!(sanitize_download_filename("docs/report. ."), "report");
+        assert_eq!(sanitize_download_filename("docs/..."), "downloaded_object");
+        assert_eq!(
+            sanitize_download_relative_path("logs:2026/NUL.txt", "windows"),
+            "logs_2026/_NUL.txt"
+        );
+        assert_eq!(
+            sanitize_download_relative_path("logs:2026/NUL.txt", "linux"),
+            "logs:2026/NUL.txt"
+        );
     }
 
     #[test]

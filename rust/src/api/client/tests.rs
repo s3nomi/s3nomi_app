@@ -9570,7 +9570,7 @@ s3nomi_tenant_used_bytes{tenant_id=\"beta\"} 200\n";
         .is_none());
 
         let fallback = resolve_android_app_downloads_dir_from_proc(
-            b"com.autonomi.s3nomi:worker\0--flag\0",
+            b"com.s3nomi.app:worker\0--flag\0",
             1_010_234,
             &ext_root,
             &user_root,
@@ -9581,15 +9581,15 @@ s3nomi_tenant_used_bytes{tenant_id=\"beta\"} 200\n";
             fallback,
             user_root
                 .join("10")
-                .join("com.autonomi.s3nomi")
+                .join("com.s3nomi.app")
                 .join("files")
                 .join("Downloads")
         );
 
-        let legacy_pkg = legacy_root.join("com.autonomi.s3nomi");
+        let legacy_pkg = legacy_root.join("com.s3nomi.app");
         std::fs::create_dir_all(&legacy_pkg).unwrap();
         let resolved_legacy = resolve_android_app_downloads_dir_from_proc(
-            b"com.autonomi.s3nomi\0",
+            b"com.s3nomi.app\0",
             10234,
             &ext_root,
             &user_root,
@@ -9598,10 +9598,10 @@ s3nomi_tenant_used_bytes{tenant_id=\"beta\"} 200\n";
         .unwrap();
         assert_eq!(resolved_legacy, legacy_pkg.join("files").join("Downloads"));
 
-        let internal_pkg = user_root.join("0").join("com.autonomi.s3nomi");
+        let internal_pkg = user_root.join("0").join("com.s3nomi.app");
         std::fs::create_dir_all(&internal_pkg).unwrap();
         let resolved_internal = resolve_android_app_downloads_dir_from_proc(
-            b"com.autonomi.s3nomi\0",
+            b"com.s3nomi.app\0",
             10234,
             &ext_root,
             &user_root,
@@ -9617,10 +9617,10 @@ s3nomi_tenant_used_bytes{tenant_id=\"beta\"} 200\n";
             .join("0")
             .join("Android")
             .join("data")
-            .join("com.autonomi.s3nomi");
+            .join("com.s3nomi.app");
         std::fs::create_dir_all(&ext_pkg).unwrap();
         let resolved_ext = resolve_android_app_downloads_dir_from_proc(
-            b"com.autonomi.s3nomi\0",
+            b"com.s3nomi.app\0",
             10234,
             &ext_root,
             &user_root,
@@ -9811,14 +9811,14 @@ s3nomi_tenant_used_bytes{tenant_id=\"beta\"} 200\n";
         .unwrap();
         assert_eq!(ios_fallback_from_home, ios_documents);
 
-        // 4. macOS App Sandbox container `$HOME` (`<real_home>/Library/Containers/com.autonomi.s3nomi/Data`)
+        // 4. macOS App Sandbox container `$HOME` (`<real_home>/Library/Containers/com.s3nomi.app/Data`)
         //    unwraps `Data/Downloads -> ../../../../Downloads` to real `<real_home>/Downloads`.
         let mac_user_home = fake_root.join("Users").join("alice");
         let mac_real_downloads = mac_user_home.join("Downloads");
         let mac_container_data = mac_user_home
             .join("Library")
             .join("Containers")
-            .join("com.autonomi.s3nomi")
+            .join("com.s3nomi.app")
             .join("Data");
         std::fs::create_dir_all(&mac_real_downloads).unwrap();
         std::fs::create_dir_all(&mac_container_data).unwrap();
@@ -10990,6 +10990,123 @@ s3nomi_tenant_used_bytes{tenant_id=\"beta\"} 200\n";
             !active_loopback.is_gateway_session_active(),
             "Failed probe_bucket_vault_status must clear gateway_session_active"
         );
+    }
+
+    #[test]
+    fn test_desktop_downloads_dir_fallback_and_windows_path_component_guards_29_62_29_63() {
+        use std::path::Path;
+
+        let tmp = std::env::temp_dir().join(format!(
+            "s3nomi_win_linux_dl_unit_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let xdg_custom = tmp.join("xdg_custom_downloads");
+        std::fs::create_dir_all(&xdg_custom).unwrap();
+
+        // 1. Linux ($XDG_DOWNLOAD_DIR) takes precedence when valid and absolute
+        let resolved_linux_xdg = resolve_desktop_downloads_dir_fallback(
+            false,
+            Some(&xdg_custom.to_string_lossy()),
+            Some(Path::new("/home/alice/Downloads")),
+            Some("/home/alice"),
+            None,
+            None,
+            None,
+            None,
+            Some(Path::new("/opt/s3nomi")),
+        );
+        assert_eq!(resolved_linux_xdg, xdg_custom);
+
+        // Relative or traversal $XDG_DOWNLOAD_DIR is ignored per XDG spec + path traversal safety
+        let resolved_linux_rel_xdg = resolve_desktop_downloads_dir_fallback(
+            false,
+            Some("relative/downloads"),
+            None,
+            Some("/home/alice"),
+            None,
+            None,
+            None,
+            None,
+            Some(Path::new("/opt/s3nomi")),
+        );
+        assert_eq!(resolved_linux_rel_xdg, Path::new("/home/alice").join("Downloads"));
+
+        // 2. Windows falls back to %USERPROFILE%\Downloads and %HOMEDRIVE%%HOMEPATH%\Downloads
+        //    instead of skipping straight to read-only current_dir (e.g. C:\Program Files\S3nomi\Downloads)
+        let resolved_win_up = resolve_desktop_downloads_dir_fallback(
+            true,
+            None,
+            None,
+            None,
+            Some(r"C:\Users\Alice"),
+            Some("C:"),
+            Some(r"\Users\Fallback"),
+            None,
+            Some(Path::new(r"C:\Program Files\S3nomi")),
+        );
+        assert_eq!(
+            resolved_win_up,
+            Path::new(r"C:\Users\Alice").join("Downloads")
+        );
+
+        let resolved_win_hd = resolve_desktop_downloads_dir_fallback(
+            true,
+            None,
+            None,
+            None,
+            Some("   "),
+            Some("D:"),
+            Some(r"\Users\Bob"),
+            None,
+            Some(Path::new(r"C:\Windows\System32")),
+        );
+        assert_eq!(
+            resolved_win_hd,
+            Path::new(r"D:\Users\Bob").join("Downloads")
+        );
+
+        let resolved_win_os_home = resolve_desktop_downloads_dir_fallback(
+            true,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(Path::new(r"C:\Users\Carol")),
+            Some(Path::new(r"C:\Windows\System32")),
+        );
+        assert_eq!(
+            resolved_win_os_home,
+            Path::new(r"C:\Users\Carol").join("Downloads")
+        );
+
+        // 3. Windows normal path component validator rejects NTFS ADS `:`, Win32 wildcards,
+        //    trailing dots/spaces, and reserved DOS device names while accepting normal components.
+        assert!(super::transfers::validate_windows_normal_component("quarterly_report.pdf").is_ok());
+        assert!(super::transfers::validate_windows_normal_component("console.log").is_ok());
+        assert!(super::transfers::validate_windows_normal_component("invoice:hidden_ads.pdf").is_err());
+        assert!(super::transfers::validate_windows_normal_component("bad*glob.txt").is_err());
+        assert!(super::transfers::validate_windows_normal_component("trailing_dot.").is_err());
+        assert!(super::transfers::validate_windows_normal_component("trailing_space ").is_err());
+        assert!(super::transfers::validate_windows_normal_component("NUL.txt").is_err());
+        assert!(super::transfers::validate_windows_normal_component("com1").is_err());
+        assert!(super::transfers::validate_windows_normal_component("lpt9.bin").is_err());
+
+        assert_eq!(
+            sanitize_download_path_for_os(
+                "logs:2026\\2026-11-22T10:00:00Z.json".into(),
+                "windows".into(),
+            ),
+            "logs_2026/2026-11-22T10_00_00Z.json"
+        );
+        assert_eq!(
+            sanitize_download_path_for_os("D:escape.exe".into(), "windows".into()),
+            "D_escape.exe"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
 

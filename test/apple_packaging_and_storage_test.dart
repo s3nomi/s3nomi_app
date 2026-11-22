@@ -19,7 +19,7 @@ import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
 
 /// Deterministic simulation of `ios/Runner/AppDelegate.swift` (`S3nomiIosStorageBridge`)
-/// and `macos/Runner/MainFlutterWindow.swift` on `MethodChannel('com.autonomi.s3nomi/apple_storage')`.
+/// and `macos/Runner/MainFlutterWindow.swift` on `MethodChannel('com.s3nomi.app/apple_storage')`.
 class FakeAppleStorageProvider {
   String appDownloadsDir;
   bool cancelNextExport = false;
@@ -207,26 +207,31 @@ void main() {
       expect(debugEnt, contains('<key>com.apple.security.network.server</key>'));
     });
 
-    test('macOS and iOS Xcode configs use com.autonomi.s3nomi, declare export/Files/ATS/Privacy manifests, and eliminate com.example', () {
+    test('macOS and iOS Xcode configs use com.s3nomi.app, declare export/Files/ATS/Privacy manifests, and eliminate com.example and com.autonomi', () {
       final appInfo = File('macos/Runner/Configs/AppInfo.xcconfig').readAsStringSync();
-      expect(appInfo, contains('PRODUCT_BUNDLE_IDENTIFIER = com.autonomi.s3nomi'));
-      expect(appInfo, contains('Autonomi'));
+      expect(appInfo, contains('PRODUCT_BUNDLE_IDENTIFIER = com.s3nomi.app'));
+      expect(appInfo, contains('S3nomi Contributors'));
       expect(appInfo, isNot(contains('com.example')));
+      expect(appInfo, isNot(contains('com.autonomi')));
       expect(appInfo, isNot(contains('s3nomiApp')));
 
       final macPbx = File('macos/Runner.xcodeproj/project.pbxproj').readAsStringSync();
-      expect(macPbx, contains('PRODUCT_BUNDLE_IDENTIFIER = com.autonomi.s3nomi.RunnerTests;'));
-      expect(macPbx, contains('ORGANIZATIONNAME = "Autonomi";'));
+      expect(macPbx, contains('PRODUCT_BUNDLE_IDENTIFIER = com.s3nomi.app.RunnerTests;'));
+      expect(macPbx, contains('ORGANIZATIONNAME = "S3nomi";'));
       expect(macPbx, contains('PrivacyInfo.xcprivacy in Resources'));
       expect(macPbx, isNot(contains('com.example')));
+      expect(macPbx, isNot(contains('com.autonomi')));
+      expect(macPbx, isNot(contains('ORGANIZATIONNAME = "Autonomi"')));
       expect(macPbx, isNot(contains('s3nomiApp')));
 
       final iosPbx = File('ios/Runner.xcodeproj/project.pbxproj').readAsStringSync();
-      expect(iosPbx, contains('PRODUCT_BUNDLE_IDENTIFIER = com.autonomi.s3nomi;'));
-      expect(iosPbx, contains('PRODUCT_BUNDLE_IDENTIFIER = com.autonomi.s3nomi.RunnerTests;'));
-      expect(iosPbx, contains('ORGANIZATIONNAME = "Autonomi";'));
+      expect(iosPbx, contains('PRODUCT_BUNDLE_IDENTIFIER = com.s3nomi.app;'));
+      expect(iosPbx, contains('PRODUCT_BUNDLE_IDENTIFIER = com.s3nomi.app.RunnerTests;'));
+      expect(iosPbx, contains('ORGANIZATIONNAME = "S3nomi";'));
       expect(iosPbx, contains('PrivacyInfo.xcprivacy in Resources'));
       expect(iosPbx, isNot(contains('com.example')));
+      expect(iosPbx, isNot(contains('com.autonomi')));
+      expect(iosPbx, isNot(contains('ORGANIZATIONNAME = "Autonomi"')));
       expect(iosPbx, isNot(contains('s3nomiApp')));
 
       final iosPlist = File('ios/Runner/Info.plist').readAsStringSync();
@@ -288,16 +293,16 @@ void main() {
       }
 
       final iosAppDelegate = File('ios/Runner/AppDelegate.swift').readAsStringSync();
-      expect(iosAppDelegate, contains('com.autonomi.s3nomi/apple_storage'));
+      expect(iosAppDelegate, contains('com.s3nomi.app/apple_storage'));
       expect(iosAppDelegate, contains('UIDocumentPickerViewController'));
       expect(iosAppDelegate, contains('startAccessingSecurityScopedResource'));
       expect(iosAppDelegate, contains('stopAccessingSecurityScopedResource'));
 
       final macWindow = File('macos/Runner/MainFlutterWindow.swift').readAsStringSync();
-      expect(macWindow, contains('com.autonomi.s3nomi/apple_storage'));
+      expect(macWindow, contains('com.s3nomi.app/apple_storage'));
       expect(macWindow, contains('resolvingSymlinksInPath'));
 
-      // Verify zero com.example occurrences across the entire macos/ and ios/ trees.
+      // Verify zero com.example or com.autonomi occurrences across the entire macos/ and ios/ trees.
       for (final dirName in <String>['macos', 'ios']) {
         for (final entity in Directory(dirName).listSync(recursive: true, followLinks: false)) {
           if (entity is File &&
@@ -307,10 +312,16 @@ void main() {
                   entity.path.endsWith('.pbxproj') ||
                   entity.path.endsWith('.swift') ||
                   entity.path.endsWith('.xcprivacy'))) {
+            final src = entity.readAsStringSync();
             expect(
-              entity.readAsStringSync(),
+              src,
               isNot(contains('com.example')),
               reason: 'Found forbidden com.example identifier in ${entity.path}',
+            );
+            expect(
+              src,
+              isNot(contains('com.autonomi')),
+              reason: 'Found third-party com.autonomi identifier in ${entity.path}',
             );
           }
         }
@@ -328,6 +339,7 @@ void main() {
       for (final podspec in <String>[macPodspec, iosPodspec]) {
         expect(podspec, contains("s.license          = { :file => '../cargokit/LICENSE' }"));
         expect(podspec, isNot(contains('example.com')));
+        expect(podspec, isNot(contains('autonomi.com')));
         expect(podspec, isNot(contains('Your Company')));
         expect(
           's.pod_target_xcconfig'.allMatches(podspec).length,

@@ -60,7 +60,7 @@ We take the security of `s3nomi_app` and the decentralized Autonomi network seri
 
 If you believe you have discovered a vulnerability in `s3nomi_app`:
 1. **Do not disclose publicly** in GitHub issues or discussions.
-2. Email your findings to: **security@autonomi.com** (or file a private GitHub Security Advisory).
+2. Report privately via **GitHub Security Advisories** on the repository (or contact **security@s3nomi.com**).
 3. Include:
    - Detailed description of the vulnerability.
    - Proof of concept or reproduction steps.

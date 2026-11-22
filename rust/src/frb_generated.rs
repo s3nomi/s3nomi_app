@@ -42,7 +42,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -787015027;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1785696019;
 
 // Section: executor
 
@@ -6349,6 +6349,41 @@ fn wire__crate__api__client__config__resolve_screen_mode_impl(
         },
     )
 }
+fn wire__crate__api__client__config__sanitize_download_path_for_os_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "sanitize_download_path_for_os",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_rel_path = <String>::sse_decode(&mut deserializer);
+            let api_os_name = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok =
+                    Ok::<_, ()>(crate::api::client::config::sanitize_download_path_for_os(
+                        api_rel_path,
+                        api_os_name,
+                    ))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__client__local_server__set_platform_downloads_dir_override_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -7530,8 +7565,8 @@ fn pde_ffi_dispatcher_primary_impl(
 136 => wire__crate__api__drm__render_drm_viewport_from_payload_impl(port, ptr, rust_vec_len, data_len),
 137 => wire__crate__api__drm__render_drm_viewport_from_s3_object_in_bucket_impl(port, ptr, rust_vec_len, data_len),
 138 => wire__crate__api__drm__render_drm_viewport_from_vault_impl(port, ptr, rust_vec_len, data_len),
-143 => wire__crate__api__client__local_server__start_local_s3nomi_gateway_impl(port, ptr, rust_vec_len, data_len),
-145 => wire__crate__api__client__transfers__stream_gateway_objects_with_prefix_impl(port, ptr, rust_vec_len, data_len),
+144 => wire__crate__api__client__local_server__start_local_s3nomi_gateway_impl(port, ptr, rust_vec_len, data_len),
+146 => wire__crate__api__client__transfers__stream_gateway_objects_with_prefix_impl(port, ptr, rust_vec_len, data_len),
                         _ => unreachable!(),
                     }
 }
@@ -7988,34 +8023,39 @@ fn pde_ffi_dispatcher_sync_impl(
         140 => {
             wire__crate__api__client__config__resolve_screen_mode_impl(ptr, rust_vec_len, data_len)
         }
-        141 => wire__crate__api__client__local_server__set_platform_downloads_dir_override_impl(
+        141 => wire__crate__api__client__config__sanitize_download_path_for_os_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        142 => wire__crate__api__client__local_server__shutdown_and_cleanup_local_server_impl(
+        142 => wire__crate__api__client__local_server__set_platform_downloads_dir_override_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        144 => wire__crate__api__client__local_server__stop_local_s3nomi_gateway_impl(
+        143 => wire__crate__api__client__local_server__shutdown_and_cleanup_local_server_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        146 => {
+        145 => wire__crate__api__client__local_server__stop_local_s3nomi_gateway_impl(
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        147 => {
             wire__crate__api__client__config__validate_bucket_name_impl(ptr, rust_vec_len, data_len)
         }
-        147 => {
+        148 => {
             wire__crate__api__client__config__validate_endpoint_impl(ptr, rust_vec_len, data_len)
         }
-        148 => {
+        149 => {
             wire__crate__api__client__config__validate_object_key_impl(ptr, rust_vec_len, data_len)
         }
-        149 => {
+        150 => {
             wire__crate__api__client__config__validate_tenant_name_impl(ptr, rust_vec_len, data_len)
         }
-        150 => wire__crate__api__drm__verify_forensic_watermark_impl(ptr, rust_vec_len, data_len),
+        151 => wire__crate__api__drm__verify_forensic_watermark_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

@@ -95,10 +95,12 @@ void registerProcessSignalHandlers(void Function() onShutdown) {
       onShutdown();
       exit(0);
     });
-    ProcessSignal.sigterm.watch().listen((_) {
-      onShutdown();
-      exit(0);
-    });
+    if (!Platform.isWindows) {
+      ProcessSignal.sigterm.watch().listen((_) {
+        onShutdown();
+        exit(0);
+      });
+    }
   } catch (_) {
     // Signals not supported in headless test runners
   }

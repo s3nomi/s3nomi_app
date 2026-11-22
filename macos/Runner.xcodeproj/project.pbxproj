@@ -239,7 +239,7 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastSwiftUpdateCheck = 0920;
 				LastUpgradeCheck = 1510;
-				ORGANIZATIONNAME = "Autonomi";
+				ORGANIZATIONNAME = "S3nomi";
 				TargetAttributes = {
 					331C80D4294CF70F00263BE5 = {
 						CreatedOnToolsVersion = 14.0;
@@ -399,7 +399,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.autonomi.s3nomi.RunnerTests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.s3nomi.app.RunnerTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/s3nomi_app.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/s3nomi_app";
@@ -413,7 +413,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.autonomi.s3nomi.RunnerTests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.s3nomi.app.RunnerTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/s3nomi_app.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/s3nomi_app";
@@ -427,7 +427,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.autonomi.s3nomi.RunnerTests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.s3nomi.app.RunnerTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/s3nomi_app.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/s3nomi_app";

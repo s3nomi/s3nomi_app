@@ -65,7 +65,7 @@ mod linux_secret_service {
             attr_type: SECRET_SCHEMA_ATTRIBUTE_STRING,
         };
         SecretSchema {
-            name: c"com.autonomi.s3nomi.Secret".as_ptr(),
+            name: c"com.s3nomi.app.Secret".as_ptr(),
             flags: SECRET_SCHEMA_NONE,
             attributes: attrs,
             reserved: 0,
@@ -373,7 +373,7 @@ mod windows_credential_locker {
 
     fn encode_target_utf16(account: &str) -> Result<Vec<u16>, String> {
         let clean = validate_keychain_account(account)?;
-        let mut wide: Vec<u16> = format!("com.autonomi.s3nomi:{clean}").encode_utf16().collect();
+        let mut wide: Vec<u16> = format!("com.s3nomi.app:{clean}").encode_utf16().collect();
         wide.push(0);
         Ok(wide)
     }

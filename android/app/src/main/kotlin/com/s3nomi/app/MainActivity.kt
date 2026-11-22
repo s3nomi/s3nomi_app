@@ -1,4 +1,4 @@
-package com.autonomi.s3nomi
+package com.s3nomi.app
 
 import android.app.Activity
 import android.content.ActivityNotFoundException
@@ -34,7 +34,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 class MainActivity : FlutterActivity() {
     companion object {
-        private const val CHANNEL = "com.autonomi.s3nomi/storage"
+        private const val CHANNEL = "com.s3nomi.app/storage"
         private const val REQ_CREATE_DOCUMENT = 0x5331
         private const val REQ_OPEN_DOCUMENT_TREE = 0x5332
         private const val MAX_STREAM_READ_CHUNK_BYTES = 16 * 1024 * 1024
@@ -920,7 +920,7 @@ class MainActivity : FlutterActivity() {
     private val keystoreLock = Any()
 
     private fun getOrCreateKeystoreSecretKey(): SecretKey {
-        val alias = "com.autonomi.s3nomi.keystore_master_v1"
+        val alias = "com.s3nomi.app.keystore_master_v1"
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         val existing = ks.getEntry(alias, null) as? KeyStore.SecretKeyEntry
         if (existing != null) {
@@ -957,7 +957,7 @@ class MainActivity : FlutterActivity() {
                 System.arraycopy(iv, 0, combined, 0, 12)
                 System.arraycopy(ciphertext, 0, combined, 12, ciphertext.size)
                 val encoded = Base64.encodeToString(combined, Base64.NO_WRAP)
-                val prefs = getSharedPreferences("com.autonomi.s3nomi.keystore_blobs_v1", MODE_PRIVATE)
+                val prefs = getSharedPreferences("com.s3nomi.app.keystore_blobs_v1", MODE_PRIVATE)
                 if (!prefs.edit().putString(account, encoded).commit()) {
                     throw IOException("Failed committing encrypted secret to private keystore store")
                 }
@@ -969,7 +969,7 @@ class MainActivity : FlutterActivity() {
 
     private fun keystoreReadSecret(account: String): String? {
         synchronized(keystoreLock) {
-            val prefs = getSharedPreferences("com.autonomi.s3nomi.keystore_blobs_v1", MODE_PRIVATE)
+            val prefs = getSharedPreferences("com.s3nomi.app.keystore_blobs_v1", MODE_PRIVATE)
             val encoded = prefs.getString(account, null) ?: return null
             return try {
                 val combined = Base64.decode(encoded, Base64.NO_WRAP)
@@ -998,7 +998,7 @@ class MainActivity : FlutterActivity() {
 
     private fun keystoreDeleteSecret(account: String): Boolean {
         synchronized(keystoreLock) {
-            val prefs = getSharedPreferences("com.autonomi.s3nomi.keystore_blobs_v1", MODE_PRIVATE)
+            val prefs = getSharedPreferences("com.s3nomi.app.keystore_blobs_v1", MODE_PRIVATE)
             val existed = prefs.contains(account)
             prefs.edit().remove(account).commit()
             return existed

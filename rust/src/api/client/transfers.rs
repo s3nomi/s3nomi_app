@@ -128,6 +128,36 @@ pub(super) fn stream_gateway_objects_inner(
     })
 }
 
+#[cfg(all(not(target_arch = "wasm32"), any(windows, test)))]
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn validate_windows_normal_component(part: &str) -> Result<(), String> {
+    if part.contains(':') {
+        return Err(format!(
+            "Path traversal error: NTFS Alternate Data Stream or colon is forbidden in Windows path component '{part}'"
+        ));
+    }
+    if part
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '<' | '>' | '"' | '|' | '?' | '*'))
+    {
+        return Err(format!(
+            "Invalid characters in Windows target path component '{part}'"
+        ));
+    }
+    if part.ends_with('.') || part.ends_with(' ') {
+        return Err(format!(
+            "Invalid Windows target path component '{part}': trailing dots or spaces are forbidden"
+        ));
+    }
+    let stem = part.split('.').next().unwrap_or("");
+    if crate::s3_utils::is_windows_reserved_device_stem(stem) {
+        return Err(format!(
+            "Invalid Windows target path component '{part}': reserved DOS device name"
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn verify_no_symlink_components(file_path: &std::path::Path, overwrite: bool) -> Result<(), String> {
     use std::path::{Component, PathBuf};
@@ -158,6 +188,10 @@ pub(super) fn verify_no_symlink_components(file_path: &std::path::Path, overwrit
                 );
             }
             Component::Normal(part) => {
+                #[cfg(windows)]
+                if let Some(part_str) = part.to_str() {
+                    validate_windows_normal_component(part_str)?;
+                }
                 cur.push(part);
                 match std::fs::symlink_metadata(&cur) {
                     Ok(meta) => {
@@ -233,6 +267,10 @@ pub(super) fn prepare_and_canonicalize_download_target(
                 );
             }
             Component::Normal(part) => {
+                #[cfg(windows)]
+                if let Some(part_str) = part.to_str() {
+                    validate_windows_normal_component(part_str)?;
+                }
                 cur.push(part);
                 match std::fs::symlink_metadata(&cur) {
                     Ok(meta) => {

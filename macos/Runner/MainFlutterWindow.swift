@@ -3,7 +3,7 @@ import FlutterMacOS
 import Security
 
 class MainFlutterWindow: NSWindow {
-  private static let keychainService = "com.autonomi.s3nomi.keychain"
+  private static let keychainService = "com.s3nomi.app.keychain"
   private var appleStorageChannel: FlutterMethodChannel?
 
   override func awakeFromNib() {
@@ -20,7 +20,7 @@ class MainFlutterWindow: NSWindow {
 
   private func configureAppleStorageChannel(controller: FlutterViewController) {
     let channel = FlutterMethodChannel(
-      name: "com.autonomi.s3nomi/apple_storage",
+      name: "com.s3nomi.app/apple_storage",
       binaryMessenger: controller.engine.binaryMessenger
     )
     channel.setMethodCallHandler { call, result in

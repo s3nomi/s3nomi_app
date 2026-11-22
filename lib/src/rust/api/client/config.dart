@@ -31,6 +31,14 @@ String defaultLocalServerBucket() =>
 void validateObjectKey({required String key}) =>
     RustLib.instance.api.crateApiClientConfigValidateObjectKey(key: key);
 
+String sanitizeDownloadPathForOs({
+  required String relPath,
+  required String osName,
+}) => RustLib.instance.api.crateApiClientConfigSanitizeDownloadPathForOs(
+  relPath: relPath,
+  osName: osName,
+);
+
 PassphraseStrengthInfo evaluatePassphraseStrength({
   required String passphrase,
 }) => RustLib.instance.api.crateApiClientConfigEvaluatePassphraseStrength(

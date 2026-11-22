@@ -288,7 +288,7 @@ pub(crate) fn resolve_android_app_downloads_dir_from_proc(
 ) -> Option<std::path::PathBuf> {
     let raw_arg0 = cmdline_bytes.split(|&b| b == 0).next().unwrap_or(&[]);
     let proc_name = std::str::from_utf8(raw_arg0).ok()?.trim();
-    // Strip optional Android `:process_suffix` (e.g. `com.autonomi.s3nomi:background`).
+    // Strip optional Android `:process_suffix` (e.g. `com.s3nomi.app:background`).
     let pkg = proc_name.split(':').next().unwrap_or("").trim();
     if pkg.is_empty()
         || !pkg.contains('.')
@@ -335,6 +335,83 @@ pub(crate) fn resolve_android_app_downloads_dir_from_proc(
     }
 
     Some(internal_user_app.join("files").join("Downloads"))
+}
+
+/// Pure desktop Downloads directory resolver covering Linux (`$XDG_DOWNLOAD_DIR`, `dirs::download_dir()`,
+/// `$HOME/Downloads`) and Windows (`dirs::download_dir()`, `%USERPROFILE%\Downloads`,
+/// `%HOMEDRIVE%%HOMEPATH%\Downloads`, `dirs::home_dir()\Downloads`) before falling back to `current_dir()/Downloads`.
+#[cfg(not(target_arch = "wasm32"))]
+#[flutter_rust_bridge::frb(ignore)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_desktop_downloads_dir_fallback(
+    is_windows: bool,
+    xdg_download_dir: Option<&str>,
+    os_download_dir: Option<&std::path::Path>,
+    env_home: Option<&str>,
+    env_userprofile: Option<&str>,
+    env_homedrive: Option<&str>,
+    env_homepath: Option<&str>,
+    os_home_dir: Option<&std::path::Path>,
+    current_dir: Option<&std::path::Path>,
+) -> std::path::PathBuf {
+    use std::path::{Path, PathBuf};
+
+    if !is_windows {
+        if let Some(raw_xdg) = xdg_download_dir.map(str::trim).filter(|s| !s.is_empty()) {
+            let xdg_path = Path::new(raw_xdg);
+            if xdg_path.is_absolute() {
+                if let Ok(valid_xdg) = validate_downloads_dir_path(raw_xdg) {
+                    return PathBuf::from(valid_xdg);
+                }
+            }
+        }
+    }
+
+    if let Some(dl) = os_download_dir.filter(|p| !p.as_os_str().is_empty()) {
+        return dl.to_path_buf();
+    }
+
+    let non_empty_path = |opt: Option<&str>| -> Option<PathBuf> {
+        let s = opt?.trim();
+        if s.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(s))
+        }
+    };
+
+    if is_windows {
+        if let Some(up) = non_empty_path(env_userprofile) {
+            return up.join("Downloads");
+        }
+        if let (Some(drive), Some(hpath)) = (
+            env_homedrive.map(str::trim).filter(|s| !s.is_empty()),
+            env_homepath.map(str::trim).filter(|s| !s.is_empty()),
+        ) {
+            return PathBuf::from(format!("{drive}{hpath}")).join("Downloads");
+        }
+        if let Some(home) = non_empty_path(env_home) {
+            return home.join("Downloads");
+        }
+        if let Some(home) = os_home_dir.filter(|p| !p.as_os_str().is_empty()) {
+            return home.join("Downloads");
+        }
+    } else {
+        if let Some(home) = non_empty_path(env_home) {
+            return home.join("Downloads");
+        }
+        if let Some(home) = os_home_dir.filter(|p| !p.as_os_str().is_empty()) {
+            return home.join("Downloads");
+        }
+        if let Some(up) = non_empty_path(env_userprofile) {
+            return up.join("Downloads");
+        }
+    }
+
+    current_dir
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.join("Downloads"))
+        .unwrap_or_else(|| PathBuf::from("Downloads"))
 }
 
 #[flutter_rust_bridge::frb(sync)]
@@ -390,16 +467,27 @@ pub fn get_platform_downloads_dir() -> String {
                 return apple_dir.to_string_lossy().to_string();
             }
         }
-        if let Some(dir) = dirs::download_dir() {
-            dir.to_string_lossy().to_string()
-        } else if let Ok(home) = std::env::var("HOME") {
-            let path = std::path::Path::new(&home).join("Downloads");
-            path.to_string_lossy().to_string()
-        } else {
-            std::env::current_dir()
-                .map(|p| p.join("Downloads").to_string_lossy().to_string())
-                .unwrap_or_else(|_| "Downloads".to_string())
-        }
+        let xdg_dl = std::env::var("XDG_DOWNLOAD_DIR").ok();
+        let os_dl = dirs::download_dir();
+        let env_home = std::env::var("HOME").ok();
+        let env_up = std::env::var("USERPROFILE").ok();
+        let env_hd = std::env::var("HOMEDRIVE").ok();
+        let env_hp = std::env::var("HOMEPATH").ok();
+        let os_home = dirs::home_dir();
+        let cur_dir = std::env::current_dir().ok();
+        resolve_desktop_downloads_dir_fallback(
+            cfg!(windows),
+            xdg_dl.as_deref(),
+            os_dl.as_deref(),
+            env_home.as_deref(),
+            env_up.as_deref(),
+            env_hd.as_deref(),
+            env_hp.as_deref(),
+            os_home.as_deref(),
+            cur_dir.as_deref(),
+        )
+        .to_string_lossy()
+        .to_string()
     }
 }
 

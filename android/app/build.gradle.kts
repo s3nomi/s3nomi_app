@@ -55,7 +55,7 @@ val requireReleaseKeystore =
         (findProperty("requireReleaseKeystore")?.toString()?.trim() in listOf("1", "true", "TRUE"))
 
 android {
-    namespace = "com.autonomi.s3nomi"
+    namespace = "com.s3nomi.app"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -65,7 +65,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.autonomi.s3nomi"
+        applicationId = "com.s3nomi.app"
         minSdk = maxOf(flutter.minSdkVersion, 24)
         targetSdk = flutter.targetSdkVersion
         // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION

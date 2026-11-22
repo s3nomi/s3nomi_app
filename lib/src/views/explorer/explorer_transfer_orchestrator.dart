@@ -1656,8 +1656,17 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         return;
       }
 
+      final isWindowsTarget = defaultTargetPlatform == TargetPlatform.windows;
       final segments = normalizedPrefix.split('/').where((s) => s.trim().isNotEmpty).toList();
-      final folderDirName = segments.isNotEmpty ? segments.last.trim() : 'downloaded_folder';
+      final rawFolderDirName = segments.isNotEmpty ? segments.last.trim() : 'downloaded_folder';
+      final sanitizedFolderDir = isWindowsTarget
+          ? sanitizeDownloadPathForOs(
+              relPath: rawFolderDirName,
+              osName: defaultTargetPlatform.name,
+            )
+          : rawFolderDirName;
+      final folderDirName =
+          sanitizedFolderDir.isNotEmpty ? sanitizedFolderDir : 'downloaded_folder';
 
       final ownerKey = '$initialBucket::$normalizedPrefix';
       var targetBaseDirPath =
@@ -1701,9 +1710,44 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         }).toList();
       }
 
+      final resolvedRelPathByObjectKey = <String, String>{};
+      final usedWinLowerRelPaths = <String>{};
+      for (final obj in filesToDownload) {
+        final rawRel = obj.key.substring(normalizedPrefix.length).replaceAll('\\', '/');
+        var cleanRel = isWindowsTarget
+            ? sanitizeDownloadPathForOs(
+                relPath: rawRel,
+                osName: defaultTargetPlatform.name,
+              )
+            : rawRel;
+        if (cleanRel.isEmpty) {
+          cleanRel = 'downloaded_object';
+        }
+        if (isWindowsTarget) {
+          var candidate = cleanRel;
+          var dupIdx = 1;
+          while (!usedWinLowerRelPaths.add(candidate.toLowerCase())) {
+            final slashIdx = cleanRel.lastIndexOf('/');
+            final dirPart = slashIdx >= 0 ? cleanRel.substring(0, slashIdx + 1) : '';
+            final leafPart = slashIdx >= 0 ? cleanRel.substring(slashIdx + 1) : cleanRel;
+            final dotIdx = leafPart.lastIndexOf('.');
+            if (dotIdx > 0) {
+              final stem = leafPart.substring(0, dotIdx);
+              final ext = leafPart.substring(dotIdx);
+              candidate = '$dirPart$stem ($dupIdx)$ext';
+            } else {
+              candidate = '$dirPart$leafPart ($dupIdx)';
+            }
+            dupIdx++;
+          }
+          cleanRel = candidate;
+        }
+        resolvedRelPathByObjectKey[obj.key] = cleanRel;
+      }
+
       // Ask before replacing any files that already exist at the destination.
       final conflicts = filesToDownload.where((o) {
-        final relPath = o.key.substring(normalizedPrefix.length).replaceAll('\\', '/');
+        final relPath = resolvedRelPathByObjectKey[o.key]!;
         return localFileExistsSync('$targetBaseDirPath/$relPath');
       }).toList();
       var overwriteExisting = false;
@@ -1728,7 +1772,15 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       for (final obj in folderObjects) {
         final relPath = obj.key.substring(normalizedPrefix.length);
         if (relPath.isNotEmpty && relPath.endsWith('/') && isSafeRelPath(relPath)) {
-          createLocalDirectorySync('$targetBaseDirPath/${relPath.replaceAll('\\', '/')}');
+          final cleanSubdir = isWindowsTarget
+              ? sanitizeDownloadPathForOs(
+                  relPath: relPath,
+                  osName: defaultTargetPlatform.name,
+                )
+              : relPath.replaceAll('\\', '/');
+          if (cleanSubdir.isNotEmpty) {
+            createLocalDirectorySync('$targetBaseDirPath/$cleanSubdir');
+          }
         }
       }
 
@@ -1786,8 +1838,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                 final i = nextFileIndex++;
                 if (i >= filesToDownload.length) break;
                 final obj = filesToDownload[i];
-                final relPath =
-                    obj.key.substring(normalizedPrefix.length).replaceAll('\\', '/');
+                final relPath = resolvedRelPathByObjectKey[obj.key]!;
                 final fileName = relPath.substring(relPath.lastIndexOf('/') + 1);
                 final targetFilePath = '$targetBaseDirPath/$relPath';
 

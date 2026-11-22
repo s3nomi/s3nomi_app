@@ -63,9 +63,9 @@ class AndroidSafConflictCheck {
 }
 
 /// Native Android Storage Access Framework (SAF) & app-scoped storage bridge
-/// communicating with `com.autonomi.s3nomi.MainActivity`.
+/// communicating with `com.s3nomi.app.MainActivity`.
 abstract final class AndroidSafBridge {
-  static const MethodChannel channel = MethodChannel('com.autonomi.s3nomi/storage');
+  static const MethodChannel channel = MethodChannel('com.s3nomi.app/storage');
 
   static bool get isAndroidPlatform =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;

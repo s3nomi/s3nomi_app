@@ -24,12 +24,12 @@ import UniformTypeIdentifiers
 }
 
 /// Native iOS storage, streaming document-export, and security-scoped directory bridge
-/// exposed over `com.autonomi.s3nomi/apple_storage`.
+/// exposed over `com.s3nomi.app/apple_storage`.
 final class S3nomiIosStorageBridge: NSObject,
   UIDocumentPickerDelegate,
   UIAdaptivePresentationControllerDelegate
 {
-  static let channelName = "com.autonomi.s3nomi/apple_storage"
+  static let channelName = "com.s3nomi.app/apple_storage"
 
   private struct OpenExportStream {
     let fileHandle: FileHandle
@@ -49,7 +49,7 @@ final class S3nomiIosStorageBridge: NSObject,
 
   private weak var registrar: FlutterPluginRegistrar?
   private let channel: FlutterMethodChannel
-  private let ioQueue = DispatchQueue(label: "com.autonomi.s3nomi.ios_storage_io", qos: .userInitiated)
+  private let ioQueue = DispatchQueue(label: "com.s3nomi.app.ios_storage_io", qos: .userInitiated)
 
   private var nextHandleId: Int = 1
   private var openExportStreams: [Int: OpenExportStream] = [:]
@@ -512,7 +512,7 @@ final class S3nomiIosStorageBridge: NSObject,
     try? fm.removeItem(at: dirURL)
   }
 
-  private static let keychainService = "com.autonomi.s3nomi.keychain"
+  private static let keychainService = "com.s3nomi.app.keychain"
 
   private func handleKeychainWrite(args: [String: Any], result: @escaping FlutterResult) {
     guard let account = (args["account"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),

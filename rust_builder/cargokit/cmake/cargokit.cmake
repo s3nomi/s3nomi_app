@@ -1,11 +1,22 @@
 SET(cargokit_cmake_root "${CMAKE_CURRENT_LIST_DIR}/..")
 
 # Workaround for https://github.com/dart-lang/pub/issues/4010
-get_filename_component(cargokit_cmake_root "${cargokit_cmake_root}" REALPATH)
-
-if(WIN32)
-    # REALPATH does not properly resolve symlinks on windows :-/
-    execute_process(COMMAND powershell -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_LIST_DIR}/resolve_symlinks.ps1" "${cargokit_cmake_root}" OUTPUT_VARIABLE cargokit_cmake_root OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.19")
+    file(REAL_PATH "${cargokit_cmake_root}" cargokit_cmake_root)
+else()
+    get_filename_component(cargokit_cmake_root "${cargokit_cmake_root}" REALPATH)
+    if(WIN32)
+        # REALPATH prior to CMake 3.19 does not properly resolve symlinks on Windows
+        execute_process(
+            COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_LIST_DIR}/resolve_symlinks.ps1" "${cargokit_cmake_root}"
+            RESULT_VARIABLE _cargokit_ps_res
+            OUTPUT_VARIABLE _cargokit_ps_out
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+        )
+        if(_cargokit_ps_res EQUAL 0 AND NOT "${_cargokit_ps_out}" STREQUAL "")
+            set(cargokit_cmake_root "${_cargokit_ps_out}")
+        endif()
+    endif()
 endif()
 
 # Arguments
@@ -29,15 +40,35 @@ function(apply_cargokit target manifest_dir lib_name any_symbol_name)
 
     if (FLUTTER_TARGET_PLATFORM)
         set(CARGOKIT_TARGET_PLATFORM "${FLUTTER_TARGET_PLATFORM}")
+    elseif (WIN32)
+        if (CMAKE_VS_PLATFORM_NAME MATCHES "^(ARM64|arm64)$" OR CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|aarch64|arm64)$")
+            set(CARGOKIT_TARGET_PLATFORM "windows-arm64")
+        else()
+            set(CARGOKIT_TARGET_PLATFORM "windows-x64")
+        endif()
+    elseif (UNIX AND NOT APPLE)
+        if (CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+            set(CARGOKIT_TARGET_PLATFORM "linux-arm64")
+        elseif (CMAKE_SYSTEM_PROCESSOR MATCHES "^riscv64")
+            set(CARGOKIT_TARGET_PLATFORM "linux-riscv64")
+        else()
+            set(CARGOKIT_TARGET_PLATFORM "linux-x64")
+        endif()
     else()
         set(CARGOKIT_TARGET_PLATFORM "windows-x64")
     endif()
     set(CARGOKIT_OHOS_SDK_HOME $ENV{OHOS_SDK_HOME})
 
+    if (IS_ABSOLUTE "${manifest_dir}")
+        set(CARGOKIT_MANIFEST_PATH "${manifest_dir}")
+    else()
+        set(CARGOKIT_MANIFEST_PATH "${CMAKE_CURRENT_SOURCE_DIR}/${manifest_dir}")
+    endif()
+
     set(CARGOKIT_ENV
         "CARGOKIT_CMAKE=${CMAKE_COMMAND}"
         "CARGOKIT_CONFIGURATION=$<CONFIG>"
-        "CARGOKIT_MANIFEST_DIR=${CMAKE_CURRENT_SOURCE_DIR}/${manifest_dir}"
+        "CARGOKIT_MANIFEST_DIR=${CARGOKIT_MANIFEST_PATH}"
         "CARGOKIT_TARGET_TEMP_DIR=${CARGOKIT_TEMP_DIR}"
         "CARGOKIT_OUTPUT_DIR=${CARGOKIT_OUTPUT_DIR}"
         "CARGOKIT_TARGET_PLATFORM=${CARGOKIT_TARGET_PLATFORM}"

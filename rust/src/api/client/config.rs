@@ -262,6 +262,11 @@ pub fn validate_object_key(key: &str) -> Result<(), String> {
     crate::s3_utils::validate_object_key(key)
 }
 
+#[flutter_rust_bridge::frb(sync)]
+pub fn sanitize_download_path_for_os(rel_path: String, os_name: String) -> String {
+    crate::s3_utils::sanitize_download_relative_path(&rel_path, &os_name)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BucketVaultStatus {
     VerifiedExistingVault,
