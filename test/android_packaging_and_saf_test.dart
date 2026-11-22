@@ -15,6 +15,7 @@ import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/utils/android_saf_bridge.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
+import 'package:s3nomi_app/src/views/upload_dialog.dart';
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
 
@@ -685,5 +686,121 @@ void main() {
       );
       expect(roundTrip!.intoBytes(), equals(Uint8List.fromList(sensitiveBytes)));
     });
+
+    testWidgets(
+      'Android UploadDialog Browse File scrubs cleartext file_picker cache copy on both >64 MiB rejection and valid load/upload (29.23)',
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync('s3nomi_android_studio_browse_');
+        final previousPickerPlatform = FilePickerPlatform.instance;
+        FilePickerAndroid.registerWith();
+        addTearDown(() {
+          FilePickerPlatform.instance = previousPickerPlatform;
+          if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+        });
+
+        final fakePickerCacheDir = Directory('${tempDir.path}/cache/file_picker/uuid-studio')
+          ..createSync(recursive: true);
+        final oversizedCacheCopy = File('${fakePickerCacheDir.path}/oversized_68mb.bin')
+          ..writeAsBytesSync(utf8.encode('STAGED_CACHE_COPY_THAT_MUST_STILL_BE_SCRUBBED'));
+        final validCacheCopy = File('${fakePickerCacheDir.path}/android_studio_secret.txt');
+        final secretBytes = utf8.encode('ANDROID_PAYLOAD_STUDIO_ZERO_KNOWLEDGE_DOC');
+        validCacheCopy.writeAsBytesSync(secretBytes);
+
+        int pickStep = 0;
+        int clearCalls = 0;
+        const pickerChannel = MethodChannel('miguelruivo.flutter.plugins.filepicker');
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(pickerChannel, (call) async {
+          if (call.method == 'any') {
+            pickStep++;
+            if (pickStep == 1) {
+              return <Map<String, Object?>>[
+                <String, Object?>{
+                  'path': oversizedCacheCopy.path,
+                  'name': 'oversized_68mb.bin',
+                  'size': 68 * 1024 * 1024,
+                },
+              ];
+            }
+            return <Map<String, Object?>>[
+              <String, Object?>{
+                'path': validCacheCopy.path,
+                'name': 'android_studio_secret.txt',
+                'size': secretBytes.length,
+              },
+            ];
+          }
+          if (call.method == 'clear') {
+            clearCalls++;
+            return true;
+          }
+          return null;
+        });
+
+        final session = S3NomiSession(config: mockServer.config());
+        addTearDown(session.dispose);
+        final uploaded = <ObjectMetadata>[];
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: UploadDialog(
+                bucket: session.currentBucket(),
+                prefix: 'android_studio',
+                session: session,
+                onUploaded: uploaded.add,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Step 1: Oversized >64 MiB pick rejects before reading AND scrubs the temp cache copy
+        await tester.tap(find.byKey(const Key('btn_browse_local_file')));
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(const Key('snackbar_local_file_error')), findsOneWidget);
+        expect(oversizedCacheCopy.existsSync(), isFalse);
+        expect(clearCalls, equals(1));
+        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
+        await tester.pumpAndSettle();
+
+        // Step 2: Valid pick loads into S3NomiPayload, scrubs cache copy immediately, displays clean file name, and uploads
+        await tester.tap(find.byKey(const Key('btn_browse_local_file')));
+        await tester.pumpAndSettleAsync();
+        expect(validCacheCopy.existsSync(), isFalse);
+        expect(clearCalls, equals(2));
+        expect(
+          tester.widget<TextField>(find.byKey(const Key('input_local_file_path'))).controller!.text,
+          equals('android_studio_secret.txt'),
+        );
+        expect(
+          tester.widget<TextField>(find.byKey(const Key('input_object_name'))).controller!.text,
+          equals('android_studio/android_studio_secret.txt'),
+        );
+        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
+        await tester.pumpAndSettle();
+
+        final encryptBtn = find.byKey(const Key('btn_encrypt'));
+        await tester.ensureVisible(encryptBtn);
+        await tester.tap(encryptBtn);
+        await tester.pumpAndSettle();
+
+        final submitBtn = find.byKey(const Key('btn_submit_upload'));
+        await tester.ensureVisible(submitBtn);
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettleAsync();
+
+        expect(uploaded.length, equals(1));
+        final roundTrip = await tester.runAsync(
+          () => session.downloadObjectToPayload(
+            key: 'android_studio/android_studio_secret.txt',
+          ),
+        );
+        expect(roundTrip!.intoBytes(), equals(Uint8List.fromList(secretBytes)));
+      },
+    );
   });
 }

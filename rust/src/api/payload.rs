@@ -657,6 +657,12 @@ pub struct S3nomiPayload {
 }
 
 impl S3nomiPayload {
+    /// Returns the maximum permitted byte length (`64 MiB`) for in-memory `S3nomiPayload` handles.
+    #[frb(sync)]
+    pub fn max_buffer_bytes() -> usize {
+        MAX_PAYLOAD_BUFFER_BYTES
+    }
+
     /// Create a new payload from raw bytes.
     #[frb(sync)]
     pub fn new(data: Vec<u8>) -> Self {
@@ -665,6 +671,25 @@ impl S3nomiPayload {
             encrypted: false,
             envelope_encrypted: false,
         }
+    }
+
+    /// Creates a new payload from raw bytes after enforcing `MAX_PAYLOAD_BUFFER_BYTES` (`64 MiB`),
+    /// zeroizing `data` immediately if the allocation ceiling is exceeded (`29.23`, `29.67`).
+    #[frb(sync)]
+    pub fn from_bytes_checked(mut data: Vec<u8>) -> Result<Self, String> {
+        if data.len() > MAX_PAYLOAD_BUFFER_BYTES {
+            let actual_mb = data.len() / (1024 * 1024);
+            data.zeroize();
+            return Err(format!(
+                "File size ({actual_mb} MB) exceeds maximum permitted allocation of {} MB",
+                MAX_PAYLOAD_BUFFER_BYTES / (1024 * 1024)
+            ));
+        }
+        Ok(Self {
+            data: Zeroizing::new(data),
+            encrypted: false,
+            envelope_encrypted: false,
+        })
     }
 
     /// Create a new payload initialized with pseudo-random high-entropy bytes of specified length.
@@ -1635,14 +1660,26 @@ impl S3nomiPayload {
         Ok(())
     }
 
-    /// Opens a regular local file with component-by-component symlink rejection, `O_NOFOLLOW`,
-    /// and Unix `(dev, ino)` TOCTOU verification. Shared by `S3nomiPayload::from_file` (<= 64 MiB)
-    /// and streaming multipart uploads (`<= 80 GiB`).
+    /// Opens a regular local file with Apple Signed System Volume root symlink normalization
+    /// (`/var -> private/var`, `/tmp -> private/tmp`, `/etc -> private/etc` on macOS/iOS, `29.65`),
+    /// component-by-component symlink rejection, `O_NOFOLLOW`, and Unix `(dev, ino)` TOCTOU
+    /// verification. Shared by `S3nomiPayload::from_file` (`<= 64 MiB`) and streaming multipart
+    /// uploads (`<= 80 GiB`).
     #[cfg(not(target_arch = "wasm32"))]
     #[frb(ignore)]
     pub fn open_verified_regular_file(
         file_path: &str,
         max_bytes: u64,
+    ) -> Result<(std::fs::File, u64), String> {
+        Self::open_verified_regular_file_with_darwin_root(file_path, max_bytes, None)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[frb(ignore)]
+    pub(crate) fn open_verified_regular_file_with_darwin_root(
+        file_path: &str,
+        max_bytes: u64,
+        darwin_fs_root: Option<&std::path::Path>,
     ) -> Result<(std::fs::File, u64), String> {
         use std::path::{Component, PathBuf};
 
@@ -1657,7 +1694,19 @@ impl S3nomiPayload {
             return Err("Path traversal error: file path cannot contain null bytes".to_string());
         }
 
-        let path = std::path::Path::new(trimmed);
+        let raw_path = std::path::Path::new(trimmed);
+        let normalized = match darwin_fs_root {
+            Some(fs_root) => {
+                crate::api::client::local_server::normalize_darwin_system_root_path(
+                    raw_path, fs_root,
+                )
+            }
+            None => {
+                crate::api::client::local_server::normalize_platform_system_root_path(raw_path)
+            }
+        };
+        let path = normalized.as_path();
+
         let mut cur = PathBuf::new();
         let mut comps = path.components().peekable();
         while let Some(comp) = comps.next() {

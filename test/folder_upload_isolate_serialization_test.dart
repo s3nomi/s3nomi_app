@@ -1,6 +1,12 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
+// ignore: depend_on_referenced_packages
+import 'package:cross_file/cross_file.dart';
+// ignore: depend_on_referenced_packages
+import 'package:file_picker_platform_interface/file_picker_platform_interface.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1534,6 +1540,292 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'UploadDialog Browse File button handles cancel, pre-read 64 MiB cap, pathless stream files, keyboard Enter, and mid-pick unmount cleanly (29.23, 29.67)',
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync('s3nomi_29_23_browse_');
+        final prevPicker = FilePickerPlatform.instance;
+        final fakePicker = _StubFilePickerPlatform();
+        FilePickerPlatform.instance = fakePicker;
+        addTearDown(() {
+          FilePickerPlatform.instance = prevPicker;
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        final session = S3NomiSession(
+          config: mockServer.config(passphrase: 'BrowseStudioPass!2026'),
+        );
+        addTearDown(session.dispose);
+        session.setFastMode(enabled: false);
+
+        final uploaded = <ObjectMetadata>[];
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: UploadDialog(
+                bucket: 'test-bucket',
+                prefix: 'studio/picks',
+                session: session,
+                onUploaded: uploaded.add,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final browseBtn = find.byKey(const Key('btn_browse_local_file'));
+        expect(browseBtn, findsOneWidget);
+        final browseSize = tester.getSize(browseBtn);
+        expect(browseSize.width, greaterThanOrEqualTo(48.0));
+        expect(browseSize.height, greaterThanOrEqualTo(48.0));
+
+        // 1. User cancels file picker (`pickFile` returns null) -> clean no-op without error snackbar
+        fakePicker.onPickFile = () async => null;
+        await tester.tap(browseBtn);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('snackbar_local_file_error')), findsNothing);
+        expect(find.byKey(const Key('snackbar_local_file_loaded')), findsNothing);
+
+        // 2. Oversized file (`64 MiB + 1` reported via lengthSync) must be rejected BEFORE reading any bytes
+        final maxCap = S3NomiPayload.maxBufferBytes().toInt();
+        expect(maxCap, equals(64 * 1024 * 1024));
+        int forbiddenReads = 0;
+        fakePicker.onPickFile = () async => _StubPlatformFile(
+              name: 'huge_dataset.parquet',
+              uri: Uri.parse('content://provider/huge_dataset.parquet'),
+              syncLength: maxCap + 1,
+              onReadTriggered: () => forbiddenReads++,
+            );
+        await tester.tap(browseBtn);
+        await tester.pumpAndSettle();
+        expect(forbiddenReads, equals(0), reason: '64 MiB cap must reject before reading bytes');
+        expect(find.byKey(const Key('snackbar_local_file_error')), findsOneWidget);
+        expect(find.textContaining('64 MB'), findsOneWidget);
+        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
+        await tester.pumpAndSettle();
+
+        // 3. Pathless stream with unknown `length()` (`null`) that streams > 64 MiB must stop at `maxCap + 1`
+        int emittedChunks = 0;
+        fakePicker.onPickFile = () async => _StubPlatformFile(
+              name: 'unbounded_stream.bin',
+              uri: Uri.parse('content://provider/unbounded_stream.bin'),
+              syncLength: null,
+              asyncLength: null,
+              streamFactory: () async* {
+                final oneMib = Uint8List(1024 * 1024);
+                for (int i = 0; i < 80; i++) {
+                  emittedChunks++;
+                  yield oneMib;
+                }
+              },
+            );
+        await tester.tap(browseBtn);
+        await tester.pumpAndSettle();
+        expect(emittedChunks, equals(65), reason: 'Bounded stream reader must stop immediately once > 64 MiB is observed');
+        expect(find.byKey(const Key('snackbar_local_file_error')), findsOneWidget);
+        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
+        await tester.pumpAndSettle();
+
+        // 4. Native filesystem file picked via Browse File + Enter (`onSubmitted`) reload
+        final nativePickedBytes = Uint8List.fromList(
+          utf8.encode('Native picked Payload Studio contents — verified roundtrip!'),
+        );
+        final nativePickedFile = File('${tempDir.path}/native_picked.txt')
+          ..writeAsBytesSync(nativePickedBytes, flush: true);
+        fakePicker.onPickFile = () async => _StubPlatformFile(
+              name: 'native_picked.txt',
+              uri: Uri.file(nativePickedFile.path),
+              syncLength: nativePickedBytes.length,
+            );
+        await tester.tap(browseBtn);
+        await tester.pump();
+        expect(find.byKey(const Key('snackbar_local_file_loaded')), findsOneWidget);
+        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<TextField>(find.byKey(const Key('input_local_file_path'))).controller!.text,
+          equals(nativePickedFile.path),
+        );
+        expect(
+          tester.widget<TextField>(find.byKey(const Key('input_object_name'))).controller!.text,
+          equals('studio/picks/native_picked.txt'),
+        );
+
+        // Press keyboard Enter (`testTextInput.receiveAction(TextInputAction.done)`) inside `input_local_file_path`
+        await tester.tap(find.byKey(const Key('input_local_file_path')));
+        await tester.pump();
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pump();
+        expect(find.byKey(const Key('snackbar_local_file_loaded')), findsOneWidget);
+        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
+        await tester.pumpAndSettle();
+
+        // 5. Pathless stream-only `PlatformFile` (`path == null`, e.g. virtual cloud provider) loads, encrypts, and uploads
+        final streamPickedBytes = Uint8List.fromList(
+          utf8.encode('Stream-only picked Payload Studio secret bytes!'),
+        );
+        fakePicker.onPickFile = () async => _StubPlatformFile(
+              name: 'cloud_secret.txt',
+              uri: Uri.parse('content://cloud.provider/doc/99'),
+              syncLength: streamPickedBytes.length,
+              streamFactory: () => Stream<Uint8List>.fromIterable(<Uint8List>[
+                Uint8List.sublistView(streamPickedBytes, 0, 15),
+                Uint8List.sublistView(streamPickedBytes, 15),
+              ]),
+            );
+        await tester.tap(browseBtn);
+        await tester.pump();
+        expect(find.byKey(const Key('snackbar_local_file_loaded')), findsOneWidget);
+        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
+        await tester.pumpAndSettle();
+
+        expect(
+          tester.widget<TextField>(find.byKey(const Key('input_local_file_path'))).controller!.text,
+          equals('cloud_secret.txt'),
+        );
+        expect(
+          tester.widget<TextField>(find.byKey(const Key('input_object_name'))).controller!.text,
+          equals('studio/picks/cloud_secret.txt'),
+        );
+
+        final encryptBtn = find.byKey(const Key('btn_encrypt'));
+        await tester.ensureVisible(encryptBtn);
+        await tester.tap(encryptBtn);
+        await tester.pumpAndSettle();
+
+        final submitBtn = find.byKey(const Key('btn_submit_upload'));
+        await tester.ensureVisible(submitBtn);
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettleAsync();
+
+        expect(uploaded.length, equals(1));
+        expect(uploaded.single.key, equals('studio/picks/cloud_secret.txt'));
+        final rtPayload = await tester.runAsync(
+          () => session.downloadObjectToPayload(
+            key: 'studio/picks/cloud_secret.txt',
+            bucket: 'test-bucket',
+          ),
+        );
+        try {
+          expect(rtPayload!.intoBytes(), equals(streamPickedBytes));
+        } finally {
+          if (rtPayload != null && !rtPayload.isDisposed) {
+            rtPayload.dispose();
+          }
+        }
+
+        // 6. Unmounting UploadDialog while `FilePicker.pickFile()` is still pending must dispose cleanly
+        final pendingPick = Completer<PlatformFile?>();
+        fakePicker.onPickFile = () => pendingPick.future;
+        await tester.pumpWidget(
+          MaterialApp(
+            key: const ValueKey('unmount_mid_pick_app'),
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: UploadDialog(
+                bucket: 'test-bucket',
+                session: session,
+                onUploaded: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('btn_browse_local_file')));
+        await tester.pump();
+        // Unmount while picker dialog is open, then complete picker
+        await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+        pendingPick.complete(
+          _StubPlatformFile(
+            name: 'late_pick.txt',
+            uri: Uri.file(nativePickedFile.path),
+            syncLength: nativePickedBytes.length,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
+}
+
+class _StubFilePickerPlatform extends FilePickerPlatform {
+  Future<PlatformFile?> Function()? onPickFile;
+
+  @override
+  Future<PlatformFile?> pickFile({
+    String? dialogTitle,
+    String? initialDirectory,
+    FileType type = FileType.any,
+    List<String>? allowedExtensions,
+    Function(FilePickerStatus)? onFileLoading,
+    int compressionQuality = 0,
+    AndroidOptions androidOptions = const AndroidOptions(),
+    DarwinOptions darwinOptions = const DarwinOptions(),
+    WindowsOptions windowsOptions = const WindowsOptions(),
+    LinuxOptions linuxOptions = const LinuxOptions(),
+    WebOptions webOptions = const WebOptions(),
+  }) async {
+    final handler = onPickFile;
+    if (handler != null) {
+      return await handler();
+    }
+    return null;
+  }
+}
+
+final class _StubPlatformFile extends PlatformFile {
+  @override
+  final String name;
+  @override
+  final Uri uri;
+  final int? syncLength;
+  final int? asyncLength;
+  final Stream<Uint8List> Function()? streamFactory;
+  final void Function()? onReadTriggered;
+
+  _StubPlatformFile({
+    required this.name,
+    required this.uri,
+    this.syncLength,
+    int? asyncLength,
+    this.streamFactory,
+    this.onReadTriggered,
+  }) : asyncLength = asyncLength ?? syncLength;
+
+  @override
+  XFile get xFile => XFile(uri.toString(), name: name);
+
+  @override
+  int? lengthSync() => syncLength;
+
+  @override
+  Future<int?> length() async => asyncLength;
+
+  @override
+  Future<Uint8List> readAsBytes() async {
+    onReadTriggered?.call();
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in readAsByteStream()) {
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
+  }
+
+  @override
+  Stream<Uint8List> readAsByteStream() {
+    onReadTriggered?.call();
+    final factory = streamFactory;
+    if (factory != null) {
+      return factory();
+    }
+    throw StateError('Unexpected stream read on _StubPlatformFile($name)');
+  }
 }
 

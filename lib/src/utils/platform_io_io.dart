@@ -285,6 +285,12 @@ Future<WebPickedDirectoryForUpload?> pickDirectoryForUploadOnWeb() {
   throw UnsupportedError('pickDirectoryForUploadOnWeb is only used on Web');
 }
 
+Future<List<WebUploadFileSliceSource>?> pickFilesForUploadOnWeb({
+  required bool allowMultiple,
+}) {
+  throw UnsupportedError('pickFilesForUploadOnWeb is only used on Web');
+}
+
 Future<ObjectMetadata> streamUploadSlicesOnWeb({
   required S3NomiSession session,
   required Future<int> Function() getLength,

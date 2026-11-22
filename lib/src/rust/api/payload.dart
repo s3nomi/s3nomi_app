@@ -8,7 +8,7 @@ import '../lib.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `compute_salted_canary_key_tag`, `compute_salted_canary_tenant_tag`, `ct_eq_16`, `decode_canary_hex_tag`, `inspection_slice`, `read_exact_or_eof`
+// These functions are ignored because they are not marked as `pub`: `compute_salted_canary_key_tag`, `compute_salted_canary_tenant_tag`, `ct_eq_16`, `decode_canary_hex_tag`, `inspection_slice`, `open_verified_regular_file_with_darwin_root`, `read_exact_or_eof`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `EnvelopeHeaderV3`, `StreamDecryptorV3`, `StreamEncryptorV3`, `V3WireLayout`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `drop`, `drop`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `zeroize`, `zeroize`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `build_stream_chunk_aad`, `build_vault_canary_v3`, `chunk_plain_len`, `chunk_plain_len`, `chunk_plain_len`, `chunk_wire_len`, `chunk_wire_len`, `chunk_wire_range`, `compute`, `decode`, `decrypt_chunk_in_place`, `decrypt_first_chunk_preview`, `decrypt_v3_reader_to_writer`, `derive_argon2id_key`, `derive_key_from_passphrase_sync`, `derive_key_with_salt`, `derive_payload_key_v3`, `derive_payload_key`, `derive_stream_chunk_nonce`, `derive_tenant_master_salt`, `effective_entropy_threshold`, `encode`, `encrypt_chunk`, `encrypt_slice_to_envelope_with_key`, `finish`, `from_header_bytes`, `generate_base_nonce`, `generate_salt`, `get_data`, `header_bytes`, `header`, `header`, `into_envelope_bytes_with_key`, `is_encrypted`, `is_entropy_valid_for_entropy`, `is_envelope_encrypted`, `is_finished`, `is_finished`, `new`, `new`, `next_chunk_index`, `next_chunk_index`, `open_verified_regular_file`, `to_envelope_bytes_with_key`, `verify_vault_canary_v3`
@@ -82,6 +82,13 @@ abstract class S3NomiPayload implements RustOpaqueInterface {
     required String tenantId,
   });
 
+  /// Creates a new payload from raw bytes after enforcing `MAX_PAYLOAD_BUFFER_BYTES` (`64 MiB`),
+  /// zeroizing `data` immediately if the allocation ceiling is exceeded (`29.23`, `29.67`).
+  static S3NomiPayload fromBytesChecked({required List<int> data}) => RustLib
+      .instance
+      .api
+      .crateApiPayloadS3NomiPayloadFromBytesChecked(data: data);
+
   /// Create a new in-memory payload (up to 64 MiB, e.g. for Payload Studio) by reading a file
   /// directly from the filesystem on the Rust side. Larger files (> 64 MiB up to ~80 GiB) stream
   /// via `S3nomiSession::upload_file_from_path`.
@@ -106,6 +113,10 @@ abstract class S3NomiPayload implements RustOpaqueInterface {
 
   /// Return the length in bytes of the payload without moving data across the bridge.
   BigInt len();
+
+  /// Returns the maximum permitted byte length (`64 MiB`) for in-memory `S3nomiPayload` handles.
+  static BigInt maxBufferBytes() =>
+      RustLib.instance.api.crateApiPayloadS3NomiPayloadMaxBufferBytes();
 
   /// Create a new payload from raw bytes.
   factory S3NomiPayload({required List<int> data}) =>

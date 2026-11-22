@@ -713,6 +713,10 @@ class AppLocalizationsEs extends AppLocalizations {
       'Cargar archivo local desde ruta en disco';
 
   @override
+  String get loadLocalFileActionSemantic =>
+      'Cargar archivo desde la ruta local ingresada';
+
+  @override
   String get localFilePathLabel => 'Ruta de Archivo Local (opcional)';
 
   @override
@@ -720,6 +724,26 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get loadFileButton => 'Cargar Archivo';
+
+  @override
+  String get browseFileButton => 'Examinar...';
+
+  @override
+  String get browseLocalFileSemantic =>
+      'Examinar archivos del dispositivo para cargar en el Estudio de Carga Útil';
+
+  @override
+  String get browseLocalFileDialogTitle =>
+      'Seleccionar archivo para Estudio de Carga Útil (máx. 64 MB)';
+
+  @override
+  String payloadStudioFileTooLargeError(
+    String fileName,
+    int sizeMb,
+    int maxMb,
+  ) {
+    return 'El archivo \"$fileName\" ($sizeMb MB) supera el límite en memoria de $maxMb MB del Estudio de Carga Útil. Use Subir Archivo(s) en el Explorador para subidas por flujo de hasta 80 GB.';
+  }
 
   @override
   String get entropyCompliantSemanticSuffix =>

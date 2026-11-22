@@ -644,9 +644,27 @@
   "payloadDataLabel": "Payload Data / Text",
   "clearExternalPayloadTooltip": "Clear loaded payload and edit text",
   "loadLocalFileSemantic": "Load local file from disk path",
+  "loadLocalFileActionSemantic": "Load file from typed local path",
   "localFilePathLabel": "Local File Path (optional)",
   "localFilePathHint": "/path/to/local/file.bin",
   "loadFileButton": "Load File",
+  "browseFileButton": "Browse File...",
+  "browseLocalFileSemantic": "Browse device files to load into Payload Studio",
+  "browseLocalFileDialogTitle": "Select File for Payload Studio (max 64 MB)",
+  "payloadStudioFileTooLargeError": "File \"{fileName}\" ({sizeMb} MB) exceeds the {maxMb} MB Payload Studio in-memory limit. Use Upload File(s) in Storage Explorer for streaming uploads up to 80 GB.",
+  "@payloadStudioFileTooLargeError": {
+    "placeholders": {
+      "fileName": {
+        "type": "String"
+      },
+      "sizeMb": {
+        "type": "int"
+      },
+      "maxMb": {
+        "type": "int"
+      }
+    }
+  },
   "entropyCompliantSemanticSuffix": "Payload is compliant with S3nomi zero-knowledge policy",
   "entropyWarningSemanticSuffix": "Warning: Entropy is below 7.9. S3nomi will reject this payload with HTTP 403 AccessDenied",
   "entropyInspectionSemantic": "Shannon entropy inspection: {entropy} out of 8.0 bits per byte. {statusSuffix}",

@@ -133,6 +133,7 @@ void setDebugWebDownloadObserver(WebDownloadObserver? observer) {
 Future<String?> debugVerifyWebFileSystemAccessMocks(S3NomiSession session) async {
   final prevSavePicker = globalContext.getProperty<JSAny?>('showSaveFilePicker'.toJS);
   final prevDirPicker = globalContext.getProperty<JSAny?>('showDirectoryPicker'.toJS);
+  final prevOpenPicker = globalContext.getProperty<JSAny?>('showOpenFilePicker'.toJS);
   final prevAllow =
       globalContext.getProperty<JSAny?>('__s3nomiAllowPickerInWebDriver'.toJS);
 
@@ -301,6 +302,58 @@ Future<String?> debugVerifyWebFileSystemAccessMocks(S3NomiSession session) async
         betaStr != 'Deep beta file on Web') {
       return 'Decoded FSA file mismatch: alpha="$alphaStr", beta="$betaStr"';
     }
+
+    // 3. Verify 29.23 / 29.66: showOpenFilePicker AbortError -> null & zero-preload Blob.slice file picking
+    globalContext.setProperty(
+      'showOpenFilePicker'.toJS,
+      (([JSAny? _]) {
+        return Future<JSArray<JSAny?>>.error(
+          domExCtor.callAsConstructor<JSObject>(
+            'The user aborted a request.'.toJS,
+            'AbortError'.toJS,
+          ),
+        ).toJS;
+      }).toJS,
+    );
+    final openCancel = await pickFilesForUploadOnWeb(allowMultiple: false);
+    if (openCancel != null) {
+      return 'Expected null on showOpenFilePicker AbortError, got $openCancel';
+    }
+
+    final blobCtor = globalContext.getProperty<JSFunction>('Blob'.toJS);
+    final sampleBytes = Uint8List.fromList(utf8.encode('Zero-preload Payload Studio Web file'));
+    final fakeBlob = blobCtor.callAsConstructor<JSObject>(
+      <JSAny?>[sampleBytes.toJS].toJS,
+    );
+    fakeBlob.setProperty('name'.toJS, 'studio_web.txt'.toJS);
+    final fakeHandle = JSObject()
+      ..setProperty('kind'.toJS, 'file'.toJS)
+      ..setProperty('name'.toJS, 'studio_web.txt'.toJS)
+      ..setProperty(
+        'getFile'.toJS,
+        (() => Future<JSObject>.value(fakeBlob).toJS).toJS,
+      );
+    globalContext.setProperty(
+      'showOpenFilePicker'.toJS,
+      (([JSAny? _]) {
+        return Future<JSArray<JSAny?>>.value(<JSAny?>[fakeHandle].toJS).toJS;
+      }).toJS,
+    );
+    final pickedWeb = await pickFilesForUploadOnWeb(allowMultiple: false);
+    if (pickedWeb == null ||
+        pickedWeb.length != 1 ||
+        pickedWeb.single.relPath != 'studio_web.txt' ||
+        pickedWeb.single.sizeBytes != sampleBytes.length) {
+      return 'Unexpected pickFilesForUploadOnWeb metadata: $pickedWeb';
+    }
+    final slicedOut = BytesBuilder(copy: false);
+    await for (final chunk in pickedWeb.single.openRead(0, 12)) {
+      slicedOut.add(chunk);
+    }
+    if (utf8.decode(slicedOut.takeBytes()) != 'Zero-preload') {
+      return 'pickFilesForUploadOnWeb Blob.slice returned unexpected bytes';
+    }
+
     return null;
   } finally {
     if (prevSavePicker == null) {
@@ -312,6 +365,11 @@ Future<String?> debugVerifyWebFileSystemAccessMocks(S3NomiSession session) async
       globalContext.delete('showDirectoryPicker'.toJS);
     } else {
       globalContext.setProperty('showDirectoryPicker'.toJS, prevDirPicker);
+    }
+    if (prevOpenPicker == null) {
+      globalContext.delete('showOpenFilePicker'.toJS);
+    } else {
+      globalContext.setProperty('showOpenFilePicker'.toJS, prevOpenPicker);
     }
     if (prevAllow == null) {
       globalContext.delete('__s3nomiAllowPickerInWebDriver'.toJS);
@@ -1244,6 +1302,186 @@ Future<void> _enumerateJsDirectoryHandleForUpload(
   if (childCount == 0 && relPrefix.isNotEmpty) {
     outEmptyDirs.add('$relPrefix/');
   }
+}
+
+/// Picks one or more files on Web without preloading file contents into RAM (`FileReader`
+/// `withData: true` in `file_picker_web` eagerly buffers `<= 2 GiB` files and leaks unrevoked
+/// `blob:` URLs). Uses `window.showOpenFilePicker` when interactively available, falling back
+/// seamlessly to `<input type="file">` over lazy `Blob.slice` streams (`29.23`, `29.66`).
+Future<List<WebUploadFileSliceSource>?> pickFilesForUploadOnWeb({
+  required bool allowMultiple,
+}) async {
+  if (_canUseInteractiveFileSystemAccess('showOpenFilePicker')) {
+    final openPickerFn =
+        globalContext.getProperty<JSFunction>('showOpenFilePicker'.toJS);
+    final opts = JSObject()
+      ..setProperty('multiple'.toJS, allowMultiple.toJS);
+    try {
+      final handles = await (openPickerFn.callAsFunction(
+        globalContext,
+        opts,
+      )! as JSPromise<JSArray<JSAny?>>)
+          .toDart;
+      final out = <WebUploadFileSliceSource>[];
+      for (int i = 0; i < handles.length; i++) {
+        final item = handles[i];
+        if (item == null || !item.isA<JSObject>()) continue;
+        final handle = item as JSObject;
+        final jsFile = await handle
+            .callMethod<JSPromise<JSObject>>('getFile'.toJS)
+            .toDart;
+        final rawName =
+            jsFile.getProperty<JSString?>('name'.toJS)?.toDart ?? '';
+        final fileName = rawName.isNotEmpty ? rawName : 'file_$i';
+        final size =
+            jsFile.getProperty<JSNumber>('size'.toJS).toDartDouble.toInt();
+        out.add(
+          WebUploadFileSliceSource(
+            relPath: fileName,
+            sizeBytes: size,
+            getLength: () async => size,
+            openRead: ([int? s, int? e]) =>
+                _openJsBlobSliceStream(jsFile, s, e),
+          ),
+        );
+      }
+      return out.isEmpty ? null : out;
+    } catch (pickerErr) {
+      final kind = _classifyJsPickerException(pickerErr);
+      if (kind == WebPickerFailureKind.userCancelled) {
+        return null;
+      }
+      if (kind != WebPickerFailureKind.unsupportedOrBlocked) {
+        rethrow;
+      }
+    }
+  }
+
+  // Universal fallback for Safari / Mobile Safari / Firefox / WebDriver: `<input type="file">`
+  final doc = globalContext.getProperty<JSObject?>('document'.toJS);
+  if (doc == null) return null;
+  final input = doc.callMethod<JSObject>('createElement'.toJS, 'input'.toJS);
+  input.setProperty('type'.toJS, 'file'.toJS);
+  input.setProperty('multiple'.toJS, allowMultiple.toJS);
+  final style = input.getProperty<JSObject?>('style'.toJS);
+  style?.setProperty('display'.toJS, 'none'.toJS);
+  final body = doc.getProperty<JSObject?>('body'.toJS);
+  body?.callMethod<JSAny?>('appendChild'.toJS, input);
+
+  final completer = Completer<List<WebUploadFileSliceSource>?>();
+  late final JSFunction onChangeJs;
+  late final JSFunction onCancelJs;
+  late final JSFunction onWindowFocusJs;
+
+  void cleanupInput() {
+    try {
+      input.callMethod<JSAny?>(
+        'removeEventListener'.toJS,
+        'change'.toJS,
+        onChangeJs,
+      );
+    } catch (_) {}
+    try {
+      input.callMethod<JSAny?>(
+        'removeEventListener'.toJS,
+        'cancel'.toJS,
+        onCancelJs,
+      );
+    } catch (_) {}
+    try {
+      globalContext.callMethod<JSAny?>(
+        'removeEventListener'.toJS,
+        'focus'.toJS,
+        onWindowFocusJs,
+      );
+    } catch (_) {}
+    try {
+      body?.callMethod<JSAny?>('removeChild'.toJS, input);
+    } catch (_) {}
+  }
+
+  List<WebUploadFileSliceSource>? extractSelectedFiles() {
+    final fileList = input.getProperty<JSObject?>('files'.toJS);
+    final len = fileList
+            ?.getProperty<JSNumber?>('length'.toJS)
+            ?.toDartDouble
+            .toInt() ??
+        0;
+    if (fileList == null || len <= 0) {
+      return null;
+    }
+    final limit = allowMultiple ? len : 1;
+    final out = <WebUploadFileSliceSource>[];
+    for (int i = 0; i < limit; i++) {
+      final jsFile = fileList.callMethod<JSObject?>('item'.toJS, i.toJS);
+      if (jsFile == null) continue;
+      final rawName = jsFile.getProperty<JSString?>('name'.toJS)?.toDart ?? '';
+      final fileName = rawName.isNotEmpty ? rawName : 'file_$i';
+      final size =
+          jsFile.getProperty<JSNumber>('size'.toJS).toDartDouble.toInt();
+      out.add(
+        WebUploadFileSliceSource(
+          relPath: fileName,
+          sizeBytes: size,
+          getLength: () async => size,
+          openRead: ([int? s, int? e]) => _openJsBlobSliceStream(jsFile, s, e),
+        ),
+      );
+    }
+    return out.isEmpty ? null : out;
+  }
+
+  onChangeJs = ((JSAny? _) {
+    if (completer.isCompleted) return;
+    try {
+      completer.complete(extractSelectedFiles());
+    } catch (e, st) {
+      completer.completeError(e, st);
+    } finally {
+      cleanupInput();
+    }
+  }).toJS;
+
+  onCancelJs = ((JSAny? _) {
+    if (!completer.isCompleted) {
+      cleanupInput();
+      completer.complete(null);
+    }
+  }).toJS;
+
+  onWindowFocusJs = ((JSAny? _) {
+    // Older Safari/WebKit versions return focus to `window` slightly before `change`
+    // fires or without emitting `cancel`; wait 500ms before treating empty `files` as cancel.
+    Future<void>.delayed(const Duration(milliseconds: 500), () {
+      if (completer.isCompleted) return;
+      try {
+        completer.complete(extractSelectedFiles());
+      } catch (_) {
+        completer.complete(null);
+      } finally {
+        cleanupInput();
+      }
+    });
+  }).toJS;
+
+  input.callMethod<JSAny?>(
+    'addEventListener'.toJS,
+    'change'.toJS,
+    onChangeJs,
+  );
+  input.callMethod<JSAny?>(
+    'addEventListener'.toJS,
+    'cancel'.toJS,
+    onCancelJs,
+  );
+  globalContext.callMethod<JSAny?>(
+    'addEventListener'.toJS,
+    'focus'.toJS,
+    onWindowFocusJs,
+  );
+
+  input.callMethod<JSAny?>('click'.toJS);
+  return completer.future;
 }
 
 /// Picks a directory for recursive streaming upload on Web (`window.showDirectoryPicker`

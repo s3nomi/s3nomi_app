@@ -1208,3 +1208,120 @@ fn test_v3_stream_encryptor_decryptor_reader_layout_and_tamper_resistance() {
     big_payload.decrypt_envelope_with_key(master_key).unwrap();
     assert_eq!(big_payload.into_bytes(), multi_8mib_plain);
 }
+
+#[test]
+fn test_max_buffer_bytes_and_from_bytes_checked_enforces_cap() {
+    assert_eq!(S3nomiPayload::max_buffer_bytes(), MAX_PAYLOAD_BUFFER_BYTES);
+    assert_eq!(S3nomiPayload::max_buffer_bytes(), 64 * 1024 * 1024);
+
+    let ok_payload = S3nomiPayload::from_bytes_checked(b"hello studio".to_vec())
+        .expect("sub-64 MiB byte slice must succeed");
+    assert_eq!(ok_payload.len(), 12);
+    assert!(!ok_payload.is_encrypted());
+    assert!(!ok_payload.is_envelope_encrypted());
+
+    let over_cap = vec![0xABu8; MAX_PAYLOAD_BUFFER_BYTES + 1];
+    let err = S3nomiPayload::from_bytes_checked(over_cap)
+        .expect_err("allocations exceeding 64 MiB must be rejected");
+    assert!(
+        err.contains("exceeds maximum permitted allocation of 64 MB"),
+        "unexpected error message: {err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_open_verified_regular_file_darwin_ssv_root_symlinks_and_deep_symlink_rejection() {
+    use std::io::Read;
+    use std::os::unix::fs::symlink;
+
+    let sandbox = std::env::temp_dir().join(format!(
+        "s3nomi_29_65_darwin_ssv_read_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&sandbox);
+    std::fs::create_dir_all(sandbox.join("private/var/mobile/Containers/Data/Application/UUID-1/tmp/flutter_file_picker/pick-1"))
+        .expect("create simulated iOS private/var container");
+    std::fs::create_dir_all(sandbox.join("private/tmp/Drops/2026"))
+        .expect("create simulated macOS private/tmp Drops dir");
+    std::fs::create_dir_all(sandbox.join("outside_secret"))
+        .expect("create outside dir");
+
+    symlink("private/var", sandbox.join("var")).expect("create /var -> private/var SSV symlink");
+    symlink("private/tmp", sandbox.join("tmp")).expect("create /tmp -> private/tmp SSV symlink");
+
+    // 1. iOS `flutter_file_picker` path under `/var/...` opens cleanly after SSV root normalization
+    let ios_real_file = sandbox
+        .join("private/var/mobile/Containers/Data/Application/UUID-1/tmp/flutter_file_picker/pick-1/report.bin");
+    let ios_bytes = b"iOS picked Payload Studio file bytes";
+    std::fs::write(&ios_real_file, ios_bytes).expect("write simulated iOS file");
+
+    let ios_ssv_path = sandbox
+        .join("var/mobile/Containers/Data/Application/UUID-1/tmp/flutter_file_picker/pick-1/report.bin");
+    let (mut opened_ios, ios_len) = S3nomiPayload::open_verified_regular_file_with_darwin_root(
+        &ios_ssv_path.to_string_lossy(),
+        MAX_PAYLOAD_BUFFER_BYTES as u64,
+        Some(&sandbox),
+    )
+    .expect("verified Darwin SSV /var -> private/var root symlink must be accepted");
+    assert_eq!(ios_len, ios_bytes.len() as u64);
+    let mut read_back = Vec::new();
+    opened_ios.read_to_end(&mut read_back).unwrap();
+    assert_eq!(read_back, ios_bytes);
+
+    // 2. macOS `/tmp/Drops/...` path opens cleanly after SSV root normalization
+    let mac_real_file = sandbox.join("private/tmp/Drops/2026/attachment.txt");
+    std::fs::write(&mac_real_file, b"macOS promised drop").unwrap();
+    let mac_ssv_path = sandbox.join("tmp/Drops/2026/attachment.txt");
+    let (_, mac_len) = S3nomiPayload::open_verified_regular_file_with_darwin_root(
+        &mac_ssv_path.to_string_lossy(),
+        MAX_PAYLOAD_BUFFER_BYTES as u64,
+        Some(&sandbox),
+    )
+    .expect("verified Darwin SSV /tmp -> private/tmp root symlink must be accepted");
+    assert_eq!(mac_len, b"macOS promised drop".len() as u64);
+
+    // 3. Deeper directory symlink or leaf file symlink under `/var/...` MUST STILL BE REJECTED
+    let victim = sandbox.join("outside_secret/passwd.txt");
+    std::fs::write(&victim, b"TOP_SECRET_HOST_FILE").unwrap();
+    symlink(
+        sandbox.join("outside_secret"),
+        sandbox.join("private/var/mobile/linked_escape_dir"),
+    )
+    .unwrap();
+    symlink(&victim, sandbox.join("private/var/mobile/linked_file.txt")).unwrap();
+
+    let deep_dir_err = S3nomiPayload::open_verified_regular_file_with_darwin_root(
+        &sandbox
+            .join("var/mobile/linked_escape_dir/passwd.txt")
+            .to_string_lossy(),
+        MAX_PAYLOAD_BUFFER_BYTES as u64,
+        Some(&sandbox),
+    )
+    .expect_err("deeper directory symlink under /var must be rejected");
+    assert!(deep_dir_err.contains("symlink"), "got: {deep_dir_err}");
+
+    let leaf_link_err = S3nomiPayload::open_verified_regular_file_with_darwin_root(
+        &sandbox.join("var/mobile/linked_file.txt").to_string_lossy(),
+        MAX_PAYLOAD_BUFFER_BYTES as u64,
+        Some(&sandbox),
+    )
+    .expect_err("leaf file symlink under /var must be rejected");
+    assert!(leaf_link_err.contains("symlink"), "got: {leaf_link_err}");
+
+    // 4. Tampered top-level `/etc` symlink pointing outside `private/etc` MUST BE REJECTED
+    symlink(sandbox.join("outside_secret"), sandbox.join("etc")).unwrap();
+    let tampered_root_err = S3nomiPayload::open_verified_regular_file_with_darwin_root(
+        &sandbox.join("etc/passwd.txt").to_string_lossy(),
+        MAX_PAYLOAD_BUFFER_BYTES as u64,
+        Some(&sandbox),
+    )
+    .expect_err("tampered top-level symlink not pointing to private/<seg> must be rejected");
+    assert!(tampered_root_err.contains("symlink"), "got: {tampered_root_err}");
+
+    let _ = std::fs::remove_dir_all(&sandbox);
+}

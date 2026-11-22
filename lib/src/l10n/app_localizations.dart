@@ -1149,6 +1149,12 @@ abstract class AppLocalizations {
   /// **'Load local file from disk path'**
   String get loadLocalFileSemantic;
 
+  /// No description provided for @loadLocalFileActionSemantic.
+  ///
+  /// In en, this message translates to:
+  /// **'Load file from typed local path'**
+  String get loadLocalFileActionSemantic;
+
   /// No description provided for @localFilePathLabel.
   ///
   /// In en, this message translates to:
@@ -1166,6 +1172,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Load File'**
   String get loadFileButton;
+
+  /// No description provided for @browseFileButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Browse File...'**
+  String get browseFileButton;
+
+  /// No description provided for @browseLocalFileSemantic.
+  ///
+  /// In en, this message translates to:
+  /// **'Browse device files to load into Payload Studio'**
+  String get browseLocalFileSemantic;
+
+  /// No description provided for @browseLocalFileDialogTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Select File for Payload Studio (max 64 MB)'**
+  String get browseLocalFileDialogTitle;
+
+  /// No description provided for @payloadStudioFileTooLargeError.
+  ///
+  /// In en, this message translates to:
+  /// **'File \"{fileName}\" ({sizeMb} MB) exceeds the {maxMb} MB Payload Studio in-memory limit. Use Upload File(s) in Storage Explorer for streaming uploads up to 80 GB.'**
+  String payloadStudioFileTooLargeError(String fileName, int sizeMb, int maxMb);
 
   /// No description provided for @entropyCompliantSemanticSuffix.
   ///

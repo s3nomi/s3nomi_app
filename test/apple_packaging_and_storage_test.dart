@@ -15,6 +15,7 @@ import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/utils/apple_storage_bridge.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
+import 'package:s3nomi_app/src/views/upload_dialog.dart';
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
 
@@ -761,6 +762,99 @@ void main() {
         expect(find.byKey(const Key('btn_pick_folder')), findsOneWidget);
         expect(find.byKey(const Key('btn_open_custom_payload')), findsOneWidget);
         expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'iOS UploadDialog Browse File scrubs cleartext flutter_file_picker copy and uploads round-trip (29.23)',
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync('s3nomi_ios_studio_browse_');
+        final previousPickerPlatform = FilePickerPlatform.instance;
+        FilePickerDarwin.registerWith();
+        addTearDown(() {
+          FilePickerPlatform.instance = previousPickerPlatform;
+          if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+        });
+
+        final fakeApple = FakeAppleStorageProvider(appDownloadsDir: tempDir.path);
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(AppleStorageBridge.channel, fakeApple.handleMethodCall);
+
+        final fakeIosPickerDir = Directory('${tempDir.path}/tmp/flutter_file_picker/uuid-studio-ios')
+          ..createSync(recursive: true);
+        final cachedFile = File('${fakeIosPickerDir.path}/ios_vault_note.txt');
+        final iosBytes = utf8.encode('IOS_PAYLOAD_STUDIO_BROWSE_CLEARTEXT_SCRUB');
+        cachedFile.writeAsBytesSync(iosBytes);
+
+        int clearCalls = 0;
+        const pickerChannel = MethodChannel('miguelruivo.flutter.plugins.filepicker');
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(pickerChannel, (call) async {
+          if (call.method == 'any') {
+            return <Map<String, Object?>>[
+              <String, Object?>{
+                'path': cachedFile.path,
+                'name': 'ios_vault_note.txt',
+                'size': iosBytes.length,
+              },
+            ];
+          }
+          if (call.method == 'clear') {
+            clearCalls++;
+            return null;
+          }
+          return null;
+        });
+
+        final session = S3NomiSession(config: mockServer.config());
+        addTearDown(session.dispose);
+        final uploaded = <ObjectMetadata>[];
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: UploadDialog(
+                bucket: session.currentBucket(),
+                prefix: 'ios_studio',
+                session: session,
+                onUploaded: uploaded.add,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('btn_browse_local_file')));
+        await tester.pumpAndSettleAsync();
+
+        expect(cachedFile.existsSync(), isFalse);
+        expect(clearCalls, greaterThanOrEqualTo(1));
+        expect(fakeApple.scrubPickerTempCalls, greaterThanOrEqualTo(1));
+        expect(
+          tester.widget<TextField>(find.byKey(const Key('input_local_file_path'))).controller!.text,
+          equals('ios_vault_note.txt'),
+        );
+        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
+        await tester.pumpAndSettle();
+
+        final encryptBtn = find.byKey(const Key('btn_encrypt'));
+        await tester.ensureVisible(encryptBtn);
+        await tester.tap(encryptBtn);
+        await tester.pumpAndSettle();
+
+        final submitBtn = find.byKey(const Key('btn_submit_upload'));
+        await tester.ensureVisible(submitBtn);
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettleAsync();
+
+        expect(uploaded.length, equals(1));
+        final roundTrip = await tester.runAsync(
+          () => session.downloadObjectToPayload(key: 'ios_studio/ios_vault_note.txt'),
+        );
+        expect(roundTrip!.intoBytes(), equals(Uint8List.fromList(iosBytes)));
       },
     );
   });

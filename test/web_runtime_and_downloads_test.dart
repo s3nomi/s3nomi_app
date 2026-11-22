@@ -268,6 +268,22 @@ void main() {
         ),
         equals(WebPickerFailureKind.unsupportedOrBlocked),
       );
+      // 29.66: NotAllowedError (Brave / enterprise FSA block) & showOpenFilePicker type errors fall back cleanly
+      expect(
+        classifyWebPickerFailure(
+          errorName: 'NotAllowedError',
+          errorMessage:
+              'The request is not allowed by the user agent or the platform in the current context.',
+        ),
+        equals(WebPickerFailureKind.unsupportedOrBlocked),
+      );
+      expect(
+        classifyWebPickerFailure(
+          errorName: 'TypeError',
+          errorMessage: 'window.showOpenFilePicker is not a function',
+        ),
+        equals(WebPickerFailureKind.unsupportedOrBlocked),
+      );
       // Genuine disk full / QuotaExceededError -> surfaced as real error
       expect(
         classifyWebPickerFailure(

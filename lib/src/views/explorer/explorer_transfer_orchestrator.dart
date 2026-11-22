@@ -1101,10 +1101,99 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
     }
   }
 
+  Future<void> _pickAndUploadFilesOnWeb({
+    required String initialBucket,
+    required int initialBucketGen,
+    required String initialPrefix,
+  }) async {
+    try {
+      final webFiles = await pickFilesForUploadOnWeb(allowMultiple: true);
+      if (webFiles == null ||
+          webFiles.isEmpty ||
+          !_isSameBucketSession(initialBucket, initialBucketGen)) {
+        return;
+      }
+
+      int count = 0;
+      for (final file in webFiles) {
+        if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) {
+          break;
+        }
+        final targetKey = '$initialPrefix${file.relPath}';
+        await streamUploadSlicesOnWeb(
+          session: widget.session,
+          getLength: file.getLength,
+          openRead: file.openRead,
+          key: targetKey,
+          isSync: !_fastMode,
+          bucket: initialBucket,
+          shouldAbort: () =>
+              !mounted || !_isSameBucketSession(initialBucket, initialBucketGen),
+        );
+        if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) {
+          break;
+        }
+        count++;
+        _refreshLocalStateFromRust();
+      }
+
+      if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
+        unawaited(_loadStateFromRust(syncGateway: true));
+        if (count > 0) {
+          final l10n = context.l10n;
+          final targetPrefixLabel =
+              initialPrefix.isEmpty ? l10n.rootCrumbLabel : initialPrefix;
+          final messenger = ScaffoldMessenger.of(context);
+          messenger.hideCurrentSnackBar();
+          messenger.showSnackBar(
+            SnackBar(
+              content: Text(
+                l10n.uploadedFilesIntoPrefixSnackbar(count, targetPrefixLabel),
+              ),
+              backgroundColor: Colors.green,
+            ),
+          );
+          AppAccessibility.announce(
+            context,
+            l10n.uploadedFilesIntoCurrentDirAnnouncement(count),
+          );
+        }
+      }
+    } catch (e, st) {
+      debugPrint('File picker upload error: $e\n$st');
+      logStderr('File picker upload error: $e\n$st');
+      if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
+        final l10n = context.l10n;
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            content: SelectableText(l10n.filePickerUploadErrorSnackbar('$e')),
+            backgroundColor: Colors.red.shade800,
+            duration: const Duration(seconds: 45),
+            action: SnackBarAction(
+              label: l10n.dismissUpper,
+              textColor: Colors.white,
+              onPressed: () => messenger.hideCurrentSnackBar(),
+            ),
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _pickFiles() async {
     final initialBucket = widget.session.currentBucket();
     final initialBucketGen = _bucketSwitchGeneration;
     final initialPrefix = _currentPrefix;
+    if (kIsWeb) {
+      await _pickAndUploadFilesOnWeb(
+        initialBucket: initialBucket,
+        initialBucketGen: initialBucketGen,
+        initialPrefix: initialPrefix,
+      );
+      return;
+    }
     List<String?> pickedAndroidPaths = const <String?>[];
     try {
       final files = await FilePicker.pickFiles();

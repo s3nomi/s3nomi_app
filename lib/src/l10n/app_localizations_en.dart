@@ -702,6 +702,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get loadLocalFileSemantic => 'Load local file from disk path';
 
   @override
+  String get loadLocalFileActionSemantic => 'Load file from typed local path';
+
+  @override
   String get localFilePathLabel => 'Local File Path (optional)';
 
   @override
@@ -709,6 +712,26 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get loadFileButton => 'Load File';
+
+  @override
+  String get browseFileButton => 'Browse File...';
+
+  @override
+  String get browseLocalFileSemantic =>
+      'Browse device files to load into Payload Studio';
+
+  @override
+  String get browseLocalFileDialogTitle =>
+      'Select File for Payload Studio (max 64 MB)';
+
+  @override
+  String payloadStudioFileTooLargeError(
+    String fileName,
+    int sizeMb,
+    int maxMb,
+  ) {
+    return 'File \"$fileName\" ($sizeMb MB) exceeds the $maxMb MB Payload Studio in-memory limit. Use Upload File(s) in Storage Explorer for streaming uploads up to 80 GB.';
+  }
 
   @override
   String get entropyCompliantSemanticSuffix =>

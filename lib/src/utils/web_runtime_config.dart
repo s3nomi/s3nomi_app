@@ -52,22 +52,23 @@ int resolveRecommendedWebWorkerCount({
   return (validCores ?? 4).clamp(2, 4);
 }
 
-/// Classification of File System Access API (`showSaveFilePicker` / `showDirectoryPicker`)
-/// rejection errors in browsers.
+/// Classification of File System Access API (`showOpenFilePicker` / `showSaveFilePicker` /
+/// `showDirectoryPicker`) rejection errors in browsers.
 enum WebPickerFailureKind {
   /// User clicked Cancel / Escape (`AbortError` `DOMException`): clean no-op, never show error UI.
   userCancelled,
 
   /// Browser blocked or lacks File System Access (`SecurityError`, `NotSupportedError`,
   /// `NotAllowedError`, cross-origin iframe, or disabled by browser policy): fall back to
-  /// standard `<a download>` / `<input webkitdirectory>` seamlessly.
+  /// standard `<input type="file">` / `<a download>` / `<input webkitdirectory>` seamlessly.
   unsupportedOrBlocked,
 
   /// Unexpected I/O or runtime failure after handle acquisition.
   otherError,
 }
 
-/// Classifies an error name and message from `showSaveFilePicker` / `showDirectoryPicker`.
+/// Classifies an error name and message from `showOpenFilePicker` / `showSaveFilePicker` /
+/// `showDirectoryPicker`.
 WebPickerFailureKind classifyWebPickerFailure({
   String? errorName,
   required String errorMessage,
@@ -85,12 +86,16 @@ WebPickerFailureKind classifyWebPickerFailure({
 
   if (lowerName == 'securityerror' ||
       lowerName == 'notsupportederror' ||
+      lowerName == 'notallowederror' ||
       lowerName == 'typeerror' ||
       lowerMsg.contains('securityerror') ||
       lowerMsg.contains('notsupportederror') ||
+      lowerMsg.contains('notallowederror') ||
+      lowerMsg.contains('request is not allowed by the user agent') ||
       lowerMsg.contains('user gesture') ||
       lowerMsg.contains('user activation') ||
       lowerMsg.contains('not supported') ||
+      lowerMsg.contains('showopenfilepicker is not a function') ||
       lowerMsg.contains('showsavefilepicker is not a function') ||
       lowerMsg.contains('showdirectorypicker is not a function')) {
     return WebPickerFailureKind.unsupportedOrBlocked;
