@@ -425,5 +425,6 @@
   "passphrasesMismatchBadge": "Las frases no coinciden",
   "confirmPassphrasePendingBadge": "Confirmación requerida",
   "confirmAndInitializeVaultButton": "Confirmar e Inicializar Bóveda",
-  "confirmAndInitializeVaultSemantic": "Confirmar frase de contraseña e inicializar bóveda de conocimiento cero"
+  "confirmAndInitializeVaultSemantic": "Confirmar frase de contraseña e inicializar bóveda de conocimiento cero",
+  "invalidTenantConfig": "Configuración de tenant no válida: {error}"
 }

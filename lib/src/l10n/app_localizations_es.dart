@@ -202,6 +202,11 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
+  String invalidTenantConfig(String error) {
+    return 'Configuración de tenant no válida: $error';
+  }
+
+  @override
   String get missingAwsCredentialsError =>
       'Error de conexión: Se requieren AWS Access Key ID y Secret Access Key.';
 

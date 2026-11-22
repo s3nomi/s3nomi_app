@@ -186,6 +186,8 @@ Future<HttpServer?> _startMockS3ServerOnPort(
   int putDelayMs = 0;
   int mpuCounter = 0;
   String? activeMetricsToken;
+  String? gatewayTenantHeader;
+  String? gatewayOwnerId;
   final knownTenants = <String>{
     'test-tenant',
     'driver-tenant',
@@ -196,6 +198,8 @@ Future<HttpServer?> _startMockS3ServerOnPort(
   void resetState() {
     putDelayMs = 0;
     activeMetricsToken = null;
+    gatewayTenantHeader = null;
+    gatewayOwnerId = null;
     buckets.clear();
     multipartUploads.clear();
     for (final b in persistentBuckets) {
@@ -243,6 +247,19 @@ Future<HttpServer?> _startMockS3ServerOnPort(
           resetState();
         } else if (action == 'set_put_delay') {
           putDelayMs = ((payload['delayMs'] as num?)?.toInt() ?? 0).clamp(0, 10000);
+        } else if (action == 'set_gateway_tenant') {
+          final rawHdr = payload['tenantHeader'] as String?;
+          final rawOwner = payload['ownerId'] as String?;
+          gatewayTenantHeader =
+              (rawHdr != null && rawHdr.trim().isNotEmpty) ? rawHdr.trim() : null;
+          gatewayOwnerId =
+              (rawOwner != null && rawOwner.trim().isNotEmpty) ? rawOwner.trim() : null;
+          if (gatewayTenantHeader != null) {
+            knownTenants.add(gatewayTenantHeader!);
+          }
+          if (gatewayOwnerId != null) {
+            knownTenants.add(gatewayOwnerId!);
+          }
         } else if (action == 'register_key') {
           final ak = (payload['accessKey'] as String? ?? '').trim();
           final sk = (payload['secretKey'] as String? ?? '').trim();
@@ -386,13 +403,23 @@ Future<HttpServer?> _startMockS3ServerOnPort(
       }
 
       if (req.method == 'GET' && segments.isEmpty) {
-        final sb = StringBuffer('<ListAllMyBucketsResult><Buckets>');
+        final sb = StringBuffer('<ListAllMyBucketsResult>');
+        if (gatewayOwnerId != null && gatewayOwnerId!.isNotEmpty) {
+          sb.write(
+            '<Owner><ID>${_xmlEscape(gatewayOwnerId!)}</ID>'
+            '<DisplayName>${_xmlEscape(gatewayOwnerId!)}</DisplayName></Owner>',
+          );
+        }
+        sb.write('<Buckets>');
         for (final b in buckets.keys) {
           sb.write('<Bucket><Name>${_xmlEscape(b)}</Name></Bucket>');
         }
         sb.write('</Buckets></ListAllMyBucketsResult>');
         req.response.statusCode = 200;
         req.response.headers.contentType = ContentType('application', 'xml');
+        if (gatewayTenantHeader != null && gatewayTenantHeader!.isNotEmpty) {
+          req.response.headers.set('x-s3nomi-tenant-id', gatewayTenantHeader!);
+        }
         req.response.write(sb.toString());
         await req.response.close();
         return;

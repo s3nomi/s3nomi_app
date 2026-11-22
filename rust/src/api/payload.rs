@@ -47,8 +47,15 @@ pub const MAX_STREAM_PARTS: u32 = 10_000;
 pub const MAX_STREAM_UPLOAD_BYTES: u64 =
     (MAX_STREAM_PARTS as u64) * (STREAM_CHUNK_PLAIN_LEN as u64);
 
-/// Authenticated JSON domain marker inside per-bucket v3 vault canary objects (`29.5`).
+/// Authenticated JSON domain marker inside per-bucket v3 vault canary objects (`29.5`, `29.6`).
 pub const VAULT_CANARY_MAGIC_V3: &str = "s3nomi-vault-canary-v3";
+
+/// Size of each per-canary salted identifier tag (`16B` tenant tag and `16B` key tag) (`29.6`).
+pub const VAULT_CANARY_TAG_LEN: usize = 16;
+
+/// Trailing `[16B salted_tenant_tag || 16B salted_key_tag]` appended to `.s3nomi-vault-canary.v3`
+/// and cryptographically cross-verified inside the authenticated v3 AEAD payload (`29.6`, `29.37`).
+pub const VAULT_CANARY_TRAILER_LEN: usize = VAULT_CANARY_TAG_LEN * 2;
 
 /// Maximum number of leading bytes inspected for magic headers and Shannon entropy,
 /// shared directly with `s3nomi::gateway::inspection::MAX_INSPECTION_BYTES` (256 KiB).
@@ -1330,18 +1337,71 @@ impl S3nomiPayload {
     }
 
     #[frb(ignore)]
-    fn compute_vault_canary_tenant_tag(tenant_id: &str) -> String {
-        let trimmed = tenant_id.trim();
-        if trimmed.is_empty() {
-            return String::new();
+    #[inline]
+    fn ct_eq_16(a: &[u8; VAULT_CANARY_TAG_LEN], b: &[u8; VAULT_CANARY_TAG_LEN]) -> bool {
+        let mut diff = 0u8;
+        for i in 0..VAULT_CANARY_TAG_LEN {
+            diff |= a[i] ^ b[i];
         }
-        let mut raw = blake3::derive_key("s3nomi-v3-canary-tenant-tag", trimmed.as_bytes());
-        let hex_tag = hex::encode(raw);
-        raw.zeroize();
-        hex_tag
+        diff == 0
     }
 
-    /// Constructs an authenticated v3 STREAM AEAD vault canary bound to `(master_key, bucket, tenant_id)` (`29.5`).
+    #[frb(ignore)]
+    fn decode_canary_hex_tag(raw_hex: &str) -> Option<[u8; VAULT_CANARY_TAG_LEN]> {
+        if raw_hex.len() != VAULT_CANARY_TAG_LEN * 2 {
+            return None;
+        }
+        let mut out = [0u8; VAULT_CANARY_TAG_LEN];
+        hex::decode_to_slice(raw_hex.as_bytes(), &mut out).ok()?;
+        Some(out)
+    }
+
+    /// Derives a 128-bit domain-separated tenant identifier tag salted with the canary's CSPRNG
+    /// `canary_salt` (`EnvelopeHeaderV3.salt`) so two buckets under the same tenant never share
+    /// correlated outer tags while wrong-tenant vs wrong-passphrase mismatches remain distinguishable (`29.6`, `29.37`).
+    #[frb(ignore)]
+    fn compute_salted_canary_tenant_tag(
+        canary_salt: &[u8; ENVELOPE_SALT_LEN],
+        tenant_id: &str,
+    ) -> [u8; VAULT_CANARY_TAG_LEN] {
+        let trimmed = tenant_id.trim();
+        if trimmed.is_empty() {
+            return [0u8; VAULT_CANARY_TAG_LEN];
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"s3nomi-v3-canary-tenant-tag-v2:");
+        hasher.update(canary_salt);
+        hasher.update(b":");
+        hasher.update(trimmed.as_bytes());
+        let mut digest = hasher.finalize();
+        hasher.zeroize();
+        let mut tag = [0u8; VAULT_CANARY_TAG_LEN];
+        tag.copy_from_slice(&digest.as_bytes()[..VAULT_CANARY_TAG_LEN]);
+        digest.zeroize();
+        tag
+    }
+
+    /// Derives a 128-bit domain-separated master-key identifier tag via BLAKE3 keyed PRF salted with
+    /// the canary's CSPRNG `canary_salt` (`29.6`, `29.37`).
+    #[frb(ignore)]
+    fn compute_salted_canary_key_tag(
+        master_key: &[u8; 32],
+        canary_salt: &[u8; ENVELOPE_SALT_LEN],
+    ) -> [u8; VAULT_CANARY_TAG_LEN] {
+        let mut hasher = blake3::Hasher::new_keyed(master_key);
+        hasher.update(b"s3nomi-v3-canary-key-tag-v2:");
+        hasher.update(canary_salt);
+        let mut digest = hasher.finalize();
+        hasher.zeroize();
+        let mut tag = [0u8; VAULT_CANARY_TAG_LEN];
+        tag.copy_from_slice(&digest.as_bytes()[..VAULT_CANARY_TAG_LEN]);
+        digest.zeroize();
+        tag
+    }
+
+    /// Constructs an authenticated v3 STREAM AEAD vault canary bound to `(master_key, bucket, tenant_id)`
+    /// with a 32-byte `[16B salted_tenant_tag || 16B salted_key_tag]` trailer cross-verified inside the
+    /// encrypted JSON payload (`29.5`, `29.6`, `29.37`).
     #[frb(ignore)]
     pub fn build_vault_canary_v3(
         mut master_key: [u8; 32],
@@ -1353,24 +1413,101 @@ impl S3nomiPayload {
             master_key.zeroize();
             return Err("Bucket name cannot be empty for vault canary initialization".to_string());
         }
-        let tenant_tag = Self::compute_vault_canary_tenant_tag(tenant_id);
-        let plain_json = serde_json::to_vec(&serde_json::json!({
-            "magic": VAULT_CANARY_MAGIC_V3,
-            "version": 3u8,
-            "bucket": clean_bucket,
-            "tenant_tag": tenant_tag,
-        }))
-        .map_err(|e| {
-            master_key.zeroize();
-            format!("Failed encoding vault canary metadata: {e}")
-        })?;
-        let payload = Self::new(plain_json);
-        payload.into_envelope_bytes_with_key(master_key)
+
+        let mut last_wire: Option<Vec<u8>> = None;
+        for _ in 0..8 {
+            let salt = match Self::generate_salt() {
+                Ok(s) => s,
+                Err(e) => {
+                    master_key.zeroize();
+                    return Err(e);
+                }
+            };
+            let base_nonce = match Self::generate_base_nonce() {
+                Ok(n) => n,
+                Err(e) => {
+                    master_key.zeroize();
+                    return Err(e);
+                }
+            };
+            let header = EnvelopeHeaderV3 {
+                kdf_profile: KDF_PROFILE_ARGON2ID_64MIB,
+                chunk_shift: DEFAULT_STREAM_CHUNK_SHIFT,
+                salt,
+                base_nonce,
+            };
+            let header_bytes = header.encode();
+            let tenant_tag = Self::compute_salted_canary_tenant_tag(&salt, tenant_id);
+            let key_tag = Self::compute_salted_canary_key_tag(&master_key, &salt);
+
+            let plain_json = Zeroizing::new(
+                serde_json::to_vec(&serde_json::json!({
+                    "magic": VAULT_CANARY_MAGIC_V3,
+                    "version": 3u8,
+                    "bucket": clean_bucket,
+                    "tenant_tag": hex::encode(tenant_tag),
+                    "key_tag": hex::encode(key_tag),
+                }))
+                .map_err(|e| {
+                    master_key.zeroize();
+                    format!("Failed encoding vault canary metadata: {e}")
+                })?,
+            );
+
+            let payload_key = Zeroizing::new(Self::derive_payload_key_v3(
+                &master_key,
+                header.kdf_profile,
+                header.chunk_shift,
+                &header.salt,
+            ));
+            let nonce_bytes = match derive_stream_chunk_nonce(&header.base_nonce, 0, true) {
+                Ok(n) => n,
+                Err(e) => {
+                    master_key.zeroize();
+                    return Err(e);
+                }
+            };
+            let aad = build_stream_chunk_aad(&header_bytes, 0, true);
+            let total_len = ENVELOPE_HEADER_LEN
+                + plain_json.len()
+                + ENVELOPE_TAG_LEN
+                + VAULT_CANARY_TRAILER_LEN;
+
+            let mut wire = Vec::with_capacity(total_len);
+            wire.extend_from_slice(&header_bytes);
+            wire.extend_from_slice(&plain_json);
+
+            let cipher = ChaCha20Poly1305::new((&*payload_key).into());
+            let nonce_ref = chacha20poly1305::Nonce::from_slice(&nonce_bytes);
+            let tag = match cipher.encrypt_in_place_detached(
+                nonce_ref,
+                &aad,
+                &mut wire[ENVELOPE_HEADER_LEN..],
+            ) {
+                Ok(t) => t,
+                Err(e) => {
+                    master_key.zeroize();
+                    return Err(format!("Vault canary encryption failure: {e}"));
+                }
+            };
+            wire.extend_from_slice(tag.as_slice());
+            wire.extend_from_slice(&tenant_tag);
+            wire.extend_from_slice(&key_tag);
+
+            if s3nomi_inspection::is_slice_entropy_valid(&wire) {
+                master_key.zeroize();
+                return Ok(bytes::Bytes::from(wire));
+            }
+            last_wire = Some(wire);
+        }
+
+        master_key.zeroize();
+        Ok(bytes::Bytes::from(last_wire.unwrap_or_default()))
     }
 
     /// Decrypts and verifies a per-bucket v3 vault canary against `master_key`, `expected_bucket`,
-    /// and `expected_tenant`, rejecting wrong passphrases, corrupt envelopes, and cross-bucket
-    /// canary transplants (`29.5`, `29.35`).
+    /// and `expected_tenant`, distinguishing wrong-tenant vs wrong-passphrase errors and rejecting
+    /// corrupt envelopes, tampered outer tags, and cross-bucket canary transplants (`29.5`, `29.6`, `29.35`, `29.37`).
     #[frb(ignore)]
     pub fn verify_vault_canary_v3(
         wire_bytes: &[u8],
@@ -1379,43 +1516,119 @@ impl S3nomiPayload {
         expected_tenant: &str,
     ) -> Result<(), String> {
         let clean_bucket = crate::s3_utils::normalize_bucket_name(expected_bucket);
-        if wire_bytes.len() < ENVELOPE_OVERHEAD_LEN || wire_bytes[..4] != ENVELOPE_MAGIC_V3 {
+        if wire_bytes.len() < ENVELOPE_OVERHEAD_LEN + VAULT_CANARY_TRAILER_LEN
+            || wire_bytes[..4] != ENVELOPE_MAGIC_V3
+        {
             master_key.zeroize();
             return Err(format!(
                 "Corrupt or unsupported vault canary in bucket '{clean_bucket}'"
             ));
         }
-        let mut payload = Self::new(wire_bytes.to_vec());
+        let header = match EnvelopeHeaderV3::decode(&wire_bytes[..ENVELOPE_HEADER_LEN]) {
+            Ok(h) => h,
+            Err(_) => {
+                master_key.zeroize();
+                return Err(format!(
+                    "Corrupt or unsupported vault canary in bucket '{clean_bucket}'"
+                ));
+            }
+        };
+
+        let envelope_end = wire_bytes.len() - VAULT_CANARY_TRAILER_LEN;
+        let envelope_slice = &wire_bytes[..envelope_end];
+        let trailer = &wire_bytes[envelope_end..];
+        let mut outer_tenant_tag = [0u8; VAULT_CANARY_TAG_LEN];
+        outer_tenant_tag.copy_from_slice(&trailer[..VAULT_CANARY_TAG_LEN]);
+        let mut outer_key_tag = [0u8; VAULT_CANARY_TAG_LEN];
+        outer_key_tag.copy_from_slice(&trailer[VAULT_CANARY_TAG_LEN..]);
+
+        let mut expected_key_tag = Self::compute_salted_canary_key_tag(&master_key, &header.salt);
+        let mut payload = Self::new(envelope_slice.to_vec());
         if payload.decrypt_envelope_with_key(master_key).is_err() {
+            expected_key_tag.zeroize();
+            let trimmed_expected_tenant = expected_tenant.trim();
+            if outer_tenant_tag != [0u8; VAULT_CANARY_TAG_LEN] {
+                if trimmed_expected_tenant.is_empty() {
+                    return Err(format!(
+                        "Vault tenant mismatch for bucket '{clean_bucket}': this vault was initialized with a Tenant ID, but Tenant ID is empty and was not provided by the gateway."
+                    ));
+                }
+                let expected_tenant_tag =
+                    Self::compute_salted_canary_tenant_tag(&header.salt, trimmed_expected_tenant);
+                if !Self::ct_eq_16(&outer_tenant_tag, &expected_tenant_tag) {
+                    return Err(format!(
+                        "Vault tenant mismatch for bucket '{clean_bucket}': this vault was initialized under a different Tenant ID than '{trimmed_expected_tenant}'. Verify exact Tenant ID spelling and capitalization (or leave Tenant ID blank to auto-detect from the gateway)."
+                    ));
+                }
+            }
             return Err(format!(
                 "Vault passphrase mismatch for bucket '{clean_bucket}': failed to unlock existing vault canary. Enter the passphrase used when this vault was created."
             ));
         }
-        let parsed: serde_json::Value = serde_json::from_slice(&payload.data).map_err(|_| {
-            format!("Corrupt vault canary payload in bucket '{clean_bucket}'")
-        })?;
+
+        let parsed: serde_json::Value = match serde_json::from_slice(&payload.data) {
+            Ok(v) => v,
+            Err(_) => {
+                expected_key_tag.zeroize();
+                return Err(format!(
+                    "Corrupt vault canary payload in bucket '{clean_bucket}'"
+                ));
+            }
+        };
         let magic = parsed.get("magic").and_then(|v| v.as_str()).unwrap_or("");
         let version = parsed.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
         if magic != VAULT_CANARY_MAGIC_V3 || version != 3 {
+            expected_key_tag.zeroize();
             return Err(format!(
                 "Unsupported vault canary format in bucket '{clean_bucket}'"
             ));
         }
         let canary_bucket = parsed.get("bucket").and_then(|v| v.as_str()).unwrap_or("");
         if canary_bucket != clean_bucket {
+            expected_key_tag.zeroize();
             return Err(format!(
                 "Vault canary integrity error: canary belongs to bucket '{canary_bucket}' rather than '{clean_bucket}'"
             ));
         }
-        let stored_tenant_tag = parsed
+
+        let Some(inner_tenant_tag) = parsed
             .get("tenant_tag")
             .and_then(|v| v.as_str())
-            .unwrap_or("");
-        if !expected_tenant.trim().is_empty() && !stored_tenant_tag.is_empty() {
-            let expected_tag = Self::compute_vault_canary_tenant_tag(expected_tenant);
-            if stored_tenant_tag != expected_tag {
+            .and_then(Self::decode_canary_hex_tag)
+        else {
+            expected_key_tag.zeroize();
+            return Err(format!(
+                "Corrupt or tampered vault canary in bucket '{clean_bucket}'"
+            ));
+        };
+        let Some(inner_key_tag) = parsed
+            .get("key_tag")
+            .and_then(|v| v.as_str())
+            .and_then(Self::decode_canary_hex_tag)
+        else {
+            expected_key_tag.zeroize();
+            return Err(format!(
+                "Corrupt or tampered vault canary in bucket '{clean_bucket}'"
+            ));
+        };
+
+        let key_tags_valid = Self::ct_eq_16(&inner_tenant_tag, &outer_tenant_tag)
+            && Self::ct_eq_16(&inner_key_tag, &outer_key_tag)
+            && Self::ct_eq_16(&inner_key_tag, &expected_key_tag);
+        expected_key_tag.zeroize();
+        if !key_tags_valid {
+            return Err(format!(
+                "Corrupt or tampered vault canary in bucket '{clean_bucket}'"
+            ));
+        }
+
+        let trimmed_expected_tenant = expected_tenant.trim();
+        if !trimmed_expected_tenant.is_empty() && outer_tenant_tag != [0u8; VAULT_CANARY_TAG_LEN] {
+            let expected_tenant_tag =
+                Self::compute_salted_canary_tenant_tag(&header.salt, trimmed_expected_tenant);
+            if !Self::ct_eq_16(&outer_tenant_tag, &expected_tenant_tag) {
                 return Err(format!(
-                    "Vault canary tenant mismatch for bucket '{clean_bucket}': canary was initialized under a different tenant identifier."
+                    "Vault tenant mismatch for bucket '{clean_bucket}': canary was initialized under a different Tenant ID than '{trimmed_expected_tenant}'."
                 ));
             }
         }

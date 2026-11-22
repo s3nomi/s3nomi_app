@@ -72,6 +72,9 @@ class _SettingsViewState extends State<SettingsView> {
   Future<void> _refreshGatewayTelemetry() async {
     try {
       final targetSession = widget.session;
+      if (!targetSession.isGatewaySessionActive()) {
+        return;
+      }
       final cfg = targetSession.getConfig();
       if (cfg.endpoint.trim().isEmpty ||
           cfg.accessKey.trim().isEmpty ||

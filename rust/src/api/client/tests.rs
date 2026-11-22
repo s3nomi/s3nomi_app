@@ -10340,4 +10340,434 @@ s3nomi_tenant_used_bytes{tenant_id=\"beta\"} 200\n";
         );
     }
 
+    #[test]
+    fn test_29_6_gateway_tenant_verification_canary_salted_tags_and_download_diagnostics() {
+        use std::collections::BTreeMap;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+        use crate::api::payload::{S3nomiPayload, VAULT_CANARY_TRAILER_LEN};
+        use crate::s3_utils::VAULT_CANARY_OBJECT_KEY;
+
+        // 1. Default local-server constants and tenant validation alignment (29.6, 29.40)
+        assert_eq!(default_local_server_tenant(), "dev-tenant");
+        assert_eq!(default_local_server_bucket(), "dev-bucket");
+        assert!(validate_tenant_name("mytenant").is_ok());
+        assert!(validate_tenant_name("cus_R9AbCdEf123").is_ok());
+        assert!(validate_tenant_name("__batch__").is_err());
+        assert!(validate_tenant_name("-bad").is_err());
+        assert!(validate_tenant_name("bad space").is_err());
+
+        let mut cfg_check = ConnectionConfig {
+            endpoint: "http://127.0.0.1:8080".into(),
+            tenant: "__batch__".into(),
+            bucket: "dev-bucket".into(),
+            access_key: "ak".into(),
+            secret_key: "sk".into(),
+            passphrase: "StrongVaultPassphrase!2026".into(),
+        };
+        assert!(
+            !cfg_check.is_valid(),
+            "ConnectionConfig::is_valid must reject reserved/invalid tenant names"
+        );
+        cfg_check.tenant = "dev-tenant".into();
+        assert!(cfg_check.is_valid());
+
+        // 2. Salted outer tenant_tag & key_tag in v3 vault canary distinguish wrong-tenant (including
+        //    case mismatch `MyTenant` vs `mytenant` under real Argon2id key derivation!) from wrong-passphrase,
+        //    produce uncorrelated tags across buckets, pass entropy inspection on 1..=63B bucket names,
+        //    and detect trailer tampering (29.6, 29.37).
+        let key_lower =
+            S3nomiPayload::derive_key_from_passphrase("SharedVaultPass!2026", "mytenant").unwrap();
+        let key_upper =
+            S3nomiPayload::derive_key_from_passphrase("SharedVaultPass!2026", "MyTenant").unwrap();
+        let key_wrong_pass =
+            S3nomiPayload::derive_key_from_passphrase("WrongVaultPass!2026", "mytenant").unwrap();
+        assert_ne!(key_lower, key_upper);
+
+        let canary_b1 = S3nomiPayload::build_vault_canary_v3(key_lower, "a", "mytenant").unwrap();
+        let canary_b2 =
+            S3nomiPayload::build_vault_canary_v3(key_lower, &"b".repeat(63), "mytenant").unwrap();
+        assert!(S3nomiPayload::new(canary_b1.to_vec()).is_entropy_valid());
+        assert!(S3nomiPayload::new(canary_b2.to_vec()).is_entropy_valid());
+        assert_ne!(
+            &canary_b1[canary_b1.len() - VAULT_CANARY_TRAILER_LEN..],
+            &canary_b2[canary_b2.len() - VAULT_CANARY_TRAILER_LEN..],
+            "per-canary CSPRNG salt must keep outer tenant_tag and key_tag uncorrelated across buckets"
+        );
+
+        // Same passphrase + differently cased `MyTenant` -> must report `Vault tenant mismatch` (NOT passphrase mismatch!)
+        let case_canary_err =
+            S3nomiPayload::verify_vault_canary_v3(&canary_b1, key_upper, "a", "MyTenant")
+                .unwrap_err();
+        assert!(
+            case_canary_err.contains("Vault tenant mismatch"),
+            "expected Vault tenant mismatch, got: {case_canary_err}"
+        );
+        assert!(!case_canary_err.contains("Vault passphrase mismatch"));
+
+        // Empty tenant against tenant-bound canary with wrong key -> reports `Vault tenant mismatch`
+        let blank_canary_err =
+            S3nomiPayload::verify_vault_canary_v3(&canary_b1, key_upper, "a", "   ").unwrap_err();
+        assert!(blank_canary_err.contains("Vault tenant mismatch"));
+
+        // Matching `mytenant` + wrong passphrase -> must report `Vault passphrase mismatch`!
+        let wrong_pass_canary_err =
+            S3nomiPayload::verify_vault_canary_v3(&canary_b1, key_wrong_pass, "a", "mytenant")
+                .unwrap_err();
+        assert!(
+            wrong_pass_canary_err.contains("Vault passphrase mismatch"),
+            "expected Vault passphrase mismatch, got: {wrong_pass_canary_err}"
+        );
+
+        // Tampering with outer tenant_tag or outer key_tag in the 32B trailer must fail integrity check even with valid master_key!
+        let mut tampered_tenant_trailer = canary_b1.to_vec();
+        let trailer_start = tampered_tenant_trailer.len() - VAULT_CANARY_TRAILER_LEN;
+        tampered_tenant_trailer[trailer_start] ^= 0x80;
+        let tamper_err1 = S3nomiPayload::verify_vault_canary_v3(
+            &tampered_tenant_trailer,
+            key_lower,
+            "a",
+            "mytenant",
+        )
+        .unwrap_err();
+        assert!(tamper_err1.contains("Corrupt or tampered vault canary"));
+
+        let mut tampered_key_trailer = canary_b1.to_vec();
+        let last_idx = tampered_key_trailer.len() - 1;
+        tampered_key_trailer[last_idx] ^= 0x01;
+        let tamper_err2 = S3nomiPayload::verify_vault_canary_v3(
+            &tampered_key_trailer,
+            key_lower,
+            "a",
+            "mytenant",
+        )
+        .unwrap_err();
+        assert!(tamper_err2.contains("Corrupt or tampered vault canary"));
+
+        // 3. End-to-end session verification against gateway `x-s3nomi-tenant-id`, `<Owner><ID>` XML fallback,
+        //    and headerless proxy canary / download diagnostics!
+        #[derive(Default)]
+        struct TenantSrvState {
+            emit_header_tenant: Option<String>,
+            emit_owner_tenant: Option<String>,
+            buckets: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
+        }
+
+        let srv_state = Arc::new(Mutex::new(TenantSrvState {
+            emit_header_tenant: Some("mytenant".to_string()),
+            emit_owner_tenant: Some("mytenant".to_string()),
+            buckets: BTreeMap::from([("vault-main".to_string(), BTreeMap::new())]),
+        }));
+        let srv_clone = Arc::clone(&srv_state);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut req_buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut header_end = None;
+                let mut expected_body_len = 0usize;
+                let mut range_hdr: Option<String> = None;
+                loop {
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    req_buf.extend_from_slice(&chunk[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let end = pos + 4;
+                            header_end = Some(end);
+                            let hdr_str = String::from_utf8_lossy(&req_buf[..end]);
+                            for line in hdr_str.lines() {
+                                let lower = line.to_ascii_lowercase();
+                                if let Some(rest) = lower.strip_prefix("content-length:") {
+                                    expected_body_len = rest.trim().parse::<usize>().unwrap_or(0);
+                                } else if let Some(rest) = lower.strip_prefix("range:") {
+                                    range_hdr = Some(rest.trim().to_string());
+                                }
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end {
+                        if req_buf.len() >= end + expected_body_len {
+                            break;
+                        }
+                    }
+                }
+                let Some(hdr_end) = header_end else {
+                    continue;
+                };
+                let first_line = String::from_utf8_lossy(&req_buf[..hdr_end])
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                let parts: Vec<&str> = first_line.split_whitespace().collect();
+                if parts.len() < 2 {
+                    continue;
+                }
+                let method = parts[0];
+                let (raw_path, raw_query) = parts[1].split_once('?').unwrap_or((parts[1], ""));
+                let body_bytes = &req_buf[hdr_end..hdr_end + expected_body_len];
+
+                if method == "GET" && raw_path == "/metrics" {
+                    let m = b"s3nomi_spool_used_bytes 0\ns3nomi_spool_max_bytes 10485760\ns3nomi_tenant_quota_bytes{tenant_id=\"mytenant\"} 53687091200\n";
+                    let h = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        m.len()
+                    );
+                    let _ = stream.write_all(h.as_bytes());
+                    let _ = stream.write_all(m);
+                    continue;
+                }
+
+                if method == "GET" && raw_path == "/" {
+                    let st = srv_clone.lock().unwrap();
+                    let mut xml = String::from("<ListAllMyBucketsResult>");
+                    if let Some(ref oid) = st.emit_owner_tenant {
+                        xml.push_str(&format!(
+                            "<Owner><ID>{oid}</ID><DisplayName>{oid}</DisplayName></Owner>"
+                        ));
+                    }
+                    xml.push_str("<Buckets>");
+                    for b in st.buckets.keys() {
+                        xml.push_str(&format!("<Bucket><Name>{b}</Name></Bucket>"));
+                    }
+                    xml.push_str("</Buckets></ListAllMyBucketsResult>");
+                    let tid_hdr = st
+                        .emit_header_tenant
+                        .as_ref()
+                        .map(|t| format!("x-s3nomi-tenant-id: {t}\r\n"))
+                        .unwrap_or_default();
+                    let h = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\n{tid_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                        xml.len()
+                    );
+                    let _ = stream.write_all(h.as_bytes());
+                    let _ = stream.write_all(xml.as_bytes());
+                    continue;
+                }
+
+                let trimmed_path = raw_path.trim_start_matches('/');
+                let (bucket, obj_key_enc) = trimmed_path.split_once('/').unwrap_or((trimmed_path, ""));
+                let obj_key = obj_key_enc.replace("%2E", ".");
+
+                if method == "GET" && obj_key.is_empty() && raw_query.contains("list-type=2") {
+                    let st = srv_clone.lock().unwrap();
+                    if let Some(bmap) = st.buckets.get(bucket) {
+                        let mut xml = format!(
+                            "<ListBucketResult><Name>{bucket}</Name><IsTruncated>false</IsTruncated>"
+                        );
+                        for (k, v) in bmap {
+                            xml.push_str(&format!(
+                                "<Contents><Key>{k}</Key><Size>{}</Size><ETag>\"etag-1\"</ETag></Contents>",
+                                v.len()
+                            ));
+                        }
+                        xml.push_str("</ListBucketResult>");
+                        let h = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            xml.len()
+                        );
+                        let _ = stream.write_all(h.as_bytes());
+                        let _ = stream.write_all(xml.as_bytes());
+                    } else {
+                        let err = b"<Error><Code>NoSuchBucket</Code></Error>";
+                        let h = format!(
+                            "HTTP/1.1 404 Not Found\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            err.len()
+                        );
+                        let _ = stream.write_all(h.as_bytes());
+                        let _ = stream.write_all(err);
+                    }
+                    continue;
+                }
+
+                if method == "PUT" && !obj_key.is_empty() {
+                    srv_clone
+                        .lock()
+                        .unwrap()
+                        .buckets
+                        .entry(bucket.to_string())
+                        .or_default()
+                        .insert(obj_key, body_bytes.to_vec());
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nETag: \"etag-1\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                    continue;
+                }
+
+                if method == "GET" && !obj_key.is_empty() {
+                    let found = srv_clone
+                        .lock()
+                        .unwrap()
+                        .buckets
+                        .get(bucket)
+                        .and_then(|m| m.get(&obj_key))
+                        .cloned();
+                    if let Some(bytes) = found {
+                        if let Some(r) = range_hdr.and_then(|s| s.strip_prefix("bytes=").map(str::to_string)) {
+                            let (s_str, e_str) = r.split_once('-').unwrap();
+                            let start: usize = s_str.parse().unwrap();
+                            let end_incl: usize = e_str
+                                .parse::<usize>()
+                                .unwrap()
+                                .min(bytes.len().saturating_sub(1));
+                            let slice = &bytes[start..=end_incl];
+                            let h = format!(
+                                "HTTP/1.1 206 Partial Content\r\nETag: \"etag-1\"\r\nContent-Range: bytes {start}-{end_incl}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                bytes.len(),
+                                slice.len()
+                            );
+                            let _ = stream.write_all(h.as_bytes());
+                            let _ = stream.write_all(slice);
+                        } else {
+                            let h = format!(
+                                "HTTP/1.1 200 OK\r\nETag: \"etag-1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                bytes.len()
+                            );
+                            let _ = stream.write_all(h.as_bytes());
+                            let _ = stream.write_all(&bytes);
+                        }
+                    } else {
+                        let err = b"<Error><Code>NoSuchKey</Code></Error>";
+                        let h = format!(
+                            "HTTP/1.1 404 Not Found\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            err.len()
+                        );
+                        let _ = stream.write_all(h.as_bytes());
+                        let _ = stream.write_all(err);
+                    }
+                    continue;
+                }
+            }
+        });
+
+        let endpoint = format!("http://{addr}");
+
+        // 3a. Day-1 wrong capitalization `MyTenant` is rejected BEFORE deriving key or writing canary!
+        let s_case_wrong = S3nomiSession::with_derived_key(
+            ConnectionConfig {
+                endpoint: endpoint.clone(),
+                tenant: "MyTenant".into(),
+                bucket: "vault-main".into(),
+                access_key: "ak".into(),
+                secret_key: "sk".into(),
+                passphrase: String::new(),
+            },
+            key_upper,
+        );
+        s_case_wrong.write_inner().is_worker_session = false;
+        let probe_case_err = s_case_wrong.probe_bucket_vault_status().unwrap_err();
+        assert!(probe_case_err.contains("Tenant ID capitalization mismatch"));
+        assert!(probe_case_err.contains("'MyTenant'"));
+        assert!(probe_case_err.contains("'mytenant'"));
+        assert!(!s_case_wrong.is_gateway_session_active());
+        let conn_case_err = s_case_wrong.verify_and_connect().unwrap_err();
+        assert!(conn_case_err.contains("Tenant ID capitalization mismatch"));
+        assert!(!srv_state.lock().unwrap().buckets["vault-main"].contains_key(VAULT_CANARY_OBJECT_KEY));
+
+        // 3b. Completely wrong tenant `other-tenant` is rejected across probe, connect, and fetch_gateway_metadata!
+        let s_other = S3nomiSession::with_derived_key(
+            ConnectionConfig {
+                endpoint: endpoint.clone(),
+                tenant: "other-tenant".into(),
+                bucket: "vault-main".into(),
+                access_key: "ak".into(),
+                secret_key: "sk".into(),
+                passphrase: String::new(),
+            },
+            key_upper,
+        );
+        assert!(s_other
+            .fetch_gateway_metadata()
+            .unwrap_err()
+            .contains("Tenant ID mismatch"));
+
+        // 3c. Strip `x-s3nomi-tenant-id` header while keeping `<Owner><ID>mytenant</ID></Owner>` XML:
+        //     blank `config.tenant` still auto-discovers `mytenant` and `MyTenant` still fails!
+        srv_state.lock().unwrap().emit_header_tenant = None;
+        let s_xml_case = S3nomiSession::with_derived_key(
+            ConnectionConfig {
+                endpoint: endpoint.clone(),
+                tenant: "MyTenant".into(),
+                bucket: "vault-main".into(),
+                access_key: "ak".into(),
+                secret_key: "sk".into(),
+                passphrase: String::new(),
+            },
+            key_upper,
+        );
+        assert!(s_xml_case
+            .verify_and_connect()
+            .unwrap_err()
+            .contains("Tenant ID capitalization mismatch"));
+
+        let s_blank_ok = S3nomiSession::with_derived_key(
+            ConnectionConfig {
+                endpoint: endpoint.clone(),
+                tenant: String::new(),
+                bucket: "vault-main".into(),
+                access_key: "ak".into(),
+                secret_key: "sk".into(),
+                passphrase: String::new(),
+            },
+            key_lower,
+        );
+        s_blank_ok.write_inner().is_worker_session = false;
+        let ok_status = s_blank_ok.verify_and_connect().unwrap();
+        assert!(ok_status.is_connected);
+        assert_eq!(s_blank_ok.get_config().tenant, "mytenant");
+        assert_eq!(ok_status.tenant_quota_bytes, Some(53_687_091_200));
+
+        // Upload a confidential object under `mytenant`
+        s_blank_ok
+            .upload_object("secret_report.txt".into(), b"Zero-knowledge report".to_vec())
+            .expect("upload under canonical mytenant");
+
+        // 3d. Simulate a header-stripping proxy that removes BOTH `x-s3nomi-tenant-id` and `<Owner><ID>`:
+        //     connecting or downloading directly with `MyTenant` (`key_upper`) diagnoses `.s3nomi-vault-canary.v3`
+        //     and reports `Vault tenant mismatch` instead of an opaque `aead::Error`!
+        srv_state.lock().unwrap().emit_owner_tenant = None;
+        let s_proxy_wrong_case = S3nomiSession::with_derived_key(
+            ConnectionConfig {
+                endpoint: endpoint.clone(),
+                tenant: "MyTenant".into(),
+                bucket: "vault-main".into(),
+                access_key: "ak".into(),
+                secret_key: "sk".into(),
+                passphrase: String::new(),
+            },
+            key_upper,
+        );
+        s_proxy_wrong_case.write_inner().is_worker_session = false;
+        let proxy_conn_err = s_proxy_wrong_case.verify_and_connect().unwrap_err();
+        assert!(
+            proxy_conn_err.contains("Vault tenant mismatch"),
+            "got: {proxy_conn_err}"
+        );
+
+        let dl_payload_err = s_proxy_wrong_case
+            .download_object_to_payload("secret_report.txt".into())
+            .unwrap_err();
+        assert!(
+            dl_payload_err.contains("Vault tenant mismatch"),
+            "direct download_object_to_payload must diagnose Vault tenant mismatch, got: {dl_payload_err}"
+        );
+
+        let dl_stream_err = match s_proxy_wrong_case
+            .begin_streaming_download("secret_report.txt".into(), None)
+        {
+            Ok(_) => panic!("begin_streaming_download with wrong tenant key must fail"),
+            Err(e) => e,
+        };
+        assert!(
+            dl_stream_err.contains("Vault tenant mismatch"),
+            "begin_streaming_download must diagnose Vault tenant mismatch, got: {dl_stream_err}"
+        );
+    }
+
 

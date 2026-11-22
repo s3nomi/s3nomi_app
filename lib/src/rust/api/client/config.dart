@@ -19,6 +19,15 @@ bool isEndpointSecure({required String endpoint}) => RustLib.instance.api
 void validateBucketName({required String name}) =>
     RustLib.instance.api.crateApiClientConfigValidateBucketName(name: name);
 
+void validateTenantName({required String name}) =>
+    RustLib.instance.api.crateApiClientConfigValidateTenantName(name: name);
+
+String defaultLocalServerTenant() =>
+    RustLib.instance.api.crateApiClientConfigDefaultLocalServerTenant();
+
+String defaultLocalServerBucket() =>
+    RustLib.instance.api.crateApiClientConfigDefaultLocalServerBucket();
+
 void validateObjectKey({required String key}) =>
     RustLib.instance.api.crateApiClientConfigValidateObjectKey(key: key);
 

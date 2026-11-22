@@ -170,6 +170,13 @@ class MockS3Server {
     });
   }
 
+  void setGatewayTenantIdentity({String? tenantHeader, String? ownerId}) {
+    _sendControlSync(port, 'set_gateway_tenant', <String, Object?>{
+      'tenantHeader': tenantHeader,
+      'ownerId': ownerId,
+    });
+  }
+
   void reset() {
     _sendControlSync(port, 'reset', const <String, Object?>{});
   }

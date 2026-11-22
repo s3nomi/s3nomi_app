@@ -198,6 +198,14 @@
       }
     }
   },
+  "invalidTenantConfig": "Invalid tenant configuration: {error}",
+  "@invalidTenantConfig": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
   "missingAwsCredentialsError": "Connection failed: AWS Access Key ID and Secret Access Key are required.",
   "missingPassphraseError": "Vault passphrase is required for zero-knowledge encryption/decryption.",
   "connectingToGatewayAnnouncement": "Connecting to S3nomi gateway at {endpoint}...",

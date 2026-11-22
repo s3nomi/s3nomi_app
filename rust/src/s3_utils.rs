@@ -10,6 +10,12 @@ pub const AUTONOMI_URI_PREFIX: &str = "autonomi://";
 /// Reserved per-bucket v3 zero-knowledge vault canary object key (`29.5`, `29.35`).
 pub const VAULT_CANARY_OBJECT_KEY: &str = ".s3nomi-vault-canary.v3";
 
+/// Canonical default tenant identifier for local S3nomi daemon provisioning (`29.6`).
+pub const DEFAULT_LOCAL_SERVER_TENANT: &str = "dev-tenant";
+
+/// Canonical default bucket name for local S3nomi daemon provisioning (`29.6`).
+pub const DEFAULT_LOCAL_SERVER_BUCKET: &str = "dev-bucket";
+
 /// Returns `true` if `key` matches the reserved per-bucket vault canary sentinel (`29.5`, `29.35`).
 pub fn is_vault_canary_key(key: &str) -> bool {
     normalize_object_key(key) == VAULT_CANARY_OBJECT_KEY

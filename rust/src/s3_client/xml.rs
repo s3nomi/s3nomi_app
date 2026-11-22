@@ -350,6 +350,15 @@ pub fn parse_next_continuation_token(xml: &str) -> Option<String> {
 }
 
 pub fn parse_list_buckets_xml(xml: &str) -> Result<Vec<String>, String> {
+    Ok(parse_list_buckets_xml_with_owner(xml)?.0)
+}
+
+/// Parses `<ListAllMyBucketsResult>` returning `(bucket_names, owner_id)` (`29.6`, `29.38`).
+/// On `s3nomi`, `<Owner><ID>` carries the authenticated `tenant_id` in the XML body even when
+/// a reverse proxy omits `x-s3nomi-tenant-id` from `Access-Control-Expose-Headers`.
+pub fn parse_list_buckets_xml_with_owner(
+    xml: &str,
+) -> Result<(Vec<String>, Option<String>), String> {
     use quick_xml::events::Event;
     use quick_xml::Reader;
 
@@ -357,20 +366,24 @@ pub fn parse_list_buckets_xml(xml: &str) -> Result<Vec<String>, String> {
     reader.config_mut().trim_text(false);
 
     let mut buckets = Vec::new();
+    let mut owner_id: Option<String> = None;
     let mut root_seen = false;
     let mut root_closed = false;
     // Depth relative to `<ListAllMyBucketsResult>`:
     // 0 = outside `<ListAllMyBucketsResult>`
     // 1 = directly inside `<ListAllMyBucketsResult>`
     // 2 = inside a direct child of `<ListAllMyBucketsResult>` (`<Buckets>`, `<Owner>`, etc.)
-    // 3 = inside a direct child of `<Buckets>` (`<Bucket>`)
+    // 3 = inside a direct child of `<Buckets>` (`<Bucket>`) or `<Owner>` (`<ID>`, `<DisplayName>`)
     // 4 = inside a direct child of `<Bucket>` (`<Name>`, `<CreationDate>`, etc.)
     // >4 = deeper descendants
     let mut root_depth: usize = 0;
     let mut in_buckets_container = false;
+    let mut in_owner_container = false;
     let mut in_bucket_entry = false;
     let mut in_name = false;
+    let mut in_owner_id = false;
     let mut cur_name = String::new();
+    let mut cur_owner_id = String::new();
 
     loop {
         match reader.read_event() {
@@ -395,17 +408,26 @@ pub fn parse_list_buckets_xml(xml: &str) -> Result<Vec<String>, String> {
                 } else if root_depth == 1 {
                     root_depth = 2;
                     in_buckets_container = name == "Buckets";
+                    in_owner_container = name == "Owner";
                 } else if root_depth == 2 {
                     root_depth = 3;
                     if in_buckets_container && name == "Bucket" {
                         in_bucket_entry = true;
                         in_name = false;
+                        in_owner_id = false;
                         cur_name.clear();
+                    } else if in_owner_container && name == "ID" {
+                        in_bucket_entry = false;
+                        in_name = false;
+                        in_owner_id = true;
+                        cur_owner_id.clear();
                     } else {
                         in_bucket_entry = false;
+                        in_owner_id = false;
                     }
                 } else if root_depth == 3 {
                     root_depth = 4;
+                    in_owner_id = false;
                     if in_bucket_entry && name == "Name" {
                         in_name = true;
                         cur_name.clear();
@@ -415,6 +437,7 @@ pub fn parse_list_buckets_xml(xml: &str) -> Result<Vec<String>, String> {
                 } else {
                     root_depth += 1;
                     in_name = false;
+                    in_owner_id = false;
                 }
             }
             Ok(Event::Empty(e)) => {
@@ -437,6 +460,8 @@ pub fn parse_list_buckets_xml(xml: &str) -> Result<Vec<String>, String> {
                     root_closed = true;
                 } else if root_depth == 3 && in_bucket_entry && name == "Name" {
                     cur_name.clear();
+                } else if root_depth == 2 && in_owner_container && name == "ID" {
+                    cur_owner_id.clear();
                 }
             }
             Ok(Event::Text(t)) => {
@@ -449,6 +474,8 @@ pub fn parse_list_buckets_xml(xml: &str) -> Result<Vec<String>, String> {
                     }
                 } else if in_name && root_depth == 4 {
                     cur_name.push_str(&t.xml10_content());
+                } else if in_owner_id && root_depth == 3 {
+                    cur_owner_id.push_str(&t.xml10_content());
                 }
             }
             Ok(Event::CData(c)) => {
@@ -459,6 +486,8 @@ pub fn parse_list_buckets_xml(xml: &str) -> Result<Vec<String>, String> {
                     );
                 } else if in_name && root_depth == 4 {
                     cur_name.push_str(&c);
+                } else if in_owner_id && root_depth == 3 {
+                    cur_owner_id.push_str(&c);
                 }
             }
             Ok(Event::GeneralRef(r)) => {
@@ -469,6 +498,8 @@ pub fn parse_list_buckets_xml(xml: &str) -> Result<Vec<String>, String> {
                     );
                 } else if in_name && root_depth == 4 {
                     append_xml_general_ref(&mut cur_name, &r);
+                } else if in_owner_id && root_depth == 3 {
+                    append_xml_general_ref(&mut cur_owner_id, &r);
                 }
             }
             Ok(Event::End(e)) => {
@@ -480,6 +511,7 @@ pub fn parse_list_buckets_xml(xml: &str) -> Result<Vec<String>, String> {
                 } else if root_depth == 2 {
                     root_depth = 1;
                     in_buckets_container = false;
+                    in_owner_container = false;
                 } else if root_depth == 3 {
                     root_depth = 2;
                     if in_bucket_entry && name == "Bucket" {
@@ -488,6 +520,12 @@ pub fn parse_list_buckets_xml(xml: &str) -> Result<Vec<String>, String> {
                         let trimmed = cur_name.trim();
                         if !trimmed.is_empty() {
                             buckets.push(trimmed.to_string());
+                        }
+                    } else if in_owner_id && name == "ID" {
+                        in_owner_id = false;
+                        let trimmed = cur_owner_id.trim();
+                        if !trimmed.is_empty() && owner_id.is_none() {
+                            owner_id = Some(trimmed.to_string());
                         }
                     }
                 } else if root_depth == 4 {
@@ -512,7 +550,7 @@ pub fn parse_list_buckets_xml(xml: &str) -> Result<Vec<String>, String> {
         );
     }
 
-    Ok(buckets)
+    Ok((buckets, owner_id))
 }
 
 fn escape_xml_text(s: &str) -> String {

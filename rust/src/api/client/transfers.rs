@@ -605,6 +605,50 @@ impl S3nomiSession {
         Ok(())
     }
 
+    /// Zero-happy-path-overhead diagnostic enricher (`29.6`, `29.37`): when an object download fails
+    /// ChaCha20-Poly1305 AEAD verification (`Decryption failure`), probes `.s3nomi-vault-canary.v3`
+    /// (if present in `target_bucket`) so wrong-tenant / case-mismatched `tenant_id` errors are
+    /// reported explicitly instead of surfacing an opaque `Decryption failure on chunk 0: aead::Error`.
+    #[flutter_rust_bridge::frb(ignore)]
+    fn diagnose_object_decryption_error(
+        &self,
+        http_client: &S3HttpClient,
+        target_bucket: &str,
+        clean_key: &str,
+        mut derived_key: [u8; 32],
+        aead_err: String,
+    ) -> String {
+        if aead_err.contains("Decryption failure") && !target_bucket.trim().is_empty() {
+            let effective_tenant = self.read_inner().config.tenant.trim().to_string();
+            if let Ok(Some(canary_bytes)) =
+                http_client.get_object_optional(target_bucket, VAULT_CANARY_OBJECT_KEY, 65_536)
+            {
+                if !canary_bytes.is_empty() {
+                    if let Err(canary_diag) =
+                        crate::api::payload::S3nomiPayload::verify_vault_canary_v3(
+                            &canary_bytes,
+                            derived_key,
+                            target_bucket,
+                            &effective_tenant,
+                        )
+                    {
+                        derived_key.zeroize();
+                        if aead_err.starts_with("Failed to decrypt ") {
+                            return format!("{canary_diag} ({aead_err})");
+                        }
+                        return format!("Failed to decrypt '{clean_key}': {canary_diag} ({aead_err})");
+                    }
+                }
+            }
+        }
+        derived_key.zeroize();
+        if aead_err.starts_with("Failed to decrypt ") {
+            aead_err
+        } else {
+            format!("Failed to decrypt '{clean_key}': {aead_err}")
+        }
+    }
+
     #[flutter_rust_bridge::frb(ignore, name = "_rust_upload_payload")]
     pub fn upload_payload(
         &self,
@@ -1139,9 +1183,15 @@ impl S3nomiSession {
                 .map_err(|e| format!("Failed to decrypt '{trimmed_key}': {e}"))?;
         let is_final = layout.total_chunks == 1;
         let mut frame0 = Zeroizing::new(raw_chunk0[ENVELOPE_HEADER_LEN..].to_vec());
-        decryptor
-            .decrypt_chunk_in_place(&mut frame0, is_final)
-            .map_err(|e| format!("Failed to decrypt '{trimmed_key}': {e}"))?;
+        if let Err(e) = decryptor.decrypt_chunk_in_place(&mut frame0, is_final) {
+            return Err(self.diagnose_object_decryption_error(
+                &http_client,
+                &target_bucket,
+                trimmed_key,
+                *derived_key,
+                e,
+            ));
+        }
 
         Ok(StreamingDownloadSession {
             total_plaintext_bytes: layout.total_plaintext_len,
@@ -2410,7 +2460,13 @@ impl S3nomiSession {
             drop(temp_file);
             if let Err(e) = stream_res {
                 let _ = std::fs::remove_file(&temp_path);
-                return Err(e);
+                return Err(self.diagnose_object_decryption_error(
+                    &http_client,
+                    &target_bucket,
+                    trimmed_key,
+                    *derived_key,
+                    e,
+                ));
             }
 
             Self::commit_part_file_to_target(
@@ -2581,9 +2637,15 @@ impl S3nomiSession {
         }
 
         let mut payload = crate::api::payload::S3nomiPayload::new(enc_bytes);
-        payload
-            .decrypt_envelope_with_key(*derived_key)
-            .map_err(|e| format!("Failed to decrypt '{trimmed_key}': {e}"))?;
+        if let Err(e) = payload.decrypt_envelope_with_key(*derived_key) {
+            return Err(self.diagnose_object_decryption_error(
+                &http_client,
+                &target_bucket,
+                trimmed_key,
+                *derived_key,
+                e,
+            ));
+        }
         Ok(payload)
     }
 
@@ -2621,7 +2683,15 @@ impl S3nomiSession {
             range_res.total_object_size,
             *derived_key,
         )
-        .map_err(|e| format!("Failed to decrypt '{trimmed_key}': {e}"))
+        .map_err(|e| {
+            self.diagnose_object_decryption_error(
+                &http_client,
+                &target_bucket,
+                trimmed_key,
+                *derived_key,
+                e,
+            )
+        })
     }
 
     #[flutter_rust_bridge::frb(ignore, name = "_rust_download_object_to_downloads_folder")]
@@ -2646,9 +2716,6 @@ impl S3nomiSession {
         let dl_dir = get_platform_downloads_dir();
         let sanitized = sanitize_download_filename(trimmed_key);
         let dir = std::path::Path::new(&dl_dir);
-        let base = std::path::Path::new(&sanitized);
-        let stem = base.file_stem().and_then(|s| s.to_str()).unwrap_or(&sanitized);
-        let ext = base.extension().and_then(|e| e.to_str());
 
         #[cfg(target_arch = "wasm32")]
         {
@@ -2663,6 +2730,9 @@ impl S3nomiSession {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
+            let base = std::path::Path::new(&sanitized);
+            let stem = base.file_stem().and_then(|s| s.to_str()).unwrap_or(&sanitized);
+            let ext = base.extension().and_then(|e| e.to_str());
             let (http_client, target_bucket, expected_size) = {
                 let inner = self.read_inner();
                 let target_bucket = inner.resolve_target_bucket(bucket);
@@ -2725,7 +2795,13 @@ impl S3nomiSession {
             drop(temp_file);
             if let Err(e) = stream_res {
                 let _ = std::fs::remove_file(&temp_path);
-                return Err(e);
+                return Err(self.diagnose_object_decryption_error(
+                    &http_client,
+                    &target_bucket,
+                    trimmed_key,
+                    *derived_key,
+                    e,
+                ));
             }
 
             let mut n = 0u32;

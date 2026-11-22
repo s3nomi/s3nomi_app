@@ -1146,13 +1146,13 @@ pub fn start_local_s3nomi_gateway(
     }
 
     let tenant_clean = if tenant.trim().is_empty() {
-        "dev-tenant".to_string()
+        crate::s3_utils::DEFAULT_LOCAL_SERVER_TENANT.to_string()
     } else {
         tenant.trim().to_string()
     };
 
     let bucket_clean = if bucket.trim().is_empty() {
-        "dev-bucket".to_string()
+        crate::s3_utils::DEFAULT_LOCAL_SERVER_BUCKET.to_string()
     } else {
         bucket.trim().to_string()
     };
@@ -1201,12 +1201,12 @@ pub fn start_local_s3nomi_gateway(
                     saw_any_valid_creds = true;
                 }
                 let effective_env_tenant = if tn_found.is_empty() {
-                    "dev-tenant"
+                    crate::s3_utils::DEFAULT_LOCAL_SERVER_TENANT
                 } else {
                     tn_found.as_str()
                 };
                 let effective_env_bucket = if bk_found.is_empty() {
-                    "dev-bucket"
+                    crate::s3_utils::DEFAULT_LOCAL_SERVER_BUCKET
                 } else {
                     bk_found.as_str()
                 };
@@ -1306,12 +1306,12 @@ pub fn start_local_s3nomi_gateway(
         parse_credentials_env_file(std::path::Path::new(&env_path)).and_then(
             |(mut ak, mut sk, env_tenant, env_bucket)| {
                 let effective_env_tenant = if env_tenant.is_empty() {
-                    "dev-tenant"
+                    crate::s3_utils::DEFAULT_LOCAL_SERVER_TENANT
                 } else {
                     env_tenant.as_str()
                 };
                 let effective_env_bucket = if env_bucket.is_empty() {
-                    "dev-bucket"
+                    crate::s3_utils::DEFAULT_LOCAL_SERVER_BUCKET
                 } else {
                     env_bucket.as_str()
                 };

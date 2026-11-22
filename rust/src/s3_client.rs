@@ -2099,7 +2099,16 @@ impl S3HttpClient {
             },
         )?;
 
-        Ok((parse_list_buckets_xml(&xml)?, quota_headers))
+        let (buckets, owner_id) = parse_list_buckets_xml_with_owner(&xml)?;
+        let mut resolved_quota = quota_headers;
+        if resolved_quota.tenant_id.is_none() {
+            if let Some(oid) =
+                owner_id.filter(|id| crate::s3_utils::validate_tenant_name(id).is_ok())
+            {
+                resolved_quota.tenant_id = Some(oid);
+            }
+        }
+        Ok((buckets, resolved_quota))
     }
 
     /// Fetches the SigV4-authenticated bucket manifest (`GET /_s3nomi/manifest/{bucket}?versions=true`)

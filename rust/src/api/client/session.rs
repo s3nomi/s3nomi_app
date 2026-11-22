@@ -186,6 +186,47 @@ impl S3nomiSessionInner {
         self.verified_vault_buckets.insert(clean_bucket.to_string());
     }
 
+    pub(super) fn apply_resolved_gateway_tenant(&mut self, resolved_tenant: &str) {
+        let clean = resolved_tenant.trim();
+        if clean.is_empty() {
+            return;
+        }
+        if self.config.tenant != clean {
+            if self
+                .verified_vault_context
+                .as_ref()
+                .is_some_and(|(_, ten, _)| ten != clean)
+            {
+                self.clear_verified_vault_cache();
+            }
+            self.config.tenant = clean.to_string();
+        }
+    }
+
+    pub(super) fn resolve_and_verify_gateway_tenant(
+        configured_tenant: &str,
+        gateway_tenant: Option<&str>,
+    ) -> Result<String, String> {
+        let user_tid = configured_tenant.trim();
+        if !user_tid.is_empty() {
+            validate_tenant_name(user_tid)?;
+        }
+        if let Some(srv_tid) = gateway_tenant.map(str::trim).filter(|s| !s.is_empty()) {
+            if user_tid.is_empty() || user_tid == srv_tid {
+                return Ok(srv_tid.to_string());
+            }
+            if user_tid.eq_ignore_ascii_case(srv_tid) {
+                return Err(format!(
+                    "Tenant ID capitalization mismatch: entered '{user_tid}', but these S3 credentials belong to gateway tenant '{srv_tid}'. Enter '{srv_tid}' with exact capitalization or leave Tenant ID blank to auto-detect."
+                ));
+            }
+            return Err(format!(
+                "Tenant ID mismatch: entered '{user_tid}', but these S3 credentials belong to gateway tenant '{srv_tid}'. Enter '{srv_tid}' or leave Tenant ID blank to auto-detect."
+            ));
+        }
+        Ok(user_tid.to_string())
+    }
+
     pub(super) fn has_vault_key_configured(&self) -> bool {
         self.derived_key
             .as_ref()
@@ -1093,6 +1134,9 @@ impl S3nomiSession {
         };
 
         validate_endpoint(&endpoint)?;
+        if !tenant.trim().is_empty() {
+            validate_tenant_name(tenant.trim())?;
+        }
         if !bucket.is_empty() {
             validate_bucket_name(&bucket)?;
         }
@@ -1109,10 +1153,15 @@ impl S3nomiSession {
         }
 
         let (remote_buckets, quota_hdrs) = http_client.list_buckets_with_quota()?;
-        let effective_tenant = if !tenant.trim().is_empty() {
-            tenant.trim().to_string()
-        } else {
-            quota_hdrs.tenant_id.clone().unwrap_or_default().trim().to_string()
+        let effective_tenant = match S3nomiSessionInner::resolve_and_verify_gateway_tenant(
+            &tenant,
+            quota_hdrs.tenant_id.as_deref(),
+        ) {
+            Ok(tid) => tid,
+            Err(err) => {
+                self.write_inner().gateway_session_active = false;
+                return Err(err);
+            }
         };
 
         let target_bucket = if !bucket.is_empty() {
@@ -1128,9 +1177,7 @@ impl S3nomiSession {
         {
             let mut inner = self.write_inner();
             inner.vault_canary_guard_enabled = true;
-            if inner.config.tenant.trim().is_empty() && !effective_tenant.is_empty() {
-                inner.config.tenant = effective_tenant.clone();
-            }
+            inner.apply_resolved_gateway_tenant(&effective_tenant);
         }
 
         let derived_key = Zeroizing::new(self.derive_vault_key()?);
@@ -1221,6 +1268,9 @@ impl S3nomiSession {
         };
 
         validate_endpoint(&endpoint)?;
+        if !tenant.trim().is_empty() {
+            validate_tenant_name(tenant.trim())?;
+        }
         if !bucket.is_empty() {
             validate_bucket_name(&bucket)?;
         }
@@ -1239,11 +1289,10 @@ impl S3nomiSession {
         }
 
         let (remote_buckets, quota_hdrs) = http_client.list_buckets_with_quota()?;
-        let effective_tenant = if !tenant.trim().is_empty() {
-            tenant
-        } else {
-            quota_hdrs.tenant_id.clone().unwrap_or_default()
-        };
+        let effective_tenant = S3nomiSessionInner::resolve_and_verify_gateway_tenant(
+            &tenant,
+            quota_hdrs.tenant_id.as_deref(),
+        )?;
 
         let remote_bucket_set: std::collections::HashSet<String> = remote_buckets
             .iter()
@@ -1258,14 +1307,7 @@ impl S3nomiSession {
         let active_bucket_for_canary = {
             let mut inner = self.write_inner();
             inner.vault_canary_guard_enabled = true;
-            if inner.config.tenant.trim().is_empty() {
-                if let Some(ref tid) = quota_hdrs.tenant_id {
-                    let trimmed_tid = tid.trim();
-                    if !trimmed_tid.is_empty() {
-                        inner.config.tenant = trimmed_tid.to_string();
-                    }
-                }
-            }
+            inner.apply_resolved_gateway_tenant(&effective_tenant);
             for b in remote_buckets {
                 let b = b.trim().to_string();
                 if !b.is_empty()
@@ -2202,11 +2244,14 @@ impl S3nomiSession {
             )
         };
         let (buckets, quota_hdrs) = http_client.list_buckets_with_quota()?;
-        let effective_tenant = if !tenant.trim().is_empty() {
-            tenant
-        } else {
-            quota_hdrs.tenant_id.clone().unwrap_or_default()
-        };
+        let effective_tenant = S3nomiSessionInner::resolve_and_verify_gateway_tenant(
+            &tenant,
+            quota_hdrs.tenant_id.as_deref(),
+        )?;
+        if !effective_tenant.is_empty() {
+            self.write_inner()
+                .apply_resolved_gateway_tenant(&effective_tenant);
+        }
         let mut snapshot = GatewaySnapshot {
             buckets,
             objects: Vec::new(),

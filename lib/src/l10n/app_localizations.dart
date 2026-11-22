@@ -388,6 +388,12 @@ abstract class AppLocalizations {
   /// **'Invalid bucket configuration: {error}'**
   String invalidBucketConfig(String error);
 
+  /// No description provided for @invalidTenantConfig.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid tenant configuration: {error}'**
+  String invalidTenantConfig(String error);
+
   /// No description provided for @missingAwsCredentialsError.
   ///
   /// In en, this message translates to:

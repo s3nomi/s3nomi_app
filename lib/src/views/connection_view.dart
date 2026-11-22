@@ -203,22 +203,14 @@ class _ConnectionViewState extends State<ConnectionView> {
       final endpointStr = _endpointCtrl.text.trim();
       final parsedUri = Uri.tryParse(endpointStr);
       final port = parsedUri != null && parsedUri.hasPort ? parsedUri.port : 8080;
-      final tenant = _tenantCtrl.text.trim().isNotEmpty ? _tenantCtrl.text.trim() : 's3nomi-admin';
-      final bucket = _bucketCtrl.text.trim().isNotEmpty ? _bucketCtrl.text.trim() : 'vault-primary';
+      final tenant = _tenantCtrl.text.trim().isNotEmpty
+          ? _tenantCtrl.text.trim()
+          : defaultLocalServerTenant();
+      final bucket = _bucketCtrl.text.trim().isNotEmpty
+          ? _bucketCtrl.text.trim()
+          : defaultLocalServerBucket();
 
-      if (tenant.isEmpty ||
-          tenant.length > 63 ||
-          tenant.startsWith('-') ||
-          tenant == '.' ||
-          tenant.contains('..') ||
-          tenant == '__batch__' ||
-          tenant == '__system__' ||
-          tenant == '__autonomi_batch__' ||
-          !RegExp(r'^[a-zA-Z0-9._-]+$').hasMatch(tenant)) {
-        throw ArgumentError(
-          'Invalid tenant name: must contain only alphanumeric characters, hyphens, underscores, or dots',
-        );
-      }
+      validateTenantName(name: tenant);
       validateBucketName(name: bucket);
 
       final prevServer = widget.session.getSpawnedServer();
@@ -336,6 +328,23 @@ class _ConnectionViewState extends State<ConnectionView> {
         AppAccessibility.announce(context, err);
       }
       return;
+    }
+
+    if (cfg.tenant.isNotEmpty) {
+      try {
+        validateTenantName(name: cfg.tenant);
+      } catch (e) {
+        final err = l10n.invalidTenantConfig(_cleanBridgeError(e));
+        setState(() {
+          _isConnecting = false;
+          _isSuccess = false;
+          _statusMessage = err;
+        });
+        if (mounted) {
+          AppAccessibility.announce(context, err);
+        }
+        return;
+      }
     }
 
     if (cfg.bucket.isNotEmpty) {
@@ -483,9 +492,20 @@ class _ConnectionViewState extends State<ConnectionView> {
       }
     } catch (e) {
       final cleanErr = _cleanBridgeError(e);
-      if (canPreservePrederivedKey && cleanErr.contains('Vault passphrase mismatch')) {
-        // 29.34: Stale OS Keychain derived key no longer matches re-initialized remote vault;
-        // clear the stale cached key immediately so the user can enter the current passphrase.
+      final resolvedTenant = widget.session.getConfig().tenant.trim();
+      if (mounted &&
+          resolvedTenant.isNotEmpty &&
+          _tenantCtrl.text.trim().isEmpty) {
+        _tenantCtrl.text = resolvedTenant;
+      }
+      if (canPreservePrederivedKey &&
+          (cleanErr.contains('Vault passphrase mismatch') ||
+              cleanErr.contains('Vault tenant mismatch') ||
+              cleanErr.contains('Tenant ID mismatch') ||
+              cleanErr.contains('Tenant ID capitalization mismatch'))) {
+        // 29.34 / 29.39: Stale OS Keychain derived key no longer matches the remote vault
+        // or authenticated gateway tenant; clear the stale cached key immediately so the user
+        // is not trapped on "Vault Key Ready".
         await AppPersistenceService.instance.lockVault(widget.session);
         if (mounted) {
           setState(() {

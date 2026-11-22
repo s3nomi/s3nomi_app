@@ -824,5 +824,97 @@ HTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()" "\$PORT_ARG"
         }
       }
     });
+
+    test(
+      'Live s3nomi (29.6): rejects wrong-case/wrong-tenant manual entry against x-s3nomi-tenant-id and round-trips encryption between blank auto-discovery and canonical tenant',
+      () async {
+        final wrongCaseSession = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: fixture.credentials.endpoint,
+            tenant: fixture.credentials.tenant.toUpperCase(),
+            bucket: 'live-29-6-vault',
+            accessKey: fixture.credentials.accessKey,
+            secretKey: fixture.credentials.secretKey,
+            passphrase: 'LiveBackendTenantPass!2026',
+          ),
+        );
+        addTearDown(wrongCaseSession.dispose);
+
+        await expectLater(
+          wrongCaseSession.probeBucketVaultStatus(),
+          throwsA(
+            predicate((e) => e.toString().contains('Tenant ID capitalization mismatch')),
+          ),
+        );
+        await expectLater(
+          wrongCaseSession.verifyAndConnect(),
+          throwsA(
+            predicate((e) => e.toString().contains('Tenant ID capitalization mismatch')),
+          ),
+        );
+
+        final wrongTenantSession = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: fixture.credentials.endpoint,
+            tenant: 'unrelated-live-tenant',
+            bucket: 'live-29-6-vault',
+            accessKey: fixture.credentials.accessKey,
+            secretKey: fixture.credentials.secretKey,
+            passphrase: 'LiveBackendTenantPass!2026',
+          ),
+        );
+        addTearDown(wrongTenantSession.dispose);
+        await expectLater(
+          wrongTenantSession.verifyAndConnect(),
+          throwsA(predicate((e) => e.toString().contains('Tenant ID mismatch'))),
+        );
+
+        // Day 1: Blank tenant auto-discovers canonical tenant from live s3nomi ListBuckets
+        final autoTenantSession = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: fixture.credentials.endpoint,
+            tenant: '',
+            bucket: 'live-29-6-vault',
+            accessKey: fixture.credentials.accessKey,
+            secretKey: fixture.credentials.secretKey,
+            passphrase: 'LiveBackendTenantPass!2026',
+          ),
+        );
+        addTearDown(autoTenantSession.dispose);
+        expect((await autoTenantSession.verifyAndConnect()).isConnected, isTrue);
+        expect(autoTenantSession.getConfig().tenant, equals(fixture.credentials.tenant));
+        expect(
+          await autoTenantSession.initializeBucketVaultCanary(bucket: 'live-29-6-vault'),
+          isTrue,
+        );
+        await autoTenantSession.uploadObjectMode(
+          key: 'day1_auto_tenant.bin',
+          rawBytes: utf8.encode('Live s3nomi canonical tenant roundtrip'),
+          isSync: false,
+        );
+
+        // Day 2: Explicit canonical tenant decrypts seamlessly and verifies the v3 vault canary
+        final explicitTenantSession = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: fixture.credentials.endpoint,
+            tenant: fixture.credentials.tenant,
+            bucket: 'live-29-6-vault',
+            accessKey: fixture.credentials.accessKey,
+            secretKey: fixture.credentials.secretKey,
+            passphrase: 'LiveBackendTenantPass!2026',
+          ),
+        );
+        addTearDown(explicitTenantSession.dispose);
+        expect((await explicitTenantSession.verifyAndConnect()).isConnected, isTrue);
+        final downloaded = await explicitTenantSession.downloadObjectToPayload(
+          key: 'day1_auto_tenant.bin',
+        );
+        addTearDown(downloaded.dispose);
+        expect(
+          utf8.decode(downloaded.intoBytes()),
+          equals('Live s3nomi canonical tenant roundtrip'),
+        );
+      },
+    );
   });
 }

@@ -2,6 +2,7 @@
 library;
 
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/main.dart';
@@ -11,6 +12,7 @@ import 'package:s3nomi_app/src/rust/api/payload.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/utils/app_persistence.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
+import 'package:s3nomi_app/src/views/settings_view.dart';
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
 
@@ -450,6 +452,356 @@ void main() {
         expect(find.textContaining('Vault passphrase mismatch'), findsOneWidget);
 
         semanticsHandle.dispose();
+      },
+    );
+
+    test(
+      'FFI (29.6, 29.37-29.40): authoritative x-s3nomi-tenant-id & <Owner><ID> verification, local-server tenant/bucket defaults, and salted vault canary wrong-tenant vs wrong-passphrase diagnostics',
+      () async {
+        // 1. Canonical local-server default constants & Rust tenant validator
+        expect(defaultLocalServerTenant(), equals('dev-tenant'));
+        expect(defaultLocalServerBucket(), equals('dev-bucket'));
+        expect(() => validateTenantName(name: 'mytenant'), returnsNormally);
+        expect(() => validateTenantName(name: '__batch__'), throwsA(anything));
+        expect(() => validateTenantName(name: 'bad tenant'), throwsA(anything));
+
+        // 2. Gateway returns authoritative `x-s3nomi-tenant-id: mytenant`
+        mockServer.setGatewayTenantIdentity(
+          tenantHeader: 'mytenant',
+          ownerId: 'mytenant',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+
+        // Day-1 manual wrong-case `MyTenant` is rejected immediately before initializing any canary!
+        final wrongCaseSession = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: 'MyTenant',
+            bucket: 'tenant-guard-vault',
+            accessKey: 'AKIA_MOCK_TEST',
+            secretKey: 'SECRET_MOCK_TEST_KEY',
+            passphrase: 'TenantBoundMasterPass!2026',
+          ),
+        );
+        addTearDown(wrongCaseSession.dispose);
+
+        await expectLater(
+          wrongCaseSession.probeBucketVaultStatus(),
+          throwsA(
+            predicate(
+              (e) =>
+                  e.toString().contains('Tenant ID capitalization mismatch') &&
+                  e.toString().contains("'MyTenant'") &&
+                  e.toString().contains("'mytenant'"),
+            ),
+          ),
+        );
+        await expectLater(
+          wrongCaseSession.verifyAndConnect(),
+          throwsA(
+            predicate((e) => e.toString().contains('Tenant ID capitalization mismatch')),
+          ),
+        );
+
+        // Blank Tenant ID auto-discovers `mytenant`, initializes canary, and uploads encrypted object
+        final autoDiscoverSession = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: '',
+            bucket: 'tenant-guard-vault',
+            accessKey: 'AKIA_MOCK_TEST',
+            secretKey: 'SECRET_MOCK_TEST_KEY',
+            passphrase: 'TenantBoundMasterPass!2026',
+          ),
+        );
+        addTearDown(autoDiscoverSession.dispose);
+
+        expect(
+          await autoDiscoverSession.probeBucketVaultStatus(),
+          equals(BucketVaultStatus.uninitializedEmptyVault),
+        );
+        expect(autoDiscoverSession.getConfig().tenant, equals('mytenant'));
+        expect(
+          await autoDiscoverSession.initializeBucketVaultCanary(bucket: 'tenant-guard-vault'),
+          isTrue,
+        );
+        expect((await autoDiscoverSession.verifyAndConnect()).isConnected, isTrue);
+        await autoDiscoverSession.uploadObject(
+          key: 'confidential_plan.txt',
+          rawBytes: utf8.encode('Day-1 encrypted under canonical mytenant'),
+        );
+
+        // 3. Proxy strips `x-s3nomi-tenant-id` header while `<Owner><ID>mytenant</ID></Owner>` remains in XML (29.38)
+        mockServer.setGatewayTenantIdentity(
+          tenantHeader: null,
+          ownerId: 'mytenant',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+
+        final xmlFallbackDay2 = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: '',
+            bucket: 'tenant-guard-vault',
+            accessKey: 'AKIA_MOCK_TEST',
+            secretKey: 'SECRET_MOCK_TEST_KEY',
+            passphrase: 'TenantBoundMasterPass!2026',
+          ),
+        );
+        addTearDown(xmlFallbackDay2.dispose);
+        expect((await xmlFallbackDay2.verifyAndConnect()).isConnected, isTrue);
+        expect(xmlFallbackDay2.getConfig().tenant, equals('mytenant'));
+        final decrypted = await xmlFallbackDay2.downloadObjectToPayload(
+          key: 'confidential_plan.txt',
+        );
+        addTearDown(decrypted.dispose);
+        expect(
+          utf8.decode(decrypted.intoBytes()),
+          equals('Day-1 encrypted under canonical mytenant'),
+        );
+
+        // 4. Proxy strips BOTH `x-s3nomi-tenant-id` and `<Owner><ID>` (29.37):
+        //    salted outer `tenant_tag` vs `key_tag` on `.s3nomi-vault-canary.v3` distinguishes
+        //    wrong-tenant (`MyTenant`) from wrong-passphrase (`mytenant` + wrong passphrase)
+        //    across both `verifyAndConnect` AND direct `downloadObjectToPayload`!
+        mockServer.setGatewayTenantIdentity(tenantHeader: null, ownerId: null);
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+
+        final headerlessWrongTenant = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: 'MyTenant',
+            bucket: 'tenant-guard-vault',
+            accessKey: 'AKIA_MOCK_TEST',
+            secretKey: 'SECRET_MOCK_TEST_KEY',
+            passphrase: 'TenantBoundMasterPass!2026',
+          ),
+        );
+        addTearDown(headerlessWrongTenant.dispose);
+
+        await expectLater(
+          headerlessWrongTenant.verifyAndConnect(),
+          throwsA(predicate((e) => e.toString().contains('Vault tenant mismatch'))),
+        );
+        await expectLater(
+          headerlessWrongTenant.downloadObjectToPayload(key: 'confidential_plan.txt'),
+          throwsA(predicate((e) => e.toString().contains('Vault tenant mismatch'))),
+        );
+
+        final headerlessWrongPass = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: 'mytenant',
+            bucket: 'tenant-guard-vault',
+            accessKey: 'AKIA_MOCK_TEST',
+            secretKey: 'SECRET_MOCK_TEST_KEY',
+            passphrase: 'WrongMasterPass!9999',
+          ),
+        );
+        addTearDown(headerlessWrongPass.dispose);
+        await expectLater(
+          headerlessWrongPass.verifyAndConnect(),
+          throwsA(predicate((e) => e.toString().contains('Vault passphrase mismatch'))),
+        );
+      },
+    );
+
+    testWidgets(
+      'UI (29.6, 29.39-29.41): ConnectionView rejects invalid/mismatched Tenant ID, auto-populates canonical gateway tenant, and recovers stale Keychain keys on tenant mismatch',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        mockServer.setGatewayTenantIdentity(
+          tenantHeader: 'mytenant',
+          ownerId: 'mytenant',
+        );
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        );
+
+        final prefs = InMemoryPreferencesBackend();
+        final keychain = InMemoryKeychainBackend(isSupported: true);
+        final service = AppPersistenceService(
+          prefs: prefs,
+          keychain: keychain,
+          forceWebMode: false,
+        );
+        AppPersistenceService.debugSetInstance(service);
+
+        final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+        addTearDown(session.dispose);
+
+        await tester.pumpWidget(S3nomiApp(session: session));
+        await tester.pumpAndSettleAsync();
+
+        await tester.enterText(find.byKey(const Key('input_endpoint')), mockServer.endpoint);
+        await tester.enterText(find.byKey(const Key('input_bucket')), 'ui-tenant-vault');
+        await tester.enterText(find.byKey(const Key('input_access_key')), 'AKIA_MOCK_TEST');
+        await tester.enterText(find.byKey(const Key('input_secret_key')), 'SECRET_MOCK_TEST_KEY');
+        await tester.enterText(
+          find.byKey(const Key('input_passphrase')),
+          'CanonicalTenantPass!2026',
+        );
+
+        // 1. Reserved/malformed Tenant ID (`__batch__`) fails pre-flight validation in ConnectionView
+        await tester.enterText(find.byKey(const Key('input_tenant')), '__batch__');
+        await tester.pumpAndSettleAsync();
+        final connectBtn = find.byKey(const Key('btn_connect'));
+        await tester.ensureVisible(connectBtn);
+        await tester.tap(connectBtn);
+        await tester.pumpAndSettleAsync();
+        expect(find.textContaining('Invalid tenant configuration'), findsOneWidget);
+
+        // 2. Wrong-case Tenant ID (`MyTenant` vs gateway `mytenant`) fails with actionable capitalization error
+        await tester.enterText(find.byKey(const Key('input_tenant')), 'MyTenant');
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(connectBtn);
+        await tester.tap(connectBtn);
+        await tester.pump();
+        await tester.runAsync(() async {
+          for (int i = 0; i < 60; i++) {
+            if (find
+                .textContaining('Tenant ID capitalization mismatch')
+                .evaluate()
+                .isNotEmpty) {
+              break;
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          }
+        });
+        await tester.pumpAndSettleAsync();
+        expect(find.textContaining('Tenant ID capitalization mismatch'), findsOneWidget);
+        expect(find.byKey(const Key('input_confirm_passphrase')), findsNothing);
+
+        // 3. Clearing Tenant ID (`""`) auto-discovers `mytenant` from `ListBuckets`, populates `input_tenant`,
+        //    prompts for new-vault confirmation, and connects!
+        await tester.enterText(find.byKey(const Key('input_tenant')), '');
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(connectBtn);
+        await tester.tap(connectBtn);
+        await tester.pump();
+        await tester.runAsync(() async {
+          for (int i = 0;
+              i < 60 && find.byKey(const Key('input_confirm_passphrase')).evaluate().isEmpty;
+              i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          }
+        });
+        await tester.pumpAndSettleAsync();
+
+        final tenantField = tester.widget<TextField>(find.byKey(const Key('input_tenant')));
+        expect(tenantField.controller?.text, equals('mytenant'));
+
+        await tester.enterText(
+          find.byKey(const Key('input_confirm_passphrase')),
+          'CanonicalTenantPass!2026',
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.ensureVisible(connectBtn);
+        await tester.tap(connectBtn);
+        await tester.pump();
+        await tester.runAsync(() async {
+          for (int i = 0; i < 60 && !session.isGatewaySessionActive(); i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+        });
+        await tester.pumpAndSettleAsync();
+        expect(find.byKey(const Key('view_storage_explorer')), findsOneWidget);
+
+        // 4. Stale OS Keychain derived key under wrong tenant (`stale-tenant` vs gateway `mytenant`):
+        //    clicking Connect unlocks/purges the stale pre-derived key so the user is not trapped on `Vault Key Ready`!
+        final staleTenantSession = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: 'stale-tenant',
+            bucket: 'ui-tenant-vault',
+            accessKey: 'AKIA_MOCK_TEST',
+            secretKey: 'SECRET_MOCK_TEST_KEY',
+            passphrase: '',
+          ),
+        );
+        addTearDown(staleTenantSession.dispose);
+        staleTenantSession.importVaultKeyHex(hexKey: 'cd' * 32);
+        staleTenantSession.setGatewaySessionActive(active: false);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ConnectionView(
+                session: staleTenantSession,
+                onConnected: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        expect(find.text('Vault Key Ready'), findsOneWidget);
+
+        final staleConnectBtn = find.byKey(const Key('btn_connect'));
+        await tester.ensureVisible(staleConnectBtn);
+        await tester.tap(staleConnectBtn);
+        await tester.pump();
+        await tester.runAsync(() async {
+          for (int i = 0; i < 60 && staleTenantSession.hasVaultKey(); i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          }
+        });
+        await tester.pumpAndSettleAsync();
+
+        expect(staleTenantSession.hasVaultKey(), isFalse);
+        expect(find.text('Weak Passphrase'), findsOneWidget);
+        expect(find.textContaining('Tenant ID mismatch'), findsOneWidget);
+
+        // 5. 29.41: Opening SettingsView while `isGatewaySessionActive() == false` (e.g., restored OS Keychain
+        //    S3 credentials before clicking Connect) must NOT fire premature ListBuckets / /metrics requests!
+        int prematureSettingsRequests = 0;
+        late HttpServer probeServer;
+        await tester.runAsync(() async {
+          probeServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          probeServer.listen((req) async {
+            prematureSettingsRequests++;
+            req.response.statusCode = 200;
+            await req.response.close();
+          });
+        });
+        addTearDown(() => probeServer.close(force: true));
+
+        final inactiveSession = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: 'http://127.0.0.1:${probeServer.port}',
+            tenant: 'restored-tenant',
+            bucket: 'restored-bucket',
+            accessKey: 'AKIA_RESTORED',
+            secretKey: 'SECRET_RESTORED',
+            passphrase: '',
+          ),
+        );
+        addTearDown(inactiveSession.dispose);
+        inactiveSession.setGatewaySessionActive(active: false);
+        expect(inactiveSession.isGatewaySessionActive(), isFalse);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SettingsView(session: inactiveSession),
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 100)),
+        );
+        expect(
+          prematureSettingsRequests,
+          equals(0),
+          reason: 'SettingsView must not poll gateway telemetry while session is inactive/locked',
+        );
       },
     );
   });

@@ -157,6 +157,8 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
   final commandPort = ReceivePort();
   int putDelayMs = 0;
   int mpuCounter = 0;
+  String? gatewayTenantHeader;
+  String? gatewayOwnerId;
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
 
   commandPort.listen((msg) {
@@ -184,8 +186,17 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
         }
       } else if (cmd == 'set_put_delay') {
         putDelayMs = (msg['delayMs'] as int? ?? 0).clamp(0, 10000);
+      } else if (cmd == 'set_gateway_tenant') {
+        final rawHdr = msg['tenantHeader'] as String?;
+        final rawOwner = msg['ownerId'] as String?;
+        gatewayTenantHeader =
+            (rawHdr != null && rawHdr.trim().isNotEmpty) ? rawHdr.trim() : null;
+        gatewayOwnerId =
+            (rawOwner != null && rawOwner.trim().isNotEmpty) ? rawOwner.trim() : null;
       } else if (cmd == 'reset') {
         putDelayMs = 0;
+        gatewayTenantHeader = null;
+        gatewayOwnerId = null;
         buckets.clear();
         multipartUploads.clear();
         credentials
@@ -210,7 +221,7 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
         ..set('Access-Control-Allow-Headers', allowHeaders)
         ..set(
           'Access-Control-Expose-Headers',
-          'etag, content-range, accept-ranges, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, content-length, x-amz-request-id',
+          'etag, content-range, accept-ranges, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, content-length, x-amz-request-id, x-s3nomi-tenant-id, x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes',
         )
         ..set('Cross-Origin-Resource-Policy', 'cross-origin');
       if (req.method == 'OPTIONS') {
@@ -290,13 +301,23 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
       }
 
       if (req.method == 'GET' && segments.isEmpty) {
-        final sb = StringBuffer('<ListAllMyBucketsResult><Buckets>');
+        final sb = StringBuffer('<ListAllMyBucketsResult>');
+        if (gatewayOwnerId != null && gatewayOwnerId!.isNotEmpty) {
+          sb.write(
+            '<Owner><ID>${_xmlEscape(gatewayOwnerId!)}</ID>'
+            '<DisplayName>${_xmlEscape(gatewayOwnerId!)}</DisplayName></Owner>',
+          );
+        }
+        sb.write('<Buckets>');
         for (final b in buckets.keys) {
           sb.write('<Bucket><Name>${_xmlEscape(b)}</Name></Bucket>');
         }
         sb.write('</Buckets></ListAllMyBucketsResult>');
         req.response.statusCode = 200;
         req.response.headers.contentType = ContentType('application', 'xml');
+        if (gatewayTenantHeader != null && gatewayTenantHeader!.isNotEmpty) {
+          req.response.headers.set('x-s3nomi-tenant-id', gatewayTenantHeader!);
+        }
         req.response.write(sb.toString());
         await req.response.close();
         return;
@@ -749,6 +770,14 @@ class MockS3Server {
     _commandPort.send({
       'cmd': 'set_put_delay',
       'delayMs': delayMs,
+    });
+  }
+
+  void setGatewayTenantIdentity({String? tenantHeader, String? ownerId}) {
+    _commandPort.send({
+      'cmd': 'set_gateway_tenant',
+      'tenantHeader': tenantHeader,
+      'ownerId': ownerId,
     });
   }
 

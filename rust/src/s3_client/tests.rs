@@ -184,8 +184,40 @@ fn test_quick_xml_namespaces_attributes_cdata_comments_and_nested_scopes() {
         </ns:Buckets>
     </ns:ListAllMyBucketsResult>"#;
 
-    let buckets = parse_list_buckets_xml(namespaced_buckets_xml).unwrap();
+    let (buckets, parsed_owner) = parse_list_buckets_xml_with_owner(namespaced_buckets_xml).unwrap();
     assert_eq!(buckets, vec!["alpha_vault", "beta_vault"]);
+    assert_eq!(parsed_owner.as_deref(), Some("owner-1"));
+
+    // 29.38: list_buckets_with_quota falls back to <Owner><ID> when x-s3nomi-tenant-id is omitted,
+    // prefers x-s3nomi-tenant-id when present, and ignores 64-char AWS canonical user IDs (> 63 bytes).
+    let owner_fallback_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <ListAllMyBucketsResult>
+        <Owner><ID>mytenant</ID><DisplayName>mytenant</DisplayName></Owner>
+        <Buckets><Bucket><Name>vault-1</Name></Bucket></Buckets>
+    </ListAllMyBucketsResult>"#;
+    let aws_64hex_owner_xml = format!(
+        "<ListAllMyBucketsResult><Owner><ID>{}</ID></Owner><Buckets/></ListAllMyBucketsResult>",
+        "a".repeat(64)
+    );
+    let (ep_owner, _tx_owner) = spawn_mock_s3_server(vec![
+        (200, vec![], owner_fallback_xml.as_bytes().to_vec()),
+        (
+            200,
+            vec![("x-s3nomi-tenant-id", "hdr-tenant")],
+            owner_fallback_xml.as_bytes().to_vec(),
+        ),
+        (200, vec![], aws_64hex_owner_xml.into_bytes()),
+    ]);
+    let cli_owner = S3HttpClient::new(ep_owner, "ak".into(), "sk".into());
+    let (b1, q1) = cli_owner.list_buckets_with_quota().unwrap();
+    assert_eq!(b1, vec!["vault-1"]);
+    assert_eq!(q1.tenant_id.as_deref(), Some("mytenant"));
+
+    let (_b2, q2) = cli_owner.list_buckets_with_quota().unwrap();
+    assert_eq!(q2.tenant_id.as_deref(), Some("hdr-tenant"));
+
+    let (_b3, q3) = cli_owner.list_buckets_with_quota().unwrap();
+    assert_eq!(q3.tenant_id, None);
 }
 
 #[test]

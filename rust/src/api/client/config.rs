@@ -232,6 +232,21 @@ pub fn validate_bucket_name(name: &str) -> Result<(), String> {
 }
 
 #[flutter_rust_bridge::frb(sync)]
+pub fn validate_tenant_name(name: &str) -> Result<(), String> {
+    crate::s3_utils::validate_tenant_name(name)
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn default_local_server_tenant() -> String {
+    crate::s3_utils::DEFAULT_LOCAL_SERVER_TENANT.to_string()
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn default_local_server_bucket() -> String {
+    crate::s3_utils::DEFAULT_LOCAL_SERVER_BUCKET.to_string()
+}
+
+#[flutter_rust_bridge::frb(sync)]
 pub fn validate_object_key(key: &str) -> Result<(), String> {
     crate::s3_utils::validate_object_key(key)
 }
@@ -337,7 +352,7 @@ impl ConnectionConfig {
     #[flutter_rust_bridge::frb(sync)]
     pub fn is_valid(&self) -> bool {
         validate_endpoint(&self.endpoint).is_ok()
-            && !self.tenant.trim().is_empty()
+            && validate_tenant_name(self.tenant.trim()).is_ok()
             && validate_bucket_name(self.bucket.trim()).is_ok()
             && !self.access_key.trim().is_empty()
             && !self.secret_key.trim().is_empty()

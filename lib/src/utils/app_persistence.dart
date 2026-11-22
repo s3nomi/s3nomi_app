@@ -353,17 +353,12 @@ class AppPersistenceService {
     if (raw == null) return '';
     final candidate = raw.trim();
     if (candidate.isEmpty) return '';
-    if (candidate.length > 63 ||
-        candidate.startsWith('-') ||
-        candidate == '.' ||
-        candidate.contains('..') ||
-        candidate == '__batch__' ||
-        candidate == '__system__' ||
-        candidate == '__autonomi_batch__' ||
-        !RegExp(r'^[a-zA-Z0-9._-]+$').hasMatch(candidate)) {
+    try {
+      validateTenantName(name: candidate);
+      return candidate;
+    } catch (_) {
       return '';
     }
-    return candidate;
   }
 
   static String _sanitizePersistedBucket(String? raw) {
