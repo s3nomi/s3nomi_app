@@ -392,6 +392,12 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       _sessionState.rememberedFontSize = _fontSize;
     });
     _renderAllPanes();
+    if (mounted) {
+      AppAccessibility.announce(
+        context,
+        context.l10n.drmZoomChangedAnnouncement(_zoomPercent),
+      );
+    }
   }
 
   void _resetZoom() {
@@ -401,6 +407,12 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       _sessionState.rememberedFontSize = _fontSize;
     });
     _renderAllPanes();
+    if (mounted) {
+      AppAccessibility.announce(
+        context,
+        context.l10n.drmZoomChangedAnnouncement(_zoomPercent),
+      );
+    }
   }
 
   void _renderAllPanes() {
@@ -438,13 +450,19 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       filePath: nextPath,
       lineOffset: restoredOffset,
     );
+    final totalCount = 2 + _extraPanes.length;
     setState(() {
       _extraPanes.add(newPane);
-      final count = 1 + _extraPanes.length;
-      _paneWeights = List<double>.filled(count, 1.0, growable: true);
+      _paneWeights = List<double>.filled(totalCount, 1.0, growable: true);
       _activePaneIndex = _extraPanes.length;
       _syncSplitStateToSession();
     });
+    if (mounted) {
+      AppAccessibility.announce(
+        context,
+        context.l10n.drmSplitPaneOpenedAnnouncement(totalCount, nextPath),
+      );
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _renderAllPanes();
@@ -458,6 +476,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     _sessionState.rememberedScrollOffsets[removed.filePath] =
         removed.lineOffset;
     removed.dispose();
+    final remainingCount = _extraPanes.length;
     setState(() {
       _extraPanes.removeAt(extraIndex);
       if (_paneWeights.length > extraIndex + 1) {
@@ -470,6 +489,12 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       }
       _syncSplitStateToSession();
     });
+    if (mounted) {
+      AppAccessibility.announce(
+        context,
+        context.l10n.drmSplitPaneClosedAnnouncement(remainingCount),
+      );
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _renderAllPanes();
@@ -503,6 +528,12 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       _paneWeights = List<double>.filled(1 + _extraPanes.length, 1.0, growable: true);
       _syncSplitStateToSession();
     });
+    if (mounted) {
+      AppAccessibility.announce(
+        context,
+        context.l10n.drmSplitWidthsEqualizedAnnouncement,
+      );
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _renderAllPanes();
@@ -1161,12 +1192,16 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                     children: [
                       Icon(cupertino.CupertinoIcons.chevron_left, size: 20, color: textColor),
                       const SizedBox(width: 4),
-                      Text(
-                        l10n.backButton,
-                        style: TextStyle(
-                          color: textColor,
-                          fontSize: 15,
-                          fontFamily: '.SF Pro Text',
+                      Flexible(
+                        child: Text(
+                          l10n.backButton,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: textColor,
+                            fontSize: 15,
+                            fontFamily: '.SF Pro Text',
+                          ),
                         ),
                       ),
                     ],
@@ -1315,29 +1350,56 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                 }
               }
 
-              return Focus(
-                focusNode: _focusNode,
-                autofocus: true,
-                onKeyEvent: (node, event) => _handleKeyEvent(event, viewportSize),
-                child: isSplitMode
-                    ? _buildSplitViewportRow(
-                        totalViewportSize: viewportSize,
-                        barBg: barBg,
-                        borderColor: borderColor,
-                        textColor: textColor,
-                        subtextColor: subtextColor,
-                        secondaryTextColor: secondaryTextColor,
-                        primaryColor: theme.colorScheme.primary,
-                        isCupertino: isCupertino,
-                        isFluent: isFluent,
-                        isDark: isDark,
-                      )
-                    : _buildPrimaryPaneViewport(
-                        paneSize: viewportSize,
-                        isCupertino: isCupertino,
-                        isFluent: isFluent,
-                        isDark: isDark,
-                      ),
+              final activeExtraPane = (!isSplitMode ||
+                      _activePaneIndex <= 0 ||
+                      _activePaneIndex > _extraPanes.length)
+                  ? null
+                  : _extraPanes[_activePaneIndex - 1];
+              final activeFileForSemantics =
+                  activeExtraPane?.filePath ?? _selectedFilePath;
+              final activeFrameForSemantics =
+                  activeExtraPane?.currentFrame ?? _currentFrame;
+              final activeOffsetForSemantics =
+                  activeExtraPane?.lineOffset ?? _lineOffset;
+              final semanticLine = (activeFrameForSemantics != null &&
+                      activeFrameForSemantics.totalLines > BigInt.zero)
+                  ? activeOffsetForSemantics + 1
+                  : 0;
+              final semanticTotalLines =
+                  '${activeFrameForSemantics?.totalLines ?? 0}';
+
+              return Semantics(
+                key: const Key('drm_viewport_semantics'),
+                container: true,
+                label: context.l10n.drmViewportSemanticSummary(
+                  activeFileForSemantics,
+                  semanticLine,
+                  semanticTotalLines,
+                ),
+                child: Focus(
+                  focusNode: _focusNode,
+                  autofocus: true,
+                  onKeyEvent: (node, event) => _handleKeyEvent(event, viewportSize),
+                  child: isSplitMode
+                      ? _buildSplitViewportRow(
+                          totalViewportSize: viewportSize,
+                          barBg: barBg,
+                          borderColor: borderColor,
+                          textColor: textColor,
+                          subtextColor: subtextColor,
+                          secondaryTextColor: secondaryTextColor,
+                          primaryColor: theme.colorScheme.primary,
+                          isCupertino: isCupertino,
+                          isFluent: isFluent,
+                          isDark: isDark,
+                        )
+                      : _buildPrimaryPaneViewport(
+                          paneSize: viewportSize,
+                          isCupertino: isCupertino,
+                          isFluent: isFluent,
+                          isDark: isDark,
+                        ),
+                ),
               );
             },
           ),
@@ -1374,6 +1436,15 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       pane.lineOffset = targetOffset;
       pane.scrollPixelCarry = 0.0;
       _sessionState.rememberedScrollOffsets[pane.filePath] = targetOffset;
+      if (mounted) {
+        AppAccessibility.announce(
+          context,
+          context.l10n.drmJumpedToLineAnnouncement(
+            totalLines > 0 ? targetOffset + 1 : 0,
+            '$totalLines',
+          ),
+        );
+      }
       unawaited(
         _renderExtraPane(
           extraIdx,
@@ -1397,6 +1468,15 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       } else {
         _sessionState.rememberedScrollOffsets[_selectedFilePath] = targetOffset;
       }
+      if (mounted) {
+        AppAccessibility.announce(
+          context,
+          context.l10n.drmJumpedToLineAnnouncement(
+            totalLines > 0 ? targetOffset + 1 : 0,
+            '$totalLines',
+          ),
+        );
+      }
       unawaited(
         _renderCurrentViewport(
           newOffset: targetOffset,
@@ -1404,6 +1484,21 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         ),
       );
     }
+  }
+
+  void _switchActivePaneWithAnnouncement(int nextPaneIndex) {
+    if (_activePaneIndex == nextPaneIndex) return;
+    setState(() {
+      _activePaneIndex = nextPaneIndex;
+    });
+    if (!mounted) return;
+    final paneFile = (nextPaneIndex > 0 && nextPaneIndex <= _extraPanes.length)
+        ? _extraPanes[nextPaneIndex - 1].filePath
+        : _selectedFilePath;
+    AppAccessibility.announce(
+      context,
+      context.l10n.drmActivePaneSwitchedAnnouncement(nextPaneIndex + 1, paneFile),
+    );
   }
 
   KeyEventResult _handleKeyEvent(KeyEvent event, Size fallbackSize) {
@@ -1444,47 +1539,45 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       final totalPanes = 1 + _extraPanes.length;
       if (event.logicalKey == LogicalKeyboardKey.arrowLeft ||
           event.logicalKey == LogicalKeyboardKey.bracketLeft) {
-        setState(() {
-          _activePaneIndex = (_activePaneIndex - 1 + totalPanes) % totalPanes;
-        });
+        _switchActivePaneWithAnnouncement(
+          (_activePaneIndex - 1 + totalPanes) % totalPanes,
+        );
         return KeyEventResult.handled;
       }
       if (event.logicalKey == LogicalKeyboardKey.arrowRight ||
           event.logicalKey == LogicalKeyboardKey.bracketRight) {
-        setState(() {
-          _activePaneIndex = (_activePaneIndex + 1) % totalPanes;
-        });
+        _switchActivePaneWithAnnouncement(
+          (_activePaneIndex + 1) % totalPanes,
+        );
         return KeyEventResult.handled;
       }
       if (isCtrlOrMeta &&
           (event.logicalKey == LogicalKeyboardKey.digit1 ||
               event.logicalKey == LogicalKeyboardKey.numpad1)) {
-        if (_activePaneIndex != 0) {
-          setState(() => _activePaneIndex = 0);
-        }
+        _switchActivePaneWithAnnouncement(0);
         return KeyEventResult.handled;
       }
       if (isCtrlOrMeta &&
           (event.logicalKey == LogicalKeyboardKey.digit2 ||
               event.logicalKey == LogicalKeyboardKey.numpad2)) {
-        if (totalPanes >= 2 && _activePaneIndex != 1) {
-          setState(() => _activePaneIndex = 1);
+        if (totalPanes >= 2) {
+          _switchActivePaneWithAnnouncement(1);
         }
         return KeyEventResult.handled;
       }
       if (isCtrlOrMeta &&
           (event.logicalKey == LogicalKeyboardKey.digit3 ||
               event.logicalKey == LogicalKeyboardKey.numpad3)) {
-        if (totalPanes >= 3 && _activePaneIndex != 2) {
-          setState(() => _activePaneIndex = 2);
+        if (totalPanes >= 3) {
+          _switchActivePaneWithAnnouncement(2);
         }
         return KeyEventResult.handled;
       }
       if (isCtrlOrMeta &&
           (event.logicalKey == LogicalKeyboardKey.digit4 ||
               event.logicalKey == LogicalKeyboardKey.numpad4)) {
-        if (totalPanes >= 4 && _activePaneIndex != 3) {
-          setState(() => _activePaneIndex = 3);
+        if (totalPanes >= 4) {
+          _switchActivePaneWithAnnouncement(3);
         }
         return KeyEventResult.handled;
       }
@@ -1674,27 +1767,38 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     for (var paneIdx = 0; paneIdx < totalPanes; paneIdx++) {
       if (paneIdx > 0) {
         final dividerIdx = paneIdx - 1;
+        final dividerLabel = context.l10n.drmSplitDividerSemantic(
+          dividerIdx + 1,
+          dividerIdx + 2,
+        );
         children.add(
-          MouseRegion(
-            cursor: SystemMouseCursors.resizeColumn,
-            child: GestureDetector(
-              key: Key('drm_split_divider_$dividerIdx'),
-              behavior: HitTestBehavior.opaque,
-              onHorizontalDragUpdate: (details) {
-                _onResizeSplitDivider(
-                  dividerIdx,
-                  details.delta.dx,
-                  totalViewportSize.width,
-                );
-              },
-              onDoubleTap: _equalizeSplitWidths,
-              child: Container(
-                width: 6,
-                color: barBg,
-                child: Center(
+          Semantics(
+            button: true,
+            label: dividerLabel,
+            child: Tooltip(
+              message: dividerLabel,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.resizeColumn,
+                child: GestureDetector(
+                  key: Key('drm_split_divider_$dividerIdx'),
+                  behavior: HitTestBehavior.opaque,
+                  onHorizontalDragUpdate: (details) {
+                    _onResizeSplitDivider(
+                      dividerIdx,
+                      details.delta.dx,
+                      totalViewportSize.width,
+                    );
+                  },
+                  onDoubleTap: _equalizeSplitWidths,
                   child: Container(
-                    width: 1.5,
-                    color: borderColor,
+                    width: 6,
+                    color: barBg,
+                    child: Center(
+                      child: Container(
+                        width: 1.5,
+                        color: borderColor,
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -1779,112 +1883,156 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Per-pane compact file selector bar
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          decoration: BoxDecoration(
-            color: barBg,
-            border: Border(
-              bottom: BorderSide(
-                color: isActive ? primaryColor.withAlpha(180) : borderColor,
-                width: isActive ? 1.5 : 1.0,
-              ),
-            ),
-          ),
-          child: Row(
-            children: [
-              Icon(
-                isCupertino
-                    ? cupertino.CupertinoIcons.doc_text
-                    : (isFluent ? fluent.FluentIcons.code : Icons.description_outlined),
-                size: 14,
-                color: isActive ? primaryColor : subtextColor,
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Semantics(
-                  button: true,
-                  label: context.l10n.vaultFileSelectorSemantic(pane.filePath),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                    child: DropdownButtonHideUnderline(
-                      child: DropdownButton<String>(
-                        key: Key('vault_file_dropdown_$paneNumber'),
-                        value: _vaultFiles.any((f) => f.path == pane.filePath)
-                            ? pane.filePath
-                            : (_vaultFiles.isNotEmpty ? _vaultFiles.first.path : null),
-                        isExpanded: true,
-                        dropdownColor: barBg,
-                        style: TextStyle(color: textColor, fontSize: 12, fontFamily: fontName),
-                        icon: Icon(
-                          isCupertino
-                              ? cupertino.CupertinoIcons.chevron_down
-                              : (isFluent ? fluent.FluentIcons.chevron_down : Icons.arrow_drop_down),
-                          size: isCupertino || isFluent ? 11 : 18,
-                          color: subtextColor,
-                        ),
-                        onChanged: (val) {
-                          if (val != null) _onSelectExtraPaneFile(extraIndex, val);
-                        },
-                        items: _vaultFiles.map((f) {
-                          return DropdownMenuItem<String>(
-                            value: f.path,
-                            child: Text(
-                              f.path,
-                              overflow: TextOverflow.ellipsis,
-                              maxLines: 1,
-                              style: TextStyle(color: textColor, fontSize: 12, fontFamily: fontName),
-                            ),
-                          );
-                        }).toList(),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              Flexible(
-                flex: 0,
-                child: Text(
-                  context.l10n.drmCompactLinePosition(displayLine, totalLinesStr),
-                  key: Key('drm_pane_line_label_$paneNumber'),
-                  overflow: TextOverflow.ellipsis,
-                  maxLines: 1,
-                  style: TextStyle(
-                    color: secondaryTextColor,
-                    fontSize: 11,
-                    fontFamily: monoFont,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              Semantics(
+        // Per-pane compact file selector bar (reflows cleanly on narrow / 2.0x text-scaled split panes)
+        LayoutBuilder(
+          builder: (hdrCtx, hdrConstraints) {
+            final availWidth = hdrConstraints.maxWidth.isFinite
+                ? hdrConstraints.maxWidth
+                : 240.0;
+            final compactHeader = availWidth < 180.0;
+            final horizPad = compactHeader ? 4.0 : 8.0;
+            final innerWidth = (availWidth - (horizPad * 2)).clamp(0.0, 4096.0);
+            final minInteractiveWidth = innerWidth < 48.0 ? innerWidth : 48.0;
+
+            Widget buildDropdown({double? maxWidth}) {
+              return Semantics(
                 button: true,
-                label: context.l10n.drmClosePaneTooltip,
-                child: Tooltip(
-                  message: context.l10n.drmClosePaneTooltip,
-                  child: InkWell(
-                    key: Key('btn_drm_close_pane_$paneNumber'),
-                    borderRadius: BorderRadius.circular(4),
-                    onTap: () => _removeSplitPaneAt(extraIndex),
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                      child: Center(
-                        widthFactor: 1.0,
-                        child: Icon(
-                          isCupertino
-                              ? cupertino.CupertinoIcons.xmark
-                              : (isFluent ? fluent.FluentIcons.chrome_close : Icons.close),
-                          size: 13,
-                          color: subtextColor,
-                        ),
+                label: context.l10n.vaultFileSelectorSemantic(pane.filePath),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minWidth: minInteractiveWidth,
+                    maxWidth: maxWidth ?? double.infinity,
+                    minHeight: 48,
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      key: Key('vault_file_dropdown_$paneNumber'),
+                      value: _vaultFiles.any((f) => f.path == pane.filePath)
+                          ? pane.filePath
+                          : (_vaultFiles.isNotEmpty ? _vaultFiles.first.path : null),
+                      isExpanded: true,
+                      dropdownColor: barBg,
+                      style: TextStyle(color: textColor, fontSize: 12, fontFamily: fontName),
+                      icon: Icon(
+                        isCupertino
+                            ? cupertino.CupertinoIcons.chevron_down
+                            : (isFluent ? fluent.FluentIcons.chevron_down : Icons.arrow_drop_down),
+                        size: isCupertino || isFluent ? 11 : 18,
+                        color: subtextColor,
+                      ),
+                      onChanged: (val) {
+                        if (val != null) _onSelectExtraPaneFile(extraIndex, val);
+                      },
+                      items: _vaultFiles.map((f) {
+                        return DropdownMenuItem<String>(
+                          value: f.path,
+                          child: Text(
+                            f.path,
+                            overflow: TextOverflow.ellipsis,
+                            maxLines: 1,
+                            style: TextStyle(color: textColor, fontSize: 12, fontFamily: fontName),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                ),
+              );
+            }
+
+            final lineLabelWidget = Text(
+              context.l10n.drmCompactLinePosition(displayLine, totalLinesStr),
+              key: Key('drm_pane_line_label_$paneNumber'),
+              overflow: TextOverflow.ellipsis,
+              maxLines: 1,
+              style: TextStyle(
+                color: secondaryTextColor,
+                fontSize: 11,
+                fontFamily: monoFont,
+              ),
+            );
+
+            final closeButtonWidget = Semantics(
+              button: true,
+              label: context.l10n.drmClosePaneTooltip,
+              child: Tooltip(
+                message: context.l10n.drmClosePaneTooltip,
+                child: InkWell(
+                  key: Key('btn_drm_close_pane_$paneNumber'),
+                  borderRadius: BorderRadius.circular(4),
+                  onTap: () => _removeSplitPaneAt(extraIndex),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minWidth: minInteractiveWidth,
+                      minHeight: 48,
+                    ),
+                    child: Center(
+                      widthFactor: 1.0,
+                      child: Icon(
+                        isCupertino
+                            ? cupertino.CupertinoIcons.xmark
+                            : (isFluent ? fluent.FluentIcons.chrome_close : Icons.close),
+                        size: 13,
+                        color: subtextColor,
                       ),
                     ),
                   ),
                 ),
               ),
-            ],
-          ),
+            );
+
+            return Container(
+              padding: EdgeInsets.symmetric(horizontal: horizPad, vertical: 4),
+              decoration: BoxDecoration(
+                color: barBg,
+                border: Border(
+                  bottom: BorderSide(
+                    color: isActive ? primaryColor.withAlpha(180) : borderColor,
+                    width: isActive ? 1.5 : 1.0,
+                  ),
+                ),
+              ),
+              child: compactHeader
+                  ? Wrap(
+                      spacing: 4,
+                      runSpacing: 2,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        buildDropdown(maxWidth: innerWidth),
+                        ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: innerWidth),
+                          child: lineLabelWidget,
+                        ),
+                        closeButtonWidget,
+                      ],
+                    )
+                  : Row(
+                      children: [
+                        if (availWidth >= 220) ...[
+                          Icon(
+                            isCupertino
+                                ? cupertino.CupertinoIcons.doc_text
+                                : (isFluent ? fluent.FluentIcons.code : Icons.description_outlined),
+                            size: 14,
+                            color: isActive ? primaryColor : subtextColor,
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                        Expanded(
+                          flex: 3,
+                          child: buildDropdown(),
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          flex: 1,
+                          child: lineLabelWidget,
+                        ),
+                        const SizedBox(width: 4),
+                        closeButtonWidget,
+                      ],
+                    ),
+            );
+          },
         ),
 
         // Split pane DRM canvas area
@@ -2155,89 +2303,98 @@ class _SecureCodeViewState extends State<SecureCodeView> {
           final maxBarWidth = barConstraints.maxWidth.isFinite
               ? barConstraints.maxWidth
               : MediaQuery.sizeOf(barCtx).width;
-          final maxFileLabelWidth = (maxBarWidth * 0.35).clamp(72.0, 260.0);
+          final maxFileLabelWidth =
+              (maxBarWidth - 52.0).clamp(24.0, (maxBarWidth * 0.45).clamp(72.0, 260.0));
           return Wrap(
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
             spacing: 12,
             runSpacing: 6,
             children: [
-              ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: maxBarWidth),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      isCupertino
-                          ? cupertino.CupertinoIcons.doc_text
-                          : (isFluent ? fluent.FluentIcons.code : Icons.source),
-                      size: isFluent ? 16 : 18,
-                      color: primaryColor,
-                    ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        context.l10n.sourceVaultLabel,
-                        overflow: TextOverflow.ellipsis,
-                        maxLines: 1,
-                        style: TextStyle(
-                          color: textColor,
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
-                          fontFamily: fontName,
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: maxBarWidth),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          isCupertino
+                              ? cupertino.CupertinoIcons.doc_text
+                              : (isFluent ? fluent.FluentIcons.code : Icons.source),
+                          size: isFluent ? 16 : 18,
+                          color: primaryColor,
                         ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Flexible(
-                      child: Semantics(
-                        button: true,
-                        label: context.l10n.vaultFileSelectorSemantic(selectedValue ?? _selectedFilePath),
-                        child: Container(
-                          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: pillBg,
-                            borderRadius: borderRadius,
-                            border: Border.all(color: isCupertino ? borderColor.withAlpha(150) : borderColor),
-                          ),
-                          child: DropdownButtonHideUnderline(
-                            child: DropdownButton<String>(
-                              key: const Key('vault_file_dropdown'),
-                              value: selectedValue,
-                              dropdownColor: barBg,
-                              style: TextStyle(color: textColor, fontSize: 13, fontFamily: fontName),
-                              icon: Icon(
-                                isCupertino
-                                    ? cupertino.CupertinoIcons.chevron_down
-                                    : (isFluent ? fluent.FluentIcons.chevron_down : Icons.arrow_drop_down),
-                                size: isCupertino ? 12 : (isFluent ? 12 : 24),
-                                color: subtextColor,
-                              ),
-                              onChanged: (val) {
-                                if (val != null) _onSelectFile(val);
-                              },
-                              items: _vaultFiles.map((f) {
-                                return DropdownMenuItem<String>(
-                                  value: f.path,
-                                  child: ConstrainedBox(
-                                    constraints: BoxConstraints(maxWidth: maxFileLabelWidth),
-                                    child: Text(
-                                      f.path,
-                                      overflow: TextOverflow.ellipsis,
-                                      maxLines: 1,
-                                      style: TextStyle(color: textColor, fontSize: 13, fontFamily: fontName),
-                                    ),
-                                  ),
-                                );
-                              }).toList(),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            context.l10n.sourceVaultLabel,
+                            overflow: TextOverflow.ellipsis,
+                            maxLines: 1,
+                            style: TextStyle(
+                              color: textColor,
+                              fontSize: 13,
+                              fontWeight: FontWeight.bold,
+                              fontFamily: fontName,
                             ),
                           ),
                         ),
+                      ],
+                    ),
+                  ),
+                  Semantics(
+                    button: true,
+                    label: context.l10n.vaultFileSelectorSemantic(selectedValue ?? _selectedFilePath),
+                    child: Container(
+                      constraints: BoxConstraints(
+                        minWidth: maxBarWidth < 48 ? maxBarWidth : 48,
+                        maxWidth: maxBarWidth,
+                        minHeight: 48,
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: pillBg,
+                        borderRadius: borderRadius,
+                        border: Border.all(color: isCupertino ? borderColor.withAlpha(150) : borderColor),
+                      ),
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String>(
+                          key: const Key('vault_file_dropdown'),
+                          value: selectedValue,
+                          dropdownColor: barBg,
+                          style: TextStyle(color: textColor, fontSize: 13, fontFamily: fontName),
+                          icon: Icon(
+                            isCupertino
+                                ? cupertino.CupertinoIcons.chevron_down
+                                : (isFluent ? fluent.FluentIcons.chevron_down : Icons.arrow_drop_down),
+                            size: isCupertino ? 12 : (isFluent ? 12 : 24),
+                            color: subtextColor,
+                          ),
+                          onChanged: (val) {
+                            if (val != null) _onSelectFile(val);
+                          },
+                          items: _vaultFiles.map((f) {
+                            return DropdownMenuItem<String>(
+                              value: f.path,
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(maxWidth: maxFileLabelWidth),
+                                child: Text(
+                                  f.path,
+                                  overflow: TextOverflow.ellipsis,
+                                  maxLines: 1,
+                                  style: TextStyle(color: textColor, fontSize: 13, fontFamily: fontName),
+                                ),
+                              ),
+                            );
+                          }).toList(),
+                        ),
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
               _buildZoomAndSplitControls(
                 pillBg: pillBg,

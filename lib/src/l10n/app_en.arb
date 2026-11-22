@@ -254,7 +254,7 @@
   "passphraseStrengthFair": "Fair Protection",
   "passphraseStrengthGood": "Good Protection",
   "passphraseStrengthStrong": "Strong Zero-Knowledge Vault",
-  "zeroKnowledgeNotice": "Zero-Knowledge Notice: If lost, your vault passphrase cannot be recovered by anyone.",
+  "zeroKnowledgeNotice": "Zero-Knowledge Scope: File contents are encrypted locally; S3 bucket names, object keys/paths (filenames), tenant ID, timestamps, and sizes remain visible to the gateway (avoid sensitive PII/PHI in filenames). If lost, your vault passphrase cannot be recovered by anyone.",
   "startingLocalServerSemantic": "Starting local S3nomi server and setting up user in progress",
   "startLocalServerSemantic": "Start Local S3nomi Server, setup user and vault, and prepopulate form",
   "startingLocalServerButton": "Setting Up User & Starting Server...",
@@ -639,6 +639,7 @@
   "closeDialogTooltip": "Close dialog",
   "objectKeyNameSemantic": "S3 object key name input",
   "objectKeyNameLabel": "S3 Object Key Name",
+  "objectKeyMetadataWarningHelper": "Object keys/paths (filenames) and bucket names are visible in cleartext to the S3 gateway — avoid sensitive PII/PHI in filenames.",
   "payloadDataSemantic": "Payload data and text input",
   "payloadDataLabel": "Payload Data / Text",
   "clearExternalPayloadTooltip": "Clear loaded payload and edit text",
@@ -1751,5 +1752,80 @@
   "passphrasesMismatchBadge": "Passphrases Do Not Match",
   "confirmPassphrasePendingBadge": "Confirmation Required",
   "confirmAndInitializeVaultButton": "Confirm & Initialize Vault",
-  "confirmAndInitializeVaultSemantic": "Confirm passphrase and initialize zero-knowledge vault"
+  "confirmAndInitializeVaultSemantic": "Confirm passphrase and initialize zero-knowledge vault",
+  "drmViewportSemanticSummary": "DRM-protected pixel viewport for {filePath}, line {currentLine} of {totalLines}. Verbatim source text is intentionally excluded from screen readers by anti-exfiltration policy; use arrow, Page Up, Page Down, Home, and End keys to scroll.",
+  "@drmViewportSemanticSummary": {
+    "placeholders": {
+      "filePath": {
+        "type": "String"
+      },
+      "currentLine": {
+        "type": "int"
+      },
+      "totalLines": {
+        "type": "String"
+      }
+    }
+  },
+  "drmZoomChangedAnnouncement": "Code viewport zoom {percent}%",
+  "@drmZoomChangedAnnouncement": {
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "drmSplitPaneOpenedAnnouncement": "Opened split pane {paneCount} viewing {filePath}",
+  "@drmSplitPaneOpenedAnnouncement": {
+    "placeholders": {
+      "paneCount": {
+        "type": "int"
+      },
+      "filePath": {
+        "type": "String"
+      }
+    }
+  },
+  "drmSplitPaneClosedAnnouncement": "Closed split pane ({paneCount} active)",
+  "@drmSplitPaneClosedAnnouncement": {
+    "placeholders": {
+      "paneCount": {
+        "type": "int"
+      }
+    }
+  },
+  "drmSplitWidthsEqualizedAnnouncement": "Equalized split pane widths",
+  "drmActivePaneSwitchedAnnouncement": "Active pane {paneNumber}: {filePath}",
+  "@drmActivePaneSwitchedAnnouncement": {
+    "placeholders": {
+      "paneNumber": {
+        "type": "int"
+      },
+      "filePath": {
+        "type": "String"
+      }
+    }
+  },
+  "drmJumpedToLineAnnouncement": "Line {currentLine} of {totalLines}",
+  "@drmJumpedToLineAnnouncement": {
+    "placeholders": {
+      "currentLine": {
+        "type": "int"
+      },
+      "totalLines": {
+        "type": "String"
+      }
+    }
+  },
+  "drmSplitDividerSemantic": "Resize split panes {leftPane} and {rightPane} (double-tap to equalize)",
+  "@drmSplitDividerSemantic": {
+    "placeholders": {
+      "leftPane": {
+        "type": "int"
+      },
+      "rightPane": {
+        "type": "int"
+      }
+    }
+  }
 }

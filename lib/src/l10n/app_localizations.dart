@@ -559,7 +559,7 @@ abstract class AppLocalizations {
   /// No description provided for @zeroKnowledgeNotice.
   ///
   /// In en, this message translates to:
-  /// **'Zero-Knowledge Notice: If lost, your vault passphrase cannot be recovered by anyone.'**
+  /// **'Zero-Knowledge Scope: File contents are encrypted locally; S3 bucket names, object keys/paths (filenames), tenant ID, timestamps, and sizes remain visible to the gateway (avoid sensitive PII/PHI in filenames). If lost, your vault passphrase cannot be recovered by anyone.'**
   String get zeroKnowledgeNotice;
 
   /// No description provided for @startingLocalServerSemantic.
@@ -1117,6 +1117,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'S3 Object Key Name'**
   String get objectKeyNameLabel;
+
+  /// No description provided for @objectKeyMetadataWarningHelper.
+  ///
+  /// In en, this message translates to:
+  /// **'Object keys/paths (filenames) and bucket names are visible in cleartext to the S3 gateway — avoid sensitive PII/PHI in filenames.'**
+  String get objectKeyMetadataWarningHelper;
 
   /// No description provided for @payloadDataSemantic.
   ///
@@ -2728,6 +2734,58 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Confirm passphrase and initialize zero-knowledge vault'**
   String get confirmAndInitializeVaultSemantic;
+
+  /// No description provided for @drmViewportSemanticSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'DRM-protected pixel viewport for {filePath}, line {currentLine} of {totalLines}. Verbatim source text is intentionally excluded from screen readers by anti-exfiltration policy; use arrow, Page Up, Page Down, Home, and End keys to scroll.'**
+  String drmViewportSemanticSummary(
+    String filePath,
+    int currentLine,
+    String totalLines,
+  );
+
+  /// No description provided for @drmZoomChangedAnnouncement.
+  ///
+  /// In en, this message translates to:
+  /// **'Code viewport zoom {percent}%'**
+  String drmZoomChangedAnnouncement(int percent);
+
+  /// No description provided for @drmSplitPaneOpenedAnnouncement.
+  ///
+  /// In en, this message translates to:
+  /// **'Opened split pane {paneCount} viewing {filePath}'**
+  String drmSplitPaneOpenedAnnouncement(int paneCount, String filePath);
+
+  /// No description provided for @drmSplitPaneClosedAnnouncement.
+  ///
+  /// In en, this message translates to:
+  /// **'Closed split pane ({paneCount} active)'**
+  String drmSplitPaneClosedAnnouncement(int paneCount);
+
+  /// No description provided for @drmSplitWidthsEqualizedAnnouncement.
+  ///
+  /// In en, this message translates to:
+  /// **'Equalized split pane widths'**
+  String get drmSplitWidthsEqualizedAnnouncement;
+
+  /// No description provided for @drmActivePaneSwitchedAnnouncement.
+  ///
+  /// In en, this message translates to:
+  /// **'Active pane {paneNumber}: {filePath}'**
+  String drmActivePaneSwitchedAnnouncement(int paneNumber, String filePath);
+
+  /// No description provided for @drmJumpedToLineAnnouncement.
+  ///
+  /// In en, this message translates to:
+  /// **'Line {currentLine} of {totalLines}'**
+  String drmJumpedToLineAnnouncement(int currentLine, String totalLines);
+
+  /// No description provided for @drmSplitDividerSemantic.
+  ///
+  /// In en, this message translates to:
+  /// **'Resize split panes {leftPane} and {rightPane} (double-tap to equalize)'**
+  String drmSplitDividerSemantic(int leftPane, int rightPane);
 }
 
 class _AppLocalizationsDelegate

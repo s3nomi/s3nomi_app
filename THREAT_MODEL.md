@@ -2,7 +2,7 @@
 
 **System:** S3nomi Client Application (`s3nomi_app`)  
 **Methodology:** STRIDE (Spoofing, Tampering, Repudiation, Information Disclosure, Denial of Service, Elevation of Privilege) & DREAD Risk Scoring  
-**Date:** October 2026  
+**Date:** November 2026  
 
 ---
 
@@ -11,27 +11,28 @@
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │ Trust Zone 0: User Local Environment (Highest Trust)        │
-│  ├─ User Master Passphrase & Secrets                        │
-│  ├─ Rust Domain Engine (Native Heap / WASM Linear Memory)   │
-│  └─ Flutter UI Presentation Layer                           │
+│  ├─ User Master Passphrase & Derived 256-Bit Vault Key      │
+│  ├─ Rust Domain Engine (Native Heap / 256 MiB WASM Memory)  │
+│  └─ Flutter UI Presentation Layer & Opt-In OS Keychain      │
 └──────────────────────────────┬──────────────────────────────┘
                                │ FFI Boundary (RustAutoOpaque)
                                ▼
 ┌─────────────────────────────────────────────────────────────┐
 │ Trust Zone 1: Local / Network Transport Boundary            │
-│  └─ TLS / HTTP SigV4 Channel                                │
+│  └─ HTTPS (or Loopback HTTP) AWS SigV4 Channel (No 3xx)     │
 └──────────────────────────────┬──────────────────────────────┘
                                │ Network Boundary
                                ▼
 ┌─────────────────────────────────────────────────────────────┐
-│ Trust Zone 2: S3nomi Gateway (Untrusted Storage Host)       │
-│  └─ Zero-Knowledge Ingestion, Spooling Cache, Catalog DB    │
+│ Trust Zone 2: S3nomi Gateway (Untrusted Payload Host)       │
+│  ├─ Ciphertext Ingestion, Spooling Cache & Quota Enforcer   │
+│  └─ Cleartext S3 Catalog (tenant_id, bucket, key, size, ts) │
 └──────────────────────────────┬──────────────────────────────┘
                                │ P2P Libp2p Boundary
                                ▼
 ┌─────────────────────────────────────────────────────────────┐
 │ Trust Zone 3: Autonomi P2P Swarm (Decentralized Public Mesh)│
-│  └─ Content-Addressed Chunk Blocks (Public Distributed XOR) │
+│  └─ Content-Addressed Encrypted Chunk Blocks (XOR Mesh)     │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -40,50 +41,55 @@
 ## 2. STRIDE Threat Analysis
 
 ### 1. Spoofing
-- **Threat S1:** Attacker impersonates the S3nomi gateway using DNS spoofing or local port hijacking.
-  - **Mitigation:** TLS certificate verification in `HttpClient` / HTTPS enforcement for remote endpoints; Prometheus spool capacity verification in `parse_metrics_response()`.
-  - **DREAD Score:** 5.2 (Low/Medium).
+- **Threat S1:** Attacker impersonates the S3nomi gateway, downgrades transport to cleartext HTTP, or redirects S3 requests to internal/metadata hosts.
+  - **Mitigation:** `ensure_endpoint_secure_transport()` enforces `https://` for all non-loopback endpoints before any socket, SigV4 header, or Argon2id derivation runs; `reqwest::redirect::Policy::none()` and WASM `validate_xhr_response_url()` block all HTTP `3xx` redirects; `resolve_and_verify_gateway_tenant()` + CSPRNG-salted `.s3nomi-vault-canary.v3` (`tenant_tag` + `key_tag`) detect gateway tenant mismatches.
+  - **DREAD Score:** 3.4 (Low).
 
 ### 2. Tampering
 - **Threat T1:** Attacker modifies, reorders, or truncates stored ciphertext chunks in transit or on Autonomi nodes, or mutates envelope header metadata.
   - **Mitigation:** ChaCha20-Poly1305 v3 STREAM framing authenticates every 8 MiB segment with a 128-bit Poly1305 MAC tag bound to the 37-byte AAD `header_32B || chunk_index_BE_4B || [is_final]`, and Web `Range` downloads enforce `If-Match: "<etag>"` (`412 Precondition Failed` on mid-download overwrite). Any header bit flip, chunk swap, truncation before `is_final == 1`, or trailing data causes immediate decryption failure before committing `.part` files.
   - **DREAD Score:** 1.8 (Mitigated / Very Low).
-- **Threat T2:** Path traversal or concurrent file clobbering in file downloads (`../../etc/passwd`).
-  - **Mitigation:** `download_object_to_path()` rejects `..` segments, null bytes (`\0`), and symlinks (`O_NOFOLLOW`), streams decrypted frames into a sibling `.part` file, calls `sync_all()`, and commits on the same filesystem via `std::fs::hard_link` + `remove_file` when `overwrite == false` (never clobbering concurrent files). `download_object_to_downloads_folder()` extracts safe basenames.
+- **Threat T2:** Path traversal, symlink race, or concurrent file clobbering in file downloads (`../../etc/passwd`).
+  - **Mitigation:** `download_object_to_path()` walks every path component via `symlink_metadata`, opens sibling `.s3nomi.part` files with `0600` + `create_new` + `O_NOFOLLOW`, calls `sync_all()`, and commits via `std::fs::hard_link` (with `RENAME_NOREPLACE` / `RENAME_EXCL` / `O_CREAT|O_EXCL|O_NOFOLLOW` cross-filesystem fallbacks) when `overwrite == false` or atomic `rename` when `overwrite == true`.
   - **DREAD Score:** 1.4 (Mitigated).
 
 ### 3. Repudiation
 - **Threat R1:** Gateway operator falsely denies receiving or storing an object.
-  - **Mitigation:** Decentralized coordinate headers (`x-amz-meta-datamap`, `x-amz-meta-batch-offset`, `x-amz-meta-file-length`) provide Autonomi transaction block references verifying chunk publication.
+  - **Mitigation:** Decentralized coordinate headers (`x-amz-meta-datamap`, `x-amz-meta-batch-offset`, `x-amz-meta-file-length`) and `/_s3nomi/manifest/{bucket}?versions=true` provide Autonomi transaction references verifying chunk publication.
   - **DREAD Score:** 3.0 (Low).
 
 ### 4. Information Disclosure
-- **Threat I1:** Plaintext data leak to gateway or P2P storage nodes.
-  - **Mitigation:** Shannon entropy enforcement ($H \ge 7.9$) blocks unencrypted payloads prior to transmission. ChaCha20-Poly1305 AEAD ensures zero-knowledge privacy.
+- **Threat I1:** Plaintext object payload leak to gateway or P2P storage nodes.
+  - **Mitigation:** Server-identical Shannon entropy & structural MIME inspection (`s3nomi_inspection`, $H \ge 7.9$ for $\ge 8\text{ KiB}$) and mandatory v3 ChaCha20-Poly1305 STREAM AEAD ensure object payload contents are always encrypted on the client before transmission.
   - **DREAD Score:** 1.8 (Mitigated).
-- **Threat I2:** Sensitive credentials (secret key, passphrase) exposed in crash reports or memory dumps.
-  - **Mitigation:** Sensitive fields in `ConnectionConfig` are redacted (`***REDACTED***`) via custom `Debug` implementation. In-memory keys are zeroized on drop (`zeroize::Zeroize`).
+- **Threat I2:** Sensitive credentials (secret key, passphrase, derived vault key) exposed in logs, browser storage, or memory dumps.
+  - **Mitigation:** Sensitive fields in `ConnectionConfig` and `LocalServerInfo` are redacted (`***REDACTED***`) in `Debug`; keys and buffers implement `zeroize::Zeroize` + explicit `lock_vault()` / `forget_credentials()`; Web `localStorage` never stores secrets (native OS Keychain persistence is strictly opt-in and never stores the cleartext passphrase).
   - **DREAD Score:** 2.2 (Low).
 - **Threat I3:** Cross-tenant dictionary precomputation and two-time pad key/nonce reuse attacks.
   - **Mitigation:** Vault master keys are stretched via Argon2id v0x13 (`m = 64 MiB, t = 3, p = 1` across Native and WASM) salted with a domain-separated per-tenant salt (`blake3::derive_key("s3nomi-v3-argon2id-tenant-salt", tenant_id.trim())[..16]`; blank tenants rejected), defeating global rainbow tables. Each object generates a fresh 16B CSPRNG salt (`b"s3nomi-v3-envelope-subkey:"` keyed BLAKE3 PRF) and 8B CSPRNG STREAM base nonce combined with `(chunk_index << 1) | is_final`.
   - **DREAD Score:** 1.3 (Mitigated).
+- **Threat I4:** Cleartext S3 metadata disclosure (`bucket`, `key`/filename, `tenant_id`, upload timestamps, and exact framed wire sizes `plaintext_len + 48`) to the S3nomi gateway operator.
+  - **Mitigation & Residual Scope:** Standard S3 REST routing requires cleartext bucket names, object keys/paths, `tenant_id`, and content lengths over the HTTPS channel to Trust Zone 2 (`S3nomi Gateway`). `ConnectionView`, `UploadDialog`, and legal/security docs explicitly warn users never to place sensitive PII, ePHI, or confidential identifiers in bucket names, folder prefixes, or filenames, and to use opaque identifiers when metadata confidentiality is required.
+  - **DREAD Score:** 4.6 (Accepted Protocol Boundary / User-Guided Mitigation).
 
 ### 5. Denial of Service (DoS)
 - **Threat D1:** Malicious input or concurrent large transfers allocate excessive heap memory leading to OOM crash.
-  - **Mitigation:** File uploads (`<= ~80 GiB` / 10,000 parts) and downloads stream in bounded `8 MiB` (`1 << 23`) v3 AEAD frames via S3 Multipart Upload (`AbortMultipartUpload` RAII guard on failure/cancel) and HTTP `Range` / streaming `GET` readers (`FileSystemWritableFileStream` on Chromium or `1 GiB`-capped multi-part `Blob` fallback on Safari/Firefox); in-memory studio `S3nomiPayload` buffers enforce a `64 MiB` cap (`MAX_PAYLOAD_BUFFER_BYTES`).
+  - **Mitigation:** File uploads (`<= ~80 GiB` / `10,000` parts) and downloads stream in bounded `8 MiB` (`1 << 23`) v3 AEAD frames via S3 Multipart Upload (`AbortMultipartUpload` RAII guard on failure/cancel) and HTTP `Range` / streaming `GET` readers (`FileSystemWritableFileStream` on Chromium or `1 GiB`-capped multi-part `Blob` fallback on Safari/Firefox); in-memory studio `S3nomiPayload` buffers cap at `64 MiB` (`MAX_PAYLOAD_BUFFER_BYTES`), and shared WebAssembly linear memory caps at `256 MiB` (`4096` pages).
   - **DREAD Score:** 2.0 (Low).
 - **Threat D2:** Network timeout or unreachable gateway freezes UI thread.
-  - **Mitigation:** Bounded network timeouts (`10s` connect, `30s` control plane, `5s` metrics, and `300s+` size-scaled transfer timeouts with `25ms` cancellable sleep slices); global Flutter error boundaries catch unhandled exceptions without crashing the shell.
+  - **Mitigation:** Bounded network timeouts (`10s` connect, `30s` control plane, `5s` metrics, and `300s+` size-scaled transfer timeouts with `25ms` cancellable sleep slices); off-UI-thread Argon2id warm-up (`warm_vault_key()`) and background worker pools keep UI rendering responsive.
   - **DREAD Score:** 2.0 (Low).
 
 ### 6. Elevation of Privilege
 - **Threat E1:** Buffer overflow across Dart/Rust FFI boundary.
-  - **Mitigation:** Rust memory safety prevents buffer overflows; `flutter_rust_bridge` auto-generates type-safe C-ABI marshalling with `RustAutoOpaque` heap-pinned pointers.
+  - **Mitigation:** Rust memory safety prevents buffer overflows; `flutter_rust_bridge` auto-generates type-safe marshalling with `RustAutoOpaque` heap-pinned pointers.
   - **DREAD Score:** 1.2 (Mitigated).
 
 ---
 
-## 3. Residual Risk & Recommendations
+## 3. Residual Risks & Operational Recommendations
 
-1. **Host Endpoint Encryption:** For remote deployments, always use `https://` with valid certificates to prevent cleartext network eavesdropping.
-2. **Passphrase Strength:** Users should select passphrases with $\ge 12$ characters (rated `Good` or `Strong` by `evaluate_passphrase_strength`).
+1. **Cleartext S3 Metadata Hygiene:** Because S3 bucket names, object keys/folder paths, `tenant_id`, timestamps, and exact framed sizes (`plaintext_len + 48` for single-chunk objects) are visible to the S3nomi gateway in cleartext, never place patient names, ePHI, SSNs, or secret project codenames inside filenames or bucket names.
+2. **Remote TLS Certificate Hygiene:** All non-loopback gateways are enforced over `https://`; operators should deploy valid CA-signed TLS certificates (and hardened CORS headers from `deploy/nginx/s3nomi.conf` or `deploy/caddy/Caddyfile` for Web clients).
+3. **Passphrase Entropy & Backup:** Select unique passphrases with $\ge 12$ characters mixing character classes (rated `Good` or `Strong` by `evaluate_passphrase_strength`) and back them up securely offline.
+4. **Client-Side DRM Trust Boundary:** `SecureCodeView` blocks DOM/accessibility-tree text scraping (`ExcludeSemantics`), but client-side code executing on untrusted user hardware cannot prevent host-level memory inspection or reverse engineering (`TODO.md` Items 28.3 & 29.10).

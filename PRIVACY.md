@@ -1,37 +1,45 @@
 # Privacy Policy & Data Sovereignty Statement
 
 **Product:** S3nomi Client Application (`s3nomi_app`)  
-**Effective Date:** October 2026  
+**Effective Date:** November 2026  
 
 ---
 
-## 1. Zero-Telemetry & Zero-Tracking Guarantee
+## 1. Zero-Telemetry Guarantee & Local Device Persistence Scope
 
-`s3nomi_app` is built from first principles to guarantee sovereign privacy:
+`s3nomi_app` is built from first principles to preserve user sovereignty:
 
-1. **No Analytics or Telemetry:** The application contains **zero analytics SDKs, advertising trackers, device fingerprinting, or diagnostic beacons**.
-2. **No Data Collection:** We do not collect, log, store, sell, or share personal data, IP addresses, vault contents, or metadata.
-3. **Local-Only Execution:** All business logic, encryption, entropy validation, layout preferences, and credentials operate strictly locally in the user's process space on their machine.
+1. **No Analytics or Telemetry:** The application contains **zero analytics SDKs, advertising trackers, device fingerprinting, or third-party diagnostic beacons**.
+2. **No Developer Data Collection:** The `s3nomi_app` developers do not operate a central telemetry backend and do not collect, log, store, sell, or share your personal data, IP addresses, credentials, vault contents, or S3 metadata.
+3. **Local-Only Execution & Transparent Local Storage (`AppPersistenceService`):**
+   - **Non-Sensitive Preferences:** To preserve workspace state across restarts, `s3nomi_app` stores validated non-sensitive profile and appearance settings (`endpoint`, `tenant`, `bucket`, `design_system`, `theme_mode`, `color_preset`, `screen_layout_pref`, and `fast_mode`) locally on your device via platform `SharedPreferences` (`NSUserDefaults` on macOS/iOS declared under `CA92.1`, `SharedPreferences` on Android, local config files on Linux/Windows, and `window.localStorage` on Web).
+   - **Opt-In Native OS Keychain Storage:** S3 Access/Secret keys and an optional `(endpoint, tenant)`-bound 256-bit derived vault key (**never** your cleartext passphrase) are persisted **only if you explicitly enable the Remember toggles** on supported native OS keychains (Apple `Security.framework` Keychain on macOS/iOS, hardware-backed `AndroidKeyStore` AES-256-GCM on Android, `libsecret` Secret Service on Linux, and Win32 `Credential Locker` on Windows). Secrets are **never** written to browser `localStorage` on Web and can be wiped immediately at any time via **Lock Vault** or **Forget Credentials**.
 
 ---
 
-## 2. Zero-Knowledge Cryptography & Personal Data
+## 2. Zero-Knowledge Payload Cryptography & Cleartext S3 Metadata Scope
 
-### Client-Side Encryption
-Before any payload leaves your local device to be transmitted to an S3nomi gateway or the Autonomi network:
-- It is encrypted in-place using ChaCha20-Poly1305 with a 256-bit master key derived locally from your passphrase via Argon2id v0x13 (`m=4096 KiB, t=2, p=1`) and a per-payload keyed BLAKE3 subkey.
-- Pre-flight Shannon entropy ($H \ge 7.9$ bits/byte) and MIME magic-byte inspection (`s3nomi_inspection`) prevent accidental plaintext uploads.
-- The cloud gateway and Autonomi P2P nodes only ever receive pseudo-random ciphertext and content-addressed hashes.
+### Client-Side Payload Encryption (v3 STREAM AEAD)
+Before any object payload leaves your device for an S3nomi gateway or the Autonomi network:
+- **Two-Stage Per-Tenant Key Derivation:** Your passphrase is stretched locally into a 256-bit master key using **Argon2id v0x13** (`m = 65,536 KiB` / `64 MiB`, `t = 3`, `p = 1` identically on Native and Web/WASM) salted with a deterministic domain-separated 16-byte per-tenant salt (`blake3::derive_key("s3nomi-v3-argon2id-tenant-salt", tenant_id.trim())[..16]`). Each object derives a unique 256-bit subkey via keyed **BLAKE3** PRF (`b"s3nomi-v3-envelope-subkey:" || 0x01 || chunk_shift || salt_16B`).
+- **Authenticated v3 `S3N\x03` STREAM Encryption:** Object contents are encrypted in bounded `8 MiB` segments using IETF **ChaCha20-Poly1305** with a 32-byte `EnvelopeHeaderV3` (`b"S3N\x03"`) and per-chunk anti-truncation AAD (`header_32B || chunk_index_BE_4B || [is_final]`).
+- **Pre-Flight Inspection:** Server-identical Shannon entropy ($H \ge 7.9$ bits/byte for payloads $\ge 8\text{ KiB}$) and MIME magic-byte inspection (`s3nomi_inspection`) prevent accidental plaintext payload uploads.
 
-### GDPR & CCPA Compliance
-- **Article 5(1)(f) (Integrity and Confidentiality):** All data is protected against unauthorized processing via authenticated AEAD cryptography.
-- **Article 17 (Right to Erasure / "Right to be Forgotten"):** In content-addressed decentralized storage networks where immutable block caches may persist across P2P nodes, privacy standards recognize **Cryptographic Erasure**. Because payloads are encrypted with unique client keys, destroying the local key material permanently destroys the capability to decrypt the ciphertext, rendering it legally and mathematically irreversibly anonymous.
-- **Article 25 (Data Protection by Design and by Default):** Privacy is enforced by technical architecture rather than policy promises.
+### Cleartext S3 Metadata Scope (Important Privacy Boundary)
+While **object payload contents** are zero-knowledge encrypted on your device, standard S3 protocol headers and catalog fields transmitted to your configured S3nomi gateway are **not encrypted**:
+- **Visible to Your Configured S3nomi Gateway:** Your IP address (at transport level), `tenant_id`, AWS Access Key ID, **S3 bucket names**, **full object keys and virtual folder paths (filenames)**, upload/modification timestamps, exact framed ciphertext byte lengths (`plaintext_len + 48` for single-chunk $\le 8\text{ MiB}$ objects), and Autonomi DataMap coordinates (`x-amz-meta-datamap`, `x-amz-meta-batch-offset`, `x-amz-meta-file-length`).
+- **Visible on the Public Autonomi P2P Swarm:** Only content-addressed encrypted chunk ciphertexts; S3 bucket names, S3 object keys, and `tenant_id` are held in the S3nomi gateway catalog unless embedded inside an unencrypted filename by the user.
+- **User Guidance:** **Do not include personal data, patient names, ePHI, or confidential identifiers inside S3 bucket names, folder paths, or filenames.**
+
+### GDPR & CCPA Technical Alignment
+- **GDPR Article 5(1)(f) (Integrity and Confidentiality):** Object payload contents are protected via authenticated ChaCha20-Poly1305 v3 AEAD and TLS (`https://`) transport for remote gateways. Operators must avoid placing personal data in cleartext S3 object keys/bucket names and maintain appropriate data-processing terms with their chosen gateway operator.
+- **GDPR Article 17 (Right to Erasure / Cryptographic Erasure):** For encrypted payloads committed to content-addressed decentralized P2P nodes where immutable ciphertext chunks may persist beyond gateway catalog deletion, destroying the client-held key material renders the encrypted payload mathematically unrecoverable ($2^{256}$ symmetric key space). To erase cleartext S3 catalog metadata (`bucket`, `key`, timestamps) on the gateway itself, delete the objects/buckets via S3 `DeleteObject` / bucket deletion on your S3nomi gateway.
+- **GDPR Article 25 (Data Protection by Design and by Default) & CCPA / CPRA:** Zero telemetry, zero third-party data sharing or sale, local-only cryptographic key derivation, and opt-in-only native keychain storage.
 
 ---
 
 ## 3. Network Communications
 
 The only network requests initiated by `s3nomi_app` are:
-1. **To User-Configured Gateways:** Direct requests to the S3nomi gateway endpoint explicitly specified by the user (e.g. `http://127.0.0.1:8080/metrics` or custom user-provided endpoint).
-2. **No Secondary Traffic:** No third-party network pings, telemetry, or external font/CDN downloads are performed.
+1. **Directly to Your Configured S3nomi Gateway:** SigV4-authenticated S3 REST operations (`ListBuckets`, `ListObjectsV2`, `PutObject`, `GetObject`, `HeadObject`, `DeleteObject`, S3 Multipart Upload, and `GET /_s3nomi/manifest/{bucket}?versions=true`) plus optional `GET /metrics` telemetry against the exact endpoint configured by the user. Remote gateways strictly require `https://` (`ensure_endpoint_secure_transport`); cleartext `http://` is permitted exclusively on local loopback (`127.0.0.1`, `[::1]`, `localhost`), and HTTP `3xx` redirects are disabled.
+2. **No Secondary Traffic:** Zero third-party network pings, analytics beacons, crash-upload endpoints, or external font/CDN downloads are performed.

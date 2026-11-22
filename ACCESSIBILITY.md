@@ -1,46 +1,60 @@
-# Accessibility Conformance Report (VPAT / WCAG 2.1 AA & AAA)
+# Accessibility Conformance Report (VPAT / WCAG 2.1 AA & Selected AAA)
 
 **Product:** S3nomi Client Application (`s3nomi_app`)  
-**Standard:** Web Content Accessibility Guidelines (WCAG) 2.1 Level AA and Level AAA  
+**Standard:** Web Content Accessibility Guidelines (WCAG) 2.1 Level AA and Selected Level AAA Criteria  
 **Evaluation Target:** Cross-Platform Desktop (Linux, macOS, Windows), Web, and Mobile (Android, iOS)  
-**Date of Report:** October 2026  
+**Date of Report:** November 2026  
 
 ---
 
-## 1. Executive Summary & Mission Statement
+## 1. Executive Summary & Scope Qualification
 
-Accessibility is a non-negotiable core pillar of `s3nomi_app`. Security, cryptographic privacy, decentralization, and zero-knowledge cloud storage must be accessible to every person, including individuals relying on screen readers (Orca, NVDA, JAWS, VoiceOver, TalkBack), keyboard-only navigation, high-contrast display modes, or high font magnification.
-
-`s3nomi_app` has been engineered and validated from the ground up to satisfy **WCAG 2.1 Level AA** and key **Level AAA** success criteria across all supported operating system design systems:
-- **Material 3** (Android, Linux, BSD)
+Accessibility is a core engineering pillar of `s3nomi_app`. Cryptographic privacy and decentralized storage workflows across **Connection & Vault**, **Storage Explorer**, **Cryptographic Payload Studio (`UploadDialog`)**, **Durability Inspector**, and **Settings & Appearance** are engineered and tested against **WCAG 2.1 Level AA** and key **Level AAA** criteria (`1.4.6 Contrast (Enhanced)` and `2.5.5 Target Size`) across all three adaptive design systems:
+- **Material 3** (Android, Linux, BSD, Web)
 - **Cupertino** (macOS, iOS)
 - **Fluent UI** (Windows)
+
+> [!IMPORTANT]
+> **Documented Security Exception (`SecureCodeView` Anti-Exfiltration DRM Canvas):**
+> By explicit anti-exfiltration security design, the pixel-streaming code and binary preview canvas (`Key('drm_dumb_canvas')` / `Key('drm_dumb_canvas_<n>')` in [`lib/src/views/secure_code_view.dart`](lib/src/views/secure_code_view.dart)) renders rasterized glyph pixels inside `ExcludeSemantics(excluding: true)` so OS accessibility-tree scrapers and automated UI dumpers cannot extract protected source text. Consequently, **verbatim code lines rendered inside the DRM pixel canvas are intentionally unavailable to screen readers**, while all surrounding `SecureCodeView` navigation, file selection, zoom/split controls, line telemetry, and viewport status summaries (`drm_viewport_semantics`) remain keyboard-operable and screen-reader accessible (see [Section 2.1](#21-documented-security-exception--securecodeview-drm-anti-exfiltration-canvas-excludesemantics)).
 
 ---
 
 ## 2. WCAG 2.1 Conformance Matrix
 
-| Criterion | Level | Status | Implementation in `s3nomi_app` |
+| Criterion | Level | Status | Implementation & Scope Notes in `s3nomi_app` |
 | :--- | :---: | :---: | :--- |
-| **1.1.1 Non-text Content** | A | **Supports** | All icons, gauges, and visual indicators include explicit Flutter `Semantics(label: ...)` descriptions. Decorative elements are excluded from assistive trees. |
-| **1.3.1 Info and Relationships** | A | **Supports** | Explicit `Semantics` headers (`header: true`), containers (`container: true`), and input types (`textField: true`, `isObscured: true`) define structural hierarchy. |
-| **1.3.2 Meaningful Sequence** | A | **Supports** | Logical reading and tab sequence enforced across all responsive modes (Side Navigation Rail on desktop vs Bottom Navigation Bar on compact windows). |
-| **1.4.1 Use of Color** | A | **Supports** | Color is never used as the sole conveyor of information. Entropy compliance, error states, and quota warnings always pair colors with human-readable text badges and live voice announcements. |
-| **1.4.3 Contrast (Minimum)** | AA | **Supports** | All interactive controls, body text, and icons exceed the $4.5:1$ contrast requirement across both Light and Dark themes. |
-| **1.4.4 Resize Text** | AA | **Supports** | UI layout dynamically reflows with **zero layout overflow exceptions** under extreme $2.0\times$ (200%) text magnification. Automated in desktop driver test suites. |
-| **1.4.6 Contrast (Enhanced)** | AAA | **Supports** | All 6 built-in color presets are certified for **WCAG AAA** text contrast ($\ge 7.0:1$), with the High Contrast Monochrome preset achieving up to $21.0:1$. |
-| **2.1.1 Keyboard** | A | **Supports** | 100% of functionality is operable via keyboard (`Tab`, `Shift+Tab`, `Enter`, `Space`, `Escape`). Form inputs use `TextInputAction.next` and `TextInputAction.done`. |
-| **2.1.2 No Keyboard Trap** | A | **Supports** | Modal dialogs (Bucket Creation, Upload Vault, Settings) support standard focus exit via `Cancel`, `Done`, or `Escape`. |
-| **2.4.4 Link / Button Purpose** | A | **Supports** | All buttons have unique, unambiguous purpose labels (e.g. "Download report.pdf to platform downloads directory" rather than generic "Download"). |
-| **2.4.6 Headings and Labels** | AA | **Supports** | Headings clearly label sections with semantic heading markers (`header: true`). Input fields feature floating labels and explanatory helper text. |
-| **2.4.7 Focus Visible** | AA | **Supports** | High-visibility focus indicators render on all focused inputs, buttons, and navigation destinations across all platforms. |
-| **2.5.5 Target Size** | AAA | **Supports** | All interactive touch/tap targets meet or exceed the standard **$48 \times 48\text{ dp}$ minimum size** across all shells (`minimumSize: Size(w, 48)`, `fixedSize: Size.fromHeight(48)`). |
+| **1.1.1 Non-text Content** | A | **Supports with Exception** | All icons, entropy gauges, quota meters, and status badges include explicit Flutter `Semantics(label: ...)` descriptions. **Exception:** `SecureCodeView`'s `RawImage` pixel canvas (`drm_dumb_canvas`) is wrapped in `ExcludeSemantics(excluding: true)` to prevent source-text exfiltration; an outer `Semantics` container (`drm_viewport_semantics`) announces the active file path, line position, and DRM policy explanation without exposing source code. |
+| **1.3.1 Info and Relationships** | A | **Supports** | Explicit `Semantics` headers (`header: true`), containers (`container: true`), and input types (`textField: true`, `obscured: true`) define structural hierarchy across all forms and modals. |
+| **1.3.2 Meaningful Sequence** | A | **Supports** | Logical reading and tab sequence enforced across responsive modes (Side Navigation Rail on desktop vs Bottom Navigation Bar on compact windows) with `ExcludeFocus` + `ExcludeSemantics` on inactive `IndexedStack` tabs. |
+| **1.4.1 Use of Color** | A | **Supports** | Color is never used as the sole conveyor of information. Entropy compliance, passphrase strength, cleartext-HTTP blocks, spooled/committed badges, and quota warnings always pair colors with text labels and icons. |
+| **1.4.3 Contrast (Minimum)** | AA | **Supports** | All interactive controls, status banners, body text, and syntax tokens meet or exceed $4.5:1$ contrast across both Light and Dark themes. |
+| **1.4.4 Resize Text** | AA | **Supports** | UI layouts dynamically reflow via `Wrap`, `Flexible`, and `LayoutBuilder` with **zero layout overflow exceptions** under $2.0\times$ (200%) text magnification across `375 dp` mobile and desktop viewports in both English (`en`) and Spanish (`es`). |
+| **1.4.6 Contrast (Enhanced)** | AAA | **Supports** | All 6 built-in color presets (`OceanBlue`, `ForestEmerald`, `NordicSlate`, `SunsetAmber`, `RoyalPurple`, `HighContrastMono`) achieve $\ge 7.0:1$ primary text contrast (up to $21.0:1$). |
+| **2.1.1 Keyboard** | A | **Supports** | All workflows are operable via keyboard (`Tab`, `Shift+Tab`, `Enter`, `Space`, `Escape`, `Backspace`/`Alt+Up`, `Delete`, `F5`/`Ctrl+R`, and `Arrow`/`PageUp`/`PageDown`/`Home`/`End`/`Ctrl+1..4` in `SecureCodeView`). |
+| **2.1.2 No Keyboard Trap** | A | **Supports** | Modal dialogs (Bucket Creation, New Folder, Payload Studio, Settings) support clean focus exit via `Cancel`, `Done`, or `Escape` and restore trigger focus via `AppAccessibility.restoreFocus`. |
+| **2.4.4 Link / Button Purpose** | A | **Supports** | Interactive controls provide unambiguous contextual labels (including per-object options, show/hide secret toggles, Lock Vault, and Forget Credentials). |
+| **2.4.6 Headings and Labels** | AA | **Supports** | Section headings declare `header: true`, and form inputs provide persistent labels and helper warnings (including cleartext S3 metadata guidance on object keys). |
+| **2.4.7 Focus Visible** | AA | **Supports** | Visible focus indicators render on focused inputs, buttons, tiles, and navigation destinations across Material, Cupertino, and Fluent shells. |
+| **2.5.5 Target Size** | AAA | **Supports** | Primary interactive touch/tap targets meet or exceed **$48 \times 48\text{ dp}$** using `minimumSize: const Size(..., 48)` + `Flexible` label wrapping (avoiding fixed-height clipping at $2.0\times$ text scale). |
 | **3.2.1 On Focus** | A | **Supports** | Focusing any input, switch, or button never initiates an unexpected change of context. |
-| **3.2.2 On Input** | A | **Supports** | Modifying inputs or selecting presets updates state without unexpected navigation. Modal dismissals are intentional. |
-| **3.3.1 Error Identification** | A | **Supports** | Gateway connection errors, entropy warnings, and path traversal rejections are described in plain text with semantic error alerts. |
-| **3.3.2 Labels or Instructions** | A | **Supports** | All form controls have associated persistent labels and helper hints. |
-| **4.1.2 Name, Role, Value** | A | **Supports** | Custom controls declare accessibility roles (`isButton: true`, `isSelected: true`, `hasTapAction: true`, `toggled: true`). |
-| **4.1.3 Status Messages** | AA | **Supports** | Asynchronous operations (upload commit, download completion, entropy updates, design system switch) trigger immediate live region updates (`isLiveRegion: true`) and `AppAccessibility.announce`. |
+| **3.2.2 On Input** | A | **Supports** | Modifying inputs or selecting presets updates state predictably without unexpected navigation. |
+| **3.3.1 Error Identification** | A | **Supports** | Gateway connection failures, cleartext-HTTP blocks, tenant/passphrase mismatches, entropy warnings, and key validation errors are reported in plain text with live-region announcements. |
+| **3.3.2 Labels or Instructions** | A | **Supports** | Form controls provide persistent labels, passphrase strength/confirmation badges, and cleartext metadata warnings. |
+| **4.1.2 Name, Role, Value** | A | **Supports with Exception** | Custom controls declare accessibility roles (`button: true`, `selected: true`, `textField: true`, `obscured: true`). **Exception:** Rasterized glyphs inside `SecureCodeView`'s `drm_dumb_canvas` intentionally expose no text nodes (`ExcludeSemantics(excluding: true)`). |
+| **4.1.3 Status Messages** | AA | **Supports** | Asynchronous transitions (connect, upload/download progress, datamap confirmation, vault lock/forget, theme/shell switches, and DRM file/zoom/split/line updates) emit live-region updates (`liveRegion: true`) and `AppAccessibility.announce`. |
+
+---
+
+### 2.1 Documented Security Exception — `SecureCodeView` DRM Anti-Exfiltration Canvas (`ExcludeSemantics`)
+
+1. **Technical Reason for Exception:**
+   `SecureCodeView` (`lib/src/views/secure_code_view.dart`) is an anti-exfiltration pixel viewport designed to prevent automated accessibility-tree scrapers (`UIAutomator`, `AccessibilityService`, DOM/MSAA dumpers) from harvesting plaintext code strings out of the UI hierarchy. To enforce this security boundary (`INV-16`), `drm_dumb_canvas` (and secondary split-pane canvases `drm_dumb_canvas_1..3`) rasterize glyphs in Rust into an RGBA8888 `ui.Image` wrapped in `ExcludeSemantics(excluding: true)`.
+2. **Accessible Surrounding Chrome & Screen-Reader Feedback:**
+   - Focusing the viewport (`drm_viewport_semantics`) announces the active file path, current and total line numbers, and a clear explanation that source text is excluded from screen readers by DRM anti-exfiltration policy.
+   - All toolbar controls — Back (`btn_drm_back`), Vault File Selector (`vault_file_dropdown`), Zoom Out/Reset/In (`btn_drm_zoom_out`, `btn_drm_zoom_reset`, `btn_drm_zoom_in`), Split Add/Remove (`btn_drm_split_add`, `btn_drm_split_remove`), and per-pane selectors/close buttons — meet $\ge 48\times 48\text{ dp}$ targets and vocalize state changes via `AppAccessibility.announce`.
+3. **Accessible Accommodation for Stored S3 Objects:**
+   Users relying on screen readers or braille displays who hold vault access to an S3 object in **Storage Explorer** can use **Download File** to decrypt and save the object locally (`0600` permissions), then inspect its full text in any native screen-reader-accessible editor or IDE.
 
 ---
 
@@ -70,9 +84,9 @@ orca &
 flutter run -d linux
 
 # 3. Verify screen announcements
-# - Tab through connection fields: Listen for "AWS Access Key ID", "Passphrase (obscured)"
-# - Trigger Launch Local Gateway: Listen for live announcement of local server startup and credential population
-# - Switch design system: Listen for "Design system changed to Cupertino"
+# - Tab through connection fields: Listen for "AWS Access Key ID", "Client-Side Master Passphrase", and show/hide toggle buttons
+# - Switch design system: Listen for "Switched design system to Cupertino"
+# - Open Code Vault: Listen for viewport summary explaining DRM ExcludeSemantics policy and zoom/split announcements
 ```
 
 ### Windows (NVDA / JAWS)
@@ -82,23 +96,26 @@ flutter run -d linux
 
 ### macOS (VoiceOver)
 - **Shortcut:** Press `Cmd + F5` to toggle VoiceOver.
-- **Cupertino Shell:** VoiceOver navigates through the native macOS sidebar, top navigation bar, and segmented controls with full Apple Accessibility API integration.
+- **Cupertino Shell:** VoiceOver navigates through the macOS sidebar, top navigation bar, and segmented controls with Apple Accessibility API integration.
 
 ### Android & iOS (TalkBack & VoiceOver)
-- **Touch Target Verification:** Every button, tab, and card exceeds $48\times 48\text{ dp}$.
-- **Zero-Latency Audio:** Cryptographic calculations run in background threads, preventing audio stuttering.
+- **Touch Target Verification:** Interactive buttons, tabs, and controls meet $\ge 48\times 48\text{ dp}$.
+- **Off-Thread Key Derivation:** `64 MiB` Argon2id key warm-up runs asynchronously off the UI isolate so screen-reader speech synthesis is never blocked.
 
 ---
 
-## 5. Automated Verification in CI
+## 5. Automated Verification
 
-Accessibility compliance is continuously enforced in the test suite:
+Accessibility invariants are enforced in widget and desktop driver test suites:
 ```bash
-# Run native desktop accessibility driver suite
+# Headless widget & 2.0x text-scaling / semantics tests
+flutter test --concurrency=1 test/
+
+# Native desktop accessibility driver suite
 flutter test -d linux integration_test/accessibility_driver_test.dart
 ```
 
-This automated driver verifies:
-1. Complete tree of `Semantics` headers and live regions.
-2. Every interactive control satisfies $\ge 48\text{ dp}$ height and width.
-3. Zero layout overflow exceptions under $2.0\times$ font magnification across all views.
+These suites verify:
+1. `Semantics` headers, button/text-field roles, `drm_viewport_semantics` policy summary, and `ExcludeSemantics` isolation on `drm_dumb_canvas`.
+2. Interactive controls satisfy $\ge 48\times 48\text{ dp}$ touch target dimensions.
+3. Zero layout overflow exceptions under $2.0\times$ font magnification across `375 dp` mobile and desktop viewports in English and Spanish.

@@ -6,24 +6,36 @@
 
 ---
 
-## 1. Zero-Knowledge Cryptographic Model
+## 1. Zero-Knowledge Payload Model & Cleartext S3 Metadata Scope
 
-`s3nomi_app` is designed under a **Zero-Knowledge (ZK)** security posture. Neither the cloud gateway nor the underlying decentralized storage network ever has access to plaintext data, cryptographic keys, or unencrypted metadata.
+`s3nomi_app` enforces a **Zero-Knowledge (ZK) Object Payload** architecture: all object payload contents are encrypted and authenticated locally on the client before transmission, and neither the S3nomi gateway nor the Autonomi P2P network ever receives plaintext payload bytes, vault passphrases, or derived AEAD keys.
+
+### Cleartext S3 Metadata Boundary (What the Gateway Can See)
+Because `s3nomi_app` communicates over the standard path-style AWS S3 REST protocol (`/{bucket}/{key}`) with AWS Signature Version 4 authentication, **S3 routing and catalog metadata are NOT encrypted** and are visible in cleartext to the configured S3nomi gateway operator:
+- **S3 Bucket Names (`bucket`)** and **Full Object Keys / Virtual Folder Prefixes (`key`)** — i.e., filenames and directory paths.
+- **Authenticated Tenant Identifier (`tenant_id`)** and AWS Access Key ID (`access_key`).
+- **Request & Object Modification Timestamps** (`x-amz-date`, `LastModified`, `created_at`).
+- **Exact Framed Ciphertext Wire Sizes** (`plaintext_len + 48` bytes for single-chunk payloads $\le 8\text{ MiB}$, or $32 + \text{plaintext\_len} + 16 \cdot K$ bytes across $K$ `8 MiB` v3 STREAM frames) and **Autonomi Commit Coordinates** (`x-amz-meta-datamap`, `x-amz-meta-batch-offset`, `x-amz-meta-file-length`).
+
+> [!WARNING]
+> **Never Place Sensitive PII, ePHI, or Confidential Identifiers in Bucket Names, Folder Paths, or Filenames.**
+> Zero-knowledge encryption protects **file contents**, not S3 object keys or bucket names. Use opaque or non-identifying object keys (for example, `records/2026/9f4c2b1e.bin` rather than `patients/john-doe-ssn.pdf`) whenever filenames could disclose regulated or sensitive information.
 
 ### Core Cryptographic Invariants
-1. **Versioned v3 STREAM AEAD Envelope Encryption:**
+1. **Versioned v3 STREAM AEAD Envelope Encryption (`S3N\x03`):**
    - **Algorithm & Wire Format:** ChaCha20-Poly1305 (IETF RFC 8439) in chunked **v3 STREAM** framing (`8 MiB` = `8,388,608`-byte plaintext segments; `chunk_shift = 23`). Chunk 0 prepends an authenticated 32-byte header (`[4B Magic "S3N\x03" || 1B kdf_profile (0x01) || 1B chunk_shift (23) || 2B reserved (0) || 16B CSPRNG Salt || 8B CSPRNG Base Nonce]`) for `48`-byte single-frame overhead, while subsequent chunks (`i >= 1`) emit `[Ciphertext_i || 16B Poly1305 Tag]`.
    - **Header & Anti-Truncation Poly1305 AAD:** Every chunk derives a unique 96-bit nonce `[base_nonce (8B) || ((chunk_index << 1) | is_final)_BE (4B)]` and binds the 37-byte AAD `header_32B || chunk_index_BE_4B || [is_final]` into Poly1305, defeating header tampering, chunk reordering, prefix truncation, and trailing-frame injection. Legacy unversioned v1/v2 envelopes are strictly rejected.
-   - **Two-Stage Per-Tenant Key Derivation (KDF):** 256-bit vault master keys are derived once per session off the UI thread from `(passphrase, tenant_id)` using **Argon2id v0x13** (`m = 65,536 KiB` = `64 MiB`, `t = 3`, `p = 1` identically across Native and Web/WASM) salted with a deterministic domain-separated 16-byte tenant salt (`blake3::derive_key("s3nomi-v3-argon2id-tenant-salt", tenant_id.trim())[..16]`; blank `tenant_id` is rejected). Each object derives a unique 256-bit AEAD subkey via keyed **BLAKE3** PRF (`b"s3nomi-v3-envelope-subkey:" || kdf_profile || chunk_shift || salt_16B`).
+   - **Two-Stage Per-Tenant Key Derivation (KDF):** 256-bit vault master keys are derived once per session off the UI thread from `(passphrase, tenant_id)` using **Argon2id v0x13** (`m = 65,536 KiB` = `64 MiB`, `t = 3`, `p = 1` identically across Native and Web/WASM) salted with a deterministic domain-separated 16-byte tenant salt (`blake3::derive_key("s3nomi-v3-argon2id-tenant-salt", tenant_id.trim())[..16]`; blank `tenant_id` is rejected). Each object derives a unique 256-bit AEAD subkey via keyed **BLAKE3** PRF (`b"s3nomi-v3-envelope-subkey:" || kdf_profile (0x01) || chunk_shift || salt_16B`).
+   - **Per-Bucket Vault Canary Verification (`.s3nomi-vault-canary.v3`):** Each initialized bucket stores a hidden v3 STREAM AEAD sentinel bound cryptographically to `(master_key, bucket, tenant_id)` with CSPRNG-salted `tenant_tag` and `key_tag` trailers, preventing accidental passphrase typos on Day 1 and split-key bucket writes on Day 2+.
    - **Salt & Nonce Generation:** Every encrypted object generates a fresh 128-bit (16-byte) CSPRNG object salt and 64-bit (8-byte) CSPRNG STREAM base nonce (`getrandom`). Static nonce reuse is forbidden.
-   - **Memory Zeroization:** All derived cryptographic keys, streaming frame buffers, and payload handles are held in zeroize-protected memory (`zeroize::Zeroize`, `zeroize::Zeroizing`) and scrubbed immediately on drop.
+   - **Memory Zeroization:** All derived cryptographic keys, streaming frame buffers, and payload handles are held in zeroize-protected memory (`zeroize::Zeroize`, `zeroize::Zeroizing`) and scrubbed immediately on drop or via explicit `lock_vault()` / `forget_credentials()` controls.
 2. **Shannon Entropy & Magic-Byte Enforcement ($H \ge 7.9$ bits/byte):**
-   - The S3nomi gateway strictly rejects spoofed or unencrypted high-entropy payloads.
-   - `s3nomi_app` runs pre-flight MIME magic-byte inspection and computes Shannon entropy $H$ in pure Rust (`s3nomi_inspection`) prior to transmission:
+   - The S3nomi gateway strictly rejects spoofed or unencrypted payloads.
+   - `s3nomi_app` runs server-identical pre-flight MIME magic-byte inspection and computes size-scaled Shannon entropy $H$ over the leading `256 KiB` window in pure Rust (`s3nomi_inspection`) prior to transmission:
      $$H = -\sum_{i=0}^{255} p_i \log_2(p_i)$$
-   - Payloads failing the inspection policy are locked out from transmission in the UI with an explicit security warning badge, preventing plaintext data leaks and extension spoofing.
+   - Payloads failing inspection are encrypted locally via v3 ChaCha20-Poly1305 before upload or locked out in the UI with an explicit security warning badge.
 3. **Decentralized Integrity via BLAKE3:**
-   - Payloads are hashed using BLAKE3 to verify data integrity against Autonomi DataMap addresses (`autonomi://`).
+   - Payloads are hashed using BLAKE3 to verify data integrity alongside Autonomi DataMap addresses (`autonomi://`).
 
 ---
 
@@ -31,13 +43,14 @@
 
 | Threat Vector | Mitigation Strategy | Implementation |
 | :--- | :--- | :--- |
-| **Plaintext Leakage to Gateway** | Pre-upload Shannon entropy & MIME validation | `S3nomiPayload.is_entropy_valid()` and `s3nomi_inspection` block invalid uploads |
+| **Plaintext Payload Leakage to Gateway** | Pre-upload Shannon entropy & MIME inspection + v3 AEAD | `S3nomiPayload.is_entropy_valid()`, `s3nomi_inspection`, and `S3nomiSession` enforce v3 encryption prior to S3 transmission |
+| **Cleartext S3 Metadata Exposure** | Explicit protocol scope disclosure & in-app filename warnings | `ConnectionView`, `UploadDialog`, and docs warn that `bucket`, `key` (filenames/paths), `tenant_id`, timestamps, and wire sizes are visible to the gateway |
 | **Two-Time Pad / Nonce Reuse & Precomputation** | Per-tenant 64 MiB Argon2id salt + per-object CSPRNG salts/base nonces + STREAM counter | `derive_tenant_master_salt()` isolates tenants; `EnvelopeHeaderV3` + `derive_stream_chunk_nonce()` prevent nonce reuse and header/frame tampering |
-| **Path Traversal & Partial Write Corruption** | Symlink-free traversal filtering + sibling `.part` + `sync_all()` + non-overwriting `hard_link` | `download_object_to_path()` rejects `..`, `\0`, and symlinks (`O_NOFOLLOW`), authenticates `is_final == 1` before atomic commit, and uses `hard_link` when `overwrite == false` |
-| **SSRF (Server-Side Request Forgery)** | Strict URI validation and IP blacklisting | `validate_endpoint()` blocks non-HTTP(S) schemes and cloud metadata IP `169.254.169.254` |
-| **Memory Extraction / Core Dumps** | In-memory zeroization, zero production Web download retention & Debug redaction | `zeroize::Zeroize` on AEAD keys/frames; `triggerBrowserDownload` zeroes buffers without `_webInMemoryFiles` retention; `ConnectionConfig` redacts secrets |
-| **Buffer Overflow / OOM Attacks** | Bounded 8 MiB streaming frames, 64 MiB studio cap & 1 GiB Web Blob cap | Multi-GB transfers stream in 8 MiB S3 Multipart / HTTP `Range` (`If-Match`) chunks up to `~80 GiB` (10,000 parts); in-memory studio buffers cap at `64 MiB` |
-| **UI Stutter / Timing Leaks** | Opaque pointers across FFI boundary | `RustAutoOpaque` pins data in Rust linear memory, preventing serialization overhead |
+| **Cleartext Credential Leak / Redirect SSRF** | HTTPS-or-loopback transport gate, redirect blocking & IPv4/IPv6 SSRF filters | `ensure_endpoint_secure_transport()` blocks remote `http://` pre-flight; `Policy::none()` & `validate_xhr_response_url()` block `3xx` redirects; `validate_endpoint()` blocks link-local, IMDSv1/v2 (`169.254.0.0/16`, `fd00:ec2::254`, `100.100.100.200`), NAT64, and metadata domains |
+| **Path Traversal & Partial Write Corruption** | Symlink-free traversal filtering + sibling `.part` + `sync_all()` + atomic/exclusive commit | `download_object_to_path()` rejects `..`, `\0`, and symlinks (`O_NOFOLLOW`), authenticates `is_final == 1` before commit, and uses `hard_link` / `RENAME_NOREPLACE` / `RENAME_EXCL` / `O_EXCL` when `overwrite == false` |
+| **Memory Extraction / Core Dumps** | In-memory zeroization, zero Web secret persistence & `Debug` redaction | `zeroize::Zeroize` on AEAD keys/frames; `lock_vault()` / `forget_credentials()`; Web `localStorage` never stores secrets; `ConnectionConfig` redacts secrets |
+| **Buffer Overflow / OOM Attacks** | Bounded 8 MiB streaming frames, 64 MiB studio cap, 256 MiB WASM ceiling & 1 GiB Web Blob cap | Multi-GB transfers stream in 8 MiB S3 Multipart / HTTP `Range` (`If-Match`) chunks up to `~80 GiB` (`10,000` parts); shared WASM linear memory caps at `256 MiB` (`4096` pages) |
+| **UI Stutter / Heap Duplication** | Opaque pointers across FFI boundary | `RustAutoOpaque` pins payload buffers in Rust linear memory without Dart GC string/byte duplication |
 
 ---
 

@@ -141,7 +141,7 @@ A high-security, zero-knowledge cloud storage client that bridges user workflows
 * **Architecture Solution**: Payload Studio buffers (`<= 64 MiB`) stay inside `S3nomiPayload` (`RustAutoOpaque`), while file uploads and downloads up to `~80 GiB` stream in bounded `8 MiB` chunks (`Blob.slice` + `FileSystemWritableFileStream` / `Range` + `If-Match` on Web; streaming file readers + sibling `.part` + `sync_all()` + atomic `hard_link`/`rename` on Native).
 
 #### 3. Web Worker Threading & Isolation
-* On Web, all compute tasks run via `flutter_rust_bridge`'s `WorkerPool` across Web Workers (`maximum: 16384` WASM pages = 1 GiB shared memory).
+* On Web, all compute tasks run via `flutter_rust_bridge`'s custom `WorkerPool` (`2` workers on mobile/low-memory Web, `4` on desktop Web) over bounded shared WebAssembly linear memory (`maximum: 4096` WASM pages = `256 MiB`).
 * [`web/mini-coi.js`](web/mini-coi.js) guarantees `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` headers so `SharedArrayBuffer` operates in any browser environment.
 
 #### 4. S3 Operations & Multipart Streaming

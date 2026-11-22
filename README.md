@@ -2,8 +2,8 @@
 
 [![Flutter](https://img.shields.io/badge/Flutter-3.x-02569B?logo=flutter)](https://flutter.dev)
 [![Rust](https://img.shields.io/badge/Rust-2021-000000?logo=rust)](https://rust-lang.org)
-[![WCAG 2.1 AAA](https://img.shields.io/badge/Accessibility-WCAG%202.1%20AAA-success)](#3-universal-accessibility-wcag-21-aa--aaa)
-[![Security: Zero-Knowledge](https://img.shields.io/badge/Security-Zero--Knowledge-critical)](#1-zero-knowledge-cryptographic-vault)
+[![WCAG 2.1 AA/AAA](https://img.shields.io/badge/Accessibility-WCAG%202.1%20AA%2FAAA-success)](#3-universal-accessibility-wcag-21-aa--aaa-with-drm-canvas-exception)
+[![Security: Zero-Knowledge Payloads](https://img.shields.io/badge/Security-ZK%20Payloads%20%28v3%20STREAM%29-critical)](#1-zero-knowledge-cryptographic-vault--metadata-scope)
 [![DRM: Pixel Streaming](https://img.shields.io/badge/DRM-Pixel%20Streaming%20Anti--Exfiltration-blueviolet)](#2-pixel-streaming-drm-code-viewer--anti-exfiltration-vault)
 [![Rust Coverage: 98.28%](https://img.shields.io/badge/Rust%20Coverage-98.28%25%20Line-brightgreen)](#1-rust-unit-tests--branch-coverage)
 [![Rust Tests: 73 Passed](https://img.shields.io/badge/Rust%20Tests-73%20Passed-brightgreen)](#1-rust-unit-tests--branch-coverage)
@@ -68,24 +68,24 @@ Engineered with a **Pure-Rust domain core** and a **Pure-UI Flutter presentation
 
 ## Key Capabilities
 
-### 1. Zero-Knowledge Cryptographic Vault
-- **Client-Side AEAD:** ChaCha20-Poly1305 in-place envelope encryption (`[16B Salt][12B Nonce][Ciphertext][16B Poly1305 Tag]`).
-- **Two-Stage Key Derivation (KDF):** 256-bit master keys derived from user vault passphrases using **Argon2id v0x13** (`m=4096 KiB, t=2, p=1`, salt `b"s3nomi-v2-master"`), paired with per-payload 16-byte CSPRNG salts and keyed **BLAKE3** subkeys (`b"s3nomi-v2-envelope-subkey:"`).
-- **CSPRNG Salts & Nonces:** Fresh 16-byte salts and 12-byte nonces generated per payload using system entropy (`getrandom`). Zero static nonce reuse.
-- **Pre-Upload Shannon Entropy & MIME Inspection:** Computes Shannon entropy $H = -\sum p_i \log_2(p_i)$ and structural magic-byte verification in Rust (`s3nomi_inspection`). Unencrypted payloads failing the policy or spoofing high-entropy extensions are locked out before network transmission.
-- **Memory Zeroization:** Cryptographic keys and decrypted buffers are scrubbed immediately upon drop using `zeroize`.
+### 1. Zero-Knowledge Cryptographic Vault & Metadata Scope
+- **Client-Side v3 STREAM AEAD (`S3N\x03`):** ChaCha20-Poly1305 authenticated encryption in bounded `8 MiB` (`1 << 23`) STREAM frames prefixed with an authenticated 32-byte `EnvelopeHeaderV3` (`b"S3N\x03" || kdf_profile (0x01) || chunk_shift (23) || [0,0] || 16B Salt || 8B Base Nonce`; `48B` single-frame overhead) and 37-byte per-chunk AAD (`header_32B || chunk_index_BE_4B || [is_final]`).
+- **Two-Stage Per-Tenant Key Derivation (KDF):** 256-bit master keys derived off the UI thread from `(passphrase, tenant_id)` using **Argon2id v0x13** (`m = 65,536 KiB` / `64 MiB`, `t = 3`, `p = 1` identically on Native and Web/WASM) salted with a domain-separated 16-byte tenant salt (`blake3::derive_key("s3nomi-v3-argon2id-tenant-salt", tenant_id.trim())[..16]`), paired with per-object 16-byte CSPRNG salts, keyed **BLAKE3** subkeys (`b"s3nomi-v3-envelope-subkey:"`), and per-bucket `.s3nomi-vault-canary.v3` verification.
+- **Cleartext S3 Metadata Boundary:** Zero-knowledge encryption covers **object payload contents**; standard S3 routing/catalog metadata (`bucket`, `key`/filenames and virtual folder paths, `tenant_id`, timestamps, and framed ciphertext wire sizes) are visible in cleartext to the configured S3nomi gateway. Never place sensitive PII or ePHI inside filenames or bucket names.
+- **Pre-Upload Shannon Entropy & MIME Inspection:** Computes size-scaled Shannon entropy $H = -\sum p_i \log_2(p_i)$ and server-identical structural magic-byte verification over the leading `256 KiB` window in Rust (`s3nomi_inspection`).
+- **Memory Zeroization:** Cryptographic keys, streaming frame buffers, and `S3nomiPayload` handles are scrubbed immediately upon drop (`zeroize`) or via explicit **Lock Vault** / **Forget Credentials** controls.
 
 ### 2. Pixel-Streaming DRM Code Viewer & Anti-Exfiltration Vault
-- **Zero Text Node Presentation:** Proprietary code is rasterized in pure Rust (`skrifa` + `ab_glyph_rasterizer` + embedded `LiberationMono-Regular.ttf`) directly to a 2D RGBA pixel buffer. Flutter displays the rendered buffer strictly as a decoded `ui.Image` within `RawImage` and `ExcludeSemantics(excluding: true)`. No Dart `Text` widgets, accessibility DOM nodes, or selectable strings exist, eliminating scrapers, headless extractors, and UIAutomator sniffing.
-- **Forensic Watermarking & Tamper Attribution:** Authenticated licensee tenant ID and Unix Epoch timestamps are steganographically encoded into the least significant bit (LSB) of the blue channel across viewport pixels (`S3WM` header). Every watermark is cryptographically bound by a 64-bit keyed BLAKE3-MAC (using a 4-share XOR split key), enabling deterministic attribution of leaks from camera photographs or screenshots.
-- **Compile-Time ChaCha20-Poly1305 AEAD Vault:** Upstream codebase files are encrypted at compile time with per-file keyed BLAKE3 subkeys (`b"s3nomi-drm-vault-aead-v2:"`) and a 4-share XOR split master key, guarded at runtime by `obfstr` anti-debug and anti-preload integrity checks. Binary `.rodata` contains zero plaintext code, and assets are decrypted ephemerally into `Zeroizing<String>` buffers.
-- **Native Shell Furniture:** Tailored navigation and toolbar controls for Cupertino (segmented controls, navigation bar), Fluent UI (CommandBar, ComboBox), and Material 3 (TopAppBar, PopupMenu), supporting 1-to-4 horizontal split panes, dynamic font zoom (`7.0px..28.0px`), and persistent scroll/selection state.
+- **Zero Text Node Presentation (`ExcludeSemantics`):** Source and hex previews are rasterized in pure Rust (`skrifa` + `ab_glyph_rasterizer` + embedded `LiberationMono-Regular.ttf`) directly to a 2D RGBA pixel buffer. Flutter displays the rendered buffer strictly as a decoded `ui.Image` within `RawImage` wrapped in `ExcludeSemantics(excluding: true)`. No Dart `Text` widgets or accessibility text nodes contain source code, deterring DOM/accessibility-tree scrapers (surrounding viewport status semantics, file selectors, and zoom/split controls remain screen-reader accessible; see [`ACCESSIBILITY.md`](ACCESSIBILITY.md) and [`COMPLIANCE.md`](COMPLIANCE.md) for client-side DRM boundaries).
+- **Forensic Watermarking (`S3WM`):** Licensee `tenant_id` and Unix timestamps are steganographically encoded into blue-channel LSBs across viewport pixels with a 64-bit keyed BLAKE3-MAC (`< 0.04%` luminance delta) to deter unattributed screenshot leaks.
+- **Compile-Time ChaCha20-Poly1305 AEAD Vault:** Embedded codebase files are encrypted at compile time with per-file keyed BLAKE3 subkeys (`b"s3nomi-drm-vault-aead-v2:"`) and a 4-share XOR split key, guarded at runtime by `obfstr` anti-preload/anti-debug checks and `Zeroizing<String>` ephemeral decryption.
+- **Native Shell Furniture:** Tailored navigation and toolbar controls for Cupertino, Fluent UI, and Material 3 supporting 1-to-4 horizontal split panes, dynamic font zoom (`7.0px..28.0px`), and persistent scroll/selection state.
 
-### 3. Universal Accessibility (WCAG 2.1 AA & AAA)
-- **100% Certified Presets:** 6 built-in color presets (`OceanBlue`, `ForestEmerald`, `NordicSlate`, `SunsetAmber`, `RoyalPurple`, `HighContrastMono`) strictly compliant with WCAG AAA contrast ($\ge 7.0:1$, up to $21.0:1$).
-- **Fluid Dynamic Type:** Verified with desktop driver tests to reflow with **zero layout overflow exceptions** under extreme $2.0\times$ (200%) text magnification.
-- **Assistive Technology:** Explicit `Semantics` headers, live regions (`isLiveRegion: true`), and screen-reader announcements (`AppAccessibility.announce`).
-- **Touch & Tap Standards:** All interactive controls exceed the $48\times 48\text{ dp}$ minimum touch target size.
+### 3. Universal Accessibility (WCAG 2.1 AA & AAA, With Documented DRM Canvas Exception)
+- **Certified High-Contrast Presets:** 6 built-in color presets (`OceanBlue`, `ForestEmerald`, `NordicSlate`, `SunsetAmber`, `RoyalPurple`, `HighContrastMono`) compliant with WCAG AAA text contrast ($\ge 7.0:1$, up to $21.0:1$).
+- **Fluid Dynamic Type:** Verified across `375 dp` mobile and desktop viewports to reflow with **zero layout overflow exceptions** under $2.0\times$ (200%) text magnification in English and Spanish.
+- **Assistive Technology & Documented Exception:** Explicit `Semantics` headers, live regions (`liveRegion: true`), and `AppAccessibility.announce` vocalizations across standard views; `SecureCodeView` intentionally excludes verbatim code pixels via `ExcludeSemantics(excluding: true)` while exposing accessible viewport metadata (`drm_viewport_semantics`) and local file download accommodations.
+- **Touch & Tap Standards:** Interactive controls meet or exceed the $48\times 48\text{ dp}$ minimum touch target size.
 
 ### 4. Adaptive Multi-Design System Shells
 - **Platform-Native by Default:**
@@ -225,7 +225,7 @@ flutter test -d linux integration_test/folder_upload_timeout_driver_test.dart
 | :--- | :--- |
 | **[`SPECIFICATION.md`](SPECIFICATION.md)** | Formal mathematical, cryptographic, protocol, and architectural specification of `s3nomi_app`. |
 | **[`SETUP.md`](SETUP.md)** | Complete environment setup, build steps, local devnet orchestration, and troubleshooting guide. |
-| **[`COMPLIANCE.md`](COMPLIANCE.md)** | Regulatory compliance report: NIST/FIPS crypto, DRM anti-exfiltration, HIPAA Safe Harbor, SOC 2, GDPR, CCPA, WCAG AAA, and EAR ECCN 5D002. |
+| **[`COMPLIANCE.md`](COMPLIANCE.md)** | Technical standards & regulatory alignment report: v3 STREAM AEAD/Argon2id specs, DRM scope, HIPAA/SOC 2 technical-safeguard qualifications, GDPR/CCPA, WCAG VPAT exception, and EAR ECCN 5D002. |
 | **[`SECURITY.md`](SECURITY.md)** | Threat model, zero-knowledge cryptographic specification, memory isolation, and vulnerability disclosure policy. |
 | **[`ACCESSIBILITY.md`](ACCESSIBILITY.md)** | VPAT / WCAG 2.1 AA & AAA Conformance Report and assistive technology testing guide. |
 | **[`THREAT_MODEL.md`](THREAT_MODEL.md)** | STRIDE and DREAD threat matrix across trust zones 0–3. |

@@ -1840,4 +1840,321 @@ void main() {
       },
     );
   });
+
+  group('29.11, 29.52-29.55: Legal/Security Docs, Metadata Warnings & DRM Accessibility Regression Tests', () {
+    test(
+      '29.11 & 29.52: SECURITY.md, PRIVACY.md, COMPLIANCE.md, THREAT_MODEL.md, DISCLAIMER.md, ACCESSIBILITY.md, README.md, and AGENT.md enforce v3 crypto, cleartext metadata disclosure, qualified HIPAA/SOC2/DRM scope, and ExcludeSemantics documentation',
+      () {
+        final securityDoc = File('SECURITY.md').readAsStringSync();
+        final privacyDoc = File('PRIVACY.md').readAsStringSync();
+        final complianceDoc = File('COMPLIANCE.md').readAsStringSync();
+        final threatDoc = File('THREAT_MODEL.md').readAsStringSync();
+        final disclaimerDoc = File('DISCLAIMER.md').readAsStringSync();
+        final accessDoc = File('ACCESSIBILITY.md').readAsStringSync();
+        final readmeDoc = File('README.md').readAsStringSync();
+        final agentDoc = File('AGENT.md').readAsStringSync();
+
+        // 1. Zero retired v2 KDF / envelope specs across active documentation
+        for (final entry in <String, String>{
+          'SECURITY.md': securityDoc,
+          'PRIVACY.md': privacyDoc,
+          'COMPLIANCE.md': complianceDoc,
+          'THREAT_MODEL.md': threatDoc,
+          'DISCLAIMER.md': disclaimerDoc,
+          'README.md': readmeDoc,
+        }.entries) {
+          expect(entry.value, isNot(contains('m=4096')), reason: '${entry.key} must not reference retired 4 MiB v2 Argon2id');
+          expect(entry.value, isNot(contains('s3nomi-v2-master')), reason: '${entry.key} must not reference retired global v2 salt');
+          expect(entry.value, isNot(contains('s3nomi-v2-envelope-subkey')), reason: '${entry.key} must not reference retired v2 subkey domain');
+          expect(entry.value, isNot(contains('[16B Salt][12B Nonce]')), reason: '${entry.key} must not reference retired 44-byte v2 envelope');
+        }
+
+        // 2. Authoritative v3 64 MiB per-tenant Argon2id + S3N\x03 STREAM AEAD specs present
+        for (final entry in <String, String>{
+          'SECURITY.md': securityDoc,
+          'PRIVACY.md': privacyDoc,
+          'COMPLIANCE.md': complianceDoc,
+          'README.md': readmeDoc,
+        }.entries) {
+          expect(entry.value, contains('65,536 KiB'), reason: '${entry.key} must document 64 MiB (65,536 KiB) Argon2id');
+          expect(entry.value, contains('s3nomi-v3-argon2id-tenant-salt'), reason: '${entry.key} must document per-tenant Argon2id salt');
+          expect(entry.value, contains('s3nomi-v3-envelope-subkey:'), reason: '${entry.key} must document v3 BLAKE3 subkey PRF');
+          expect(entry.value, contains(r'S3N\x03'), reason: '${entry.key} must document S3N\\x03 v3 STREAM header');
+        }
+
+        // 3. Zero false "unencrypted metadata" zero-knowledge claims; explicit cleartext S3 metadata warnings present
+        expect(securityDoc.toLowerCase(), isNot(contains('or unencrypted metadata')));
+        for (final entry in <String, String>{
+          'SECURITY.md': securityDoc,
+          'PRIVACY.md': privacyDoc,
+          'COMPLIANCE.md': complianceDoc,
+          'THREAT_MODEL.md': threatDoc,
+          'DISCLAIMER.md': disclaimerDoc,
+          'README.md': readmeDoc,
+        }.entries) {
+          expect(entry.value.toLowerCase(), contains('cleartext'), reason: '${entry.key} must disclose cleartext S3 metadata');
+          expect(entry.value.toLowerCase(), contains('filename'), reason: '${entry.key} must warn about filenames / object keys');
+          expect(entry.value, contains('ePHI'), reason: '${entry.key} must warn against ePHI in filenames/keys');
+        }
+        expect(securityDoc, contains('plaintext_len + 48'));
+        expect(threatDoc, contains('Threat I4'));
+
+        // 4. No unsubstantiated HIPAA Safe Harbor Exempt / SOC 2 Type II Aligned claims
+        expect(complianceDoc, isNot(contains('Safe Harbor Exempt')));
+        expect(complianceDoc, isNot(contains('| **SOC 2 Type II** |')));
+        expect(readmeDoc, isNot(contains('HIPAA Safe Harbor')));
+        expect(complianceDoc, contains('Not Standalone HIPAA Certification'));
+        expect(complianceDoc, contains('Not SOC 2 Audited'));
+        expect(disclaimerDoc, contains('No Standalone HIPAA / SOC 2 Certification'));
+
+        // 5. Documented SecureCodeView ExcludeSemantics exception & local persistence disclosures
+        expect(complianceDoc, contains('ExcludeSemantics(excluding: true)'));
+        expect(complianceDoc, contains('Supports with Documented DRM Security Exception'));
+        expect(accessDoc, contains('ExcludeSemantics(excluding: true)'));
+        expect(accessDoc, contains('drm_viewport_semantics'));
+        expect(accessDoc, isNot(contains('fixedSize: Size.fromHeight(48)')));
+        expect(privacyDoc, contains('AppPersistenceService'));
+        expect(privacyDoc, contains('CA92.1'));
+        expect(agentDoc, isNot(contains('maximum: 16384` WASM pages')));
+        expect(agentDoc, contains('`maximum: 4096` WASM pages = `256 MiB`'));
+      },
+    );
+
+    testWidgets(
+      '29.53: ConnectionView and UploadDialog display localized EN/ES cleartext S3 metadata warnings against PII/PHI in filenames',
+      (tester) async {
+        final session = S3NomiSession(config: mockServer.config());
+        addTearDown(session.dispose);
+
+        for (final locale in const [Locale('en'), Locale('es')]) {
+          final l10n = lookupAppLocalizations(locale);
+          expect(l10n.zeroKnowledgeNotice, contains('PII/PHI'));
+          expect(l10n.objectKeyMetadataWarningHelper, contains('PII/PHI'));
+
+          await tester.pumpWidget(
+            MaterialApp(
+              key: ValueKey('conn_meta_warn_${locale.languageCode}'),
+              locale: locale,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(
+                body: ConnectionView(
+                  session: session,
+                  onConnected: () {},
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettleAsync();
+          expect(find.text(l10n.zeroKnowledgeNotice), findsOneWidget);
+
+          await tester.pumpWidget(
+            MaterialApp(
+              key: ValueKey('upload_meta_warn_${locale.languageCode}'),
+              locale: locale,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(
+                body: UploadDialog(
+                  bucket: 'test-bucket',
+                  session: session,
+                  onUploaded: (_) {},
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettleAsync();
+          expect(find.text(l10n.objectKeyMetadataWarningHelper), findsOneWidget);
+        }
+      },
+    );
+
+    testWidgets(
+      '29.54: SecureCodeView exposes drm_viewport_semantics without leaking code text, announces zoom/split/pane/jump events, and renders 1-4 split panes at 375dp width under 2.0x text scale with zero overflow (EN & ES)',
+      (tester) async {
+        final semanticsHandle = tester.ensureSemantics();
+        try {
+        final announcements = <String>[];
+        tester.binding.defaultBinaryMessenger.setMockDecodedMessageHandler<dynamic>(
+          SystemChannels.accessibility,
+          (dynamic message) async {
+            if (message is Map && message['type'] == 'announce') {
+              final data = message['data'];
+              if (data is Map && data['message'] is String) {
+                announcements.add(data['message'] as String);
+              }
+            }
+            return null;
+          },
+        );
+        addTearDown(() {
+          tester.binding.defaultBinaryMessenger.setMockDecodedMessageHandler<dynamic>(
+            SystemChannels.accessibility,
+            null,
+          );
+        });
+
+        final session = S3NomiSession(config: mockServer.config(tenant: 'a11y-drm-tenant'));
+        addTearDown(session.dispose);
+
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: SecureCodeView(
+              session: session,
+              initialFilePath: 'src/gateway.rs',
+            ),
+          ),
+        );
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 220));
+        });
+        await tester.pumpAndSettleAsync();
+
+        // 1. Verify drm_viewport_semantics describes file, line, and ExcludeSemantics policy without leaking source code
+        final viewportSemFinder = find.byKey(const Key('drm_viewport_semantics'));
+        expect(viewportSemFinder, findsOneWidget);
+        final viewportSemLabel = tester.getSemantics(viewportSemFinder).label;
+        expect(viewportSemLabel, contains('src/gateway.rs'));
+        expect(viewportSemLabel, contains('excluded from screen readers'));
+        expect(viewportSemLabel, isNot(contains('pub async fn')));
+        expect(viewportSemLabel, isNot(contains('S3Gateway')));
+
+        // Single ExcludeSemantics ancestor around drm_dumb_canvas remains intact
+        expect(
+          find.ancestor(
+            of: find.byKey(const Key('drm_dumb_canvas')),
+            matching: find.byType(ExcludeSemantics),
+          ),
+          findsOneWidget,
+        );
+
+        // 2. Verify live announcements for zoom, split add/equalize/remove, pane switching, and End/Home jumps
+        announcements.clear();
+        await tester.tap(find.byKey(const Key('btn_drm_zoom_in')));
+        await tester.pump();
+        expect(announcements.any((m) => m.contains('110%')), isTrue);
+
+        announcements.clear();
+        await tester.tap(find.byKey(const Key('btn_drm_zoom_reset')));
+        await tester.pump();
+        expect(announcements.any((m) => m.contains('100%')), isTrue);
+
+        announcements.clear();
+        await tester.tap(find.byKey(const Key('btn_drm_split_add')));
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+        });
+        await tester.pumpAndSettleAsync();
+        expect(announcements.any((m) => m.contains('Opened split pane 2')), isTrue);
+
+        // Split divider exposes accessible resize semantics and announces equalization on double-tap
+        final dividerSem = tester.getSemantics(find.byKey(const Key('drm_split_divider_0')));
+        expect(dividerSem.label, contains('Resize split panes 1 and 2'));
+        announcements.clear();
+        final dividerGesture = await tester.startGesture(
+          tester.getCenter(find.byKey(const Key('drm_split_divider_0'))),
+        );
+        await dividerGesture.up();
+        await tester.pump(const Duration(milliseconds: 50));
+        await dividerGesture.down(tester.getCenter(find.byKey(const Key('drm_split_divider_0'))));
+        await dividerGesture.up();
+        await tester.pumpAndSettleAsync();
+        expect(announcements.any((m) => m.contains('Equalized split pane widths')), isTrue);
+
+        // Keyboard active-pane switch and Home/End line jump announcements
+        announcements.clear();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump();
+        expect(announcements.any((m) => m.contains('Active pane 1: src/gateway.rs')), isTrue);
+
+        announcements.clear();
+        await tester.sendKeyEvent(LogicalKeyboardKey.end);
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+        });
+        await tester.pumpAndSettleAsync();
+        expect(announcements.any((m) => m.startsWith('Line ') && !m.startsWith('Line 1 of')), isTrue);
+
+        announcements.clear();
+        await tester.tap(find.byKey(const Key('btn_drm_split_remove')));
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+        });
+        await tester.pumpAndSettleAsync();
+        expect(announcements.any((m) => m.contains('Closed split pane')), isTrue);
+
+        // 3. Narrow 375dp mobile viewport under 2.0x text magnification with 1..4 split panes in EN and ES
+        tester.view.physicalSize = const Size(375, 812);
+        for (final locale in const [Locale('en'), Locale('es')]) {
+          for (final design in const [
+            AppDesignSystem.material,
+            AppDesignSystem.cupertino,
+            AppDesignSystem.fluent,
+          ]) {
+            final mobileSession = S3NomiSession(config: mockServer.config());
+            addTearDown(mobileSession.dispose);
+            mobileSession.setDesignSystem(system: design);
+
+            await tester.pumpWidget(
+              MaterialApp(
+                key: ValueKey('drm_2x_${locale.languageCode}_${design.name}'),
+                locale: locale,
+                localizationsDelegates: AppLocalizations.localizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                builder: (ctx, child) => MediaQuery(
+                  data: MediaQuery.of(ctx).copyWith(
+                    textScaler: const TextScaler.linear(2.0),
+                  ),
+                  child: fluent.FluentTheme(
+                    data: fluent.FluentThemeData.dark(),
+                    child: child!,
+                  ),
+                ),
+                home: SecureCodeView(
+                  session: mobileSession,
+                  initialFilePath: 'src/gateway.rs',
+                  onBack: () {},
+                ),
+              ),
+            );
+            await tester.runAsync(() async {
+              await Future<void>.delayed(const Duration(milliseconds: 150));
+            });
+            await tester.pumpAndSettleAsync();
+            expect(
+              tester.takeException(),
+              isNull,
+              reason: '1-pane SecureCodeView must not overflow at 375dp 2.0x (${locale.languageCode}, ${design.name})',
+            );
+
+            // Expand up to 4 split panes on 375dp at 2.0x text scale!
+            for (var p = 2; p <= 4; p++) {
+              await tester.tap(find.byKey(const Key('btn_drm_split_add')));
+              await tester.runAsync(() async {
+                await Future<void>.delayed(const Duration(milliseconds: 120));
+              });
+              await tester.pumpAndSettleAsync();
+              expect(
+                tester.takeException(),
+                isNull,
+                reason: '$p-pane SecureCodeView must not overflow at 375dp 2.0x (${locale.languageCode}, ${design.name})',
+              );
+            }
+          }
+        }
+        } finally {
+          semanticsHandle.dispose();
+        }
+      },
+    );
+  });
 }

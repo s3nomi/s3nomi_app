@@ -74,7 +74,7 @@
   "passphraseStrengthFair": "Protección aceptable",
   "passphraseStrengthGood": "Buena protección",
   "passphraseStrengthStrong": "Bóveda fuerte de conocimiento cero",
-  "zeroKnowledgeNotice": "Aviso de conocimiento cero: Si se pierde, nadie podrá recuperar la frase de contraseña de su bóveda.",
+  "zeroKnowledgeNotice": "Alcance de conocimiento cero: El contenido de los archivos se cifra localmente; los nombres de buckets S3, claves/rutas de objetos (nombres de archivo), ID de tenant, marcas de tiempo y tamaños son visibles para la pasarela (evite PII/PHI sensible en nombres de archivo). Si pierde la frase de contraseña de su bóveda, nadie podrá recuperarla.",
   "startingLocalServerSemantic": "Iniciando servidor local S3nomi y configurando usuario en progreso",
   "startLocalServerSemantic": "Iniciar servidor local S3nomi, configurar usuario y bóveda, y autocompletar formulario",
   "startingLocalServerButton": "Configurando usuario e iniciando servidor...",
@@ -165,6 +165,7 @@
   "closeDialogTooltip": "Cerrar diálogo",
   "objectKeyNameSemantic": "Entrada de nombre de clave de objeto S3",
   "objectKeyNameLabel": "Nombre de Clave de Objeto S3",
+  "objectKeyMetadataWarningHelper": "Las claves/rutas de objetos (nombres de archivo) y nombres de buckets son visibles sin cifrar para la pasarela S3 — evite PII/PHI sensible en nombres de archivo.",
   "payloadDataSemantic": "Entrada de datos y texto de carga útil",
   "payloadDataLabel": "Datos / Texto de Carga Útil",
   "clearExternalPayloadTooltip": "Borrar carga útil cargada y editar texto",
@@ -427,5 +428,13 @@
   "confirmPassphrasePendingBadge": "Confirmación requerida",
   "confirmAndInitializeVaultButton": "Confirmar e Inicializar Bóveda",
   "confirmAndInitializeVaultSemantic": "Confirmar frase de contraseña e inicializar bóveda de conocimiento cero",
-  "invalidTenantConfig": "Configuración de tenant no válida: {error}"
+  "invalidTenantConfig": "Configuración de tenant no válida: {error}",
+  "drmViewportSemanticSummary": "Visor de píxeles protegido por DRM para {filePath}, línea {currentLine} de {totalLines}. El texto fuente literal se excluye intencionalmente de los lectores de pantalla por política antiexfiltración; use las teclas de flecha, Re Pág, Av Pág, Inicio y Fin para desplazarse.",
+  "drmZoomChangedAnnouncement": "Zoom del visor de código al {percent}%",
+  "drmSplitPaneOpenedAnnouncement": "Panel dividido {paneCount} abierto mostrando {filePath}",
+  "drmSplitPaneClosedAnnouncement": "Panel dividido cerrado ({paneCount} activos)",
+  "drmSplitWidthsEqualizedAnnouncement": "Anchos de paneles divididos igualados",
+  "drmActivePaneSwitchedAnnouncement": "Panel activo {paneNumber}: {filePath}",
+  "drmJumpedToLineAnnouncement": "Línea {currentLine} de {totalLines}",
+  "drmSplitDividerSemantic": "Redimensionar paneles divididos {leftPane} y {rightPane} (doble toque para igualar)"
 }

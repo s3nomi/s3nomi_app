@@ -276,6 +276,15 @@ void main() {
         expect(privacy, contains('C617.1'));
         expect(privacy, contains('NSPrivacyAccessedAPICategorySystemBootTime'));
         expect(privacy, contains('35F9.1'));
+        expect(privacy, contains('NSPrivacyAccessedAPICategoryUserDefaults'));
+        expect(privacy, contains('CA92.1'));
+        expect(privacy, isNot(contains('<string>NSPrivacyAccessedAPICategorySystemBootTime</key>')));
+        final openStrings = '<string>'.allMatches(privacy).length;
+        final closeStrings = '</string>'.allMatches(privacy).length;
+        final openKeys = '<key>'.allMatches(privacy).length;
+        final closeKeys = '</key>'.allMatches(privacy).length;
+        expect(openStrings, equals(closeStrings), reason: '$privacyPath must have balanced <string> tags');
+        expect(openKeys, equals(closeKeys), reason: '$privacyPath must have balanced <key> tags');
       }
 
       final iosAppDelegate = File('ios/Runner/AppDelegate.swift').readAsStringSync();

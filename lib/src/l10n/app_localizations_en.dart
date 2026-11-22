@@ -301,7 +301,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get zeroKnowledgeNotice =>
-      'Zero-Knowledge Notice: If lost, your vault passphrase cannot be recovered by anyone.';
+      'Zero-Knowledge Scope: File contents are encrypted locally; S3 bucket names, object keys/paths (filenames), tenant ID, timestamps, and sizes remain visible to the gateway (avoid sensitive PII/PHI in filenames). If lost, your vault passphrase cannot be recovered by anyone.';
 
   @override
   String get startingLocalServerSemantic =>
@@ -681,6 +681,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get objectKeyNameLabel => 'S3 Object Key Name';
+
+  @override
+  String get objectKeyMetadataWarningHelper =>
+      'Object keys/paths (filenames) and bucket names are visible in cleartext to the S3 gateway — avoid sensitive PII/PHI in filenames.';
 
   @override
   String get payloadDataSemantic => 'Payload data and text input';
@@ -1755,4 +1759,47 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get confirmAndInitializeVaultSemantic =>
       'Confirm passphrase and initialize zero-knowledge vault';
+
+  @override
+  String drmViewportSemanticSummary(
+    String filePath,
+    int currentLine,
+    String totalLines,
+  ) {
+    return 'DRM-protected pixel viewport for $filePath, line $currentLine of $totalLines. Verbatim source text is intentionally excluded from screen readers by anti-exfiltration policy; use arrow, Page Up, Page Down, Home, and End keys to scroll.';
+  }
+
+  @override
+  String drmZoomChangedAnnouncement(int percent) {
+    return 'Code viewport zoom $percent%';
+  }
+
+  @override
+  String drmSplitPaneOpenedAnnouncement(int paneCount, String filePath) {
+    return 'Opened split pane $paneCount viewing $filePath';
+  }
+
+  @override
+  String drmSplitPaneClosedAnnouncement(int paneCount) {
+    return 'Closed split pane ($paneCount active)';
+  }
+
+  @override
+  String get drmSplitWidthsEqualizedAnnouncement =>
+      'Equalized split pane widths';
+
+  @override
+  String drmActivePaneSwitchedAnnouncement(int paneNumber, String filePath) {
+    return 'Active pane $paneNumber: $filePath';
+  }
+
+  @override
+  String drmJumpedToLineAnnouncement(int currentLine, String totalLines) {
+    return 'Line $currentLine of $totalLines';
+  }
+
+  @override
+  String drmSplitDividerSemantic(int leftPane, int rightPane) {
+    return 'Resize split panes $leftPane and $rightPane (double-tap to equalize)';
+  }
 }

@@ -306,7 +306,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get zeroKnowledgeNotice =>
-      'Aviso de conocimiento cero: Si se pierde, nadie podrá recuperar la frase de contraseña de su bóveda.';
+      'Alcance de conocimiento cero: El contenido de los archivos se cifra localmente; los nombres de buckets S3, claves/rutas de objetos (nombres de archivo), ID de tenant, marcas de tiempo y tamaños son visibles para la pasarela (evite PII/PHI sensible en nombres de archivo). Si pierde la frase de contraseña de su bóveda, nadie podrá recuperarla.';
 
   @override
   String get startingLocalServerSemantic =>
@@ -691,6 +691,10 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get objectKeyNameLabel => 'Nombre de Clave de Objeto S3';
+
+  @override
+  String get objectKeyMetadataWarningHelper =>
+      'Las claves/rutas de objetos (nombres de archivo) y nombres de buckets son visibles sin cifrar para la pasarela S3 — evite PII/PHI sensible en nombres de archivo.';
 
   @override
   String get payloadDataSemantic => 'Entrada de datos y texto de carga útil';
@@ -1778,4 +1782,47 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get confirmAndInitializeVaultSemantic =>
       'Confirmar frase de contraseña e inicializar bóveda de conocimiento cero';
+
+  @override
+  String drmViewportSemanticSummary(
+    String filePath,
+    int currentLine,
+    String totalLines,
+  ) {
+    return 'Visor de píxeles protegido por DRM para $filePath, línea $currentLine de $totalLines. El texto fuente literal se excluye intencionalmente de los lectores de pantalla por política antiexfiltración; use las teclas de flecha, Re Pág, Av Pág, Inicio y Fin para desplazarse.';
+  }
+
+  @override
+  String drmZoomChangedAnnouncement(int percent) {
+    return 'Zoom del visor de código al $percent%';
+  }
+
+  @override
+  String drmSplitPaneOpenedAnnouncement(int paneCount, String filePath) {
+    return 'Panel dividido $paneCount abierto mostrando $filePath';
+  }
+
+  @override
+  String drmSplitPaneClosedAnnouncement(int paneCount) {
+    return 'Panel dividido cerrado ($paneCount activos)';
+  }
+
+  @override
+  String get drmSplitWidthsEqualizedAnnouncement =>
+      'Anchos de paneles divididos igualados';
+
+  @override
+  String drmActivePaneSwitchedAnnouncement(int paneNumber, String filePath) {
+    return 'Panel activo $paneNumber: $filePath';
+  }
+
+  @override
+  String drmJumpedToLineAnnouncement(int currentLine, String totalLines) {
+    return 'Línea $currentLine de $totalLines';
+  }
+
+  @override
+  String drmSplitDividerSemantic(int leftPane, int rightPane) {
+    return 'Redimensionar paneles divididos $leftPane y $rightPane (doble toque para igualar)';
+  }
 }

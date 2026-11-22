@@ -2,42 +2,53 @@
 
 **Software:** S3nomi Client Application (`s3nomi_app`)  
 **Target Networks:** S3nomi Cloud Gateway & Autonomi Decentralized P2P Network  
-**Notice Date:** October 2026  
+**Notice Date:** November 2026  
 
 ---
 
-## 1. Non-Custodial, Zero-Knowledge Architecture Notice
+## 1. Non-Custodial Zero-Knowledge Payload Notice & Cleartext S3 Metadata Warning
 
-`s3nomi_app` is non-custodial software designed to operate under strict zero-knowledge principles. 
+`s3nomi_app` is non-custodial client software that encrypts **object payload contents** locally prior to upload.
 
-1. **No Key Custody:** Neither the developers, contributors, S3nomi gateway operators, nor Autonomi network node providers possess custody, copies, or escrow of your master vault passphrase, derived cryptographic keys, or unencrypted data.
+1. **No Key Custody:** Neither the developers, contributors, S3nomi gateway operators, nor Autonomi network node providers possess custody, copies, or escrow of your master vault passphrase, derived cryptographic keys, or decrypted object payloads.
 2. **Permanent Data Loss Warning:**
    > [!CAUTION]
-   > **IF YOU LOSE YOUR MASTER VAULT PASSPHRASE, YOUR DATA CANNOT BE RECOVERED BY ANYONE.**
-   > There is mathematically and architecturally no "Forgot Password" feature, recovery backdoor, or customer support override. You are solely and exclusively responsible for securely backing up your vault passphrase.
+   > **IF YOU LOSE YOUR MASTER VAULT PASSPHRASE, YOUR ENCRYPTED PAYLOADS CANNOT BE RECOVERED BY ANYONE.**
+   > There is mathematically and architecturally no "Forgot Password" feature, recovery backdoor, or support override. You are solely and exclusively responsible for securely backing up your vault passphrase (and knowing your canonical `tenant_id`).
+3. **Cleartext S3 Metadata Scope (Filenames & Bucket Names Are NOT Encrypted):**
+   > [!WARNING]
+   > **ZERO-KNOWLEDGE ENCRYPTION APPLIES TO OBJECT PAYLOAD CONTENTS ONLY.**
+   > Standard S3 routing and catalog metadata — including **S3 bucket names, full object keys and virtual folder paths (filenames), `tenant_id`, upload/modification timestamps, and exact framed ciphertext sizes (`plaintext_len + 48` bytes for single-chunk uploads)** — are transmitted and stored in **cleartext** on your configured S3nomi gateway. **Never place Regulated Health Information (ePHI), Social Security Numbers, personal names, or confidential identifiers inside bucket names, folder paths, or filenames.**
 
 ---
 
-## 2. Decentralized Content-Addressed Storage Notice
+## 2. Regulatory & Compliance Scope Notice (No Standalone HIPAA / SOC 2 Certification)
 
-`s3nomi_app` interfaces with the Autonomi peer-to-peer decentralized storage network:
-
-1. **Decentralized Distribution:** Once encrypted payloads are committed to the network, encrypted chunk data is partitioned across autonomous global P2P nodes according to content-addressed XOR network topology.
-2. **Immutability & Cache Persistence:** While the S3nomi gateway manages bucket catalog pointers and container spools, decentralized chunks stored across autonomous P2P nodes may persist independently of gateway deletions.
-3. **Cryptographic Erasure:** Because data stored on Autonomi is encrypted with ChaCha20-Poly1305 using keys derived from your vault passphrase, deleting local key material or omitting the key renders the ciphertext permanently unrecoverable, fulfilling legal standards for cryptographic erasure (GDPR Article 17).
+1. **Not a Certified Medical, Compliance, or Custodial Service:** `s3nomi_app` is standalone open-source client software. Using `s3nomi_app` does **not** by itself render an organization "HIPAA Safe Harbor Exempt", HIPAA compliant, or SOC 2 Type I/II certified, nor does downloading or running this software establish a HIPAA Business Associate Agreement (BAA) with the authors or contributors.
+2. **Operator Responsibility:** Regulated enterprises, healthcare Covered Entities, and Business Associates are solely responsible for implementing required administrative, physical, and audit safeguards, executing appropriate agreements with their chosen gateway operator, keeping ePHI/PII out of unencrypted S3 object keys and bucket names, and verifying accessibility accommodations (including the documented `SecureCodeView` `ExcludeSemantics` DRM exception in [`ACCESSIBILITY.md`](ACCESSIBILITY.md)).
 
 ---
 
-## 3. "AS-IS" Warranty Disclaimer & Limitation of Liability
+## 3. Decentralized Content-Addressed Storage Notice
+
+`s3nomi_app` interfaces with S3nomi gateways backed by the Autonomi peer-to-peer decentralized storage network:
+
+1. **Decentralized Distribution:** Once encrypted payloads are committed to the Autonomi network, encrypted chunk ciphertexts are distributed across autonomous P2P nodes according to content-addressed XOR network topology.
+2. **Immutability & Cache Persistence:** While the S3nomi gateway manages bucket catalog pointers and local spools, decentralized ciphertext chunks stored across autonomous P2P nodes may persist independently of gateway `DeleteObject` operations.
+3. **Cryptographic Erasure Scope:** Because payload bytes committed to Autonomi are encrypted with ChaCha20-Poly1305 (`S3N\x03`) under keys derived from your vault passphrase and `tenant_id`, destroying all copies of the key material renders the stored payload ciphertext mathematically unrecoverable. Deleting cleartext S3 catalog metadata (`bucket`, `key`, timestamps) requires deleting the corresponding objects/buckets on the S3nomi gateway.
+
+---
+
+## 4. "AS-IS" Warranty Disclaimer & Limitation of Liability
 
 TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW:
 
-1. **No Warranty:** THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE, ACCURACY, AND NON-INFRINGEMENT.
-2. **No Guarantee of Availability:** THE DEVELOPERS DO NOT WARRANT THAT THE SOFTWARE OR CONNECTIONS TO S3NOMI GATEWAYS OR AUTONOMI PEER-TO-PEER NODES WILL BE UNINTERRUPTED, TIMELY, SECURE, OR ERROR-FREE, NOR THAT STORED DATA WILL REMAIN AVAILABLE IN PERPETUITY.
-3. **Limitation of Liability:** IN NO EVENT SHALL THE AUTHORS, CONTRIBUTORS, OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, LOSS OF DATA, REVENUE, PROFITS, OR GOODWILL, ARISING OUT OF OR IN CONNECTION WITH THE SOFTWARE, ITS USE, OR INABILITY TO USE, REGARDLESS OF THE THEORY OF LIABILITY (CONTRACT, TORT, NEGLIGENCE, STRICT LIABILITY, OR OTHERWISE).
+1. **No Warranty:** THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, REGULATORY COMPLIANCE, TITLE, ACCURACY, AND NON-INFRINGEMENT.
+2. **No Guarantee of Availability or Anti-Exfiltration:** THE DEVELOPERS DO NOT WARRANT THAT THE SOFTWARE, CLIENT-SIDE DRM CONTROLS, OR CONNECTIONS TO S3NOMI GATEWAYS OR AUTONOMI PEER-TO-PEER NODES WILL BE UNINTERRUPTED, TIMELY, UNBREAKABLE, OR ERROR-FREE, NOR THAT STORED DATA WILL REMAIN AVAILABLE IN PERPETUITY.
+3. **Limitation of Liability:** IN NO EVENT SHALL THE AUTHORS, CONTRIBUTORS, OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, REGULATORY FINES, LOSS OF DATA, REVENUE, PROFITS, OR GOODWILL, ARISING OUT OF OR IN CONNECTION WITH THE SOFTWARE, ITS USE, OR INABILITY TO USE, REGARDLESS OF THE THEORY OF LIABILITY (CONTRACT, TORT, NEGLIGENCE, STRICT LIABILITY, OR OTHERWISE).
 
 ---
 
-## 4. Cryptographic Export & Regulatory Compliance
+## 5. Cryptographic Export & Regulatory Compliance
 
-This software contains cryptographic functions (ChaCha20-Poly1305, BLAKE3, Argon2id/KDF) that may be subject to national and international export, import, and usage regulations (including U.S. Export Administration Regulations, EAR / ECCN 5D002). It is distributed publicly as open-source software under the license exception for publicly available mass-market cryptographic software. Users are solely responsible for compliance with local legal requirements regarding the use and import of strong cryptography.
+This software contains strong cryptographic primitives (ChaCha20-Poly1305, Argon2id, BLAKE3, HMAC-SHA256) that may be subject to national and international export, import, and usage regulations (including U.S. Export Administration Regulations, EAR / ECCN `5D002`). It is published as publicly available open-source software. Users and redistributors are solely responsible for complying with applicable local export, import, and cryptographic regulations.

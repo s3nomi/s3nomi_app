@@ -596,6 +596,8 @@ class _UploadDialogState extends State<UploadDialog> {
                     textInputAction: TextInputAction.next,
                     decoration: InputDecoration(
                       labelText: l10n.objectKeyNameLabel,
+                      helperText: l10n.objectKeyMetadataWarningHelper,
+                      helperMaxLines: 5,
                       border: const OutlineInputBorder(),
                       prefixIcon: const Icon(Icons.insert_drive_file_outlined),
                     ),
