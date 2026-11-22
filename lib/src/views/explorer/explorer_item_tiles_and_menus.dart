@@ -295,7 +295,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
   }
 
   void _handleRefresh() {
-    _loadStateFromRust(syncGateway: true, showSyncErrorSnackBar: true);
+    unawaited(_loadStateFromRust(syncGateway: true, showSyncErrorSnackBar: true));
     if (mounted) {
       AppAccessibility.announce(context, context.l10n.storageObjectsRefreshedAnnouncement);
     }
@@ -326,18 +326,22 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
       final idx = _files.indexWhere((f) => f.key == targetObjectKey);
       if (idx >= 0) {
         final item = _files[idx];
-        _promptAndDeleteObject(
-          item,
-          returnFocusNode: _objectTileFocusNodes[item.key] ?? _explorerFocusNode,
+        unawaited(
+          _promptAndDeleteObject(
+            item,
+            returnFocusNode: _objectTileFocusNodes[item.key] ?? _explorerFocusNode,
+          ),
         );
         return;
       }
     }
 
     if (targetFolder != null && _subfolders.contains(targetFolder)) {
-      _promptAndDeleteFolder(
-        targetFolder,
-        returnFocusNode: _folderTileFocusNodes[targetFolder] ?? _explorerFocusNode,
+      unawaited(
+        _promptAndDeleteFolder(
+          targetFolder,
+          returnFocusNode: _folderTileFocusNodes[targetFolder] ?? _explorerFocusNode,
+        ),
       );
     }
   }
@@ -479,11 +483,13 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
                 final pos = box != null
                     ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
                     : Offset.zero;
-                _showFolderContextMenu(
-                  btnContext,
-                  pos,
-                  folder,
-                  returnFocusNode: folderOptionsNode,
+                unawaited(
+                  _showFolderContextMenu(
+                    btnContext,
+                    pos,
+                    folder,
+                    returnFocusNode: folderOptionsNode,
+                  ),
                 );
               },
               child: const Icon(cupertino.CupertinoIcons.ellipsis, color: cupertino.CupertinoColors.systemGrey, size: 20),
@@ -506,11 +512,13 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
                   final pos = box != null
                       ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
                       : Offset.zero;
-                  _showFolderContextMenu(
-                    btnContext,
-                    pos,
-                    folder,
-                    returnFocusNode: folderOptionsNode,
+                  unawaited(
+                    _showFolderContextMenu(
+                      btnContext,
+                      pos,
+                      folder,
+                      returnFocusNode: folderOptionsNode,
+                    ),
                   );
                 },
               ),
@@ -531,11 +539,13 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
               final pos = box != null
                   ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
                   : Offset.zero;
-              _showFolderContextMenu(
-                btnContext,
-                pos,
-                folder,
-                returnFocusNode: folderOptionsNode,
+              unawaited(
+                _showFolderContextMenu(
+                  btnContext,
+                  pos,
+                  folder,
+                  returnFocusNode: folderOptionsNode,
+                ),
               );
             },
           ),
@@ -562,17 +572,21 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
         child: GestureDetector(
           key: Key('gesture_folder_$idx'),
           behavior: HitTestBehavior.opaque,
-          onSecondaryTapDown: (details) => _showFolderContextMenu(
-            context,
-            details.globalPosition,
-            folder,
-            returnFocusNode: folderTileNode,
+          onSecondaryTapDown: (details) => unawaited(
+            _showFolderContextMenu(
+              context,
+              details.globalPosition,
+              folder,
+              returnFocusNode: folderTileNode,
+            ),
           ),
-          onLongPressStart: (details) => _showFolderContextMenu(
-            context,
-            details.globalPosition,
-            folder,
-            returnFocusNode: folderTileNode,
+          onLongPressStart: (details) => unawaited(
+            _showFolderContextMenu(
+              context,
+              details.globalPosition,
+              folder,
+              returnFocusNode: folderTileNode,
+            ),
           ),
           child: ListTile(
             key: Key('tile_folder_$idx'),
@@ -666,12 +680,14 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
                 final pos = box != null
                     ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
                     : Offset.zero;
-                _showFileContextMenu(
-                  btnContext,
-                  pos,
-                  idx,
-                  item,
-                  returnFocusNode: objectOptionsNode,
+                unawaited(
+                  _showFileContextMenu(
+                    btnContext,
+                    pos,
+                    idx,
+                    item,
+                    returnFocusNode: objectOptionsNode,
+                  ),
                 );
               },
               child: const Icon(cupertino.CupertinoIcons.ellipsis, color: cupertino.CupertinoColors.systemGrey, size: 20),
@@ -694,12 +710,14 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
                   final pos = box != null
                       ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
                       : Offset.zero;
-                  _showFileContextMenu(
-                    btnContext,
-                    pos,
-                    idx,
-                    item,
-                    returnFocusNode: objectOptionsNode,
+                  unawaited(
+                    _showFileContextMenu(
+                      btnContext,
+                      pos,
+                      idx,
+                      item,
+                      returnFocusNode: objectOptionsNode,
+                    ),
                   );
                 },
               ),
@@ -720,12 +738,14 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
               final pos = box != null
                   ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
                   : Offset.zero;
-              _showFileContextMenu(
-                btnContext,
-                pos,
-                idx,
-                item,
-                returnFocusNode: objectOptionsNode,
+              unawaited(
+                _showFileContextMenu(
+                  btnContext,
+                  pos,
+                  idx,
+                  item,
+                  returnFocusNode: objectOptionsNode,
+                ),
               );
             },
           ),

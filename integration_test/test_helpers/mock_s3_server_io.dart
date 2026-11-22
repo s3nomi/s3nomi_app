@@ -1,3 +1,4 @@
+import 'dart:async' show unawaited;
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -204,7 +205,7 @@ Future<void> _mockS3ServerIsolate(_MockServerInit init) async {
           ..addAll(_defaultMockCredentials());
       } else if (cmd == 'stop') {
         commandPort.close();
-        server.close(force: true);
+        unawaited(server.close(force: true));
       }
     }
   });

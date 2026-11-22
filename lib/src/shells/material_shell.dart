@@ -1,3 +1,4 @@
+import 'dart:async' show unawaited;
 import 'package:flutter/material.dart';
 import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
@@ -34,13 +35,15 @@ class _MaterialShellState extends State<MaterialShell> with ShellNavigationMixin
   }
 
   void _openSettings(BuildContext context) {
-    showAdaptiveSettingsSheet(
-      context: context,
-      session: widget.session,
-      onThemeChanged: widget.onThemeChanged,
-      onVaultLocked: handleShellVaultLocked,
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      returnFocusNode: settingsButtonFocusNode,
+    unawaited(
+      showAdaptiveSettingsSheet(
+        context: context,
+        session: widget.session,
+        onThemeChanged: widget.onThemeChanged,
+        onVaultLocked: handleShellVaultLocked,
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+        returnFocusNode: settingsButtonFocusNode,
+      ),
     );
   }
 
@@ -337,118 +340,124 @@ class _MaterialShellState extends State<MaterialShell> with ShellNavigationMixin
     final inputFocusNode = resources.focusNode;
     String? errorMessage;
     bool isSubmitting = false;
-    showDialog<void>(
-      context: homeContext,
-      builder: (ctx) => DialogResourceScope(
-        tracker: resources,
-        child: StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            final l10n = ctx.l10n;
-            Future<void> submit() => submitAddBucketDialog(
-                  homeContext: homeContext,
-                  dialogContext: ctx,
-                  controller: controller,
-                  inputFocusNode: inputFocusNode,
-                  setErrorMessage: (err) => setDialogState(() => errorMessage = err),
-                  isSubmitting: () => isSubmitting,
-                  setSubmitting: (v) => isSubmitting = v,
-                );
-            return AlertDialog(
-              key: const Key('dialog_add_bucket'),
-              title: Text(l10n.addStorageBucketTitle),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(l10n.lazyBucketProvisioningHint),
-                  const SizedBox(height: 12),
-                  TextField(
-                    key: const Key('input_new_bucket_name'),
+    unawaited(
+      showDialog<void>(
+        context: homeContext,
+        builder: (ctx) => DialogResourceScope(
+          tracker: resources,
+          child: StatefulBuilder(
+            builder: (ctx, setDialogState) {
+              final l10n = ctx.l10n;
+              Future<void> submit() => submitAddBucketDialog(
+                    homeContext: homeContext,
+                    dialogContext: ctx,
                     controller: controller,
-                    focusNode: inputFocusNode,
-                    autofocus: true,
-                    textInputAction: TextInputAction.done,
-                    onSubmitted: (_) => submit(),
-                    decoration: InputDecoration(
-                      labelText: l10n.bucketNameLabel,
-                      hintText: l10n.bucketNameHint,
-                      border: const OutlineInputBorder(),
+                    inputFocusNode: inputFocusNode,
+                    setErrorMessage: (err) => setDialogState(() => errorMessage = err),
+                    isSubmitting: () => isSubmitting,
+                    setSubmitting: (v) => isSubmitting = v,
+                  );
+              return AlertDialog(
+                key: const Key('dialog_add_bucket'),
+                title: Text(l10n.addStorageBucketTitle),
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(l10n.lazyBucketProvisioningHint),
+                    const SizedBox(height: 12),
+                    TextField(
+                      key: const Key('input_new_bucket_name'),
+                      controller: controller,
+                      focusNode: inputFocusNode,
+                      autofocus: true,
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => unawaited(submit()),
+                      decoration: InputDecoration(
+                        labelText: l10n.bucketNameLabel,
+                        hintText: l10n.bucketNameHint,
+                        border: const OutlineInputBorder(),
+                      ),
+                      onChanged: (_) {
+                        if (errorMessage != null) {
+                          setDialogState(() => errorMessage = null);
+                        }
+                      },
                     ),
-                    onChanged: (_) {
-                      if (errorMessage != null) {
-                        setDialogState(() => errorMessage = null);
-                      }
-                    },
-                  ),
-                  if (errorMessage != null) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      errorMessage!,
-                      key: const Key('text_add_bucket_error'),
-                      style: TextStyle(color: Theme.of(ctx).colorScheme.error, fontSize: 12),
-                    ),
+                    if (errorMessage != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        errorMessage!,
+                        key: const Key('text_add_bucket_error'),
+                        style: TextStyle(color: Theme.of(ctx).colorScheme.error, fontSize: 12),
+                      ),
+                    ],
                   ],
+                ),
+                actions: [
+                  TextButton(
+                    key: const Key('btn_cancel_add_bucket'),
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    child: Text(l10n.cancelUpper),
+                  ),
+                  ElevatedButton(
+                    key: const Key('btn_confirm_add_bucket'),
+                    onPressed: submit,
+                    child: Text(l10n.addUpper),
+                  ),
                 ],
-              ),
-              actions: [
-                TextButton(
-                  key: const Key('btn_cancel_add_bucket'),
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  child: Text(l10n.cancelUpper),
-                ),
-                ElevatedButton(
-                  key: const Key('btn_confirm_add_bucket'),
-                  onPressed: submit,
-                  child: Text(l10n.addUpper),
-                ),
-              ],
-            );
-          },
+              );
+            },
+          ),
         ),
-      ),
-    ).whenComplete(() {
-      resources.disposeIfNeverMounted();
-      if (mounted) {
-        AppAccessibility.restoreFocus(addBucketFocusNode);
-      }
-    });
+      ).whenComplete(() {
+        resources.disposeIfNeverMounted();
+        if (mounted) {
+          AppAccessibility.restoreFocus(addBucketFocusNode);
+        }
+      }),
+    );
   }
 
   void _deleteSelectedBucket(BuildContext homeContext, String bucketName) {
     bool isSubmitting = false;
-    showDialog(
-      context: homeContext,
-      builder: (ctx) {
-        final l10n = ctx.l10n;
-        return AlertDialog(
-          key: const Key('dialog_delete_bucket'),
-          title: Text(l10n.deleteBucketTitle(bucketName)),
-          content: Text(l10n.deleteBucketConfirmMessage(bucketName)),
-          actions: [
-            TextButton(
-              key: const Key('btn_cancel_delete_bucket'),
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: Text(l10n.cancelUpper),
-            ),
-            ElevatedButton(
-              key: const Key('btn_confirm_delete_bucket'),
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
-              onPressed: () => confirmDeleteBucketDialog(
-                homeContext: homeContext,
-                dialogContext: ctx,
-                bucketName: bucketName,
-                isSubmitting: () => isSubmitting,
-                setSubmitting: (v) => isSubmitting = v,
+    unawaited(
+      showDialog(
+        context: homeContext,
+        builder: (ctx) {
+          final l10n = ctx.l10n;
+          return AlertDialog(
+            key: const Key('dialog_delete_bucket'),
+            title: Text(l10n.deleteBucketTitle(bucketName)),
+            content: Text(l10n.deleteBucketConfirmMessage(bucketName)),
+            actions: [
+              TextButton(
+                key: const Key('btn_cancel_delete_bucket'),
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: Text(l10n.cancelUpper),
               ),
-              child: Text(l10n.deleteUpper, style: const TextStyle(color: Colors.white)),
-            ),
-          ],
-        );
-      },
-    ).whenComplete(() {
-      if (mounted) {
-        AppAccessibility.restoreFocus(deleteBucketFocusNode, addBucketFocusNode);
-      }
-    });
+              ElevatedButton(
+                key: const Key('btn_confirm_delete_bucket'),
+                style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
+                onPressed: () => unawaited(
+                  confirmDeleteBucketDialog(
+                    homeContext: homeContext,
+                    dialogContext: ctx,
+                    bucketName: bucketName,
+                    isSubmitting: () => isSubmitting,
+                    setSubmitting: (v) => isSubmitting = v,
+                  ),
+                ),
+                child: Text(l10n.deleteUpper, style: const TextStyle(color: Colors.white)),
+              ),
+            ],
+          );
+        },
+      ).whenComplete(() {
+        if (mounted) {
+          AppAccessibility.restoreFocus(deleteBucketFocusNode, addBucketFocusNode);
+        }
+      }),
+    );
   }
 }

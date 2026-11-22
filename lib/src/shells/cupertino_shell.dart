@@ -1,3 +1,4 @@
+import 'dart:async' show unawaited;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart'
     show Material, MaterialType, Scaffold, ScaffoldMessenger, Theme, Tooltip;
@@ -36,14 +37,16 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
   }
 
   void _openSettings(BuildContext context) {
-    showAdaptiveSettingsSheet(
-      context: context,
-      session: widget.session,
-      onThemeChanged: widget.onThemeChanged,
-      onVaultLocked: handleShellVaultLocked,
-      backgroundColor: CupertinoTheme.of(context).scaffoldBackgroundColor,
-      isCupertino: true,
-      returnFocusNode: settingsButtonFocusNode,
+    unawaited(
+      showAdaptiveSettingsSheet(
+        context: context,
+        session: widget.session,
+        onThemeChanged: widget.onThemeChanged,
+        onVaultLocked: handleShellVaultLocked,
+        backgroundColor: CupertinoTheme.of(context).scaffoldBackgroundColor,
+        isCupertino: true,
+        returnFocusNode: settingsButtonFocusNode,
+      ),
     );
   }
 
@@ -331,51 +334,53 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               minimumSize: const Size(48, 48),
               onPressed: () {
-                showCupertinoModalPopup<String>(
-                  context: homeContext,
-                  builder: (popupCtx) => CupertinoActionSheet(
-                    actions: buckets.map((b) {
-                      return CupertinoActionSheetAction(
-                        onPressed: () => Navigator.of(popupCtx).pop(b),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Icon(
-                              CupertinoIcons.folder,
-                              size: 16,
-                              color: CupertinoColors.activeBlue,
-                            ),
-                            const SizedBox(width: 6),
-                            Flexible(
-                              child: Text(
-                                b,
-                                overflow: TextOverflow.ellipsis,
-                                maxLines: 1,
-                                style: TextStyle(
-                                  fontWeight: b == selected ? FontWeight.bold : FontWeight.normal,
+                unawaited(
+                  showCupertinoModalPopup<String>(
+                    context: homeContext,
+                    builder: (popupCtx) => CupertinoActionSheet(
+                      actions: buckets.map((b) {
+                        return CupertinoActionSheetAction(
+                          onPressed: () => Navigator.of(popupCtx).pop(b),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(
+                                CupertinoIcons.folder,
+                                size: 16,
+                                color: CupertinoColors.activeBlue,
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  b,
+                                  overflow: TextOverflow.ellipsis,
+                                  maxLines: 1,
+                                  style: TextStyle(
+                                    fontWeight: b == selected ? FontWeight.bold : FontWeight.normal,
+                                  ),
                                 ),
                               ),
-                            ),
-                          ],
-                        ),
-                      );
-                    }).toList(),
-                    cancelButton: CupertinoActionSheetAction(
-                      isDefaultAction: true,
-                      onPressed: () => Navigator.of(popupCtx).pop(),
-                      child: Text(l10n.cancelUpper),
+                            ],
+                          ),
+                        );
+                      }).toList(),
+                      cancelButton: CupertinoActionSheetAction(
+                        isDefaultAction: true,
+                        onPressed: () => Navigator.of(popupCtx).pop(),
+                        child: Text(l10n.cancelUpper),
+                      ),
                     ),
-                  ),
-                ).then((val) {
-                  if (val != null && homeContext.mounted) {
-                    selectBucketFromShell(homeContext, val);
-                  }
-                }).whenComplete(() {
-                  if (mounted) {
-                    AppAccessibility.restoreFocus(bucketDropdownFocusNode);
-                  }
-                });
+                  ).then((val) {
+                    if (val != null && homeContext.mounted) {
+                      selectBucketFromShell(homeContext, val);
+                    }
+                  }).whenComplete(() {
+                    if (mounted) {
+                      AppAccessibility.restoreFocus(bucketDropdownFocusNode);
+                    }
+                  }),
+                );
               },
               child: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -457,115 +462,121 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
     final inputFocusNode = resources.focusNode;
     String? errorMessage;
     bool isSubmitting = false;
-    showCupertinoDialog<void>(
-      context: homeContext,
-      builder: (ctx) => DialogResourceScope(
-        tracker: resources,
-        child: StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            final l10n = ctx.l10n;
-            Future<void> submit() => submitAddBucketDialog(
-                  homeContext: homeContext,
-                  dialogContext: ctx,
-                  controller: controller,
-                  inputFocusNode: inputFocusNode,
-                  setErrorMessage: (err) => setDialogState(() => errorMessage = err),
-                  isSubmitting: () => isSubmitting,
-                  setSubmitting: (v) => isSubmitting = v,
-                );
-            return CupertinoAlertDialog(
-              key: const Key('dialog_add_bucket'),
-              title: Text(l10n.addStorageBucketTitle),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const SizedBox(height: 8),
-                  Text(l10n.lazyBucketProvisioningHint),
-                  const SizedBox(height: 12),
-                  CupertinoTextField(
-                    key: const Key('input_new_bucket_name'),
+    unawaited(
+      showCupertinoDialog<void>(
+        context: homeContext,
+        builder: (ctx) => DialogResourceScope(
+          tracker: resources,
+          child: StatefulBuilder(
+            builder: (ctx, setDialogState) {
+              final l10n = ctx.l10n;
+              Future<void> submit() => submitAddBucketDialog(
+                    homeContext: homeContext,
+                    dialogContext: ctx,
                     controller: controller,
-                    focusNode: inputFocusNode,
-                    autofocus: true,
-                    textInputAction: TextInputAction.done,
-                    onSubmitted: (_) => submit(),
-                    placeholder: l10n.bucketNameHint,
-                    onChanged: (_) {
-                      if (errorMessage != null) {
-                        setDialogState(() => errorMessage = null);
-                      }
-                    },
-                  ),
-                  if (errorMessage != null) ...[
+                    inputFocusNode: inputFocusNode,
+                    setErrorMessage: (err) => setDialogState(() => errorMessage = err),
+                    isSubmitting: () => isSubmitting,
+                    setSubmitting: (v) => isSubmitting = v,
+                  );
+              return CupertinoAlertDialog(
+                key: const Key('dialog_add_bucket'),
+                title: Text(l10n.addStorageBucketTitle),
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
                     const SizedBox(height: 8),
-                    Text(
-                      errorMessage!,
-                      key: const Key('text_add_bucket_error'),
-                      style: const TextStyle(color: CupertinoColors.systemRed, fontSize: 12),
+                    Text(l10n.lazyBucketProvisioningHint),
+                    const SizedBox(height: 12),
+                    CupertinoTextField(
+                      key: const Key('input_new_bucket_name'),
+                      controller: controller,
+                      focusNode: inputFocusNode,
+                      autofocus: true,
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => unawaited(submit()),
+                      placeholder: l10n.bucketNameHint,
+                      onChanged: (_) {
+                        if (errorMessage != null) {
+                          setDialogState(() => errorMessage = null);
+                        }
+                      },
                     ),
+                    if (errorMessage != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        errorMessage!,
+                        key: const Key('text_add_bucket_error'),
+                        style: const TextStyle(color: CupertinoColors.systemRed, fontSize: 12),
+                      ),
+                    ],
                   ],
+                ),
+                actions: [
+                  CupertinoDialogAction(
+                    key: const Key('btn_cancel_add_bucket'),
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    child: Text(l10n.cancelUpper),
+                  ),
+                  CupertinoDialogAction(
+                    key: const Key('btn_confirm_add_bucket'),
+                    isDefaultAction: true,
+                    onPressed: submit,
+                    child: Text(l10n.addUpper),
+                  ),
                 ],
-              ),
-              actions: [
-                CupertinoDialogAction(
-                  key: const Key('btn_cancel_add_bucket'),
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  child: Text(l10n.cancelUpper),
-                ),
-                CupertinoDialogAction(
-                  key: const Key('btn_confirm_add_bucket'),
-                  isDefaultAction: true,
-                  onPressed: submit,
-                  child: Text(l10n.addUpper),
-                ),
-              ],
-            );
-          },
+              );
+            },
+          ),
         ),
-      ),
-    ).whenComplete(() {
-      resources.disposeIfNeverMounted();
-      if (mounted) {
-        AppAccessibility.restoreFocus(addBucketFocusNode);
-      }
-    });
+      ).whenComplete(() {
+        resources.disposeIfNeverMounted();
+        if (mounted) {
+          AppAccessibility.restoreFocus(addBucketFocusNode);
+        }
+      }),
+    );
   }
 
   void _deleteSelectedBucket(BuildContext homeContext, String bucketName) {
     bool isSubmitting = false;
-    showCupertinoDialog(
-      context: homeContext,
-      builder: (ctx) {
-        final l10n = ctx.l10n;
-        return CupertinoAlertDialog(
-          key: const Key('dialog_delete_bucket'),
-          title: Text(l10n.deleteBucketTitle(bucketName)),
-          content: Text(l10n.deleteBucketConfirmMessage(bucketName)),
-          actions: [
-            CupertinoDialogAction(
-              key: const Key('btn_cancel_delete_bucket'),
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: Text(l10n.cancelUpper),
-            ),
-            CupertinoDialogAction(
-              key: const Key('btn_confirm_delete_bucket'),
-              isDestructiveAction: true,
-              onPressed: () => confirmDeleteBucketDialog(
-                homeContext: homeContext,
-                dialogContext: ctx,
-                bucketName: bucketName,
-                isSubmitting: () => isSubmitting,
-                setSubmitting: (v) => isSubmitting = v,
+    unawaited(
+      showCupertinoDialog(
+        context: homeContext,
+        builder: (ctx) {
+          final l10n = ctx.l10n;
+          return CupertinoAlertDialog(
+            key: const Key('dialog_delete_bucket'),
+            title: Text(l10n.deleteBucketTitle(bucketName)),
+            content: Text(l10n.deleteBucketConfirmMessage(bucketName)),
+            actions: [
+              CupertinoDialogAction(
+                key: const Key('btn_cancel_delete_bucket'),
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: Text(l10n.cancelUpper),
               ),
-              child: Text(l10n.deleteUpper),
-            ),
-          ],
-        );
-      },
-    ).whenComplete(() {
-      if (mounted) {
-        AppAccessibility.restoreFocus(deleteBucketFocusNode, addBucketFocusNode);
-      }
-    });
+              CupertinoDialogAction(
+                key: const Key('btn_confirm_delete_bucket'),
+                isDestructiveAction: true,
+                onPressed: () => unawaited(
+                  confirmDeleteBucketDialog(
+                    homeContext: homeContext,
+                    dialogContext: ctx,
+                    bucketName: bucketName,
+                    isSubmitting: () => isSubmitting,
+                    setSubmitting: (v) => isSubmitting = v,
+                  ),
+                ),
+                child: Text(l10n.deleteUpper),
+              ),
+            ],
+          );
+        },
+      ).whenComplete(() {
+        if (mounted) {
+          AppAccessibility.restoreFocus(deleteBucketFocusNode, addBucketFocusNode);
+        }
+      }),
+    );
   }
 }

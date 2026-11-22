@@ -184,9 +184,11 @@ class S3nomiTestFixture {
           's3nomi=debug,ant_core=info,s3s=info,warn',
         ],
       );
-      _serverProcess!.exitCode.then((_) {
-        exitedEarly = true;
-      });
+      unawaited(
+        _serverProcess!.exitCode.then((_) {
+          exitedEarly = true;
+        }),
+      );
 
       final start = DateTime.now();
       while (DateTime.now().difference(start).inSeconds < 45 && !exitedEarly) {

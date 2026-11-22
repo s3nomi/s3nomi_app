@@ -1,3 +1,4 @@
+import 'dart:async' show unawaited;
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 
@@ -14,11 +15,13 @@ class AppAccessibility {
   }) {
     final view = View.maybeOf(context);
     if (view != null) {
-      SemanticsService.sendAnnouncement(
-        view,
-        message,
-        textDirection,
-        assertiveness: assertiveness,
+      unawaited(
+        SemanticsService.sendAnnouncement(
+          view,
+          message,
+          textDirection,
+          assertiveness: assertiveness,
+        ),
       );
     }
   }
@@ -47,7 +50,11 @@ class AppAccessibility {
     bool tryRequest(FocusNode? target) {
       if (target == null) return false;
       try {
-        if (target.context != null && target.canRequestFocus) {
+        final ctx = target.context;
+        if (ctx != null &&
+            ctx.mounted &&
+            target.enclosingScope != null &&
+            target.canRequestFocus) {
           target.requestFocus();
           return true;
         }

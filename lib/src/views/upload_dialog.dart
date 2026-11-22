@@ -42,9 +42,12 @@ class _UploadDialogState extends State<UploadDialog> {
   bool _isEntropyValid = false;
   bool _isEncrypted = false;
   bool _isExternalPayloadLoaded = false;
+  bool _isPreparingCrypto = false;
   bool _isUploading = false;
   String? _blake3Hash;
   String? _sliceInfo;
+
+  bool get _isBusy => _isUploading || _isPreparingCrypto;
 
   @override
   void initState() {
@@ -58,7 +61,7 @@ class _UploadDialogState extends State<UploadDialog> {
   }
 
   void _closeDialog() {
-    if (_isUploading) {
+    if (_isUploading && !widget.session.isDisposed) {
       widget.session.cancelActiveTransfers();
     }
     Navigator.of(context).pop();
@@ -69,8 +72,8 @@ class _UploadDialogState extends State<UploadDialog> {
   void dispose() {
     final returnNode = widget.returnFocusNode;
     final prevNode = _previousFocusNode;
-    if (_isUploading) {
-      if (!widget.session.isDisposed) {
+    if (_isUploading || _isPreparingCrypto) {
+      if (_isUploading && !widget.session.isDisposed) {
         widget.session.cancelActiveTransfers();
       }
     } else {
@@ -88,6 +91,14 @@ class _UploadDialogState extends State<UploadDialog> {
     AppAccessibility.restoreFocus(returnNode, prevNode);
   }
 
+  void _disposePayloadOnUnmount() {
+    final prev = _payload;
+    _payload = null;
+    if (prev != null && !prev.isDisposed) {
+      prev.dispose();
+    }
+  }
+
   void _replacePayload(S3NomiPayload nextPayload) {
     final prev = _payload;
     _payload = nextPayload;
@@ -96,15 +107,19 @@ class _UploadDialogState extends State<UploadDialog> {
     }
   }
 
-  Future<void> _encryptPayloadEnvelope(S3NomiPayload payload) async {
+  Future<bool> _encryptPayloadEnvelope(S3NomiPayload payload) async {
     if (!widget.session.hasCachedVaultKey() && !isFlutterTestEnvironment()) {
       await widget.session.warmVaultKey();
     }
+    if (!mounted || widget.session.isDisposed || payload.isDisposed) {
+      return false;
+    }
     widget.session.encryptPayloadEnvelope(payload: payload);
+    return true;
   }
 
   void _recomputePayload() {
-    if (_isUploading || _isExternalPayloadLoaded) return;
+    if (_isBusy || _isExternalPayloadLoaded) return;
     final bytes = Uint8List.fromList(utf8.encode(_contentCtrl.text));
 
     final S3NomiPayload payload;
@@ -128,7 +143,7 @@ class _UploadDialogState extends State<UploadDialog> {
   }
 
   void _clearExternalPayload() {
-    if (_isUploading) return;
+    if (_isBusy) return;
     setState(() {
       _isExternalPayloadLoaded = false;
       _contentCtrl.clear();
@@ -138,14 +153,19 @@ class _UploadDialogState extends State<UploadDialog> {
   }
 
   Future<void> _generateRandomPayload() async {
-    if (_isUploading) return;
+    if (_isBusy) return;
     final l10n = context.l10n;
     S3NomiPayload? payload;
+    setState(() {
+      _isPreparingCrypto = true;
+    });
     try {
       payload = S3NomiPayload.randomBytes(len: BigInt.from(4096));
-      await _encryptPayloadEnvelope(payload);
-      if (!mounted) {
-        payload.dispose();
+      final encryptedOk = await _encryptPayloadEnvelope(payload);
+      if (!encryptedOk || !mounted) {
+        if (!payload.isDisposed) {
+          payload.dispose();
+        }
         payload = null;
         return;
       }
@@ -164,6 +184,7 @@ class _UploadDialogState extends State<UploadDialog> {
         _isEncrypted = true;
         _blake3Hash = hash;
         _sliceInfo = null;
+        _isPreparingCrypto = false;
       });
       if (mounted) {
         AppAccessibility.announce(
@@ -186,11 +207,22 @@ class _UploadDialogState extends State<UploadDialog> {
             ),
           );
       }
+    } finally {
+      if (mounted) {
+        if (_isPreparingCrypto) {
+          setState(() {
+            _isPreparingCrypto = false;
+          });
+        }
+      } else {
+        _isPreparingCrypto = false;
+        _disposePayloadOnUnmount();
+      }
     }
   }
 
   void _loadLocalFile() {
-    if (_isUploading) return;
+    if (_isBusy) return;
     final l10n = context.l10n;
     final filePath = _localFileCtrl.text;
     if (filePath.trim().isEmpty) return;
@@ -282,14 +314,20 @@ class _UploadDialogState extends State<UploadDialog> {
     }
   }
 
-  Future<void> _encryptInPlace() async {
-    if (_isUploading || _payload == null || _isEncrypted) return;
+  Future<bool> _performEncryptInPlace() async {
+    if (_payload == null || _payload!.isDisposed) return false;
+    if (_isEncrypted) return true;
     final l10n = context.l10n;
     final targetPayload = _payload!;
 
     try {
-      await _encryptPayloadEnvelope(targetPayload);
-      if (!mounted || !identical(_payload, targetPayload)) return;
+      final encryptedOk = await _encryptPayloadEnvelope(targetPayload);
+      if (!encryptedOk ||
+          !mounted ||
+          !identical(_payload, targetPayload) ||
+          targetPayload.isDisposed) {
+        return false;
+      }
       final entropy = targetPayload.computeEntropy();
       final valid = targetPayload.isEntropyValid();
       final hash = targetPayload.blake3Digest();
@@ -307,6 +345,7 @@ class _UploadDialogState extends State<UploadDialog> {
           l10n.payloadEncryptedAnnouncement(entropy.toStringAsFixed(4)),
         );
       }
+      return true;
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -319,11 +358,31 @@ class _UploadDialogState extends State<UploadDialog> {
             ),
           );
       }
+      return false;
+    }
+  }
+
+  Future<void> _encryptInPlace() async {
+    if (_isBusy || _payload == null || _isEncrypted) return;
+    setState(() {
+      _isPreparingCrypto = true;
+    });
+    try {
+      await _performEncryptInPlace();
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isPreparingCrypto = false;
+        });
+      } else {
+        _isPreparingCrypto = false;
+        _disposePayloadOnUnmount();
+      }
     }
   }
 
   void _sliceChunkTest() {
-    if (_isUploading || _payload == null) return;
+    if (_isBusy || _payload == null) return;
     final l10n = context.l10n;
     S3NomiPayload? chunk;
     try {
@@ -358,7 +417,7 @@ class _UploadDialogState extends State<UploadDialog> {
   }
 
   Future<void> _submitUpload() async {
-    if (_isUploading) return;
+    if (_isBusy) return;
     final l10n = context.l10n;
     if (!_isEntropyValid || _payload == null) {
       final messenger = ScaffoldMessenger.of(context);
@@ -378,13 +437,24 @@ class _UploadDialogState extends State<UploadDialog> {
     try {
       validateObjectKey(key: rawKey);
       validateObjectKey(key: key);
+      if (key.endsWith('/')) {
+        throw const FormatException(
+          'Object key cannot end with "/" when uploading a file payload',
+        );
+      }
+      if (key == '.s3nomi-vault-canary.v3') {
+        throw const FormatException(
+          "Reserved system key '.s3nomi-vault-canary.v3' cannot be modified directly",
+        );
+      }
     } catch (e) {
+      final cleanErr = '$e'.replaceFirst(RegExp(r'^FormatException:\s*'), '');
       final messenger = ScaffoldMessenger.of(context);
       messenger.hideCurrentSnackBar();
       messenger.showSnackBar(
         SnackBar(
           key: const Key('snackbar_invalid_object_key'),
-          content: Text(l10n.invalidObjectKeySnackbar('$e')),
+          content: Text(l10n.invalidObjectKeySnackbar(cleanErr)),
           backgroundColor: Colors.red,
         ),
       );
@@ -405,16 +475,28 @@ class _UploadDialogState extends State<UploadDialog> {
       return;
     }
 
-    if (!_isEncrypted) {
-      _encryptInPlace();
-      if (!_isEncrypted || !_isEntropyValid) return;
-    }
-
     setState(() {
       _isUploading = true;
     });
 
     try {
+      if (!_isEncrypted) {
+        final encrypted = await _performEncryptInPlace();
+        if (!encrypted ||
+            !mounted ||
+            !_isEncrypted ||
+            !_isEntropyValid ||
+            _payload == null ||
+            _payload!.isDisposed) {
+          if (mounted) {
+            setState(() {
+              _isUploading = false;
+            });
+          }
+          return;
+        }
+      }
+
       final item = await widget.session.uploadPayload(
         key: key,
         payload: _payload!,
@@ -443,11 +525,7 @@ class _UploadDialogState extends State<UploadDialog> {
     } finally {
       if (!mounted) {
         _isUploading = false;
-        final prev = _payload;
-        _payload = null;
-        if (prev != null && !prev.isDisposed) {
-          prev.dispose();
-        }
+        _disposePayloadOnUnmount();
       }
     }
   }
@@ -514,7 +592,7 @@ class _UploadDialogState extends State<UploadDialog> {
                     key: const Key('input_object_name'),
                     controller: _keyCtrl,
                     focusNode: _keyFocusNode,
-                    enabled: !_isUploading,
+                    enabled: !_isBusy,
                     textInputAction: TextInputAction.next,
                     decoration: InputDecoration(
                       labelText: l10n.objectKeyNameLabel,
@@ -530,7 +608,7 @@ class _UploadDialogState extends State<UploadDialog> {
                   child: TextField(
                     key: const Key('input_payload_content'),
                     controller: _contentCtrl,
-                    enabled: !_isUploading,
+                    enabled: !_isBusy,
                     readOnly: _isExternalPayloadLoaded,
                     maxLines: 3,
                     textInputAction: TextInputAction.done,
@@ -544,7 +622,7 @@ class _UploadDialogState extends State<UploadDialog> {
                               tooltip: l10n.clearExternalPayloadTooltip,
                               constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                               icon: const Icon(Icons.clear),
-                              onPressed: _isUploading ? null : _clearExternalPayload,
+                              onPressed: _isBusy ? null : _clearExternalPayload,
                             )
                           : null,
                     ),
@@ -555,30 +633,57 @@ class _UploadDialogState extends State<UploadDialog> {
                 // Local File Loader (handles arbitrary files and paths)
                 Semantics(
                   label: l10n.loadLocalFileSemantic,
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          key: const Key('input_local_file_path'),
-                          controller: _localFileCtrl,
-                          enabled: !_isUploading,
-                          decoration: InputDecoration(
-                            labelText: l10n.localFilePathLabel,
-                            hintText: l10n.localFilePathHint,
-                            border: const OutlineInputBorder(),
-                            prefixIcon: const Icon(Icons.folder_open),
-                          ),
+                  child: LayoutBuilder(
+                    builder: (loaderCtx, loaderConstraints) {
+                      final scaledFont = MediaQuery.textScalerOf(loaderCtx).scale(14.0);
+                      final stackVertically =
+                          loaderConstraints.maxWidth < 420 || scaledFont > 20.0;
+                      final pathField = TextField(
+                        key: const Key('input_local_file_path'),
+                        controller: _localFileCtrl,
+                        enabled: !_isBusy,
+                        decoration: InputDecoration(
+                          labelText: l10n.localFilePathLabel,
+                          hintText: l10n.localFilePathHint,
+                          border: const OutlineInputBorder(),
+                          prefixIcon: const Icon(Icons.folder_open),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      ElevatedButton.icon(
+                      );
+                      final loadButton = ElevatedButton(
                         key: const Key('btn_load_local_file'),
-                        style: ElevatedButton.styleFrom(minimumSize: const Size(120, 56)),
-                        onPressed: _isUploading ? null : _loadLocalFile,
-                        icon: const Icon(Icons.file_open),
-                        label: Text(l10n.loadFileButton),
-                      ),
-                    ],
+                        style: ElevatedButton.styleFrom(
+                          minimumSize: const Size(120, 56),
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                        ),
+                        onPressed: _isBusy ? null : _loadLocalFile,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.file_open),
+                            const SizedBox(width: 8),
+                            Flexible(child: Text(l10n.loadFileButton)),
+                          ],
+                        ),
+                      );
+                      if (stackVertically) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            pathField,
+                            const SizedBox(height: 8),
+                            loadButton,
+                          ],
+                        );
+                      }
+                      return Row(
+                        children: [
+                          Expanded(child: pathField),
+                          const SizedBox(width: 8),
+                          loadButton,
+                        ],
+                      );
+                    },
                   ),
                 ),
                 const SizedBox(height: 16),
@@ -689,40 +794,61 @@ class _UploadDialogState extends State<UploadDialog> {
                     Semantics(
                       button: true,
                       label: l10n.encryptInRustSemantic,
-                      child: ElevatedButton.icon(
+                      child: ElevatedButton(
                         key: const Key('btn_encrypt'),
                         style: ElevatedButton.styleFrom(
                           minimumSize: const Size(180, 48),
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                         ),
-                        onPressed: _isUploading ? null : _encryptInPlace,
-                        icon: const Icon(Icons.enhanced_encryption),
-                        label: Text(l10n.encryptInRustButton),
+                        onPressed: _isBusy ? null : _encryptInPlace,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.enhanced_encryption),
+                            const SizedBox(width: 8),
+                            Flexible(child: Text(l10n.encryptInRustButton)),
+                          ],
+                        ),
                       ),
                     ),
                     Semantics(
                       button: true,
                       label: l10n.generateRandomBinarySemantic,
-                      child: OutlinedButton.icon(
+                      child: OutlinedButton(
                         key: const Key('btn_generate_random'),
                         style: OutlinedButton.styleFrom(
                           minimumSize: const Size(180, 48),
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                         ),
-                        onPressed: _isUploading ? null : _generateRandomPayload,
-                        icon: const Icon(Icons.casino_outlined),
-                        label: Text(l10n.generateRandomBinaryButton),
+                        onPressed: _isBusy ? null : _generateRandomPayload,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.casino_outlined),
+                            const SizedBox(width: 8),
+                            Flexible(child: Text(l10n.generateRandomBinaryButton)),
+                          ],
+                        ),
                       ),
                     ),
                     Semantics(
                       button: true,
                       label: l10n.sliceOpaqueChunkSemantic,
-                      child: OutlinedButton.icon(
+                      child: OutlinedButton(
                         key: const Key('btn_slice_chunk'),
                         style: OutlinedButton.styleFrom(
                           minimumSize: const Size(180, 48),
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                         ),
-                        onPressed: _isUploading ? null : _sliceChunkTest,
-                        icon: const Icon(Icons.content_cut),
-                        label: Text(l10n.sliceOpaqueChunkButton),
+                        onPressed: _isBusy ? null : _sliceChunkTest,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.content_cut),
+                            const SizedBox(width: 8),
+                            Flexible(child: Text(l10n.sliceOpaqueChunkButton)),
+                          ],
+                        ),
                       ),
                     ),
                   ],
@@ -782,16 +908,23 @@ class _UploadDialogState extends State<UploadDialog> {
                       label: _isEntropyValid
                           ? l10n.commitUploadSemantic
                           : l10n.cannotUploadEntropyBelowThresholdSemantic,
-                      child: ElevatedButton.icon(
+                      child: ElevatedButton(
                         key: const Key('btn_submit_upload'),
-                        onPressed: (_isEntropyValid && !_isUploading) ? _submitUpload : null,
+                        onPressed: (_isEntropyValid && !_isBusy) ? _submitUpload : null,
                         style: ElevatedButton.styleFrom(
                           minimumSize: const Size(160, 48),
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                           backgroundColor: Colors.blueAccent,
                           foregroundColor: Colors.white,
                         ),
-                        icon: const Icon(Icons.cloud_upload),
-                        label: Text(l10n.commitUploadButton),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.cloud_upload),
+                            const SizedBox(width: 8),
+                            Flexible(child: Text(l10n.commitUploadButton)),
+                          ],
+                        ),
                       ),
                     ),
                   ],

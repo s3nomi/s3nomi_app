@@ -48,7 +48,7 @@ class _SettingsViewState extends State<SettingsView> {
     _currentColorPreset = widget.session.getColorPreset();
     _currentLayoutPref = widget.session.getScreenLayoutPreference();
     _currentFastMode = widget.session.isFastMode();
-    _refreshGatewayTelemetry();
+    unawaited(_refreshGatewayTelemetry());
   }
 
   @override
@@ -60,7 +60,7 @@ class _SettingsViewState extends State<SettingsView> {
       _currentColorPreset = widget.session.getColorPreset();
       _currentLayoutPref = widget.session.getScreenLayoutPreference();
       _currentFastMode = widget.session.isFastMode();
-      _refreshGatewayTelemetry();
+      unawaited(_refreshGatewayTelemetry());
     } else {
       final latestFast = widget.session.isFastMode();
       if (_currentFastMode != latestFast) {

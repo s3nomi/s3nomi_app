@@ -380,15 +380,17 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       _syncInProgress = false;
       _hasCompletedInitialSync = false;
       _gatewaySyncError = null;
-      _loadStateFromRust(syncGateway: widget.isActive);
+      unawaited(_loadStateFromRust(syncGateway: widget.isActive));
     } else {
       final latestFastMode = widget.session.isFastMode();
       if (_fastMode != latestFastMode) {
         _fastMode = latestFastMode;
       }
       if (becameActive) {
-        _loadStateFromRust(
-          syncGateway: !_hasCompletedInitialSync && !_syncInProgress,
+        unawaited(
+          _loadStateFromRust(
+            syncGateway: !_hasCompletedInitialSync && !_syncInProgress,
+          ),
         );
       }
     }
@@ -403,10 +405,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       widget.session.selectBucket(name: widget.selectedBucket!);
     }
     _fastMode = widget.session.isFastMode();
-    _loadStateFromRust(syncGateway: widget.isActive);
+    unawaited(_loadStateFromRust(syncGateway: widget.isActive));
     _datamapPollingTimer = Timer.periodic(const Duration(minutes: 1), (_) {
       if (widget.isActive) {
-        _pollDatamapsFromGateway();
+        unawaited(_pollDatamapsFromGateway());
       }
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -481,7 +483,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         bucket: initialBucket,
       )).toInt();
       if (updated > 0 && mounted) {
-        _loadStateFromRust(syncGateway: false);
+        _refreshLocalStateFromRust();
         if (widget.isActive) {
           final l10n = context.l10n;
           final messenger = ScaffoldMessenger.of(context);
@@ -582,6 +584,14 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           widget.onBucketsUpdated?.call();
         }
       });
+    }
+  }
+
+  void _refreshLocalStateFromRust() {
+    try {
+      _refreshFromSession();
+    } catch (e) {
+      debugPrint('Error loading local state from Rust: $e');
     }
   }
 
@@ -760,7 +770,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     setState(() {
       _currentPrefix = folder;
     });
-    _loadStateFromRust(syncGateway: false);
+    _refreshLocalStateFromRust();
     if (mounted) {
       AppAccessibility.announce(context, context.l10n.navigatedIntoFolderAnnouncement(folder));
       if (widget.isActive) {
@@ -781,7 +791,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     setState(() {
       _currentPrefix = parentPrefix;
     });
-    _loadStateFromRust(syncGateway: false);
+    _refreshLocalStateFromRust();
     if (mounted) {
       final l10n = context.l10n;
       AppAccessibility.announce(
@@ -802,7 +812,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     setState(() {
       _currentPrefix = prefix;
     });
-    _loadStateFromRust(syncGateway: false);
+    _refreshLocalStateFromRust();
     if (mounted) {
       final l10n = context.l10n;
       AppAccessibility.announce(
@@ -828,23 +838,25 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       );
       return;
     }
-    Navigator.of(context)
-        .push(
-          MaterialPageRoute(
-            builder: (ctx) => SecureCodeView(
-              session: widget.session,
-              initialFilePath: filePath,
-              customTitle: title,
-              initialBucket: targetBucket,
-              onBack: () => Navigator.of(ctx).pop(),
+    unawaited(
+      Navigator.of(context)
+          .push(
+            MaterialPageRoute(
+              builder: (ctx) => SecureCodeView(
+                session: widget.session,
+                initialFilePath: filePath,
+                customTitle: title,
+                initialBucket: targetBucket,
+                onBack: () => Navigator.of(ctx).pop(),
+              ),
             ),
-          ),
-        )
-        .whenComplete(() {
-          if (mounted) {
-            _restorePendingTriggerFocus();
-          }
-        });
+          )
+          .whenComplete(() {
+            if (mounted) {
+              _restorePendingTriggerFocus();
+            }
+          }),
+    );
   }
 
   void _previewObjectSecureDrm(ObjectMetadata item) {
@@ -857,13 +869,15 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
   void _showNewFolderDialog() {
     _lastTriggerFocusNode = _newFolderFocusNode;
-    showExplorerNewFolderDialog(
-      context: context,
-      isCupertino: _isCupertino,
-      isFluent: _isFluent,
-      currentPrefix: _currentPrefix,
-      returnFocusNode: _newFolderFocusNode,
-      onFolderConfirmed: (fullPath) => _startSyncFolderUpload(fullPath),
+    unawaited(
+      showExplorerNewFolderDialog(
+        context: context,
+        isCupertino: _isCupertino,
+        isFluent: _isFluent,
+        currentPrefix: _currentPrefix,
+        returnFocusNode: _newFolderFocusNode,
+        onFolderConfirmed: (fullPath) => unawaited(_startSyncFolderUpload(fullPath)),
+      ),
     );
   }
 
@@ -980,6 +994,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                           baseDirName,
                           bucket: initialBucket,
                           prefix: initialPrefix,
+                          syncGatewayOnComplete: false,
                         );
                         uploadedCount += result.uploadedCount;
                         partialErrorCount += result.errorCount;
@@ -1070,7 +1085,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                         }
                         if (!_isSameBucketSession(initialBucket, initialBucketGen)) break;
                         uploadedCount++;
-                        _loadStateFromRust(syncGateway: false);
+                        _refreshLocalStateFromRust();
                       }
                     } catch (e) {
                       dropError = e.toString();
@@ -1100,7 +1115,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                   if (!context.mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) {
                     return;
                   }
-                  _loadStateFromRust(syncGateway: true);
+                  unawaited(_loadStateFromRust(syncGateway: true));
                   final l10n = context.l10n;
                   if (dropError != null) {
                     debugPrint('Drop upload failed: $dropError');

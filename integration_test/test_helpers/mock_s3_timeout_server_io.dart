@@ -1,3 +1,4 @@
+import 'dart:async' show unawaited;
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -69,7 +70,7 @@ void _runServerIsolate(SendPort sendPort) async {
 
   cmdPort.listen((msg) {
     if (msg == 'stop') {
-      server.close(force: true);
+      unawaited(server.close(force: true));
     } else if (msg == 'mode_timeout') {
       returnTimeout = true;
       spooledSyncKeys.clear();

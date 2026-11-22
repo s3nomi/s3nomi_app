@@ -354,10 +354,10 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       for (final pane in _extraPanes) {
         pane.resetQueue();
       }
-      _renderCurrentViewport(newOffset: _lineOffset, size: _lastSize);
+      unawaited(_renderCurrentViewport(newOffset: _lineOffset, size: _lastSize));
       if (!_isS3ObjectPreview) {
         for (var i = 0; i < _extraPanes.length; i++) {
-          _renderExtraPane(i);
+          unawaited(_renderExtraPane(i));
         }
       }
     }
@@ -404,10 +404,10 @@ class _SecureCodeViewState extends State<SecureCodeView> {
   }
 
   void _renderAllPanes() {
-    _renderCurrentViewport(newOffset: _lineOffset, size: _lastSize);
+    unawaited(_renderCurrentViewport(newOffset: _lineOffset, size: _lastSize));
     if (!_isS3ObjectPreview) {
       for (var i = 0; i < _extraPanes.length; i++) {
-        _renderExtraPane(i, size: _extraPanes[i].lastSize);
+        unawaited(_renderExtraPane(i, size: _extraPanes[i].lastSize));
       }
     }
   }
@@ -525,9 +525,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     _lastPreset = preset;
     if (isFirstInit) {
       if (_errorMessage == null) {
-        _renderCurrentViewport(newOffset: _lineOffset);
+        unawaited(_renderCurrentViewport(newOffset: _lineOffset));
         for (var i = 0; i < _extraPanes.length; i++) {
-          _renderExtraPane(i);
+          unawaited(_renderExtraPane(i));
         }
       }
     } else if (changed) {
@@ -917,7 +917,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     } else {
       _sessionState.rememberedScrollOffsets[_selectedFilePath] = targetOffset;
     }
-    _renderCurrentViewport(newOffset: targetOffset, size: size);
+    unawaited(_renderCurrentViewport(newOffset: targetOffset, size: size));
   }
 
   void _onExtraPaneScrollDelta(int extraIndex, double delta, Size size) {
@@ -943,7 +943,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
 
     pane.lineOffset = targetOffset;
     _sessionState.rememberedScrollOffsets[pane.filePath] = targetOffset;
-    _renderExtraPane(extraIndex, newOffset: targetOffset, size: size);
+    unawaited(_renderExtraPane(extraIndex, newOffset: targetOffset, size: size));
   }
 
   void _onSelectFile(String path) {
@@ -974,10 +974,10 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       _isLoading = true;
       _activePaneIndex = 0;
     });
-    _renderCurrentViewport(newOffset: restoredOffset);
+    unawaited(_renderCurrentViewport(newOffset: restoredOffset));
     if (wasS3Preview && _extraPanes.isNotEmpty) {
       for (var i = 0; i < _extraPanes.length; i++) {
-        _renderExtraPane(i);
+        unawaited(_renderExtraPane(i));
       }
     }
     AppAccessibility.announce(context, context.l10n.switchedToVaultedFileAnnouncement(path));
@@ -997,7 +997,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       _activePaneIndex = extraIndex + 1;
       _syncSplitStateToSession();
     });
-    _renderExtraPane(extraIndex, newOffset: restoredOffset, size: pane.lastSize);
+    unawaited(_renderExtraPane(extraIndex, newOffset: restoredOffset, size: pane.lastSize));
     AppAccessibility.announce(context, context.l10n.switchedToVaultedFileAnnouncement(path));
   }
 
@@ -1309,7 +1309,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                   _lastSize = viewportSize;
                   WidgetsBinding.instance.addPostFrameCallback((_) {
                     if (mounted) {
-                      _renderCurrentViewport(size: viewportSize);
+                      unawaited(_renderCurrentViewport(size: viewportSize));
                     }
                   });
                 }
@@ -1374,7 +1374,13 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       pane.lineOffset = targetOffset;
       pane.scrollPixelCarry = 0.0;
       _sessionState.rememberedScrollOffsets[pane.filePath] = targetOffset;
-      _renderExtraPane(extraIdx, newOffset: targetOffset, size: pane.lastSize ?? fallbackSize);
+      unawaited(
+        _renderExtraPane(
+          extraIdx,
+          newOffset: targetOffset,
+          size: pane.lastSize ?? fallbackSize,
+        ),
+      );
     } else {
       if (_currentFrame == null) return;
       final totalLines = _currentFrame!.totalLines.toInt();
@@ -1391,7 +1397,12 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       } else {
         _sessionState.rememberedScrollOffsets[_selectedFilePath] = targetOffset;
       }
-      _renderCurrentViewport(newOffset: targetOffset, size: _lastSize ?? fallbackSize);
+      unawaited(
+        _renderCurrentViewport(
+          newOffset: targetOffset,
+          size: _lastSize ?? fallbackSize,
+        ),
+      );
     }
   }
 
@@ -1709,7 +1720,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                       _lastSize = paneSize;
                       WidgetsBinding.instance.addPostFrameCallback((_) {
                         if (mounted) {
-                          _renderCurrentViewport(size: paneSize);
+                          unawaited(_renderCurrentViewport(size: paneSize));
                         }
                       });
                     }
@@ -1891,7 +1902,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                 pane.lastSize = paneSize;
                 WidgetsBinding.instance.addPostFrameCallback((_) {
                   if (mounted && extraIndex < _extraPanes.length) {
-                    _renderExtraPane(extraIndex, size: paneSize);
+                    unawaited(_renderExtraPane(extraIndex, size: paneSize));
                   }
                 });
               }
@@ -1933,7 +1944,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                                   pane.isLoading = true;
                                   pane.errorMessage = null;
                                 });
-                                _renderExtraPane(extraIndex, size: paneSize);
+                                unawaited(_renderExtraPane(extraIndex, size: paneSize));
                               },
                               child: Text(
                                 context.l10n.retryRenderButton,
@@ -1951,7 +1962,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                                   pane.isLoading = true;
                                   pane.errorMessage = null;
                                 });
-                                _renderExtraPane(extraIndex, size: paneSize);
+                                unawaited(_renderExtraPane(extraIndex, size: paneSize));
                               },
                               child: Text(
                                 context.l10n.retryRenderButton,
@@ -1969,7 +1980,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                                   pane.isLoading = true;
                                   pane.errorMessage = null;
                                 });
-                                _renderExtraPane(extraIndex, size: paneSize);
+                                unawaited(_renderExtraPane(extraIndex, size: paneSize));
                               },
                               child: Text(context.l10n.retryRenderButton),
                             ),

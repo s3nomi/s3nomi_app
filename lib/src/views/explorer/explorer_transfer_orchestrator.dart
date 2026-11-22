@@ -50,7 +50,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         _updateExplorerState(() {
           _uploadingFolders.remove(item);
         });
-        _loadStateFromRust(syncGateway: false);
+        _refreshLocalStateFromRust();
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(
           SnackBar(content: Text(context.l10n.folderAlreadyExistsSnackbar)),
         );
@@ -83,7 +83,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           item.resultMeta = meta;
           _uploadingFolders.remove(item);
         });
-        _loadStateFromRust();
+        unawaited(_loadStateFromRust());
         AppAccessibility.announce(
           context,
           meta.dataMap == 'spooled'
@@ -96,7 +96,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
         final l10n = context.l10n;
         _updateExplorerState(() {});
-        _loadStateFromRust(syncGateway: false);
+        _refreshLocalStateFromRust();
         final messenger = ScaffoldMessenger.maybeOf(context);
         messenger?.clearSnackBars();
         messenger?.showSnackBar(
@@ -297,7 +297,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             _currentPrefix = lastSlash >= 0 ? stripped.substring(0, lastSlash + 1) : '';
           }
         });
-        _loadStateFromRust();
+        unawaited(_loadStateFromRust());
 
         final itemsCount = totalRemoved > 0 ? totalRemoved : totalCount;
         AppAccessibility.announce(context, l10n.folderAndItemsDeletedAnnouncement(folderPrefix, itemsCount));
@@ -317,7 +317,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         _updateExplorerState(() {
           _deletingFolders.remove(deleteItem);
         });
-        _loadStateFromRust(syncGateway: false);
+        _refreshLocalStateFromRust();
         final messenger = ScaffoldMessenger.maybeOf(context);
         messenger?.clearSnackBars();
         messenger?.showSnackBar(
@@ -344,39 +344,41 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
   void _showUploadDialog() {
     _lastTriggerFocusNode = _fabUploadFocusNode;
     final dialogBucket = _selectedBucket;
-    showDialog(
-      context: context,
-      builder: (ctx) => UploadDialog(
-        session: widget.session,
-        bucket: dialogBucket,
-        prefix: _currentPrefix,
-        returnFocusNode: _fabUploadFocusNode,
-        onUploaded: (newItem) {
-          try {
-            _loadStateFromRust();
-            if (mounted) {
-              AppAccessibility.announce(
-                context,
-                context.l10n.objectUploadedToBucketAnnouncement(newItem.key, dialogBucket),
-              );
+    unawaited(
+      showDialog(
+        context: context,
+        builder: (ctx) => UploadDialog(
+          session: widget.session,
+          bucket: dialogBucket,
+          prefix: _currentPrefix,
+          returnFocusNode: _fabUploadFocusNode,
+          onUploaded: (newItem) {
+            try {
+              unawaited(_loadStateFromRust());
+              if (mounted) {
+                AppAccessibility.announce(
+                  context,
+                  context.l10n.objectUploadedToBucketAnnouncement(newItem.key, dialogBucket),
+                );
+              }
+            } catch (e) {
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(context.l10n.errorAddingObjectSnackbar('$e')),
+                    backgroundColor: Colors.red,
+                  ),
+                );
+              }
             }
-          } catch (e) {
-            if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(context.l10n.errorAddingObjectSnackbar('$e')),
-                  backgroundColor: Colors.red,
-                ),
-              );
-            }
-          }
-        },
-      ),
-    ).whenComplete(() {
-      if (mounted) {
-        AppAccessibility.restoreFocus(_fabUploadFocusNode, _explorerFocusNode);
-      }
-    });
+          },
+        ),
+      ).whenComplete(() {
+        if (mounted) {
+          AppAccessibility.restoreFocus(_fabUploadFocusNode, _explorerFocusNode);
+        }
+      }),
+    );
   }
 
   Future<ObjectMetadata> _uploadBytes(
@@ -441,6 +443,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
     String baseDirName, {
     String? bucket,
     String? prefix,
+    bool syncGatewayOnComplete = true,
   }) async {
     if (!localDirectoryExistsSync(dirPath)) {
       return (uploadedCount: 0, errorCount: 0);
@@ -589,7 +592,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           }
         }
         if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
-          _loadStateFromRust(syncGateway: false);
+          _refreshLocalStateFromRust();
         }
         if (createdFolders == 0 && folderCreateError != null) {
           throw Exception('Folder upload failed: $folderCreateError');
@@ -726,7 +729,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           trailingRustSyncTimer?.cancel();
           trailingRustSyncTimer = null;
           lastRustSyncMs = lastUiUpdateMs;
-          _loadStateFromRust(syncGateway: false);
+          _refreshLocalStateFromRust();
         } else {
           _updateExplorerState(() {});
         }
@@ -751,7 +754,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                 lastUiUpdateMs = lastRustSyncMs;
                 trailingUiTimer?.cancel();
                 trailingUiTimer = null;
-                _loadStateFromRust(syncGateway: false);
+                _refreshLocalStateFromRust();
               }
             },
           );
@@ -976,7 +979,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                 lastUiUpdateMs = now;
                 if (mounted) {
                   _updateExplorerState(() {});
-                  _loadStateFromRust(syncGateway: false);
+                  _refreshLocalStateFromRust();
                 }
               }
             } catch (e) {
@@ -1079,7 +1082,11 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             }
           });
           if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
-            _loadStateFromRust(syncGateway: true);
+            if (syncGatewayOnComplete) {
+              unawaited(_loadStateFromRust(syncGateway: true));
+            } else {
+              _refreshLocalStateFromRust();
+            }
           }
         }
       }
@@ -1162,11 +1169,11 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         }
         if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) break;
         count++;
-        _loadStateFromRust(syncGateway: false);
+        _refreshLocalStateFromRust();
       }
 
       if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
-        _loadStateFromRust(syncGateway: true);
+        unawaited(_loadStateFromRust(syncGateway: true));
         if (count > 0) {
           final l10n = context.l10n;
           final targetPrefixLabel = initialPrefix.isEmpty ? l10n.rootCrumbLabel : initialPrefix;
@@ -1242,11 +1249,12 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         baseDirName,
         bucket: initialBucket,
         prefix: initialPrefix,
+        syncGatewayOnComplete: false,
       );
       final count = result.uploadedCount;
 
       if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
-        _loadStateFromRust();
+        unawaited(_loadStateFromRust(syncGateway: true));
         if (count > 0) {
           final l10n = context.l10n;
           final targetPrefixLabel = initialPrefix.isEmpty ? l10n.rootCrumbLabel : initialPrefix;
@@ -1296,209 +1304,215 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
     bool openingSubDialog = false;
 
     if (_isCupertino) {
-      cupertino
-          .showCupertinoModalPopup(
-            context: context,
-            builder: (ctx) => cupertino.CupertinoActionSheet(
-              key: const Key('sheet_upload_picker'),
-              title: Text(title, style: const TextStyle(fontFamily: '.SF Pro Text', fontWeight: FontWeight.bold)),
-              message: Text(l10n.uploadPickerMessage),
-              actions: [
-                cupertino.CupertinoActionSheetAction(
-                  key: const Key('btn_pick_files'),
-                  onPressed: () {
-                    Navigator.of(ctx).pop();
-                    _pickFiles();
-                  },
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(cupertino.CupertinoIcons.doc, size: 20, color: cupertino.CupertinoColors.activeBlue),
-                      const SizedBox(width: 8),
-                      Flexible(
-                        child: Text(
-                          l10n.uploadFilesOptionTitle,
-                          textAlign: TextAlign.center,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                cupertino.CupertinoActionSheetAction(
-                  key: const Key('btn_pick_folder'),
-                  onPressed: () {
-                    Navigator.of(ctx).pop();
-                    _pickFolder();
-                  },
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(cupertino.CupertinoIcons.folder, size: 20, color: cupertino.CupertinoColors.systemYellow),
-                      const SizedBox(width: 8),
-                      Flexible(
-                        child: Text(
-                          l10n.uploadFolderOptionTitle,
-                          textAlign: TextAlign.center,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                cupertino.CupertinoActionSheetAction(
-                  key: const Key('btn_open_custom_payload'),
-                  onPressed: () {
-                    openingSubDialog = true;
-                    Navigator.of(ctx).pop();
-                    _showUploadDialog();
-                  },
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(cupertino.CupertinoIcons.shield, size: 20, color: cupertino.CupertinoColors.systemTeal),
-                      const SizedBox(width: 8),
-                      Flexible(
-                        child: Text(
-                          l10n.payloadStudioOptionTitle,
-                          textAlign: TextAlign.center,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-              cancelButton: cupertino.CupertinoActionSheetAction(
-                isDestructiveAction: true,
-                onPressed: () => Navigator.of(ctx).pop(),
-                child: Text(l10n.cancelButton),
-              ),
-            ),
-          )
-          .whenComplete(() {
-            if (!openingSubDialog && mounted) {
-              AppAccessibility.restoreFocus(_fabUploadFocusNode, _explorerFocusNode);
-            }
-          });
-      return;
-    }
-
-    if (_isFluent) {
-      fluent
-          .showDialog(
-            context: context,
-            builder: (ctx) => fluent.ContentDialog(
-              key: const Key('sheet_upload_picker'),
-              title: Text(title, style: const TextStyle(fontFamily: 'Segoe UI', fontWeight: FontWeight.bold)),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  fluent.ListTile(
+      unawaited(
+        cupertino
+            .showCupertinoModalPopup(
+              context: context,
+              builder: (ctx) => cupertino.CupertinoActionSheet(
+                key: const Key('sheet_upload_picker'),
+                title: Text(title, style: const TextStyle(fontFamily: '.SF Pro Text', fontWeight: FontWeight.bold)),
+                message: Text(l10n.uploadPickerMessage),
+                actions: [
+                  cupertino.CupertinoActionSheetAction(
                     key: const Key('btn_pick_files'),
-                    leading: const Icon(fluent.FluentIcons.page, color: Colors.blueAccent),
-                    title: Text(l10n.uploadFilesOptionTitle),
-                    subtitle: Text(l10n.uploadFilesOptionSubtitle),
                     onPressed: () {
                       Navigator.of(ctx).pop();
-                      _pickFiles();
+                      unawaited(_pickFiles());
                     },
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(cupertino.CupertinoIcons.doc, size: 20, color: cupertino.CupertinoColors.activeBlue),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            l10n.uploadFilesOptionTitle,
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                  fluent.ListTile(
+                  cupertino.CupertinoActionSheetAction(
                     key: const Key('btn_pick_folder'),
-                    leading: const Icon(fluent.FluentIcons.folder, color: Colors.amber),
-                    title: Text(l10n.uploadFolderOptionTitle),
-                    subtitle: Text(l10n.uploadFolderOptionSubtitle),
                     onPressed: () {
                       Navigator.of(ctx).pop();
-                      _pickFolder();
+                      unawaited(_pickFolder());
                     },
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(cupertino.CupertinoIcons.folder, size: 20, color: cupertino.CupertinoColors.systemYellow),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            l10n.uploadFolderOptionTitle,
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                  fluent.ListTile(
+                  cupertino.CupertinoActionSheetAction(
                     key: const Key('btn_open_custom_payload'),
-                    leading: const Icon(fluent.FluentIcons.security_group, color: Colors.teal),
-                    title: Text(l10n.payloadStudioOptionTitle),
-                    subtitle: Text(l10n.payloadStudioOptionSubtitle),
                     onPressed: () {
                       openingSubDialog = true;
                       Navigator.of(ctx).pop();
                       _showUploadDialog();
                     },
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(cupertino.CupertinoIcons.shield, size: 20, color: cupertino.CupertinoColors.systemTeal),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            l10n.payloadStudioOptionTitle,
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
-              ),
-              actions: [
-                fluent.Button(
+                cancelButton: cupertino.CupertinoActionSheetAction(
+                  isDestructiveAction: true,
                   onPressed: () => Navigator.of(ctx).pop(),
                   child: Text(l10n.cancelButton),
                 ),
-              ],
-            ),
-          )
-          .whenComplete(() {
-            if (!openingSubDialog && mounted) {
-              AppAccessibility.restoreFocus(_fabUploadFocusNode, _explorerFocusNode);
-            }
-          });
+              ),
+            )
+            .whenComplete(() {
+              if (!openingSubDialog && mounted) {
+                AppAccessibility.restoreFocus(_fabUploadFocusNode, _explorerFocusNode);
+              }
+            }),
+      );
       return;
     }
 
-    showModalBottomSheet(
-      context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Wrap(
-          key: const Key('sheet_upload_picker'),
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-              child: Text(
-                title,
-                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+    if (_isFluent) {
+      unawaited(
+        fluent
+            .showDialog(
+              context: context,
+              builder: (ctx) => fluent.ContentDialog(
+                key: const Key('sheet_upload_picker'),
+                title: Text(title, style: const TextStyle(fontFamily: 'Segoe UI', fontWeight: FontWeight.bold)),
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    fluent.ListTile(
+                      key: const Key('btn_pick_files'),
+                      leading: const Icon(fluent.FluentIcons.page, color: Colors.blueAccent),
+                      title: Text(l10n.uploadFilesOptionTitle),
+                      subtitle: Text(l10n.uploadFilesOptionSubtitle),
+                      onPressed: () {
+                        Navigator.of(ctx).pop();
+                        unawaited(_pickFiles());
+                      },
+                    ),
+                    fluent.ListTile(
+                      key: const Key('btn_pick_folder'),
+                      leading: const Icon(fluent.FluentIcons.folder, color: Colors.amber),
+                      title: Text(l10n.uploadFolderOptionTitle),
+                      subtitle: Text(l10n.uploadFolderOptionSubtitle),
+                      onPressed: () {
+                        Navigator.of(ctx).pop();
+                        unawaited(_pickFolder());
+                      },
+                    ),
+                    fluent.ListTile(
+                      key: const Key('btn_open_custom_payload'),
+                      leading: const Icon(fluent.FluentIcons.security_group, color: Colors.teal),
+                      title: Text(l10n.payloadStudioOptionTitle),
+                      subtitle: Text(l10n.payloadStudioOptionSubtitle),
+                      onPressed: () {
+                        openingSubDialog = true;
+                        Navigator.of(ctx).pop();
+                        _showUploadDialog();
+                      },
+                    ),
+                  ],
+                ),
+                actions: [
+                  fluent.Button(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    child: Text(l10n.cancelButton),
+                  ),
+                ],
               ),
-            ),
-            const Divider(),
-            ListTile(
-              key: const Key('btn_pick_files'),
-              leading: const Icon(Icons.upload_file, color: Colors.blueAccent),
-              title: Text(l10n.uploadFilesOptionTitle),
-              subtitle: Text(l10n.uploadFilesOptionSubtitle),
-              onTap: () {
-                Navigator.of(ctx).pop();
-                _pickFiles();
-              },
-            ),
-            ListTile(
-              key: const Key('btn_pick_folder'),
-              leading: const Icon(Icons.drive_folder_upload, color: Colors.amber),
-              title: Text(l10n.uploadFolderOptionTitle),
-              subtitle: Text(l10n.uploadFolderOptionSubtitle),
-              onTap: () {
-                Navigator.of(ctx).pop();
-                _pickFolder();
-              },
-            ),
-            ListTile(
-              key: const Key('btn_open_custom_payload'),
-              leading: const Icon(Icons.security, color: Colors.teal),
-              title: Text(l10n.payloadStudioOptionTitle),
-              subtitle: Text(l10n.payloadStudioOptionSubtitle),
-              onTap: () {
-                openingSubDialog = true;
-                Navigator.of(ctx).pop();
-                _showUploadDialog();
-              },
-            ),
-          ],
+            )
+            .whenComplete(() {
+              if (!openingSubDialog && mounted) {
+                AppAccessibility.restoreFocus(_fabUploadFocusNode, _explorerFocusNode);
+              }
+            }),
+      );
+      return;
+    }
+
+    unawaited(
+      showModalBottomSheet(
+        context: context,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
         ),
-      ),
-    ).whenComplete(() {
-      if (!openingSubDialog && mounted) {
-        AppAccessibility.restoreFocus(_fabUploadFocusNode, _explorerFocusNode);
-      }
-    });
+        builder: (ctx) => SafeArea(
+          child: Wrap(
+            key: const Key('sheet_upload_picker'),
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                child: Text(
+                  title,
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                ),
+              ),
+              const Divider(),
+              ListTile(
+                key: const Key('btn_pick_files'),
+                leading: const Icon(Icons.upload_file, color: Colors.blueAccent),
+                title: Text(l10n.uploadFilesOptionTitle),
+                subtitle: Text(l10n.uploadFilesOptionSubtitle),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  unawaited(_pickFiles());
+                },
+              ),
+              ListTile(
+                key: const Key('btn_pick_folder'),
+                leading: const Icon(Icons.drive_folder_upload, color: Colors.amber),
+                title: Text(l10n.uploadFolderOptionTitle),
+                subtitle: Text(l10n.uploadFolderOptionSubtitle),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  unawaited(_pickFolder());
+                },
+              ),
+              ListTile(
+                key: const Key('btn_open_custom_payload'),
+                leading: const Icon(Icons.security, color: Colors.teal),
+                title: Text(l10n.payloadStudioOptionTitle),
+                subtitle: Text(l10n.payloadStudioOptionSubtitle),
+                onTap: () {
+                  openingSubDialog = true;
+                  Navigator.of(ctx).pop();
+                  _showUploadDialog();
+                },
+              ),
+            ],
+          ),
+        ),
+      ).whenComplete(() {
+        if (!openingSubDialog && mounted) {
+          AppAccessibility.restoreFocus(_fabUploadFocusNode, _explorerFocusNode);
+        }
+      }),
+    );
   }
 
   Future<void> _downloadObject(String key) async {
@@ -2010,7 +2024,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       );
       if (deleted) {
         if (mounted && _isSameBucketSession(targetBucket, initialBucketGen)) {
-          _loadStateFromRust();
+          unawaited(_loadStateFromRust());
           final l10n = context.l10n;
           AppAccessibility.announce(
             context,
@@ -2027,7 +2041,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         }
       } else if (mounted && _isSameBucketSession(targetBucket, initialBucketGen)) {
         final l10n = context.l10n;
-        _loadStateFromRust(syncGateway: false);
+        _refreshLocalStateFromRust();
         AppAccessibility.announce(context, l10n.failedToRemoveObjectAnnouncement(objectKey));
         final messenger = ScaffoldMessenger.maybeOf(context);
         messenger?.clearSnackBars();
@@ -2042,7 +2056,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
     } catch (e) {
       if (mounted && _isSameBucketSession(targetBucket, initialBucketGen)) {
         final l10n = context.l10n;
-        _loadStateFromRust(syncGateway: false);
+        _refreshLocalStateFromRust();
         AppAccessibility.announce(context, l10n.failedToRemoveObjectError('$e'));
         final messenger = ScaffoldMessenger.maybeOf(context);
         messenger?.clearSnackBars();
@@ -2521,7 +2535,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           }
         }
         if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
-          _loadStateFromRust();
+          unawaited(_loadStateFromRust());
           if (createdFolders > 0 && folderErrorCount == 0) {
             final l10n = context.l10n;
             final targetPrefixLabel =
@@ -2718,7 +2732,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
               if (now - lastUiUpdateMs >= 80 || i == files.length - 1) {
                 lastUiUpdateMs = now;
                 if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
-                  _loadStateFromRust(syncGateway: false);
+                  _refreshLocalStateFromRust();
                 }
               }
             }
@@ -2773,7 +2787,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       }
 
       if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
-        _loadStateFromRust();
+        unawaited(_loadStateFromRust());
         final l10n = context.l10n;
         final messenger = ScaffoldMessenger.of(context);
         if (errorCount > 0) {
@@ -3313,7 +3327,11 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           }
         }
         if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
-          _loadStateFromRust();
+          if (emitCompletionSnackbars) {
+            unawaited(_loadStateFromRust());
+          } else {
+            _refreshLocalStateFromRust();
+          }
           if (emitCompletionSnackbars &&
               createdFolders > 0 &&
               folderErrorCount == 0) {
@@ -3521,7 +3539,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                 lastUiUpdateMs = now;
                 if (mounted &&
                     _isSameBucketSession(initialBucket, initialBucketGen)) {
-                  _loadStateFromRust(syncGateway: false);
+                  _refreshLocalStateFromRust();
                 }
               }
             }
@@ -3582,7 +3600,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       if (emitCompletionSnackbars &&
           mounted &&
           _isSameBucketSession(initialBucket, initialBucketGen)) {
-        _loadStateFromRust();
+        unawaited(_loadStateFromRust());
         final l10n = context.l10n;
         final messenger = ScaffoldMessenger.of(context);
         if (errorCount > 0) {

@@ -452,19 +452,21 @@ void main() {
         // 1. Null derivedKey must emit fatal_error instead of falling back to an unkeyed session
         final nullKeyPort = ReceivePort();
         addTearDown(nullKeyPort.close);
-        directoryUploadWorkerEntryPoint(
-          DirectoryUploadWorkerArgs(
-            sendPort: nullKeyPort.sendPort,
-            endpoint: 'http://127.0.0.1:9000',
-            tenant: 'default',
-            bucket: 'b1',
-            accessKey: 'ak',
-            secretKey: 'sk',
-            derivedKey: null,
-            filePaths: const [],
-            fileKeys: const [],
-            emptyFolderKeys: const ['empty_sub/'],
-            isFastMode: true,
+        unawaited(
+          directoryUploadWorkerEntryPoint(
+            DirectoryUploadWorkerArgs(
+              sendPort: nullKeyPort.sendPort,
+              endpoint: 'http://127.0.0.1:9000',
+              tenant: 'default',
+              bucket: 'b1',
+              accessKey: 'ak',
+              secretKey: 'sk',
+              derivedKey: null,
+              filePaths: const [],
+              fileKeys: const [],
+              emptyFolderKeys: const ['empty_sub/'],
+              isFastMode: true,
+            ),
           ),
         );
         final nullKeyMsg = await nullKeyPort.first as Map;
@@ -477,19 +479,21 @@ void main() {
         // 2. Empty folder creation against an unreachable port must emit file_error and populate lastError
         final errPort = ReceivePort();
         addTearDown(errPort.close);
-        directoryUploadWorkerEntryPoint(
-          DirectoryUploadWorkerArgs(
-            sendPort: errPort.sendPort,
-            endpoint: 'http://127.0.0.1:1',
-            tenant: 'default',
-            bucket: 'b1',
-            accessKey: 'ak',
-            secretKey: 'sk',
-            derivedKey: Uint8List(32),
-            filePaths: const [],
-            fileKeys: const [],
-            emptyFolderKeys: const ['pkg/empty_dir/'],
-            isFastMode: true,
+        unawaited(
+          directoryUploadWorkerEntryPoint(
+            DirectoryUploadWorkerArgs(
+              sendPort: errPort.sendPort,
+              endpoint: 'http://127.0.0.1:1',
+              tenant: 'default',
+              bucket: 'b1',
+              accessKey: 'ak',
+              secretKey: 'sk',
+              derivedKey: Uint8List(32),
+              filePaths: const [],
+              fileKeys: const [],
+              emptyFolderKeys: const ['pkg/empty_dir/'],
+              isFastMode: true,
+            ),
           ),
         );
         final messages = <Map>[];
@@ -532,20 +536,22 @@ void main() {
         addTearDown(cancelPort.close);
 
         // Start worker slice where shouldStop becomes true after the first starting event
-        directoryUploadWorkerEntryPoint(
-          DirectoryUploadWorkerArgs(
-            sendPort: cancelPort.sendPort,
-            endpoint: cfg.endpoint,
-            tenant: cfg.tenant,
-            bucket: cfg.bucket,
-            accessKey: cfg.accessKey,
-            secretKey: cfg.secretKey,
-            derivedKey: Uint8List.fromList(List<int>.filled(32, 7)),
-            filePaths: [f0.path, f1.path, f2.path],
-            fileKeys: const ['pkg/cancel_0.txt', 'pkg/cancel_1.txt', 'pkg/cancel_2.txt'],
-            emptyFolderKeys: const ['pkg/should_not_create/'],
-            isFastMode: true,
-            shouldStop: () => stopRequested,
+        unawaited(
+          directoryUploadWorkerEntryPoint(
+            DirectoryUploadWorkerArgs(
+              sendPort: cancelPort.sendPort,
+              endpoint: cfg.endpoint,
+              tenant: cfg.tenant,
+              bucket: cfg.bucket,
+              accessKey: cfg.accessKey,
+              secretKey: cfg.secretKey,
+              derivedKey: Uint8List.fromList(List<int>.filled(32, 7)),
+              filePaths: [f0.path, f1.path, f2.path],
+              fileKeys: const ['pkg/cancel_0.txt', 'pkg/cancel_1.txt', 'pkg/cancel_2.txt'],
+              emptyFolderKeys: const ['pkg/should_not_create/'],
+              isFastMode: true,
+              shouldStop: () => stopRequested,
+            ),
           ),
         );
 

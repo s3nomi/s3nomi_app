@@ -1,3 +1,4 @@
+import 'dart:async' show unawaited;
 import 'dart:io';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
@@ -298,12 +299,14 @@ void main() {
               builder: (ctx) => ElevatedButton(
                 key: const Key('open_folder_dlg'),
                 onPressed: () {
-                  showExplorerNewFolderDialog(
-                    context: ctx,
-                    isCupertino: false,
-                    isFluent: false,
-                    currentPrefix: 'base/',
-                    onFolderConfirmed: (path) => confirmedPath = path,
+                  unawaited(
+                    showExplorerNewFolderDialog(
+                      context: ctx,
+                      isCupertino: false,
+                      isFluent: false,
+                      currentPrefix: 'base/',
+                      onFolderConfirmed: (path) => confirmedPath = path,
+                    ),
                   );
                 },
                 child: const Text('Open'),

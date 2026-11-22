@@ -831,7 +831,7 @@ class _ConnectionViewState extends State<ConnectionView> {
                   if (_awaitingNewVaultConfirmation) {
                     _confirmPassphraseFocusNode.requestFocus();
                   } else {
-                    _verifyConnection();
+                    unawaited(_verifyConnection());
                   }
                 },
               ),

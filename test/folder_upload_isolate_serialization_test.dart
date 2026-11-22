@@ -4,7 +4,9 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
+import 'package:s3nomi_app/src/rust/api/payload.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/upload_dialog.dart';
@@ -1212,6 +1214,326 @@ void main() {
         isFalse,
       );
     });
+
+    testWidgets(
+      'UploadDialog one-click Commit Upload encrypts unencrypted high-entropy loaded file on first click, rejects trailing-slash/canary keys, and scales cleanly at 2.0x (29.7, 29.42, 29.43, 29.45)',
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync('s3nomi_29_7_regression_');
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        // 1. Write a 4 KiB unencrypted high-entropy binary file (`_isEntropyValid == true`, `_isEncrypted == false`)
+        final rawSample = S3NomiPayload.randomBytes(len: BigInt.from(4096));
+        final rawHighEntropyBytes = Uint8List.fromList(rawSample.intoBytes());
+        // Ensure first 4 bytes are NOT `S3N\x03` so we know it starts unencrypted without a v3 header
+        rawHighEntropyBytes[0] = 0xDE;
+        rawHighEntropyBytes[1] = 0xAD;
+        rawHighEntropyBytes[2] = 0xBE;
+        rawHighEntropyBytes[3] = 0xEF;
+        final highEntropyFile = File('${tempDir.path}/unencrypted_high_entropy.bin');
+        highEntropyFile.writeAsBytesSync(rawHighEntropyBytes, flush: true);
+
+        final session = S3NomiSession(
+          config: mockServer.config(passphrase: 'OneClickHighEntropyPass!2026'),
+        );
+        addTearDown(session.dispose);
+        session.setFastMode(enabled: false);
+
+        final uploadedItems = <ObjectMetadata>[];
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: UploadDialog(
+                bucket: 'test-bucket',
+                prefix: 'vault/bin',
+                session: session,
+                onUploaded: uploadedItems.add,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Load the high-entropy unencrypted local file (do NOT click `btn_encrypt`!)
+        await tester.enterText(
+          find.byKey(const Key('input_local_file_path')),
+          highEntropyFile.path,
+        );
+        await tester.tap(find.byKey(const Key('btn_load_local_file')));
+        await tester.pump();
+        expect(find.byKey(const Key('snackbar_local_file_loaded')), findsOneWidget);
+        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
+        await tester.pumpAndSettle();
+
+        // Entropy is already compliant before clicking Encrypt in Rust, so Commit Upload is enabled
+        expect(find.byKey(const Key('entropy_success_badge')), findsOneWidget);
+        final submitBtn = find.byKey(const Key('btn_submit_upload'));
+        expect(tester.widget<ElevatedButton>(submitBtn).onPressed, isNotNull);
+
+        final preEncryptHash = tester
+            .widget<Text>(find.byKey(const Key('text_blake3_hash')))
+            .data!;
+
+        // 29.43: Trailing-slash key (`vault/bin/`) and reserved `.s3nomi-vault-canary.v3` must be
+        // rejected BEFORE encrypting `_payload` in place or silently uploading a 0-byte folder marker.
+        for (final badFileKey in const ['vault/bin/', '.s3nomi-vault-canary.v3', '/.s3nomi-vault-canary.v3']) {
+          await tester.enterText(find.byKey(const Key('input_object_name')), badFileKey);
+          await tester.ensureVisible(submitBtn);
+          await tester.tap(submitBtn);
+          await tester.pumpAndSettle();
+
+          expect(
+            find.byKey(const Key('snackbar_invalid_object_key')),
+            findsOneWidget,
+            reason: 'Expected "$badFileKey" to be rejected as invalid file object key in UploadDialog',
+          );
+          expect(uploadedItems, isEmpty);
+          // `_payload` must remain unmutated (unencrypted) when key validation fails
+          expect(
+            tester.widget<Text>(find.byKey(const Key('text_blake3_hash'))).data,
+            equals(preEncryptHash),
+          );
+          ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
+          await tester.pumpAndSettle();
+        }
+
+        // 29.7: Restore valid object key and click Commit Upload ONCE (without clicking Encrypt in Rust).
+        // Must await `_performEncryptInPlace()` and upload the 4096 + 48 byte v3 envelope on the first click!
+        await tester.enterText(
+          find.byKey(const Key('input_object_name')),
+          'vault/bin/unencrypted_high_entropy.bin',
+        );
+        await tester.ensureVisible(submitBtn);
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettleAsync();
+
+        expect(
+          uploadedItems.length,
+          equals(1),
+          reason: 'Single click on btn_submit_upload must await in-place encryption and complete upload',
+        );
+        expect(uploadedItems.single.key, equals('vault/bin/unencrypted_high_entropy.bin'));
+        expect(uploadedItems.single.sizeBytes.toInt(), equals(rawHighEntropyBytes.length + 48));
+
+        // Round-trip download & decrypt must yield the exact original 4096 bytes
+        final roundTripPayload = await tester.runAsync(
+          () => session.downloadObjectToPayload(
+            key: 'vault/bin/unencrypted_high_entropy.bin',
+            bucket: 'test-bucket',
+          ),
+        );
+        try {
+          expect(roundTripPayload!.intoBytes(), equals(rawHighEntropyBytes));
+        } finally {
+          if (roundTripPayload != null && !roundTripPayload.isDisposed) {
+            roundTripPayload.dispose();
+          }
+        }
+
+        // 29.42: Closing/disposing UploadDialog mid-flight while `btn_encrypt` microtask is pending
+        // must cleanly dispose `_payload` without throwing `StateError: Trying to use a disposed RustAutoOpaque`.
+        await tester.pumpWidget(
+          MaterialApp(
+            key: const ValueKey('unmount_mid_encrypt_app'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: UploadDialog(
+                key: const ValueKey('unmount_mid_encrypt_dialog'),
+                bucket: 'test-bucket',
+                session: session,
+                onUploaded: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final encryptBtn = find.byKey(const Key('btn_encrypt'));
+        await tester.ensureVisible(encryptBtn);
+        await tester.tap(encryptBtn);
+        // Immediately unmount UploadDialog before pumping microtasks/frames
+        await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        // 29.45: Narrow 375dp mobile viewport at 2.0x WCAG AAA text scaling in both EN and ES
+        // must render UploadDialog with zero RenderFlex overflow exceptions.
+        tester.view.physicalSize = const Size(375, 812);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        for (final locale in const [Locale('en'), Locale('es')]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              key: ValueKey('scale_2x_${locale.languageCode}'),
+              locale: locale,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              builder: (ctx, child) => MediaQuery(
+                data: MediaQuery.of(ctx).copyWith(
+                  textScaler: const TextScaler.linear(2.0),
+                ),
+                child: child!,
+              ),
+              home: Scaffold(
+                body: UploadDialog(
+                  bucket: 'test-bucket',
+                  session: session,
+                  onUploaded: (_) {},
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(
+            tester.takeException(),
+            isNull,
+            reason: 'UploadDialog must not overflow at 375dp width under 2.0x text scale (${locale.languageCode})',
+          );
+        }
+      },
+    );
+
+    testWidgets(
+      'StorageExplorerView folder picker upload executes a single gateway sync on completion instead of duplicate back-to-back syncs (29.44)',
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync('s3nomi_29_44_single_sync_');
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+        final srcFolder = Directory('${tempDir.path}/picked_pkg')..createSync();
+        File('${srcFolder.path}/doc1.txt').writeAsStringSync('Doc 1 payload');
+        File('${srcFolder.path}/doc2.txt').writeAsStringSync('Doc 2 payload');
+
+        int listBucketsCount = 0;
+        final storedObjects = <String, Uint8List>{};
+        late HttpServer server;
+        await tester.runAsync(() async {
+          server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          server.listen((HttpRequest req) async {
+            final path = req.uri.path;
+            if (req.method == 'GET' && path == '/') {
+              listBucketsCount++;
+              req.response
+                ..statusCode = 200
+                ..headers.set('x-s3nomi-tenant-id', 'sync-tenant')
+                ..write(
+                  '<?xml version="1.0" encoding="UTF-8"?>'
+                  '<ListAllMyBucketsResult>'
+                  '<Owner><ID>sync-tenant</ID></Owner>'
+                  '<Buckets><Bucket><Name>sync-bucket</Name></Bucket></Buckets>'
+                  '</ListAllMyBucketsResult>',
+                );
+              await req.response.close();
+              return;
+            }
+            if (req.method == 'GET' && path == '/metrics') {
+              req.response
+                ..statusCode = 200
+                ..write('s3nomi_spool_max_bytes 10737418240\ns3nomi_spool_used_bytes 0\n');
+              await req.response.close();
+              return;
+            }
+            if (req.method == 'GET' && path == '/_s3nomi/manifest/sync-bucket') {
+              req.response
+                ..statusCode = 200
+                ..headers.contentType = ContentType.json
+                ..write('[]');
+              await req.response.close();
+              return;
+            }
+            if (req.method == 'GET' && path == '/sync-bucket') {
+              final contentsXml = storedObjects.entries
+                  .map(
+                    (e) =>
+                        '<Contents><Key>${e.key}</Key><Size>${e.value.length}</Size>'
+                        '<LastModified>2026-11-21T00:00:00Z</LastModified>'
+                        '<ETag>"etag"</ETag></Contents>',
+                  )
+                  .join();
+              req.response
+                ..statusCode = 200
+                ..write(
+                  '<?xml version="1.0" encoding="UTF-8"?>'
+                  '<ListBucketResult><Name>sync-bucket</Name><IsTruncated>false</IsTruncated>'
+                  '$contentsXml</ListBucketResult>',
+                );
+              await req.response.close();
+              return;
+            }
+            final key = req.uri.pathSegments.skip(1).join('/');
+            if (req.method == 'PUT') {
+              final builder = BytesBuilder(copy: false);
+              await for (final chunk in req) {
+                builder.add(chunk);
+              }
+              storedObjects[key] = builder.takeBytes();
+              req.response
+                ..statusCode = 200
+                ..headers.set('etag', '"etag-$key"');
+              await req.response.close();
+              return;
+            }
+            req.response.statusCode = 404;
+            await req.response.close();
+          });
+        });
+        addTearDown(() async {
+          await tester.runAsync(() => server.close(force: true));
+        });
+
+        final session = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: 'http://127.0.0.1:${server.port}',
+            tenant: 'sync-tenant',
+            bucket: 'sync-bucket',
+            accessKey: 'AKIA_SYNC',
+            secretKey: 'SECRET_SYNC',
+            passphrase: 'SingleSyncFolderPass!2026',
+          ),
+        );
+        addTearDown(session.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: StorageExplorerView(
+              session: session,
+              onInspectDurability: (_) {},
+              onPickDirectory: () async => srcFolder.path,
+            ),
+          ),
+        );
+        await tester.pumpAndSettleAsync();
+
+        // Reset counter after initial mount sync
+        listBucketsCount = 0;
+
+        await tester.tap(find.byKey(const Key('fab_upload')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('btn_pick_folder')));
+        await tester.pumpAndSettleAsync();
+
+        expect(storedObjects.containsKey('picked_pkg/doc1.txt'), isTrue);
+        expect(storedObjects.containsKey('picked_pkg/doc2.txt'), isTrue);
+        expect(
+          listBucketsCount,
+          equals(1),
+          reason: 'Picking and uploading a folder must execute exactly 1 post-upload gateway sync (not 2 back-to-back syncs)',
+        );
+      },
+    );
   });
 }
 
