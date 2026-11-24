@@ -45,24 +45,23 @@ jobs:
 
       - name: Verify hermetic standalone build & tracked source immutability
         run: |
-          (cd rust && S3NOMI_DIR=/nonexistent/s3nomi cargo check --all-targets --locked)
+          (cd rust && S3NOMI_DIR=/nonexistent/s3nomi cargo check --workspace --all-targets --locked)
           git diff --exit-code rust/src/frb_generated.rs
 
       - name: Run Rust unit tests
         working-directory: rust
-        run: cargo test --locked
+        run: cargo test --workspace --locked
 
       - name: Run cargo clippy
         working-directory: rust
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Install cargo-audit
         run: cargo install --locked cargo-audit
 
       - name: Audit Cargo.lock dependencies against RustSec Advisory Database
-        run: |
-          (cd rust && cargo audit)
-          (cd rust/s3nomi_inspection && cargo audit)
+        working-directory: rust
+        run: cargo audit
 
   wasm-verification:
     name: WebAssembly Bundle & Bridge Freshness

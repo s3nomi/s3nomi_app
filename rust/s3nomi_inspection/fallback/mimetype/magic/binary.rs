@@ -113,7 +113,7 @@ pub(crate) struct TtcDetector;
 
 impl MimeDetector for TtcDetector {
     fn detect(&self, content: &[u8], _limit: usize) -> bool {
-        content.len() > 7
+        content.len() >= 8
             && content.starts_with(b"ttcf")
             && (content[4..8] == [0x00, 0x01, 0x00, 0x00]
                 || content[4..8] == [0x00, 0x02, 0x00, 0x00])
@@ -125,7 +125,7 @@ pub(crate) struct EotDetector;
 
 impl MimeDetector for EotDetector {
     fn detect(&self, content: &[u8], _: usize) -> bool {
-        content.len() > 35
+        content.len() >= 36
             && content[34..36] == [0x4C, 0x50]
             && (content[8..11] == [0x02, 0x00, 0x01]
                 || content[8..11] == [0x01, 0x00, 0x00]
@@ -180,7 +180,7 @@ pub(crate) struct DcmDetector;
 
 impl MimeDetector for DcmDetector {
     fn detect(&self, content: &[u8], _: usize) -> bool {
-        content.len() > 132 && content[128..132] == [0x44, 0x49, 0x43, 0x4D]
+        content.len() >= 132 && content[128..132] == [0x44, 0x49, 0x43, 0x4D]
     }
 }
 

@@ -6,6 +6,9 @@ pub(crate) trait BytesExt {
 
 impl BytesExt for &[u8] {
     fn index(self, b: &[u8]) -> Option<usize> {
+        if b.is_empty() {
+            return Some(0);
+        }
         self.windows(b.len()).position(|window| window == b)
     }
 }
@@ -50,7 +53,7 @@ fn ci_check(sig: &&[u8], content: &&[u8]) -> bool {
     }
     for (i, b) in sig.iter().enumerate() {
         let mut db = content[i];
-        if db.is_ascii_uppercase() {
+        if db.is_ascii_lowercase() {
             db &= 0xDF;
         }
         if b != &db {
@@ -166,10 +169,10 @@ pub(crate) fn trim_right_ws(content: &[u8]) -> &[u8] {
 }
 
 fn first_line(input: &[u8]) -> &[u8] {
-    if let Some(pos) = input.iter().position(|&b| b == b'\n') {
-        &input[..pos] // 返回从开头到换行符之前的字节
+    if let Some(pos) = input.iter().position(|&b| b == b'\n' || b == b'\r') {
+        &input[..pos]
     } else {
-        input // 如果没有换行符，则返回整个字节数组
+        input
     }
 }
 
@@ -239,14 +242,56 @@ impl MimeDetector for FtypDetector {
     }
 }
 
+fn is_valid_shebang_interp_suffix(suffix: &[u8]) -> bool {
+    suffix.is_empty()
+        || (suffix[0].is_ascii_digit()
+            && suffix
+                .iter()
+                .all(|&b| b.is_ascii_digit() || b == b'.' || b == b'-'))
+}
+
 fn shebang_check(sig: &[u8], content: &[u8]) -> bool {
-    if content.len() < sig.len() + 2 {
+    if content.len() < 2 || content[0] != b'#' || content[1] != b'!' {
         return false;
     }
-    if content[0] != b'#' || content[1] != b'!' {
+    let line = trim_left_ws(trim_right_ws(&content[2..]));
+    if line.is_empty() {
         return false;
     }
-    trim_left_ws(trim_right_ws(&content[2..])) == sig
+    if let Some(expected_interp) = sig.strip_prefix(b"/usr/bin/env ") {
+        let Some(after_env) = line.strip_prefix(b"/usr/bin/env") else {
+            return false;
+        };
+        if after_env.is_empty() || !after_env[0].is_ascii_whitespace() {
+            return false;
+        }
+        let mut tokens = after_env
+            .split(|b| b.is_ascii_whitespace())
+            .filter(|t| !t.is_empty());
+        while let Some(tok) = tokens.next() {
+            if matches!(tok, b"-u" | b"--unset" | b"-C" | b"--chdir") {
+                let _ = tokens.next();
+                continue;
+            }
+            if tok.starts_with(b"-") || tok.contains(&b'=') {
+                continue;
+            }
+            let cmd_base = tok.rsplit(|&b| b == b'/').next().unwrap_or(tok);
+            return cmd_base
+                .strip_prefix(expected_interp)
+                .is_some_and(is_valid_shebang_interp_suffix);
+        }
+        false
+    } else {
+        let Some(cmd) = line
+            .split(|b| b.is_ascii_whitespace())
+            .find(|t| !t.is_empty())
+        else {
+            return false;
+        };
+        cmd.strip_prefix(sig)
+            .is_some_and(is_valid_shebang_interp_suffix)
+    }
 }
 
 pub(crate) struct SheBangDetector {

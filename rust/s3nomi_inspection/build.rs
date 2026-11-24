@@ -82,15 +82,15 @@ fn main() {
         .collect();
 
     let target_sig = "pub fn detect_unencrypted_format(\n    buffer: &InspectionBuffer,\n    entropy: f64,\n    effective_threshold: f64,\n) -> Option<&'static str> {\n    let slice = buffer.as_slice();";
-    let replacement_sig = "pub fn detect_unencrypted_format(\n    buffer: &InspectionBuffer,\n    entropy: f64,\n    effective_threshold: f64,\n) -> Option<&'static str> {\n    detect_unencrypted_format_slice(buffer.as_slice(), entropy, effective_threshold)\n}\n\n/// Zero-copy slice variant of [`detect_unencrypted_format`].\npub fn detect_unencrypted_format_slice(\n    buffer: &[u8],\n    entropy: f64,\n    effective_threshold: f64,\n) -> Option<&'static str> {\n    let slice = &buffer[..buffer.len().min(MAX_INSPECTION_BYTES)];";
+    let replacement_sig = "pub fn detect_unencrypted_format(\n    buffer: &InspectionBuffer,\n    entropy: f64,\n    effective_threshold: f64,\n) -> Option<&'static str> {\n    detect_unencrypted_format_slice(buffer.as_slice(), entropy, effective_threshold)\n}\n\n/// Zero-copy slice variant of [`detect_unencrypted_format`].\npub fn detect_unencrypted_format_slice(\n    buffer: &[u8],\n    entropy: f64,\n    effective_threshold: f64,\n) -> Option<&'static str> {\n    let slice = &buffer[..buffer.len().min(MAX_INSPECTION_BYTES)];\n    let buffer = slice;";
 
-    let transformed = if raw_inspection.contains(target_sig) {
-        raw_inspection.replacen(target_sig, replacement_sig, 1)
-    } else {
-        format!(
-            "{raw_inspection}\n\npub fn detect_unencrypted_format_slice(\n    slice: &[u8],\n    entropy: f64,\n    effective_threshold: f64,\n) -> Option<&'static str> {{\n    let slice = &slice[..slice.len().min(MAX_INSPECTION_BYTES)];\n    let mut buf = InspectionBuffer::new();\n    buf.extend_from_slice(slice);\n    detect_unencrypted_format(&buf, entropy, effective_threshold)\n}}\n"
-        )
-    };
+    assert!(
+        raw_inspection.contains(target_sig),
+        "s3nomi_inspection/build.rs: expected `detect_unencrypted_format` signature not found in {}; \
+         update `target_sig` rather than falling back to 256 KiB heap copies",
+        inspection_path.display()
+    );
+    let transformed = raw_inspection.replacen(target_sig, replacement_sig, 1);
 
     let header = "#[allow(dead_code, unused_imports, clippy::all)]\n#[path = \"mimetype/mod.rs\"]\npub mod mimetype;\n\npub(crate) use mimetype::{magic, mime, tree};\n\n";
     fs::write(out_dir.join("inspection.rs"), format!("{header}{transformed}"))

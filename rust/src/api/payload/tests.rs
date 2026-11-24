@@ -523,15 +523,34 @@ fn test_magic_headers_size_scaled_thresholds_and_skip_header_boundary() {
     assert_eq!(S3nomiPayload::effective_entropy_threshold(8191), 7.85);
     assert_eq!(S3nomiPayload::effective_entropy_threshold(8192), 7.9);
 
-    // 2. Verify 512-byte skip boundary at 768 bytes
-    //    A 768-byte buffer with 512 zero bytes followed by 256 distinct bytes (0..=255)
-    //    must skip the first 512 bytes and compute entropy 8.0 on the trailing 256 bytes.
-    let mut header_plus_cipher = vec![0u8; 512];
-    header_plus_cipher.extend(0u8..=255u8);
-    assert_eq!(header_plus_cipher.len(), 768);
-    let boundary_payload = S3nomiPayload::new(header_plus_cipher);
+    // 2. Verify 512-byte skip boundary at 768 bytes and server-aligned 1c smuggling guard
+    //    (`s3nomi::gateway::inspection::check_payload_security_status` lines 3268-3280):
+    //    - `compute_entropy()` skips the first 512 bytes once len >= 768 (returning 8.0),
+    //    - `is_entropy_valid()` rejects < 2048-byte buffers whose 512-byte non-container prefix
+    //      has entropy < 5.0 (`vec![0u8; 512]` at 768B), while accepting >= 768B buffers whose
+    //      512-byte binary header has entropy >= 5.0 and >= 2048B buffers with binary headers.
+    let mut zero_hdr_768 = vec![0u8; 512];
+    zero_hdr_768.extend(0u8..=255u8);
+    assert_eq!(zero_hdr_768.len(), 768);
+    let zero_hdr_payload = S3nomiPayload::new(zero_hdr_768);
+    assert!((zero_hdr_payload.compute_entropy() - 8.0).abs() < 1e-9);
+    assert!(!zero_hdr_payload.is_entropy_valid());
+
+    let mut binary_hdr_768: Vec<u8> = (0..512usize).map(|i| 0x80u8 | ((i & 0x1F) as u8)).collect();
+    binary_hdr_768.extend(0u8..=255u8);
+    assert_eq!(binary_hdr_768.len(), 768);
+    let boundary_payload = S3nomiPayload::new(binary_hdr_768);
     assert!((boundary_payload.compute_entropy() - 8.0).abs() < 1e-9);
     assert!(boundary_payload.is_entropy_valid());
+
+    let mut zero_hdr_2048 = vec![0u8; 512];
+    for _ in 0..6 {
+        zero_hdr_2048.extend(0u8..=255u8);
+    }
+    assert_eq!(zero_hdr_2048.len(), 2048);
+    let large_hdr_payload = S3nomiPayload::new(zero_hdr_2048);
+    assert!((large_hdr_payload.compute_entropy() - 8.0).abs() < 1e-9);
+    assert!(large_hdr_payload.is_entropy_valid());
 
     // At 767 bytes (< 768), the 512 zero bytes are NOT skipped, so entropy is low.
     let mut below_boundary = vec![0u8; 512];
@@ -1324,4 +1343,63 @@ fn test_open_verified_regular_file_darwin_ssv_root_symlinks_and_deep_symlink_rej
     assert!(tampered_root_err.contains("symlink"), "got: {tampered_root_err}");
 
     let _ = std::fs::remove_dir_all(&sandbox);
+}
+
+#[test]
+fn test_s3nomi_inspection_fallback_sources_stay_synced_under_bare_cargo_test() {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    fn collect_rs_tree(dir: &Path, base: &Path, out: &mut BTreeMap<String, String>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_rs_tree(&path, base, out);
+            } else if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                let rel = path
+                    .strip_prefix(base)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.insert(rel, std::fs::read_to_string(&path).unwrap());
+            }
+        }
+    }
+
+    let rust_manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let s3nomi_root = rust_manifest_dir.join("../../s3nomi");
+    let fallback_root = rust_manifest_dir.join("s3nomi_inspection/fallback");
+
+    let live_inspection = s3nomi_root.join("src/gateway/inspection.rs");
+    if live_inspection.is_file() {
+        let live = std::fs::read_to_string(&live_inspection).unwrap();
+        let fallback = std::fs::read_to_string(fallback_root.join("inspection.rs")).unwrap();
+        assert_eq!(
+            live, fallback,
+            "s3nomi_inspection/fallback/inspection.rs drifted from ../../s3nomi/src/gateway/inspection.rs \
+             (run ./tool/sync_inspection_fallback.sh)"
+        );
+    }
+
+    let live_mimetype = s3nomi_root.join("patches/mimetype/src");
+    let fallback_mimetype = fallback_root.join("mimetype");
+    if live_mimetype.is_dir() {
+        let mut live_files = BTreeMap::new();
+        let mut fallback_files = BTreeMap::new();
+        collect_rs_tree(&live_mimetype, &live_mimetype, &mut live_files);
+        collect_rs_tree(&fallback_mimetype, &fallback_mimetype, &mut fallback_files);
+        assert_eq!(
+            live_files.keys().collect::<Vec<_>>(),
+            fallback_files.keys().collect::<Vec<_>>(),
+            "s3nomi_inspection/fallback/mimetype file list drifted from ../../s3nomi/patches/mimetype/src \
+             (run ./tool/sync_inspection_fallback.sh)"
+        );
+        for (rel, live_src) in &live_files {
+            assert_eq!(
+                live_src, &fallback_files[rel],
+                "s3nomi_inspection/fallback/mimetype/{rel} drifted from ../../s3nomi/patches/mimetype/src/{rel} \
+                 (run ./tool/sync_inspection_fallback.sh)"
+            );
+        }
+    }
 }

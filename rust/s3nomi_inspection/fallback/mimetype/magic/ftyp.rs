@@ -15,7 +15,13 @@ impl MimeDetector for QuickTimeDetector {
         // Next 4 bytes are the type of the atom.
         // For `ftyp` atoms check if first byte in size is 0, otherwise, a text file
         // which happens to contain 'ftypqt  ' at index 4 will trigger a false positive.
-        if &content[4..12] == b"ftypqt  " || &content[4..8] == b"ftypmoov" {
+        let atom_size = u32::from_be_bytes([
+            content[0], content[1], content[2], content[3],
+        ]);
+        if atom_size < 8 {
+            return false;
+        }
+        if &content[4..12] == b"ftypqt  " || &content[4..12] == b"ftypmoov" {
             return content[0] == 0x00;
         }
         let basic_atom_types = vec![
@@ -27,7 +33,7 @@ impl MimeDetector for QuickTimeDetector {
         ];
         for a in basic_atom_types {
             if &content[4..9] == a {
-                return true;
+                return atom_size >= 8;
             }
         }
         &content[..8] == b"\x00\x00\x00\x08wide"

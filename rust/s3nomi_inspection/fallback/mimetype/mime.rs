@@ -1,18 +1,17 @@
 use std::{
     fmt::Debug,
     sync::atomic::{AtomicUsize, Ordering},
-    vec,
 };
 
 use crate::{magic::base::EmptyDetector, tree::ROOT};
 
-const DEFAULT_LIMIT: usize = 3072;
+const DEFAULT_LIMIT: usize = 65_536;
 
 static RATE_LIMIT: AtomicUsize = AtomicUsize::new(DEFAULT_LIMIT);
 
 /// Set the rate limit for the MIME detection.
 /// If the content is larger than the limit, only the first `limit` bytes will be used.
-/// The default limit is 3072 bytes.
+/// The default limit is 65536 bytes.
 /// If the limit is set to 0, the whole content will be used.
 pub fn set_rate_limit(limit: usize) {
     RATE_LIMIT.store(limit, Ordering::Relaxed);
@@ -94,7 +93,7 @@ impl Clone for Mime {
 
 /// Detect the MIME type of the content.
 /// If the content is larger than the rate limit, only the first `limit` bytes will be used.
-/// The default limit is 3072 bytes.
+/// The default limit is 65536 bytes.
 pub fn detect(content: &[u8]) -> Mime {
     let limit = RATE_LIMIT.load(Ordering::Relaxed);
     let mut content = content;
@@ -109,54 +108,68 @@ pub fn detect(content: &[u8]) -> Mime {
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 #[cfg(feature = "async")]
-/// Detect the MIME type of the content.
+/// Detect the MIME type of the content from an async reader.
 /// If the content is larger than the rate limit, only the first `limit` bytes will be used.
-/// The default limit is 3072 bytes.
-pub async fn detech_from_reader<T: AsyncRead + Unpin>(reader: T) -> Mime {
+/// The default limit is 65536 bytes.
+pub async fn detect_from_async_reader<T: AsyncRead + Unpin>(reader: T) -> Mime {
     let limit = RATE_LIMIT.load(Ordering::Relaxed);
     let mut reader = reader;
-    let mut content = vec![];
-    if limit > 0 {
-        let mut limit_content = vec![0; limit];
-        let n = reader.read(&mut limit_content).await.unwrap();
-        if n == 0 {
-            return ROOT.clone();
-        }
-        content = limit_content[..n].to_vec();
+    let mut content = Vec::new();
+    let n = if limit > 0 {
+        (&mut reader)
+            .take(limit as u64)
+            .read_to_end(&mut content)
+            .await
+            .unwrap_or(0)
     } else {
-        let n = reader.read_to_end(&mut content).await.unwrap_or(0);
-        if n == 0 {
-            return ROOT.clone();
-        }
+        reader.read_to_end(&mut content).await.unwrap_or(0)
+    };
+    if n == 0 {
+        return ROOT.clone();
     }
 
     ROOT.match_mime(&content, limit)
+}
+
+#[cfg(feature = "async")]
+/// Detect the MIME type of the content.
+/// If the content is larger than the rate limit, only the first `limit` bytes will be used.
+/// The default limit is 65536 bytes.
+pub async fn detech_from_reader<T: AsyncRead + Unpin>(reader: T) -> Mime {
+    detect_from_async_reader(reader).await
 }
 
 #[cfg(feature = "sync")]
 use std::io::Read;
 
 #[cfg(feature = "sync")]
-/// Detect the MIME type of the content.
+/// Detect the MIME type of the content from a synchronous reader.
 /// If the content is larger than the rate limit, only the first `limit` bytes will be used.
-/// The default limit is 3072 bytes.
-pub fn detech_from_reader<T: Read>(reader: T) -> Mime {
+/// The default limit is 65536 bytes.
+pub fn detect_from_sync_reader<T: Read>(reader: T) -> Mime {
     let limit = RATE_LIMIT.load(Ordering::Relaxed);
     let mut reader = reader;
-    let mut content = vec![];
-    if limit > 0 {
-        let mut limit_content = vec![0; limit];
-        let n = reader.read(&mut limit_content).unwrap();
-        if n == 0 {
-            return ROOT.clone();
-        }
-        content = limit_content[..n].to_vec();
+    let mut content = Vec::new();
+    let n = if limit > 0 {
+        reader
+            .by_ref()
+            .take(limit as u64)
+            .read_to_end(&mut content)
+            .unwrap_or(0)
     } else {
-        let n = reader.read_to_end(&mut content).unwrap_or(0);
-        if n == 0 {
-            return ROOT.clone();
-        }
+        reader.read_to_end(&mut content).unwrap_or(0)
+    };
+    if n == 0 {
+        return ROOT.clone();
     }
 
     ROOT.match_mime(&content, limit)
+}
+
+#[cfg(all(feature = "sync", not(feature = "async")))]
+/// Detect the MIME type of the content.
+/// If the content is larger than the rate limit, only the first `limit` bytes will be used.
+/// The default limit is 65536 bytes.
+pub fn detech_from_reader<T: Read>(reader: T) -> Mime {
+    detect_from_sync_reader(reader)
 }

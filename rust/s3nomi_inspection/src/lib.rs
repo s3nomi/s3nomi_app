@@ -11,7 +11,7 @@ pub(crate) mod tracing {
 include!(concat!(env!("OUT_DIR"), "/inspection.rs"));
 
 /// Maximum number of leading bytes inspected for magic headers and Shannon entropy,
-/// matching `s3nomi::gateway::MAX_INSPECTION_BYTES` (256 KiB).
+/// matching `s3nomi::gateway::MAX_INSPECTION_BYTES` (`HEAD_INSPECTION_BYTES` = 256 KiB).
 pub const MAX_INSPECTION_BYTES: usize = 262_144;
 
 /// Default S3nomi gateway Shannon entropy threshold (in bits/byte) for payloads >= 8 KiB.
@@ -77,10 +77,9 @@ pub fn compute_slice_entropy(slice: &[u8]) -> f64 {
     }
 }
 
-/// Evaluates a byte slice using a pre-computed `entropy` value against `entropy_threshold`.
-pub fn check_slice_security_status_for_entropy(
+fn evaluate_slice_security_status(
     slice: &[u8],
-    entropy: f64,
+    precomputed_entropy: Option<f64>,
     entropy_threshold: f64,
 ) -> PayloadSecurityStatus {
     let bytes = &slice[..slice.len().min(MAX_INSPECTION_BYTES)];
@@ -101,13 +100,30 @@ pub fn check_slice_security_status_for_entropy(
     };
 
     let effective_threshold = effective_entropy_threshold_with_cap(eval_len, entropy_threshold);
+    let entropy = precomputed_entropy.unwrap_or_else(|| {
+        if let Some(ref payload) = extracted_payload {
+            calculate_entropy_slice(payload)
+        } else if bytes.len() < 768 {
+            calculate_entropy_slice(bytes)
+        } else {
+            calculate_entropy_slice(&bytes[512..])
+        }
+    });
 
+    // 1. Magic byte & `mimetype` detection on outer slice and extracted container payload
     if let Some(format_name) =
         detect_unencrypted_format_slice(bytes, entropy, effective_threshold)
     {
         return PayloadSecurityStatus::UnencryptedPlaintext(format_name);
     }
+    if let Some(ref payload) = extracted_payload
+        && let Some(format_name) =
+            detect_unencrypted_format_slice(payload, entropy, effective_threshold)
+    {
+        return PayloadSecurityStatus::UnencryptedPlaintext(format_name);
+    }
 
+    // 1b. Small buffers (< 256 bytes) composed entirely of printable ASCII / whitespace are plaintext
     let ascii_check_slice = extracted_payload.as_deref().unwrap_or(bytes);
     if ascii_check_slice.len() < 256
         && ascii_check_slice
@@ -115,6 +131,19 @@ pub fn check_slice_security_status_for_entropy(
             .all(|&b| b.is_ascii_graphic() || b.is_ascii_whitespace())
     {
         return PayloadSecurityStatus::LowEntropyUnencrypted;
+    }
+
+    // 1c. Guard the 512-byte non-container header skip (`bytes.len() >= 768`) against plaintext smuggling
+    if extracted_payload.is_none() && bytes.len() >= 768 {
+        let prefix = &bytes[..512];
+        let prefix_is_plaintext_text = !prefix.starts_with(b"Salted__")
+            && !has_whatwg_binary_bytes(prefix)
+            && std::str::from_utf8(prefix).is_ok();
+        let prefix_dominates_small_buf =
+            bytes.len() < 2_048 && calculate_entropy_slice(prefix) < 5.0;
+        if prefix_is_plaintext_text || prefix_dominates_small_buf {
+            return PayloadSecurityStatus::LowEntropyUnencrypted;
+        }
     }
 
     if entropy >= effective_threshold {
@@ -124,58 +153,24 @@ pub fn check_slice_security_status_for_entropy(
     }
 }
 
+/// Evaluates a byte slice using a pre-computed `entropy` value against `entropy_threshold`.
+#[inline]
+pub fn check_slice_security_status_for_entropy(
+    slice: &[u8],
+    entropy: f64,
+    entropy_threshold: f64,
+) -> PayloadSecurityStatus {
+    evaluate_slice_security_status(slice, Some(entropy), entropy_threshold)
+}
+
 /// Evaluates a byte slice (capped at [`MAX_INSPECTION_BYTES`]) using magic-byte detection and
 /// Shannon entropy to classify payload encryption status, matching `check_payload_security_status`.
+#[inline]
 pub fn check_slice_security_status(
     slice: &[u8],
     entropy_threshold: f64,
 ) -> PayloadSecurityStatus {
-    let bytes = &slice[..slice.len().min(MAX_INSPECTION_BYTES)];
-    if bytes.len() < 10 {
-        return PayloadSecurityStatus::LowEntropyUnencrypted;
-    }
-
-    let extracted_payload = extract_encrypted_container_payload(bytes);
-    let eval_len = if let Some(ref payload) = extracted_payload {
-        if payload.len() < 10 {
-            return PayloadSecurityStatus::LowEntropyUnencrypted;
-        }
-        payload.len()
-    } else if bytes.len() < 768 {
-        bytes.len()
-    } else {
-        bytes.len() - 512
-    };
-
-    let effective_threshold = effective_entropy_threshold_with_cap(eval_len, entropy_threshold);
-    let entropy = if let Some(ref payload) = extracted_payload {
-        calculate_entropy_slice(payload)
-    } else if bytes.len() < 768 {
-        calculate_entropy_slice(bytes)
-    } else {
-        calculate_entropy_slice(&bytes[512..])
-    };
-
-    if let Some(format_name) =
-        detect_unencrypted_format_slice(bytes, entropy, effective_threshold)
-    {
-        return PayloadSecurityStatus::UnencryptedPlaintext(format_name);
-    }
-
-    let ascii_check_slice = extracted_payload.as_deref().unwrap_or(bytes);
-    if ascii_check_slice.len() < 256
-        && ascii_check_slice
-            .iter()
-            .all(|&b| b.is_ascii_graphic() || b.is_ascii_whitespace())
-    {
-        return PayloadSecurityStatus::LowEntropyUnencrypted;
-    }
-
-    if entropy >= effective_threshold {
-        PayloadSecurityStatus::EncryptedBlob
-    } else {
-        PayloadSecurityStatus::LowEntropyUnencrypted
-    }
+    evaluate_slice_security_status(slice, None, entropy_threshold)
 }
 
 /// Returns `true` if `slice` satisfies S3nomi's zero-knowledge encryption and entropy inspection rules.
@@ -234,7 +229,8 @@ mod tests {
                 std::fs::read_to_string(manifest_dir.join("fallback/inspection.rs")).unwrap();
             assert_eq!(
                 live, fallback,
-                "fallback/inspection.rs must stay in sync with s3nomi/src/gateway/inspection.rs"
+                "fallback/inspection.rs must stay in sync with s3nomi/src/gateway/inspection.rs \
+                 (run ./tool/sync_inspection_fallback.sh)"
             );
         }
 
@@ -252,7 +248,8 @@ mod tests {
             assert_eq!(
                 live_files.keys().collect::<Vec<_>>(),
                 fallback_files.keys().collect::<Vec<_>>(),
-                "fallback/mimetype file tree must match s3nomi/patches/mimetype/src"
+                "fallback/mimetype file tree must match s3nomi/patches/mimetype/src \
+                 (run ./tool/sync_inspection_fallback.sh)"
             );
             for (rel_path, live_src) in &live_files {
                 let fallback_src = &fallback_files[rel_path];
@@ -264,28 +261,86 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_slice_and_buffer_inspection_equivalence() {
-        let mut cipher = Vec::with_capacity(1024);
+    fn make_pseudo_ciphertext(len: usize) -> Vec<u8> {
+        let mut cipher = Vec::with_capacity(len);
         let mut state = 0x1234_5678_9ABC_DEF0u64;
-        for i in 0..1024usize {
+        for i in 0..len {
             state ^= state << 13;
             state ^= state >> 7;
             state ^= state << 17;
             cipher.push(((state as usize).wrapping_add(i * 131) & 0xFF) as u8);
         }
+        cipher
+    }
 
+    fn assert_buffer_and_slice_parity(sample: &[u8]) {
         let mut buf = InspectionBuffer::new();
-        buf.extend_from_slice(&cipher);
+        buf.extend_from_slice(&sample[..sample.len().min(MAX_INSPECTION_BYTES)]);
         assert_eq!(
             calculate_content_entropy(&buf),
-            compute_slice_entropy(&cipher)
+            compute_slice_entropy(sample),
+            "Entropy mismatch on len={}",
+            sample.len()
         );
-        assert_eq!(
-            check_payload_security_status(&buf, DEFAULT_ENTROPY_THRESHOLD),
-            check_slice_security_status(&cipher, DEFAULT_ENTROPY_THRESHOLD)
-        );
+        let buf_status = check_payload_security_status(&buf, DEFAULT_ENTROPY_THRESHOLD);
+        let slice_status = check_slice_security_status(sample, DEFAULT_ENTROPY_THRESHOLD);
+        let pre_ent = compute_slice_entropy(sample);
+        let pre_status =
+            check_slice_security_status_for_entropy(sample, pre_ent, DEFAULT_ENTROPY_THRESHOLD);
+        assert_eq!(buf_status, slice_status, "Status mismatch on len={}", sample.len());
+        assert_eq!(buf_status, pre_status, "Precomputed-entropy status mismatch on len={}", sample.len());
+    }
+
+    #[test]
+    fn test_slice_and_buffer_inspection_equivalence() {
+        let cipher = make_pseudo_ciphertext(1024);
+        assert_buffer_and_slice_parity(&cipher);
         assert!(is_slice_entropy_valid(&cipher));
+
+        // 1. 512-byte ASCII plaintext smuggling prefix + high-entropy tail (>= 768 bytes) -> rejected!
+        let mut smuggled_ascii = vec![b'A'; 512];
+        smuggled_ascii.extend_from_slice(&make_pseudo_ciphertext(4096));
+        assert_buffer_and_slice_parity(&smuggled_ascii);
+        assert_eq!(
+            check_slice_security_status(&smuggled_ascii, DEFAULT_ENTROPY_THRESHOLD),
+            PayloadSecurityStatus::LowEntropyUnencrypted
+        );
+
+        // 2. < 2048-byte buffer with low-entropy non-UTF-8 binary 512-byte prefix -> rejected!
+        let mut low_ent_prefix = vec![0xFFu8; 512];
+        low_ent_prefix.extend_from_slice(&make_pseudo_ciphertext(1024));
+        assert_buffer_and_slice_parity(&low_ent_prefix);
+        assert_eq!(
+            check_slice_security_status(&low_ent_prefix, DEFAULT_ENTROPY_THRESHOLD),
+            PayloadSecurityStatus::LowEntropyUnencrypted
+        );
+
+        // 3. OpenSSL `Salted__` prefix + high-entropy ciphertext -> accepted as EncryptedBlob
+        let mut openssl_blob = b"Salted__".to_vec();
+        openssl_blob.extend_from_slice(&make_pseudo_ciphertext(2048));
+        assert_buffer_and_slice_parity(&openssl_blob);
+        assert!(is_slice_entropy_valid(&openssl_blob));
+
+        // 4. Unencrypted PDF magic header + high-entropy tail -> rejected as UnencryptedPlaintext
+        let mut pdf_blob = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
+        pdf_blob.extend_from_slice(&make_pseudo_ciphertext(2048));
+        assert_buffer_and_slice_parity(&pdf_blob);
+        assert!(matches!(
+            check_slice_security_status(&pdf_blob, DEFAULT_ENTROPY_THRESHOLD),
+            PayloadSecurityStatus::UnencryptedPlaintext("PDF Document")
+        ));
+
+        // 5. Valid `age` header wrapping unencrypted PDF magic + high-entropy tail -> rejected via
+        //    inner `extracted_payload` format re-inspection (`lib.rs:119-124`)
+        let age_header = b"age-encryption.org/v1\n-> X25519 abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG\n0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ==\n--- 0123456789abcdefghijklmnopqrstuvwxyzABCDEFG\n";
+        let mut age_wrapped_pdf = age_header.to_vec();
+        age_wrapped_pdf.extend_from_slice(&pdf_blob);
+        assert!(extract_encrypted_container_payload(&age_wrapped_pdf).is_some());
+        assert_buffer_and_slice_parity(&age_wrapped_pdf);
+        assert!(matches!(
+            check_slice_security_status(&age_wrapped_pdf, DEFAULT_ENTROPY_THRESHOLD),
+            PayloadSecurityStatus::UnencryptedPlaintext("PDF Document")
+        ));
 
         // effective_entropy_threshold_with_cap caps the < 256 branch at entropy_threshold
         assert_eq!(effective_entropy_threshold_with_cap(128, 3.0), 3.0);
@@ -294,7 +349,7 @@ mod tests {
         let mut large_slice = cipher.repeat(300); // 307_200 bytes > 262_144
         large_slice.extend_from_slice(b"{\"unencrypted_tail_after_256k\": true}");
         let mut large_buf = InspectionBuffer::new();
-        large_buf.extend_from_slice(&large_slice);
+        large_buf.extend_from_slice(&large_slice[..MAX_INSPECTION_BYTES]);
         let ent = calculate_content_entropy(&large_buf);
         let thr = effective_entropy_threshold(MAX_INSPECTION_BYTES - 512);
         assert_eq!(

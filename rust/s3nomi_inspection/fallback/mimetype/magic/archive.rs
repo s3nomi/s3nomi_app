@@ -11,11 +11,14 @@ pub(crate) struct ZipDetector;
 
 impl MimeDetector for ZipDetector {
     fn detect(&self, content: &[u8], _: usize) -> bool {
-        content.len() > 3
-            && content[0] == 0x50
-            && content[1] == 0x4B
-            && (content[2] == 0x3 || content[2] == 0x5 || content[2] == 0x7)
-            && (content[3] == 0x4 || content[3] == 0x6 || content[3] == 0x8)
+        matches!(
+            content.get(..4),
+            Some(
+                [0x50, 0x4B, 0x03, 0x04]
+                    | [0x50, 0x4B, 0x05, 0x06]
+                    | [0x50, 0x4B, 0x07, 0x08]
+            )
+        )
     }
 }
 
@@ -65,7 +68,7 @@ fn tar_chksum(b: &[u8]) -> (i64, i64) {
             cc = b' '
         }
         unsigned += cc as i64;
-        signed += cc as i64;
+        signed += cc as i8 as i64;
     }
     (unsigned, signed)
 }
@@ -75,20 +78,25 @@ fn tar_parse_octal(bs: &[u8]) -> i64 {
     // Because unused fields are filled with NULs, we need to skip leading NULs.
     // Fields may also be padded with spaces or NULs.
     // So we remove leading and trailing NULs and spaces to be sure.
-    let bs = bs.trim_ascii();
+    let start = bs
+        .iter()
+        .position(|&b| b != 0 && !b.is_ascii_whitespace())
+        .unwrap_or(bs.len());
+    let end = bs
+        .iter()
+        .rposition(|&b| b != 0 && !b.is_ascii_whitespace())
+        .map_or(start, |i| i + 1);
+    let bs = &bs[start..end];
     if bs.is_empty() {
         return -1;
     }
 
-    let mut ret = 0;
+    let mut ret = 0i64;
     for &b in bs {
-        if b == 0 {
-            break;
-        }
         if !(b'0'..=b'7').contains(&b) {
             return -1;
         }
-        ret = (ret << 3) | (b - b'0') as i64
+        ret = (ret << 3) | (b - b'0') as i64;
     }
     ret
 }
@@ -121,8 +129,8 @@ impl MimeDetector for PubDetector {
         match_ole_clsid(
             content,
             &[
-                0x01, 0x12, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00,
-                0x00, 0x46,
+                0x01, 0x12, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
             ],
         )
     }
@@ -138,14 +146,14 @@ impl MimeDetector for PptDetector {
         if match_ole_clsid(
             content,
             &[
-                0x10, 0x8d, 0x81, 0x64, 0x9b, 0x4f, 0xcf, 0x11, 0x86, 0xea, 0x00, 0xaa, 0x00, 0xb9,
-                0x29, 0xe8,
+                0x10, 0x8d, 0x81, 0x64, 0x9b, 0x4f, 0xcf, 0x11, 0x86, 0xea,
+                0x00, 0xaa, 0x00, 0xb9, 0x29, 0xe8,
             ],
         ) || match_ole_clsid(
             content,
             &[
-                0x70, 0xae, 0x7b, 0xea, 0x3b, 0xfb, 0xcd, 0x11, 0xa9, 0x03, 0x00, 0xaa, 0x00, 0x51,
-                0x0e, 0xa3,
+                0x70, 0xae, 0x7b, 0xea, 0x3b, 0xfb, 0xcd, 0x11, 0xa9, 0x03,
+                0x00, 0xaa, 0x00, 0x51, 0x0e, 0xa3,
             ],
         ) {
             return true;
@@ -155,25 +163,43 @@ impl MimeDetector for PptDetector {
         if lin < 520 {
             return false;
         }
+        let sector_offset = if content[26] == 0x04 && content[27] == 0x00 {
+            4096usize
+        } else {
+            512usize
+        };
         let ppt_sub_headers = vec![
             &[0xA0, 0x46, 0x1D, 0xF0],
             &[0x00, 0x6E, 0x1E, 0xF0],
             &[0x0F, 0x00, 0xE8, 0x03],
         ];
         for h in ppt_sub_headers {
-            if content[512..].starts_with(h) {
+            if content[512..].starts_with(h)
+                || (sector_offset == 4096
+                    && lin >= 4104
+                    && content[4096..].starts_with(h))
+            {
                 return true;
             }
         }
 
-        if content[512..].starts_with(&[0xFD, 0xFF, 0xFF, 0xFF])
+        if (content[512..].starts_with(&[0xFD, 0xFF, 0xFF, 0xFF])
             && content[518] == 0x00
-            && content[519] == 0x00
+            && content[519] == 0x00)
+            || (sector_offset == 4096
+                && lin >= 4104
+                && content[4096..].starts_with(&[0xFD, 0xFF, 0xFF, 0xFF])
+                && content[4102] == 0x00
+                && content[4103] == 0x00)
         {
             return true;
         }
 
-        lin > 1152 && content[1152..4096.min(lin)].index(b"P\x00o\x00w\x00e\x00r\x00P\x00o\x00i\x00n\x00t\x00 D\x00o\x00c\x00u\x00m\x00e\x00n\x00t").is_some()
+        let search_limit = if sector_offset == 4096 { 8192 } else { 4096 };
+        lin > 1152
+            && content[1152..search_limit.min(lin)]
+                .index(b"P\x00o\x00w\x00e\x00r\x00P\x00o\x00i\x00n\x00t\x00 D\x00o\x00c\x00u\x00m\x00e\x00n\x00t")
+                .is_some()
     }
 }
 
@@ -186,18 +212,18 @@ impl MimeDetector for DocDetector {
         let clsids = vec![
             // Microsoft Word 97-2003 Document (Word.Document.8)
             &[
-                0x06, 0x09, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00,
-                0x00, 0x46,
+                0x06, 0x09, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
             ],
             // Microsoft Word 6.0-7.0 Document (Word.Document.6)
             &[
-                0x00, 0x09, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00,
-                0x00, 0x46,
+                0x00, 0x09, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
             ],
             // Microsoft Word Picture (Word.Picture.8)
             &[
-                0x07, 0x09, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00,
-                0x00, 0x46,
+                0x07, 0x09, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
             ],
         ];
 
@@ -269,8 +295,8 @@ impl MimeDetector for MsiDetector {
         match_ole_clsid(
             content,
             &[
-                0x84, 0x10, 0x0C, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00,
-                0x00, 0x46,
+                0x84, 0x10, 0x0C, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
             ],
         )
     }
@@ -284,8 +310,8 @@ impl MimeDetector for MsgDetector {
         match_ole_clsid(
             content,
             &[
-                0x0B, 0x0D, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00,
-                0x00, 0x46,
+                0x0B, 0x0D, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
             ],
         )
     }
@@ -301,7 +327,8 @@ impl MimeDetector for AafDetector {
         if content.len() < 31 {
             return false;
         }
-        content[8..].starts_with(&[0x41, 0x41, 0x46, 0x42, 0x0D, 0x00, 0x4F, 0x4D])
+        content[8..]
+            .starts_with(&[0x41, 0x41, 0x46, 0x42, 0x0D, 0x00, 0x4F, 0x4D])
             && (content[30] == 0x09 || content[30] == 0x0C)
     }
 }
@@ -313,9 +340,13 @@ impl MimeDetector for XlsDetector {
     fn detect(&self, content: &[u8], _: usize) -> bool {
         // Root CLSID test is the safest way to detect identify OLE, however, the format
         // often places the root CLSID at the end of the file.
-        if match_ole_clsid(content, &[0x10, 0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00])
-            || match_ole_clsid(content, &[0x20, 0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00])
-        {
+        if match_ole_clsid(
+            content,
+            &[0x10, 0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ) || match_ole_clsid(
+            content,
+            &[0x20, 0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ) {
             return true;
         }
 
@@ -323,6 +354,11 @@ impl MimeDetector for XlsDetector {
         if lin < 520 {
             return false;
         }
+        let sector_offset = if content[26] == 0x04 && content[27] == 0x00 {
+            4096usize
+        } else {
+            512usize
+        };
         let xls_sub_headers: Vec<&[u8]> = vec![
             &[0x09, 0x08, 0x10, 0x00, 0x00, 0x06, 0x05, 0x00],
             &[0xFD, 0xFF, 0xFF, 0xFF, 0x10],
@@ -333,13 +369,18 @@ impl MimeDetector for XlsDetector {
             &[0xFD, 0xFF, 0xFF, 0xFF, 0x29],
         ];
         for h in xls_sub_headers {
-            if content[512..].starts_with(h) {
+            if content[512..].starts_with(h)
+                || (sector_offset == 4096
+                    && lin >= 4104
+                    && content[4096..].starts_with(h))
+            {
                 return true;
             }
         }
 
+        let search_limit = if sector_offset == 4096 { 8192 } else { 4096 };
         lin > 1152
-            && content[1152..4096.min(lin)]
+            && content[1152..search_limit.min(lin)]
                 .index(b"W\x00k\x00s\x00S\x00S\x00W\x00o\x00r\x00k\x00B\x00o\x00o\x00k")
                 .is_some()
     }
@@ -378,7 +419,7 @@ fn match_ole_clsid(content: &[u8], clsid: &[u8]) -> bool {
     let Some(end_offset) = clsid_offset.checked_add(clsid.len().max(16)) else {
         return false;
     };
-    if content.len() <= clsid_offset.saturating_add(16) || content.len() < end_offset {
+    if content.len() < end_offset {
         return false;
     }
 
@@ -395,48 +436,95 @@ impl MimeDetector for JarDetector {
 }
 
 // zipTokenizer holds the source zip file and scanned index.
-struct ZipTokenizer {
-    content: Vec<u8>,
+struct ZipTokenizer<'a> {
+    content: &'a [u8],
     index: usize,
 }
 
-impl ZipTokenizer {
+impl<'a> ZipTokenizer<'a> {
     // next returns the next file name from the zip headers.
     // https://web.archive.org/web/20191129114319/https://users.cs.jmu.edu/buchhofp/forensics/formats/pkzip.html
-    fn next(&mut self) -> Option<&[u8]> {
-        let t = self;
-        if t.index > t.content.len() {
-            return None;
-        }
-        let content = &t.content[t.index..];
-        // pkSig is the signature of the zip local file header.
-        let pk_sig = b"PK\x03\x04";
-        let pk_index = content.index(pk_sig)?;
-        // 30 is the offset of the file name in the header.
-        let file_name_offset = pk_index + 30;
-        // end if signature not found or file name offset outside of file.
-        if file_name_offset > content.len() {
-            return None;
-        }
+    fn next(&mut self) -> Option<&'a [u8]> {
+        while self.index + 30 <= self.content.len() {
+            let rem = &self.content[self.index..];
+            // pk_sig is the signature of the zip local file header.
+            let pk_rel = rem.index(b"PK\x03\x04")?;
+            let pk_pos = self.index + pk_rel;
+            if pk_pos + 30 > self.content.len() {
+                self.index = self.content.len();
+                return None;
+            }
 
-        let file_name_len = LittleEndian::read_u16(&content[pk_index + 26..pk_index + 28]) as usize;
-        if file_name_len == 0 || file_name_offset + file_name_len > content.len() {
-            return None;
-        }
+            let hdr = &self.content[pk_pos..pk_pos + 30];
+            let flags = LittleEndian::read_u16(&hdr[6..8]);
+            let comp_size = LittleEndian::read_u32(&hdr[18..22]) as usize;
+            let file_name_len = LittleEndian::read_u16(&hdr[26..28]) as usize;
+            let extra_len = LittleEndian::read_u16(&hdr[28..30]) as usize;
+            let name_start = pk_pos + 30;
+            let Some(name_end) = name_start.checked_add(file_name_len) else {
+                self.index = pk_pos + 4;
+                continue;
+            };
+            if name_end > self.content.len() {
+                self.index = pk_pos + 4;
+                continue;
+            }
 
-        t.index += file_name_offset + file_name_len;
-        Some(&content[file_name_offset..file_name_offset + file_name_len])
+            let header_end = name_end.saturating_add(extra_len);
+            let next_index = if header_end <= self.content.len() {
+                if comp_size > 0 && comp_size < 0xFFFF_FFFF {
+                    let nominal = header_end.saturating_add(comp_size);
+                    if nominal <= self.content.len()
+                        && (nominal == self.content.len()
+                            || self.content[nominal..].starts_with(b"PK"))
+                    {
+                        let mut after = nominal;
+                        if self.content.get(after..after + 4)
+                            == Some(b"PK\x07\x08")
+                        {
+                            if self.content.get(after + 16..after + 18)
+                                == Some(b"PK")
+                            {
+                                after += 16;
+                            } else if self.content.get(after + 12..after + 14)
+                                == Some(b"PK")
+                            {
+                                after += 12;
+                            }
+                        }
+                        after
+                    } else if (flags & 0x0008) == 0 {
+                        nominal.min(self.content.len())
+                    } else {
+                        header_end
+                    }
+                } else {
+                    header_end
+                }
+            } else {
+                name_end
+            };
+
+            self.index = next_index.max(pk_pos + 4);
+            if file_name_len == 0 {
+                continue;
+            }
+            return Some(&self.content[name_start..name_end]);
+        }
+        None
     }
 }
 
 // zipContains returns true if the zip file headers from in contain any of the paths.
 pub(crate) fn zip_contains(content: &[u8], paths: Vec<&[u8]>) -> bool {
-    let mut tokenizer = ZipTokenizer {
-        content: content.to_vec(),
-        index: 0,
+    let content = if content.starts_with(b"PK\x07\x08PK\x03\x04") {
+        &content[4..]
+    } else {
+        content
     };
+    let mut tokenizer = ZipTokenizer { content, index: 0 };
     while let Some(token) = tokenizer.next() {
-        for p in paths.clone() {
+        for p in &paths {
             if token.starts_with(p) {
                 return true;
             }
@@ -474,7 +562,7 @@ pub(crate) struct InstallShieldCabDetector;
 
 impl MimeDetector for InstallShieldCabDetector {
     fn detect(&self, content: &[u8], _: usize) -> bool {
-        content.len() > 7
+        content.len() >= 8
             && &content[0..4] == b"ISc("
             && content[6] == 0
             && (content[7] == 1 || content[7] == 2 || content[7] == 4)

@@ -186,7 +186,7 @@ pub(crate) struct AviDetector;
 
 impl MimeDetector for AviDetector {
     fn detect(&self, content: &[u8], _: usize) -> bool {
-        content.len() > 16 && &content[..4] == b"RIFF" && &content[8..16] == b"AVI LIST"
+        content.len() >= 16 && &content[..4] == b"RIFF" && &content[8..16] == b"AVI LIST"
     }
 }
 

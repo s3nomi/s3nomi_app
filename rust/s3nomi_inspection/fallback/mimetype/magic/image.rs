@@ -21,7 +21,7 @@ pub(crate) struct WebpDetector;
 
 impl MimeDetector for WebpDetector {
     fn detect(&self, content: &[u8], _: usize) -> bool {
-        content.len() > 12
+        content.len() >= 12
             && &content[0..4] == b"RIFF"
             && content[8..12] == [0x57, 0x45, 0x42, 0x50]
     }
