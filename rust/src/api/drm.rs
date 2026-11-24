@@ -656,8 +656,8 @@ mod tests {
         assert_eq!(info_light.bg_hex, "#f8fafc");
     }
 
-    #[test]
-    fn bench_drm_scroll_pipeline() {
+    fn run_drm_scroll_pipeline_check(frames: usize, deep_limit: usize, print_report: bool) {
+        assert!(frames > 0, "frames must be >= 1");
         use crate::drm::rasterizer::DrmRasterizer;
         use crate::drm::syntax::{
             advance_block_comment_state, tokenize_line_with_state, DrmCodePalette,
@@ -665,7 +665,6 @@ mod tests {
         use crate::drm::vault::decrypt_vault_file;
         use std::time::{Duration, Instant};
 
-        let frames = 50usize;
         let width = 1280u32;
         let height = 800u32;
         let font_size = 13.5f32;
@@ -691,7 +690,7 @@ mod tests {
         let total_lines = warm.total_lines;
         let max_offset = total_lines.saturating_sub(warm.visible_lines);
 
-        // 1. End-to-end vault scroll benchmark (50 frames scrolling 0..max_offset)
+        // 1. End-to-end vault scroll pass across 0..max_offset
         let mut frame_times = Vec::with_capacity(frames);
         let t_total_start = Instant::now();
         for i in 0..frames {
@@ -715,12 +714,12 @@ mod tests {
         frame_times.sort();
         let avg_ms = total_elapsed.as_secs_f64() * 1000.0 / frames as f64;
         let p50_ms = frame_times[frames / 2].as_secs_f64() * 1000.0;
-        let p95_ms = frame_times[(frames * 95) / 100].as_secs_f64() * 1000.0;
+        let p95_ms = frame_times[((frames * 95) / 100).min(frames - 1)].as_secs_f64() * 1000.0;
         let max_ms = frame_times[frames - 1].as_secs_f64() * 1000.0;
         let fps = 1000.0 / avg_ms;
 
         // 2. Phase-by-phase breakdown at deep scroll offset
-        let deep_offset = 6500.min(max_offset);
+        let deep_offset = deep_limit.min(max_offset);
         let t_v0 = Instant::now();
         let code = decrypt_vault_file(bench_path).expect("decrypt");
         let vault_ms = t_v0.elapsed().as_secs_f64() * 1000.0;
@@ -774,34 +773,47 @@ mod tests {
         let hd_ms = t_hd0.elapsed().as_secs_f64() * 1000.0;
         assert!(hd_frame.watermark_detected);
 
-        println!(
-            "\n=== DRM SCROLL BENCHMARK ({width}x{height}, {frames} frames, total_lines={total_lines}) ===\n\
-             Total 50-frame scroll time : {:>8.2} ms\n\
-             Mean frame latency         : {:>8.2} ms ({:>6.1} FPS)\n\
-             Median (p50) latency       : {:>8.2} ms\n\
-             p95 frame latency          : {:>8.2} ms\n\
-             Max frame latency          : {:>8.2} ms\n\
-             --- Deep Offset (line {deep_offset}) Breakdown ---\n\
-             Vault decrypt + anti-debug : {:>8.2} ms\n\
-             Pre-scan 0..{deep_offset} (old)     : {:>8.2} ms\n\
-             Pre-scan 0..{deep_offset} (new)     : {:>8.4} ms\n\
-             Rasterize + WM embed       : {:>8.2} ms\n\
-             1920x1080 deep frame total : {:>8.2} ms ({:>6.1} FPS)\n\
-             ==========================================================================",
-            total_elapsed.as_secs_f64() * 1000.0,
-            avg_ms,
-            fps,
-            p50_ms,
-            p95_ms,
-            max_ms,
-            vault_ms,
-            pre_scan_old_ms,
-            pre_scan_new_ms,
-            raster_and_wm_apply_ms,
-            hd_ms,
-            1000.0 / hd_ms,
-        );
+        if print_report {
+            println!(
+                "\n=== DRM SCROLL BENCHMARK ({width}x{height}, {frames} frames, total_lines={total_lines}) ===\n\
+                 Total {frames}-frame scroll time : {:>8.2} ms\n\
+                 Mean frame latency         : {:>8.2} ms ({:>6.1} FPS)\n\
+                 Median (p50) latency       : {:>8.2} ms\n\
+                 p95 frame latency          : {:>8.2} ms\n\
+                 Max frame latency          : {:>8.2} ms\n\
+                 --- Deep Offset (line {deep_offset}) Breakdown ---\n\
+                 Vault decrypt + anti-debug : {:>8.2} ms\n\
+                 Pre-scan 0..{deep_offset} (old)     : {:>8.2} ms\n\
+                 Pre-scan 0..{deep_offset} (new)     : {:>8.4} ms\n\
+                 Rasterize + WM embed       : {:>8.2} ms\n\
+                 1920x1080 deep frame total : {:>8.2} ms ({:>6.1} FPS)\n\
+                 ==========================================================================",
+                total_elapsed.as_secs_f64() * 1000.0,
+                avg_ms,
+                fps,
+                p50_ms,
+                p95_ms,
+                max_ms,
+                vault_ms,
+                pre_scan_old_ms,
+                pre_scan_new_ms,
+                raster_and_wm_apply_ms,
+                hd_ms,
+                1000.0 / hd_ms,
+            );
+        }
         let _ = Duration::ZERO;
+    }
+
+    #[test]
+    fn test_drm_scroll_pipeline_smoke() {
+        run_drm_scroll_pipeline_check(2, 250, false);
+    }
+
+    #[test]
+    #[ignore = "50-frame HD/FHD throughput benchmark; run with `cargo test -- --ignored bench_drm_scroll_pipeline`"]
+    fn bench_drm_scroll_pipeline() {
+        run_drm_scroll_pipeline_check(50, 6500, true);
     }
 
     #[test]

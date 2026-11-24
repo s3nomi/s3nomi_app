@@ -216,7 +216,23 @@ mod tests {
                 !list.iter().any(|f| f.path.ends_with("frb_generated.rs")),
                 "Standalone fallback vault must exclude generated FFI glue"
             );
+            assert!(
+                !list.iter().any(|f| {
+                    f.path.ends_with("tests.rs")
+                        || f.path.ends_with("_test.rs")
+                        || f.path.ends_with("_tests.rs")
+                        || f.path.starts_with("tests/")
+                        || f.path.starts_with("benches/")
+                }),
+                "Standalone fallback vault must exclude test and benchmark files so test edits do not retrigger build.rs"
+            );
         }
+        let total_slice_bytes: usize = VAULT_FILES.iter().map(|f| f.ciphertext.len()).sum();
+        assert_eq!(
+            VAULT_CIPHERTEXT_BLOB.len(),
+            total_slice_bytes,
+            "Binary vault blob length must exactly match the sum of all per-file ciphertext slices"
+        );
         for entry in &list {
             assert!(
                 !entry.path.starts_with("patches/")

@@ -1,5 +1,7 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use zeroize::Zeroize;
 
 fn get_file_summary(rel_path: &str) -> &'static str {
     match rel_path {
@@ -74,7 +76,6 @@ fn encrypt_bytes(
         aead::{Aead, KeyInit, Payload},
         ChaCha20Poly1305, Key, Nonce,
     };
-    use zeroize::Zeroize;
 
     let mut hasher = blake3::Hasher::new_keyed(master_key);
     hasher.update(b"s3nomi-drm-vault-aead-v2:");
@@ -116,13 +117,25 @@ fn emit_share_fn(code: &mut String, fn_name: &str, share: &[u8; 32]) {
     code.push_str("}\n\n");
 }
 
+fn is_standalone_excluded_file(file_name: &str) -> bool {
+    file_name == "frb_generated.rs"
+        || file_name == "tests.rs"
+        || file_name.ends_with("_test.rs")
+        || file_name.ends_with("_tests.rs")
+}
+
 fn collect_s3nomi_files(
     dir: &Path,
     base: &Path,
-    exclude_generated_glue: bool,
+    standalone_fallback_mode: bool,
     list: &mut Vec<PathBuf>,
 ) {
-    println!("cargo:rerun-if-changed={}", dir.display());
+    // Watch sibling `../../s3nomi` directories so newly added server files trigger rebuilds;
+    // in standalone fallback mode, watch only individual non-test production files so atomic
+    // editor saves to `tests.rs` inside `rust/src/**` never invalidate `build.rs`.
+    if !standalone_fallback_mode {
+        println!("cargo:rerun-if-changed={}", dir.display());
+    }
     let is_root = dir == base;
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
@@ -130,7 +143,16 @@ fn collect_s3nomi_files(
             if path.is_dir() {
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
                 let should_traverse = if is_root {
-                    matches!(name, "src" | "tests" | "benches")
+                    if standalone_fallback_mode {
+                        name == "src"
+                    } else {
+                        matches!(name, "src" | "tests" | "benches")
+                    }
+                } else if standalone_fallback_mode {
+                    !matches!(
+                        name,
+                        "target" | ".git" | "patches" | "spool" | "s3nomi_inspection" | "tests" | "benches"
+                    )
                 } else {
                     !matches!(
                         name,
@@ -138,11 +160,11 @@ fn collect_s3nomi_files(
                     )
                 };
                 if should_traverse {
-                    collect_s3nomi_files(&path, base, exclude_generated_glue, list);
+                    collect_s3nomi_files(&path, base, standalone_fallback_mode, list);
                 }
             } else if path.is_file() {
                 let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                if exclude_generated_glue && file_name == "frb_generated.rs" {
+                if standalone_fallback_mode && is_standalone_excluded_file(file_name) {
                     continue;
                 }
                 let is_rs = !is_root && path.extension().and_then(|e| e.to_str()) == Some("rs");
@@ -155,9 +177,97 @@ fn collect_s3nomi_files(
     }
 }
 
+fn derive_non_zero_32(
+    build_seed: &[u8; 32],
+    domain: &[u8],
+    disallow: &[[u8; 32]],
+) -> [u8; 32] {
+    for counter in 0u64.. {
+        let mut hasher = blake3::Hasher::new_keyed(build_seed);
+        hasher.update(&(domain.len() as u64).to_le_bytes());
+        hasher.update(domain);
+        hasher.update(&counter.to_le_bytes());
+        let candidate = *hasher.finalize().as_bytes();
+        hasher.zeroize();
+        if candidate != [0u8; 32] && !disallow.contains(&candidate) {
+            return candidate;
+        }
+    }
+    unreachable!("64-bit counter space exhausted deriving 32-byte key share")
+}
+
+fn derive_four_share_keys(build_seed: &[u8; 32], prefix: &str) -> ([u8; 32], [[u8; 32]; 4]) {
+    let master = derive_non_zero_32(build_seed, format!("{prefix}:master").as_bytes(), &[]);
+    let s1 = derive_non_zero_32(build_seed, format!("{prefix}:share1").as_bytes(), &[master]);
+    let s2 = derive_non_zero_32(
+        build_seed,
+        format!("{prefix}:share2").as_bytes(),
+        &[master, s1],
+    );
+    for attempt in 0u64.. {
+        let s3_domain = format!("{prefix}:share3:{attempt}");
+        let s3 = derive_non_zero_32(build_seed, s3_domain.as_bytes(), &[master, s1, s2]);
+        let mut s4 = [0u8; 32];
+        let mut partial_123 = [0u8; 32];
+        for i in 0..32 {
+            partial_123[i] = s1[i] ^ s2[i] ^ s3[i];
+            s4[i] = master[i] ^ partial_123[i];
+        }
+        let valid = s4 != [0u8; 32]
+            && s4 != master
+            && s4 != s1
+            && s4 != s2
+            && s4 != s3
+            && partial_123 != master;
+        partial_123.zeroize();
+        if valid {
+            return (master, [s1, s2, s3, s4]);
+        }
+        s4.zeroize();
+    }
+    unreachable!("64-bit attempt space exhausted deriving 4-share XOR split")
+}
+
+fn derive_file_nonce(
+    build_seed: &[u8; 32],
+    file_index: usize,
+    rel_path: &str,
+    used_nonces: &mut HashSet<[u8; 12]>,
+) -> [u8; 12] {
+    for counter in 0u64.. {
+        let mut hasher = blake3::Hasher::new_keyed(build_seed);
+        hasher.update(b"s3nomi-drm-vault-file-nonce-v1:");
+        hasher.update(&(file_index as u64).to_le_bytes());
+        hasher.update(&(rel_path.len() as u64).to_le_bytes());
+        hasher.update(rel_path.as_bytes());
+        hasher.update(&counter.to_le_bytes());
+        let digest = hasher.finalize();
+        hasher.zeroize();
+        let mut nonce = [0u8; 12];
+        nonce.copy_from_slice(&digest.as_bytes()[..12]);
+        if nonce != [0u8; 12] && used_nonces.insert(nonce) {
+            return nonce;
+        }
+    }
+    unreachable!("64-bit counter space exhausted deriving per-file 12-byte nonce")
+}
+
+fn write_if_changed(path: &Path, contents: &[u8]) {
+    if let Ok(existing) = fs::read(path) {
+        if existing == contents {
+            return;
+        }
+    }
+    fs::write(path, contents)
+        .unwrap_or_else(|e| panic!("Failed to write {}: {}", path.display(), e));
+}
+
 fn main() {
     let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR not set");
-    let dest_path = Path::new(&out_dir).join("vault_data.rs");
+    let out_path = Path::new(&out_dir);
+    let dest_path = out_path.join("vault_data.rs");
+    let blob_dest_path = out_path.join("vault_ciphertexts.bin");
+    let wm_dest_path = out_path.join("watermark_key_shares.rs");
 
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set");
     let s3nomi_dir = std::env::var("S3NOMI_DIR")
@@ -168,6 +278,7 @@ fn main() {
 
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=S3NOMI_DIR");
+    println!("cargo:rerun-if-env-changed=S3NOMI_BUILD_SEED");
 
     let mut files = Vec::new();
     let mut base_dir = s3nomi_dir.clone();
@@ -188,47 +299,59 @@ fn main() {
     } else {
         false
     };
-    files.sort();
 
-    let mut master_key = [0u8; 32];
-    let mut share_1 = [0u8; 32];
-    let mut share_2 = [0u8; 32];
-    let mut share_3 = [0u8; 32];
-    getrandom::getrandom(&mut master_key).expect("OS CSPRNG failure generating DRM master key");
-    getrandom::getrandom(&mut share_1).expect("OS CSPRNG failure generating DRM key share 1");
-    getrandom::getrandom(&mut share_2).expect("OS CSPRNG failure generating DRM key share 2");
-    getrandom::getrandom(&mut share_3).expect("OS CSPRNG failure generating DRM key share 3");
+    let mut loaded_files: Vec<(String, String)> = files
+        .iter()
+        .map(|file_path| {
+            println!("cargo:rerun-if-changed={}", file_path.display());
+            let rel_path = file_path
+                .strip_prefix(&base_dir)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .replace('\\', "/");
+            let content = fs::read_to_string(file_path)
+                .unwrap_or_else(|e| panic!("Failed to read vault file {:?}: {}", file_path, e));
+            (rel_path, content)
+        })
+        .collect();
+    loaded_files.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let mut share_4 = [0u8; 32];
-    for i in 0..32 {
-        share_4[i] = master_key[i] ^ share_1[i] ^ share_2[i] ^ share_3[i];
+    let mut seed_hasher = blake3::Hasher::new();
+    seed_hasher.update(b"s3nomi-drm-deterministic-build-seed-v1:");
+    seed_hasher.update(&[u8::from(is_standalone_fallback)]);
+    match std::env::var_os("S3NOMI_BUILD_SEED") {
+        Some(extra_seed) => {
+            let seed_bytes = extra_seed.as_encoded_bytes();
+            seed_hasher.update(&[1u8]);
+            seed_hasher.update(&(seed_bytes.len() as u64).to_le_bytes());
+            seed_hasher.update(seed_bytes);
+        }
+        None => {
+            seed_hasher.update(&[0u8]);
+        }
     }
-
-    let mut wm_master_key = [0u8; 32];
-    let mut wm_share_1 = [0u8; 32];
-    let mut wm_share_2 = [0u8; 32];
-    let mut wm_share_3 = [0u8; 32];
-    getrandom::getrandom(&mut wm_master_key)
-        .expect("OS CSPRNG failure generating DRM watermark master key");
-    getrandom::getrandom(&mut wm_share_1)
-        .expect("OS CSPRNG failure generating DRM watermark key share 1");
-    getrandom::getrandom(&mut wm_share_2)
-        .expect("OS CSPRNG failure generating DRM watermark key share 2");
-    getrandom::getrandom(&mut wm_share_3)
-        .expect("OS CSPRNG failure generating DRM watermark key share 3");
-
-    let mut wm_share_4 = [0u8; 32];
-    for i in 0..32 {
-        wm_share_4[i] = wm_master_key[i] ^ wm_share_1[i] ^ wm_share_2[i] ^ wm_share_3[i];
+    seed_hasher.update(&(loaded_files.len() as u64).to_le_bytes());
+    for (rel_path, content) in &loaded_files {
+        seed_hasher.update(&(rel_path.len() as u64).to_le_bytes());
+        seed_hasher.update(rel_path.as_bytes());
+        seed_hasher.update(&(content.len() as u64).to_le_bytes());
+        seed_hasher.update(content.as_bytes());
     }
-    let wm_dest_path = Path::new(&out_dir).join("watermark_key_shares.rs");
+    let mut build_seed = *seed_hasher.finalize().as_bytes();
+    seed_hasher.zeroize();
+
+    let (mut master_key, mut vault_shares) = derive_four_share_keys(&build_seed, "vault-key-v2");
+    let (mut wm_master_key, mut wm_shares) =
+        derive_four_share_keys(&build_seed, "watermark-key-v2");
+
     let mut wm_code = String::new();
     wm_code.push_str("// Auto-generated by build.rs - S3nomi DRM Forensic Watermark key shares\n\n");
-    emit_share_fn(&mut wm_code, "watermark_key_share_1", &wm_share_1);
-    emit_share_fn(&mut wm_code, "watermark_key_share_2", &wm_share_2);
-    emit_share_fn(&mut wm_code, "watermark_key_share_3", &wm_share_3);
-    emit_share_fn(&mut wm_code, "watermark_key_share_4", &wm_share_4);
-    fs::write(&wm_dest_path, wm_code).expect("Failed to write watermark_key_shares.rs");
+    emit_share_fn(&mut wm_code, "watermark_key_share_1", &wm_shares[0]);
+    emit_share_fn(&mut wm_code, "watermark_key_share_2", &wm_shares[1]);
+    emit_share_fn(&mut wm_code, "watermark_key_share_3", &wm_shares[2]);
+    emit_share_fn(&mut wm_code, "watermark_key_share_4", &wm_shares[3]);
+    write_if_changed(&wm_dest_path, wm_code.as_bytes());
 
     let mut code = String::new();
     code.push_str("// Auto-generated by build.rs - S3nomi DRM Vault storage\n\n");
@@ -236,8 +359,11 @@ fn main() {
         "pub const VAULT_IS_STANDALONE_FALLBACK: bool = {};\n\n",
         is_standalone_fallback
     ));
-    emit_share_fn(&mut code, "vault_key_share_1", &share_1);
-    emit_share_fn(&mut code, "vault_key_share_2", &share_2);
+    code.push_str(
+        "static VAULT_CIPHERTEXT_BLOB: &[u8] =\n    include_bytes!(concat!(env!(\"OUT_DIR\"), \"/vault_ciphertexts.bin\"));\n\n",
+    );
+    emit_share_fn(&mut code, "vault_key_share_1", &vault_shares[0]);
+    emit_share_fn(&mut code, "vault_key_share_2", &vault_shares[1]);
 
     code.push_str("#[derive(Clone, Copy, Debug)]\n");
     code.push_str("pub struct EncryptedVaultFile {\n");
@@ -252,31 +378,19 @@ fn main() {
 
     code.push_str("pub static VAULT_FILES: &[EncryptedVaultFile] = &[\n");
 
-    let mut used_nonces = std::collections::HashSet::new();
-    for file_path in &files {
-        println!("cargo:rerun-if-changed={}", file_path.display());
-        let rel_path = file_path
-            .strip_prefix(&base_dir)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .replace('\\', "/");
-
-        let content = fs::read_to_string(file_path)
-            .unwrap_or_else(|e| panic!("Failed to read vault file {:?}: {}", file_path, e));
+    let mut ciphertext_blob = Vec::new();
+    let mut used_nonces = HashSet::new();
+    for (idx, (rel_path, content)) in loaded_files.iter().enumerate() {
         let line_count = content.lines().count();
         let original_size = content.len();
-        let category = get_file_category(&rel_path);
-        let summary = get_file_summary(&rel_path);
+        let category = get_file_category(rel_path);
+        let summary = get_file_summary(rel_path);
 
-        let mut nonce = [0u8; 12];
-        loop {
-            getrandom::getrandom(&mut nonce).expect("OS CSPRNG failure generating per-file nonce");
-            if nonce != [0u8; 12] && used_nonces.insert(nonce) {
-                break;
-            }
-        }
-        let encrypted = encrypt_bytes(&master_key, &rel_path, &nonce, content.as_bytes());
+        let nonce = derive_file_nonce(&build_seed, idx, rel_path, &mut used_nonces);
+        let encrypted = encrypt_bytes(&master_key, rel_path, &nonce, content.as_bytes());
+        let start = ciphertext_blob.len();
+        ciphertext_blob.extend_from_slice(&encrypted);
+        let end = ciphertext_blob.len();
 
         code.push_str("    EncryptedVaultFile {\n");
         code.push_str(&format!("        path: {:?},\n", rel_path));
@@ -288,20 +402,26 @@ fn main() {
             "        nonce: [{}],\n",
             format_byte_array_literal(&nonce)
         ));
-        code.push_str("        ciphertext: &[\n            ");
-        for (i, byte) in encrypted.iter().enumerate() {
-            code.push_str(&format!("0x{:02x}, ", byte));
-            if (i + 1) % 16 == 0 {
-                code.push_str("\n            ");
-            }
-        }
-        code.push_str("\n        ],\n");
+        code.push_str(&format!(
+            "        ciphertext: VAULT_CIPHERTEXT_BLOB.split_at({}).0.split_at({}).1,\n",
+            end, start
+        ));
         code.push_str("    },\n");
     }
 
     code.push_str("];\n\n");
-    emit_share_fn(&mut code, "vault_key_share_3", &share_3);
-    emit_share_fn(&mut code, "vault_key_share_4", &share_4);
+    emit_share_fn(&mut code, "vault_key_share_3", &vault_shares[2]);
+    emit_share_fn(&mut code, "vault_key_share_4", &vault_shares[3]);
 
-    fs::write(&dest_path, code).expect("Failed to write vault_data.rs");
+    write_if_changed(&blob_dest_path, &ciphertext_blob);
+    write_if_changed(&dest_path, code.as_bytes());
+
+    for (_, mut content) in loaded_files {
+        content.zeroize();
+    }
+    build_seed.zeroize();
+    master_key.zeroize();
+    vault_shares.zeroize();
+    wm_master_key.zeroize();
+    wm_shares.zeroize();
 }
