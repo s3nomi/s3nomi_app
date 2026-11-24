@@ -77,8 +77,8 @@
   "zeroKnowledgeNotice": "Alcance de conocimiento cero: El contenido de los archivos se cifra localmente; los nombres de buckets S3, claves/rutas de objetos (nombres de archivo), ID de tenant, marcas de tiempo y tamaños son visibles para la pasarela (evite PII/PHI sensible en nombres de archivo). Si pierde la frase de contraseña de su bóveda, nadie podrá recuperarla.",
   "startingLocalServerSemantic": "Iniciando servidor local S3nomi y configurando usuario en progreso",
   "startLocalServerSemantic": "Iniciar servidor local S3nomi, configurar usuario y bóveda, y autocompletar formulario",
-  "startingLocalServerButton": "Configurando usuario e iniciando servidor...",
-  "startLocalServerButton": "Iniciar Servidor Local S3nomi (Configurar Usuario y Bóveda)",
+  "startingLocalServerButton": "Configurando usuario e iniciando sandbox...",
+  "startLocalServerButton": "Iniciar Servidor Local S3nomi (Sandbox Dev)",
   "connectingToGatewaySemantic": "Conexión a la pasarela en progreso",
   "connectToGatewaySemantic": "Conectar a la pasarela S3nomi",
   "connectToGatewayButton": "Conectar a la Pasarela",
@@ -453,5 +453,13 @@
   "diagnosticReportCopiedSnackbar": "Informe de diagnóstico saneado copiado al portapapeles.",
   "diagnosticReportCopiedAnnouncement": "Informe de diagnóstico saneado copiado al portapapeles.",
   "diagnosticLogsClearedAnnouncement": "Registro de diagnóstico local borrado.",
-  "diagnosticEntrySemantic": "Evento de diagnóstico {id} de {source} a las {timestamp}: {summary}"
+  "diagnosticEntrySemantic": "Evento de diagnóstico {id} de {source} a las {timestamp}: {summary}",
+  "devServerSandboxSectionTitle": "Entorno de Desarrollo (Local --devnet)",
+  "devServerSandboxNotice": "Entorno local --devnet exclusivo para desarrollo (s3nomi_srv_<port> en el directorio temporal del SO). Al cerrar la aplicación se detiene el demonio conservando s3nomi.db y spool/ entre reinicios hasta la limpieza temporal del SO o un reinicio explícito.",
+  "resetLocalDevSandboxButton": "Purgar Base Sandbox",
+  "resetLocalDevSandboxSemantic": "Detener el servidor local de desarrollo y eliminar permanentemente su base de datos temporal s3nomi.db y directorio spool",
+  "resetLocalDevSandboxDialogTitle": "¿Purgar Entorno Local de Desarrollo?",
+  "resetLocalDevSandboxDialogBody": "Esto detendrá el demonio local s3nomi en el puerto {port} y eliminará permanentemente su base de datos temporal Fjall (s3nomi.db) y su directorio spool.",
+  "resetLocalDevSandboxConfirmButton": "Eliminar Base Sandbox",
+  "localDevSandboxResetSuccessStatus": "Entorno local de desarrollo en el puerto {port} detenido y purgado."
 }

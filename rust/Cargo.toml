@@ -20,7 +20,7 @@ hmac = "0.12"
 hex = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "wasmbind"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
-url = "2.5"
+url = "2.5.9"
 skrifa = "0.40"
 ab_glyph_rasterizer = "0.1.8"
 obfstr = "0.4.6"

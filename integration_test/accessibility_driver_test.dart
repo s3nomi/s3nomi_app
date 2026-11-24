@@ -85,12 +85,16 @@ void main() {
       expect(passSemantics.label, contains('Client-Side Master Passphrase'));
       expect(passSemantics.getSemanticsData().flagsCollection.isObscured, isTrue);
 
-      // Verify start server button has minimum accessible size (>= 48dp)
-      final startServerSemantics = tester.getSemantics(find.byKey(const Key('btn_start_local_server')));
-      expect(startServerSemantics.label, contains('Start Local S3nomi Server'));
-      expect(startServerSemantics.getSemanticsData().flagsCollection.isButton, isTrue);
-      final startServerSize = tester.getSize(find.byKey(const Key('btn_start_local_server')));
-      expect(startServerSize.height, greaterThanOrEqualTo(48.0));
+      // Verify start server button is hidden on Web/mobile/non-dev environments and meets >= 48dp when enabled (29.9)
+      if (ConnectionView.isDevLocalServerLauncherEnabledForCurrentPlatform()) {
+        final startServerSemantics = tester.getSemantics(find.byKey(const Key('btn_start_local_server')));
+        expect(startServerSemantics.label, contains('Start Local S3nomi Server'));
+        expect(startServerSemantics.getSemanticsData().flagsCollection.isButton, isTrue);
+        final startServerSize = tester.getSize(find.byKey(const Key('btn_start_local_server')));
+        expect(startServerSize.height, greaterThanOrEqualTo(48.0));
+      } else {
+        expect(find.byKey(const Key('btn_start_local_server')), findsNothing);
+      }
 
       // Verify connect button has minimum accessible size (>= 48dp)
       final connectSemantics = tester.getSemantics(find.byKey(const Key('btn_connect')));

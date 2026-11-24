@@ -578,13 +578,13 @@ abstract class AppLocalizations {
   /// No description provided for @startingLocalServerButton.
   ///
   /// In en, this message translates to:
-  /// **'Setting Up User & Starting Server...'**
+  /// **'Setting Up User & Starting Dev Sandbox...'**
   String get startingLocalServerButton;
 
   /// No description provided for @startLocalServerButton.
   ///
   /// In en, this message translates to:
-  /// **'Start Local S3nomi Server (Setup User & Vault)'**
+  /// **'Start Local S3nomi Server (Dev Sandbox)'**
   String get startLocalServerButton;
 
   /// No description provided for @connectingToGatewaySemantic.
@@ -2894,6 +2894,54 @@ abstract class AppLocalizations {
     String timestamp,
     String summary,
   );
+
+  /// No description provided for @devServerSandboxSectionTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Developer Sandbox (Local --devnet)'**
+  String get devServerSandboxSectionTitle;
+
+  /// No description provided for @devServerSandboxNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'Developer-only local devnet sandbox (s3nomi_srv_<port> in OS temp directory). Closing the app stops the daemon and preserves s3nomi.db and spool/ across restarts until OS temp cleanup or an explicit sandbox reset.'**
+  String get devServerSandboxNotice;
+
+  /// No description provided for @resetLocalDevSandboxButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset Dev Sandbox DB'**
+  String get resetLocalDevSandboxButton;
+
+  /// No description provided for @resetLocalDevSandboxSemantic.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop local developer server and permanently delete its temporary s3nomi.db database and spool directory'**
+  String get resetLocalDevSandboxSemantic;
+
+  /// No description provided for @resetLocalDevSandboxDialogTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset Local Developer Sandbox?'**
+  String get resetLocalDevSandboxDialogTitle;
+
+  /// No description provided for @resetLocalDevSandboxDialogBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This will stop the local s3nomi daemon on port {port} and permanently delete its temporary Fjall database (s3nomi.db) and spool directory.'**
+  String resetLocalDevSandboxDialogBody(int port);
+
+  /// No description provided for @resetLocalDevSandboxConfirmButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete Sandbox DB'**
+  String get resetLocalDevSandboxConfirmButton;
+
+  /// No description provided for @localDevSandboxResetSuccessStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Local developer sandbox on port {port} stopped and reset.'**
+  String localDevSandboxResetSuccessStatus(int port);
 }
 
 class _AppLocalizationsDelegate

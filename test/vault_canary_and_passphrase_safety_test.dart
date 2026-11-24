@@ -845,6 +845,10 @@ void main() {
 
         final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
         addTearDown(session.dispose);
+        ConnectionView.debugDevServerEnabledOverride = true;
+        addTearDown(() {
+          ConnectionView.debugDevServerEnabledOverride = null;
+        });
 
         await tester.pumpWidget(
           MediaQuery(
@@ -910,7 +914,10 @@ void main() {
         expect(find.textContaining('Devnet Active'), findsNothing);
 
         // 4. 29.50: Out-of-range port (`http://127.0.0.1:99999`) on `btn_start_local_server`
+        //    (explicitly opted into developer sandbox mode via `debugDevServerEnabledOverride`; 29.9)
         //    reports a clean error in `status_banner` instead of an uncaught FRB `u16` RangeError!
+        await tester.ensureVisible(epField);
+        await tester.pumpAndSettleAsync();
         await tester.enterText(epField, 'http://127.0.0.1:99999');
         await tester.pumpAndSettleAsync();
         final startSrvBtn = find.byKey(const Key('btn_start_local_server'));
@@ -922,6 +929,7 @@ void main() {
         expect(find.byKey(const Key('status_banner')), findsOneWidget);
         expect(find.textContaining('Invalid port 99999'), findsOneWidget);
       },
+      variant: TargetPlatformVariant.only(TargetPlatform.linux),
     );
   });
 }

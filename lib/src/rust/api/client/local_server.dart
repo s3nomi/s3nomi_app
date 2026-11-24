@@ -7,7 +7,7 @@ import '../../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `collect_descendant_pids`, `ensure_secure_server_dir`, `extract_macos_sandbox_real_home`, `is_pid_alive`, `normalize_darwin_system_root_path`, `normalize_platform_system_root_path`, `open_secure_server_file_for_write`, `parse_credentials_env_file`, `path_references_run_dir`, `pid_uses_run_dir`, `platform_downloads_dir_override_store`, `read_secure_server_file_to_string`, `resolve_android_app_downloads_dir_from_proc`, `resolve_apple_platform_downloads_dir`, `resolve_desktop_downloads_dir_fallback`, `send_unix_signal`, `single_pid_uses_run_dir`, `terminate_existing_server_for_dir`, `validate_downloads_dir_path`, `verify_secure_server_dir_meta`, `write_secure_server_file`
+// These functions are ignored because they are not marked as `pub`: `collect_descendant_pids`, `ensure_secure_server_dir`, `executable_name_candidates_for_ext`, `extract_macos_sandbox_real_home`, `find_s3nomi_binary_in_roots`, `is_pid_alive`, `is_regular_executable_file`, `normalize_darwin_system_root_path`, `normalize_platform_system_root_path`, `open_secure_server_file_for_write`, `parse_credentials_env_file`, `path_references_run_dir`, `pid_uses_run_dir`, `platform_downloads_dir_override_store`, `read_secure_server_file_to_string`, `resolve_android_app_downloads_dir_from_proc`, `resolve_apple_platform_downloads_dir`, `resolve_desktop_downloads_dir_fallback`, `send_unix_signal`, `single_pid_uses_run_dir`, `terminate_existing_server_for_dir`, `validate_downloads_dir_path`, `verify_secure_server_dir_meta`, `write_secure_server_file`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `drop`, `eq`, `fmt`, `zeroize`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `find_s3nomi_binary`
 
@@ -19,12 +19,29 @@ void setPlatformDownloadsDirOverride({String? path}) => RustLib.instance.api
 String getPlatformDownloadsDir() =>
     RustLib.instance.api.crateApiClientLocalServerGetPlatformDownloadsDir();
 
+/// Returns `true` only on desktop targets when both local `onboard` and `s3nomi` executables
+/// are present and executable on disk (`false` on Web, Android, and iOS; Item `29.9`, `29.70`).
+bool areLocalS3NomiDevBinariesAvailable() => RustLib.instance.api
+    .crateApiClientLocalServerAreLocalS3NomiDevBinariesAvailable();
+
 bool isLocalS3NomiRunning({required int port}) => RustLib.instance.api
     .crateApiClientLocalServerIsLocalS3NomiRunning(port: port);
 
 bool stopLocalS3NomiGateway({required int pid}) => RustLib.instance.api
     .crateApiClientLocalServerStopLocalS3NomiGateway(pid: pid);
 
+/// Gracefully stops a spawned local `s3nomi` daemon (polling `SIGTERM` up to 3s for clean Fjall
+/// WAL flush and removing only transient `server.pid` files) while **preserving** `s3nomi.db`,
+/// `spool/`, `credentials.env`, and `server.log` intact across application restarts (`29.9`, `29.68`).
+bool stopLocalServerPreservingData({required int port, required int pid}) =>
+    RustLib.instance.api.crateApiClientLocalServerStopLocalServerPreservingData(
+      port: port,
+      pid: pid,
+    );
+
+/// Explicitly stops a local developer sandbox server AND permanently deletes its temporary
+/// `s3nomi_srv_{port}` / `s3nomi_test_{port}` directory (`s3nomi.db` and `spool/`).
+/// Must ONLY be invoked for explicit ephemeral sandbox resets or test teardown — never on normal app exit (`29.9`).
 bool shutdownAndCleanupLocalServer({required int port, required int pid}) =>
     RustLib.instance.api.crateApiClientLocalServerShutdownAndCleanupLocalServer(
       port: port,

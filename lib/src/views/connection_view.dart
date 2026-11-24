@@ -11,6 +11,77 @@ class ConnectionView extends StatefulWidget {
   final VoidCallback onConnected;
   final VoidCallback? onVaultLocked;
   final int securityRevision;
+  final bool? enableDevServerOverride;
+
+  /// Compile-time check for `--dart-define=S3NOMI_ENABLE_DEV_SERVER=...` (`29.9`).
+  static const bool hasDevServerEnvFlag =
+      bool.hasEnvironment('S3NOMI_ENABLE_DEV_SERVER');
+  static const bool enableDevServerFromEnv =
+      bool.fromEnvironment('S3NOMI_ENABLE_DEV_SERVER');
+
+  @visibleForTesting
+  static bool? debugDevServerEnabledOverride;
+
+  /// Resolves whether the developer-only local `s3nomi --devnet` sandbox launcher should be shown (`29.9`).
+  ///
+  /// - Always `false` on Web (`isWeb`) and mobile/non-desktop OSes (`android`, `iOS`, `fuchsia`),
+  ///   where spawning local `onboard`/`s3nomi` binaries is impossible.
+  /// - On desktop (`linux`, `macOS`, `windows`):
+  ///   - Honors [override] when non-null (for widget/driver tests).
+  ///   - Else honors `--dart-define=S3NOMI_ENABLE_DEV_SERVER=true|false` when explicitly set at build time.
+  ///   - Else returns `true` only in desktop debug/test builds (`isDebugMode`) when both
+  ///     `onboard` and `s3nomi` binaries are detected (`binariesAvailable`).
+  static bool resolveShowDevLocalServerLauncher({
+    required bool isWeb,
+    required TargetPlatform platform,
+    required bool isDebugMode,
+    required bool hasEnvFlag,
+    required bool envFlagValue,
+    required bool binariesAvailable,
+    bool? override,
+  }) {
+    if (isWeb) return false;
+    switch (platform) {
+      case TargetPlatform.android:
+      case TargetPlatform.iOS:
+      case TargetPlatform.fuchsia:
+        return false;
+      case TargetPlatform.linux:
+      case TargetPlatform.macOS:
+      case TargetPlatform.windows:
+        break;
+    }
+    if (override != null) return override;
+    if (hasEnvFlag) return envFlagValue;
+    return isDebugMode && binariesAvailable;
+  }
+
+  /// Queries whether the developer local server launcher is enabled on the active runtime/platform.
+  static bool isDevLocalServerLauncherEnabledForCurrentPlatform({
+    bool? override,
+  }) {
+    final platform = defaultTargetPlatform;
+    var binariesAvailable = false;
+    if (!kIsWeb &&
+        (platform == TargetPlatform.linux ||
+            platform == TargetPlatform.macOS ||
+            platform == TargetPlatform.windows)) {
+      try {
+        binariesAvailable = areLocalS3NomiDevBinariesAvailable();
+      } catch (_) {
+        binariesAvailable = false;
+      }
+    }
+    return resolveShowDevLocalServerLauncher(
+      isWeb: kIsWeb,
+      platform: platform,
+      isDebugMode: kDebugMode,
+      hasEnvFlag: hasDevServerEnvFlag,
+      envFlagValue: enableDevServerFromEnv,
+      binariesAvailable: binariesAvailable,
+      override: override ?? debugDevServerEnabledOverride,
+    );
+  }
 
   const ConnectionView({
     super.key,
@@ -18,6 +89,7 @@ class ConnectionView extends StatefulWidget {
     required this.onConnected,
     this.onVaultLocked,
     this.securityRevision = 0,
+    this.enableDevServerOverride,
   });
 
   @override
@@ -47,10 +119,35 @@ class _ConnectionViewState extends State<ConnectionView> {
   String _lastSyncedBucket = '';
   bool _rememberCredentials = false;
   bool _rememberVaultKey = false;
+  bool _devBinariesAvailable = false;
+
+  bool get _shouldShowDevLocalServerLauncher {
+    return ConnectionView.resolveShowDevLocalServerLauncher(
+      isWeb: kIsWeb,
+      platform: defaultTargetPlatform,
+      isDebugMode: kDebugMode,
+      hasEnvFlag: ConnectionView.hasDevServerEnvFlag,
+      envFlagValue: ConnectionView.enableDevServerFromEnv,
+      binariesAvailable: _devBinariesAvailable,
+      override:
+          widget.enableDevServerOverride ??
+          ConnectionView.debugDevServerEnabledOverride,
+    );
+  }
 
   @override
   void initState() {
     super.initState();
+    if (!kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.linux ||
+            defaultTargetPlatform == TargetPlatform.macOS ||
+            defaultTargetPlatform == TargetPlatform.windows)) {
+      try {
+        _devBinariesAvailable = areLocalS3NomiDevBinariesAvailable();
+      } catch (_) {
+        _devBinariesAvailable = false;
+      }
+    }
     final cfg = widget.session.getConfig();
     _lastSyncedBucket = cfg.bucket.isNotEmpty ? cfg.bucket : widget.session.currentBucket();
     _endpointCtrl = TextEditingController(text: cfg.endpoint);
@@ -223,7 +320,8 @@ class _ConnectionViewState extends State<ConnectionView> {
       final prevServer = widget.session.getSpawnedServer();
       if (prevServer != null) {
         if (prevServer.port != port) {
-          widget.session.shutdownAndCleanupServer();
+          // Stop the previous port's daemon while preserving its s3nomi.db & spool/ (29.9, 29.68).
+          widget.session.stopSpawnedServer();
         } else if ((prevServer.tenant != tenant || prevServer.bucket != bucket) &&
             prevServer.pid > 0) {
           stopLocalS3NomiGateway(pid: prevServer.pid);
@@ -269,10 +367,11 @@ class _ConnectionViewState extends State<ConnectionView> {
     } catch (e) {
       final tracked = widget.session.getSpawnedServer();
       if (tracked != null && !isLocalS3NomiRunning(port: tracked.port)) {
-        widget.session.setSpawnedServer(server: null);
+        // Clear stale tracking without wiping existing s3nomi.db / spool/ on error (29.68).
+        widget.session.stopSpawnedServer();
       }
       if (mounted) {
-        final err = context.l10n.startLocalServerFailed('$e');
+        final err = context.l10n.startLocalServerFailed(_cleanBridgeError(e));
         setState(() {
           _isStartingServer = false;
           _isSuccess = false;
@@ -281,6 +380,53 @@ class _ConnectionViewState extends State<ConnectionView> {
         AppAccessibility.announce(context, err);
       }
     }
+  }
+
+  Future<void> _confirmAndResetLocalDevSandbox() async {
+    if (_isConnecting || _isStartingServer) return;
+    final tracked = widget.session.getSpawnedServer();
+    if (tracked == null) return;
+    final l10n = context.l10n;
+    final port = tracked.port;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) {
+        final dialogL10n = dialogCtx.l10n;
+        final errColor = Theme.of(dialogCtx).colorScheme.error;
+        return AlertDialog(
+          key: const Key('dialog_reset_local_dev_sandbox'),
+          title: Text(dialogL10n.resetLocalDevSandboxDialogTitle),
+          content: Text(dialogL10n.resetLocalDevSandboxDialogBody(port)),
+          actions: [
+            TextButton(
+              key: const Key('btn_cancel_reset_dev_sandbox'),
+              style: TextButton.styleFrom(minimumSize: const Size(88, 48)),
+              onPressed: () => Navigator.of(dialogCtx).pop(false),
+              child: Text(MaterialLocalizations.of(dialogCtx).cancelButtonLabel),
+            ),
+            FilledButton(
+              key: const Key('btn_confirm_reset_dev_sandbox'),
+              style: FilledButton.styleFrom(
+                backgroundColor: errColor,
+                foregroundColor: Colors.white,
+                minimumSize: const Size(120, 48),
+              ),
+              onPressed: () => Navigator.of(dialogCtx).pop(true),
+              child: Text(dialogL10n.resetLocalDevSandboxConfirmButton),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed != true || !mounted) return;
+    widget.session.shutdownAndCleanupServer();
+    final msg = l10n.localDevSandboxResetSuccessStatus(port);
+    setState(() {
+      _isSuccess = false;
+      _isConfirmPromptBanner = false;
+      _statusMessage = msg;
+    });
+    AppAccessibility.announce(context, msg);
   }
 
   ConnectionConfig _buildConfig({bool persistToSession = true}) {
@@ -1019,45 +1165,6 @@ class _ConnectionViewState extends State<ConnectionView> {
               ),
               const SizedBox(height: 24),
               Semantics(
-                key: const Key('btn_start_local_server'),
-                button: true,
-                label: _isStartingServer
-                    ? l10n.startingLocalServerSemantic
-                    : l10n.startLocalServerSemantic,
-                child: FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: Colors.teal.shade700,
-                    foregroundColor: Colors.white,
-                    minimumSize: const Size(double.infinity, 48),
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                  ),
-                  onPressed: (_isStartingServer || _isConnecting) ? null : _startLocalServer,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _isStartingServer
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                            )
-                          : const Icon(Icons.rocket_launch_outlined),
-                      const SizedBox(width: 8),
-                      Flexible(
-                        child: Text(
-                          _isStartingServer
-                              ? l10n.startingLocalServerButton
-                              : l10n.startLocalServerButton,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Semantics(
                 key: const Key('btn_connect'),
                 button: true,
                 label: _isConnecting
@@ -1154,10 +1261,143 @@ class _ConnectionViewState extends State<ConnectionView> {
                   },
                 ),
               ],
+              if (_shouldShowDevLocalServerLauncher) ...[
+                const SizedBox(height: 20),
+                _buildDevLocalServerSandboxCard(context, l10n),
+              ],
               const SizedBox(height: 20),
               _buildKeychainPersistenceCard(context, l10n),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDevLocalServerSandboxCard(
+    BuildContext context,
+    AppLocalizations l10n,
+  ) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final accentFg = isDark ? Colors.tealAccent.shade100 : Colors.teal.shade900;
+    final trackedServer = widget.session.getSpawnedServer();
+
+    return Card(
+      key: const Key('card_dev_local_server_sandbox'),
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: accentFg.withAlpha(140)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(14.0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Semantics(
+              header: true,
+              child: Row(
+                children: [
+                  Icon(Icons.science_outlined, size: 18, color: accentFg),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      l10n.devServerSandboxSectionTitle,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.bold,
+                        color: accentFg,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              l10n.devServerSandboxNotice,
+              key: const Key('notice_dev_server_sandbox'),
+              style: TextStyle(
+                fontSize: 12,
+                color: isDark ? Colors.grey.shade300 : Colors.grey.shade800,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Semantics(
+              key: const Key('btn_start_local_server'),
+              button: true,
+              label: _isStartingServer
+                  ? l10n.startingLocalServerSemantic
+                  : l10n.startLocalServerSemantic,
+              child: FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: Colors.teal.shade700,
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(double.infinity, 48),
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                ),
+                onPressed: (_isStartingServer || _isConnecting)
+                    ? null
+                    : _startLocalServer,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _isStartingServer
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.rocket_launch_outlined),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        _isStartingServer
+                            ? l10n.startingLocalServerButton
+                            : l10n.startLocalServerButton,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (trackedServer != null) ...[
+              const SizedBox(height: 10),
+              Semantics(
+                button: true,
+                label: l10n.resetLocalDevSandboxSemantic,
+                child: OutlinedButton(
+                  key: const Key('btn_reset_local_dev_sandbox'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(double.infinity, 48),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    foregroundColor: theme.colorScheme.error,
+                  ),
+                  onPressed: (_isStartingServer || _isConnecting)
+                      ? null
+                      : _confirmAndResetLocalDevSandbox,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.delete_sweep_outlined, size: 18),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          l10n.resetLocalDevSandboxButton,
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ],
         ),
       ),
     );

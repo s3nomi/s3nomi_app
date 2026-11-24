@@ -140,6 +140,36 @@ impl S3nomiSessionInner {
         self.config.endpoint.trim().trim_end_matches('/').to_string()
     }
 
+    pub(super) fn spawned_server_matches_endpoint(&self, endpoint: &str) -> bool {
+        let Some(srv) = self.spawned_server.as_ref() else {
+            return false;
+        };
+        let active_ep = endpoint.trim().trim_end_matches('/');
+        if active_ep.is_empty() {
+            return true;
+        }
+        let srv_ep = srv.endpoint.trim().trim_end_matches('/');
+        if active_ep.eq_ignore_ascii_case(srv_ep) {
+            return true;
+        }
+        if srv.port > 0 {
+            let p = srv.port;
+            let loopback_aliases = [
+                format!("http://127.0.0.1:{p}"),
+                format!("http://localhost:{p}"),
+                format!("http://[::1]:{p}"),
+            ];
+            return loopback_aliases
+                .iter()
+                .any(|alias| active_ep.eq_ignore_ascii_case(alias));
+        }
+        false
+    }
+
+    pub(super) fn spawned_server_matches_active_endpoint(&self) -> bool {
+        self.spawned_server_matches_endpoint(&self.config.endpoint)
+    }
+
     pub(super) fn clear_verified_vault_cache(&mut self) {
         if let Some((mut ep, mut ten, mut kh)) = self.verified_vault_context.take() {
             ep.zeroize();
@@ -286,7 +316,7 @@ impl S3nomiSessionInner {
             self.server_quota_synced = true;
         } else {
             self.server_quota_synced = false;
-            self.total_quota_bytes = if self.spawned_server.is_some() {
+            self.total_quota_bytes = if self.spawned_server_matches_active_endpoint() {
                 20 * 1024 * 1024 * 1024
             } else {
                 100 * 1024 * 1024 * 1024
@@ -775,6 +805,12 @@ impl S3nomiSession {
         if let Some(mut tok) = inner.metrics_token.take() {
             tok.zeroize();
         }
+        if let Some(srv) = inner.spawned_server.as_mut() {
+            srv.access_key.zeroize();
+            srv.access_key.clear();
+            srv.secret_key.zeroize();
+            srv.secret_key.clear();
+        }
         inner.http_client.zeroize();
         inner.http_client = S3HttpClient::new(
             inner.config.endpoint.clone(),
@@ -793,6 +829,11 @@ impl S3nomiSession {
         inner.sync_seen_keys = None;
         inner.sync_bucket.clear();
         inner.server_quota_synced = false;
+        inner.total_quota_bytes = if inner.spawned_server_matches_active_endpoint() {
+            20 * 1024 * 1024 * 1024
+        } else {
+            100 * 1024 * 1024 * 1024
+        };
         inner.tenant_used_bytes = None;
         inner.monthly_used_bytes = None;
         inner.monthly_quota_bytes = None;
@@ -1453,11 +1494,30 @@ impl S3nomiSession {
         }
     }
 
+    /// Gracefully stops the session's spawned local `s3nomi` daemon while preserving its
+    /// Fjall database (`s3nomi.db`), `spool/`, and `credentials.env` across restarts (`29.9`, `29.68`).
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn stop_spawned_server(&self) -> bool {
+        let srv = self.write_inner().spawned_server.take();
+        if let Some(mut srv) = srv {
+            let stopped = stop_local_server_preserving_data(srv.port, srv.pid).unwrap_or(false);
+            srv.zeroize();
+            stopped
+        } else {
+            false
+        }
+    }
+
+    /// Explicitly stops the session's spawned local server AND permanently deletes its temporary
+    /// `s3nomi_srv_{port}` directory (`s3nomi.db` and `spool/`). Used only for explicit sandbox resets
+    /// and test suite teardown (`29.9`).
     #[flutter_rust_bridge::frb(sync)]
     pub fn shutdown_and_cleanup_server(&self) -> bool {
         let srv = self.write_inner().spawned_server.take();
-        if let Some(srv) = srv {
-            shutdown_and_cleanup_local_server(srv.port, srv.pid).unwrap_or(false)
+        if let Some(mut srv) = srv {
+            let cleaned = shutdown_and_cleanup_local_server(srv.port, srv.pid).unwrap_or(false);
+            srv.zeroize();
+            cleaned
         } else {
             false
         }
@@ -1567,7 +1627,7 @@ impl S3nomiSession {
             inner.sync_seen_keys = None;
             inner.sync_bucket.clear();
             inner.server_quota_synced = false;
-            inner.total_quota_bytes = if inner.spawned_server.is_some() {
+            inner.total_quota_bytes = if inner.spawned_server_matches_endpoint(&config.endpoint) {
                 20 * 1024 * 1024 * 1024
             } else {
                 100 * 1024 * 1024 * 1024

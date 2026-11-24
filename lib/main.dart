@@ -98,9 +98,15 @@ Future<void> main() async {
   final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
   await AppPersistenceService.instance.restoreIntoSession(session);
 
-  // Gracefully clean up database and shutdown server on process signals
+  // Gracefully stop any spawned local daemon on process signals while preserving s3nomi.db & spool/ (29.9)
   if (!kIsWeb) {
-    registerProcessSignalHandlers(session.shutdownAndCleanupServer);
+    registerProcessSignalHandlers(() {
+      if (!session.isDisposed) {
+        try {
+          session.stopSpawnedServer();
+        } catch (_) {}
+      }
+    });
   }
 
   runApp(S3nomiApp(session: session));
@@ -119,20 +125,35 @@ class S3nomiApp extends StatefulWidget {
 class _S3nomiAppState extends State<S3nomiApp> {
   late final AppLifecycleListener _lifecycleListener;
 
+  static void _stopSessionServerPreservingData(S3NomiSession targetSession) {
+    if (targetSession.isDisposed) return;
+    try {
+      targetSession.stopSpawnedServer();
+    } catch (_) {}
+  }
+
   @override
   void initState() {
     super.initState();
     _lifecycleListener = AppLifecycleListener(
       onExitRequested: () async {
-        widget.session.shutdownAndCleanupServer();
+        _stopSessionServerPreservingData(widget.session);
         return AppExitResponse.exit;
       },
     );
   }
 
   @override
+  void didUpdateWidget(S3nomiApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(widget.session, oldWidget.session)) {
+      _stopSessionServerPreservingData(oldWidget.session);
+    }
+  }
+
+  @override
   void dispose() {
-    widget.session.shutdownAndCleanupServer();
+    _stopSessionServerPreservingData(widget.session);
     _lifecycleListener.dispose();
     super.dispose();
   }

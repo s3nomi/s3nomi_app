@@ -315,11 +315,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get startingLocalServerButton =>
-      'Setting Up User & Starting Server...';
+      'Setting Up User & Starting Dev Sandbox...';
 
   @override
   String get startLocalServerButton =>
-      'Start Local S3nomi Server (Setup User & Vault)';
+      'Start Local S3nomi Server (Dev Sandbox)';
 
   @override
   String get connectingToGatewaySemantic => 'Connecting to gateway in progress';
@@ -1878,5 +1878,37 @@ class AppLocalizationsEn extends AppLocalizations {
     String summary,
   ) {
     return 'Diagnostic event $id from $source at $timestamp: $summary';
+  }
+
+  @override
+  String get devServerSandboxSectionTitle =>
+      'Developer Sandbox (Local --devnet)';
+
+  @override
+  String get devServerSandboxNotice =>
+      'Developer-only local devnet sandbox (s3nomi_srv_<port> in OS temp directory). Closing the app stops the daemon and preserves s3nomi.db and spool/ across restarts until OS temp cleanup or an explicit sandbox reset.';
+
+  @override
+  String get resetLocalDevSandboxButton => 'Reset Dev Sandbox DB';
+
+  @override
+  String get resetLocalDevSandboxSemantic =>
+      'Stop local developer server and permanently delete its temporary s3nomi.db database and spool directory';
+
+  @override
+  String get resetLocalDevSandboxDialogTitle =>
+      'Reset Local Developer Sandbox?';
+
+  @override
+  String resetLocalDevSandboxDialogBody(int port) {
+    return 'This will stop the local s3nomi daemon on port $port and permanently delete its temporary Fjall database (s3nomi.db) and spool directory.';
+  }
+
+  @override
+  String get resetLocalDevSandboxConfirmButton => 'Delete Sandbox DB';
+
+  @override
+  String localDevSandboxResetSuccessStatus(int port) {
+    return 'Local developer sandbox on port $port stopped and reset.';
   }
 }

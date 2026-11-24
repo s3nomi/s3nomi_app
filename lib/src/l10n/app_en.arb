@@ -257,8 +257,8 @@
   "zeroKnowledgeNotice": "Zero-Knowledge Scope: File contents are encrypted locally; S3 bucket names, object keys/paths (filenames), tenant ID, timestamps, and sizes remain visible to the gateway (avoid sensitive PII/PHI in filenames). If lost, your vault passphrase cannot be recovered by anyone.",
   "startingLocalServerSemantic": "Starting local S3nomi server and setting up user in progress",
   "startLocalServerSemantic": "Start Local S3nomi Server, setup user and vault, and prepopulate form",
-  "startingLocalServerButton": "Setting Up User & Starting Server...",
-  "startLocalServerButton": "Start Local S3nomi Server (Setup User & Vault)",
+  "startingLocalServerButton": "Setting Up User & Starting Dev Sandbox...",
+  "startLocalServerButton": "Start Local S3nomi Server (Dev Sandbox)",
   "connectingToGatewaySemantic": "Connecting to gateway in progress",
   "connectToGatewaySemantic": "Connect to S3nomi Gateway",
   "connectToGatewayButton": "Connect to Gateway",
@@ -1878,6 +1878,28 @@
       },
       "summary": {
         "type": "String"
+      }
+    }
+  },
+  "devServerSandboxSectionTitle": "Developer Sandbox (Local --devnet)",
+  "devServerSandboxNotice": "Developer-only local devnet sandbox (s3nomi_srv_<port> in OS temp directory). Closing the app stops the daemon and preserves s3nomi.db and spool/ across restarts until OS temp cleanup or an explicit sandbox reset.",
+  "resetLocalDevSandboxButton": "Reset Dev Sandbox DB",
+  "resetLocalDevSandboxSemantic": "Stop local developer server and permanently delete its temporary s3nomi.db database and spool directory",
+  "resetLocalDevSandboxDialogTitle": "Reset Local Developer Sandbox?",
+  "resetLocalDevSandboxDialogBody": "This will stop the local s3nomi daemon on port {port} and permanently delete its temporary Fjall database (s3nomi.db) and spool directory.",
+  "@resetLocalDevSandboxDialogBody": {
+    "placeholders": {
+      "port": {
+        "type": "int"
+      }
+    }
+  },
+  "resetLocalDevSandboxConfirmButton": "Delete Sandbox DB",
+  "localDevSandboxResetSuccessStatus": "Local developer sandbox on port {port} stopped and reset.",
+  "@localDevSandboxResetSuccessStatus": {
+    "placeholders": {
+      "port": {
+        "type": "int"
       }
     }
   }

@@ -11109,4 +11109,306 @@ s3nomi_tenant_used_bytes{tenant_id=\"beta\"} 200\n";
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    #[test]
+    fn test_stop_local_server_preserving_data_and_session_stop_spawned_server() {
+        assert_eq!(stop_local_server_preserving_data(0, 0), Ok(false));
+
+        let mut empty_session = S3nomiSession::new(ConnectionConfig::default_config());
+        assert!(!empty_session.stop_spawned_server());
+
+        #[cfg(unix)]
+        {
+            use std::net::TcpListener;
+            use std::os::unix::fs::PermissionsExt;
+
+            let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            drop(listener);
+
+            let srv_dir = std::env::temp_dir().join(format!("s3nomi_srv_{port}"));
+            let _ = std::fs::remove_dir_all(&srv_dir);
+            ensure_secure_server_dir(&srv_dir).unwrap();
+            let db_dir = srv_dir.join("s3nomi.db");
+            let spool_dir = srv_dir.join("spool");
+            ensure_secure_server_dir(&db_dir).unwrap();
+            ensure_secure_server_dir(&spool_dir).unwrap();
+            std::fs::write(db_dir.join("version"), b"2\n").unwrap();
+            std::fs::write(spool_dir.join("spooled_object.bin"), b"encrypted-spool-payload").unwrap();
+            std::fs::write(
+                srv_dir.join("credentials.env"),
+                "export AWS_ACCESS_KEY_ID=\"AK_PERSIST\"\nexport AWS_SECRET_ACCESS_KEY=\"SK_PERSIST\"\nexport S3NOMI_TEST_TENANT=\"dev-tenant\"\nexport S3NOMI_TEST_BUCKET=\"dev-bucket\"\n",
+            )
+            .unwrap();
+
+            let flush_marker = std::env::temp_dir().join(format!("s3nomi_preserve_flush_{port}.txt"));
+            let ready_file = std::env::temp_dir().join(format!("s3nomi_preserve_ready_{port}.pid"));
+            let script_path = std::env::temp_dir().join(format!("s3nomi_preserve_daemon_{port}.sh"));
+            let _ = std::fs::remove_file(&flush_marker);
+            let _ = std::fs::remove_file(&ready_file);
+            std::fs::write(
+                &script_path,
+                format!(
+                    "#!/bin/sh\n\
+                     trap 'sleep 0.2 && printf \"FLUSHED_OK\" > \"{marker}\"; exit 0' TERM\n\
+                     sleep 60 &\n\
+                     CPID=$!\n\
+                     echo $CPID > \"{ready}\"\n\
+                     wait $CPID # --db {run_dir}\n",
+                    marker = flush_marker.display(),
+                    ready = ready_file.display(),
+                    run_dir = srv_dir.display(),
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            let mut child = std::process::Command::new(&script_path)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let pid = child.id();
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            for _ in 0..100 {
+                if ready_file.exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let _ = std::fs::remove_file(&ready_file);
+            std::fs::write(srv_dir.join("server.pid"), format!("{pid}\n")).unwrap();
+            assert!(is_pid_alive(pid));
+
+            let session = S3nomiSession::new(ConnectionConfig::default_config());
+            session.set_spawned_server(Some(LocalServerInfo {
+                pid,
+                port,
+                endpoint: format!("http://127.0.0.1:{port}"),
+                tenant: "dev-tenant".into(),
+                bucket: "dev-bucket".into(),
+                access_key: "AK_PERSIST".into(),
+                secret_key: "SK_PERSIST".into(),
+                is_running: true,
+                message: "active".into(),
+            }));
+
+            // stop_spawned_server stops the daemon cleanly while keeping s3nomi.db, spool/, and credentials.env intact!
+            assert!(session.stop_spawned_server());
+            assert!(session.get_spawned_server().is_none());
+            assert!(!is_pid_alive(pid));
+            assert_eq!(
+                std::fs::read_to_string(&flush_marker).unwrap(),
+                "FLUSHED_OK"
+            );
+            assert!(
+                !srv_dir.join("server.pid").exists(),
+                "transient server.pid must be removed on graceful stop"
+            );
+            assert!(
+                db_dir.join("version").exists(),
+                "Fjall s3nomi.db must be preserved across app exit"
+            );
+            assert_eq!(
+                std::fs::read(spool_dir.join("spooled_object.bin")).unwrap(),
+                b"encrypted-spool-payload",
+                "spooled objects must be preserved across app exit"
+            );
+            assert!(srv_dir.join("credentials.env").exists());
+
+            let _ = std::fs::remove_file(&script_path);
+            let _ = std::fs::remove_file(&flush_marker);
+            let _ = std::fs::remove_dir_all(&srv_dir);
+        }
+    }
+
+    #[test]
+    fn test_forget_credentials_scrubs_spawned_server_secrets_and_remote_quota_fallback() {
+        let mut cfg = ConnectionConfig::default_config();
+        cfg.endpoint = "http://127.0.0.1:9199".into();
+        cfg.tenant = "dev-tenant".into();
+        cfg.bucket = "dev-bucket".into();
+        cfg.access_key = "AK_LOCAL".into();
+        cfg.secret_key = "SK_LOCAL_SUPER_SECRET".into();
+        cfg.passphrase = "CorrectHorseBatteryStaple!99".into();
+
+        let session = S3nomiSession::new(cfg);
+        session.set_spawned_server(Some(LocalServerInfo {
+            pid: 0,
+            port: 9199,
+            endpoint: "http://127.0.0.1:9199".into(),
+            tenant: "dev-tenant".into(),
+            bucket: "dev-bucket".into(),
+            access_key: "AK_LOCAL".into(),
+            secret_key: "SK_LOCAL_SUPER_SECRET".into(),
+            is_running: true,
+            message: "running".into(),
+        }));
+        assert_eq!(
+            session.get_quota_info().total_bytes,
+            20 * 1024 * 1024 * 1024,
+            "local spawned server endpoint should default unsynced quota to 20 GiB"
+        );
+
+        // Loopback alias (`localhost:9199`) still matches spawned local server port
+        let mut localhost_cfg = session.get_config();
+        localhost_cfg.endpoint = "http://localhost:9199".into();
+        localhost_cfg.tenant = "other-local-tenant".into();
+        session.update_config(localhost_cfg);
+        assert_eq!(
+            session.get_quota_info().total_bytes,
+            20 * 1024 * 1024 * 1024
+        );
+
+        // Switching to a remote HTTPS gateway resets unsynced fallback quota to 100 GiB (29.69)
+        let mut remote_cfg = session.get_config();
+        remote_cfg.endpoint = "https://s3.remote-vault.example.com".into();
+        session.update_config(remote_cfg);
+        assert_eq!(
+            session.get_quota_info().total_bytes,
+            100 * 1024 * 1024 * 1024,
+            "switching to a remote gateway must not retain the 20 GiB local-sandbox quota fallback"
+        );
+
+        // forget_credentials must scrub access_key and secret_key inside spawned_server while keeping pid/port (29.69)
+        session.forget_credentials();
+        let tracked = session
+            .get_spawned_server()
+            .expect("spawned_server pid/port tracking must remain for exit shutdown");
+        assert_eq!(tracked.port, 9199);
+        assert!(
+            tracked.access_key.is_empty(),
+            "forget_credentials must clear spawned_server.access_key"
+        );
+        assert!(
+            tracked.secret_key.is_empty(),
+            "forget_credentials must zeroize and clear spawned_server.secret_key"
+        );
+    }
+
+    #[test]
+    fn test_binary_discovery_exe_extension_self_pid_guard_and_foreign_port_rejection() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        use crate::api::client::local_server::{
+            are_local_s3nomi_dev_binaries_available, executable_name_candidates_for_ext,
+            find_s3nomi_binary_in_roots,
+        };
+
+        // 1. Cross-platform `.exe` candidate generation and directory/non-exec filtering (29.70)
+        assert_eq!(
+            executable_name_candidates_for_ext("onboard", "exe"),
+            vec!["onboard.exe".to_string(), "onboard".to_string()]
+        );
+        assert_eq!(
+            executable_name_candidates_for_ext("onboard.EXE", "exe"),
+            vec!["onboard.EXE".to_string()]
+        );
+        assert_eq!(
+            executable_name_candidates_for_ext("onboard", ""),
+            vec!["onboard".to_string()]
+        );
+
+        let tmp = std::env::temp_dir().join(format!("s3nomi_bin_disc_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let rel_dir = tmp.join("target").join("release");
+        let dbg_dir = tmp.join("target").join("debug");
+        std::fs::create_dir_all(&rel_dir).unwrap();
+        std::fs::create_dir_all(&dbg_dir).unwrap();
+        // Directory named `onboard` in release must be skipped, while `onboard.exe` in debug is found!
+        std::fs::create_dir_all(rel_dir.join("onboard")).unwrap();
+        let win_exe = dbg_dir.join("onboard.exe");
+        std::fs::write(&win_exe, b"MZ-mock-pe").unwrap();
+        let found_win =
+            find_s3nomi_binary_in_roots("onboard", "exe", &[tmp.as_path()], false).unwrap();
+        assert_eq!(found_win, win_exe);
+
+        // 2. Self-PID guard on stop_local_s3nomi_gateway must never signal the current process!
+        assert_eq!(stop_local_s3nomi_gateway(std::process::id()), Ok(false));
+
+        // 3. are_local_s3nomi_dev_binaries_available rejects disabled or directory paths and accepts executables
+        std::env::set_var("DISABLE_ONBOARD_BIN", "1");
+        assert!(!are_local_s3nomi_dev_binaries_available());
+        std::env::remove_var("DISABLE_ONBOARD_BIN");
+
+        std::env::set_var("ONBOARD_BIN", &tmp);
+        std::env::set_var("S3NOMI_BIN", &tmp);
+        assert!(
+            !are_local_s3nomi_dev_binaries_available(),
+            "directories must not be treated as valid local s3nomi executables"
+        );
+
+        let mock_ob = tmp.join("mock_ob_bin");
+        let mock_s3 = tmp.join("mock_s3_bin");
+        std::fs::write(&mock_ob, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::write(&mock_s3, b"#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&mock_ob, std::fs::Permissions::from_mode(0o644)).unwrap();
+            std::fs::set_permissions(&mock_s3, std::fs::Permissions::from_mode(0o644)).unwrap();
+            std::env::set_var("ONBOARD_BIN", &mock_ob);
+            std::env::set_var("S3NOMI_BIN", &mock_s3);
+            assert!(
+                !are_local_s3nomi_dev_binaries_available(),
+                "non-executable files on Unix must not be reported as available binaries"
+            );
+            std::fs::set_permissions(&mock_ob, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(&mock_s3, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::env::set_var("ONBOARD_BIN", &mock_ob);
+        std::env::set_var("S3NOMI_BIN", &mock_s3);
+        assert!(are_local_s3nomi_dev_binaries_available());
+
+        // 4. Foreign TCP listener occupying 127.0.0.1:{port} is rejected before onboarding/spawning (29.70)
+        let foreign_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let foreign_port = foreign_listener.local_addr().unwrap().port();
+        let stop_foreign = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_foreign_bg = stop_foreign.clone();
+        let foreign_handle = std::thread::spawn(move || {
+            let _ = foreign_listener.set_nonblocking(true);
+            while !stop_foreign_bg.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Ok((mut stream, _)) = foreign_listener.accept() {
+                    use std::io::Write;
+                    let _ = stream.write_all(b"HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+        });
+
+        let foreign_err = start_local_s3nomi_gateway(
+            foreign_port,
+            "dev-tenant".into(),
+            "dev-bucket".into(),
+        )
+        .expect_err("foreign TCP listener occupying port must be rejected cleanly");
+        assert!(
+            foreign_err.contains("already in use by another process"),
+            "unexpected error: {foreign_err}"
+        );
+
+        stop_foreign.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = foreign_handle.join();
+        std::env::remove_var("ONBOARD_BIN");
+        std::env::remove_var("S3NOMI_BIN");
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // 5. RUSTSEC-2026-0592 regression guard (29.71): deeply nested `blob:` URLs must never
+        //    trigger stack overflow in `url::Url::origin()` or endpoint/redirect validators.
+        let nested_blob = format!("{}https://example.com/uuid", "blob:".repeat(512));
+        let parsed_nested = url::Url::parse(&nested_blob).unwrap();
+        let _ = parsed_nested.origin();
+        assert!(validate_endpoint(&nested_blob).is_err());
+        assert!(
+            crate::s3_client::validate_xhr_response_url(
+                "https://s3.example.com/bucket/key",
+                Some(nested_blob.as_str()),
+            )
+            .is_err()
+        );
+    }
+
 

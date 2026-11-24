@@ -8,6 +8,7 @@ import 'package:s3nomi_app/main.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/utils/platform_io.dart';
+import 'package:s3nomi_app/src/views/connection_view.dart';
 import 'package:s3nomi_app/src/views/secure_code_view.dart';
 import 'test_helpers/s3nomi_fixture.dart';
 
@@ -60,7 +61,12 @@ void main() {
         expect(localDirectoryExistsSync('${fixture!.runDir.path}/s3nomi.db'), isTrue);
       }
       expect(find.byKey(const Key('view_connection')), findsOneWidget);
-      expect(find.byKey(const Key('btn_start_local_server')), findsOneWidget);
+      expect(
+        find.byKey(const Key('btn_start_local_server')),
+        ConnectionView.isDevLocalServerLauncherEnabledForCurrentPlatform()
+            ? findsOneWidget
+            : findsNothing,
+      );
 
       // Enter live server credentials with an invalid secret key first to verify SigV4 auth rejection
       await tester.enterText(find.byKey(const Key('input_endpoint')), targetEndpoint);

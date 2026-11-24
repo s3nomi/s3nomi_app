@@ -521,6 +521,67 @@ impl std::fmt::Debug for LocalServerInfo {
 }
 
 #[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn is_regular_executable_file(path: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        return (meta.permissions().mode() & 0o111) != 0;
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn executable_name_candidates_for_ext(name: &str, exe_ext: &str) -> Vec<String> {
+    let trimmed_ext = exe_ext.trim().trim_start_matches('.');
+    if trimmed_ext.is_empty() {
+        return vec![name.to_string()];
+    }
+    let suffix = format!(".{trimmed_ext}");
+    if name
+        .get(name.len().saturating_sub(suffix.len())..)
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(&suffix))
+    {
+        return vec![name.to_string()];
+    }
+    vec![format!("{name}{suffix}"), name.to_string()]
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn find_s3nomi_binary_in_roots(
+    name: &str,
+    exe_ext: &str,
+    roots: &[&std::path::Path],
+    require_exec_bit: bool,
+) -> Option<std::path::PathBuf> {
+    let candidate_names = executable_name_candidates_for_ext(name, exe_ext);
+    for root in roots {
+        for profile in ["release", "debug"] {
+            for cand_name in &candidate_names {
+                let p = root.join("target").join(profile).join(cand_name);
+                let ok = if require_exec_bit {
+                    is_regular_executable_file(&p)
+                } else {
+                    std::fs::metadata(&p).map(|m| m.is_file()).unwrap_or(false)
+                };
+                if ok {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[flutter_rust_bridge::frb(ignore)]
 pub fn find_s3nomi_binary(name: &str) -> Option<std::path::PathBuf> {
     if let Ok(disabled) = std::env::var(format!("DISABLE_{}_BIN", name.to_uppercase())) {
         if disabled == "1" {
@@ -529,37 +590,47 @@ pub fn find_s3nomi_binary(name: &str) -> Option<std::path::PathBuf> {
     }
 
     if let Ok(env_path) = std::env::var(format!("{}_BIN", name.to_uppercase())) {
-        let p = std::path::PathBuf::from(env_path);
+        let p = std::path::PathBuf::from(&env_path);
         if p.exists() {
             return Some(p);
         }
-    }
-
-    if let Ok(s3nomi_dir) = std::env::var("S3NOMI_DIR") {
-        let base = std::path::PathBuf::from(s3nomi_dir);
-        for profile in ["release", "debug"] {
-            let p = base.join("target").join(profile).join(name);
-            if p.exists() {
-                return Some(p);
+        let exe_ext = std::env::consts::EXE_EXTENSION;
+        if !exe_ext.is_empty() {
+            let p_exe = std::path::PathBuf::from(format!("{env_path}.{exe_ext}"));
+            if p_exe.exists() {
+                return Some(p_exe);
             }
         }
     }
 
-    let candidates = [
-        format!("../s3nomi/target/release/{name}"),
-        format!("../s3nomi/target/debug/{name}"),
-        format!("../../s3nomi/target/release/{name}"),
-        format!("../../s3nomi/target/debug/{name}"),
-    ];
-
-    for candidate in &candidates {
-        let p = std::path::PathBuf::from(candidate);
-        if p.exists() {
-            return Some(p);
+    let exe_ext = std::env::consts::EXE_EXTENSION;
+    if let Ok(s3nomi_dir) = std::env::var("S3NOMI_DIR") {
+        let base = std::path::PathBuf::from(s3nomi_dir);
+        if let Some(found) = find_s3nomi_binary_in_roots(name, exe_ext, &[base.as_path()], true) {
+            return Some(found);
         }
     }
 
-    None
+    let sibling_roots = [
+        std::path::Path::new("../s3nomi"),
+        std::path::Path::new("../../s3nomi"),
+    ];
+    find_s3nomi_binary_in_roots(name, exe_ext, &sibling_roots, true)
+}
+
+/// Returns `true` only on desktop targets when both local `onboard` and `s3nomi` executables
+/// are present and executable on disk (`false` on Web, Android, and iOS; Item `29.9`, `29.70`).
+#[flutter_rust_bridge::frb(sync)]
+pub fn are_local_s3nomi_dev_binaries_available() -> bool {
+    #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
+    {
+        return false;
+    }
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    {
+        find_s3nomi_binary("onboard").is_some_and(|p| is_regular_executable_file(&p))
+            && find_s3nomi_binary("s3nomi").is_some_and(|p| is_regular_executable_file(&p))
+    }
 }
 
 #[flutter_rust_bridge::frb(sync)]
@@ -890,8 +961,16 @@ pub fn stop_local_s3nomi_gateway(pid: u32) -> Result<bool, String> {
     if pid == 0 {
         return Ok(false);
     }
-    #[cfg(unix)]
+    #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
     {
+        let _ = pid;
+        return Ok(false);
+    }
+    #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+    {
+        if pid == std::process::id() {
+            return Ok(false);
+        }
         let mut descendants = collect_descendant_pids(pid);
         let signaled_parent = send_unix_signal(pid, libc::SIGTERM);
         if !signaled_parent && descendants.is_empty() {
@@ -935,17 +1014,16 @@ pub fn stop_local_s3nomi_gateway(pid: u32) -> Result<bool, String> {
         }
         Ok(true)
     }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = pid;
-        return Ok(false);
-    }
     #[cfg(all(not(unix), not(target_arch = "wasm32")))]
     {
+        if pid == std::process::id() {
+            return Ok(false);
+        }
         let status = std::process::Command::new("taskkill")
-            .arg("/F")
-            .arg("/PID")
-            .arg(pid.to_string())
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status();
         match status {
             Ok(s) => Ok(s.success()),
@@ -1136,17 +1214,72 @@ pub(super) fn read_secure_server_file_to_string(path: &std::path::Path) -> Resul
     Ok(out)
 }
 
+/// Gracefully stops a spawned local `s3nomi` daemon (polling `SIGTERM` up to 3s for clean Fjall
+/// WAL flush and removing only transient `server.pid` files) while **preserving** `s3nomi.db`,
+/// `spool/`, `credentials.env`, and `server.log` intact across application restarts (`29.9`, `29.68`).
 #[flutter_rust_bridge::frb(sync)]
-pub fn shutdown_and_cleanup_local_server(port: u16, pid: u32) -> Result<bool, String> {
-    #[cfg(target_arch = "wasm32")]
+pub fn stop_local_server_preserving_data(port: u16, pid: u32) -> Result<bool, String> {
+    #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
     {
         let _ = (port, pid);
         return Ok(false);
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    {
+        if port == 0 && pid == 0 {
+            return Ok(false);
+        }
+        let mut did_stop = false;
+        if pid > 0 && pid != std::process::id() {
+            if let Ok(true) = stop_local_s3nomi_gateway(pid) {
+                did_stop = true;
+            }
+        }
+        if port > 0 {
+            let temp_dir = std::env::temp_dir();
+            for prefix in ["s3nomi_srv_", "s3nomi_test_"] {
+                let run_path = temp_dir.join(format!("{prefix}{port}"));
+                let Ok(meta) = std::fs::symlink_metadata(&run_path) else {
+                    continue;
+                };
+                if verify_secure_server_dir_meta(&run_path, &meta).is_err() {
+                    continue;
+                }
+                let pid_path = run_path.join("server.pid");
+                #[cfg(unix)]
+                {
+                    if terminate_existing_server_for_dir(
+                        &run_path.to_string_lossy(),
+                        &pid_path.to_string_lossy(),
+                    ) {
+                        did_stop = true;
+                    }
+                }
+                if let Ok(pid_meta) = std::fs::symlink_metadata(&pid_path) {
+                    if pid_meta.file_type().is_file() && !pid_meta.file_type().is_symlink() {
+                        let _ = std::fs::remove_file(&pid_path);
+                    }
+                }
+            }
+        }
+        Ok(did_stop)
+    }
+}
+
+/// Explicitly stops a local developer sandbox server AND permanently deletes its temporary
+/// `s3nomi_srv_{port}` / `s3nomi_test_{port}` directory (`s3nomi.db` and `spool/`).
+/// Must ONLY be invoked for explicit ephemeral sandbox resets or test teardown — never on normal app exit (`29.9`).
+#[flutter_rust_bridge::frb(sync)]
+pub fn shutdown_and_cleanup_local_server(port: u16, pid: u32) -> Result<bool, String> {
+    #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
+    {
+        let _ = (port, pid);
+        return Ok(false);
+    }
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
     {
         let mut did_stop = false;
-        if pid > 0 {
+        if pid > 0 && pid != std::process::id() {
             if let Ok(stopped) = stop_local_s3nomi_gateway(pid) {
                 did_stop = stopped;
             }
@@ -1227,7 +1360,15 @@ pub fn start_local_s3nomi_gateway(
                 .to_string(),
         );
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (port, tenant, bucket);
+        return Err(
+            "Local S3nomi server cannot be spawned on mobile devices (Android/iOS). Connect to a running S3nomi gateway endpoint instead."
+                .to_string(),
+        );
+    }
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
     {
     if port == 0 {
         return Err("Invalid port 0: Port must be between 1 and 65535".to_string());
@@ -1387,6 +1528,21 @@ pub fn start_local_s3nomi_gateway(
                 &legacy_pid.to_string_lossy(),
             );
         }
+    }
+
+    // Reject if a foreign process outside s3nomi_srv_{port} / s3nomi_test_{port} is still actively
+    // listening on 127.0.0.1:{port} (preventing doomed EADDRINUSE spawns and false health probes; 29.70).
+    let bind_probe_addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    if std::net::TcpStream::connect_timeout(
+        &bind_probe_addr,
+        std::time::Duration::from_millis(150),
+    )
+    .is_ok()
+    {
+        return Err(format!(
+            "Port {} is already in use by another process on 127.0.0.1:{}. Choose a different port or stop the existing service.",
+            port, port
+        ));
     }
 
     let had_existing_db = std::path::Path::new(&db_path).join("version").exists();
@@ -1589,6 +1745,10 @@ pub fn start_local_s3nomi_gateway(
             break;
         }
         if is_local_s3nomi_running(port) {
+            if let Ok(Some(status)) = child.try_wait() {
+                exited_early = Some(status);
+                break;
+            }
             healthy = true;
             break;
         }

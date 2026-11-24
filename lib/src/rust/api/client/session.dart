@@ -14,7 +14,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'transfers.dart';
 
-// These functions are ignored because they are not marked as `pub`: `adjust_local_pending_delta`, `adjust_local_quota_delta`, `apply_metrics_status`, `apply_resolved_gateway_tenant`, `clear_verified_vault_cache`, `clone_http_client`, `compute_key_commitment`, `effective_metrics_token`, `existing_objects_in_bucket_mut`, `has_vault_key_configured`, `is_bucket_vault_verified`, `local_counted_pending_uploads`, `local_multi_bucket_pending_uploads`, `local_multi_bucket_used_bytes`, `mark_existing_objects_pre_metrics`, `normalized_endpoint_key`, `objects_in_bucket_mut`, `objects_in_bucket`, `probe_bucket_vault_status_impl`, `promote_unverified_pending_keys`, `read_inner`, `reconcile_resolved_unverified_pending`, `record_bucket_vault_verified`, `require_http_client`, `resolve_and_verify_gateway_tenant`, `resolve_target_bucket`, `stage_existing_objects_pre_metrics`, `switch_active_bucket`, `verify_and_connect_impl`, `verify_or_init_bucket_vault_internal`, `write_inner`
+// These functions are ignored because they are not marked as `pub`: `adjust_local_pending_delta`, `adjust_local_quota_delta`, `apply_metrics_status`, `apply_resolved_gateway_tenant`, `clear_verified_vault_cache`, `clone_http_client`, `compute_key_commitment`, `effective_metrics_token`, `existing_objects_in_bucket_mut`, `has_vault_key_configured`, `is_bucket_vault_verified`, `local_counted_pending_uploads`, `local_multi_bucket_pending_uploads`, `local_multi_bucket_used_bytes`, `mark_existing_objects_pre_metrics`, `normalized_endpoint_key`, `objects_in_bucket_mut`, `objects_in_bucket`, `probe_bucket_vault_status_impl`, `promote_unverified_pending_keys`, `read_inner`, `reconcile_resolved_unverified_pending`, `record_bucket_vault_verified`, `require_http_client`, `resolve_and_verify_gateway_tenant`, `resolve_target_bucket`, `spawned_server_matches_active_endpoint`, `stage_existing_objects_pre_metrics`, `switch_active_bucket`, `verify_and_connect_impl`, `verify_or_init_bucket_vault_internal`, `write_inner`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `S3nomiSessionInner`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `drop`, `fmt`, `zeroize`, `zeroize`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `add_object`, `add_objects_batch`, `is_transfer_cancelled`, `list_objects`, `remove_object_by_key`, `remove_object`, `set_transfer_cancelled`, `sync_from_gateway`
@@ -235,7 +235,14 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   void setThemeMode({required AppThemeMode mode});
 
+  /// Explicitly stops the session's spawned local server AND permanently deletes its temporary
+  /// `s3nomi_srv_{port}` directory (`s3nomi.db` and `spool/`). Used only for explicit sandbox resets
+  /// and test suite teardown (`29.9`).
   bool shutdownAndCleanupServer();
+
+  /// Gracefully stops the session's spawned local `s3nomi` daemon while preserving its
+  /// Fjall database (`s3nomi.db`), `spool/`, and `credentials.env` across restarts (`29.9`, `29.68`).
+  bool stopSpawnedServer();
 
   void updateConfig({required ConnectionConfig config});
 

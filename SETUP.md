@@ -218,16 +218,16 @@ flutter build web --release
 
 There are two primary ways to run against a real local backend during interactive development:
 
-### Method A: Automated In-App Server Launcher (Recommended)
-1. Launch the app (`flutter run -d linux`).
+### Method A: Automated In-App Developer Sandbox Launcher (Desktop Debug / `--dart-define=S3NOMI_ENABLE_DEV_SERVER=true`)
+1. Launch the desktop app in debug mode (`flutter run -d linux` with `../s3nomi` built, or pass `--dart-define=S3NOMI_ENABLE_DEV_SERVER=true` on desktop builds; hidden on Web, Android, iOS, and production end-user releases).
 2. On the **Connection & Vault** screen, specify your desired port (e.g. `http://127.0.0.1:8080`).
-3. Click **"Launch Local Gateway"** (`btn_start_local_server`).
+3. Under **Developer Sandbox (Local --devnet)**, click **"Start Local S3nomi Server (Dev Sandbox)"** (`btn_start_local_server`).
 4. The pure-Rust orchestrator will:
-   - Run `onboard` to create the tenant database.
+   - Run `onboard` to create or reuse the local sandbox tenant database (`s3nomi_srv_<port>`).
    - Spawn `s3nomi --devnet` with 25 local P2P nodes and Anvil.
    - Poll `/metrics` until healthy.
-   - Automatically pre-populate your Access Key, Secret Key, and Tenant into the form fields.
-5. Click **"Connect & Unlock Vault"** (`btn_connect`).
+   - Automatically pre-populate your Access Key, Secret Key, and Tenant into the form fields (closing the app stops the daemon gracefully while preserving `s3nomi.db` and `spool/` across restarts until OS temp cleanup or clicking **Reset Dev Sandbox DB**).
+5. Click **"Connect to Gateway"** (`btn_connect`).
 
 ### Method B: Standalone Script Runner
 Use the provided script [`scripts/test_server.sh`](scripts/test_server.sh):

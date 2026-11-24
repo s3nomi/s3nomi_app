@@ -320,11 +320,11 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get startingLocalServerButton =>
-      'Configurando usuario e iniciando servidor...';
+      'Configurando usuario e iniciando sandbox...';
 
   @override
   String get startLocalServerButton =>
-      'Iniciar Servidor Local S3nomi (Configurar Usuario y Bóveda)';
+      'Iniciar Servidor Local S3nomi (Sandbox Dev)';
 
   @override
   String get connectingToGatewaySemantic =>
@@ -1902,5 +1902,37 @@ class AppLocalizationsEs extends AppLocalizations {
     String summary,
   ) {
     return 'Evento de diagnóstico $id de $source a las $timestamp: $summary';
+  }
+
+  @override
+  String get devServerSandboxSectionTitle =>
+      'Entorno de Desarrollo (Local --devnet)';
+
+  @override
+  String get devServerSandboxNotice =>
+      'Entorno local --devnet exclusivo para desarrollo (s3nomi_srv_<port> en el directorio temporal del SO). Al cerrar la aplicación se detiene el demonio conservando s3nomi.db y spool/ entre reinicios hasta la limpieza temporal del SO o un reinicio explícito.';
+
+  @override
+  String get resetLocalDevSandboxButton => 'Purgar Base Sandbox';
+
+  @override
+  String get resetLocalDevSandboxSemantic =>
+      'Detener el servidor local de desarrollo y eliminar permanentemente su base de datos temporal s3nomi.db y directorio spool';
+
+  @override
+  String get resetLocalDevSandboxDialogTitle =>
+      '¿Purgar Entorno Local de Desarrollo?';
+
+  @override
+  String resetLocalDevSandboxDialogBody(int port) {
+    return 'Esto detendrá el demonio local s3nomi en el puerto $port y eliminará permanentemente su base de datos temporal Fjall (s3nomi.db) y su directorio spool.';
+  }
+
+  @override
+  String get resetLocalDevSandboxConfirmButton => 'Eliminar Base Sandbox';
+
+  @override
+  String localDevSandboxResetSuccessStatus(int port) {
+    return 'Entorno local de desarrollo en el puerto $port detenido y purgado.';
   }
 }

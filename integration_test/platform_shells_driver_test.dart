@@ -4,6 +4,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:s3nomi_app/main.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
+import 'package:s3nomi_app/src/views/connection_view.dart';
 import 'package:s3nomi_app/src/views/secure_code_view.dart';
 import 'test_helpers/s3nomi_fixture.dart';
 
@@ -49,7 +50,12 @@ void main() {
       // =======================================================================
       expect(find.byKey(const ValueKey('material_shell')), findsOneWidget);
       expect(find.byKey(const Key('view_connection')), findsOneWidget);
-      expect(find.byKey(const Key('btn_start_local_server')), findsOneWidget);
+      expect(
+        find.byKey(const Key('btn_start_local_server')),
+        ConnectionView.isDevLocalServerLauncherEnabledForCurrentPlatform()
+            ? findsOneWidget
+            : findsNothing,
+      );
 
       // 1. Connection View: Enter credentials and connect
       await tester.enterText(find.byKey(const Key('input_endpoint')), fixture.credentials.endpoint);

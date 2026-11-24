@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import '../rust/api/client.dart';
@@ -89,17 +90,30 @@ void logStderr(String message) {
   } catch (_) {}
 }
 
+StreamSubscription<ProcessSignal>? _sigintSubscription;
+StreamSubscription<ProcessSignal>? _sigtermSubscription;
+bool _signalShutdownInProgress = false;
+
 void registerProcessSignalHandlers(void Function() onShutdown) {
-  try {
-    ProcessSignal.sigint.watch().listen((_) {
+  unawaited(_sigintSubscription?.cancel());
+  unawaited(_sigtermSubscription?.cancel());
+  _sigintSubscription = null;
+  _sigtermSubscription = null;
+  _signalShutdownInProgress = false;
+
+  void handleSignal(ProcessSignal _) {
+    if (_signalShutdownInProgress) return;
+    _signalShutdownInProgress = true;
+    try {
       onShutdown();
-      exit(0);
-    });
+    } catch (_) {}
+    exit(0);
+  }
+
+  try {
+    _sigintSubscription = ProcessSignal.sigint.watch().listen(handleSignal);
     if (!Platform.isWindows) {
-      ProcessSignal.sigterm.watch().listen((_) {
-        onShutdown();
-        exit(0);
-      });
+      _sigtermSubscription = ProcessSignal.sigterm.watch().listen(handleSignal);
     }
   } catch (_) {
     // Signals not supported in headless test runners

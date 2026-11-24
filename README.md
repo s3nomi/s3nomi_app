@@ -121,7 +121,7 @@ For comprehensive prerequisites, system packages, build instructions, and troubl
 ### 1. Why the Sibling `../s3nomi` Repository Is Required
 `s3nomi_app` integrates with the companion **`s3nomi`** gateway repository (`../s3nomi`, or `$S3NOMI_DIR`) at both compile time and test/runtime:
 1. **Compile Time (`rust/build.rs`):** Reads `../../s3nomi` (or `$S3NOMI_DIR`) to encrypt and embed the 42 `s3nomi` source/test/benchmark/manifest files into the ChaCha20-Poly1305 AEAD DRM code-viewer vault (`VAULT_FILES`), which is verified by unit tests in `rust/src/drm/vault.rs` and widget tests in `test/secure_code_view_test.dart`.
-2. **Runtime & Integration Tests:** `scripts/test_server.sh`, `test/test_helpers/s3nomi_fixture.dart`, and the in-app **Launch Local Gateway** button execute `../s3nomi/target/release/onboard` and `../s3nomi/target/release/s3nomi` (or `$ONBOARD_BIN` / `$S3NOMI_BIN`).
+2. **Runtime & Integration Tests:** `scripts/test_server.sh`, `test/test_helpers/s3nomi_fixture.dart`, and the desktop developer-sandbox **Start Local S3nomi Server** launcher (`S3NOMI_ENABLE_DEV_SERVER=true` or desktop debug mode when binaries are present) execute `../s3nomi/target/release/onboard` and `../s3nomi/target/release/s3nomi` (or `$ONBOARD_BIN` / `$S3NOMI_BIN`).
 
 ### 2. Set Up & Build `../s3nomi` First
 Place `s3nomi` and `s3nomi_app` side by side in a shared parent directory (`parent_dir/{s3nomi,s3nomi_app}`), install Foundry's `anvil` (required by `s3nomi --devnet`), and build `s3nomi` in release mode (`s3nomi` uses the embedded pure-Rust **Fjall** LSM-tree storage engine at `--db s3nomi.db` and requires no external database daemon or schema migration step):
