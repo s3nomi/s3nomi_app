@@ -491,7 +491,7 @@ pub fn get_platform_downloads_dir() -> String {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, Default, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct LocalServerInfo {
     pub pid: u32,
     pub port: u16,

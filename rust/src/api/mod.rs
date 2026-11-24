@@ -87,26 +87,32 @@ fn create_capped_wasm_worker_pool() -> flutter_rust_bridge::for_generated::Simpl
     })
 }
 
-#[cfg(not(target_family = "wasm"))]
-flutter_rust_bridge::for_generated::lazy_static! {
-    #[flutter_rust_bridge::frb(ignore)]
-    pub static ref FLUTTER_RUST_BRIDGE_HANDLER: flutter_rust_bridge::DefaultHandler<flutter_rust_bridge::for_generated::SimpleThreadPool> = {
-        flutter_rust_bridge::DefaultHandler::new_simple(Default::default())
-    };
-}
-
 #[cfg(target_family = "wasm")]
 thread_local! {
     static S3NOMI_WASM_THREAD_POOL: flutter_rust_bridge::for_generated::SimpleThreadPool =
         create_capped_wasm_worker_pool();
 }
 
+#[cfg(not(target_family = "wasm"))]
+type S3nomiBridgeThreadPool = flutter_rust_bridge::for_generated::SimpleThreadPool;
+
 #[cfg(target_family = "wasm")]
-flutter_rust_bridge::for_generated::lazy_static! {
-    #[flutter_rust_bridge::frb(ignore)]
-    pub static ref FLUTTER_RUST_BRIDGE_HANDLER: flutter_rust_bridge::DefaultHandler<&'static std::thread::LocalKey<flutter_rust_bridge::for_generated::SimpleThreadPool>> =
-        flutter_rust_bridge::DefaultHandler::new_simple(&S3NOMI_WASM_THREAD_POOL);
+type S3nomiBridgeThreadPool =
+    &'static std::thread::LocalKey<flutter_rust_bridge::for_generated::SimpleThreadPool>;
+
+#[cfg(not(target_family = "wasm"))]
+fn create_bridge_handler() -> flutter_rust_bridge::DefaultHandler<S3nomiBridgeThreadPool> {
+    flutter_rust_bridge::DefaultHandler::new_simple(Default::default())
 }
+
+#[cfg(target_family = "wasm")]
+fn create_bridge_handler() -> flutter_rust_bridge::DefaultHandler<S3nomiBridgeThreadPool> {
+    flutter_rust_bridge::DefaultHandler::new_simple(&S3NOMI_WASM_THREAD_POOL)
+}
+
+pub static FLUTTER_RUST_BRIDGE_HANDLER: std::sync::LazyLock<
+    flutter_rust_bridge::DefaultHandler<S3nomiBridgeThreadPool>,
+> = std::sync::LazyLock::new(create_bridge_handler);
 
 #[cfg(test)]
 mod tests {

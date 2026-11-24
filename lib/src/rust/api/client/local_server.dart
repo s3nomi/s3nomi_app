@@ -81,6 +81,9 @@ class LocalServerInfo {
     required this.message,
   });
 
+  static Future<LocalServerInfo> default_() =>
+      RustLib.instance.api.crateApiClientLocalServerLocalServerInfoDefault();
+
   @override
   int get hashCode =>
       pid.hashCode ^

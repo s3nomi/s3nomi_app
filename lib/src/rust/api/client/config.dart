@@ -151,6 +151,9 @@ class ConnectionConfig {
     required this.passphrase,
   });
 
+  static Future<ConnectionConfig> default_() =>
+      RustLib.instance.api.crateApiClientConfigConnectionConfigDefault();
+
   static ConnectionConfig defaultConfig() =>
       RustLib.instance.api.crateApiClientConfigConnectionConfigDefaultConfig();
 

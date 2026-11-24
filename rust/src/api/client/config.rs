@@ -16,7 +16,7 @@ use crate::s3_utils::{
 };
 use super::*;
 
-#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, Default, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct ConnectionConfig {
     pub endpoint: String,
     pub tenant: String,
