@@ -186,8 +186,8 @@ abstract class S3NomiSession implements RustOpaqueInterface {
       .api
       .crateApiClientSessionS3NomiSessionNew(config: config);
 
-  /// Snapshot of what is needed to stream the current bucket's listing. Owned, so
-  /// the stream does not hold a lock on the session while pages are applied.
+  /// Snapshot of what is needed to stream the current bucket's listing. Returned as an
+  /// opaque handle so `secret_key` stays in Rust memory while releasing the session lock.
   GatewayListSource objectStreamSource();
 
   /// Pre-flight check for `ConnectionView` (`29.5`, `29.8`, `29.47`): enforces secure transport

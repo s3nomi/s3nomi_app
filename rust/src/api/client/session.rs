@@ -2351,17 +2351,17 @@ impl S3nomiSession {
         Ok(snapshot)
     }
 
-    /// Snapshot of what is needed to stream the current bucket's listing. Owned, so
-    /// the stream does not hold a lock on the session while pages are applied.
+    /// Snapshot of what is needed to stream the current bucket's listing. Returned as an
+    /// opaque handle so `secret_key` stays in Rust memory while releasing the session lock.
     #[flutter_rust_bridge::frb(sync)]
     pub fn object_stream_source(&self) -> GatewayListSource {
         let inner = self.read_inner();
-        GatewayListSource {
-            endpoint: inner.config.endpoint.clone(),
-            access_key: inner.config.access_key.clone(),
-            secret_key: inner.config.secret_key.clone(),
-            bucket: inner.current_bucket.clone(),
-        }
+        GatewayListSource::new(
+            inner.config.endpoint.clone(),
+            inner.config.access_key.clone(),
+            inner.config.secret_key.clone(),
+            inner.current_bucket.clone(),
+        )
     }
 
     /// Starts a streamed object sync: resets the set of keys seen remotely.

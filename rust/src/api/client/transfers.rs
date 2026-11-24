@@ -18,12 +18,57 @@ use crate::s3_utils::{
 use super::*;
 
 /// Owned connection details for streaming a bucket listing without borrowing the session.
+/// Marked `#[frb(opaque)]` so `secret_key` remains strictly in Rust memory and is never
+/// serialized onto the Dart GC heap.
+#[flutter_rust_bridge::frb(opaque)]
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct GatewayListSource {
-    pub endpoint: String,
-    pub access_key: String,
-    pub secret_key: String,
-    pub bucket: String,
+    pub(crate) endpoint: String,
+    pub(crate) access_key: String,
+    pub(crate) secret_key: String,
+    pub(crate) bucket: String,
+}
+
+impl GatewayListSource {
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn new(
+        endpoint: String,
+        access_key: String,
+        secret_key: String,
+        bucket: String,
+    ) -> Self {
+        Self {
+            endpoint,
+            access_key,
+            secret_key,
+            bucket,
+        }
+    }
+
+    /// Clones connection credentials inside Rust memory while targeting `bucket`,
+    /// avoiding any round-trip of `secret_key` through Dart.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn with_bucket(&self, bucket: String) -> Self {
+        Self {
+            endpoint: self.endpoint.clone(),
+            access_key: self.access_key.clone(),
+            secret_key: self.secret_key.clone(),
+            bucket,
+        }
+    }
+
+    /// Returns `true` when `endpoint`, `access_key`, and `secret_key` are all non-empty.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn is_configured(&self) -> bool {
+        !self.endpoint.trim().is_empty()
+            && !self.access_key.trim().is_empty()
+            && !self.secret_key.trim().is_empty()
+    }
+
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn bucket(&self) -> String {
+        self.bucket.clone()
+    }
 }
 
 impl std::fmt::Debug for GatewayListSource {
@@ -41,7 +86,7 @@ impl std::fmt::Debug for GatewayListSource {
 /// whole catalog in Rust. Errors surface as a stream error so the caller can skip pruning.
 #[flutter_rust_bridge::frb(ignore, name = "_rust_stream_gateway_objects")]
 pub fn stream_gateway_objects(
-    source: GatewayListSource,
+    source: &GatewayListSource,
     sink: crate::frb_generated::StreamSink<Vec<ObjectMetadata>>,
 ) -> Result<(), String> {
     stream_gateway_objects_with_prefix(source, None, sink)
@@ -50,7 +95,7 @@ pub fn stream_gateway_objects(
 /// Streams the bucket listing (optionally filtered by `prefix`) to Dart one page at a time.
 #[flutter_rust_bridge::frb(name = "streamGatewayObjects")]
 pub fn stream_gateway_objects_with_prefix(
-    source: GatewayListSource,
+    source: &GatewayListSource,
     prefix: Option<String>,
     sink: crate::frb_generated::StreamSink<Vec<ObjectMetadata>>,
 ) -> Result<(), String> {
@@ -119,11 +164,11 @@ where
 }
 
 pub(super) fn stream_gateway_objects_inner(
-    source: GatewayListSource,
+    source: &GatewayListSource,
     prefix: Option<&str>,
     sink: &crate::frb_generated::StreamSink<Vec<ObjectMetadata>>,
 ) -> Result<(), String> {
-    for_each_gateway_object_page_with_prefix(&source, prefix, |metas| {
+    for_each_gateway_object_page_with_prefix(source, prefix, |metas| {
         sink.add(metas).map_err(|e| format!("Stream closed: {}", e))
     })
 }

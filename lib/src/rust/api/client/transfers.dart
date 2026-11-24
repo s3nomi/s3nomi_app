@@ -23,6 +23,30 @@ Stream<List<ObjectMetadata>> streamGatewayObjects({
       prefix: prefix,
     );
 
+// Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<GatewayListSource>>
+abstract class GatewayListSource implements RustOpaqueInterface {
+  String bucket();
+
+  /// Returns `true` when `endpoint`, `access_key`, and `secret_key` are all non-empty.
+  bool isConfigured();
+
+  factory GatewayListSource({
+    required String endpoint,
+    required String accessKey,
+    required String secretKey,
+    required String bucket,
+  }) => RustLib.instance.api.crateApiClientTransfersGatewayListSourceNew(
+    endpoint: endpoint,
+    accessKey: accessKey,
+    secretKey: secretKey,
+    bucket: bucket,
+  );
+
+  /// Clones connection credentials inside Rust memory while targeting `bucket`,
+  /// avoiding any round-trip of `secret_key` through Dart.
+  GatewayListSource withBucket({required String bucket});
+}
+
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<StreamingDownloadSession>>
 abstract class StreamingDownloadSession implements RustOpaqueInterface {
   String blake3Hex();
@@ -34,35 +58,3 @@ abstract class StreamingDownloadSession implements RustOpaqueInterface {
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<StreamingUploadSession>>
 abstract class StreamingUploadSession implements RustOpaqueInterface {}
-
-/// Owned connection details for streaming a bucket listing without borrowing the session.
-class GatewayListSource {
-  final String endpoint;
-  final String accessKey;
-  final String secretKey;
-  final String bucket;
-
-  const GatewayListSource({
-    required this.endpoint,
-    required this.accessKey,
-    required this.secretKey,
-    required this.bucket,
-  });
-
-  @override
-  int get hashCode =>
-      endpoint.hashCode ^
-      accessKey.hashCode ^
-      secretKey.hashCode ^
-      bucket.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is GatewayListSource &&
-          runtimeType == other.runtimeType &&
-          endpoint == other.endpoint &&
-          accessKey == other.accessKey &&
-          secretKey == other.secretKey &&
-          bucket == other.bucket;
-}

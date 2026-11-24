@@ -535,8 +535,13 @@ void main() {
       expect(driverMeta.datamapUpdates, isEmpty);
       session.applyGatewaySnapshot(snapshot: driverMeta);
       session.beginObjectSync();
-      await for (final page in streamGatewayObjects(source: session.objectStreamSource())) {
-        session.applyObjectPage(page: page);
+      final driverSource = session.objectStreamSource();
+      try {
+        await for (final page in streamGatewayObjects(source: driverSource)) {
+          session.applyObjectPage(page: page);
+        }
+      } finally {
+        driverSource.dispose();
       }
       session.finishObjectSync(complete: true);
       session.removeLocalObjects(

@@ -906,9 +906,14 @@ void main() {
       session.applyGatewaySnapshot(snapshot: meta);
       session.beginObjectSync();
       final pagesReceived = <List<String>>[];
-      await for (final page in streamGatewayObjects(source: session.objectStreamSource())) {
-        pagesReceived.add(page.map((o) => o.key).toList());
-        session.applyObjectPage(page: page);
+      final pagedSource = session.objectStreamSource();
+      try {
+        await for (final page in streamGatewayObjects(source: pagedSource)) {
+          pagesReceived.add(page.map((o) => o.key).toList());
+          session.applyObjectPage(page: page);
+        }
+      } finally {
+        pagedSource.dispose();
       }
       session.finishObjectSync(complete: true);
 
@@ -1561,9 +1566,15 @@ void main() {
       expect(alignSession.currentBucket(), equals('vault_1'));
       expect(remoteBuckets.containsKey('vault_1'), isFalse);
 
-      final emptyPages = await streamGatewayObjects(
-        source: alignSession.objectStreamSource(),
-      ).toList();
+      final alignSource = alignSession.objectStreamSource();
+      final List<List<ObjectMetadata>> emptyPages;
+      try {
+        emptyPages = await streamGatewayObjects(
+          source: alignSource,
+        ).toList();
+      } finally {
+        alignSource.dispose();
+      }
       expect(emptyPages, isEmpty);
 
       await alignSession.uploadObject(key: 'obj1.bin', rawBytes: [1, 2, 3, 4]);

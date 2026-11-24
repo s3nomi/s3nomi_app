@@ -77,9 +77,15 @@ void main() {
 
         // 3. 29.35: Sentinel `.s3nomi-vault-canary.v3` must NEVER appear in user listings or streamGatewayObjects,
         //    and direct uploads/removals targeting it must be rejected!
-        final streamedPages = await streamGatewayObjects(
-          source: day1Session.objectStreamSource(),
-        ).toList();
+        final day1Source = day1Session.objectStreamSource();
+        final List<List<ObjectMetadata>> streamedPages;
+        try {
+          streamedPages = await streamGatewayObjects(
+            source: day1Source,
+          ).toList();
+        } finally {
+          day1Source.dispose();
+        }
         expect(streamedPages, isEmpty);
         expect(day1Session.listObjects(), isEmpty);
         expect(day1Session.listFoldersAndFiles(prefix: '').files, isEmpty);

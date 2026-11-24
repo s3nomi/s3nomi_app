@@ -602,11 +602,13 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     try {
       _refreshFromSession();
       if (syncGateway) {
-        final source = widget.session.objectStreamSource();
-        final isGatewayConfigured =
-            source.endpoint.trim().isNotEmpty &&
-            source.accessKey.trim().isNotEmpty &&
-            source.secretKey.trim().isNotEmpty;
+        final probeSource = widget.session.objectStreamSource();
+        final bool isGatewayConfigured;
+        try {
+          isGatewayConfigured = probeSource.isConfigured();
+        } finally {
+          probeSource.dispose();
+        }
         if (!isGatewayConfigured) {
           return;
         }
@@ -636,9 +638,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           }
           widget.session.beginObjectSync();
           var complete = false;
+          final streamSource = widget.session.objectStreamSource();
           try {
             await for (final page in streamGatewayObjects(
-              source: widget.session.objectStreamSource(),
+              source: streamSource,
             )) {
               if (!mounted ||
                   generation != _syncGeneration ||
@@ -652,6 +655,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                 generation == _syncGeneration &&
                 widget.session.currentBucket() == syncBucket;
           } finally {
+            streamSource.dispose();
             if (generation == _syncGeneration) {
               _syncInProgress = false;
               widget.session.finishObjectSync(complete: complete);
@@ -725,41 +729,42 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     String expectedBucket,
   ) async {
     final baseSource = widget.session.objectStreamSource();
-    final source = GatewayListSource(
-      endpoint: baseSource.endpoint,
-      accessKey: baseSource.accessKey,
-      secretKey: baseSource.secretKey,
-      bucket: expectedBucket,
-    );
-    final isGatewayConfigured =
-        source.bucket.trim().isNotEmpty &&
-        source.endpoint.trim().isNotEmpty &&
-        source.accessKey.trim().isNotEmpty &&
-        source.secretKey.trim().isNotEmpty;
-    if (!isGatewayConfigured) return;
+    final GatewayListSource source;
+    try {
+      source = baseSource.withBucket(bucket: expectedBucket);
+    } finally {
+      baseSource.dispose();
+    }
+    try {
+      final isGatewayConfigured =
+          source.bucket().trim().isNotEmpty && source.isConfigured();
+      if (!isGatewayConfigured) return;
 
-    await for (final page in streamGatewayObjects(
-      source: source,
-      prefix: normalizedPrefix,
-    )) {
-      if (!mounted || widget.session.currentBucket() != expectedBucket) {
-        return;
+      await for (final page in streamGatewayObjects(
+        source: source,
+        prefix: normalizedPrefix,
+      )) {
+        if (!mounted || widget.session.currentBucket() != expectedBucket) {
+          return;
+        }
+        final existingKeys = widget.session
+            .listObjects(bucket: expectedBucket)
+            .map((o) => o.key)
+            .toSet();
+        final missing = page
+            .where(
+              (item) =>
+                  (item.key.startsWith(normalizedPrefix) ||
+                      item.key == normalizedPrefix) &&
+                  !existingKeys.contains(item.key),
+            )
+            .toList();
+        if (missing.isNotEmpty) {
+          widget.session.addObjectsBatch(items: missing, bucket: expectedBucket);
+        }
       }
-      final existingKeys = widget.session
-          .listObjects(bucket: expectedBucket)
-          .map((o) => o.key)
-          .toSet();
-      final missing = page
-          .where(
-            (item) =>
-                (item.key.startsWith(normalizedPrefix) ||
-                    item.key == normalizedPrefix) &&
-                !existingKeys.contains(item.key),
-          )
-          .toList();
-      if (missing.isNotEmpty) {
-        widget.session.addObjectsBatch(items: missing, bucket: expectedBucket);
-      }
+    } finally {
+      source.dispose();
     }
   }
 

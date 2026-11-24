@@ -133,8 +133,13 @@ void main() {
       secondSession.applyGatewaySnapshot(snapshot: tenant2Meta);
 
       secondSession.beginObjectSync();
-      await for (final page in streamGatewayObjects(source: secondSession.objectStreamSource())) {
-        secondSession.applyObjectPage(page: page);
+      final secondSource = secondSession.objectStreamSource();
+      try {
+        await for (final page in streamGatewayObjects(source: secondSource)) {
+          secondSession.applyObjectPage(page: page);
+        }
+      } finally {
+        secondSource.dispose();
       }
       secondSession.finishObjectSync(complete: true);
       expect(
@@ -269,16 +274,27 @@ void main() {
 
       // 2. Streaming ListObjectsV2 against the unmaterialized bucket (which returns HTTP 404 NoSuchBucket
       //    on s3nomi before the first PutObject) must complete cleanly with 0 pages and 0 errors.
-      final initialPages = await streamGatewayObjects(
-        source: session.objectStreamSource(),
-      ).toList();
+      final initialSource = session.objectStreamSource();
+      final List<List<ObjectMetadata>> initialPages;
+      try {
+        initialPages = await streamGatewayObjects(
+          source: initialSource,
+        ).toList();
+      } finally {
+        initialSource.dispose();
+      }
       expect(initialPages, isEmpty);
 
       session.beginObjectSync();
       var streamedPages = 0;
-      await for (final page in streamGatewayObjects(source: session.objectStreamSource())) {
-        streamedPages++;
-        session.applyObjectPage(page: page);
+      final syncSource = session.objectStreamSource();
+      try {
+        await for (final page in streamGatewayObjects(source: syncSource)) {
+          streamedPages++;
+          session.applyObjectPage(page: page);
+        }
+      } finally {
+        syncSource.dispose();
       }
       session.finishObjectSync(complete: true);
       expect(streamedPages, equals(0));
@@ -325,8 +341,13 @@ void main() {
       //    that 'nested/lazy_secret.txt' was genuinely deleted from the gateway.
       expect(await session.addBucket(name: 'lazy-secondary-vault'), isTrue);
       session.beginObjectSync();
-      await for (final page in streamGatewayObjects(source: session.objectStreamSource())) {
-        session.applyObjectPage(page: page);
+      final readdedSource = session.objectStreamSource();
+      try {
+        await for (final page in streamGatewayObjects(source: readdedSource)) {
+          session.applyObjectPage(page: page);
+        }
+      } finally {
+        readdedSource.dispose();
       }
       session.finishObjectSync(complete: true);
       expect(

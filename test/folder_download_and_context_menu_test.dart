@@ -1022,12 +1022,17 @@ void main() {
 
         final remainingRemoteKeys = <String>[];
         await tester.runAsync(() async {
-          await for (final page in streamGatewayObjects(
-            source: remoteWriter.objectStreamSource(),
-          )) {
-            for (final obj in page) {
-              remainingRemoteKeys.add(obj.key);
+          final remoteSource = remoteWriter.objectStreamSource();
+          try {
+            await for (final page in streamGatewayObjects(
+              source: remoteSource,
+            )) {
+              for (final obj in page) {
+                remainingRemoteKeys.add(obj.key);
+              }
             }
+          } finally {
+            remoteSource.dispose();
           }
         });
         expect(remainingRemoteKeys, equals(['other_dir/keep.txt']));

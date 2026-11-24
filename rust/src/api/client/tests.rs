@@ -4018,11 +4018,36 @@ s3nomi_spool_max_bytes{instance="localhost:9000"} 104857600
         assert!(http_dbg.contains("***REDACTED***"));
 
         // Explicit zeroize clears secret fields
+        let retargeted = src.with_bucket("vault-2".into());
+        assert!(src.is_configured());
+        assert!(retargeted.is_configured());
+        assert_eq!(retargeted.bucket(), "vault-2");
+        let retargeted_dbg = format!("{retargeted:?}");
+        assert!(!retargeted_dbg.contains("SUPER_SECRET_AWS_KEY_VALUE"));
+        assert!(retargeted_dbg.contains("***REDACTED***"));
+        assert!(!GatewayListSource::new("   ".into(), "ak".into(), "sk".into(), "b".into()).is_configured());
+        assert!(!GatewayListSource::new("http://127.0.0.1:8080".into(), "  ".into(), "sk".into(), "b".into()).is_configured());
+        assert!(!GatewayListSource::new("http://127.0.0.1:8080".into(), "ak".into(), "\t".into(), "b".into()).is_configured());
+
+        // Verify LazyLock FLUTTER_RUST_BRIDGE_HANDLER initializes cleanly and frb_generated.rs
+        // uses native handler discovery + std::mem::take (zero secret String clones) + opaque GatewayListSource.
+        let _handler_ref: &flutter_rust_bridge::DefaultHandler<_> =
+            &crate::api::FLUTTER_RUST_BRIDGE_HANDLER;
+        let frb_gen = include_str!("../../frb_generated.rs");
+        assert!(frb_gen.contains("pub use crate::api::FLUTTER_RUST_BRIDGE_HANDLER;"));
+        assert!(!frb_gen.contains("frb_generated_default_handler!()"));
+        assert!(frb_gen.contains("std::mem::take(&mut self.secret_key)"));
+        assert!(frb_gen.contains("std::mem::take(&mut self.passphrase)"));
+        assert!(!frb_gen.contains("self.secret_key.clone()"));
+        assert!(!frb_gen.contains("self.passphrase.clone()"));
+        assert!(frb_gen.contains("RustAutoOpaqueInner<GatewayListSource>"));
+        assert!(!frb_gen.contains("impl flutter_rust_bridge::IntoDart for crate::api::client::transfers::GatewayListSource"));
+
         cfg.zeroize();
         src.zeroize();
         srv.zeroize();
         assert!(cfg.secret_key.is_empty() && cfg.passphrase.is_empty());
-        assert!(src.secret_key.is_empty());
+        assert!(src.secret_key.is_empty() && !src.is_configured());
         assert!(srv.secret_key.is_empty());
 
         // 2. S3nomiSession::with_derived_key & encrypt_payload_envelope work without cleartext passphrase

@@ -49,13 +49,67 @@ void main() {
           reason: 'rust/build.rs must fall back hermetically instead of panicking when ../../s3nomi is absent',
         );
 
-        // Post-codegen script exists and is executable
+        // Post-codegen script exists, invokes FRB codegen, and uses schema-free ZeroizeOnDrop + barrel discovery (30.3)
         final genScript = File('tool/generate_frb.sh');
         expect(genScript.existsSync(), isTrue);
+        final genScriptRaw = genScript.readAsStringSync();
+        expect(genScriptRaw, contains('flutter_rust_bridge_codegen generate'));
+        expect(genScriptRaw, isNot(contains('zeroize_types')));
+        expect(genScriptRaw, isNot(contains('src.replace(default_handler, custom_handler)')));
+        expect(genScriptRaw, isNot(contains("export 'client/diagnostics.dart'")));
+        expect(genScriptRaw, contains('std::mem::take(&mut self.'));
+
+        final transfersDartRaw = File('lib/src/rust/api/client/transfers.dart').readAsStringSync();
         expect(
-          genScript.readAsStringSync(),
-          contains('flutter_rust_bridge_codegen generate'),
+          transfersDartRaw,
+          contains('abstract class GatewayListSource implements RustOpaqueInterface'),
         );
+        expect(transfersDartRaw, isNot(contains('final String secretKey')));
+        expect(transfersDartRaw, isNot(contains('get secretKey')));
+        expect(transfersDartRaw, isNot(contains('secretKey(')));
+
+        // Execute generate_frb.sh --self-test to verify parser/rewriter edge cases and idempotency
+        final selfTestRes = await Process.run('./tool/generate_frb.sh', const ['--self-test']);
+        expect(
+          selfTestRes.exitCode,
+          equals(0),
+          reason: 'generate_frb.sh --self-test failed:\n${selfTestRes.stdout}\n${selfTestRes.stderr}',
+        );
+
+        // Verify tracked web/pkg/rust_lib_s3nomi_app.js exports every RustOpaque arc symbol bound by frb_generated.web.dart
+        final webFrbRaw = File('lib/src/rust/frb_generated.web.dart').readAsStringSync();
+        final webPkgJsRaw = File('web/pkg/rust_lib_s3nomi_app.js').readAsStringSync();
+        final arcSymbols = RegExp(
+          r'\brust_arc_(?:increment|decrement)_strong_count_RustOpaque_[A-Za-z0-9_]+\b',
+        ).allMatches(webFrbRaw).map((m) => m.group(0)!).toSet();
+        expect(arcSymbols, isNotEmpty);
+        for (final sym in arcSymbols) {
+          expect(
+            webPkgJsRaw,
+            contains(sym),
+            reason: 'Tracked web/pkg/rust_lib_s3nomi_app.js is missing WASM export $sym (re-run ./tool/build_web_wasm.sh)',
+          );
+        }
+
+        // Verify opaque GatewayListSource lifecycle (withBucket, isConfigured, bucket, dispose)
+        final listSession = S3NomiSession(
+          config: mockServer.config(bucket: 'opaque-list-vault'),
+        );
+        addTearDown(listSession.dispose);
+        final baseSource = listSession.objectStreamSource();
+        expect(baseSource.isDisposed, isFalse);
+        expect(baseSource.isConfigured(), isTrue);
+        expect(baseSource.bucket(), equals('opaque-list-vault'));
+        final altSource = baseSource.withBucket(bucket: 'secondary-vault');
+        baseSource.dispose();
+        expect(baseSource.isDisposed, isTrue);
+        expect(altSource.isDisposed, isFalse);
+        expect(altSource.isConfigured(), isTrue);
+        expect(altSource.bucket(), equals('secondary-vault'));
+        final pages = await streamGatewayObjects(source: altSource).toList();
+        expect(pages, isEmpty);
+        altSource.dispose();
+        expect(altSource.isDisposed, isTrue);
 
         // Execute a real standalone `cargo check --lib` with S3NOMI_DIR pointing to a nonexistent directory
         // and WITHOUT S3NOMI_ALLOW_FALLBACK_VAULT set, using an isolated target-dir so the main cache stays untouched.
