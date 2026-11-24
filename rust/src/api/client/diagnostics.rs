@@ -1,5 +1,5 @@
 use chrono::Utc;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -8,6 +8,9 @@ pub const MAX_DIAGNOSTIC_LOG_ENTRIES: usize = 100;
 
 /// Maximum UTF-8 byte length stored per diagnostic field after secret redaction.
 pub const MAX_DIAGNOSTIC_FIELD_BYTES: usize = 4096;
+
+/// Upper bound on concurrent non-default diagnostic scopes so test isolates cannot grow unboundedly.
+const MAX_DIAGNOSTIC_SCOPES: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiagnosticLogEntry {
@@ -19,11 +22,15 @@ pub struct DiagnosticLogEntry {
 }
 
 static NEXT_DIAGNOSTIC_ID: AtomicU64 = AtomicU64::new(1);
-static DIAGNOSTIC_RING_BUFFER: OnceLock<Mutex<VecDeque<DiagnosticLogEntry>>> = OnceLock::new();
+static DIAGNOSTIC_RING_BUFFERS: OnceLock<Mutex<BTreeMap<String, VecDeque<DiagnosticLogEntry>>>> =
+    OnceLock::new();
 
-fn ring_buffer() -> &'static Mutex<VecDeque<DiagnosticLogEntry>> {
-    DIAGNOSTIC_RING_BUFFER
-        .get_or_init(|| Mutex::new(VecDeque::with_capacity(MAX_DIAGNOSTIC_LOG_ENTRIES)))
+fn ring_buffers() -> &'static Mutex<BTreeMap<String, VecDeque<DiagnosticLogEntry>>> {
+    DIAGNOSTIC_RING_BUFFERS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn normalize_scope_key(scope: Option<&str>) -> &str {
+    scope.map(str::trim).unwrap_or("")
 }
 
 fn truncate_utf8_safe(s: &str, max_bytes: usize) -> String {
@@ -347,6 +354,17 @@ pub fn record_diagnostic_error(
     summary: String,
     details: String,
 ) -> DiagnosticLogEntry {
+    record_diagnostic_error_scoped(source, summary, details, None)
+}
+
+/// Records a secret-redacted unhandled error in an optional named diagnostic scope (`None` = global).
+#[flutter_rust_bridge::frb(sync)]
+pub fn record_diagnostic_error_scoped(
+    source: String,
+    summary: String,
+    details: String,
+    scope: Option<String>,
+) -> DiagnosticLogEntry {
     let clean_source = {
         let trimmed = source.trim();
         let raw = if trimmed.is_empty() { "runtime" } else { trimmed };
@@ -374,39 +392,87 @@ pub fn record_diagnostic_error(
         details: clean_details,
     };
 
-    let mut guard = ring_buffer().lock().unwrap_or_else(|p| p.into_inner());
-    while guard.len() >= MAX_DIAGNOSTIC_LOG_ENTRIES {
-        guard.pop_front();
+    let scope_key = normalize_scope_key(scope.as_deref());
+    let mut map = ring_buffers().lock().unwrap_or_else(|p| p.into_inner());
+    if !scope_key.is_empty() && !map.contains_key(scope_key) && map.len() >= MAX_DIAGNOSTIC_SCOPES {
+        if let Some(evict_key) = map.keys().find(|k| !k.is_empty()).cloned() {
+            map.remove(&evict_key);
+        }
     }
-    guard.push_back(entry.clone());
+    let buf = map
+        .entry(scope_key.to_string())
+        .or_insert_with(|| VecDeque::with_capacity(MAX_DIAGNOSTIC_LOG_ENTRIES));
+    while buf.len() >= MAX_DIAGNOSTIC_LOG_ENTRIES {
+        buf.pop_front();
+    }
+    buf.push_back(entry.clone());
     entry
 }
 
 /// Returns all recorded diagnostic entries ordered newest-first.
 #[flutter_rust_bridge::frb(sync)]
 pub fn list_diagnostic_logs() -> Vec<DiagnosticLogEntry> {
-    let guard = ring_buffer().lock().unwrap_or_else(|p| p.into_inner());
-    guard.iter().rev().cloned().collect()
+    list_diagnostic_logs_scoped(None)
+}
+
+/// Returns all recorded diagnostic entries in `scope` (`None` = global) ordered newest-first.
+#[flutter_rust_bridge::frb(sync)]
+pub fn list_diagnostic_logs_scoped(scope: Option<String>) -> Vec<DiagnosticLogEntry> {
+    let scope_key = normalize_scope_key(scope.as_deref());
+    let map = ring_buffers().lock().unwrap_or_else(|p| p.into_inner());
+    map.get(scope_key)
+        .map(|buf| buf.iter().rev().cloned().collect())
+        .unwrap_or_default()
 }
 
 /// Returns the current number of entries in the local diagnostic ring buffer.
 #[flutter_rust_bridge::frb(sync)]
 pub fn diagnostic_log_count() -> u32 {
-    let guard = ring_buffer().lock().unwrap_or_else(|p| p.into_inner());
-    guard.len() as u32
+    diagnostic_log_count_scoped(None)
+}
+
+/// Returns the current number of entries in `scope` (`None` = global).
+#[flutter_rust_bridge::frb(sync)]
+pub fn diagnostic_log_count_scoped(scope: Option<String>) -> u32 {
+    let scope_key = normalize_scope_key(scope.as_deref());
+    let map = ring_buffers().lock().unwrap_or_else(|p| p.into_inner());
+    map.get(scope_key).map_or(0, |buf| buf.len() as u32)
 }
 
 /// Clears all entries from the local diagnostic ring buffer.
 #[flutter_rust_bridge::frb(sync)]
 pub fn clear_diagnostic_logs() {
-    let mut guard = ring_buffer().lock().unwrap_or_else(|p| p.into_inner());
-    guard.clear();
+    clear_diagnostic_logs_scoped(None);
+}
+
+/// Clears all entries from `scope` (`None` = global), releasing non-default scope storage.
+#[flutter_rust_bridge::frb(sync)]
+pub fn clear_diagnostic_logs_scoped(scope: Option<String>) {
+    let scope_key = normalize_scope_key(scope.as_deref());
+    let mut map = ring_buffers().lock().unwrap_or_else(|p| p.into_inner());
+    if scope_key.is_empty() {
+        if let Some(buf) = map.get_mut("") {
+            buf.clear();
+        }
+    } else {
+        map.remove(scope_key);
+    }
 }
 
 /// Formats a sanitized, zero-telemetry plain-text diagnostic report suitable for clipboard copy.
 #[flutter_rust_bridge::frb(sync)]
 pub fn export_diagnostic_report(app_version: String, platform: String) -> String {
-    let entries = list_diagnostic_logs();
+    export_diagnostic_report_scoped(app_version, platform, None)
+}
+
+/// Formats a sanitized diagnostic report for `scope` (`None` = global).
+#[flutter_rust_bridge::frb(sync)]
+pub fn export_diagnostic_report_scoped(
+    app_version: String,
+    platform: String,
+    scope: Option<String>,
+) -> String {
+    let entries = list_diagnostic_logs_scoped(scope);
     let ver = if app_version.trim().is_empty() {
         "1.0.0"
     } else {
@@ -540,5 +606,48 @@ mod tests {
 
         clear_diagnostic_logs();
         assert_eq!(diagnostic_log_count(), 0);
+    }
+
+    #[test]
+    fn test_scoped_diagnostic_ring_buffers_are_isolated() {
+        let scope_a = Some("isolate_scope_alpha".to_string());
+        let scope_b = Some("isolate_scope_beta".to_string());
+        clear_diagnostic_logs_scoped(scope_a.clone());
+        clear_diagnostic_logs_scoped(scope_b.clone());
+
+        record_diagnostic_error_scoped(
+            "ui".to_string(),
+            "Alpha event 1".to_string(),
+            String::new(),
+            scope_a.clone(),
+        );
+        record_diagnostic_error_scoped(
+            "ui".to_string(),
+            "Alpha event 2".to_string(),
+            String::new(),
+            scope_a.clone(),
+        );
+        record_diagnostic_error_scoped(
+            "net".to_string(),
+            "Beta event 1".to_string(),
+            String::new(),
+            scope_b.clone(),
+        );
+
+        assert_eq!(diagnostic_log_count_scoped(scope_a.clone()), 2);
+        assert_eq!(diagnostic_log_count_scoped(scope_b.clone()), 1);
+        assert!(export_diagnostic_report_scoped(
+            "1.0.0".into(),
+            "linux".into(),
+            scope_b.clone()
+        )
+        .contains("Beta event 1"));
+
+        clear_diagnostic_logs_scoped(scope_a.clone());
+        assert_eq!(diagnostic_log_count_scoped(scope_a.clone()), 0);
+        assert_eq!(diagnostic_log_count_scoped(scope_b.clone()), 1);
+
+        clear_diagnostic_logs_scoped(scope_b.clone());
+        assert_eq!(diagnostic_log_count_scoped(scope_b), 0);
     }
 }

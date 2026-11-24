@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'package:cupertino_ui/cupertino_ui.dart' as cupertino;
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/foundation.dart';
@@ -9,23 +10,33 @@ import 'package:yaml/yaml.dart';
 import 'package:s3nomi_app/main.dart';
 import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
-import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/utils/diagnostic_logger.dart';
 import 'package:s3nomi_app/src/utils/theme_colors.dart';
 import 'package:s3nomi_app/src/views/settings_view.dart';
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
+import 'test_helpers/test_rust_lib.dart';
 
 void main() {
   late MockS3Server mockServer;
+  var diagScopeSeq = 0;
 
   setUpAll(() async {
-    await RustLib.init();
+    await initTestRustLib();
     mockServer = await MockS3Server.start();
   });
 
   tearDownAll(() async {
     await mockServer.stop();
+  });
+
+  setUp(() {
+    diagScopeSeq++;
+    AppDiagnosticLogger.debugSetInstance(
+      AppDiagnosticLogger(
+        scope: 'diag_test_${pid}_${Isolate.current.hashCode}_$diagScopeSeq',
+      ),
+    );
   });
 
   tearDown(() {
@@ -111,6 +122,30 @@ void main() {
         altSource.dispose();
         expect(altSource.isDisposed, isTrue);
 
+        // Verify [profile.dev-ffi] and dart_test.yaml test-suite isolation tags (30.4)
+        final cargoTomlRaw = File('rust/Cargo.toml').readAsStringSync();
+        expect(cargoTomlRaw, contains('[profile.dev-ffi]'));
+        expect(cargoTomlRaw, contains('inherits = "dev"'));
+        expect(cargoTomlRaw, contains('lto = false'));
+
+        final dartTestDoc =
+            loadYaml(File('dart_test.yaml').readAsStringSync()) as YamlMap;
+        final declaredTags = dartTestDoc['tags'] as YamlMap;
+        expect(declaredTags.containsKey('live-daemon'), isTrue);
+        expect(declaredTags.containsKey('build-smoke'), isTrue);
+        expect(declaredTags.containsKey('process-signal'), isTrue);
+        final presets = dartTestDoc['presets'] as YamlMap;
+        expect(
+          (presets['live-daemon'] as YamlMap)['concurrency'],
+          equals(1),
+        );
+      },
+    );
+
+    test(
+      '1b. Standalone cargo check --lib compiles hermetically without ../../s3nomi or S3NOMI_ALLOW_FALLBACK_VAULT and never mutates frb_generated.rs',
+      tags: const ['build-smoke'],
+      () async {
         // Execute a real standalone `cargo check --lib` with S3NOMI_DIR pointing to a nonexistent directory
         // and WITHOUT S3NOMI_ALLOW_FALLBACK_VAULT set, using an isolated target-dir so the main cache stays untouched.
         final isolatedTarget = Directory.systemTemp.createTempSync('s3nomi_hermetic_build_');

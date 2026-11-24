@@ -46,6 +46,11 @@ void main() {
     });
     final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
     addTearDown(session.dispose);
+    if (!kIsWeb) {
+      final tempDownloadsDir = createLocalTempDirectorySync('s3nomi_simple_dl_');
+      addTearDown(() => deleteLocalDirectorySync(tempDownloadsDir));
+      session.setDownloadsDirOverride(path: tempDownloadsDir);
+    }
     await tester.pumpWidget(S3nomiApp(session: session));
     await tester.pumpAndSettle();
 
@@ -160,8 +165,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
 
-    // 4. Download encrypted object to host Downloads directory (or streaming WebDownloadObserver on Chrome) and verify plaintext roundtrip
-    final downloadsDir = getPlatformDownloadsDir();
+    // 4. Download encrypted object to session Downloads directory (or streaming WebDownloadObserver on Chrome) and verify plaintext roundtrip
+    final downloadsDir = session.getDownloadsDir();
     final downloadedPath = '$downloadsDir/confidential_document.txt';
     final webDownloadChunks = BytesBuilder(copy: false);
     bool webDownloadDone = false;

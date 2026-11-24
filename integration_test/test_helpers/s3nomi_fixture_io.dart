@@ -29,6 +29,7 @@ class S3nomiTestFixture {
   Process? _serverProcess;
   S3nomiCredentials? _credentials;
   RandomAccessFile? _devnetLock;
+  bool _sandboxPrepared = false;
 
   S3nomiCredentials get credentials => _credentials!;
 
@@ -303,7 +304,14 @@ class S3nomiTestFixture {
       throw StateError('s3nomi binary not found');
     }
 
-    if (!runDir.existsSync()) {
+    if (!wasRunning && !_sandboxPrepared) {
+      await _acquireDevnetLock();
+      if (runDir.existsSync()) {
+        runDir.deleteSync(recursive: true);
+      }
+      runDir.createSync(recursive: true);
+      _sandboxPrepared = true;
+    } else if (!runDir.existsSync()) {
       runDir.createSync(recursive: true);
     }
     final spoolDir = Directory('${runDir.path}/spool');
@@ -371,17 +379,20 @@ class S3nomiTestFixture {
             appendLog: true,
           );
         } catch (_) {}
+      } else if (!wasRunning) {
+        await stop();
       }
       rethrow;
     }
   }
 
   Future<void> _acquireDevnetLock() async {
+    if (_devnetLock != null) return;
     final lockFile = File('${Directory.systemTemp.path}/s3nomi_fixture_devnet.lock');
     if (!lockFile.existsSync()) {
       lockFile.createSync(recursive: true);
     }
-    final raf = await lockFile.open(mode: FileMode.write);
+    final raf = await lockFile.open(mode: FileMode.append);
     while (true) {
       try {
         await raf.lock(FileLock.exclusive);
@@ -407,84 +418,94 @@ class S3nomiTestFixture {
   }
 
   Future<void> start() async {
-    final onboardBin = findBinary('onboard');
-    final s3nomiBin = findBinary('s3nomi');
+    try {
+      final onboardBin = findBinary('onboard');
+      final s3nomiBin = findBinary('s3nomi');
 
-    if (onboardBin == null || s3nomiBin == null) {
-      throw StateError(
-        's3nomi or onboard binary not found. Build them in ../s3nomi first.',
+      if (onboardBin == null || s3nomiBin == null) {
+        throw StateError(
+          's3nomi or onboard binary not found. Build them in ../s3nomi first.',
+        );
+      }
+
+      if (!_sandboxPrepared) {
+        await _acquireDevnetLock();
+
+        if (runDir.existsSync()) {
+          runDir.deleteSync(recursive: true);
+        }
+        runDir.createSync(recursive: true);
+        _sandboxPrepared = true;
+      }
+
+      final spoolDir = Directory('${runDir.path}/spool');
+      if (!spoolDir.existsSync()) {
+        spoolDir.createSync(recursive: true);
+      }
+      final dbPath = '${runDir.path}/s3nomi.db';
+
+      // 1. Onboard tenant (including a dotted s3nomi bucket 'b.test' and the primary bucket)
+      final onboardSecondaryRes = await Process.run(onboardBin, [
+        '--db',
+        dbPath,
+        '--tenant',
+        tenant,
+        '--bucket',
+        'b.test',
+        '--quota-gb',
+        '10',
+      ]);
+      if (onboardSecondaryRes.exitCode != 0) {
+        throw StateError('Onboard b.test failed: ${onboardSecondaryRes.stderr}');
+      }
+
+      final onboardRes = await Process.run(onboardBin, [
+        '--db',
+        dbPath,
+        '--tenant',
+        tenant,
+        '--bucket',
+        bucket,
+        '--quota-gb',
+        '10',
+      ]);
+
+      if (onboardRes.exitCode != 0) {
+        throw StateError('Onboard failed: ${onboardRes.stderr}');
+      }
+
+      final stdoutStr = onboardRes.stdout.toString();
+      final accessKeyMatch =
+          RegExp(r'Access Key ID\s*:\s*([A-Za-z0-9]+)').firstMatch(stdoutStr);
+      final secretKeyMatch =
+          RegExp(r'Secret Key\s*:\s*([A-Za-z0-9+/=]+)').firstMatch(stdoutStr);
+
+      if (accessKeyMatch == null || secretKeyMatch == null) {
+        throw StateError('Failed to parse onboard credentials:\n$stdoutStr');
+      }
+
+      _credentials = S3nomiCredentials(
+        accessKey: accessKeyMatch.group(1)!,
+        secretKey: secretKeyMatch.group(1)!,
+        endpoint: 'http://127.0.0.1:$port',
+        bucket: bucket,
+        tenant: tenant,
       );
-    }
 
-    await _acquireDevnetLock();
-
-    if (runDir.existsSync()) {
-      runDir.deleteSync(recursive: true);
-    }
-    runDir.createSync(recursive: true);
-
-    final spoolDir = Directory('${runDir.path}/spool')..createSync();
-    final dbPath = '${runDir.path}/s3nomi.db';
-
-    // 1. Onboard tenant (including a dotted s3nomi bucket 'b.test' and the primary bucket)
-    final onboardSecondaryRes = await Process.run(onboardBin, [
-      '--db',
-      dbPath,
-      '--tenant',
-      tenant,
-      '--bucket',
-      'b.test',
-      '--quota-gb',
-      '10',
-    ]);
-    if (onboardSecondaryRes.exitCode != 0) {
+      // 2. Launch s3nomi daemon with OS-level file redirection to eliminate pipe deadlocks
+      //    (retry up to 3 times if LocalDevnet::start encounters a transient UDP port bind collision)
+      final logFile = File('${runDir.path}/server.log');
+      await _spawnServerAndWaitForHealth(
+        s3nomiBin,
+        dbPath,
+        spoolDir.path,
+        logFile,
+        appendLog: false,
+      );
+    } catch (_) {
       await stop();
-      throw StateError('Onboard b.test failed: ${onboardSecondaryRes.stderr}');
+      rethrow;
     }
-
-    final onboardRes = await Process.run(onboardBin, [
-      '--db',
-      dbPath,
-      '--tenant',
-      tenant,
-      '--bucket',
-      bucket,
-      '--quota-gb',
-      '10',
-    ]);
-
-    if (onboardRes.exitCode != 0) {
-      await stop();
-      throw StateError('Onboard failed: ${onboardRes.stderr}');
-    }
-
-    final stdoutStr = onboardRes.stdout.toString();
-    final accessKeyMatch = RegExp(r'Access Key ID\s*:\s*([A-Za-z0-9]+)').firstMatch(stdoutStr);
-    final secretKeyMatch = RegExp(r'Secret Key\s*:\s*([A-Za-z0-9+/=]+)').firstMatch(stdoutStr);
-
-    if (accessKeyMatch == null || secretKeyMatch == null) {
-      await stop();
-      throw StateError('Failed to parse onboard credentials:\n$stdoutStr');
-    }
-
-    _credentials = S3nomiCredentials(
-      accessKey: accessKeyMatch.group(1)!,
-      secretKey: secretKeyMatch.group(1)!,
-      endpoint: 'http://127.0.0.1:$port',
-      bucket: bucket,
-      tenant: tenant,
-    );
-
-    // 2. Launch s3nomi daemon with OS-level file redirection to eliminate pipe deadlocks
-    //    (retry up to 3 times if LocalDevnet::start encounters a transient UDP port bind collision)
-    final logFile = File('${runDir.path}/server.log');
-    await _spawnServerAndWaitForHealth(
-      s3nomiBin,
-      dbPath,
-      spoolDir.path,
-      logFile,
-      appendLog: false,
-    );
   }
 
   Future<void> stop() async {
@@ -511,6 +532,7 @@ class S3nomiTestFixture {
         } catch (_) {}
       }
     } finally {
+      _sandboxPrepared = false;
       await _releaseDevnetLock();
     }
   }

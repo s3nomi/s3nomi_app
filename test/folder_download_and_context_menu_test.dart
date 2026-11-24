@@ -5,16 +5,15 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'test_helpers/async_pump.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
-import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'test_helpers/mock_s3_server.dart';
-import 'test_helpers/s3nomi_fixture.dart';
+import 'test_helpers/test_rust_lib.dart';
 
 void main() {
   late MockS3Server mockServer;
 
   setUpAll(() async {
-    await RustLib.init();
+    await initTestRustLib();
     mockServer = await MockS3Server.start();
   });
 
@@ -534,9 +533,15 @@ void main() {
     });
 
     testWidgets('Gateway sync and delete failures surface accessible error banners and snackbars without removing local items', (tester) async {
+      final closedPort = await tester.runAsync(() async {
+        final s = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        final p = s.port;
+        await s.close();
+        return p;
+      });
       final session = S3NomiSession(
-        config: const ConnectionConfig(
-          endpoint: 'http://127.0.0.1:1',
+        config: ConnectionConfig(
+          endpoint: 'http://127.0.0.1:$closedPort',
           tenant: 'err-tenant',
           bucket: 'err-bucket',
           accessKey: 'AKIA_TEST_KEY',
@@ -625,66 +630,6 @@ void main() {
       expect(find.byKey(const Key('snackbar_folder_delete_error')), findsOneWidget);
       expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
       expect(session.listObjects().any((o) => o.key == 'keep_folder/nested.txt'), isTrue);
-    });
-
-    test(
-      'Live End-to-End recursive folder download preserves directory tree',
-      skip: S3nomiTestFixture.liveDaemonSkipReason,
-      timeout: const Timeout(Duration(minutes: 4)),
-      () async {
-      HttpOverrides.global = null;
-      final port = await S3nomiTestFixture.findAvailablePort();
-      final fixture = S3nomiTestFixture(port: port);
-      await fixture.start();
-
-      try {
-        final config = ConnectionConfig(
-          endpoint: fixture.credentials.endpoint,
-          tenant: fixture.credentials.tenant,
-          bucket: fixture.credentials.bucket,
-          accessKey: fixture.credentials.accessKey,
-          secretKey: fixture.credentials.secretKey,
-          passphrase: 'TestVaultPassphrase!2026',
-        );
-        final session = S3NomiSession(config: config);
-        session.selectBucket(name: fixture.credentials.bucket);
-
-        // Upload files in a folder structure
-        final file1Data = utf8.encode('File 1 content');
-        final file2Data = utf8.encode('File 2 nested content');
-        final file3Data = utf8.encode('File 3 deep content');
-
-        await session.uploadObject(key: 'pkg/README.md', rawBytes: file1Data);
-        await session.uploadObject(key: 'pkg/lib/index.js', rawBytes: file2Data);
-        await session.uploadObject(key: 'pkg/lib/src/util.js', rawBytes: file3Data);
-
-        final tempDest = Directory.systemTemp.createTempSync('s3nomi_e2e_dl_');
-        addTearDown(() {
-          if (tempDest.existsSync()) {
-            tempDest.deleteSync(recursive: true);
-          }
-        });
-
-        // Test download of each file preserving path
-        final target1 = '${tempDest.path}/pkg/README.md';
-        final target2 = '${tempDest.path}/pkg/lib/index.js';
-        final target3 = '${tempDest.path}/pkg/lib/src/util.js';
-
-        await session.downloadObjectToPath(key: 'pkg/README.md', targetPath: target1, overwrite: false);
-        await session.downloadObjectToPath(key: 'pkg/lib/index.js', targetPath: target2, overwrite: false);
-        await session.downloadObjectToPath(key: 'pkg/lib/src/util.js', targetPath: target3, overwrite: false);
-
-        expect(File(target1).existsSync(), isTrue);
-        expect(File(target1).readAsStringSync(), equals('File 1 content'));
-
-        expect(File(target2).existsSync(), isTrue);
-        expect(File(target2).readAsStringSync(), equals('File 2 nested content'));
-
-        expect(File(target3).existsSync(), isTrue);
-        expect(File(target3).readAsStringSync(), equals('File 3 deep content'));
-      } finally {
-        await fixture.stop();
-      }
     });
 
     test('downloadObjectToPath rejects target file symlinks, dangling symlinks, and parent directory symlinks without modifying host files', () async {

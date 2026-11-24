@@ -58,6 +58,8 @@ class S3nomiTestFixture {
   late final WebDirectoryRef runDir;
   S3nomiCredentials? _credentials;
   int _onboardSeq = 0;
+  bool _started = false;
+  final List<Map<String, Object?>> _preStartOnboards = <Map<String, Object?>>[];
 
   S3nomiCredentials get credentials => _credentials!;
 
@@ -91,14 +93,19 @@ class S3nomiTestFixture {
     _onboardSeq++;
     final accessKey = 'AKIA_ONBOARD_${_onboardSeq}_S3NOMI';
     final secretKey = 'SECRET_ONBOARD_${_onboardSeq}_KEY_S3NOMI';
-    _sendFixtureControlSync(port, 'onboard_tenant', <String, Object?>{
+    final payload = <String, Object?>{
       'tenant': tenantName,
       'bucket': bucketName,
       'quotaGb': quotaGb,
       'accessKey': accessKey,
       'secretKey': secretKey,
       'metricsToken': ?metricsToken,
-    });
+    };
+    if (_started) {
+      _sendFixtureControlSync(port, 'onboard_tenant', payload);
+    } else {
+      _preStartOnboards.add(payload);
+    }
     return S3nomiCredentials(
       accessKey: accessKey,
       secretKey: secretKey,
@@ -123,6 +130,11 @@ class S3nomiTestFixture {
       'secretKey': 'SECRET_FIXTURE_KEY_S3NOMI',
       'metricsToken': ?metricsToken,
     });
+    for (final pending in _preStartOnboards) {
+      _sendFixtureControlSync(port, 'onboard_tenant', pending);
+    }
+    _preStartOnboards.clear();
+    _started = true;
     _credentials = S3nomiCredentials(
       accessKey: 'AKIA_FIXTURE_S3NOMI',
       secretKey: 'SECRET_FIXTURE_KEY_S3NOMI',
@@ -133,6 +145,8 @@ class S3nomiTestFixture {
   }
 
   Future<void> stop() async {
+    _started = false;
+    _preStartOnboards.clear();
     _sendFixtureControlSync(port, 'reset', const <String, Object?>{});
     deleteLocalDirectorySync(runDir.path);
   }

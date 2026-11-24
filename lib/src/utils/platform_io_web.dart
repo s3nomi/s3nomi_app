@@ -1805,6 +1805,15 @@ String localDirectoryLeafName(String path, {String fallback = 'folder'}) {
   return segs.isNotEmpty ? segs.last : fallback;
 }
 
+int _webTempDirSeq = 0;
+
+String createLocalTempDirectorySync(String prefix) {
+  _webTempDirSeq++;
+  final path = '/tmp/$prefix${DateTime.now().microsecondsSinceEpoch}_$_webTempDirSeq';
+  createLocalDirectorySync(path);
+  return path;
+}
+
 void createLocalDirectorySync(String path) {
   final norm = _normalizeWebPath(path);
   if (norm.isEmpty) return;

@@ -89,6 +89,9 @@ pub(super) struct S3nomiSessionInner {
     pub(super) verified_vault_context: Option<(String, String, [u8; 32])>,
     /// Buckets verified or initialized under `verified_vault_context`.
     pub(super) verified_vault_buckets: std::collections::HashSet<String>,
+    /// Optional session-scoped writable Downloads directory override checked before
+    /// the process-global `get_platform_downloads_dir()` fallback (30.4).
+    pub(super) downloads_dir_override: Option<String>,
 }
 
 impl Zeroize for S3nomiSessionInner {
@@ -660,8 +663,32 @@ impl S3nomiSession {
                 vault_canary_guard_enabled: false,
                 verified_vault_context: None,
                 verified_vault_buckets: std::collections::HashSet::new(),
+                downloads_dir_override: None,
             }),
         }
+    }
+
+    /// Sets (or clears when `path` is `None`) a session-scoped writable Downloads directory override,
+    /// checked before the process-global `get_platform_downloads_dir()` fallback.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn set_downloads_dir_override(&self, path: Option<String>) -> Result<(), String> {
+        let validated = match path {
+            Some(raw) => Some(validate_downloads_dir_path(&raw)?),
+            None => None,
+        };
+        let mut inner = self.write_inner();
+        inner.downloads_dir_override = validated;
+        Ok(())
+    }
+
+    /// Resolves the effective Downloads directory for this session, preferring any session-scoped
+    /// override before falling back to `get_platform_downloads_dir()`.
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn get_downloads_dir(&self) -> String {
+        if let Some(override_dir) = self.read_inner().downloads_dir_override.clone() {
+            return override_dir;
+        }
+        get_platform_downloads_dir()
     }
 
     /// Creates a session initialized with a pre-derived 256-bit vault encryption key,

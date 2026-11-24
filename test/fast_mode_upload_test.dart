@@ -8,7 +8,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/main.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
-import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/shells/shell_navigation_mixin.dart';
 import 'package:s3nomi_app/src/utils/theme_colors.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
@@ -16,6 +15,7 @@ import 'package:s3nomi_app/src/views/durability_inspector_view.dart';
 import 'package:s3nomi_app/src/views/upload_dialog.dart';
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
+import 'test_helpers/test_rust_lib.dart';
 
 double _wcagContrastRatio(Color fg, Color bg) {
   final l1 = fg.computeLuminance();
@@ -29,7 +29,7 @@ void main() {
   late MockS3Server mockServer;
 
   setUpAll(() async {
-    await RustLib.init();
+    await initTestRustLib();
     mockServer = await MockS3Server.start();
   });
 

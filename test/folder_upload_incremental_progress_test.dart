@@ -9,19 +9,19 @@ import 'test_helpers/async_pump.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
-import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/shells/cupertino_shell.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
 import 'package:s3nomi_app/src/views/secure_code_view.dart';
 import 'package:s3nomi_app/src/views/settings_view.dart';
 import 'test_helpers/mock_s3_server.dart';
+import 'test_helpers/test_rust_lib.dart';
 
 void main() {
   late MockS3Server mockServer;
 
   setUpAll(() async {
-    await RustLib.init();
+    await initTestRustLib();
     mockServer = await MockS3Server.start();
   });
 
@@ -449,6 +449,13 @@ void main() {
     test(
       'directoryUploadWorkerEntryPoint rejects null derivedKey and surfaces emptyFolderKeys creation errors via file_error',
       () async {
+        final closedSocket = await ServerSocket.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        final closedPort = closedSocket.port;
+        await closedSocket.close();
+
         // 1. Null derivedKey must emit fatal_error instead of falling back to an unkeyed session
         final nullKeyPort = ReceivePort();
         addTearDown(nullKeyPort.close);
@@ -456,7 +463,7 @@ void main() {
           directoryUploadWorkerEntryPoint(
             DirectoryUploadWorkerArgs(
               sendPort: nullKeyPort.sendPort,
-              endpoint: 'http://127.0.0.1:9000',
+              endpoint: 'http://127.0.0.1:$closedPort',
               tenant: 'default',
               bucket: 'b1',
               accessKey: 'ak',
@@ -483,7 +490,7 @@ void main() {
           directoryUploadWorkerEntryPoint(
             DirectoryUploadWorkerArgs(
               sendPort: errPort.sendPort,
-              endpoint: 'http://127.0.0.1:1',
+              endpoint: 'http://127.0.0.1:$closedPort',
               tenant: 'default',
               bucket: 'b1',
               accessKey: 'ak',

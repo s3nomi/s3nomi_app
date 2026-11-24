@@ -18,6 +18,12 @@ class AppDiagnosticLogger extends ChangeNotifier {
   static AppDiagnosticLogger _instance = AppDiagnosticLogger();
   static AppDiagnosticLogger get instance => _instance;
 
+  /// Optional isolation scope (`null` in production -> default ring buffer;
+  /// unique scope in parallel tests so isolates sharing an FFI dylib never collide).
+  final String? scope;
+
+  AppDiagnosticLogger({this.scope});
+
   @visibleForTesting
   static void debugSetInstance(AppDiagnosticLogger? override) {
     _instance = override ?? AppDiagnosticLogger();
@@ -94,13 +100,23 @@ class AppDiagnosticLogger extends ChangeNotifier {
     if (!_isRustReady || _preInitEntries.isEmpty) return;
     final pending = _preInitEntries.toList(growable: false);
     _preInitEntries.clear();
+    final activeScope = scope;
     for (final item in pending) {
       try {
-        recordDiagnosticError(
-          source: item.source,
-          summary: item.summary,
-          details: item.details,
-        );
+        if (activeScope != null && activeScope.isNotEmpty) {
+          recordDiagnosticErrorScoped(
+            source: item.source,
+            summary: item.summary,
+            details: item.details,
+            scope: activeScope,
+          );
+        } else {
+          recordDiagnosticError(
+            source: item.source,
+            summary: item.summary,
+            details: item.details,
+          );
+        }
       } catch (_) {}
     }
     notifyListeners();
@@ -114,11 +130,19 @@ class AppDiagnosticLogger extends ChangeNotifier {
   }) {
     if (_isRustReady) {
       flushPreInitToRust();
-      final entry = recordDiagnosticError(
-        source: source,
-        summary: summary,
-        details: details,
-      );
+      final activeScope = scope;
+      final entry = (activeScope != null && activeScope.isNotEmpty)
+          ? recordDiagnosticErrorScoped(
+              source: source,
+              summary: summary,
+              details: details,
+              scope: activeScope,
+            )
+          : recordDiagnosticError(
+              source: source,
+              summary: summary,
+              details: details,
+            );
       notifyListeners();
       return entry;
     }
@@ -193,7 +217,10 @@ class AppDiagnosticLogger extends ChangeNotifier {
   List<DiagnosticLogEntry> listEntries() {
     if (_isRustReady) {
       flushPreInitToRust();
-      return listDiagnosticLogs();
+      final activeScope = scope;
+      return (activeScope != null && activeScope.isNotEmpty)
+          ? listDiagnosticLogsScoped(scope: activeScope)
+          : listDiagnosticLogs();
     }
     return _preInitEntries.toList().reversed.toList(growable: false);
   }
@@ -201,7 +228,10 @@ class AppDiagnosticLogger extends ChangeNotifier {
   int get count {
     if (_isRustReady) {
       flushPreInitToRust();
-      return diagnosticLogCount();
+      final activeScope = scope;
+      return (activeScope != null && activeScope.isNotEmpty)
+          ? diagnosticLogCountScoped(scope: activeScope)
+          : diagnosticLogCount();
     }
     return _preInitEntries.length;
   }
@@ -211,7 +241,12 @@ class AppDiagnosticLogger extends ChangeNotifier {
     _lastRecordedFlutterException = null;
     _lastRecordedFlutterAt = null;
     if (_isRustReady) {
-      clearDiagnosticLogs();
+      final activeScope = scope;
+      if (activeScope != null && activeScope.isNotEmpty) {
+        clearDiagnosticLogsScoped(scope: activeScope);
+      } else {
+        clearDiagnosticLogs();
+      }
     }
     notifyListeners();
   }
@@ -224,10 +259,17 @@ class AppDiagnosticLogger extends ChangeNotifier {
     final effectivePlatform = platform ?? defaultTargetPlatform.name;
     if (_isRustReady) {
       flushPreInitToRust();
-      return exportDiagnosticReport(
-        appVersion: version,
-        platform: effectivePlatform,
-      );
+      final activeScope = scope;
+      return (activeScope != null && activeScope.isNotEmpty)
+          ? exportDiagnosticReportScoped(
+              appVersion: version,
+              platform: effectivePlatform,
+              scope: activeScope,
+            )
+          : exportDiagnosticReport(
+              appVersion: version,
+              platform: effectivePlatform,
+            );
     }
     final entries = listEntries();
     final buf = StringBuffer()

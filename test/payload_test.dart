@@ -7,15 +7,15 @@ import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/api/drm.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
-import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
 import 'test_helpers/mock_s3_server.dart';
+import 'test_helpers/test_rust_lib.dart';
 
 void main() {
   late MockS3Server mockServer;
 
   setUpAll(() async {
-    await RustLib.init();
+    await initTestRustLib();
     mockServer = await MockS3Server.start();
   });
 
@@ -963,7 +963,10 @@ void main() {
       );
     });
 
-    test('setSpawnedServer stops previously tracked server on PID or port change without leaving orphans', () async {
+    test(
+      'setSpawnedServer stops previously tracked server on PID or port change without leaving orphans',
+      tags: const ['process-signal'],
+      () async {
       final s1 = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
       final port1 = s1.port;
       await s1.close();
@@ -1069,7 +1072,10 @@ void main() {
       expect(session.getSpawnedServer(), isNull);
     });
 
-    test('stopLocalS3NomiGateway polls kill -0 every 50ms up to 3s grace period before SIGKILL', () async {
+    test(
+      'stopLocalS3NomiGateway polls kill -0 every 50ms up to 3s grace period before SIGKILL',
+      tags: const ['process-signal'],
+      () async {
       final tempDir = Directory.systemTemp.createTempSync('s3nomi_stop_grace_test_');
       final spawnedProcesses = <Process>[];
       addTearDown(() {
@@ -2201,16 +2207,13 @@ void main() {
         );
         expect(File(savedAlphaPath).readAsBytesSync(), equals(alphaBytes));
 
+        final dlDir = Directory('${tempDir.path}/downloads')..createSync();
+        session.setDownloadsDirOverride(path: dlDir.path);
         final savedDownloadsPath = await session.downloadObjectToDownloadsFolder(
           key: 'shared/doc.bin',
           bucket: 'bucket-alpha',
         );
-        addTearDown(() {
-          final dlFile = File(savedDownloadsPath);
-          if (dlFile.existsSync()) {
-            dlFile.deleteSync();
-          }
-        });
+        expect(savedDownloadsPath.startsWith(dlDir.path), isTrue);
         expect(File(savedDownloadsPath).readAsBytesSync(), equals(alphaBytes));
 
         // Fresh worker session created via withDerivedKey has an empty local `objects` list,

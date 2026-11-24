@@ -7,11 +7,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
-import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/utils/theme_colors.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
+import 'test_helpers/test_rust_lib.dart';
 
 Future<void> _pumpUntilFound(
   WidgetTester tester,
@@ -34,18 +34,16 @@ void main() {
   late MockS3Server mockServer;
 
   setUpAll(() async {
-    await RustLib.init();
+    await initTestRustLib();
     mockServer = await MockS3Server.start();
   });
 
   tearDownAll(() async {
-    setPlatformDownloadsDirOverride(path: null);
     debugDefaultTargetPlatformOverride = null;
     await mockServer.stop();
   });
 
   tearDown(() {
-    setPlatformDownloadsDirOverride(path: null);
     debugDefaultTargetPlatformOverride = null;
   });
 
@@ -395,10 +393,10 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
         });
         final dlDir = Directory('${tempDir.path}/Downloads')..createSync();
         final pickedDest = Directory('${tempDir.path}/PickedExport')..createSync();
-        setPlatformDownloadsDirOverride(path: dlDir.path);
 
         final session = S3NomiSession(config: mockServer.config());
         addTearDown(session.dispose);
+        session.setDownloadsDirOverride(path: dlDir.path);
 
         final drivePrefixedBytes =
             Uint8List.fromList(utf8.encode('Prevent D: drive-prefix escape!'));

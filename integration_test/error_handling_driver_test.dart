@@ -35,6 +35,13 @@ void main() {
       });
       final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
       addTearDown(session.dispose);
+      if (!kIsWeb) {
+        final tempDriverDownloadsDir = createLocalTempDirectorySync(
+          's3nomi_err_driver_dl_',
+        );
+        addTearDown(() => deleteLocalDirectorySync(tempDriverDownloadsDir));
+        session.setDownloadsDirOverride(path: tempDriverDownloadsDir);
+      }
 
       // 0. Unconfigured session must reject remote S3 operations instead of silent offline fallback
       final unconfigured = S3NomiSession(config: ConnectionConfig.defaultConfig());
@@ -287,20 +294,26 @@ void main() {
       // 3. Download Error Handling: downloading non-existent key & symlink/TOCTOU path rejection in Rust
       await expectLater(
         () => session.downloadObjectToDownloadsFolder(key: 'completely_missing_key.bin'),
-        throwsA(anything),
+        throwsA(
+          predicate(
+            (e) =>
+                e.toString().contains('404') &&
+                !e.toString().contains('Path traversal'),
+          ),
+        ),
       );
       if (!kIsWeb) {
-        const driverTempDirPath = '/tmp/s3nomi_driver_symlink_test';
-        deleteLocalDirectorySync(driverTempDirPath);
-        createLocalDirectorySync(driverTempDirPath);
+        final driverTempDirPath = createLocalTempDirectorySync(
+          's3nomi_driver_symlink_test_',
+        );
         try {
-          const victimFilePath = '$driverTempDirPath/victim.txt';
+          final victimFilePath = '$driverTempDirPath/victim.txt';
           writeLocalFileStringSync(victimFilePath, 'DRIVER_PROTECTED_HOST_FILE');
-          const fileLinkPath = '$driverTempDirPath/evil_link.txt';
+          final fileLinkPath = '$driverTempDirPath/evil_link.txt';
           createLocalSymlinkSync(fileLinkPath, victimFilePath);
-          const outsideDirPath = '$driverTempDirPath/outside';
+          final outsideDirPath = '$driverTempDirPath/outside';
           createLocalDirectorySync(outsideDirPath);
-          const dirLinkPath = '$driverTempDirPath/linked_dir';
+          final dirLinkPath = '$driverTempDirPath/linked_dir';
           createLocalSymlinkSync(dirLinkPath, outsideDirPath);
           session.addObject(
             item: ObjectMetadata(
@@ -502,11 +515,11 @@ void main() {
       expect(preEncMeta.sizeBytes, equals(BigInt.from(driverPt.length + 48)));
 
       if (!kIsWeb) {
-        const driverUploadTempPath = '/tmp/s3nomi_driver_in_place_test';
-        deleteLocalDirectorySync(driverUploadTempPath);
-        createLocalDirectorySync(driverUploadTempPath);
+        final driverUploadTempPath = createLocalTempDirectorySync(
+          's3nomi_driver_in_place_test_',
+        );
         try {
-          const driverDiskFilePath = '$driverUploadTempPath/driver_source.bin';
+          final driverDiskFilePath = '$driverUploadTempPath/driver_source.bin';
           writeLocalFileBytesSync(driverDiskFilePath, driverPt);
           final diskMeta = await session.uploadFileFromPathMode(
             key: 'driver_disk_in_place.bin',

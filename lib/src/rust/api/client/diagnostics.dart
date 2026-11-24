@@ -7,7 +7,7 @@ import '../../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `is_key_ident_char`, `is_sensitive_field_name`, `normalize_ident_lower`, `redact_authorization_headers`, `redact_diagnostic_str`, `redact_sensitive_key_values`, `redact_standalone_tokens`, `redact_url_userinfo`, `ring_buffer`, `truncate_utf8_safe`
+// These functions are ignored because they are not marked as `pub`: `is_key_ident_char`, `is_sensitive_field_name`, `normalize_ident_lower`, `normalize_scope_key`, `redact_authorization_headers`, `redact_diagnostic_str`, `redact_sensitive_key_values`, `redact_standalone_tokens`, `redact_url_userinfo`, `ring_buffers`, `truncate_utf8_safe`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `eq`, `fmt`
 
 /// Scrubs credentials, passphrases, bearer/SigV4 tokens, URL userinfo, AWS access keys,
@@ -26,17 +26,44 @@ DiagnosticLogEntry recordDiagnosticError({
   details: details,
 );
 
+/// Records a secret-redacted unhandled error in an optional named diagnostic scope (`None` = global).
+DiagnosticLogEntry recordDiagnosticErrorScoped({
+  required String source,
+  required String summary,
+  required String details,
+  String? scope,
+}) => RustLib.instance.api.crateApiClientDiagnosticsRecordDiagnosticErrorScoped(
+  source: source,
+  summary: summary,
+  details: details,
+  scope: scope,
+);
+
 /// Returns all recorded diagnostic entries ordered newest-first.
 List<DiagnosticLogEntry> listDiagnosticLogs() =>
     RustLib.instance.api.crateApiClientDiagnosticsListDiagnosticLogs();
+
+/// Returns all recorded diagnostic entries in `scope` (`None` = global) ordered newest-first.
+List<DiagnosticLogEntry> listDiagnosticLogsScoped({String? scope}) => RustLib
+    .instance
+    .api
+    .crateApiClientDiagnosticsListDiagnosticLogsScoped(scope: scope);
 
 /// Returns the current number of entries in the local diagnostic ring buffer.
 int diagnosticLogCount() =>
     RustLib.instance.api.crateApiClientDiagnosticsDiagnosticLogCount();
 
+/// Returns the current number of entries in `scope` (`None` = global).
+int diagnosticLogCountScoped({String? scope}) => RustLib.instance.api
+    .crateApiClientDiagnosticsDiagnosticLogCountScoped(scope: scope);
+
 /// Clears all entries from the local diagnostic ring buffer.
 void clearDiagnosticLogs() =>
     RustLib.instance.api.crateApiClientDiagnosticsClearDiagnosticLogs();
+
+/// Clears all entries from `scope` (`None` = global), releasing non-default scope storage.
+void clearDiagnosticLogsScoped({String? scope}) => RustLib.instance.api
+    .crateApiClientDiagnosticsClearDiagnosticLogsScoped(scope: scope);
 
 /// Formats a sanitized, zero-telemetry plain-text diagnostic report suitable for clipboard copy.
 String exportDiagnosticReport({
@@ -46,6 +73,18 @@ String exportDiagnosticReport({
   appVersion: appVersion,
   platform: platform,
 );
+
+/// Formats a sanitized diagnostic report for `scope` (`None` = global).
+String exportDiagnosticReportScoped({
+  required String appVersion,
+  required String platform,
+  String? scope,
+}) =>
+    RustLib.instance.api.crateApiClientDiagnosticsExportDiagnosticReportScoped(
+      appVersion: appVersion,
+      platform: platform,
+      scope: scope,
+    );
 
 class DiagnosticLogEntry {
   final BigInt id;

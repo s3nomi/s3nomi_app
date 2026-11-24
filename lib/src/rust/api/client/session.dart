@@ -136,6 +136,10 @@ abstract class S3NomiSession implements RustOpaqueInterface {
 
   AppDesignSystem getDesignSystem();
 
+  /// Resolves the effective Downloads directory for this session, preferring any session-scoped
+  /// override before falling back to `get_platform_downloads_dir()`.
+  String getDownloadsDir();
+
   String? getMetricsToken();
 
   StorageQuotaInfo getQuotaInfo();
@@ -220,6 +224,10 @@ abstract class S3NomiSession implements RustOpaqueInterface {
   void setDerivedKey({required U8Array32 derivedKey});
 
   void setDesignSystem({required AppDesignSystem system});
+
+  /// Sets (or clears when `path` is `None`) a session-scoped writable Downloads directory override,
+  /// checked before the process-global `get_platform_downloads_dir()` fallback.
+  void setDownloadsDirOverride({String? path});
 
   void setFastMode({required bool enabled});
 

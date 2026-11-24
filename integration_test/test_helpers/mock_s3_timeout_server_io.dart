@@ -5,6 +5,8 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 class MockS3TimeoutServer {
+  static final List<Directory> _ephemeralTempRoots = <Directory>[];
+
   final SendPort commandPort;
   final int port;
   final Isolate isolate;
@@ -37,17 +39,27 @@ class MockS3TimeoutServer {
   Future<void> stop() async {
     commandPort.send('stop');
     isolate.kill(priority: Isolate.immediate);
+    while (_ephemeralTempRoots.isNotEmpty) {
+      final root = _ephemeralTempRoots.removeLast();
+      try {
+        if (root.existsSync()) {
+          root.deleteSync(recursive: true);
+        }
+      } catch (_) {}
+    }
   }
 
   static String prepareNoStdHttpDir() {
     final envDir = Platform.environment['NO_STD_HTTP_DIR'];
-    final candidate = (envDir != null && envDir.isNotEmpty)
-        ? Directory(envDir)
-        : Directory('${Directory.systemTemp.path}/no-std-http');
-    if (envDir != null && envDir.isNotEmpty && candidate.existsSync()) {
-      return candidate.path;
+    if (envDir != null && envDir.isNotEmpty) {
+      final candidate = Directory(envDir);
+      if (candidate.existsSync()) {
+        return candidate.path;
+      }
     }
-    final dir = Directory('${Directory.systemTemp.path}/no-std-http')
+    final tempRoot = Directory.systemTemp.createTempSync('s3nomi_no_std_http_');
+    _ephemeralTempRoots.add(tempRoot);
+    final dir = Directory('${tempRoot.path}/no-std-http')
       ..createSync(recursive: true);
     File('${dir.path}/Cargo.toml')
         .writeAsStringSync('[package]\nname = "no-std-http"\nversion = "0.1.0"\n');

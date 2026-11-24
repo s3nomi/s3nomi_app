@@ -8,7 +8,13 @@ set -eo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-S3NOMI_ROOT="$(cd "$PROJECT_ROOT/../s3nomi" && pwd)"
+if [[ -n "${S3NOMI_DIR:-}" && -d "${S3NOMI_DIR}" ]]; then
+    S3NOMI_ROOT="$(cd "${S3NOMI_DIR}" && pwd)"
+elif [[ -d "$PROJECT_ROOT/../s3nomi" ]]; then
+    S3NOMI_ROOT="$(cd "$PROJECT_ROOT/../s3nomi" && pwd)"
+else
+    S3NOMI_ROOT="$PROJECT_ROOT/../s3nomi"
+fi
 
 PORT="${1:-8080}"
 TENANT="${2:-test-tenant}"

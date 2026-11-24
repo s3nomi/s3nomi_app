@@ -47,6 +47,12 @@ void main() {
         await binding.setSurfaceSize(null);
       });
       final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
+      addTearDown(session.dispose);
+      if (!kIsWeb) {
+        final tempDownloadsDir = createLocalTempDirectorySync('s3nomi_view_cov_dl_');
+        addTearDown(() => deleteLocalDirectorySync(tempDownloadsDir));
+        session.setDownloadsDirOverride(path: tempDownloadsDir);
+      }
       await tester.pumpWidget(S3nomiApp(session: session));
       await tester.pumpAndSettle();
 
@@ -169,8 +175,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('confidential_document.txt'), findsOneWidget);
 
-      // 4. Download to Platform Downloads Folder via options menu
-      final downloadsDir = getPlatformDownloadsDir();
+      // 4. Download to Session Downloads Folder via options menu
+      final downloadsDir = session.getDownloadsDir();
       final expectedDownloadedPath = '$downloadsDir/confidential_document.txt';
       final webDownloadedBytes = BytesBuilder(copy: false);
       bool webDownloadFinished = false;

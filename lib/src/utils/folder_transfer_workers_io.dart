@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
+    show ExternalLibrary;
 import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
 import '../rust/frb_generated.dart';
@@ -103,7 +105,12 @@ Future<void> directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) asy
   S3NomiSession? session;
   try {
     if (!RustLib.instance.initialized) {
-      await RustLib.init();
+      final String? debugLib = !kReleaseMode ? args.debugNativeLibPath : null;
+      if (debugLib != null && debugLib.isNotEmpty) {
+        await RustLib.init(externalLibrary: ExternalLibrary.open(debugLib));
+      } else {
+        await RustLib.init();
+      }
     }
     final incomingKey = args.derivedKey;
     if (incomingKey != null && incomingKey.length == 32) {

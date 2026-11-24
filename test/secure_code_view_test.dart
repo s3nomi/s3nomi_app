@@ -8,12 +8,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
+import 'test_helpers/test_rust_lib.dart';
 import 'package:s3nomi_app/main.dart';
 import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/api/drm.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
-import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/shells/cupertino_shell.dart';
 import 'package:s3nomi_app/src/shells/fluent_shell.dart';
 import 'package:s3nomi_app/src/utils/accessibility.dart';
@@ -32,7 +32,7 @@ void main() {
   late String defaultVaultFile;
 
   setUpAll(() async {
-    await RustLib.init();
+    await initTestRustLib();
     standaloneVault = isVaultStandaloneFallback();
     primaryVaultFile = standaloneVault ? 'src/s3_client.rs' : 'src/gateway.rs';
     primaryVaultBasename = standaloneVault ? 's3_client.rs' : 'gateway.rs';
@@ -608,6 +608,19 @@ void main() {
         tester.view.resetDevicePixelRatio();
       });
 
+      Future<void> pumpUntilReady(Finder target) async {
+        for (var i = 0; i < 60; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+          if (target.evaluate().isNotEmpty) {
+            break;
+          }
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)),
+          );
+        }
+        await tester.pumpAndSettleAsync();
+      }
+
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -619,10 +632,7 @@ void main() {
           ),
         ),
       );
-      await tester.runAsync(() async {
-        await Future.delayed(const Duration(milliseconds: 200));
-      });
-      await tester.pumpAndSettleAsync();
+      await pumpUntilReady(find.text('Line 0 of 0'));
 
       expect(find.text('Line 0 of 0'), findsOneWidget);
 
@@ -637,10 +647,7 @@ void main() {
           ),
         ),
       );
-      await tester.runAsync(() async {
-        await Future.delayed(const Duration(milliseconds: 200));
-      });
-      await tester.pumpAndSettleAsync();
+      await pumpUntilReady(find.byKey(const Key('vault_file_dropdown')));
 
       final resolvedDropdown = tester.widget<DropdownButton<String>>(find.byKey(const Key('vault_file_dropdown')));
       expect(resolvedDropdown.value, equals(primaryVaultFile));
@@ -656,10 +663,7 @@ void main() {
           ),
         ),
       );
-      await tester.runAsync(() async {
-        await Future.delayed(const Duration(milliseconds: 200));
-      });
-      await tester.pumpAndSettleAsync();
+      await pumpUntilReady(find.byKey(const Key('vault_file_dropdown')));
 
       expect(find.byKey(const Key('vault_file_dropdown')), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -676,10 +680,7 @@ void main() {
           ),
         ),
       );
-      await tester.runAsync(() async {
-        await Future.delayed(const Duration(milliseconds: 200));
-      });
-      await tester.pumpAndSettleAsync();
+      await pumpUntilReady(find.text('Line 1 of 1'));
       expect(find.byKey(const Key('vault_file_dropdown')), findsNothing);
       expect(find.text('Line 1 of 1'), findsOneWidget);
 
@@ -692,10 +693,7 @@ void main() {
           ),
         ),
       );
-      await tester.runAsync(() async {
-        await Future.delayed(const Duration(milliseconds: 200));
-      });
-      await tester.pumpAndSettleAsync();
+      await pumpUntilReady(find.byKey(const Key('vault_file_dropdown')));
       expect(find.byKey(const Key('vault_file_dropdown')), findsOneWidget);
       expect(tester.takeException(), isNull);
     });

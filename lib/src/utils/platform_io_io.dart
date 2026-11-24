@@ -240,6 +240,10 @@ void createLocalDirectorySync(String path) {
   }
 }
 
+String createLocalTempDirectorySync(String prefix) {
+  return Directory.systemTemp.createTempSync(prefix).path;
+}
+
 void deleteLocalDirectorySync(String path) {
   if (path.isEmpty) return;
   try {

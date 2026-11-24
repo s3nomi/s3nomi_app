@@ -12,12 +12,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
-import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/utils/apple_storage_bridge.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/upload_dialog.dart';
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
+import 'test_helpers/test_rust_lib.dart';
 
 /// Deterministic simulation of `ios/Runner/AppDelegate.swift` (`S3nomiIosStorageBridge`)
 /// and `macos/Runner/MainFlutterWindow.swift` on `MethodChannel('com.s3nomi.app/apple_storage')`.
@@ -160,18 +160,16 @@ void main() {
   late MockS3Server mockServer;
 
   setUpAll(() async {
-    await RustLib.init();
+    await initTestRustLib();
     mockServer = await MockS3Server.start();
   });
 
   tearDownAll(() async {
-    setPlatformDownloadsDirOverride(path: null);
     debugDefaultTargetPlatformOverride = null;
     await mockServer.stop();
   });
 
   tearDown(() {
-    setPlatformDownloadsDirOverride(path: null);
     debugDefaultTargetPlatformOverride = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(AppleStorageBridge.channel, null);
@@ -386,11 +384,21 @@ void main() {
           .setMockMethodCallHandler(AppleStorageBridge.channel, fakeApple.handleMethodCall);
 
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      final registeredIos = await AppleStorageBridge.initAppleDownloadsDirBridge();
-      expect(registeredIos, equals(iosDocsDir.path));
-      expect(getPlatformDownloadsDir(), equals(iosDocsDir.path));
-
       final session = S3NomiSession(config: mockServer.config());
+      addTearDown(session.dispose);
+
+      await withGlobalDownloadsOverrideLock(() async {
+        try {
+          final registeredIos =
+              await AppleStorageBridge.initAppleDownloadsDirBridge();
+          expect(registeredIos, equals(iosDocsDir.path));
+          expect(getPlatformDownloadsDir(), equals(iosDocsDir.path));
+          session.setDownloadsDirOverride(path: registeredIos!);
+        } finally {
+          setPlatformDownloadsDirOverride(path: null);
+        }
+      });
+
       final expectedBytes = Uint8List.fromList(
         utf8.encode('iOS Files-app Documents container download roundtrip'),
       );

@@ -1,6 +1,7 @@
 import 'dart:async';
-import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import '../rust/api/client.dart';
+import '../utils/debug_rust_lib_override.dart';
 
 /// Returns `true` when two S3 folder prefixes are identical or have an
 /// ancestor/descendant relationship (e.g. `'project/'` and `'project/sub/'`),
@@ -187,6 +188,7 @@ class DirectoryUploadWorkerArgs {
   final bool isFastMode;
   final int workerId;
   final bool Function()? shouldStop;
+  final String? debugNativeLibPath;
 
   DirectoryUploadWorkerArgs({
     required this.sendPort,
@@ -202,7 +204,11 @@ class DirectoryUploadWorkerArgs {
     required this.isFastMode,
     this.workerId = 0,
     this.shouldStop,
-  }) : derivedKey = derivedKey != null ? Uint8List.fromList(derivedKey) : null;
+    String? debugNativeLibPath,
+  }) : derivedKey = derivedKey != null ? Uint8List.fromList(derivedKey) : null,
+       debugNativeLibPath = !kReleaseMode
+           ? (debugNativeLibPath ?? debugActiveExternalLibraryPath)
+           : null;
 }
 
 class UploadingFolderItem {

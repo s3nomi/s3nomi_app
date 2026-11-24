@@ -12,12 +12,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
-import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/utils/android_saf_bridge.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/upload_dialog.dart';
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
+import 'test_helpers/test_rust_lib.dart';
 
 /// In-memory simulation of Android's Storage Access Framework (`MainActivity.kt`
 /// `com.s3nomi.app/storage` `MethodChannel`) for deterministic end-to-end tests.
@@ -266,18 +266,16 @@ void main() {
   late MockS3Server mockServer;
 
   setUpAll(() async {
-    await RustLib.init();
+    await initTestRustLib();
     mockServer = await MockS3Server.start();
   });
 
   tearDownAll(() async {
-    setPlatformDownloadsDirOverride(path: null);
     debugDefaultTargetPlatformOverride = null;
     await mockServer.stop();
   });
 
   tearDown(() {
-    setPlatformDownloadsDirOverride(path: null);
     debugDefaultTargetPlatformOverride = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(AndroidSafBridge.channel, null);
@@ -383,11 +381,21 @@ void main() {
           .setMockMethodCallHandler(AndroidSafBridge.channel, saf.handleMethodCall);
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
 
-      final registered = await AndroidSafBridge.initAndroidDownloadsDirBridge();
-      expect(registered, equals(tempDir.path));
-      expect(getPlatformDownloadsDir(), equals(tempDir.path));
-
       final session = S3NomiSession(config: mockServer.config());
+      addTearDown(session.dispose);
+
+      await withGlobalDownloadsOverrideLock(() async {
+        try {
+          final registered =
+              await AndroidSafBridge.initAndroidDownloadsDirBridge();
+          expect(registered, equals(tempDir.path));
+          expect(getPlatformDownloadsDir(), equals(tempDir.path));
+          session.setDownloadsDirOverride(path: registered!);
+        } finally {
+          setPlatformDownloadsDirOverride(path: null);
+        }
+      });
+
       final expectedBytes = Uint8List.fromList(utf8.encode('Android app-scoped downloads fallback test'));
       await session.uploadObject(key: 'scoped/fallback_note.txt', rawBytes: expectedBytes);
 

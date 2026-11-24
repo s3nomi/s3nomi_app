@@ -2837,7 +2837,7 @@ impl S3nomiSession {
         if trimmed_key.ends_with('/') {
             return Err("Cannot download a folder marker as a single file".to_string());
         }
-        let dl_dir = get_platform_downloads_dir();
+        let dl_dir = self.get_downloads_dir();
         let sanitized = sanitize_download_filename(trimmed_key);
         let dir = std::path::Path::new(&dl_dir);
 

@@ -11436,4 +11436,70 @@ s3nomi_tenant_used_bytes{tenant_id=\"beta\"} 200\n";
         );
     }
 
+    #[test]
+    fn test_session_downloads_dir_override_precedence_and_validation() {
+        let tmp = std::env::temp_dir().join(format!(
+            "s3nomi_session_dl_override_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let dir_a = tmp.join("session_a_dl");
+        let dir_b = tmp.join("session_b_dl");
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+        let file_not_dir = tmp.join("not_a_dir.txt");
+        std::fs::write(&file_not_dir, b"not a directory").unwrap();
+
+        let dir_a_str = dir_a.to_string_lossy().to_string();
+        let dir_b_str = dir_b.to_string_lossy().to_string();
+
+        let session_a = S3nomiSession::new(ConnectionConfig::default_config());
+        let session_b = S3nomiSession::new(ConnectionConfig::default_config());
+        let default_dir = session_a.get_downloads_dir();
+        assert!(!default_dir.trim().is_empty());
+
+        session_a
+            .set_downloads_dir_override(Some(dir_a_str.clone()))
+            .expect("valid session_a downloads override must succeed");
+        session_b
+            .set_downloads_dir_override(Some(dir_b_str.clone()))
+            .expect("valid session_b downloads override must succeed");
+
+        assert_eq!(session_a.get_downloads_dir(), dir_a_str);
+        assert_eq!(session_b.get_downloads_dir(), dir_b_str);
+
+        // Invalid overrides must return Err and leave the prior session override intact.
+        assert!(session_a.set_downloads_dir_override(Some("   ".into())).is_err());
+        assert!(session_a
+            .set_downloads_dir_override(Some(format!("{dir_a_str}\0evil")))
+            .is_err());
+        assert!(session_a
+            .set_downloads_dir_override(Some(format!("{dir_a_str}/../escape")))
+            .is_err());
+        assert!(session_a
+            .set_downloads_dir_override(Some(file_not_dir.to_string_lossy().to_string()))
+            .is_err());
+        #[cfg(unix)]
+        {
+            let symlink_dir = tmp.join("symlink_dl");
+            std::os::unix::fs::symlink(&dir_b, &symlink_dir).unwrap();
+            assert!(session_a
+                .set_downloads_dir_override(Some(symlink_dir.to_string_lossy().to_string()))
+                .is_err());
+        }
+        assert_eq!(
+            session_a.get_downloads_dir(),
+            dir_a_str,
+            "failed set_downloads_dir_override must preserve existing valid session override"
+        );
+
+        // Clearing session_a override falls back without affecting session_b.
+        session_a
+            .set_downloads_dir_override(None)
+            .expect("clearing session downloads override must succeed");
+        assert_eq!(session_b.get_downloads_dir(), dir_b_str);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
 

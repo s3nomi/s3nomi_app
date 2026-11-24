@@ -1,0 +1,13 @@
+tags:
+  live-daemon:
+    timeout: 5m
+  build-smoke:
+    timeout: 3m
+  process-signal: {}
+
+presets:
+  fast:
+    exclude_tags: "live-daemon || build-smoke"
+  live-daemon:
+    concurrency: 1
+    include_tags: live-daemon

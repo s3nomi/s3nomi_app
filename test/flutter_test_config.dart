@@ -1,33 +1,13 @@
 import 'dart:async';
-import 'dart:io';
 
-/// Picked up automatically by `flutter test` for every test file in this
-/// directory.
+export 'test_helpers/test_rust_lib.dart';
+
+/// Picked up automatically by `flutter test` for every test file in `test/`.
 ///
-/// `flutter_rust_bridge_codegen generate` only emits bindings; it never builds
-/// the native library. The generated loader looks for
-/// `rust/target/release/librust_lib_s3nomi_app.{so,dylib,dll}` (relative to the
-/// package root), so make sure it is built and up to date before any test calls
-/// `RustLib.init()`. Cargo no-ops quickly when nothing has changed.
+/// Pure-Dart suites (such as `web_runtime_and_downloads_test.dart`) execute
+/// immediately with zero Cargo or FFI startup overhead, while FFI-backed tests
+/// call `initTestRustLib()` to build `rust/target/dev-ffi/` once per invocation
+/// under `rust/target/.flutter_test_build.lock`.
 Future<void> testExecutable(FutureOr<void> Function() testMain) async {
-  await _ensureNativeLibrary();
   await testMain();
-}
-
-Future<void>? _build;
-
-Future<void> _ensureNativeLibrary() => _build ??= _runCargoBuild();
-
-Future<void> _runCargoBuild() async {
-  final result = await Process.run(
-    'cargo',
-    ['build', '--release', '--lib'],
-    workingDirectory: '${Directory.current.path}/rust',
-  );
-  if (result.exitCode != 0) {
-    throw StateError(
-      'cargo build --release failed (exit ${result.exitCode}):\n'
-      '${result.stdout}\n${result.stderr}',
-    );
-  }
 }
