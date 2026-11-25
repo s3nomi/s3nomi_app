@@ -12,6 +12,7 @@ import '../views/bucket_explorer_view.dart';
 import '../views/connection_view.dart';
 import '../views/durability_inspector_view.dart';
 import '../views/secure_code_view.dart';
+import '../constants/widget_keys.dart';
 
 /// Shared state, navigation controller, IndexedStack view wiring, and bucket
 /// lifecycle orchestration for [MaterialShell], [CupertinoShell], and [FluentShell].
@@ -162,7 +163,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
           },
         ),
         BucketExplorerView(
-          key: ValueKey('explorer_$connectionRevision'),
+          key: AppKeys.explorerViewInstance(connectionRevision),
           session: shellSession,
           isActive: inspectingItem == null && currentIndex == 1,
           selectedBucket: selectedBucket.isNotEmpty ? selectedBucket : null,
@@ -281,7 +282,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
         ..removeCurrentSnackBar()
         ..showSnackBar(
           SnackBar(
-            key: const Key('snackbar_bucket_added'),
+            key: AppKeys.snackbarBucketAdded,
             content: Text(homeL10n.bucketAddedSnackbar(candidate)),
           ),
         );
@@ -326,7 +327,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
             ..removeCurrentSnackBar()
             ..showSnackBar(
               SnackBar(
-                key: const Key('snackbar_bucket_deleted'),
+                key: AppKeys.snackbarBucketDeleted,
                 content: Text(homeL10n.bucketDeletedSnackbar(bucketName)),
               ),
             );
@@ -341,7 +342,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
           ..removeCurrentSnackBar()
           ..showSnackBar(
             SnackBar(
-              key: const Key('snackbar_bucket_delete_error'),
+              key: AppKeys.snackbarBucketDeleteError,
               content: Text(
                 homeL10n.bucketDeleteGatewayFailedSnackbar(bucketName),
               ),
@@ -360,7 +361,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
           ..removeCurrentSnackBar()
           ..showSnackBar(
             SnackBar(
-              key: const Key('snackbar_bucket_delete_error'),
+              key: AppKeys.snackbarBucketDeleteError,
               content: Text(
                 homeL10n.bucketDeleteFailedWithReasonSnackbar(
                   bucketName,

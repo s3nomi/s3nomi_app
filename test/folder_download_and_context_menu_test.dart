@@ -8,6 +8,7 @@ import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'test_helpers/mock_s3_server.dart';
 import 'test_helpers/test_rust_lib.dart';
+import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 void main() {
   late MockS3Server mockServer;
@@ -39,7 +40,7 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       // Find folder tile
-      final folderFinder = find.byKey(const Key('tile_folder_0'));
+      final folderFinder = find.byKey(AppKeys.folderTile(0));
       expect(folderFinder, findsOneWidget);
 
       // Perform secondary tap (right-click)
@@ -47,19 +48,19 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       // Verify folder context menu options are displayed
-      expect(find.byKey(const Key('menu_item_open_folder')), findsOneWidget);
-      expect(find.byKey(const Key('menu_item_download_folder')), findsOneWidget);
-      expect(find.byKey(const Key('menu_item_delete_folder')), findsOneWidget);
+      expect(find.byKey(AppKeys.menuItemOpenFolder), findsOneWidget);
+      expect(find.byKey(AppKeys.menuItemDownloadFolder), findsOneWidget);
+      expect(find.byKey(AppKeys.menuItemDeleteFolder), findsOneWidget);
       expect(find.text('Open Folder'), findsOneWidget);
       expect(find.text('Download Folder'), findsOneWidget);
       expect(find.text('Delete Folder'), findsOneWidget);
 
       // Tapping Open Folder navigates into documents/
-      await tester.tap(find.byKey(const Key('menu_item_open_folder')));
+      await tester.tap(find.byKey(AppKeys.menuItemOpenFolder));
       await tester.pumpAndSettleAsync();
 
-      expect(find.byKey(const Key('btn_navigate_up')), findsOneWidget);
-      expect(find.byKey(const Key('crumb_documents')), findsOneWidget);
+      expect(find.byKey(AppKeys.btnNavigateUp), findsOneWidget);
+      expect(find.byKey(AppKeys.breadcrumbSegment('documents')), findsOneWidget);
     });
 
     testWidgets('Folder context menu Delete Folder deletes folder', (tester) async {
@@ -78,24 +79,24 @@ void main() {
       );
       await tester.pumpAndSettleAsync();
 
-      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
+      expect(find.byKey(AppKeys.folderTile(0)), findsOneWidget);
 
       // Right-click folder
-      await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+      await tester.tap(find.byKey(AppKeys.folderTile(0)), buttons: kSecondaryMouseButton);
       await tester.pumpAndSettleAsync();
 
       // Tap Delete Folder
-      await tester.tap(find.byKey(const Key('menu_item_delete_folder')));
+      await tester.tap(find.byKey(AppKeys.menuItemDeleteFolder));
       await tester.pumpAndSettleAsync();
 
       // Confirm dialog appears
-      expect(find.byKey(const Key('dialog_confirm_delete_folder')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('btn_confirm_delete_folder')));
+      expect(find.byKey(AppKeys.dialogConfirmDeleteFolder), findsOneWidget);
+      await tester.tap(find.byKey(AppKeys.btnConfirmDeleteFolder));
       await tester.pumpAndSettleAsync();
 
       // Verify folder is gone
-      expect(find.byKey(const Key('tile_folder_0')), findsNothing);
-      expect(find.byKey(const Key('snackbar_folder_deleted')), findsOneWidget);
+      expect(find.byKey(AppKeys.folderTile(0)), findsNothing);
+      expect(find.byKey(AppKeys.snackbarFolderDeleted), findsOneWidget);
     });
 
     testWidgets('Folder deletion confirmation dialog Cancel keeps folder intact', (tester) async {
@@ -114,27 +115,27 @@ void main() {
       );
       await tester.pumpAndSettleAsync();
 
-      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
+      expect(find.byKey(AppKeys.folderTile(0)), findsOneWidget);
 
       // Right-click folder
-      await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+      await tester.tap(find.byKey(AppKeys.folderTile(0)), buttons: kSecondaryMouseButton);
       await tester.pumpAndSettleAsync();
 
       // Tap Delete Folder
-      await tester.tap(find.byKey(const Key('menu_item_delete_folder')));
+      await tester.tap(find.byKey(AppKeys.menuItemDeleteFolder));
       await tester.pumpAndSettleAsync();
 
       // Confirm dialog appears
-      expect(find.byKey(const Key('dialog_confirm_delete_folder')), findsOneWidget);
+      expect(find.byKey(AppKeys.dialogConfirmDeleteFolder), findsOneWidget);
 
       // Tap Cancel
-      await tester.tap(find.byKey(const Key('btn_cancel_delete_folder')));
+      await tester.tap(find.byKey(AppKeys.btnCancelDeleteFolder));
       await tester.pumpAndSettleAsync();
 
       // Verify dialog dismissed and folder still exists
-      expect(find.byKey(const Key('dialog_confirm_delete_folder')), findsNothing);
-      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
-      expect(find.byKey(const Key('snackbar_folder_deleted')), findsNothing);
+      expect(find.byKey(AppKeys.dialogConfirmDeleteFolder), findsNothing);
+      expect(find.byKey(AppKeys.folderTile(0)), findsOneWidget);
+      expect(find.byKey(AppKeys.snackbarFolderDeleted), findsNothing);
     });
 
     testWidgets('Folder deletion displays progress bar, status, and completion feedback without freezing UI', (tester) async {
@@ -166,32 +167,32 @@ void main() {
       );
       await tester.pumpAndSettleAsync();
 
-      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
+      expect(find.byKey(AppKeys.folderTile(0)), findsOneWidget);
 
       // Right-click folder
-      await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+      await tester.tap(find.byKey(AppKeys.folderTile(0)), buttons: kSecondaryMouseButton);
       await tester.pumpAndSettleAsync();
 
       // Tap Delete Folder
-      await tester.tap(find.byKey(const Key('menu_item_delete_folder')));
+      await tester.tap(find.byKey(AppKeys.menuItemDeleteFolder));
       await tester.pumpAndSettleAsync();
 
       // Confirm dialog appears
-      expect(find.byKey(const Key('dialog_confirm_delete_folder')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('btn_confirm_delete_folder')));
+      expect(find.byKey(AppKeys.dialogConfirmDeleteFolder), findsOneWidget);
+      await tester.tap(find.byKey(AppKeys.btnConfirmDeleteFolder));
       await tester.pump();
 
       // Verify the deleting folder tile and progress bar appear
-      expect(find.byKey(const Key('tile_deleting_folder_big_folder/')), findsOneWidget);
-      expect(find.byKey(const Key('progress_bar_delete_big_folder/')), findsOneWidget);
+      expect(find.byKey(AppKeys.deletingFolderTile('big_folder/')), findsOneWidget);
+      expect(find.byKey(AppKeys.folderDeleteProgressBar('big_folder/')), findsOneWidget);
 
       // UI should remain active and settle without hanging
       await tester.pumpAndSettleAsync();
 
       // Verify folder is gone and snackbar is displayed
-      expect(find.byKey(const Key('tile_folder_0')), findsNothing);
-      expect(find.byKey(const Key('tile_deleting_folder_big_folder/')), findsNothing);
-      expect(find.byKey(const Key('snackbar_folder_deleted')), findsOneWidget);
+      expect(find.byKey(AppKeys.folderTile(0)), findsNothing);
+      expect(find.byKey(AppKeys.deletingFolderTile('big_folder/')), findsNothing);
+      expect(find.byKey(AppKeys.snackbarFolderDeleted), findsOneWidget);
     });
 
     testWidgets('File right-click displays Download, Secure DRM Preview, Inspect Durability, and Delete options', (tester) async {
@@ -225,7 +226,7 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       // Find object tile
-      final fileFinder = find.byKey(const Key('tile_object_0'));
+      final fileFinder = find.byKey(AppKeys.fileTile(0));
       expect(fileFinder, findsOneWidget);
 
       // Perform secondary tap (right-click)
@@ -233,17 +234,17 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       // Verify file context menu options are displayed
-      expect(find.byKey(const Key('menu_item_download_file')), findsOneWidget);
-      expect(find.byKey(const Key('menu_item_preview_file')), findsOneWidget);
-      expect(find.byKey(const Key('menu_item_inspect_file')), findsOneWidget);
-      expect(find.byKey(const Key('menu_item_delete_file')), findsOneWidget);
+      expect(find.byKey(AppKeys.menuItemDownloadFile), findsOneWidget);
+      expect(find.byKey(AppKeys.menuItemPreviewFile), findsOneWidget);
+      expect(find.byKey(AppKeys.menuItemInspectFile), findsOneWidget);
+      expect(find.byKey(AppKeys.menuItemDeleteFile), findsOneWidget);
       expect(find.text('Download File'), findsOneWidget);
       expect(find.text('Secure DRM Preview'), findsOneWidget);
       expect(find.text('Inspect Coordinates'), findsOneWidget);
       expect(find.text('Delete Object'), findsOneWidget);
 
       // Tapping Inspect Autonomi Coordinates triggers callback
-      await tester.tap(find.byKey(const Key('menu_item_inspect_file')));
+      await tester.tap(find.byKey(AppKeys.menuItemInspectFile));
       await tester.pumpAndSettleAsync();
 
       expect(inspectedItem, isNotNull);
@@ -276,24 +277,24 @@ void main() {
       );
       await tester.pumpAndSettleAsync();
 
-      expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
+      expect(find.byKey(AppKeys.fileTile(0)), findsOneWidget);
 
       // Right-click file
-      await tester.tap(find.byKey(const Key('tile_object_0')), buttons: kSecondaryMouseButton);
+      await tester.tap(find.byKey(AppKeys.fileTile(0)), buttons: kSecondaryMouseButton);
       await tester.pumpAndSettleAsync();
 
       // Tap Delete Object
-      await tester.tap(find.byKey(const Key('menu_item_delete_file')));
+      await tester.tap(find.byKey(AppKeys.menuItemDeleteFile));
       await tester.pumpAndSettleAsync();
 
       // Verify confirmation dialog appears
-      expect(find.byKey(const Key('dialog_confirm_delete_file')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('btn_confirm_delete_file')));
+      expect(find.byKey(AppKeys.dialogConfirmDeleteFile), findsOneWidget);
+      await tester.tap(find.byKey(AppKeys.btnConfirmDeleteFile));
       await tester.pumpAndSettleAsync();
 
       // Verify file is gone and snackbar displayed
-      expect(find.byKey(const Key('tile_object_0')), findsNothing);
-      expect(find.byKey(const Key('snackbar_file_deleted')), findsOneWidget);
+      expect(find.byKey(AppKeys.fileTile(0)), findsNothing);
+      expect(find.byKey(AppKeys.snackbarFileDeleted), findsOneWidget);
     });
 
     testWidgets('File deletion confirmation dialog Cancel keeps file intact', (tester) async {
@@ -322,27 +323,27 @@ void main() {
       );
       await tester.pumpAndSettleAsync();
 
-      expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
+      expect(find.byKey(AppKeys.fileTile(0)), findsOneWidget);
 
       // Right-click file
-      await tester.tap(find.byKey(const Key('tile_object_0')), buttons: kSecondaryMouseButton);
+      await tester.tap(find.byKey(AppKeys.fileTile(0)), buttons: kSecondaryMouseButton);
       await tester.pumpAndSettleAsync();
 
       // Tap Delete Object
-      await tester.tap(find.byKey(const Key('menu_item_delete_file')));
+      await tester.tap(find.byKey(AppKeys.menuItemDeleteFile));
       await tester.pumpAndSettleAsync();
 
       // Verify confirmation dialog appears
-      expect(find.byKey(const Key('dialog_confirm_delete_file')), findsOneWidget);
+      expect(find.byKey(AppKeys.dialogConfirmDeleteFile), findsOneWidget);
 
       // Tap Cancel
-      await tester.tap(find.byKey(const Key('btn_cancel_delete_file')));
+      await tester.tap(find.byKey(AppKeys.btnCancelDeleteFile));
       await tester.pumpAndSettleAsync();
 
       // Verify dialog dismissed and file still exists
-      expect(find.byKey(const Key('dialog_confirm_delete_file')), findsNothing);
-      expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
-      expect(find.byKey(const Key('snackbar_file_deleted')), findsNothing);
+      expect(find.byKey(AppKeys.dialogConfirmDeleteFile), findsNothing);
+      expect(find.byKey(AppKeys.fileTile(0)), findsOneWidget);
+      expect(find.byKey(AppKeys.snackbarFileDeleted), findsNothing);
     });
 
     testWidgets('Download folder from context menu creates destination directory hierarchy', (tester) async {
@@ -370,17 +371,17 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       // Right-click folder
-      await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+      await tester.tap(find.byKey(AppKeys.folderTile(0)), buttons: kSecondaryMouseButton);
       await tester.pumpAndSettleAsync();
 
       // Tap Download Folder
-      await tester.tap(find.byKey(const Key('menu_item_download_folder')));
+      await tester.tap(find.byKey(AppKeys.menuItemDownloadFolder));
       await tester.pumpAndSettleAsync();
 
       // Verify the folder directory was created on disk in the selected directory
       final downloadedFolder = Directory('${tempDestDir.path}/assets');
       expect(downloadedFolder.existsSync(), isTrue);
-      expect(find.byKey(const Key('snackbar_download_folder_success')), findsOneWidget);
+      expect(find.byKey(AppKeys.snackbarDownloadFolderSuccess), findsOneWidget);
     });
 
     testWidgets('Folder download displays progress bar, status, and completion percentage', (tester) async {
@@ -454,16 +455,16 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       // Right-click media/ folder
-      await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+      await tester.tap(find.byKey(AppKeys.folderTile(0)), buttons: kSecondaryMouseButton);
       await tester.pumpAndSettleAsync();
 
       // Tap Download Folder
-      await tester.tap(find.byKey(const Key('menu_item_download_folder')));
+      await tester.tap(find.byKey(AppKeys.menuItemDownloadFolder));
       await tester.pump();
 
       // Verify the downloading folder tile appears with progress bar and percent
-      expect(find.byKey(const Key('tile_downloading_folder_media/')), findsOneWidget);
-      expect(find.byKey(const Key('progress_bar_download_media/')), findsOneWidget);
+      expect(find.byKey(AppKeys.downloadingFolderTile('media/')), findsOneWidget);
+      expect(find.byKey(AppKeys.folderDownloadProgressBar('media/')), findsOneWidget);
 
       await tester.pumpAndSettleAsync();
       expect(find.text('100%'), findsOneWidget);
@@ -488,12 +489,12 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       // Tap the 3-dots button on the folder tile
-      await tester.tap(find.byKey(const Key('btn_folder_options_0')));
+      await tester.tap(find.byKey(AppKeys.folderOptions(0)));
       await tester.pumpAndSettleAsync();
 
-      expect(find.byKey(const Key('menu_item_open_folder')), findsOneWidget);
-      expect(find.byKey(const Key('menu_item_download_folder')), findsOneWidget);
-      expect(find.byKey(const Key('menu_item_delete_folder')), findsOneWidget);
+      expect(find.byKey(AppKeys.menuItemOpenFolder), findsOneWidget);
+      expect(find.byKey(AppKeys.menuItemDownloadFolder), findsOneWidget);
+      expect(find.byKey(AppKeys.menuItemDeleteFolder), findsOneWidget);
     });
 
     testWidgets('File 3-dots options button opens file context menu', (tester) async {
@@ -523,13 +524,13 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       // Tap the 3-dots button on the object tile
-      await tester.tap(find.byKey(const Key('btn_object_options_0')));
+      await tester.tap(find.byKey(AppKeys.fileOptions(0)));
       await tester.pumpAndSettleAsync();
 
-      expect(find.byKey(const Key('menu_item_download_file')), findsOneWidget);
-      expect(find.byKey(const Key('menu_item_preview_file')), findsOneWidget);
-      expect(find.byKey(const Key('menu_item_inspect_file')), findsOneWidget);
-      expect(find.byKey(const Key('menu_item_delete_file')), findsOneWidget);
+      expect(find.byKey(AppKeys.menuItemDownloadFile), findsOneWidget);
+      expect(find.byKey(AppKeys.menuItemPreviewFile), findsOneWidget);
+      expect(find.byKey(AppKeys.menuItemInspectFile), findsOneWidget);
+      expect(find.byKey(AppKeys.menuItemDeleteFile), findsOneWidget);
     });
 
     testWidgets('Gateway sync and delete failures surface accessible error banners and snackbars without removing local items', (tester) async {
@@ -583,52 +584,52 @@ void main() {
       for (int i = 0; i < 30; i++) {
         await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
         await tester.pump(const Duration(milliseconds: 50));
-        if (find.byKey(const Key('banner_gateway_sync_error')).evaluate().isNotEmpty) {
+        if (find.byKey(AppKeys.bannerGatewaySyncError).evaluate().isNotEmpty) {
           break;
         }
       }
 
       // 1. Initial gateway sync failure surfaces banner_gateway_sync_error while preserving local items
-      expect(find.byKey(const Key('banner_gateway_sync_error')), findsOneWidget);
-      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
-      expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
+      expect(find.byKey(AppKeys.bannerGatewaySyncError), findsOneWidget);
+      expect(find.byKey(AppKeys.folderTile(0)), findsOneWidget);
+      expect(find.byKey(AppKeys.fileTile(0)), findsOneWidget);
 
       // 2. Deleting a file when gateway is unreachable surfaces snackbar_file_delete_error and keeps tile_object_0
-      await tester.tap(find.byKey(const Key('tile_object_0')), buttons: kSecondaryMouseButton);
+      await tester.tap(find.byKey(AppKeys.fileTile(0)), buttons: kSecondaryMouseButton);
       await tester.pumpAndSettleAsync();
-      await tester.tap(find.byKey(const Key('menu_item_delete_file')));
+      await tester.tap(find.byKey(AppKeys.menuItemDeleteFile));
       await tester.pumpAndSettleAsync();
-      await tester.tap(find.byKey(const Key('btn_confirm_delete_file')));
+      await tester.tap(find.byKey(AppKeys.btnConfirmDeleteFile));
       for (int i = 0; i < 30; i++) {
         await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
         await tester.pump(const Duration(milliseconds: 50));
-        if (find.byKey(const Key('snackbar_file_delete_error')).evaluate().isNotEmpty) {
+        if (find.byKey(AppKeys.snackbarFileDeleteError).evaluate().isNotEmpty) {
           break;
         }
       }
 
-      expect(find.byKey(const Key('snackbar_file_delete_error')), findsOneWidget);
-      expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
+      expect(find.byKey(AppKeys.snackbarFileDeleteError), findsOneWidget);
+      expect(find.byKey(AppKeys.fileTile(0)), findsOneWidget);
       expect(session.listObjects().any((o) => o.key == 'keep_file.txt'), isTrue);
       ScaffoldMessenger.of(tester.element(find.byType(StorageExplorerView))).clearSnackBars();
       await tester.pumpAndSettleAsync();
 
       // 3. Deleting a folder when gateway is unreachable surfaces snackbar_folder_delete_error and keeps tile_folder_0
-      await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+      await tester.tap(find.byKey(AppKeys.folderTile(0)), buttons: kSecondaryMouseButton);
       await tester.pumpAndSettleAsync();
-      await tester.tap(find.byKey(const Key('menu_item_delete_folder')));
+      await tester.tap(find.byKey(AppKeys.menuItemDeleteFolder));
       await tester.pumpAndSettleAsync();
-      await tester.tap(find.byKey(const Key('btn_confirm_delete_folder')));
+      await tester.tap(find.byKey(AppKeys.btnConfirmDeleteFolder));
       for (int i = 0; i < 30; i++) {
         await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
         await tester.pump(const Duration(milliseconds: 50));
-        if (find.byKey(const Key('snackbar_folder_delete_error')).evaluate().isNotEmpty) {
+        if (find.byKey(AppKeys.snackbarFolderDeleteError).evaluate().isNotEmpty) {
           break;
         }
       }
 
-      expect(find.byKey(const Key('snackbar_folder_delete_error')), findsOneWidget);
-      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
+      expect(find.byKey(AppKeys.snackbarFolderDeleteError), findsOneWidget);
+      expect(find.byKey(AppKeys.folderTile(0)), findsOneWidget);
       expect(session.listObjects().any((o) => o.key == 'keep_folder/nested.txt'), isTrue);
     });
 
@@ -738,11 +739,11 @@ void main() {
         await tester.pumpAndSettleAsync();
 
         // Open delete confirmation dialog for tile_object_0 ('b_target.txt')
-        await tester.tap(find.byKey(const Key('tile_object_0')), buttons: kSecondaryMouseButton);
+        await tester.tap(find.byKey(AppKeys.fileTile(0)), buttons: kSecondaryMouseButton);
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(const Key('menu_item_delete_file')));
+        await tester.tap(find.byKey(AppKeys.menuItemDeleteFile));
         await tester.pumpAndSettleAsync();
-        expect(find.byKey(const Key('dialog_confirm_delete_file')), findsOneWidget);
+        expect(find.byKey(AppKeys.dialogConfirmDeleteFile), findsOneWidget);
 
         // Simulate a concurrent object page / upload arriving while the dialog is open,
         // shifting indices in session.objects before confirmation is clicked.
@@ -772,10 +773,10 @@ void main() {
         // Now session.objects order is: ['c_neighbor.txt', 'a_prepended.txt', 'b_target.txt']
         // (index 0 is now 'c_neighbor.txt' instead of 'b_target.txt'!).
 
-        await tester.tap(find.byKey(const Key('btn_confirm_delete_file')));
+        await tester.tap(find.byKey(AppKeys.btnConfirmDeleteFile));
         await tester.pumpAndSettleAsync();
 
-        expect(find.byKey(const Key('snackbar_file_deleted')), findsOneWidget);
+        expect(find.byKey(AppKeys.snackbarFileDeleted), findsOneWidget);
         final remainingKeys = session.listObjects().map((o) => o.key).toList();
         expect(remainingKeys, containsAll(['a_prepended.txt', 'c_neighbor.txt']));
         expect(remainingKeys, isNot(contains('b_target.txt')));
@@ -786,17 +787,17 @@ void main() {
         // Now open delete confirmation for tile_object_0 ('a_prepended.txt'), but remove
         // 'a_prepended.txt' from session before confirming. Confirming must surface
         // snackbar_file_delete_error and MUST NOT fall back to index 0 ('c_neighbor.txt').
-        await tester.tap(find.byKey(const Key('tile_object_0')), buttons: kSecondaryMouseButton);
+        await tester.tap(find.byKey(AppKeys.fileTile(0)), buttons: kSecondaryMouseButton);
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(const Key('menu_item_delete_file')));
+        await tester.tap(find.byKey(AppKeys.menuItemDeleteFile));
         await tester.pumpAndSettleAsync();
-        expect(find.byKey(const Key('dialog_confirm_delete_file')), findsOneWidget);
+        expect(find.byKey(AppKeys.dialogConfirmDeleteFile), findsOneWidget);
 
         session.removeLocalObjects(keys: const ['a_prepended.txt']);
-        await tester.tap(find.byKey(const Key('btn_confirm_delete_file')));
+        await tester.tap(find.byKey(AppKeys.btnConfirmDeleteFile));
         await tester.pumpAndSettleAsync();
 
-        expect(find.byKey(const Key('snackbar_file_delete_error')), findsOneWidget);
+        expect(find.byKey(AppKeys.snackbarFileDeleteError), findsOneWidget);
         expect(session.listObjects().map((o) => o.key).toList(), equals(['c_neighbor.txt']));
       },
     );
@@ -938,9 +939,9 @@ void main() {
 
         // 1. Download remote_pkg/ via context menu; _downloadFolder must query the remote
         // prefix and download both unpaged files to disk.
-        await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+        await tester.tap(find.byKey(AppKeys.folderTile(0)), buttons: kSecondaryMouseButton);
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(const Key('menu_item_download_folder')));
+        await tester.tap(find.byKey(AppKeys.menuItemDownloadFolder));
         await tester.pumpAndSettleAsync();
 
         final downloadedA = File('${tempDestDir.path}/remote_pkg/unpaged_a.txt');
@@ -1026,21 +1027,21 @@ void main() {
         await tester.pumpAndSettleAsync();
 
         // Navigate into team_a/ and start downloading team_a/reports/
-        await tester.tap(find.byKey(const Key('tile_folder_0')));
+        await tester.tap(find.byKey(AppKeys.folderTile(0)));
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+        await tester.tap(find.byKey(AppKeys.folderTile(0)), buttons: kSecondaryMouseButton);
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(const Key('menu_item_download_folder')));
+        await tester.tap(find.byKey(AppKeys.menuItemDownloadFolder));
         await tester.pumpAndSettleAsync();
 
         // Navigate up, into team_b/, and download team_b/reports/ into the same tempDestDir
-        await tester.tap(find.byKey(const Key('btn_navigate_up')));
+        await tester.tap(find.byKey(AppKeys.btnNavigateUp));
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(const Key('tile_folder_1')));
+        await tester.tap(find.byKey(AppKeys.folderTile(1)));
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+        await tester.tap(find.byKey(AppKeys.folderTile(0)), buttons: kSecondaryMouseButton);
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(const Key('menu_item_download_folder')));
+        await tester.tap(find.byKey(AppKeys.menuItemDownloadFolder));
         await tester.pumpAndSettleAsync();
 
         final fileA = File('${tempDestDir.path}/reports/summary.txt');
@@ -1092,25 +1093,25 @@ void main() {
         await tester.pumpAndSettleAsync();
 
         // 1. Trigger Download Folder and choose Cancel in the overwrite confirmation dialog
-        await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+        await tester.tap(find.byKey(AppKeys.folderTile(0)), buttons: kSecondaryMouseButton);
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(const Key('menu_item_download_folder')));
+        await tester.tap(find.byKey(AppKeys.menuItemDownloadFolder));
         await tester.pumpAndSettleAsync();
 
-        expect(find.byKey(const Key('dialog_confirm_overwrite')), findsOneWidget);
-        await tester.tap(find.byKey(const Key('btn_overwrite_cancel')));
+        expect(find.byKey(AppKeys.dialogConfirmOverwrite), findsOneWidget);
+        await tester.tap(find.byKey(AppKeys.btnOverwriteCancel));
         await tester.pumpAndSettleAsync();
 
         expect(existingFile.readAsStringSync(), equals('Local Unsaved Edits v1'));
 
         // 2. Trigger Download Folder again and choose Overwrite in the confirmation dialog
-        await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+        await tester.tap(find.byKey(AppKeys.folderTile(0)), buttons: kSecondaryMouseButton);
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(const Key('menu_item_download_folder')));
+        await tester.tap(find.byKey(AppKeys.menuItemDownloadFolder));
         await tester.pumpAndSettleAsync();
 
-        expect(find.byKey(const Key('dialog_confirm_overwrite')), findsOneWidget);
-        await tester.tap(find.byKey(const Key('btn_overwrite_confirm')));
+        expect(find.byKey(AppKeys.dialogConfirmOverwrite), findsOneWidget);
+        await tester.tap(find.byKey(AppKeys.btnOverwriteConfirm));
         await tester.pumpAndSettleAsync();
 
         expect(existingFile.readAsStringSync(), equals('Remote S3 Content v2'));
@@ -1145,9 +1146,9 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
-        await tester.tap(find.byKey(const Key('fab_upload')));
+        await tester.tap(find.byKey(AppKeys.fabUpload));
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(const Key('btn_pick_folder')));
+        await tester.tap(find.byKey(AppKeys.btnPickFolder));
         await tester.pumpAndSettleAsync();
 
         expect(find.textContaining('Uploaded folder "empty_project"'), findsOneWidget);

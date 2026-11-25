@@ -16,6 +16,7 @@ import 'package:s3nomi_app/src/views/secure_code_view.dart';
 import 'package:s3nomi_app/src/views/settings_view.dart';
 import 'test_helpers/mock_s3_server.dart';
 import 'test_helpers/test_rust_lib.dart';
+import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 void main() {
   late MockS3Server mockServer;
@@ -93,16 +94,16 @@ void main() {
 
       // After upload settles, all 4 files are uploaded
       // Verify success snackbar appears
-      expect(find.byKey(const Key('snackbar_drop_success')), findsOneWidget);
+      expect(find.byKey(AppKeys.snackbarDropSuccess), findsOneWidget);
 
       // All uploading tiles should be gone
-      expect(find.byKey(const Key('tile_uploading_folder_my_pkg/')), findsNothing);
+      expect(find.byKey(AppKeys.uploadingFolderTile('my_pkg/')), findsNothing);
 
       // my_pkg/ folder is now a confirmed regular folder tile at root
-      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
+      expect(find.byKey(AppKeys.folderTile(0)), findsOneWidget);
 
       // Tap on my_pkg/ folder to navigate inside
-      await tester.tap(find.byKey(const Key('tile_folder_0')));
+      await tester.tap(find.byKey(AppKeys.folderTile(0)));
       await tester.pumpAndSettle();
 
       // Inside my_pkg/:
@@ -138,19 +139,19 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       // Open new folder dialog
-      await tester.tap(find.byKey(const Key('btn_new_folder')));
+      await tester.tap(find.byKey(AppKeys.btnNewFolder));
       await tester.pumpAndSettle();
 
       // Enter folder name and confirm
-      await tester.enterText(find.byKey(const Key('input_new_folder_name')), 'async_workspace');
-      await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+      await tester.enterText(find.byKey(AppKeys.inputNewFolderName), 'async_workspace');
+      await tester.tap(find.byKey(AppKeys.btnConfirmCreateFolder));
 
       // Pump 100ms: uploading tile is visible with PulsingProgressBar
       await tester.pump(const Duration(milliseconds: 100));
 
-      final uploadingTileFinder = find.byKey(const Key('tile_uploading_folder_async_workspace/'));
+      final uploadingTileFinder = find.byKey(AppKeys.uploadingFolderTile('async_workspace/'));
       expect(uploadingTileFinder, findsOneWidget);
-      expect(find.byKey(const Key('progress_sync_upload')), findsOneWidget);
+      expect(find.byKey(AppKeys.progressSyncUpload), findsOneWidget);
 
       // Tap on the uploading folder tile to navigate into it while syncing
       await tester.tap(uploadingTileFinder);
@@ -365,7 +366,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 200));
         await tester.pumpAndSettleAsync();
 
-        expect(find.byKey(const Key('snackbar_drop_success')), findsOneWidget);
+        expect(find.byKey(AppKeys.snackbarDropSuccess), findsOneWidget);
       },
     );
 
@@ -684,7 +685,7 @@ void main() {
 
         // Add 3 extra split panes so totalPanes == 4
         for (int i = 0; i < 3; i++) {
-          await tester.tap(find.byKey(const Key('btn_drm_split_add')));
+          await tester.tap(find.byKey(AppKeys.btnDrmSplitAdd));
           await tester.pump();
           await tester.runAsync(() async {
             await Future<void>.delayed(const Duration(milliseconds: 200));
@@ -692,21 +693,21 @@ void main() {
           await tester.pumpAndSettleAsync();
         }
         expect(find.text('4x'), findsOneWidget);
-        expect(find.byKey(const Key('drm_dumb_canvas_3')), findsOneWidget);
+        expect(find.byKey(AppKeys.drmPaneDumbCanvas(3)), findsOneWidget);
 
         // Focus Pane 1 first with Ctrl+1, then focus Pane 4 with Ctrl+4
         await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
         await tester.sendKeyDownEvent(LogicalKeyboardKey.digit1);
         await tester.sendKeyUpEvent(LogicalKeyboardKey.digit1);
         await tester.pump();
-        expect(find.byKey(const Key('drm_security_bar_active_pane_line')), findsNothing);
+        expect(find.byKey(AppKeys.drmSecurityBarActivePaneLine), findsNothing);
 
         await tester.sendKeyDownEvent(LogicalKeyboardKey.digit4);
         await tester.sendKeyUpEvent(LogicalKeyboardKey.digit4);
         await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
         await tester.pump();
 
-        expect(find.byKey(const Key('drm_security_bar_active_pane_line')), findsOneWidget);
+        expect(find.byKey(AppKeys.drmSecurityBarActivePaneLine), findsOneWidget);
         expect(find.textContaining('Split #4: L1/'), findsOneWidget);
 
         // Switching to a fresh sessionB clears extra split panes, and switching back to session restores them
@@ -728,7 +729,7 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 200));
         });
         await tester.pumpAndSettleAsync();
-        expect(find.byKey(const Key('drm_dumb_canvas_3')), findsNothing);
+        expect(find.byKey(AppKeys.drmPaneDumbCanvas(3)), findsNothing);
 
         await tester.pumpWidget(
           MaterialApp(
@@ -743,7 +744,7 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 200));
         });
         await tester.pumpAndSettleAsync();
-        expect(find.byKey(const Key('drm_dumb_canvas_3')), findsOneWidget);
+        expect(find.byKey(AppKeys.drmPaneDumbCanvas(3)), findsOneWidget);
 
         // Verify UploadingFolderTile preserves non-English error status and custom completion status
         final jaErrItem = UploadingFolderItem(
@@ -965,9 +966,9 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
-        await tester.tap(find.byKey(const Key('fab_upload')));
+        await tester.tap(find.byKey(AppKeys.fabUpload));
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(const Key('btn_pick_folder')));
+        await tester.tap(find.byKey(AppKeys.btnPickFolder));
         for (var i = 0; i < 40 && !runnerReached.isCompleted; i++) {
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 50)),
@@ -982,7 +983,7 @@ void main() {
 
         uploadCompleter.complete();
         await tester.pumpAndSettleAsync();
-        expect(find.byKey(const Key('snackbar_folder_upload_partial')), findsOneWidget);
+        expect(find.byKey(AppKeys.snackbarFolderUploadPartial), findsOneWidget);
 
         // 4. Section 26.13: CupertinoShell root-navigator dialog can show invalid folder SnackBar
         final cupertinoSession = S3NomiSession(
@@ -999,16 +1000,16 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
-        await tester.tap(find.byKey(const Key('nav_explorer')));
+        await tester.tap(find.byKey(AppKeys.navExplorer));
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(const Key('btn_new_folder')));
+        await tester.tap(find.byKey(AppKeys.btnNewFolder));
         await tester.pumpAndSettleAsync();
 
-        await tester.enterText(find.byKey(const Key('input_new_folder_name')), '../bad');
-        await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+        await tester.enterText(find.byKey(AppKeys.inputNewFolderName), '../bad');
+        await tester.tap(find.byKey(AppKeys.btnConfirmCreateFolder));
         await tester.pump();
-        expect(find.byKey(const Key('snackbar_invalid_folder_name')), findsOneWidget);
-        await tester.tap(find.byKey(const Key('btn_cancel_new_folder')));
+        expect(find.byKey(AppKeys.snackbarInvalidFolderName), findsOneWidget);
+        await tester.tap(find.byKey(AppKeys.btnCancelNewFolder));
         await tester.pumpAndSettleAsync();
 
         // 5. Section 26.15: ConnectionView & SettingsView sync state on session swap + whitespace passphrase feedback

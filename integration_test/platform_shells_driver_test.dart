@@ -7,6 +7,7 @@ import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
 import 'package:s3nomi_app/src/views/secure_code_view.dart';
 import 'test_helpers/s3nomi_fixture.dart';
+import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -29,7 +30,7 @@ void main() {
   });
 
   void dismissSnackBars(WidgetTester tester) {
-    final explorer = find.byKey(const Key('view_bucket_explorer'));
+    final explorer = find.byKey(AppKeys.viewBucketExplorer);
     if (explorer.evaluate().isNotEmpty) {
       ScaffoldMessenger.maybeOf(tester.element(explorer))?.clearSnackBars();
     }
@@ -48,32 +49,32 @@ void main() {
       // =======================================================================
       // PHASE 1: MaterialShell UI Branches
       // =======================================================================
-      expect(find.byKey(const ValueKey('material_shell')), findsOneWidget);
-      expect(find.byKey(const Key('view_connection')), findsOneWidget);
+      expect(find.byKey(AppKeys.materialShell), findsOneWidget);
+      expect(find.byKey(AppKeys.viewConnection), findsOneWidget);
       expect(
-        find.byKey(const Key('btn_start_local_server')),
+        find.byKey(AppKeys.btnStartLocalServer),
         ConnectionView.isDevLocalServerLauncherEnabledForCurrentPlatform()
             ? findsOneWidget
             : findsNothing,
       );
 
       // 1. Connection View: Enter credentials and connect
-      await tester.enterText(find.byKey(const Key('input_endpoint')), fixture.credentials.endpoint);
-      await tester.enterText(find.byKey(const Key('input_tenant')), fixture.credentials.tenant);
-      await tester.enterText(find.byKey(const Key('input_bucket')), fixture.credentials.bucket);
-      await tester.enterText(find.byKey(const Key('input_access_key')), fixture.credentials.accessKey);
-      await tester.enterText(find.byKey(const Key('input_secret_key')), fixture.credentials.secretKey);
-      await tester.enterText(find.byKey(const Key('input_passphrase')), 'TestPassphrase!2026');
+      await tester.enterText(find.byKey(AppKeys.inputEndpoint), fixture.credentials.endpoint);
+      await tester.enterText(find.byKey(AppKeys.inputTenant), fixture.credentials.tenant);
+      await tester.enterText(find.byKey(AppKeys.inputBucket), fixture.credentials.bucket);
+      await tester.enterText(find.byKey(AppKeys.inputAccessKey), fixture.credentials.accessKey);
+      await tester.enterText(find.byKey(AppKeys.inputSecretKey), fixture.credentials.secretKey);
+      await tester.enterText(find.byKey(AppKeys.inputPassphrase), 'TestPassphrase!2026');
       await tester.pumpAndSettle();
 
-      final connectBtn = find.byKey(const Key('btn_connect'));
+      final connectBtn = find.byKey(AppKeys.btnConnect);
       await tester.ensureVisible(connectBtn);
       await tester.tap(connectBtn);
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
-      if (find.byKey(const Key('input_confirm_passphrase')).evaluate().isNotEmpty) {
+      if (find.byKey(AppKeys.inputConfirmPassphrase).evaluate().isNotEmpty) {
         await tester.enterText(
-          find.byKey(const Key('input_confirm_passphrase')),
+          find.byKey(AppKeys.inputConfirmPassphrase),
           'TestPassphrase!2026',
         );
         await tester.ensureVisible(connectBtn);
@@ -82,11 +83,11 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
+      expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
 
       // 2. Material Toolbar: Fast mode toggle & Refresh
       expect(session.isFastMode(), isTrue);
-      final fastModeBtn = find.byKey(const Key('btn_toggle_fast_mode'));
+      final fastModeBtn = find.byKey(AppKeys.btnToggleFastMode);
       await tester.ensureVisible(fastModeBtn);
       await tester.tap(fastModeBtn);
       await tester.pumpAndSettle();
@@ -96,187 +97,187 @@ void main() {
       await tester.pumpAndSettle();
       expect(session.isFastMode(), isTrue);
 
-      final refreshBtn = find.byKey(const Key('btn_refresh_objects'));
+      final refreshBtn = find.byKey(AppKeys.btnRefreshObjects);
       await tester.ensureVisible(refreshBtn);
       await tester.tap(refreshBtn);
       await tester.pumpAndSettle();
 
       // 3. Upload an object via custom payload studio
-      final uploadFab = find.byKey(const Key('fab_upload'));
+      final uploadFab = find.byKey(AppKeys.fabUpload);
       await tester.ensureVisible(uploadFab);
       await tester.tap(uploadFab);
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
-      final customPayloadOption = find.byKey(const Key('btn_open_custom_payload'));
+      final customPayloadOption = find.byKey(AppKeys.btnOpenCustomPayload);
       if (customPayloadOption.evaluate().isNotEmpty) {
         await tester.tap(customPayloadOption);
         await tester.pump(const Duration(milliseconds: 300));
         await tester.pumpAndSettle();
       }
 
-      expect(find.byKey(const Key('dialog_upload')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('btn_slice_chunk')));
+      expect(find.byKey(AppKeys.dialogUpload), findsOneWidget);
+      await tester.tap(find.byKey(AppKeys.btnSliceChunk));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('btn_encrypt')));
+      await tester.tap(find.byKey(AppKeys.btnEncrypt));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('btn_submit_upload')));
+      await tester.tap(find.byKey(AppKeys.btnSubmitUpload));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
+      expect(find.byKey(AppKeys.fileTile(0)), findsOneWidget);
 
       // 4. Material File Deletion Dialog: Test CANCEL
-      final fileOptionsBtn = find.byKey(const Key('btn_object_options_0'));
+      final fileOptionsBtn = find.byKey(AppKeys.fileOptions(0));
       await tester.ensureVisible(fileOptionsBtn);
       await tester.tap(fileOptionsBtn);
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('menu_item_delete_file')));
+      await tester.tap(find.byKey(AppKeys.menuItemDeleteFile));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('dialog_confirm_delete_file')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('btn_cancel_delete_file')));
+      expect(find.byKey(AppKeys.dialogConfirmDeleteFile), findsOneWidget);
+      await tester.tap(find.byKey(AppKeys.btnCancelDeleteFile));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
+      expect(find.byKey(AppKeys.fileTile(0)), findsOneWidget);
 
       // 5. Material Durability Inspector
       await tester.tap(fileOptionsBtn);
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('menu_item_inspect_file')));
+      await tester.tap(find.byKey(AppKeys.menuItemInspectFile));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('view_durability_inspector')), findsOneWidget);
-      expect(find.byKey(const Key('text_coord_datamap')), findsOneWidget);
-      expect(find.byKey(const Key('text_coord_offset')), findsOneWidget);
-      expect(find.byKey(const Key('text_coord_length')), findsOneWidget);
+      expect(find.byKey(AppKeys.viewDurabilityInspector), findsOneWidget);
+      expect(find.byKey(AppKeys.textCoordDatamap), findsOneWidget);
+      expect(find.byKey(AppKeys.textCoordOffset), findsOneWidget);
+      expect(find.byKey(AppKeys.textCoordLength), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('btn_back_durability')));
+      await tester.tap(find.byKey(AppKeys.btnBackDurability));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
+      expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
 
       // 6. Material Secure Code View (DRM) — S3 Object Preview
       await tester.tap(fileOptionsBtn);
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('menu_item_preview_file')));
+      await tester.tap(find.byKey(AppKeys.menuItemPreviewFile));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('btn_drm_back')), findsOneWidget);
-      expect(find.byKey(const Key('vault_file_dropdown')), findsNothing);
-      expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
+      expect(find.byKey(AppKeys.btnDrmBack), findsOneWidget);
+      expect(find.byKey(AppKeys.vaultFileDropdown), findsNothing);
+      expect(find.byKey(AppKeys.drmDumbCanvas), findsOneWidget);
       expect(find.textContaining('DRM Secure Preview:'), findsOneWidget);
-      await tester.tap(find.byKey(const Key('btn_drm_back')));
+      await tester.tap(find.byKey(AppKeys.btnDrmBack));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
+      expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
 
       // 7. Material New Folder Dialog: Create folder 'material_docs'
-      final newFolderBtn = find.byKey(const Key('btn_new_folder'));
+      final newFolderBtn = find.byKey(AppKeys.btnNewFolder);
       await tester.ensureVisible(newFolderBtn);
       await tester.tap(newFolderBtn);
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('input_new_folder_name')), findsOneWidget);
-      await tester.enterText(find.byKey(const Key('input_new_folder_name')), 'material_docs');
+      expect(find.byKey(AppKeys.inputNewFolderName), findsOneWidget);
+      await tester.enterText(find.byKey(AppKeys.inputNewFolderName), 'material_docs');
       await tester.pumpAndSettle();
 
-      final confirmCreateFolderBtn = find.byKey(const Key('btn_confirm_create_folder'));
+      final confirmCreateFolderBtn = find.byKey(AppKeys.btnConfirmCreateFolder);
       await tester.tap(confirmCreateFolderBtn);
 
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
+      expect(find.byKey(AppKeys.folderTile(0)), findsOneWidget);
 
       // 8. Material Folder Traversal: Navigate into folder and back up
-      await tester.tap(find.byKey(const Key('tile_folder_0')));
+      await tester.tap(find.byKey(AppKeys.folderTile(0)));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('crumb_material_docs')), findsOneWidget);
-      final upNavBtn = find.byKey(const Key('btn_navigate_up'));
+      expect(find.byKey(AppKeys.breadcrumbSegment('material_docs')), findsOneWidget);
+      final upNavBtn = find.byKey(AppKeys.btnNavigateUp);
       expect(upNavBtn, findsOneWidget);
 
       await tester.tap(upNavBtn);
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('crumb_root')), findsOneWidget);
+      expect(find.byKey(AppKeys.crumbRoot), findsOneWidget);
 
       // 9. Material Folder Deletion Dialog: Test CANCEL then CONFIRM
-      final folderOptionsBtn = find.byKey(const Key('btn_folder_options_0'));
+      final folderOptionsBtn = find.byKey(AppKeys.folderOptions(0));
       await tester.ensureVisible(folderOptionsBtn);
       await tester.tap(folderOptionsBtn);
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('menu_item_delete_folder')));
+      await tester.tap(find.byKey(AppKeys.menuItemDeleteFolder));
       await tester.pumpAndSettle();
 
       // Confirm dialog appears
-      expect(find.byKey(const Key('dialog_confirm_delete_folder')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('btn_cancel_delete_folder')));
+      expect(find.byKey(AppKeys.dialogConfirmDeleteFolder), findsOneWidget);
+      await tester.tap(find.byKey(AppKeys.btnCancelDeleteFolder));
       await tester.pumpAndSettle();
 
       // Folder still exists
-      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
+      expect(find.byKey(AppKeys.folderTile(0)), findsOneWidget);
 
       // Delete folder for real
       await tester.tap(folderOptionsBtn);
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('menu_item_delete_folder')));
+      await tester.tap(find.byKey(AppKeys.menuItemDeleteFolder));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('btn_confirm_delete_folder')));
+      await tester.tap(find.byKey(AppKeys.btnConfirmDeleteFolder));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('tile_folder_0')), findsNothing);
-      expect(find.byKey(const Key('snackbar_folder_deleted')), findsOneWidget);
+      expect(find.byKey(AppKeys.folderTile(0)), findsNothing);
+      expect(find.byKey(AppKeys.snackbarFolderDeleted), findsOneWidget);
       dismissSnackBars(tester);
       await tester.pumpAndSettle();
 
       // 10. Material Navigation Rail (Code Vault file switching & viewport scrolling)
-      await tester.tap(find.byKey(const Key('nav_code_vault')));
+      await tester.tap(find.byKey(AppKeys.navCodeVault));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
       expect(find.byType(SecureCodeView), findsOneWidget);
-      expect(find.byKey(const Key('vault_file_dropdown')), findsOneWidget);
-      expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
+      expect(find.byKey(AppKeys.vaultFileDropdown), findsOneWidget);
+      expect(find.byKey(AppKeys.drmDumbCanvas), findsOneWidget);
 
-      await tester.drag(find.byKey(const Key('drm_dumb_canvas')), const Offset(0, -120));
+      await tester.drag(find.byKey(AppKeys.drmDumbCanvas), const Offset(0, -120));
       await tester.pump(const Duration(milliseconds: 200));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('vault_file_dropdown')));
+      await tester.tap(find.byKey(AppKeys.vaultFileDropdown));
       await tester.pumpAndSettle();
       await tester.tap(find.text('src/main.rs').last);
       await tester.pump(const Duration(milliseconds: 250));
       await tester.pumpAndSettle();
       expect(
-        tester.widget<DropdownButton<String>>(find.byKey(const Key('vault_file_dropdown'))).value,
+        tester.widget<DropdownButton<String>>(find.byKey(AppKeys.vaultFileDropdown)).value,
         equals('src/main.rs'),
       );
 
-      await tester.tap(find.byKey(const Key('nav_connection')));
+      await tester.tap(find.byKey(AppKeys.navConnection));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('view_connection')), findsOneWidget);
+      expect(find.byKey(AppKeys.viewConnection), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('nav_explorer')));
+      await tester.tap(find.byKey(AppKeys.navExplorer));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
+      expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
 
       // 11. Material Settings View & Storage Quota
-      await tester.tap(find.byKey(const Key('open_settings_button')));
+      await tester.tap(find.byKey(AppKeys.openSettingsButton));
       await tester.pumpAndSettle();
       expect(find.text('Settings & Appearance'), findsOneWidget);
-      expect(find.byKey(const Key('card_storage_quota')), findsOneWidget);
-      expect(find.byKey(const Key('text_quota_stats')), findsOneWidget);
+      expect(find.byKey(AppKeys.cardStorageQuota), findsOneWidget);
+      expect(find.byKey(AppKeys.textQuotaStats), findsOneWidget);
 
       // Switch to Cupertino Shell
-      final cupertinoOption = find.byKey(const Key('design_system_cupertino'));
+      final cupertinoOption = find.byKey(AppKeys.designSystemCupertino);
       await tester.ensureVisible(cupertinoOption);
       await tester.tap(cupertinoOption);
       await tester.pumpAndSettle();
@@ -285,16 +286,16 @@ void main() {
       // PHASE 2: CupertinoShell UI Branches
       // =======================================================================
       expect(session.getDesignSystem(), equals(AppDesignSystem.cupertino));
-      expect(find.byKey(const ValueKey('cupertino_shell')), findsOneWidget);
+      expect(find.byKey(AppKeys.cupertinoShell), findsOneWidget);
 
       // Navigate to storage explorer in Cupertino
-      await tester.tap(find.byKey(const Key('nav_explorer')));
+      await tester.tap(find.byKey(AppKeys.navExplorer));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
+      expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
 
       // 1. Cupertino Toolbar: Fast mode toggle & Refresh
       expect(session.isFastMode(), isTrue);
-      final cupertinoFastModeBtn = find.byKey(const Key('btn_toggle_fast_mode'));
+      final cupertinoFastModeBtn = find.byKey(AppKeys.btnToggleFastMode);
       await tester.ensureVisible(cupertinoFastModeBtn);
       await tester.tap(cupertinoFastModeBtn);
       await tester.pumpAndSettle();
@@ -304,135 +305,135 @@ void main() {
       await tester.pumpAndSettle();
       expect(session.isFastMode(), isTrue);
 
-      final cupertinoRefreshBtn = find.byKey(const Key('btn_refresh_objects'));
+      final cupertinoRefreshBtn = find.byKey(AppKeys.btnRefreshObjects);
       await tester.ensureVisible(cupertinoRefreshBtn);
       await tester.tap(cupertinoRefreshBtn);
       await tester.pumpAndSettle();
 
       // 2. Cupertino New Folder Dialog: Create folder 'cupertino_docs'
-      final cupertinoNewFolderBtn = find.byKey(const Key('btn_new_folder'));
+      final cupertinoNewFolderBtn = find.byKey(AppKeys.btnNewFolder);
       await tester.ensureVisible(cupertinoNewFolderBtn);
       await tester.tap(cupertinoNewFolderBtn);
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('input_new_folder_name')), findsOneWidget);
-      await tester.enterText(find.byKey(const Key('input_new_folder_name')), 'cupertino_docs');
+      expect(find.byKey(AppKeys.inputNewFolderName), findsOneWidget);
+      await tester.enterText(find.byKey(AppKeys.inputNewFolderName), 'cupertino_docs');
       await tester.pumpAndSettle();
 
-      final cupertinoConfirmCreate = find.byKey(const Key('btn_confirm_create_folder'));
+      final cupertinoConfirmCreate = find.byKey(AppKeys.btnConfirmCreateFolder);
       await tester.tap(cupertinoConfirmCreate);
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
+      expect(find.byKey(AppKeys.folderTile(0)), findsOneWidget);
 
       // 3. Cupertino Folder Traversal: Navigate into folder and back up
-      await tester.tap(find.byKey(const Key('tile_folder_0')));
+      await tester.tap(find.byKey(AppKeys.folderTile(0)));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('crumb_cupertino_docs')), findsOneWidget);
-      final cupertinoUpBtn = find.byKey(const Key('btn_navigate_up'));
+      expect(find.byKey(AppKeys.breadcrumbSegment('cupertino_docs')), findsOneWidget);
+      final cupertinoUpBtn = find.byKey(AppKeys.btnNavigateUp);
       expect(cupertinoUpBtn, findsOneWidget);
 
       await tester.tap(cupertinoUpBtn);
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('crumb_root')), findsOneWidget);
+      expect(find.byKey(AppKeys.crumbRoot), findsOneWidget);
 
       // 4. Cupertino Folder Deletion Dialog: Test CANCEL then CONFIRM
-      final cupertinoFolderOptions = find.byKey(const Key('btn_folder_options_0'));
+      final cupertinoFolderOptions = find.byKey(AppKeys.folderOptions(0));
       await tester.ensureVisible(cupertinoFolderOptions);
       await tester.tap(cupertinoFolderOptions);
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('menu_item_delete_folder')));
+      await tester.tap(find.byKey(AppKeys.menuItemDeleteFolder));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('dialog_confirm_delete_folder')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('btn_cancel_delete_folder')));
+      expect(find.byKey(AppKeys.dialogConfirmDeleteFolder), findsOneWidget);
+      await tester.tap(find.byKey(AppKeys.btnCancelDeleteFolder));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
+      expect(find.byKey(AppKeys.folderTile(0)), findsOneWidget);
 
       // Delete folder
       await tester.tap(cupertinoFolderOptions);
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('menu_item_delete_folder')));
+      await tester.tap(find.byKey(AppKeys.menuItemDeleteFolder));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('btn_confirm_delete_folder')));
+      await tester.tap(find.byKey(AppKeys.btnConfirmDeleteFolder));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('tile_folder_0')), findsNothing);
+      expect(find.byKey(AppKeys.folderTile(0)), findsNothing);
       dismissSnackBars(tester);
       await tester.pumpAndSettle();
 
       // 5. Cupertino File Deletion Dialog: Test CANCEL
-      final cupertinoFileOptions = find.byKey(const Key('btn_object_options_0'));
+      final cupertinoFileOptions = find.byKey(AppKeys.fileOptions(0));
       await tester.ensureVisible(cupertinoFileOptions);
       await tester.tap(cupertinoFileOptions);
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('menu_item_delete_file')));
+      await tester.tap(find.byKey(AppKeys.menuItemDeleteFile));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('dialog_confirm_delete_file')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('btn_cancel_delete_file')));
+      expect(find.byKey(AppKeys.dialogConfirmDeleteFile), findsOneWidget);
+      await tester.tap(find.byKey(AppKeys.btnCancelDeleteFile));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
+      expect(find.byKey(AppKeys.fileTile(0)), findsOneWidget);
 
       // 6. Cupertino Durability Inspector
       await tester.tap(cupertinoFileOptions);
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('menu_item_inspect_file')));
+      await tester.tap(find.byKey(AppKeys.menuItemInspectFile));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('view_durability_inspector')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('btn_back_durability')));
+      expect(find.byKey(AppKeys.viewDurabilityInspector), findsOneWidget);
+      await tester.tap(find.byKey(AppKeys.btnBackDurability));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
+      expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
 
       // 7. Cupertino Secure Code View (DRM) — S3 Object Preview
       await tester.tap(cupertinoFileOptions);
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('menu_item_preview_file')));
+      await tester.tap(find.byKey(AppKeys.menuItemPreviewFile));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('btn_drm_back')), findsOneWidget);
-      expect(find.byKey(const Key('vault_file_dropdown')), findsNothing);
-      expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('btn_drm_back')));
+      expect(find.byKey(AppKeys.btnDrmBack), findsOneWidget);
+      expect(find.byKey(AppKeys.vaultFileDropdown), findsNothing);
+      expect(find.byKey(AppKeys.drmDumbCanvas), findsOneWidget);
+      await tester.tap(find.byKey(AppKeys.btnDrmBack));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
+      expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
 
       // 8. Cupertino Navigation Sidebar
-      await tester.tap(find.byKey(const Key('nav_code_vault')));
+      await tester.tap(find.byKey(AppKeys.navCodeVault));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
       expect(find.byType(SecureCodeView), findsOneWidget);
-      expect(find.byKey(const Key('vault_file_dropdown')), findsOneWidget);
+      expect(find.byKey(AppKeys.vaultFileDropdown), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('nav_connection')));
+      await tester.tap(find.byKey(AppKeys.navConnection));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('view_connection')), findsOneWidget);
+      expect(find.byKey(AppKeys.viewConnection), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('nav_explorer')));
+      await tester.tap(find.byKey(AppKeys.navExplorer));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
+      expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
 
       // 9. Cupertino Settings View & Storage Quota
-      final cupertinoSettingsBtn = find.byKey(const Key('open_settings_button'));
+      final cupertinoSettingsBtn = find.byKey(AppKeys.openSettingsButton);
       await tester.ensureVisible(cupertinoSettingsBtn);
       await tester.tap(cupertinoSettingsBtn);
       await tester.pumpAndSettle();
       expect(find.text('Settings & Appearance'), findsOneWidget);
-      expect(find.byKey(const Key('card_storage_quota')), findsOneWidget);
+      expect(find.byKey(AppKeys.cardStorageQuota), findsOneWidget);
 
       // Switch to Fluent Shell
-      final fluentOption = find.byKey(const Key('design_system_fluent'));
+      final fluentOption = find.byKey(AppKeys.designSystemFluent);
       await tester.ensureVisible(fluentOption);
       await tester.tap(fluentOption);
       await tester.pumpAndSettle();
@@ -441,16 +442,16 @@ void main() {
       // PHASE 3: FluentShell UI Branches
       // =======================================================================
       expect(session.getDesignSystem(), equals(AppDesignSystem.fluent));
-      expect(find.byKey(const ValueKey('fluent_shell')), findsOneWidget);
+      expect(find.byKey(AppKeys.fluentShell), findsOneWidget);
 
       // Navigate to storage explorer in Fluent
-      await tester.tap(find.byKey(const Key('nav_explorer')));
+      await tester.tap(find.byKey(AppKeys.navExplorer));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
+      expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
 
       // 1. Fluent Toolbar: Fast mode toggle & Refresh
       expect(session.isFastMode(), isTrue);
-      final fluentFastModeBtn = find.byKey(const Key('btn_toggle_fast_mode'));
+      final fluentFastModeBtn = find.byKey(AppKeys.btnToggleFastMode);
       await tester.ensureVisible(fluentFastModeBtn);
       await tester.tap(fluentFastModeBtn);
       await tester.pumpAndSettle();
@@ -460,138 +461,138 @@ void main() {
       await tester.pumpAndSettle();
       expect(session.isFastMode(), isTrue);
 
-      final fluentRefreshBtn = find.byKey(const Key('btn_refresh_objects'));
+      final fluentRefreshBtn = find.byKey(AppKeys.btnRefreshObjects);
       await tester.ensureVisible(fluentRefreshBtn);
       await tester.tap(fluentRefreshBtn);
       await tester.pumpAndSettle();
 
       // 2. Fluent New Folder Dialog: Create folder 'fluent_docs'
-      final fluentNewFolderBtn = find.byKey(const Key('btn_new_folder'));
+      final fluentNewFolderBtn = find.byKey(AppKeys.btnNewFolder);
       await tester.ensureVisible(fluentNewFolderBtn);
       await tester.tap(fluentNewFolderBtn);
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('input_new_folder_name')), findsOneWidget);
-      await tester.enterText(find.byKey(const Key('input_new_folder_name')), 'fluent_docs');
+      expect(find.byKey(AppKeys.inputNewFolderName), findsOneWidget);
+      await tester.enterText(find.byKey(AppKeys.inputNewFolderName), 'fluent_docs');
       await tester.pumpAndSettle();
 
-      final fluentConfirmCreate = find.byKey(const Key('btn_confirm_create_folder'));
+      final fluentConfirmCreate = find.byKey(AppKeys.btnConfirmCreateFolder);
       await tester.tap(fluentConfirmCreate);
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
+      expect(find.byKey(AppKeys.folderTile(0)), findsOneWidget);
 
       // 3. Fluent Folder Traversal: Navigate into folder and back up
-      await tester.tap(find.byKey(const Key('tile_folder_0')));
+      await tester.tap(find.byKey(AppKeys.folderTile(0)));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('crumb_fluent_docs')), findsOneWidget);
-      final fluentUpBtn = find.byKey(const Key('btn_navigate_up'));
+      expect(find.byKey(AppKeys.breadcrumbSegment('fluent_docs')), findsOneWidget);
+      final fluentUpBtn = find.byKey(AppKeys.btnNavigateUp);
       expect(fluentUpBtn, findsOneWidget);
 
       await tester.tap(fluentUpBtn);
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('crumb_root')), findsOneWidget);
+      expect(find.byKey(AppKeys.crumbRoot), findsOneWidget);
 
       // 4. Fluent Folder Deletion Dialog: Test CANCEL then CONFIRM
-      final fluentFolderOptions = find.byKey(const Key('btn_folder_options_0'));
+      final fluentFolderOptions = find.byKey(AppKeys.folderOptions(0));
       await tester.ensureVisible(fluentFolderOptions);
       await tester.tap(fluentFolderOptions);
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('menu_item_delete_folder')));
+      await tester.tap(find.byKey(AppKeys.menuItemDeleteFolder));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('dialog_confirm_delete_folder')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('btn_cancel_delete_folder')));
+      expect(find.byKey(AppKeys.dialogConfirmDeleteFolder), findsOneWidget);
+      await tester.tap(find.byKey(AppKeys.btnCancelDeleteFolder));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
+      expect(find.byKey(AppKeys.folderTile(0)), findsOneWidget);
 
       // Delete folder
       await tester.tap(fluentFolderOptions);
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('menu_item_delete_folder')));
+      await tester.tap(find.byKey(AppKeys.menuItemDeleteFolder));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('btn_confirm_delete_folder')));
+      await tester.tap(find.byKey(AppKeys.btnConfirmDeleteFolder));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('tile_folder_0')), findsNothing);
+      expect(find.byKey(AppKeys.folderTile(0)), findsNothing);
       dismissSnackBars(tester);
       await tester.pumpAndSettle();
 
       // 5. Fluent File Deletion Dialog: Test CANCEL then CONFIRM
-      final fluentFileOptions = find.byKey(const Key('btn_object_options_0'));
+      final fluentFileOptions = find.byKey(AppKeys.fileOptions(0));
       await tester.ensureVisible(fluentFileOptions);
       await tester.tap(fluentFileOptions);
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('menu_item_delete_file')));
+      await tester.tap(find.byKey(AppKeys.menuItemDeleteFile));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('dialog_confirm_delete_file')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('btn_cancel_delete_file')));
+      expect(find.byKey(AppKeys.dialogConfirmDeleteFile), findsOneWidget);
+      await tester.tap(find.byKey(AppKeys.btnCancelDeleteFile));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
+      expect(find.byKey(AppKeys.fileTile(0)), findsOneWidget);
 
       // Confirm delete file in Fluent
       await tester.tap(fluentFileOptions);
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('menu_item_delete_file')));
+      await tester.tap(find.byKey(AppKeys.menuItemDeleteFile));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('btn_confirm_delete_file')));
+      await tester.tap(find.byKey(AppKeys.btnConfirmDeleteFile));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('tile_object_0')), findsNothing);
-      expect(find.byKey(const Key('snackbar_file_deleted')), findsOneWidget);
+      expect(find.byKey(AppKeys.fileTile(0)), findsNothing);
+      expect(find.byKey(AppKeys.snackbarFileDeleted), findsOneWidget);
       dismissSnackBars(tester);
       await tester.pumpAndSettle();
 
       // 6. Fluent Navigation Pane: Code Vault & Connection
-      await tester.tap(find.byKey(const Key('nav_code_vault')));
+      await tester.tap(find.byKey(AppKeys.navCodeVault));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
       expect(find.byType(SecureCodeView), findsOneWidget);
-      expect(find.byKey(const Key('vault_file_dropdown')), findsOneWidget);
-      expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
+      expect(find.byKey(AppKeys.vaultFileDropdown), findsOneWidget);
+      expect(find.byKey(AppKeys.drmDumbCanvas), findsOneWidget);
 
       // Back button in Fluent Secure Code View
-      expect(find.byKey(const Key('btn_drm_back')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('btn_drm_back')));
+      expect(find.byKey(AppKeys.btnDrmBack), findsOneWidget);
+      await tester.tap(find.byKey(AppKeys.btnDrmBack));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
+      expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('nav_connection')));
+      await tester.tap(find.byKey(AppKeys.navConnection));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('view_connection')), findsOneWidget);
+      expect(find.byKey(AppKeys.viewConnection), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('nav_explorer')));
+      await tester.tap(find.byKey(AppKeys.navExplorer));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
+      expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
 
       // 7. Fluent Settings View & Storage Quota
-      final fluentSettingsBtn = find.byKey(const Key('open_settings_button'));
+      final fluentSettingsBtn = find.byKey(AppKeys.openSettingsButton);
       await tester.ensureVisible(fluentSettingsBtn);
       await tester.tap(fluentSettingsBtn);
       await tester.pumpAndSettle();
       expect(find.text('Settings & Appearance'), findsOneWidget);
-      expect(find.byKey(const Key('card_storage_quota')), findsOneWidget);
+      expect(find.byKey(AppKeys.cardStorageQuota), findsOneWidget);
 
       // Switch back to Material Shell
-      final materialOption = find.byKey(const Key('design_system_material'));
+      final materialOption = find.byKey(AppKeys.designSystemMaterial);
       await tester.ensureVisible(materialOption);
       await tester.tap(materialOption);
       await tester.pumpAndSettle();
 
       expect(session.getDesignSystem(), equals(AppDesignSystem.material));
-      expect(find.byKey(const ValueKey('material_shell')), findsOneWidget);
+      expect(find.byKey(AppKeys.materialShell), findsOneWidget);
 
       // =======================================================================
       // PHASE 4: AppLocalizations (es / en) Across All Shells
@@ -605,39 +606,39 @@ void main() {
       await tester.pumpAndSettle();
 
       // MaterialShell in Spanish
-      await tester.tap(find.byKey(const Key('nav_connection')));
+      await tester.tap(find.byKey(AppKeys.navConnection));
       await tester.pumpAndSettle();
       expect(find.text('Bóveda de Conocimiento Cero S3nomi'), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('nav_explorer')));
+      await tester.tap(find.byKey(AppKeys.navExplorer));
       await tester.pumpAndSettle();
       expect(find.text('Nueva Carpeta'), findsOneWidget);
       expect(find.text('Modo Rápido'), findsOneWidget);
 
       // Open Settings in MaterialShell (Spanish) and switch to CupertinoShell
-      await tester.tap(find.byKey(const Key('open_settings_button')));
+      await tester.tap(find.byKey(AppKeys.openSettingsButton));
       await tester.pumpAndSettle();
       expect(find.text('Configuración y apariencia'), findsOneWidget);
-      await tester.ensureVisible(find.byKey(const Key('design_system_cupertino')));
-      await tester.tap(find.byKey(const Key('design_system_cupertino')));
+      await tester.ensureVisible(find.byKey(AppKeys.designSystemCupertino));
+      await tester.tap(find.byKey(AppKeys.designSystemCupertino));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('cupertino_shell')), findsOneWidget);
+      expect(find.byKey(AppKeys.cupertinoShell), findsOneWidget);
 
       // Open Settings in CupertinoShell (Spanish) and switch to FluentShell
-      await tester.tap(find.byKey(const Key('open_settings_button')));
+      await tester.tap(find.byKey(AppKeys.openSettingsButton));
       await tester.pumpAndSettle();
       expect(find.text('Configuración y apariencia'), findsOneWidget);
-      await tester.ensureVisible(find.byKey(const Key('design_system_fluent')));
-      await tester.tap(find.byKey(const Key('design_system_fluent')));
+      await tester.ensureVisible(find.byKey(AppKeys.designSystemFluent));
+      await tester.tap(find.byKey(AppKeys.designSystemFluent));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('fluent_shell')), findsOneWidget);
+      expect(find.byKey(AppKeys.fluentShell), findsOneWidget);
 
       // Open Settings in FluentShell (Spanish) and switch back to MaterialShell
-      await tester.tap(find.byKey(const Key('open_settings_button')));
+      await tester.tap(find.byKey(AppKeys.openSettingsButton));
       await tester.pumpAndSettle();
       expect(find.text('Configuración y apariencia'), findsOneWidget);
-      await tester.ensureVisible(find.byKey(const Key('design_system_material')));
-      await tester.tap(find.byKey(const Key('design_system_material')));
+      await tester.ensureVisible(find.byKey(AppKeys.designSystemMaterial));
+      await tester.tap(find.byKey(AppKeys.designSystemMaterial));
       await tester.pumpAndSettle();
 
       // Switch back to English and verify Settings title in English
@@ -648,7 +649,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('open_settings_button')));
+      await tester.tap(find.byKey(AppKeys.openSettingsButton));
       await tester.pumpAndSettle();
       expect(find.text('Settings & Appearance'), findsOneWidget);
     });

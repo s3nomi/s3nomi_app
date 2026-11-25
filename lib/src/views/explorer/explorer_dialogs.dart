@@ -6,6 +6,7 @@ import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
 import '../../utils/accessibility.dart';
 import '../../utils/s3nomi_error_formatter.dart';
+import '../../constants/widget_keys.dart';
 
 /// Shows an adaptive confirmation dialog tailored to Cupertino, Fluent, or Material.
 Future<bool> showAdaptiveConfirmDialog({
@@ -135,9 +136,9 @@ Future<bool> confirmDeleteFolderDialog({
     context: context,
     isCupertino: isCupertino,
     isFluent: isFluent,
-    dialogKey: const Key('dialog_confirm_delete_folder'),
-    cancelKey: const Key('btn_cancel_delete_folder'),
-    confirmKey: const Key('btn_confirm_delete_folder'),
+    dialogKey: AppKeys.dialogConfirmDeleteFolder,
+    cancelKey: AppKeys.btnCancelDeleteFolder,
+    confirmKey: AppKeys.btnConfirmDeleteFolder,
     title: l10n.deleteFolderTitle,
     message: l10n.deleteFolderConfirmMessage(cleanFolder),
     confirmLabel: l10n.deleteButton,
@@ -160,9 +161,9 @@ Future<bool> confirmDeleteFileDialog({
     context: context,
     isCupertino: isCupertino,
     isFluent: isFluent,
-    dialogKey: const Key('dialog_confirm_delete_file'),
-    cancelKey: const Key('btn_cancel_delete_file'),
-    confirmKey: const Key('btn_confirm_delete_file'),
+    dialogKey: AppKeys.dialogConfirmDeleteFile,
+    cancelKey: AppKeys.btnCancelDeleteFile,
+    confirmKey: AppKeys.btnConfirmDeleteFile,
     title: l10n.deleteFileTitle,
     message: l10n.deleteFileConfirmMessage(fileKey),
     confirmLabel: l10n.deleteButton,
@@ -186,9 +187,9 @@ Future<bool> confirmOverwriteFilesDialog({
     context: context,
     isCupertino: isCupertino,
     isFluent: isFluent,
-    dialogKey: const Key('dialog_confirm_overwrite'),
-    cancelKey: const Key('btn_overwrite_cancel'),
-    confirmKey: const Key('btn_overwrite_confirm'),
+    dialogKey: AppKeys.dialogConfirmOverwrite,
+    cancelKey: AppKeys.btnOverwriteCancel,
+    confirmKey: AppKeys.btnOverwriteConfirm,
     title: l10n.overwriteExistingFilesTitle,
     message: l10n.overwriteExistingFilesMessage(
       conflictCount,
@@ -234,7 +235,7 @@ Future<void> showExplorerNewFolderDialog({
             (context.mounted ? ScaffoldMessenger.maybeOf(context) : null);
         messenger?.showSnackBar(
           SnackBar(
-            key: const Key('snackbar_invalid_folder_name'),
+            key: AppKeys.snackbarInvalidFolderName,
             content: Text(
               l10n.invalidFolderNameSnackbar(
                 S3nomiErrorFormatter.format(e, l10n),
@@ -262,7 +263,7 @@ Future<void> showExplorerNewFolderDialog({
             content: Padding(
               padding: const EdgeInsets.only(top: 12.0),
               child: cupertino.CupertinoTextField(
-                key: const Key('input_new_folder_name'),
+                key: AppKeys.inputNewFolderName,
                 controller: nameCtrl,
                 focusNode: inputFocusNode,
                 autofocus: true,
@@ -284,12 +285,12 @@ Future<void> showExplorerNewFolderDialog({
             ),
             actions: [
               cupertino.CupertinoDialogAction(
-                key: const Key('btn_cancel_new_folder'),
+                key: AppKeys.btnCancelNewFolder,
                 onPressed: () => Navigator.of(ctx).pop(),
                 child: Text(l10n.cancelButton),
               ),
               cupertino.CupertinoDialogAction(
-                key: const Key('btn_confirm_create_folder'),
+                key: AppKeys.btnConfirmCreateFolder,
                 isDefaultAction: true,
                 onPressed: () => submit(ctx),
                 child: Text(l10n.createFolderButton),
@@ -311,7 +312,7 @@ Future<void> showExplorerNewFolderDialog({
             content: Padding(
               padding: const EdgeInsets.only(top: 12.0),
               child: fluent.TextBox(
-                key: const Key('input_new_folder_name'),
+                key: AppKeys.inputNewFolderName,
                 controller: nameCtrl,
                 focusNode: inputFocusNode,
                 autofocus: true,
@@ -333,12 +334,12 @@ Future<void> showExplorerNewFolderDialog({
             ),
             actions: [
               fluent.Button(
-                key: const Key('btn_cancel_new_folder'),
+                key: AppKeys.btnCancelNewFolder,
                 onPressed: () => Navigator.of(ctx).pop(),
                 child: Text(l10n.cancelButton),
               ),
               fluent.FilledButton(
-                key: const Key('btn_confirm_create_folder'),
+                key: AppKeys.btnConfirmCreateFolder,
                 onPressed: () => submit(ctx),
                 child: Text(l10n.createFolderButton),
               ),
@@ -362,7 +363,7 @@ Future<void> showExplorerNewFolderDialog({
             label: l10n.folderNameInputSemantic,
             textField: true,
             child: TextField(
-              key: const Key('input_new_folder_name'),
+              key: AppKeys.inputNewFolderName,
               controller: nameCtrl,
               focusNode: inputFocusNode,
               autofocus: true,
@@ -378,13 +379,13 @@ Future<void> showExplorerNewFolderDialog({
           ),
           actions: [
             TextButton(
-              key: const Key('btn_cancel_new_folder'),
+              key: AppKeys.btnCancelNewFolder,
               style: TextButton.styleFrom(minimumSize: const Size(64, 48)),
               onPressed: () => Navigator.of(ctx).pop(),
               child: Text(l10n.cancelButton),
             ),
             ElevatedButton(
-              key: const Key('btn_confirm_create_folder'),
+              key: AppKeys.btnConfirmCreateFolder,
               style: ElevatedButton.styleFrom(minimumSize: const Size(120, 48)),
               onPressed: () => submit(ctx),
               child: Text(l10n.createFolderButton),

@@ -4,11 +4,7 @@ class PulsingProgressBar extends StatefulWidget {
   final double value;
   final Key? indicatorKey;
 
-  const PulsingProgressBar({
-    super.key,
-    required this.value,
-    this.indicatorKey,
-  });
+  const PulsingProgressBar({super.key, required this.value, this.indicatorKey});
 
   @override
   State<PulsingProgressBar> createState() => _PulsingProgressBarState();
@@ -26,9 +22,10 @@ class _PulsingProgressBarState extends State<PulsingProgressBar>
       vsync: this,
       duration: const Duration(milliseconds: 900),
     )..repeat(reverse: true);
-    _pulseAnimation = Tween<double>(begin: 0.45, end: 1.0).animate(
-      CurvedAnimation(parent: _controller, curve: Curves.easeInOut),
-    );
+    _pulseAnimation = Tween<double>(
+      begin: 0.45,
+      end: 1.0,
+    ).animate(CurvedAnimation(parent: _controller, curve: Curves.easeInOut));
   }
 
   @override
@@ -48,7 +45,7 @@ class _PulsingProgressBarState extends State<PulsingProgressBar>
           child: ClipRRect(
             borderRadius: BorderRadius.circular(4),
             child: LinearProgressIndicator(
-              key: widget.indicatorKey ?? const Key('progress_sync_upload'),
+              key: widget.indicatorKey,
               value: widget.value.clamp(0.0, 1.0),
               minHeight: 6,
               backgroundColor: theme.colorScheme.surfaceContainerHighest,

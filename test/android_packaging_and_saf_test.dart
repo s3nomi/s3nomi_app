@@ -18,6 +18,7 @@ import 'package:s3nomi_app/src/views/upload_dialog.dart';
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
 import 'test_helpers/test_rust_lib.dart';
+import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 /// In-memory simulation of Android's Storage Access Framework (`MainActivity.kt`
 /// `com.s3nomi.app/storage` `MethodChannel`) for deterministic end-to-end tests.
@@ -433,28 +434,28 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       // Navigate into vault/
-      await tester.tap(find.byKey(const Key('tile_folder_0')));
+      await tester.tap(find.byKey(AppKeys.folderTile(0)));
       await tester.pumpAndSettleAsync();
-      expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
+      expect(find.byKey(AppKeys.fileTile(0)), findsOneWidget);
 
       // 1. User cancels SAF save dialog -> returns cleanly with zero error snackbar and zero saved files.
       saf.cancelNextCreateDocument = true;
-      await tester.tap(find.byKey(const Key('tile_object_0')), buttons: kSecondaryMouseButton);
+      await tester.tap(find.byKey(AppKeys.fileTile(0)), buttons: kSecondaryMouseButton);
       await tester.pumpAndSettleAsync();
-      await tester.tap(find.byKey(const Key('menu_item_download_file')));
+      await tester.tap(find.byKey(AppKeys.menuItemDownloadFile));
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
       await tester.pumpAndSettleAsync();
 
-      expect(find.byKey(const Key('snackbar_download_failed')), findsNothing);
+      expect(find.byKey(AppKeys.snackbarDownloadFailed), findsNothing);
       expect(saf.savedDocuments, isEmpty);
 
       // 2. User confirms SAF save dialog -> streams decrypted bytes into SAF URI and shows success snackbar.
-      await tester.tap(find.byKey(const Key('tile_object_0')), buttons: kSecondaryMouseButton);
+      await tester.tap(find.byKey(AppKeys.fileTile(0)), buttons: kSecondaryMouseButton);
       await tester.pumpAndSettleAsync();
-      await tester.tap(find.byKey(const Key('menu_item_download_file')));
-      await _pumpUntilFound(tester, find.byKey(const Key('snackbar_download_success')));
+      await tester.tap(find.byKey(AppKeys.menuItemDownloadFile));
+      await _pumpUntilFound(tester, find.byKey(AppKeys.snackbarDownloadSuccess));
 
-      expect(find.byKey(const Key('snackbar_download_success')), findsOneWidget);
+      expect(find.byKey(AppKeys.snackbarDownloadSuccess), findsOneWidget);
       const expectedUri =
           'content://com.android.providers.downloads.documents/document/report_v3.bin';
       expect(saf.savedDocuments[expectedUri], equals(payloadBytes));
@@ -511,13 +512,13 @@ void main() {
       await tester.pumpWidget(_wrapExplorer(session));
       await tester.pumpAndSettleAsync();
 
-      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
+      expect(find.byKey(AppKeys.folderTile(0)), findsOneWidget);
 
       // 1. Initial SAF folder download succeeds, preserving nested paths and empty subdirectories.
-      await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+      await tester.tap(find.byKey(AppKeys.folderTile(0)), buttons: kSecondaryMouseButton);
       await tester.pumpAndSettleAsync();
-      await tester.tap(find.byKey(const Key('menu_item_download_folder')));
-      await _pumpUntilFound(tester, find.byKey(const Key('snackbar_download_folder_success')));
+      await tester.tap(find.byKey(AppKeys.menuItemDownloadFolder));
+      await _pumpUntilFound(tester, find.byKey(AppKeys.snackbarDownloadFolderSuccess));
 
       expect(
         saf.savedDocuments['content://saf.test/tree_doc/project/README.md'],
@@ -538,13 +539,13 @@ void main() {
       ScaffoldMessenger.of(tester.element(find.byType(StorageExplorerView))).clearSnackBars();
       await tester.pump();
 
-      await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+      await tester.tap(find.byKey(AppKeys.folderTile(0)), buttons: kSecondaryMouseButton);
       await tester.pumpAndSettleAsync();
-      await tester.tap(find.byKey(const Key('menu_item_download_folder')));
-      await _pumpUntilFound(tester, find.byKey(const Key('dialog_confirm_overwrite')));
+      await tester.tap(find.byKey(AppKeys.menuItemDownloadFolder));
+      await _pumpUntilFound(tester, find.byKey(AppKeys.dialogConfirmOverwrite));
 
       // Cancel overwrite -> existing file in SAF tree remains untouched!
-      await tester.tap(find.byKey(const Key('btn_overwrite_cancel')));
+      await tester.tap(find.byKey(AppKeys.btnOverwriteCancel));
       await tester.pumpAndSettleAsync();
       expect(
         utf8.decode(saf.savedDocuments['content://saf.test/tree_doc/project/README.md']!),
@@ -552,12 +553,12 @@ void main() {
       );
 
       // Confirm overwrite -> overwrites SAF file with authentic decrypted gateway object!
-      await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+      await tester.tap(find.byKey(AppKeys.folderTile(0)), buttons: kSecondaryMouseButton);
       await tester.pumpAndSettleAsync();
-      await tester.tap(find.byKey(const Key('menu_item_download_folder')));
-      await _pumpUntilFound(tester, find.byKey(const Key('dialog_confirm_overwrite')));
-      await tester.tap(find.byKey(const Key('btn_overwrite_confirm')));
-      await _pumpUntilFound(tester, find.byKey(const Key('snackbar_download_folder_success')));
+      await tester.tap(find.byKey(AppKeys.menuItemDownloadFolder));
+      await _pumpUntilFound(tester, find.byKey(AppKeys.dialogConfirmOverwrite));
+      await tester.tap(find.byKey(AppKeys.btnOverwriteConfirm));
+      await _pumpUntilFound(tester, find.byKey(AppKeys.snackbarDownloadFolderSuccess));
 
       expect(
         saf.savedDocuments['content://saf.test/tree_doc/project/README.md'],
@@ -596,9 +597,9 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       // Open upload sheet via FAB and tap Upload Folder (`btn_pick_folder`).
-      await tester.tap(find.byKey(const Key('fab_upload')));
+      await tester.tap(find.byKey(AppKeys.fabUpload));
       await tester.pumpAndSettleAsync();
-      await tester.tap(find.byKey(const Key('btn_pick_folder')));
+      await tester.tap(find.byKey(AppKeys.btnPickFolder));
 
       for (int i = 0; i < 80; i++) {
         await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
@@ -676,9 +677,9 @@ void main() {
       await tester.pumpWidget(_wrapExplorer(session));
       await tester.pumpAndSettleAsync();
 
-      await tester.tap(find.byKey(const Key('fab_upload')));
+      await tester.tap(find.byKey(AppKeys.fabUpload));
       await tester.pumpAndSettleAsync();
-      await tester.tap(find.byKey(const Key('btn_pick_files')));
+      await tester.tap(find.byKey(AppKeys.btnPickFiles));
 
       for (int i = 0; i < 40; i++) {
         await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
@@ -767,36 +768,36 @@ void main() {
         await tester.pumpAndSettle();
 
         // Step 1: Oversized >64 MiB pick rejects before reading AND scrubs the temp cache copy
-        await tester.tap(find.byKey(const Key('btn_browse_local_file')));
+        await tester.tap(find.byKey(AppKeys.btnBrowseLocalFile));
         await tester.pumpAndSettleAsync();
-        expect(find.byKey(const Key('snackbar_local_file_error')), findsOneWidget);
+        expect(find.byKey(AppKeys.snackbarLocalFileError), findsOneWidget);
         expect(oversizedCacheCopy.existsSync(), isFalse);
         expect(clearCalls, equals(1));
         ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
         await tester.pumpAndSettle();
 
         // Step 2: Valid pick loads into S3NomiPayload, scrubs cache copy immediately, displays clean file name, and uploads
-        await tester.tap(find.byKey(const Key('btn_browse_local_file')));
+        await tester.tap(find.byKey(AppKeys.btnBrowseLocalFile));
         await tester.pumpAndSettleAsync();
         expect(validCacheCopy.existsSync(), isFalse);
         expect(clearCalls, equals(2));
         expect(
-          tester.widget<TextField>(find.byKey(const Key('input_local_file_path'))).controller!.text,
+          tester.widget<TextField>(find.byKey(AppKeys.inputLocalFilePath)).controller!.text,
           equals('android_studio_secret.txt'),
         );
         expect(
-          tester.widget<TextField>(find.byKey(const Key('input_object_name'))).controller!.text,
+          tester.widget<TextField>(find.byKey(AppKeys.inputObjectName)).controller!.text,
           equals('android_studio/android_studio_secret.txt'),
         );
         ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
         await tester.pumpAndSettle();
 
-        final encryptBtn = find.byKey(const Key('btn_encrypt'));
+        final encryptBtn = find.byKey(AppKeys.btnEncrypt);
         await tester.ensureVisible(encryptBtn);
         await tester.tap(encryptBtn);
         await tester.pumpAndSettle();
 
-        final submitBtn = find.byKey(const Key('btn_submit_upload'));
+        final submitBtn = find.byKey(AppKeys.btnSubmitUpload);
         await tester.ensureVisible(submitBtn);
         await tester.tap(submitBtn);
         await tester.pumpAndSettleAsync();

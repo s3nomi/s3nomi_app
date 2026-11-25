@@ -10,6 +10,7 @@ import '../utils/theme_colors.dart';
 import '../widgets/s3nomi_snake_icon.dart';
 import 'adaptive_settings_dialog.dart';
 import 'shell_navigation_mixin.dart';
+import '../constants/widget_keys.dart';
 
 class FluentShell extends StatefulWidget {
   final S3NomiSession session;
@@ -115,7 +116,7 @@ class _FluentShellState extends State<FluentShell> with ShellNavigationMixin<Flu
                               return Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  const S3nomiSnakeIcon(key: Key('appbar_snake_icon'), size: 24),
+                                  const S3nomiSnakeIcon(key: AppKeys.appbarSnakeIcon, size: 24),
                                   SizedBox(width: isDesktop ? 8 : 4),
                                   Flexible(
                                     child: Text(
@@ -171,7 +172,7 @@ class _FluentShellState extends State<FluentShell> with ShellNavigationMixin<Flu
                             child: ConstrainedBox(
                               constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                               child: IconButton(
-                                key: const Key('open_settings_button'),
+                                key: AppKeys.openSettingsButton,
                                 focusNode: settingsButtonFocusNode,
                                 icon: const Icon(FluentIcons.settings, size: 18),
                                 onPressed: () => _openSettings(homeContext),
@@ -190,19 +191,19 @@ class _FluentShellState extends State<FluentShell> with ShellNavigationMixin<Flu
                   displayMode: isDesktop ? PaneDisplayMode.expanded : PaneDisplayMode.top,
                   items: [
                     PaneItem(
-                      key: const Key('nav_connection'),
+                      key: AppKeys.navConnection,
                       icon: const Icon(FluentIcons.lock),
                       title: Text(l10n.navConnectionVault),
                       body: const SizedBox.shrink(),
                     ),
                     PaneItem(
-                      key: const Key('nav_explorer'),
+                      key: AppKeys.navExplorer,
                       icon: const Icon(FluentIcons.folder),
                       title: Text(l10n.navStorageExplorer),
                       body: const SizedBox.shrink(),
                     ),
                     PaneItem(
-                      key: const Key('nav_code_vault'),
+                      key: AppKeys.navCodeVault,
                       icon: const Icon(FluentIcons.security_group),
                       title: Text(l10n.navCodeVault),
                       body: const SizedBox.shrink(),
@@ -236,7 +237,7 @@ class _FluentShellState extends State<FluentShell> with ShellNavigationMixin<Flu
             child: ConstrainedBox(
               constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
               child: ComboBox<String>(
-                key: const Key('dropdown_bucket'),
+                key: AppKeys.dropdownBucket,
                 focusNode: bucketDropdownFocusNode,
                 value: selected,
                 items: buckets.map((b) {
@@ -280,7 +281,7 @@ class _FluentShellState extends State<FluentShell> with ShellNavigationMixin<Flu
             child: ConstrainedBox(
               constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
               child: IconButton(
-                key: const Key('btn_add_bucket'),
+                key: AppKeys.btnAddBucket,
                 focusNode: addBucketFocusNode,
                 icon: const Icon(FluentIcons.add, size: 16),
                 onPressed: () => _showAddBucketDialog(homeContext),
@@ -298,7 +299,7 @@ class _FluentShellState extends State<FluentShell> with ShellNavigationMixin<Flu
               child: ConstrainedBox(
                 constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                 child: IconButton(
-                  key: const Key('btn_delete_bucket'),
+                  key: AppKeys.btnDeleteBucket,
                   focusNode: deleteBucketFocusNode,
                   icon: Icon(FluentIcons.delete, color: Colors.red, size: 16),
                   onPressed: () => _deleteSelectedBucket(homeContext, selected),
@@ -335,7 +336,7 @@ class _FluentShellState extends State<FluentShell> with ShellNavigationMixin<Flu
                     setSubmitting: (v) => isSubmitting = v,
                   );
               return ContentDialog(
-                key: const Key('dialog_add_bucket'),
+                key: AppKeys.dialogAddBucket,
                 title: Text(l10n.addStorageBucketTitle),
                 content: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -344,7 +345,7 @@ class _FluentShellState extends State<FluentShell> with ShellNavigationMixin<Flu
                     Text(l10n.lazyBucketProvisioningHint),
                     const SizedBox(height: 12),
                     TextBox(
-                      key: const Key('input_new_bucket_name'),
+                      key: AppKeys.inputNewBucketName,
                       controller: controller,
                       focusNode: inputFocusNode,
                       autofocus: true,
@@ -361,7 +362,7 @@ class _FluentShellState extends State<FluentShell> with ShellNavigationMixin<Flu
                       const SizedBox(height: 8),
                       Text(
                         errorMessage!,
-                        key: const Key('text_add_bucket_error'),
+                        key: AppKeys.textAddBucketError,
                         style: TextStyle(color: Colors.red, fontSize: 12),
                       ),
                     ],
@@ -369,12 +370,12 @@ class _FluentShellState extends State<FluentShell> with ShellNavigationMixin<Flu
                 ),
                 actions: [
                   Button(
-                    key: const Key('btn_cancel_add_bucket'),
+                    key: AppKeys.btnCancelAddBucket,
                     onPressed: () => Navigator.of(ctx).pop(),
                     child: Text(l10n.cancelUpper),
                   ),
                   FilledButton(
-                    key: const Key('btn_confirm_add_bucket'),
+                    key: AppKeys.btnConfirmAddBucket,
                     onPressed: submit,
                     child: Text(l10n.addUpper),
                   ),
@@ -400,17 +401,17 @@ class _FluentShellState extends State<FluentShell> with ShellNavigationMixin<Flu
         builder: (ctx) {
           final l10n = ctx.l10n;
           return ContentDialog(
-            key: const Key('dialog_delete_bucket'),
+            key: AppKeys.dialogDeleteBucket,
             title: Text(l10n.deleteBucketTitle(bucketName)),
             content: Text(l10n.deleteBucketConfirmMessage(bucketName)),
             actions: [
               Button(
-                key: const Key('btn_cancel_delete_bucket'),
+                key: AppKeys.btnCancelDeleteBucket,
                 onPressed: () => Navigator.of(ctx).pop(),
                 child: Text(l10n.cancelUpper),
               ),
               FilledButton(
-                key: const Key('btn_confirm_delete_bucket'),
+                key: AppKeys.btnConfirmDeleteBucket,
                 style: ButtonStyle(
                   backgroundColor: WidgetStatePropertyAll(Colors.red),
                 ),

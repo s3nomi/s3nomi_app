@@ -18,6 +18,7 @@ import 'package:s3nomi_app/src/views/upload_dialog.dart';
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
 import 'test_helpers/test_rust_lib.dart';
+import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 /// Deterministic simulation of `ios/Runner/AppDelegate.swift` (`S3nomiIosStorageBridge`)
 /// and `macos/Runner/MainFlutterWindow.swift` on `MethodChannel('com.s3nomi.app/apple_storage')`.
@@ -438,28 +439,28 @@ void main() {
         await tester.pumpAndSettleAsync();
 
         // Navigate into docs/
-        await tester.tap(find.byKey(const Key('tile_folder_0')));
+        await tester.tap(find.byKey(AppKeys.folderTile(0)));
         await tester.pumpAndSettleAsync();
-        expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
+        expect(find.byKey(AppKeys.fileTile(0)), findsOneWidget);
 
         // 1. User cancels iOS Save-to-Files sheet -> returns cleanly with zero error snackbar.
         fakeApple.cancelNextExport = true;
-        await tester.tap(find.byKey(const Key('tile_object_0')), buttons: kSecondaryMouseButton);
+        await tester.tap(find.byKey(AppKeys.fileTile(0)), buttons: kSecondaryMouseButton);
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(const Key('menu_item_download_file')));
+        await tester.tap(find.byKey(AppKeys.menuItemDownloadFile));
         await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
         await tester.pumpAndSettleAsync();
 
-        expect(find.byKey(const Key('snackbar_download_failed')), findsNothing);
+        expect(find.byKey(AppKeys.snackbarDownloadFailed), findsNothing);
         expect(fakeApple.exportedFiles, isEmpty);
 
         // 2. User confirms iOS Save-to-Files sheet -> streams decrypted bytes and shows success snackbar.
-        await tester.tap(find.byKey(const Key('tile_object_0')), buttons: kSecondaryMouseButton);
+        await tester.tap(find.byKey(AppKeys.fileTile(0)), buttons: kSecondaryMouseButton);
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(const Key('menu_item_download_file')));
-        await _pumpUntilFound(tester, find.byKey(const Key('snackbar_download_success')));
+        await tester.tap(find.byKey(AppKeys.menuItemDownloadFile));
+        await _pumpUntilFound(tester, find.byKey(AppKeys.snackbarDownloadSuccess));
 
-        expect(find.byKey(const Key('snackbar_download_success')), findsOneWidget);
+        expect(find.byKey(AppKeys.snackbarDownloadSuccess), findsOneWidget);
         expect(fakeApple.exportedFiles['quarterly_statement.pdf'], equals(payloadBytes));
 
         // 3. Wrong passphrase fails AEAD verification on Chunk 0 without leaving exported files.
@@ -518,9 +519,9 @@ void main() {
         await tester.pumpAndSettleAsync();
 
         // 1. iOS folder upload via security-scoped directory picker.
-        await tester.tap(find.byKey(const Key('fab_upload')));
+        await tester.tap(find.byKey(AppKeys.fabUpload));
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(const Key('btn_pick_folder')));
+        await tester.tap(find.byKey(AppKeys.btnPickFolder));
 
         for (int i = 0; i < 60; i++) {
           await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
@@ -545,11 +546,11 @@ void main() {
         ScaffoldMessenger.of(tester.element(find.byType(StorageExplorerView))).clearSnackBars();
         await tester.pump();
 
-        expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
-        await tester.tap(find.byKey(const Key('tile_folder_0')), buttons: kSecondaryMouseButton);
+        expect(find.byKey(AppKeys.folderTile(0)), findsOneWidget);
+        await tester.tap(find.byKey(AppKeys.folderTile(0)), buttons: kSecondaryMouseButton);
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(const Key('menu_item_download_folder')));
-        await _pumpUntilFound(tester, find.byKey(const Key('snackbar_download_folder_success')));
+        await tester.tap(find.byKey(AppKeys.menuItemDownloadFolder));
+        await _pumpUntilFound(tester, find.byKey(AppKeys.snackbarDownloadFolderSuccess));
 
         expect(
           File('${destParent.path}/iCloudSource/readme.txt').readAsBytesSync(),
@@ -614,9 +615,9 @@ void main() {
         await tester.pumpWidget(_wrapExplorer(session));
         await tester.pumpAndSettleAsync();
 
-        await tester.tap(find.byKey(const Key('fab_upload')));
+        await tester.tap(find.byKey(AppKeys.fabUpload));
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(const Key('btn_pick_files')));
+        await tester.tap(find.byKey(AppKeys.btnPickFiles));
 
         for (int i = 0; i < 40; i++) {
           await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
@@ -762,13 +763,13 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
-        await tester.tap(find.byKey(const Key('fab_upload')));
+        await tester.tap(find.byKey(AppKeys.fabUpload));
         await tester.pumpAndSettleAsync();
 
-        expect(find.byKey(const Key('sheet_upload_picker')), findsOneWidget);
-        expect(find.byKey(const Key('btn_pick_files')), findsOneWidget);
-        expect(find.byKey(const Key('btn_pick_folder')), findsOneWidget);
-        expect(find.byKey(const Key('btn_open_custom_payload')), findsOneWidget);
+        expect(find.byKey(AppKeys.sheetUploadPicker), findsOneWidget);
+        expect(find.byKey(AppKeys.btnPickFiles), findsOneWidget);
+        expect(find.byKey(AppKeys.btnPickFolder), findsOneWidget);
+        expect(find.byKey(AppKeys.btnOpenCustomPayload), findsOneWidget);
         expect(tester.takeException(), isNull);
       },
     );
@@ -835,25 +836,25 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await tester.tap(find.byKey(const Key('btn_browse_local_file')));
+        await tester.tap(find.byKey(AppKeys.btnBrowseLocalFile));
         await tester.pumpAndSettleAsync();
 
         expect(cachedFile.existsSync(), isFalse);
         expect(clearCalls, greaterThanOrEqualTo(1));
         expect(fakeApple.scrubPickerTempCalls, greaterThanOrEqualTo(1));
         expect(
-          tester.widget<TextField>(find.byKey(const Key('input_local_file_path'))).controller!.text,
+          tester.widget<TextField>(find.byKey(AppKeys.inputLocalFilePath)).controller!.text,
           equals('ios_vault_note.txt'),
         );
         ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
         await tester.pumpAndSettle();
 
-        final encryptBtn = find.byKey(const Key('btn_encrypt'));
+        final encryptBtn = find.byKey(AppKeys.btnEncrypt);
         await tester.ensureVisible(encryptBtn);
         await tester.tap(encryptBtn);
         await tester.pumpAndSettle();
 
-        final submitBtn = find.byKey(const Key('btn_submit_upload'));
+        final submitBtn = find.byKey(AppKeys.btnSubmitUpload);
         await tester.ensureVisible(submitBtn);
         await tester.tap(submitBtn);
         await tester.pumpAndSettleAsync();

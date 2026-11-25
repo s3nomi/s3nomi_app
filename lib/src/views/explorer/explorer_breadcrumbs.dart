@@ -2,6 +2,7 @@ import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:cupertino_ui/cupertino_ui.dart' as cupertino;
 import 'package:material_ui/material_ui.dart';
 import '../../l10n/l10n.dart';
+import '../../constants/widget_keys.dart';
 
 /// Renders the breadcrumb navigation bar and "New Folder" action
 /// tailored to Cupertino, Fluent, and Material shells.
@@ -79,7 +80,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
       upButton = Tooltip(
         message: l10n.upToParentFolderTooltip,
         child: cupertino.CupertinoButton(
-          key: const Key('btn_navigate_up'),
+          key: AppKeys.btnNavigateUp,
           focusNode: upButtonFocusNode,
           padding: EdgeInsets.zero,
           minimumSize: const Size(48, 48),
@@ -93,7 +94,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
         child: Tooltip(
           message: l10n.upToParentFolderTooltip,
           child: fluent.IconButton(
-            key: const Key('btn_navigate_up'),
+            key: AppKeys.btnNavigateUp,
             focusNode: upButtonFocusNode,
             icon: const Icon(fluent.FluentIcons.up, size: 14),
             onPressed: onNavigateUp,
@@ -102,7 +103,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
       );
     } else {
       upButton = IconButton(
-        key: const Key('btn_navigate_up'),
+        key: AppKeys.btnNavigateUp,
         focusNode: upButtonFocusNode,
         icon: const Icon(Icons.arrow_upward, size: 20),
         tooltip: l10n.upToParentFolderTooltip,
@@ -132,7 +133,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
       newFolderButton = Tooltip(
         message: l10n.createNewFolderSemantic,
         child: cupertino.CupertinoButton(
-          key: const Key('btn_new_folder'),
+          key: AppKeys.btnNewFolder,
           focusNode: newFolderFocusNode,
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           minimumSize: const Size(120, 48),
@@ -171,7 +172,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
         child: Tooltip(
           message: l10n.createNewFolderSemantic,
           child: fluent.Button(
-            key: const Key('btn_new_folder'),
+            key: AppKeys.btnNewFolder,
             focusNode: newFolderFocusNode,
             onPressed: onNewFolder,
             child: Row(
@@ -189,7 +190,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
       newFolderButton = Tooltip(
         message: l10n.createNewFolderSemantic,
         child: OutlinedButton.icon(
-          key: const Key('btn_new_folder'),
+          key: AppKeys.btnNewFolder,
           focusNode: newFolderFocusNode,
           style: OutlinedButton.styleFrom(
             minimumSize: const Size(120, 48),
@@ -235,7 +236,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
                         selected: currentPrefix.isEmpty,
                         label: selectedBucket.isNotEmpty ? selectedBucket : l10n.rootCrumbLabel,
                         child: InkWell(
-                          key: const Key('crumb_root'),
+                          key: AppKeys.crumbRoot,
                           onTap: () => onNavigateToPrefix(''),
                           borderRadius: BorderRadius.circular(4),
                           child: ConstrainedBox(
@@ -270,7 +271,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
                           selected: seg.value == currentPrefix,
                           label: seg.key,
                           child: InkWell(
-                            key: Key(seenSegmentNames.add(seg.key) ? 'crumb_${seg.key}' : 'crumb_${seg.value}'),
+                            key: AppKeys.breadcrumbSegment(seenSegmentNames.add(seg.key) ? seg.key : seg.value),
                             onTap: () => onNavigateToPrefix(seg.value),
                             borderRadius: BorderRadius.circular(4),
                             child: ConstrainedBox(

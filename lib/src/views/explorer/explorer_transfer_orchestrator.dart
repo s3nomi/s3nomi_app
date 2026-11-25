@@ -107,7 +107,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         messenger?.clearSnackBars();
         messenger?.showSnackBar(
           SnackBar(
-            key: const Key('snackbar_folder_create_error'),
+            key: AppKeys.snackbarFolderCreateError,
             content: Text(l10n.failedToSyncFolderMessage(cleanErr)),
             backgroundColor: Colors.red,
           ),
@@ -363,7 +363,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         messenger?.hideCurrentSnackBar();
         messenger?.showSnackBar(
           SnackBar(
-            key: const Key('snackbar_folder_deleted'),
+            key: AppKeys.snackbarFolderDeleted,
             content: Text(l10n.folderDeletedSnackbar(folderPrefix, itemsCount)),
             backgroundColor: Colors.orange,
           ),
@@ -383,7 +383,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         messenger?.clearSnackBars();
         messenger?.showSnackBar(
           SnackBar(
-            key: const Key('snackbar_folder_delete_error'),
+            key: AppKeys.snackbarFolderDeleteError,
             content: Text(l10n.deleteFolderFailedMessage(cleanErr)),
             backgroundColor: Colors.red,
           ),
@@ -698,7 +698,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           messenger.hideCurrentSnackBar();
           messenger.showSnackBar(
             SnackBar(
-              key: const Key('snackbar_folder_upload_partial'),
+              key: AppKeys.snackbarFolderUploadPartial,
               duration: const Duration(seconds: 45),
               backgroundColor: Colors.amber.shade900,
               content: SelectableText(
@@ -1239,7 +1239,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           messenger.hideCurrentSnackBar();
           messenger.showSnackBar(
             SnackBar(
-              key: const Key('snackbar_folder_upload_partial'),
+              key: AppKeys.snackbarFolderUploadPartial,
               duration: const Duration(seconds: 45),
               backgroundColor: Colors.amber.shade900,
               content: SelectableText(
@@ -1646,7 +1646,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             .showCupertinoModalPopup(
               context: context,
               builder: (ctx) => cupertino.CupertinoActionSheet(
-                key: const Key('sheet_upload_picker'),
+                key: AppKeys.sheetUploadPicker,
                 title: Text(
                   title,
                   style: const TextStyle(
@@ -1657,7 +1657,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                 message: Text(l10n.uploadPickerMessage),
                 actions: [
                   cupertino.CupertinoActionSheetAction(
-                    key: const Key('btn_pick_files'),
+                    key: AppKeys.btnPickFiles,
                     onPressed: () {
                       Navigator.of(ctx).pop();
                       unawaited(_pickFiles());
@@ -1682,7 +1682,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                     ),
                   ),
                   cupertino.CupertinoActionSheetAction(
-                    key: const Key('btn_pick_folder'),
+                    key: AppKeys.btnPickFolder,
                     onPressed: () {
                       Navigator.of(ctx).pop();
                       unawaited(_pickFolder());
@@ -1707,7 +1707,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                     ),
                   ),
                   cupertino.CupertinoActionSheetAction(
-                    key: const Key('btn_open_custom_payload'),
+                    key: AppKeys.btnOpenCustomPayload,
                     onPressed: () {
                       openingSubDialog = true;
                       Navigator.of(ctx).pop();
@@ -1758,7 +1758,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             .showDialog(
               context: context,
               builder: (ctx) => fluent.ContentDialog(
-                key: const Key('sheet_upload_picker'),
+                key: AppKeys.sheetUploadPicker,
                 title: Text(
                   title,
                   style: const TextStyle(
@@ -1770,7 +1770,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     fluent.ListTile(
-                      key: const Key('btn_pick_files'),
+                      key: AppKeys.btnPickFiles,
                       leading: const Icon(
                         fluent.FluentIcons.page,
                         color: Colors.blueAccent,
@@ -1783,7 +1783,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                       },
                     ),
                     fluent.ListTile(
-                      key: const Key('btn_pick_folder'),
+                      key: AppKeys.btnPickFolder,
                       leading: const Icon(
                         fluent.FluentIcons.folder,
                         color: Colors.amber,
@@ -1796,7 +1796,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                       },
                     ),
                     fluent.ListTile(
-                      key: const Key('btn_open_custom_payload'),
+                      key: AppKeys.btnOpenCustomPayload,
                       leading: const Icon(
                         fluent.FluentIcons.security_group,
                         color: Colors.teal,
@@ -1839,7 +1839,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         ),
         builder: (ctx) => SafeArea(
           child: Wrap(
-            key: const Key('sheet_upload_picker'),
+            key: AppKeys.sheetUploadPicker,
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
@@ -1853,7 +1853,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
               ),
               const Divider(),
               ListTile(
-                key: const Key('btn_pick_files'),
+                key: AppKeys.btnPickFiles,
                 leading: const Icon(
                   Icons.upload_file,
                   color: Colors.blueAccent,
@@ -1866,7 +1866,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                 },
               ),
               ListTile(
-                key: const Key('btn_pick_folder'),
+                key: AppKeys.btnPickFolder,
                 leading: const Icon(
                   Icons.drive_folder_upload,
                   color: Colors.amber,
@@ -1879,7 +1879,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                 },
               ),
               ListTile(
-                key: const Key('btn_open_custom_payload'),
+                key: AppKeys.btnOpenCustomPayload,
                 leading: const Icon(Icons.security, color: Colors.teal),
                 title: Text(l10n.payloadStudioOptionTitle),
                 subtitle: Text(l10n.payloadStudioOptionSubtitle),
@@ -1970,7 +1970,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
-            key: const Key('snackbar_download_success'),
+            key: AppKeys.snackbarDownloadSuccess,
             content: Text(l10n.downloadedObjectSnackbar(key, savedPath)),
             backgroundColor: Colors.teal,
             duration: const Duration(seconds: 4),
@@ -1989,7 +1989,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
-            key: const Key('snackbar_download_failed'),
+            key: AppKeys.snackbarDownloadFailed,
             content: Text(l10n.downloadFailedSnackbar(cleanErr)),
             backgroundColor: Colors.red,
           ),
@@ -2406,7 +2406,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       if (downloadedFiles > 0 && failedFiles == 0) {
         messenger.showSnackBar(
           SnackBar(
-            key: const Key('snackbar_download_folder_success'),
+            key: AppKeys.snackbarDownloadFolderSuccess,
             content: Text(
               downloadedFiles == 1
                   ? l10n.downloadedFolderSingleFileSnackbar(
@@ -2435,7 +2435,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         final formattedErr = S3nomiErrorFormatter.format(lastError, l10n);
         messenger.showSnackBar(
           SnackBar(
-            key: const Key('snackbar_download_folder_warning'),
+            key: AppKeys.snackbarDownloadFolderWarning,
             content: Text(
               l10n.downloadedFolderWarningSnackbar(
                 downloadedFiles,
@@ -2460,7 +2460,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         final formattedErr = S3nomiErrorFormatter.format(lastError, l10n);
         messenger.showSnackBar(
           SnackBar(
-            key: const Key('snackbar_download_folder_failed'),
+            key: AppKeys.snackbarDownloadFolderFailed,
             content: Text(
               l10n.failedToDownloadFolderSnackbar(folderDirName, formattedErr),
             ),
@@ -2476,7 +2476,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         // 0 files, 0 errors -> e.g. empty directory
         messenger.showSnackBar(
           SnackBar(
-            key: const Key('snackbar_download_folder_success'),
+            key: AppKeys.snackbarDownloadFolderSuccess,
             content: Text(
               l10n.downloadedEmptyFolderSnackbar(
                 folderDirName,
@@ -2522,7 +2522,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
-            key: const Key('snackbar_download_folder_failed'),
+            key: AppKeys.snackbarDownloadFolderFailed,
             content: Text(l10n.downloadFolderFailedSnackbar(cleanErr)),
             backgroundColor: Colors.red,
           ),
@@ -2573,7 +2573,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           messenger?.hideCurrentSnackBar();
           messenger?.showSnackBar(
             SnackBar(
-              key: const Key('snackbar_file_deleted'),
+              key: AppKeys.snackbarFileDeleted,
               content: Text(l10n.objectRemovedFromBucketSnackbar),
             ),
           );
@@ -2590,7 +2590,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         messenger?.clearSnackBars();
         messenger?.showSnackBar(
           SnackBar(
-            key: const Key('snackbar_file_delete_error'),
+            key: AppKeys.snackbarFileDeleteError,
             content: Text(l10n.failedToRemoveObjectKeySnackbar(objectKey)),
             backgroundColor: Colors.red,
           ),
@@ -2609,7 +2609,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         messenger?.clearSnackBars();
         messenger?.showSnackBar(
           SnackBar(
-            key: const Key('snackbar_file_delete_error'),
+            key: AppKeys.snackbarFileDeleteError,
             content: Text(l10n.failedToRemoveObjectError(cleanErr)),
             backgroundColor: Colors.red,
           ),
@@ -2936,7 +2936,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       if (downloadedFiles > 0 && failedFiles == 0) {
         messenger.showSnackBar(
           SnackBar(
-            key: const Key('snackbar_download_folder_success'),
+            key: AppKeys.snackbarDownloadFolderSuccess,
             content: Text(
               downloadedFiles == 1
                   ? l10n.downloadedFolderSingleFileSnackbar(
@@ -2965,7 +2965,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         final formattedErr = S3nomiErrorFormatter.format(lastError, l10n);
         messenger.showSnackBar(
           SnackBar(
-            key: const Key('snackbar_download_folder_warning'),
+            key: AppKeys.snackbarDownloadFolderWarning,
             content: Text(
               l10n.downloadedFolderWarningSnackbar(
                 downloadedFiles,
@@ -2990,7 +2990,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         final formattedErr = S3nomiErrorFormatter.format(lastError, l10n);
         messenger.showSnackBar(
           SnackBar(
-            key: const Key('snackbar_download_folder_failed'),
+            key: AppKeys.snackbarDownloadFolderFailed,
             content: Text(
               l10n.failedToDownloadFolderSnackbar(folderDirName, formattedErr),
             ),
@@ -3005,7 +3005,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       } else {
         messenger.showSnackBar(
           SnackBar(
-            key: const Key('snackbar_download_folder_success'),
+            key: AppKeys.snackbarDownloadFolderSuccess,
             content: Text(
               l10n.downloadedEmptyFolderSnackbar(
                 folderDirName,
@@ -3051,7 +3051,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
-            key: const Key('snackbar_download_folder_failed'),
+            key: AppKeys.snackbarDownloadFolderFailed,
             content: Text(l10n.downloadFolderFailedSnackbar(cleanErr)),
             backgroundColor: Colors.red,
           ),
@@ -3457,7 +3457,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           messenger.hideCurrentSnackBar();
           messenger.showSnackBar(
             SnackBar(
-              key: const Key('snackbar_folder_upload_partial'),
+              key: AppKeys.snackbarFolderUploadPartial,
               duration: const Duration(seconds: 45),
               backgroundColor: Colors.amber.shade900,
               content: SelectableText(
@@ -3763,7 +3763,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       if (dlCount > 0 && failCount == 0) {
         messenger.showSnackBar(
           SnackBar(
-            key: const Key('snackbar_download_folder_success'),
+            key: AppKeys.snackbarDownloadFolderSuccess,
             content: Text(
               dlCount == 1
                   ? l10n.downloadedFolderSingleFileSnackbar(
@@ -3796,7 +3796,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         );
         messenger.showSnackBar(
           SnackBar(
-            key: const Key('snackbar_download_folder_warning'),
+            key: AppKeys.snackbarDownloadFolderWarning,
             content: Text(
               l10n.downloadedFolderWarningSnackbar(
                 dlCount,
@@ -3825,7 +3825,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         );
         messenger.showSnackBar(
           SnackBar(
-            key: const Key('snackbar_download_folder_failed'),
+            key: AppKeys.snackbarDownloadFolderFailed,
             content: Text(
               l10n.failedToDownloadFolderSnackbar(folderDirName, formattedErr),
             ),
@@ -3840,7 +3840,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       } else {
         messenger.showSnackBar(
           SnackBar(
-            key: const Key('snackbar_download_folder_success'),
+            key: AppKeys.snackbarDownloadFolderSuccess,
             content: Text(
               l10n.downloadedEmptyFolderSnackbar(folderDirName, targetLabel),
             ),
@@ -3876,7 +3876,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
-            key: const Key('snackbar_download_folder_failed'),
+            key: AppKeys.snackbarDownloadFolderFailed,
             content: Text(l10n.downloadFolderFailedSnackbar(cleanErr)),
             backgroundColor: Colors.red,
           ),
@@ -4312,7 +4312,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           messenger.hideCurrentSnackBar();
           messenger.showSnackBar(
             SnackBar(
-              key: const Key('snackbar_folder_upload_partial'),
+              key: AppKeys.snackbarFolderUploadPartial,
               duration: const Duration(seconds: 45),
               backgroundColor: Colors.amber.shade900,
               content: SelectableText(

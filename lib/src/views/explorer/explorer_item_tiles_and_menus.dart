@@ -44,7 +44,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
       position: position,
       items: [
         PopupMenuItem<String>(
-          key: const Key('menu_item_open_folder'),
+          key: AppKeys.menuItemOpenFolder,
           value: 'open',
           child: Row(
             children: [
@@ -55,7 +55,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
           ),
         ),
         PopupMenuItem<String>(
-          key: const Key('menu_item_download_folder'),
+          key: AppKeys.menuItemDownloadFolder,
           value: 'download',
           child: Row(
             children: [
@@ -66,7 +66,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
           ),
         ),
         PopupMenuItem<String>(
-          key: const Key('menu_item_delete_folder'),
+          key: AppKeys.menuItemDeleteFolder,
           value: 'delete',
           child: Row(
             children: [
@@ -150,7 +150,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
       position: position,
       items: [
         PopupMenuItem<String>(
-          key: const Key('menu_item_download_file'),
+          key: AppKeys.menuItemDownloadFile,
           value: 'download',
           child: Row(
             children: [
@@ -161,7 +161,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
           ),
         ),
         PopupMenuItem<String>(
-          key: const Key('menu_item_preview_file'),
+          key: AppKeys.menuItemPreviewFile,
           value: 'preview',
           child: Row(
             children: [
@@ -172,7 +172,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
           ),
         ),
         PopupMenuItem<String>(
-          key: const Key('menu_item_inspect_file'),
+          key: AppKeys.menuItemInspectFile,
           value: 'inspect',
           child: Row(
             children: [
@@ -183,7 +183,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
           ),
         ),
         PopupMenuItem<String>(
-          key: const Key('menu_item_delete_file'),
+          key: AppKeys.menuItemDeleteFile,
           value: 'delete',
           child: Row(
             children: [
@@ -474,7 +474,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
           child: Tooltip(
             message: l10n.folderOptionsTooltip,
             child: cupertino.CupertinoButton(
-              key: Key('btn_folder_options_$idx'),
+              key: AppKeys.folderOptions(idx),
               focusNode: folderOptionsNode,
               padding: EdgeInsets.zero,
               minimumSize: const Size(48, 48),
@@ -504,7 +504,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
             child: Tooltip(
               message: l10n.folderOptionsTooltip,
               child: fluent.IconButton(
-                key: Key('btn_folder_options_$idx'),
+                key: AppKeys.folderOptions(idx),
                 focusNode: folderOptionsNode,
                 icon: const Icon(fluent.FluentIcons.more, color: Colors.grey, size: 16),
                 onPressed: () {
@@ -529,7 +529,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
         return Focus(
           skipTraversal: true,
           child: IconButton(
-            key: Key('btn_folder_options_$idx'),
+            key: AppKeys.folderOptions(idx),
             focusNode: folderOptionsNode,
             icon: const Icon(Icons.more_vert, color: Colors.grey),
             tooltip: l10n.folderOptionsTooltip,
@@ -570,7 +570,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
           }
         },
         child: GestureDetector(
-          key: Key('gesture_folder_$idx'),
+          key: AppKeys.folderGesture(idx),
           behavior: HitTestBehavior.opaque,
           onSecondaryTapDown: (details) => unawaited(
             _showFolderContextMenu(
@@ -589,7 +589,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
             ),
           ),
           child: ListTile(
-            key: Key('tile_folder_$idx'),
+            key: AppKeys.folderTile(idx),
             focusNode: folderTileNode,
             leading: folderIcon,
             title: Text(
@@ -671,7 +671,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
           child: Tooltip(
             message: l10n.optionsTooltip,
             child: cupertino.CupertinoButton(
-              key: Key('btn_object_options_$idx'),
+              key: AppKeys.fileOptions(idx),
               focusNode: objectOptionsNode,
               padding: EdgeInsets.zero,
               minimumSize: const Size(48, 48),
@@ -702,7 +702,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
             child: Tooltip(
               message: l10n.optionsTooltip,
               child: fluent.IconButton(
-                key: Key('btn_object_options_$idx'),
+                key: AppKeys.fileOptions(idx),
                 focusNode: objectOptionsNode,
                 icon: const Icon(fluent.FluentIcons.more, color: Colors.grey, size: 16),
                 onPressed: () {
@@ -728,7 +728,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
         return Focus(
           skipTraversal: true,
           child: IconButton(
-            key: Key('btn_object_options_$idx'),
+            key: AppKeys.fileOptions(idx),
             focusNode: objectOptionsNode,
             icon: const Icon(Icons.more_vert, color: Colors.grey),
             tooltip: l10n.optionsTooltip,
@@ -769,7 +769,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
           }
         },
         child: GestureDetector(
-          key: Key('gesture_object_$idx'),
+          key: AppKeys.fileGesture(idx),
           behavior: HitTestBehavior.opaque,
           onSecondaryTapDown: (details) => _showFileContextMenu(
             context,
@@ -786,7 +786,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
             returnFocusNode: objectTileNode,
           ),
           child: ListTile(
-            key: Key('tile_object_$idx'),
+            key: AppKeys.fileTile(idx),
             focusNode: objectTileNode,
             onTap: () {
               _focusedObjectKey = item.key;
@@ -817,7 +817,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
                       Tooltip(
                         message: l10n.spooledBadgeTooltip,
                         child: Container(
-                          key: Key('badge_spooled_$idx'),
+                          key: AppKeys.spooledBadge(idx),
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                           decoration: BoxDecoration(
                             color: Colors.amber.withAlpha(40),
@@ -906,7 +906,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
           child: Focus(
             skipTraversal: true,
             child: cupertino.CupertinoButton(
-              key: const Key('btn_toggle_fast_mode'),
+              key: AppKeys.btnToggleFastMode,
               focusNode: _fastModeFocusNode,
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
               minimumSize: const Size(48, 48),
@@ -954,7 +954,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
             child: ConstrainedBox(
               constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
               child: fluent.Button(
-                key: const Key('btn_toggle_fast_mode'),
+                key: AppKeys.btnToggleFastMode,
                 focusNode: _fastModeFocusNode,
                 onPressed: toggle,
                 child: Row(
@@ -988,7 +988,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
             child: ConstrainedBox(
               constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
               child: FilterChip(
-                key: const Key('btn_toggle_fast_mode'),
+                key: AppKeys.btnToggleFastMode,
                 focusNode: _fastModeFocusNode,
                 materialTapTargetSize: MaterialTapTargetSize.padded,
                 selected: _fastMode,
@@ -1035,7 +1035,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
           child: Tooltip(
             message: l10n.refreshObjectsTooltip,
             child: cupertino.CupertinoButton(
-              key: const Key('btn_refresh_objects'),
+              key: AppKeys.btnRefreshObjects,
               focusNode: _refreshButtonFocusNode,
               padding: EdgeInsets.zero,
               minimumSize: const Size(48, 48),
@@ -1056,7 +1056,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
             child: Tooltip(
               message: l10n.refreshObjectsTooltip,
               child: fluent.IconButton(
-                key: const Key('btn_refresh_objects'),
+                key: AppKeys.btnRefreshObjects,
                 focusNode: _refreshButtonFocusNode,
                 icon: const Icon(fluent.FluentIcons.refresh, size: 16),
                 onPressed: _handleRefresh,
@@ -1072,7 +1072,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
         child: Focus(
           skipTraversal: true,
           child: IconButton(
-            key: const Key('btn_refresh_objects'),
+            key: AppKeys.btnRefreshObjects,
             focusNode: _refreshButtonFocusNode,
             icon: const Icon(Icons.refresh),
             tooltip: l10n.refreshObjectsTooltip,
@@ -1090,7 +1090,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
       return Focus(
         skipTraversal: true,
         child: cupertino.CupertinoButton.filled(
-          key: const Key('fab_upload'),
+          key: AppKeys.fabUpload,
           focusNode: _fabUploadFocusNode,
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           borderRadius: BorderRadius.circular(24),
@@ -1112,7 +1112,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
       return Focus(
         skipTraversal: true,
         child: fluent.FilledButton(
-          key: const Key('fab_upload'),
+          key: AppKeys.fabUpload,
           focusNode: _fabUploadFocusNode,
           onPressed: _openUploadPickerMenu,
           child: Row(
@@ -1132,7 +1132,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
       return Focus(
         skipTraversal: true,
         child: FloatingActionButton.extended(
-          key: const Key('fab_upload'),
+          key: AppKeys.fabUpload,
           focusNode: _fabUploadFocusNode,
           tooltip: l10n.uploadToBucketTooltip(_selectedBucket),
           onPressed: _openUploadPickerMenu,

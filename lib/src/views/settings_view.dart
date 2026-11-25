@@ -10,6 +10,7 @@ import '../utils/accessibility.dart';
 import '../utils/app_persistence.dart';
 import '../utils/diagnostic_logger.dart';
 import '../utils/theme_colors.dart';
+import '../constants/widget_keys.dart';
 
 class SettingsView extends StatefulWidget {
   final S3NomiSession session;
@@ -323,7 +324,7 @@ class _SettingsViewState extends State<SettingsView> {
                         label: l10n.closeSettingsSemantic,
                         button: true,
                         child: IconButton(
-                          key: const Key('close_settings_button'),
+                          key: AppKeys.closeSettingsButton,
                           tooltip: l10n.closeSettingsSemantic,
                           constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                           icon: const Icon(Icons.close),
@@ -340,7 +341,7 @@ class _SettingsViewState extends State<SettingsView> {
                     label: l10n.closeSettingsSemantic,
                     button: true,
                     child: IconButton(
-                      key: const Key('close_settings_button'),
+                      key: AppKeys.closeSettingsButton,
                       tooltip: l10n.closeSettingsSemantic,
                       constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                       icon: const Icon(Icons.close),
@@ -396,21 +397,21 @@ class _SettingsViewState extends State<SettingsView> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         _buildThemeModeOption(
-                          key: const Key('theme_mode_system'),
+                          key: AppKeys.themeModeSystem,
                           mode: AppThemeMode.system,
                           label: l10n.themeModeSystem,
                           icon: Icons.brightness_auto,
                         ),
                         const SizedBox(height: 8),
                         _buildThemeModeOption(
-                          key: const Key('theme_mode_light'),
+                          key: AppKeys.themeModeLight,
                           mode: AppThemeMode.light,
                           label: l10n.themeModeLight,
                           icon: Icons.light_mode,
                         ),
                         const SizedBox(height: 8),
                         _buildThemeModeOption(
-                          key: const Key('theme_mode_dark'),
+                          key: AppKeys.themeModeDark,
                           mode: AppThemeMode.dark,
                           label: l10n.themeModeDark,
                           icon: Icons.dark_mode,
@@ -422,7 +423,7 @@ class _SettingsViewState extends State<SettingsView> {
                     children: [
                       Expanded(
                         child: _buildThemeModeOption(
-                          key: const Key('theme_mode_system'),
+                          key: AppKeys.themeModeSystem,
                           mode: AppThemeMode.system,
                           label: l10n.themeModeSystem,
                           icon: Icons.brightness_auto,
@@ -431,7 +432,7 @@ class _SettingsViewState extends State<SettingsView> {
                       const SizedBox(width: 8),
                       Expanded(
                         child: _buildThemeModeOption(
-                          key: const Key('theme_mode_light'),
+                          key: AppKeys.themeModeLight,
                           mode: AppThemeMode.light,
                           label: l10n.themeModeLight,
                           icon: Icons.light_mode,
@@ -440,7 +441,7 @@ class _SettingsViewState extends State<SettingsView> {
                       const SizedBox(width: 8),
                       Expanded(
                         child: _buildThemeModeOption(
-                          key: const Key('theme_mode_dark'),
+                          key: AppKeys.themeModeDark,
                           mode: AppThemeMode.dark,
                           label: l10n.themeModeDark,
                           icon: Icons.dark_mode,
@@ -489,21 +490,21 @@ class _SettingsViewState extends State<SettingsView> {
                 child: Column(
                   children: [
                     _buildLayoutPrefOption(
-                      key: const Key('layout_pref_auto'),
+                      key: AppKeys.layoutPrefAuto,
                       pref: AppScreenLayoutPreference.auto,
                       title: l10n.layoutPrefAutoTitle,
                       subtitle: l10n.layoutPrefAutoSubtitle,
                       icon: Icons.auto_awesome,
                     ),
                     _buildLayoutPrefOption(
-                      key: const Key('layout_pref_desktop'),
+                      key: AppKeys.layoutPrefDesktop,
                       pref: AppScreenLayoutPreference.desktopTablet,
                       title: l10n.layoutPrefDesktopTitle,
                       subtitle: l10n.layoutPrefDesktopSubtitle,
                       icon: Icons.desktop_windows,
                     ),
                     _buildLayoutPrefOption(
-                      key: const Key('layout_pref_compact'),
+                      key: AppKeys.layoutPrefCompact,
                       pref: AppScreenLayoutPreference.compactMobile,
                       title: l10n.layoutPrefCompactTitle,
                       subtitle: l10n.layoutPrefCompactSubtitle,
@@ -533,7 +534,7 @@ class _SettingsViewState extends State<SettingsView> {
                 child: Column(
                   children: [
                     _buildOption(
-                      key: const Key('design_system_auto'),
+                      key: AppKeys.designSystemAuto,
                       system: AppDesignSystem.auto,
                       title: l10n.designSystemAutoTitle,
                       subtitle: l10n.designSystemAutoSubtitle(
@@ -543,21 +544,21 @@ class _SettingsViewState extends State<SettingsView> {
                       icon: Icons.brightness_auto,
                     ),
                     _buildOption(
-                      key: const Key('design_system_material'),
+                      key: AppKeys.designSystemMaterial,
                       system: AppDesignSystem.material,
                       title: l10n.designSystemMaterialTitle,
                       subtitle: l10n.designSystemMaterialSubtitle,
                       icon: Icons.android,
                     ),
                     _buildOption(
-                      key: const Key('design_system_cupertino'),
+                      key: AppKeys.designSystemCupertino,
                       system: AppDesignSystem.cupertino,
                       title: l10n.designSystemCupertinoTitle,
                       subtitle: l10n.designSystemCupertinoSubtitle,
                       icon: Icons.apple,
                     ),
                     _buildOption(
-                      key: const Key('design_system_fluent'),
+                      key: AppKeys.designSystemFluent,
                       system: AppDesignSystem.fluent,
                       title: l10n.designSystemFluentTitle,
                       subtitle: l10n.designSystemFluentSubtitle,
@@ -584,7 +585,7 @@ class _SettingsViewState extends State<SettingsView> {
                   side: BorderSide(color: theme.colorScheme.outlineVariant),
                 ),
                 child: SwitchListTile.adaptive(
-                  key: const Key('settings_fast_mode_toggle'),
+                  key: AppKeys.settingsFastModeToggle,
                   title: Text(
                     _currentFastMode ? l10n.fastModeLabel : l10n.syncModeLabel,
                     style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
@@ -615,7 +616,7 @@ class _SettingsViewState extends State<SettingsView> {
                     button: true,
                     label: l10n.lockVaultSemantic,
                     child: OutlinedButton(
-                      key: const Key('btn_settings_lock_vault'),
+                      key: AppKeys.btnSettingsLockVault,
                       style: OutlinedButton.styleFrom(
                         minimumSize: const Size(140, 48),
                       ),
@@ -634,7 +635,7 @@ class _SettingsViewState extends State<SettingsView> {
                     button: true,
                     label: l10n.forgetCredentialsSemantic,
                     child: OutlinedButton(
-                      key: const Key('btn_settings_forget_credentials'),
+                      key: AppKeys.btnSettingsForgetCredentials,
                       style: OutlinedButton.styleFrom(
                         minimumSize: const Size(160, 48),
                         foregroundColor: theme.colorScheme.error,
@@ -673,7 +674,7 @@ class _SettingsViewState extends State<SettingsView> {
     AppAccessibility.announce(context, l10n.diagnosticReportCopiedAnnouncement);
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(
       SnackBar(
-        key: const Key('snackbar_diagnostics_copied'),
+        key: AppKeys.snackbarDiagnosticsCopied,
         content: Text(l10n.diagnosticReportCopiedSnackbar),
         duration: const Duration(seconds: 3),
       ),
@@ -713,7 +714,7 @@ class _SettingsViewState extends State<SettingsView> {
         ),
         const SizedBox(height: 8),
         Card(
-          key: const Key('card_diagnostic_logs'),
+          key: AppKeys.cardDiagnosticLogs,
           elevation: 0,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
@@ -736,7 +737,7 @@ class _SettingsViewState extends State<SettingsView> {
                     ),
                     Text(
                       l10n.diagnosticsCountBadge(entries.length),
-                      key: const Key('text_diagnostic_log_count'),
+                      key: AppKeys.textDiagnosticLogCount,
                       style: theme.textTheme.labelLarge?.copyWith(
                         fontWeight: FontWeight.bold,
                       ),
@@ -747,7 +748,7 @@ class _SettingsViewState extends State<SettingsView> {
                 if (previewEntries.isEmpty)
                   Text(
                     l10n.diagnosticsEmptyMessage,
-                    key: const Key('text_diagnostics_empty'),
+                    key: AppKeys.textDiagnosticsEmpty,
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
@@ -766,7 +767,7 @@ class _SettingsViewState extends State<SettingsView> {
                               ),
                               child: Semantics(
                                 container: true,
-                                key: Key('diagnostic_log_entry_$i'),
+                                key: AppKeys.diagnosticLogEntry(i),
                                 label: l10n.diagnosticEntrySemantic(
                                   '${previewEntries[i].id}',
                                   previewEntries[i].source,
@@ -819,7 +820,7 @@ class _SettingsViewState extends State<SettingsView> {
                       button: true,
                       label: l10n.copyDiagnosticReportSemantic,
                       child: OutlinedButton(
-                        key: const Key('btn_copy_diagnostic_logs'),
+                        key: AppKeys.btnCopyDiagnosticLogs,
                         style: OutlinedButton.styleFrom(
                           minimumSize: const Size(140, 48),
                         ),
@@ -840,7 +841,7 @@ class _SettingsViewState extends State<SettingsView> {
                       button: true,
                       label: l10n.clearDiagnosticLogsSemantic,
                       child: OutlinedButton(
-                        key: const Key('btn_clear_diagnostic_logs'),
+                        key: AppKeys.btnClearDiagnosticLogs,
                         style: OutlinedButton.styleFrom(
                           minimumSize: const Size(120, 48),
                         ),
@@ -929,7 +930,7 @@ class _SettingsViewState extends State<SettingsView> {
         : Colors.green.shade900;
 
     return Semantics(
-      key: Key('preset_${preset.preset.name}'),
+      key: AppKeys.colorPreset(preset.preset.name),
       button: true,
       selected: isSelected,
       label: l10n.presetOptionSemantic(
@@ -1224,7 +1225,7 @@ class _SettingsViewState extends State<SettingsView> {
         container: true,
         label: fullSemanticsLabel,
         child: Container(
-          key: const Key('card_storage_quota'),
+          key: AppKeys.cardStorageQuota,
           padding: const EdgeInsets.all(14.0),
           decoration: BoxDecoration(
             color: isDark
@@ -1251,7 +1252,7 @@ class _SettingsViewState extends State<SettingsView> {
                   const SizedBox(width: 12),
                   Text(
                     '${quota.usedDisplay} / ${quota.totalDisplay}',
-                    key: const Key('text_quota_stats'),
+                    key: AppKeys.textQuotaStats,
                     style: TextStyle(
                       color: secondaryColor,
                       fontSize: 12,
@@ -1285,7 +1286,7 @@ class _SettingsViewState extends State<SettingsView> {
                     if (hasMonthlyQuota)
                       Text(
                         l10n.monthlyQuotaLabel(quota.monthlyUsedDisplay, quota.monthlyTotalDisplay),
-                        key: const Key('text_monthly_quota_stats'),
+                        key: AppKeys.textMonthlyQuotaStats,
                         style: TextStyle(
                           color: secondaryColor,
                           fontSize: 11,
@@ -1295,7 +1296,7 @@ class _SettingsViewState extends State<SettingsView> {
                     if (hasPendingUploads)
                       Text(
                         l10n.pendingSpoolUploadsLabel('${quota.pendingUploads}'),
-                        key: const Key('text_pending_uploads'),
+                        key: AppKeys.textPendingUploads,
                         style: TextStyle(
                           color: secondaryColor,
                           fontSize: 11,
@@ -1317,7 +1318,7 @@ class _SettingsViewState extends State<SettingsView> {
         container: true,
         label: fullSemanticsLabel,
         child: fluent.Card(
-          key: const Key('card_storage_quota'),
+          key: AppKeys.cardStorageQuota,
           padding: const EdgeInsets.all(14.0),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1334,7 +1335,7 @@ class _SettingsViewState extends State<SettingsView> {
                   const SizedBox(width: 12),
                   Text(
                     '${quota.usedDisplay} / ${quota.totalDisplay}',
-                    key: const Key('text_quota_stats'),
+                    key: AppKeys.textQuotaStats,
                     style: TextStyle(color: mutedFg, fontSize: 12, fontFamily: 'Segoe UI'),
                   ),
                 ],
@@ -1356,7 +1357,7 @@ class _SettingsViewState extends State<SettingsView> {
                     if (hasMonthlyQuota)
                       Text(
                         l10n.monthlyQuotaLabel(quota.monthlyUsedDisplay, quota.monthlyTotalDisplay),
-                        key: const Key('text_monthly_quota_stats'),
+                        key: AppKeys.textMonthlyQuotaStats,
                         style: TextStyle(
                           color: mutedFg,
                           fontSize: 11,
@@ -1366,7 +1367,7 @@ class _SettingsViewState extends State<SettingsView> {
                     if (hasPendingUploads)
                       Text(
                         l10n.pendingSpoolUploadsLabel('${quota.pendingUploads}'),
-                        key: const Key('text_pending_uploads'),
+                        key: AppKeys.textPendingUploads,
                         style: TextStyle(
                           color: mutedFg,
                           fontSize: 11,
@@ -1388,7 +1389,7 @@ class _SettingsViewState extends State<SettingsView> {
         container: true,
         label: fullSemanticsLabel,
         child: Card(
-          key: const Key('card_storage_quota'),
+          key: AppKeys.cardStorageQuota,
           elevation: 1,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           child: Padding(
@@ -1408,7 +1409,7 @@ class _SettingsViewState extends State<SettingsView> {
                     const SizedBox(width: 12),
                     Text(
                       '${quota.usedDisplay} / ${quota.totalDisplay}',
-                      key: const Key('text_quota_stats'),
+                      key: AppKeys.textQuotaStats,
                       style: TextStyle(color: mutedFg, fontSize: 12),
                     ),
                   ],
@@ -1433,13 +1434,13 @@ class _SettingsViewState extends State<SettingsView> {
                       if (hasMonthlyQuota)
                         Text(
                           l10n.monthlyQuotaLabel(quota.monthlyUsedDisplay, quota.monthlyTotalDisplay),
-                          key: const Key('text_monthly_quota_stats'),
+                          key: AppKeys.textMonthlyQuotaStats,
                           style: TextStyle(color: mutedFg, fontSize: 11),
                         ),
                       if (hasPendingUploads)
                         Text(
                           l10n.pendingSpoolUploadsLabel('${quota.pendingUploads}'),
-                          key: const Key('text_pending_uploads'),
+                          key: AppKeys.textPendingUploads,
                           style: TextStyle(color: mutedFg, fontSize: 11),
                         ),
                     ],

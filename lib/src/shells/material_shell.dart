@@ -7,6 +7,7 @@ import '../utils/theme_colors.dart';
 import '../widgets/s3nomi_snake_icon.dart';
 import 'adaptive_settings_dialog.dart';
 import 'shell_navigation_mixin.dart';
+import '../constants/widget_keys.dart';
 
 class MaterialShell extends StatefulWidget {
   final S3NomiSession session;
@@ -96,7 +97,7 @@ class _MaterialShellState extends State<MaterialShell> with ShellNavigationMixin
                     return Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const S3nomiSnakeIcon(key: Key('appbar_snake_icon')),
+                        const S3nomiSnakeIcon(key: AppKeys.appbarSnakeIcon),
                         SizedBox(width: isDesktop ? 10 : 6),
                         Flexible(
                           child: Text(
@@ -157,7 +158,7 @@ class _MaterialShellState extends State<MaterialShell> with ShellNavigationMixin
                   child: Focus(
                     skipTraversal: true,
                     child: IconButton(
-                      key: const Key('open_settings_button'),
+                      key: AppKeys.openSettingsButton,
                       focusNode: settingsButtonFocusNode,
                       tooltip: l10n.settingsTooltip,
                       constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
@@ -176,7 +177,7 @@ class _MaterialShellState extends State<MaterialShell> with ShellNavigationMixin
                         container: true,
                         label: l10n.desktopNavRailSemantic,
                         child: NavigationRail(
-                          key: const Key('app_navigation_rail'),
+                          key: AppKeys.appNavigationRail,
                           selectedIndex: activeNavIndex,
                           onDestinationSelected: (index) =>
                               onShellNavigationSelect(homeContext, index),
@@ -184,18 +185,18 @@ class _MaterialShellState extends State<MaterialShell> with ShellNavigationMixin
                           minWidth: 80,
                           destinations: [
                             NavigationRailDestination(
-                              icon: const Icon(Icons.vpn_key_outlined, key: Key('nav_connection')),
-                              selectedIcon: const Icon(Icons.vpn_key, key: Key('nav_connection')),
+                              icon: const Icon(Icons.vpn_key_outlined, key: AppKeys.navConnection),
+                              selectedIcon: const Icon(Icons.vpn_key, key: AppKeys.navConnection),
                               label: Text(l10n.navConnectionShort),
                             ),
                             NavigationRailDestination(
-                              icon: const Icon(Icons.folder_outlined, key: Key('nav_explorer')),
-                              selectedIcon: const Icon(Icons.folder, key: Key('nav_explorer')),
+                              icon: const Icon(Icons.folder_outlined, key: AppKeys.navExplorer),
+                              selectedIcon: const Icon(Icons.folder, key: AppKeys.navExplorer),
                               label: Text(l10n.navBucketsShort),
                             ),
                             NavigationRailDestination(
-                              icon: const Icon(Icons.shield_outlined, key: Key('nav_code_vault')),
-                              selectedIcon: const Icon(Icons.shield, key: Key('nav_code_vault')),
+                              icon: const Icon(Icons.shield_outlined, key: AppKeys.navCodeVault),
+                              selectedIcon: const Icon(Icons.shield, key: AppKeys.navCodeVault),
                               label: Text(l10n.navCodeVault),
                             ),
                           ],
@@ -209,24 +210,24 @@ class _MaterialShellState extends State<MaterialShell> with ShellNavigationMixin
             bottomNavigationBar: isDesktop
                 ? null
                 : NavigationBar(
-                    key: const Key('app_navigation_bar'),
+                    key: AppKeys.appNavigationBar,
                     selectedIndex: activeNavIndex,
                     onDestinationSelected: (index) => onShellNavigationSelect(homeContext, index),
                     destinations: [
                       NavigationDestination(
-                        key: const Key('nav_connection'),
+                        key: AppKeys.navConnection,
                         icon: const Icon(Icons.vpn_key_outlined),
                         selectedIcon: const Icon(Icons.vpn_key),
                         label: l10n.navConnectionVault,
                       ),
                       NavigationDestination(
-                        key: const Key('nav_explorer'),
+                        key: AppKeys.navExplorer,
                         icon: const Icon(Icons.folder_outlined),
                         selectedIcon: const Icon(Icons.folder),
                         label: l10n.navStorageExplorer,
                       ),
                       NavigationDestination(
-                        key: const Key('nav_code_vault'),
+                        key: AppKeys.navCodeVault,
                         icon: const Icon(Icons.shield_outlined),
                         selectedIcon: const Icon(Icons.shield),
                         label: l10n.navCodeVault,
@@ -265,7 +266,7 @@ class _MaterialShellState extends State<MaterialShell> with ShellNavigationMixin
               ),
               child: DropdownButtonHideUnderline(
                 child: DropdownButton<String>(
-                  key: const Key('dropdown_bucket'),
+                  key: AppKeys.dropdownBucket,
                   focusNode: bucketDropdownFocusNode,
                   value: selected,
                   dropdownColor: Theme.of(homeContext).colorScheme.surface,
@@ -307,7 +308,7 @@ class _MaterialShellState extends State<MaterialShell> with ShellNavigationMixin
           button: true,
           label: l10n.addNewBucketTooltip,
           child: IconButton(
-            key: const Key('btn_add_bucket'),
+            key: AppKeys.btnAddBucket,
             focusNode: addBucketFocusNode,
             icon: const Icon(Icons.add_circle_outline, size: 20),
             tooltip: l10n.addNewBucketTooltip,
@@ -321,7 +322,7 @@ class _MaterialShellState extends State<MaterialShell> with ShellNavigationMixin
             button: true,
             label: l10n.deleteBucketTooltip(selected),
             child: IconButton(
-              key: const Key('btn_delete_bucket'),
+              key: AppKeys.btnDeleteBucket,
               focusNode: deleteBucketFocusNode,
               icon: const Icon(Icons.delete_sweep_outlined, color: Colors.redAccent, size: 20),
               tooltip: l10n.deleteBucketTooltip(selected),
@@ -358,7 +359,7 @@ class _MaterialShellState extends State<MaterialShell> with ShellNavigationMixin
                     setSubmitting: (v) => isSubmitting = v,
                   );
               return AlertDialog(
-                key: const Key('dialog_add_bucket'),
+                key: AppKeys.dialogAddBucket,
                 title: Text(l10n.addStorageBucketTitle),
                 content: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -367,7 +368,7 @@ class _MaterialShellState extends State<MaterialShell> with ShellNavigationMixin
                     Text(l10n.lazyBucketProvisioningHint),
                     const SizedBox(height: 12),
                     TextField(
-                      key: const Key('input_new_bucket_name'),
+                      key: AppKeys.inputNewBucketName,
                       controller: controller,
                       focusNode: inputFocusNode,
                       autofocus: true,
@@ -388,7 +389,7 @@ class _MaterialShellState extends State<MaterialShell> with ShellNavigationMixin
                       const SizedBox(height: 8),
                       Text(
                         errorMessage!,
-                        key: const Key('text_add_bucket_error'),
+                        key: AppKeys.textAddBucketError,
                         style: TextStyle(color: Theme.of(ctx).colorScheme.error, fontSize: 12),
                       ),
                     ],
@@ -396,12 +397,12 @@ class _MaterialShellState extends State<MaterialShell> with ShellNavigationMixin
                 ),
                 actions: [
                   TextButton(
-                    key: const Key('btn_cancel_add_bucket'),
+                    key: AppKeys.btnCancelAddBucket,
                     onPressed: () => Navigator.of(ctx).pop(),
                     child: Text(l10n.cancelUpper),
                   ),
                   ElevatedButton(
-                    key: const Key('btn_confirm_add_bucket'),
+                    key: AppKeys.btnConfirmAddBucket,
                     onPressed: submit,
                     child: Text(l10n.addUpper),
                   ),
@@ -427,17 +428,17 @@ class _MaterialShellState extends State<MaterialShell> with ShellNavigationMixin
         builder: (ctx) {
           final l10n = ctx.l10n;
           return AlertDialog(
-            key: const Key('dialog_delete_bucket'),
+            key: AppKeys.dialogDeleteBucket,
             title: Text(l10n.deleteBucketTitle(bucketName)),
             content: Text(l10n.deleteBucketConfirmMessage(bucketName)),
             actions: [
               TextButton(
-                key: const Key('btn_cancel_delete_bucket'),
+                key: AppKeys.btnCancelDeleteBucket,
                 onPressed: () => Navigator.of(ctx).pop(),
                 child: Text(l10n.cancelUpper),
               ),
               ElevatedButton(
-                key: const Key('btn_confirm_delete_bucket'),
+                key: AppKeys.btnConfirmDeleteBucket,
                 style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
                 onPressed: () => unawaited(
                   confirmDeleteBucketDialog(

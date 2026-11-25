@@ -15,6 +15,7 @@ import 'package:s3nomi_app/src/views/settings_view.dart';
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
 import 'test_helpers/test_rust_lib.dart';
+import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 void main() {
   late MockS3Server mockServer;
@@ -241,8 +242,8 @@ void main() {
         await tester.pumpAndSettleAsync();
 
         // 1. Verify >= 48x48 dp accessible visibility toggles & isObscured semantics on secret key and passphrase
-        final secretToggle = find.byKey(const Key('btn_toggle_secret_key_visibility'));
-        final passToggle = find.byKey(const Key('btn_toggle_passphrase_visibility'));
+        final secretToggle = find.byKey(AppKeys.btnToggleSecretKeyVisibility);
+        final passToggle = find.byKey(AppKeys.btnTogglePassphraseVisibility);
         expect(secretToggle, findsOneWidget);
         expect(passToggle, findsOneWidget);
         expect(tester.getSize(secretToggle).width, greaterThanOrEqualTo(48.0));
@@ -251,11 +252,11 @@ void main() {
         expect(tester.getSize(passToggle).height, greaterThanOrEqualTo(48.0));
 
         expect(
-          tester.getSemantics(find.byKey(const Key('input_secret_key'))).getSemanticsData().flagsCollection.isObscured,
+          tester.getSemantics(find.byKey(AppKeys.inputSecretKey)).getSemanticsData().flagsCollection.isObscured,
           isTrue,
         );
         expect(
-          tester.getSemantics(find.byKey(const Key('input_passphrase'))).getSemanticsData().flagsCollection.isObscured,
+          tester.getSemantics(find.byKey(AppKeys.inputPassphrase)).getSemanticsData().flagsCollection.isObscured,
           isTrue,
         );
         expect(
@@ -267,11 +268,11 @@ void main() {
         await tester.tap(passToggle);
         await tester.pumpAndSettleAsync();
         expect(
-          tester.getSemantics(find.byKey(const Key('input_secret_key'))).getSemanticsData().flagsCollection.isObscured,
+          tester.getSemantics(find.byKey(AppKeys.inputSecretKey)).getSemanticsData().flagsCollection.isObscured,
           isFalse,
         );
         expect(
-          tester.getSemantics(find.byKey(const Key('input_passphrase'))).getSemanticsData().flagsCollection.isObscured,
+          tester.getSemantics(find.byKey(AppKeys.inputPassphrase)).getSemanticsData().flagsCollection.isObscured,
           isFalse,
         );
 
@@ -280,37 +281,37 @@ void main() {
         await tester.tap(passToggle);
         await tester.pumpAndSettleAsync();
         expect(
-          tester.getSemantics(find.byKey(const Key('input_passphrase'))).getSemanticsData().flagsCollection.isObscured,
+          tester.getSemantics(find.byKey(AppKeys.inputPassphrase)).getSemanticsData().flagsCollection.isObscured,
           isTrue,
         );
 
         // 2. Enter credentials with an intentional leading & trailing space in passphrase (29.33)
         const spacedPassphrase = ' SpacedVaultPassphrase!2026 ';
-        await tester.enterText(find.byKey(const Key('input_endpoint')), mockServer.endpoint);
-        await tester.enterText(find.byKey(const Key('input_tenant')), 'test-tenant');
-        await tester.enterText(find.byKey(const Key('input_bucket')), 'ui-canary-vault');
-        await tester.enterText(find.byKey(const Key('input_access_key')), 'AKIA_MOCK_TEST');
-        await tester.enterText(find.byKey(const Key('input_secret_key')), 'SECRET_MOCK_TEST_KEY');
-        await tester.enterText(find.byKey(const Key('input_passphrase')), spacedPassphrase);
+        await tester.enterText(find.byKey(AppKeys.inputEndpoint), mockServer.endpoint);
+        await tester.enterText(find.byKey(AppKeys.inputTenant), 'test-tenant');
+        await tester.enterText(find.byKey(AppKeys.inputBucket), 'ui-canary-vault');
+        await tester.enterText(find.byKey(AppKeys.inputAccessKey), 'AKIA_MOCK_TEST');
+        await tester.enterText(find.byKey(AppKeys.inputSecretKey), 'SECRET_MOCK_TEST_KEY');
+        await tester.enterText(find.byKey(AppKeys.inputPassphrase), spacedPassphrase);
         await tester.pumpAndSettleAsync();
 
         // First click on uninitialized vault reveals `input_confirm_passphrase` without navigating away
-        final connectBtn = find.byKey(const Key('btn_connect'));
+        final connectBtn = find.byKey(AppKeys.btnConnect);
         await tester.ensureVisible(connectBtn);
         await tester.tap(connectBtn);
         await tester.pump();
         await tester.runAsync(() async {
           for (int i = 0;
-              i < 60 && find.byKey(const Key('input_confirm_passphrase')).evaluate().isEmpty;
+              i < 60 && find.byKey(AppKeys.inputConfirmPassphrase).evaluate().isEmpty;
               i++) {
             await Future<void>.delayed(const Duration(milliseconds: 50));
           }
         });
         await tester.pumpAndSettleAsync();
 
-        expect(find.byKey(const Key('view_connection')), findsOneWidget);
-        final confirmField = find.byKey(const Key('input_confirm_passphrase'));
-        final confirmToggle = find.byKey(const Key('btn_toggle_confirm_passphrase_visibility'));
+        expect(find.byKey(AppKeys.viewConnection), findsOneWidget);
+        final confirmField = find.byKey(AppKeys.inputConfirmPassphrase);
+        final confirmToggle = find.byKey(AppKeys.btnToggleConfirmPassphraseVisibility);
         expect(confirmField, findsOneWidget);
         expect(confirmToggle, findsOneWidget);
         expect(tester.getSize(confirmToggle).width, greaterThanOrEqualTo(48.0));
@@ -331,7 +332,7 @@ void main() {
         await tester.ensureVisible(connectBtn);
         await tester.tap(connectBtn);
         await tester.pumpAndSettleAsync();
-        expect(find.byKey(const Key('view_connection')), findsOneWidget);
+        expect(find.byKey(AppKeys.viewConnection), findsOneWidget);
         expect(find.textContaining('Passphrases do not match'), findsOneWidget);
 
         // 4. Exact matching confirmation initializes `.s3nomi-vault-canary.v3` and enters StorageExplorerView!
@@ -349,7 +350,7 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 150));
         });
         await tester.pumpAndSettleAsync();
-        expect(find.byKey(const Key('view_storage_explorer')), findsOneWidget);
+        expect(find.byKey(AppKeys.viewStorageExplorer), findsOneWidget);
 
         // Verify 29.33: session1 derived key matches verbatim untrimmed `spacedPassphrase`!
         late U8Array32 expectedVerbatimKey;
@@ -373,30 +374,30 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
-        await tester.enterText(find.byKey(const Key('input_access_key')), 'AKIA_MOCK_TEST');
-        await tester.enterText(find.byKey(const Key('input_secret_key')), 'SECRET_MOCK_TEST_KEY');
-        await tester.enterText(find.byKey(const Key('input_passphrase')), 'WrongDayTwoPass!2026');
+        await tester.enterText(find.byKey(AppKeys.inputAccessKey), 'AKIA_MOCK_TEST');
+        await tester.enterText(find.byKey(AppKeys.inputSecretKey), 'SECRET_MOCK_TEST_KEY');
+        await tester.enterText(find.byKey(AppKeys.inputPassphrase), 'WrongDayTwoPass!2026');
         await tester.pumpAndSettleAsync();
 
-        final connectBtn2 = find.byKey(const Key('btn_connect'));
+        final connectBtn2 = find.byKey(AppKeys.btnConnect);
         await tester.ensureVisible(connectBtn2);
         await tester.tap(connectBtn2);
         await tester.pump();
         await tester.runAsync(() async {
           for (int i = 0;
-              i < 60 && find.byKey(const Key('status_banner')).evaluate().isEmpty;
+              i < 60 && find.byKey(AppKeys.statusBanner).evaluate().isEmpty;
               i++) {
             await Future<void>.delayed(const Duration(milliseconds: 50));
           }
         });
         await tester.pumpAndSettleAsync();
 
-        expect(find.byKey(const Key('view_connection')), findsOneWidget);
-        expect(find.byKey(const Key('input_confirm_passphrase')), findsNothing);
+        expect(find.byKey(AppKeys.viewConnection), findsOneWidget);
+        expect(find.byKey(AppKeys.inputConfirmPassphrase), findsNothing);
         expect(find.textContaining('Vault passphrase mismatch'), findsOneWidget);
 
         // Correct Day-2 passphrase connects in ONE click without showing `input_confirm_passphrase`!
-        await tester.enterText(find.byKey(const Key('input_passphrase')), spacedPassphrase);
+        await tester.enterText(find.byKey(AppKeys.inputPassphrase), spacedPassphrase);
         await tester.pumpAndSettleAsync();
         await tester.ensureVisible(connectBtn2);
         await tester.tap(connectBtn2);
@@ -408,7 +409,7 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 150));
         });
         await tester.pumpAndSettleAsync();
-        expect(find.byKey(const Key('view_storage_explorer')), findsOneWidget);
+        expect(find.byKey(AppKeys.viewStorageExplorer), findsOneWidget);
 
         // 6. 29.34 Stale Keychain Vault Key Recovery:
         //    Suppose a stale derived key is imported from OS Keychain that does NOT match `ui-canary-vault`:
@@ -442,7 +443,7 @@ void main() {
         await tester.pumpAndSettleAsync();
         expect(find.text('Vault Key Ready'), findsOneWidget);
 
-        final staleConnectBtn = find.byKey(const Key('btn_connect'));
+        final staleConnectBtn = find.byKey(AppKeys.btnConnect);
         await tester.ensureVisible(staleConnectBtn);
         await tester.tap(staleConnectBtn);
         await tester.pump();
@@ -641,26 +642,26 @@ void main() {
         await tester.pumpWidget(S3nomiApp(session: session));
         await tester.pumpAndSettleAsync();
 
-        await tester.enterText(find.byKey(const Key('input_endpoint')), mockServer.endpoint);
-        await tester.enterText(find.byKey(const Key('input_bucket')), 'ui-tenant-vault');
-        await tester.enterText(find.byKey(const Key('input_access_key')), 'AKIA_MOCK_TEST');
-        await tester.enterText(find.byKey(const Key('input_secret_key')), 'SECRET_MOCK_TEST_KEY');
+        await tester.enterText(find.byKey(AppKeys.inputEndpoint), mockServer.endpoint);
+        await tester.enterText(find.byKey(AppKeys.inputBucket), 'ui-tenant-vault');
+        await tester.enterText(find.byKey(AppKeys.inputAccessKey), 'AKIA_MOCK_TEST');
+        await tester.enterText(find.byKey(AppKeys.inputSecretKey), 'SECRET_MOCK_TEST_KEY');
         await tester.enterText(
-          find.byKey(const Key('input_passphrase')),
+          find.byKey(AppKeys.inputPassphrase),
           'CanonicalTenantPass!2026',
         );
 
         // 1. Reserved/malformed Tenant ID (`__batch__`) fails pre-flight validation in ConnectionView
-        await tester.enterText(find.byKey(const Key('input_tenant')), '__batch__');
+        await tester.enterText(find.byKey(AppKeys.inputTenant), '__batch__');
         await tester.pumpAndSettleAsync();
-        final connectBtn = find.byKey(const Key('btn_connect'));
+        final connectBtn = find.byKey(AppKeys.btnConnect);
         await tester.ensureVisible(connectBtn);
         await tester.tap(connectBtn);
         await tester.pumpAndSettleAsync();
         expect(find.textContaining('Invalid tenant configuration'), findsOneWidget);
 
         // 2. Wrong-case Tenant ID (`MyTenant` vs gateway `mytenant`) fails with actionable capitalization error
-        await tester.enterText(find.byKey(const Key('input_tenant')), 'MyTenant');
+        await tester.enterText(find.byKey(AppKeys.inputTenant), 'MyTenant');
         await tester.pumpAndSettleAsync();
         await tester.ensureVisible(connectBtn);
         await tester.tap(connectBtn);
@@ -678,29 +679,29 @@ void main() {
         });
         await tester.pumpAndSettleAsync();
         expect(find.textContaining('Tenant ID capitalization mismatch'), findsOneWidget);
-        expect(find.byKey(const Key('input_confirm_passphrase')), findsNothing);
+        expect(find.byKey(AppKeys.inputConfirmPassphrase), findsNothing);
 
         // 3. Clearing Tenant ID (`""`) auto-discovers `mytenant` from `ListBuckets`, populates `input_tenant`,
         //    prompts for new-vault confirmation, and connects!
-        await tester.enterText(find.byKey(const Key('input_tenant')), '');
+        await tester.enterText(find.byKey(AppKeys.inputTenant), '');
         await tester.pumpAndSettleAsync();
         await tester.ensureVisible(connectBtn);
         await tester.tap(connectBtn);
         await tester.pump();
         await tester.runAsync(() async {
           for (int i = 0;
-              i < 60 && find.byKey(const Key('input_confirm_passphrase')).evaluate().isEmpty;
+              i < 60 && find.byKey(AppKeys.inputConfirmPassphrase).evaluate().isEmpty;
               i++) {
             await Future<void>.delayed(const Duration(milliseconds: 50));
           }
         });
         await tester.pumpAndSettleAsync();
 
-        final tenantField = tester.widget<TextField>(find.byKey(const Key('input_tenant')));
+        final tenantField = tester.widget<TextField>(find.byKey(AppKeys.inputTenant));
         expect(tenantField.controller?.text, equals('mytenant'));
 
         await tester.enterText(
-          find.byKey(const Key('input_confirm_passphrase')),
+          find.byKey(AppKeys.inputConfirmPassphrase),
           'CanonicalTenantPass!2026',
         );
         await tester.pumpAndSettleAsync();
@@ -714,7 +715,7 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 150));
         });
         await tester.pumpAndSettleAsync();
-        expect(find.byKey(const Key('view_storage_explorer')), findsOneWidget);
+        expect(find.byKey(AppKeys.viewStorageExplorer), findsOneWidget);
 
         // 4. Stale OS Keychain derived key under wrong tenant (`stale-tenant` vs gateway `mytenant`):
         //    clicking Connect unlocks/purges the stale pre-derived key so the user is not trapped on `Vault Key Ready`!
@@ -747,7 +748,7 @@ void main() {
         await tester.pumpAndSettleAsync();
         expect(find.text('Vault Key Ready'), findsOneWidget);
 
-        final staleConnectBtn = find.byKey(const Key('btn_connect'));
+        final staleConnectBtn = find.byKey(AppKeys.btnConnect);
         await tester.ensureVisible(staleConnectBtn);
         await tester.tap(staleConnectBtn);
         await tester.pump();
@@ -864,7 +865,7 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
-        final epField = find.byKey(const Key('input_endpoint'));
+        final epField = find.byKey(AppKeys.inputEndpoint);
 
         // 1. 29.50: Partial `https://`, HTTPS URL with path, and whitespace must NOT show cleartext-HTTP warning
         for (final nonCleartext in [
@@ -879,7 +880,7 @@ void main() {
           await tester.enterText(epField, nonCleartext);
           await tester.pumpAndSettleAsync();
           expect(
-            find.byKey(const Key('insecure_endpoint_warning')),
+            find.byKey(AppKeys.insecureEndpointWarning),
             findsNothing,
             reason: 'Input "$nonCleartext" must not render cleartext remote HTTP warning',
           );
@@ -888,20 +889,20 @@ void main() {
 
         // 2. Entering a remote cleartext `http://` endpoint renders `insecure_endpoint_warning` cleanly at 2.0x scale
         await tester.enterText(epField, insecureEndpoint);
-        await tester.enterText(find.byKey(const Key('input_tenant')), 'lan-tenant');
-        await tester.enterText(find.byKey(const Key('input_bucket')), 'lan-bucket');
-        await tester.enterText(find.byKey(const Key('input_access_key')), 'AKIA_LAN_SECRET');
-        await tester.enterText(find.byKey(const Key('input_secret_key')), 'SK_LAN_NEVER_SEND_CLEARTEXT');
-        await tester.enterText(find.byKey(const Key('input_passphrase')), 'Strong-Vault-Pass!2026');
+        await tester.enterText(find.byKey(AppKeys.inputTenant), 'lan-tenant');
+        await tester.enterText(find.byKey(AppKeys.inputBucket), 'lan-bucket');
+        await tester.enterText(find.byKey(AppKeys.inputAccessKey), 'AKIA_LAN_SECRET');
+        await tester.enterText(find.byKey(AppKeys.inputSecretKey), 'SK_LAN_NEVER_SEND_CLEARTEXT');
+        await tester.enterText(find.byKey(AppKeys.inputPassphrase), 'Strong-Vault-Pass!2026');
         await tester.pumpAndSettleAsync();
 
         expect(tester.takeException(), isNull);
-        expect(find.byKey(const Key('insecure_endpoint_warning')), findsOneWidget);
+        expect(find.byKey(AppKeys.insecureEndpointWarning), findsOneWidget);
         expect(find.textContaining('Remote cleartext HTTP endpoint blocked'), findsOneWidget);
 
         // 3. Clicking Connect rejects pre-flight with ZERO network requests, stays on ConnectionView,
         //    and keeps `session.isGatewaySessionActive() == false`!
-        final connectBtn = find.byKey(const Key('btn_connect'));
+        final connectBtn = find.byKey(AppKeys.btnConnect);
         await tester.ensureVisible(connectBtn);
         await tester.tap(connectBtn);
         await tester.pumpAndSettleAsync();
@@ -910,8 +911,8 @@ void main() {
 
         expect(tester.takeException(), isNull);
         expect(lanServerRequests, equals(0), reason: 'Zero HTTP requests may be sent over cleartext LAN HTTP');
-        expect(find.byKey(const Key('view_connection')), findsOneWidget);
-        expect(find.byKey(const Key('status_banner')), findsOneWidget);
+        expect(find.byKey(AppKeys.viewConnection), findsOneWidget);
+        expect(find.byKey(AppKeys.statusBanner), findsOneWidget);
         expect(
           find.textContaining('Gateway endpoint is not secure (HTTPS or loopback required'),
           findsOneWidget,
@@ -926,13 +927,13 @@ void main() {
         await tester.pumpAndSettleAsync();
         await tester.enterText(epField, 'http://127.0.0.1:99999');
         await tester.pumpAndSettleAsync();
-        final startSrvBtn = find.byKey(const Key('btn_start_local_server'));
+        final startSrvBtn = find.byKey(AppKeys.btnStartLocalServer);
         await tester.ensureVisible(startSrvBtn);
         await tester.tap(startSrvBtn);
         await tester.pumpAndSettleAsync();
 
         expect(tester.takeException(), isNull);
-        expect(find.byKey(const Key('status_banner')), findsOneWidget);
+        expect(find.byKey(AppKeys.statusBanner), findsOneWidget);
         expect(find.textContaining('Invalid port 99999'), findsOneWidget);
       },
       variant: TargetPlatformVariant.only(TargetPlatform.linux),

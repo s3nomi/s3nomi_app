@@ -22,6 +22,7 @@ import 'package:s3nomi_app/src/views/durability_inspector_view.dart';
 import 'package:s3nomi_app/src/views/secure_code_view.dart';
 import 'package:s3nomi_app/src/views/settings_view.dart';
 import 'package:s3nomi_app/src/views/upload_dialog.dart';
+import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 void main() {
   late MockS3Server mockServer;
@@ -269,11 +270,11 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       // 1. Verify Dumb Canvas exists
-      expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
+      expect(find.byKey(AppKeys.drmDumbCanvas), findsOneWidget);
 
       // 2. Verify Dumb Canvas is strictly wrapped in ExcludeSemantics
       final excludeSemanticsFinder = find.ancestor(
-        of: find.byKey(const Key('drm_dumb_canvas')),
+        of: find.byKey(AppKeys.drmDumbCanvas),
         matching: find.byType(ExcludeSemantics),
       );
       expect(excludeSemanticsFinder, findsOneWidget);
@@ -293,7 +294,7 @@ void main() {
 
       // 6. Test scrolling via drag gesture
       await tester.drag(
-        find.byKey(const Key('drm_dumb_canvas')),
+        find.byKey(AppKeys.drmDumbCanvas),
         const Offset(0, -100),
       );
       await tester.runAsync(() async {
@@ -302,7 +303,7 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       // 7. Test file switching via dropdown
-      final dropdown = find.byKey(const Key('vault_file_dropdown'));
+      final dropdown = find.byKey(AppKeys.vaultFileDropdown);
       expect(dropdown, findsOneWidget);
       await tester.tap(dropdown);
       await tester.pumpAndSettleAsync();
@@ -374,7 +375,7 @@ void main() {
       await tester.pumpAndSettleAsync();
       expect(find.textContaining('Line 1 of'), findsOneWidget);
 
-      expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
+      expect(find.byKey(AppKeys.drmDumbCanvas), findsOneWidget);
     });
 
     testWidgets('SecureCodeView harmonizes with light theme mode', (WidgetTester tester) async {
@@ -404,7 +405,7 @@ void main() {
       });
       await tester.pumpAndSettleAsync();
 
-      expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
+      expect(find.byKey(AppKeys.drmDumbCanvas), findsOneWidget);
       expect(find.text('Source Vault:'), findsOneWidget);
       expect(find.text('s3nomi'), findsOneWidget);
     });
@@ -457,7 +458,7 @@ void main() {
       });
       await tester.pumpAndSettleAsync();
 
-      expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
+      expect(find.byKey(AppKeys.drmDumbCanvas), findsOneWidget);
 
       // Switch preset
       await tester.tap(find.byKey(const Key('switch_preset_btn')));
@@ -466,7 +467,7 @@ void main() {
       });
       await tester.pumpAndSettleAsync();
 
-      expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
+      expect(find.byKey(AppKeys.drmDumbCanvas), findsOneWidget);
       expect(session.getColorPreset(), equals(AppColorPreset.sunsetAmber));
     });
 
@@ -496,7 +497,7 @@ void main() {
 
       // Scroll down
       await tester.drag(
-        find.byKey(const Key('drm_dumb_canvas')),
+        find.byKey(AppKeys.drmDumbCanvas),
         const Offset(0, -200),
       );
       await tester.runAsync(() async {
@@ -522,7 +523,7 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       // Should remember primaryVaultFile was selected
-      final dropdown = tester.widget<DropdownButton<String>>(find.byKey(const Key('vault_file_dropdown')));
+      final dropdown = tester.widget<DropdownButton<String>>(find.byKey(AppKeys.vaultFileDropdown));
       expect(dropdown.value, equals(primaryVaultFile));
       // Should remember scrolled position (not reset to line 1)
       expect(find.text('Line 1 of 500'), findsNothing);
@@ -647,9 +648,9 @@ void main() {
           ),
         ),
       );
-      await pumpUntilReady(find.byKey(const Key('vault_file_dropdown')));
+      await pumpUntilReady(find.byKey(AppKeys.vaultFileDropdown));
 
-      final resolvedDropdown = tester.widget<DropdownButton<String>>(find.byKey(const Key('vault_file_dropdown')));
+      final resolvedDropdown = tester.widget<DropdownButton<String>>(find.byKey(AppKeys.vaultFileDropdown));
       expect(resolvedDropdown.value, equals(primaryVaultFile));
 
       // Update widget to vault mode with a non-existent file path; dropdown should fall back cleanly
@@ -663,9 +664,9 @@ void main() {
           ),
         ),
       );
-      await pumpUntilReady(find.byKey(const Key('vault_file_dropdown')));
+      await pumpUntilReady(find.byKey(AppKeys.vaultFileDropdown));
 
-      expect(find.byKey(const Key('vault_file_dropdown')), findsOneWidget);
+      expect(find.byKey(AppKeys.vaultFileDropdown), findsOneWidget);
       expect(tester.takeException(), isNull);
 
       // Update widget to S3 object preview for a non-vault S3 object key, then back to vault mode (null initialFilePath)
@@ -681,7 +682,7 @@ void main() {
         ),
       );
       await pumpUntilReady(find.text('Line 1 of 1'));
-      expect(find.byKey(const Key('vault_file_dropdown')), findsNothing);
+      expect(find.byKey(AppKeys.vaultFileDropdown), findsNothing);
       expect(find.text('Line 1 of 1'), findsOneWidget);
 
       await tester.pumpWidget(
@@ -693,8 +694,8 @@ void main() {
           ),
         ),
       );
-      await pumpUntilReady(find.byKey(const Key('vault_file_dropdown')));
-      expect(find.byKey(const Key('vault_file_dropdown')), findsOneWidget);
+      await pumpUntilReady(find.byKey(AppKeys.vaultFileDropdown));
+      expect(find.byKey(AppKeys.vaultFileDropdown), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -724,7 +725,7 @@ void main() {
       });
       await tester.pumpAndSettleAsync();
 
-      final drop1 = tester.widget<DropdownButton<String>>(find.byKey(const Key('vault_file_dropdown')));
+      final drop1 = tester.widget<DropdownButton<String>>(find.byKey(AppKeys.vaultFileDropdown));
       expect(drop1.value, equals(primaryVaultFile));
 
       // Scroll down via PageDown, then up via ArrowUp, PageUp, and down via mouse wheel PointerScrollEvent
@@ -749,7 +750,7 @@ void main() {
       expect(find.textContaining('Line 1 of'), findsOneWidget);
 
       // Mouse wheel scroll down via PointerScrollEvent
-      final center = tester.getCenter(find.byKey(const Key('drm_dumb_canvas')));
+      final center = tester.getCenter(find.byKey(AppKeys.drmDumbCanvas));
       final testPointer = TestPointer(1, PointerDeviceKind.mouse);
       testPointer.hover(center);
       await tester.sendEventToBinding(testPointer.scroll(const Offset(0, 120)));
@@ -760,7 +761,7 @@ void main() {
       expect(find.textContaining('Line 1 of'), findsNothing);
 
       // Select secondaryVaultFile on session1 before switching to session2
-      await tester.tap(find.byKey(const Key('vault_file_dropdown')));
+      await tester.tap(find.byKey(AppKeys.vaultFileDropdown));
       await tester.pumpAndSettleAsync();
       await tester.tap(find.text(secondaryVaultFile).last);
       await tester.runAsync(() async {
@@ -768,7 +769,7 @@ void main() {
       });
       await tester.pumpAndSettleAsync();
       expect(
-        tester.widget<DropdownButton<String>>(find.byKey(const Key('vault_file_dropdown'))).value,
+        tester.widget<DropdownButton<String>>(find.byKey(AppKeys.vaultFileDropdown)).value,
         equals(secondaryVaultFile),
       );
 
@@ -785,7 +786,7 @@ void main() {
       });
       await tester.pumpAndSettleAsync();
 
-      final drop2 = tester.widget<DropdownButton<String>>(find.byKey(const Key('vault_file_dropdown')));
+      final drop2 = tester.widget<DropdownButton<String>>(find.byKey(AppKeys.vaultFileDropdown));
       expect(drop2.value, equals(defaultVaultFile));
       expect(find.textContaining('Line 1 of'), findsOneWidget);
     });
@@ -897,8 +898,8 @@ void main() {
       });
       await tester.pumpAndSettleAsync();
 
-      expect(find.byKey(const Key('vault_file_dropdown')), findsNothing);
-      expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
+      expect(find.byKey(AppKeys.vaultFileDropdown), findsNothing);
+      expect(find.byKey(AppKeys.drmDumbCanvas), findsOneWidget);
       expect(find.text('Line 1 of 3'), findsOneWidget);
       expect(find.textContaining('s3_line_1'), findsNothing);
 
@@ -917,7 +918,7 @@ void main() {
       });
       await tester.pumpAndSettleAsync();
 
-      expect(find.byKey(const Key('vault_file_dropdown')), findsNothing);
+      expect(find.byKey(AppKeys.vaultFileDropdown), findsNothing);
       expect(find.text('Line 1 of 2'), findsOneWidget);
 
       // 3. Preview a missing S3 object to trigger error state and test Retry Render across Material, Cupertino, and Fluent
@@ -1079,7 +1080,7 @@ void main() {
       expect(find.textContaining('Line 1 of'), findsOneWidget);
 
       // 1. Send 6 small fractional drag updates (-6px each = 36px total > 22px lineHeight)
-      final center = tester.getCenter(find.byKey(const Key('drm_dumb_canvas')));
+      final center = tester.getCenter(find.byKey(AppKeys.drmDumbCanvas));
       final dragGesture = await tester.startGesture(center);
       for (var i = 0; i < 6; i++) {
         await dragGesture.moveBy(const Offset(0, -6));
@@ -1130,32 +1131,32 @@ void main() {
       });
       await tester.pumpAndSettleAsync();
 
-      expect(find.byKey(const Key('drm_zoom_percentage_label')), findsOneWidget);
+      expect(find.byKey(AppKeys.drmZoomPercentageLabel), findsOneWidget);
       expect(find.text('100%'), findsOneWidget);
       expect(find.text('1x'), findsOneWidget);
 
       // Verify >= 48x48dp WCAG 2.5.5 touch targets on toolbar controls and vault dropdown
-      for (final keyName in [
-        'vault_file_dropdown',
-        'btn_drm_zoom_out',
-        'btn_drm_zoom_reset',
-        'btn_drm_zoom_in',
-        'btn_drm_split_add',
+      for (final controlKey in [
+        AppKeys.vaultFileDropdown,
+        AppKeys.btnDrmZoomOut,
+        AppKeys.btnDrmZoomReset,
+        AppKeys.btnDrmZoomIn,
+        AppKeys.btnDrmSplitAdd,
       ]) {
-        final size = tester.getSize(find.byKey(Key(keyName)));
-        expect(size.width, greaterThanOrEqualTo(48.0), reason: '$keyName width >= 48dp');
-        expect(size.height, greaterThanOrEqualTo(48.0), reason: '$keyName height >= 48dp');
+        final size = tester.getSize(find.byKey(controlKey));
+        expect(size.width, greaterThanOrEqualTo(48.0), reason: '$controlKey width >= 48dp');
+        expect(size.height, greaterThanOrEqualTo(48.0), reason: '$controlKey height >= 48dp');
       }
 
       // 1. Zoom out twice via button (100% -> 90% -> 80%) and once via '-' key (80% -> 70%)
-      await tester.tap(find.byKey(const Key('btn_drm_zoom_out')));
+      await tester.tap(find.byKey(AppKeys.btnDrmZoomOut));
       await tester.runAsync(() async {
         await Future.delayed(const Duration(milliseconds: 100));
       });
       await tester.pumpAndSettleAsync();
       expect(find.text('90%'), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('btn_drm_zoom_out')));
+      await tester.tap(find.byKey(AppKeys.btnDrmZoomOut));
       await tester.runAsync(() async {
         await Future.delayed(const Duration(milliseconds: 100));
       });
@@ -1170,14 +1171,14 @@ void main() {
       expect(find.text('70%'), findsOneWidget);
 
       // Zoom in once via button (70% -> 80%), then reset to 100%
-      await tester.tap(find.byKey(const Key('btn_drm_zoom_in')));
+      await tester.tap(find.byKey(AppKeys.btnDrmZoomIn));
       await tester.runAsync(() async {
         await Future.delayed(const Duration(milliseconds: 100));
       });
       await tester.pumpAndSettleAsync();
       expect(find.text('80%'), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('btn_drm_zoom_reset')));
+      await tester.tap(find.byKey(AppKeys.btnDrmZoomReset));
       await tester.runAsync(() async {
         await Future.delayed(const Duration(milliseconds: 100));
       });
@@ -1185,46 +1186,46 @@ void main() {
       expect(find.text('100%'), findsOneWidget);
 
       // 2. Split width to view 2 and then 3 files simultaneously
-      await tester.tap(find.byKey(const Key('btn_drm_split_add')));
+      await tester.tap(find.byKey(AppKeys.btnDrmSplitAdd));
       await tester.runAsync(() async {
         await Future.delayed(const Duration(milliseconds: 200));
       });
       await tester.pumpAndSettleAsync();
 
       expect(find.text('2x'), findsOneWidget);
-      expect(find.byKey(const Key('drm_dumb_canvas')), findsOneWidget);
-      expect(find.byKey(const Key('drm_dumb_canvas_1')), findsOneWidget);
-      expect(find.byKey(const Key('vault_file_dropdown_1')), findsOneWidget);
-      expect(find.byKey(const Key('drm_split_divider_0')), findsOneWidget);
+      expect(find.byKey(AppKeys.drmDumbCanvas), findsOneWidget);
+      expect(find.byKey(AppKeys.drmPaneDumbCanvas(1)), findsOneWidget);
+      expect(find.byKey(AppKeys.drmPaneVaultFileDropdown(1)), findsOneWidget);
+      expect(find.byKey(AppKeys.drmSplitDivider(0)), findsOneWidget);
 
       // Secondary pane must auto-select a different file from Pane 0's src/gateway.rs
       final pane1Dropdown = tester.widget<DropdownButton<String>>(
-        find.byKey(const Key('vault_file_dropdown_1')),
+        find.byKey(AppKeys.drmPaneVaultFileDropdown(1)),
       );
       expect(pane1Dropdown.value, isNot(equals('src/gateway.rs')));
 
       // Add a 3rd split pane
-      await tester.tap(find.byKey(const Key('btn_drm_split_add')));
+      await tester.tap(find.byKey(AppKeys.btnDrmSplitAdd));
       await tester.runAsync(() async {
         await Future.delayed(const Duration(milliseconds: 200));
       });
       await tester.pumpAndSettleAsync();
 
       expect(find.text('3x'), findsOneWidget);
-      expect(find.byKey(const Key('drm_dumb_canvas_2')), findsOneWidget);
-      expect(find.byKey(const Key('vault_file_dropdown_2')), findsOneWidget);
+      expect(find.byKey(AppKeys.drmPaneDumbCanvas(2)), findsOneWidget);
+      expect(find.byKey(AppKeys.drmPaneVaultFileDropdown(2)), findsOneWidget);
 
       // Verify >= 48x48dp touch targets on secondary split-pane dropdowns and close buttons
-      for (final keyName in [
-        'btn_drm_split_remove',
-        'vault_file_dropdown_1',
-        'vault_file_dropdown_2',
-        'btn_drm_close_pane_1',
-        'btn_drm_close_pane_2',
+      for (final controlKey in [
+        AppKeys.btnDrmSplitRemove,
+        AppKeys.drmPaneVaultFileDropdown(1),
+        AppKeys.drmPaneVaultFileDropdown(2),
+        AppKeys.drmClosePane(1),
+        AppKeys.drmClosePane(2),
       ]) {
-        final size = tester.getSize(find.byKey(Key(keyName)));
-        expect(size.width, greaterThanOrEqualTo(48.0), reason: '$keyName width >= 48dp');
-        expect(size.height, greaterThanOrEqualTo(48.0), reason: '$keyName height >= 48dp');
+        final size = tester.getSize(find.byKey(controlKey));
+        expect(size.width, greaterThanOrEqualTo(48.0), reason: '$controlKey width >= 48dp');
+        expect(size.height, greaterThanOrEqualTo(48.0), reason: '$controlKey height >= 48dp');
       }
 
       // Keyboard split-pane switching: ArrowLeft switches active pane from 2 -> 1 -> 0,
@@ -1241,7 +1242,7 @@ void main() {
       });
       await tester.pumpAndSettleAsync();
       expect(
-        tester.widget<Text>(find.byKey(const Key('drm_pane_line_label_1'))).data,
+        tester.widget<Text>(find.byKey(AppKeys.drmPaneLineLabel(1))).data,
         isNot(startsWith('L1/')),
       );
       // Reset Pane 1 back to L1 via Home key
@@ -1251,13 +1252,13 @@ void main() {
       });
       await tester.pumpAndSettleAsync();
       expect(
-        tester.widget<Text>(find.byKey(const Key('drm_pane_line_label_1'))).data,
+        tester.widget<Text>(find.byKey(AppKeys.drmPaneLineLabel(1))).data,
         startsWith('L1/'),
       );
 
       // Drag the split divider to resize panes
       await tester.drag(
-        find.byKey(const Key('drm_split_divider_0')),
+        find.byKey(AppKeys.drmSplitDivider(0)),
         const Offset(-80, 0),
       );
       await tester.runAsync(() async {
@@ -1266,7 +1267,7 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       // Scroll inside secondary pane 1 independently
-      final pane1Center = tester.getCenter(find.byKey(const Key('drm_dumb_canvas_1')));
+      final pane1Center = tester.getCenter(find.byKey(AppKeys.drmPaneDumbCanvas(1)));
       final pane1Pointer = TestPointer(11, PointerDeviceKind.mouse);
       pane1Pointer.hover(pane1Center);
       await tester.sendEventToBinding(pane1Pointer.scroll(const Offset(0, 120)));
@@ -1275,27 +1276,27 @@ void main() {
       });
       await tester.pumpAndSettleAsync();
 
-      final pane1Label = tester.widget<Text>(find.byKey(const Key('drm_pane_line_label_1')));
+      final pane1Label = tester.widget<Text>(find.byKey(AppKeys.drmPaneLineLabel(1)));
       expect(pane1Label.data, isNot(startsWith('L1/')));
       // Pane 0 is still at Line 1
       expect(find.textContaining('Line 1 of'), findsOneWidget);
 
       // Close pane 2 via its per-pane close button and pane 1 via toolbar unsplit button
-      await tester.tap(find.byKey(const Key('btn_drm_close_pane_2')));
+      await tester.tap(find.byKey(AppKeys.drmClosePane(2)));
       await tester.runAsync(() async {
         await Future.delayed(const Duration(milliseconds: 150));
       });
       await tester.pumpAndSettleAsync();
       expect(find.text('2x'), findsOneWidget);
-      expect(find.byKey(const Key('drm_dumb_canvas_2')), findsNothing);
+      expect(find.byKey(AppKeys.drmPaneDumbCanvas(2)), findsNothing);
 
-      await tester.tap(find.byKey(const Key('btn_drm_split_remove')));
+      await tester.tap(find.byKey(AppKeys.btnDrmSplitRemove));
       await tester.runAsync(() async {
         await Future.delayed(const Duration(milliseconds: 150));
       });
       await tester.pumpAndSettleAsync();
       expect(find.text('1x'), findsOneWidget);
-      expect(find.byKey(const Key('drm_dumb_canvas_1')), findsNothing);
+      expect(find.byKey(AppKeys.drmPaneDumbCanvas(1)), findsNothing);
     });
   });
 
@@ -1394,7 +1395,7 @@ void main() {
       expect(find.text('Conectar a la Pasarela'), findsOneWidget);
 
       // Navigate to Code Vault in Spanish
-      await tester.tap(find.byKey(const Key('nav_code_vault')));
+      await tester.tap(find.byKey(AppKeys.navCodeVault));
       await tester.runAsync(() async {
         await Future.delayed(const Duration(milliseconds: 200));
       });
@@ -1404,7 +1405,7 @@ void main() {
       expect(find.textContaining('Línea 1 de'), findsOneWidget);
 
       // Open Settings in Spanish
-      await tester.tap(find.byKey(const Key('open_settings_button')));
+      await tester.tap(find.byKey(AppKeys.openSettingsButton));
       await tester.pumpAndSettleAsync();
       expect(find.text('Configuración y apariencia'), findsOneWidget);
       expect(find.text('Sistema de Diseño de Interfaz'), findsOneWidget);
@@ -1423,7 +1424,7 @@ void main() {
       });
       await tester.pumpAndSettleAsync();
 
-      expect(find.byKey(const ValueKey('cupertino_shell')), findsOneWidget);
+      expect(find.byKey(AppKeys.cupertinoShell), findsOneWidget);
       expect(find.text('Bóveda de Conocimiento Cero S3nomi'), findsOneWidget);
 
       // 3. Switch to FluentShell in Spanish
@@ -1440,7 +1441,7 @@ void main() {
       });
       await tester.pumpAndSettleAsync();
 
-      expect(find.byKey(const ValueKey('fluent_shell')), findsOneWidget);
+      expect(find.byKey(AppKeys.fluentShell), findsOneWidget);
       expect(find.text('Bóveda de Conocimiento Cero S3nomi'), findsOneWidget);
 
       // 4. Verify DurabilityInspectorView and UploadDialog in Spanish
@@ -1628,7 +1629,7 @@ void main() {
 
         // 2. Scroll down multiple times and zoom in: must NOT issue additional HTTP GET requests!
         await tester.drag(
-          find.byKey(const Key('drm_dumb_canvas')),
+          find.byKey(AppKeys.drmDumbCanvas),
           const Offset(0, -180),
         );
         await tester.runAsync(() async {
@@ -1637,7 +1638,7 @@ void main() {
         await tester.pumpAndSettleAsync();
         expect(find.text('Line 1 of 120'), findsNothing);
 
-        await tester.tap(find.byKey(const Key('btn_drm_zoom_in')));
+        await tester.tap(find.byKey(AppKeys.btnDrmZoomIn));
         await tester.runAsync(() async {
           await Future.delayed(const Duration(milliseconds: 120));
         });
@@ -1701,7 +1702,7 @@ void main() {
         });
         await tester.pumpAndSettleAsync();
 
-        expect(find.byKey(const Key('vault_file_dropdown')), findsOneWidget);
+        expect(find.byKey(AppKeys.vaultFileDropdown), findsOneWidget);
         expect(find.text('Line 1 of 1'), findsNothing);
         expect(find.textContaining('Line 1 of '), findsOneWidget);
         expect(getCountsByPath['/bucket-alpha/$primaryVaultFile'], isNull);
@@ -1744,31 +1745,31 @@ void main() {
         await tester.pumpAndSettleAsync();
 
         // Switch to Explorer tab and navigate into nested_dir/ inside BucketExplorerView
-        await tester.tap(find.byKey(const Key('nav_explorer')));
+        await tester.tap(find.byKey(AppKeys.navExplorer));
         await tester.runAsync(() async {
           await Future.delayed(const Duration(milliseconds: 150));
         });
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(const Key('tile_folder_0')));
+        await tester.tap(find.byKey(AppKeys.folderTile(0)));
         await tester.pumpAndSettleAsync();
-        expect(find.byKey(const Key('crumb_nested_dir')), findsOneWidget);
+        expect(find.byKey(AppKeys.breadcrumbSegment('nested_dir')), findsOneWidget);
 
         // Switch to Connection tab and back to Explorer tab: crumb_nested_dir must still be active!
-        await tester.tap(find.byKey(const Key('nav_connection')));
+        await tester.tap(find.byKey(AppKeys.navConnection));
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(const Key('nav_explorer')));
+        await tester.tap(find.byKey(AppKeys.navExplorer));
         await tester.pumpAndSettleAsync();
-        expect(find.byKey(const Key('crumb_nested_dir')), findsOneWidget);
+        expect(find.byKey(AppKeys.breadcrumbSegment('nested_dir')), findsOneWidget);
 
         // 2. ConnectionView preserves unsaved user edits in input_bucket on parent rebuild,
         //    and localizes passphrase strength feedback in Spanish
-        await tester.tap(find.byKey(const Key('nav_connection')));
+        await tester.tap(find.byKey(AppKeys.navConnection));
         await tester.pumpAndSettleAsync();
 
         expect(find.textContaining('Fuerte: Excelente frase'), findsOneWidget);
 
         await tester.enterText(
-          find.byKey(const Key('input_bucket')),
+          find.byKey(AppKeys.inputBucket),
           'unsaved-custom-bucket',
         );
         await tester.pump();
@@ -1850,7 +1851,7 @@ void main() {
         });
         await tester.pumpAndSettleAsync();
 
-        await tester.tap(find.byKey(const Key('btn_drm_back')));
+        await tester.tap(find.byKey(AppKeys.btnDrmBack));
         await tester.pumpAndSettleAsync();
         expect(backCalled, isTrue);
         expect(triggerFocus.hasFocus, isTrue);
@@ -2037,7 +2038,7 @@ void main() {
         await tester.pumpAndSettleAsync();
 
         // 1. Verify drm_viewport_semantics describes file, line, and ExcludeSemantics policy without leaking source code
-        final viewportSemFinder = find.byKey(const Key('drm_viewport_semantics'));
+        final viewportSemFinder = find.byKey(AppKeys.drmViewportSemantics);
         expect(viewportSemFinder, findsOneWidget);
         final viewportSemLabel = tester.getSemantics(viewportSemFinder).label;
         expect(viewportSemLabel, contains(primaryVaultFile));
@@ -2048,7 +2049,7 @@ void main() {
         // Single ExcludeSemantics ancestor around drm_dumb_canvas remains intact
         expect(
           find.ancestor(
-            of: find.byKey(const Key('drm_dumb_canvas')),
+            of: find.byKey(AppKeys.drmDumbCanvas),
             matching: find.byType(ExcludeSemantics),
           ),
           findsOneWidget,
@@ -2056,17 +2057,17 @@ void main() {
 
         // 2. Verify live announcements for zoom, split add/equalize/remove, pane switching, and End/Home jumps
         announcements.clear();
-        await tester.tap(find.byKey(const Key('btn_drm_zoom_in')));
+        await tester.tap(find.byKey(AppKeys.btnDrmZoomIn));
         await tester.pump();
         expect(announcements.any((m) => m.contains('110%')), isTrue);
 
         announcements.clear();
-        await tester.tap(find.byKey(const Key('btn_drm_zoom_reset')));
+        await tester.tap(find.byKey(AppKeys.btnDrmZoomReset));
         await tester.pump();
         expect(announcements.any((m) => m.contains('100%')), isTrue);
 
         announcements.clear();
-        await tester.tap(find.byKey(const Key('btn_drm_split_add')));
+        await tester.tap(find.byKey(AppKeys.btnDrmSplitAdd));
         await tester.runAsync(() async {
           await Future<void>.delayed(const Duration(milliseconds: 200));
         });
@@ -2074,15 +2075,15 @@ void main() {
         expect(announcements.any((m) => m.contains('Opened split pane 2')), isTrue);
 
         // Split divider exposes accessible resize semantics and announces equalization on double-tap
-        final dividerSem = tester.getSemantics(find.byKey(const Key('drm_split_divider_0')));
+        final dividerSem = tester.getSemantics(find.byKey(AppKeys.drmSplitDivider(0)));
         expect(dividerSem.label, contains('Resize split panes 1 and 2'));
         announcements.clear();
         final dividerGesture = await tester.startGesture(
-          tester.getCenter(find.byKey(const Key('drm_split_divider_0'))),
+          tester.getCenter(find.byKey(AppKeys.drmSplitDivider(0))),
         );
         await dividerGesture.up();
         await tester.pump(const Duration(milliseconds: 50));
-        await dividerGesture.down(tester.getCenter(find.byKey(const Key('drm_split_divider_0'))));
+        await dividerGesture.down(tester.getCenter(find.byKey(AppKeys.drmSplitDivider(0))));
         await dividerGesture.up();
         await tester.pumpAndSettleAsync();
         expect(announcements.any((m) => m.contains('Equalized split pane widths')), isTrue);
@@ -2102,7 +2103,7 @@ void main() {
         expect(announcements.any((m) => m.startsWith('Line ') && !m.startsWith('Line 1 of')), isTrue);
 
         announcements.clear();
-        await tester.tap(find.byKey(const Key('btn_drm_split_remove')));
+        await tester.tap(find.byKey(AppKeys.btnDrmSplitRemove));
         await tester.runAsync(() async {
           await Future<void>.delayed(const Duration(milliseconds: 120));
         });
@@ -2155,7 +2156,7 @@ void main() {
 
             // Expand up to 4 split panes on 375dp at 2.0x text scale!
             for (var p = 2; p <= 4; p++) {
-              await tester.tap(find.byKey(const Key('btn_drm_split_add')));
+              await tester.tap(find.byKey(AppKeys.btnDrmSplitAdd));
               await tester.runAsync(() async {
                 await Future<void>.delayed(const Duration(milliseconds: 120));
               });

@@ -12,6 +12,7 @@ import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
 import 'test_helpers/test_rust_lib.dart';
+import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 Future<void> _pumpUntilFound(
   WidgetTester tester,
@@ -465,16 +466,16 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
         );
         await tester.pumpAndSettleAsync();
 
-        expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
+        expect(find.byKey(AppKeys.folderTile(0)), findsOneWidget);
         await tester.tap(
-          find.byKey(const Key('tile_folder_0')),
+          find.byKey(AppKeys.folderTile(0)),
           buttons: kSecondaryMouseButton,
         );
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(const Key('menu_item_download_folder')));
+        await tester.tap(find.byKey(AppKeys.menuItemDownloadFolder));
         await _pumpUntilFound(
           tester,
-          find.byKey(const Key('snackbar_download_folder_success')),
+          find.byKey(AppKeys.snackbarDownloadFolderSuccess),
         );
 
         final outFolder = Directory('${pickedDest.path}/exports_2026');

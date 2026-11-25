@@ -9,6 +9,7 @@ import '../utils/theme_colors.dart';
 import '../widgets/s3nomi_snake_icon.dart';
 import 'adaptive_settings_dialog.dart';
 import 'shell_navigation_mixin.dart';
+import '../constants/widget_keys.dart';
 
 class CupertinoShell extends StatefulWidget {
   final S3NomiSession session;
@@ -102,7 +103,7 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
                         return Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const S3nomiSnakeIcon(key: Key('appbar_snake_icon'), size: 24),
+                            const S3nomiSnakeIcon(key: AppKeys.appbarSnakeIcon, size: 24),
                             SizedBox(width: isDesktop ? 8 : 4),
                             Flexible(
                               child: Text(
@@ -160,7 +161,7 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
                           child: Focus(
                             skipTraversal: true,
                             child: CupertinoButton(
-                              key: const Key('open_settings_button'),
+                              key: AppKeys.openSettingsButton,
                               focusNode: settingsButtonFocusNode,
                               padding: EdgeInsets.zero,
                               minimumSize: const Size(48, 48),
@@ -195,7 +196,7 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
                                     const SizedBox(height: 16),
                                     _buildSidebarItem(
                                       context: homeContext,
-                                      key: const Key('nav_connection'),
+                                      key: AppKeys.navConnection,
                                       icon: CupertinoIcons.lock,
                                       label: l10n.navVaultShort,
                                       isSelected: activeNavIndex == 0,
@@ -204,7 +205,7 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
                                     const SizedBox(height: 12),
                                     _buildSidebarItem(
                                       context: homeContext,
-                                      key: const Key('nav_explorer'),
+                                      key: AppKeys.navExplorer,
                                       icon: CupertinoIcons.folder,
                                       label: l10n.navStorageShort,
                                       isSelected: activeNavIndex == 1,
@@ -213,7 +214,7 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
                                     const SizedBox(height: 12),
                                     _buildSidebarItem(
                                       context: homeContext,
-                                      key: const Key('nav_code_vault'),
+                                      key: AppKeys.navCodeVault,
                                       icon: CupertinoIcons.shield,
                                       label: l10n.navCodeVault,
                                       isSelected: activeNavIndex == 2,
@@ -230,22 +231,22 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
                           children: [
                             Expanded(child: bodyContent),
                             CupertinoTabBar(
-                              key: const Key('app_navigation_bar'),
+                              key: AppKeys.appNavigationBar,
                               currentIndex: activeNavIndex,
                               onTap: (index) => onShellNavigationSelect(homeContext, index),
                               items: [
                                 BottomNavigationBarItem(
-                                  key: const Key('nav_connection'),
+                                  key: AppKeys.navConnection,
                                   icon: const Icon(CupertinoIcons.lock),
                                   label: l10n.navConnectionShort,
                                 ),
                                 BottomNavigationBarItem(
-                                  key: const Key('nav_explorer'),
+                                  key: AppKeys.navExplorer,
                                   icon: const Icon(CupertinoIcons.folder),
                                   label: l10n.navStorageShort,
                                 ),
                                 BottomNavigationBarItem(
-                                  key: const Key('nav_code_vault'),
+                                  key: AppKeys.navCodeVault,
                                   icon: const Icon(CupertinoIcons.shield),
                                   label: l10n.navCodeVault,
                                 ),
@@ -329,7 +330,7 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
             button: true,
             label: l10n.bucketSelectorSemantic(selected),
             child: CupertinoButton(
-              key: const Key('dropdown_bucket'),
+              key: AppKeys.dropdownBucket,
               focusNode: bucketDropdownFocusNode,
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               minimumSize: const Size(48, 48),
@@ -418,7 +419,7 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
           child: Tooltip(
             message: l10n.addNewBucketTooltip,
             child: CupertinoButton(
-              key: const Key('btn_add_bucket'),
+              key: AppKeys.btnAddBucket,
               focusNode: addBucketFocusNode,
               padding: const EdgeInsets.all(4),
               minimumSize: const Size(48, 48),
@@ -438,7 +439,7 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
             child: Tooltip(
               message: l10n.deleteBucketTooltip(selected),
               child: CupertinoButton(
-                key: const Key('btn_delete_bucket'),
+                key: AppKeys.btnDeleteBucket,
                 focusNode: deleteBucketFocusNode,
                 padding: const EdgeInsets.all(4),
                 minimumSize: const Size(48, 48),
@@ -480,7 +481,7 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
                     setSubmitting: (v) => isSubmitting = v,
                   );
               return CupertinoAlertDialog(
-                key: const Key('dialog_add_bucket'),
+                key: AppKeys.dialogAddBucket,
                 title: Text(l10n.addStorageBucketTitle),
                 content: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -489,7 +490,7 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
                     Text(l10n.lazyBucketProvisioningHint),
                     const SizedBox(height: 12),
                     CupertinoTextField(
-                      key: const Key('input_new_bucket_name'),
+                      key: AppKeys.inputNewBucketName,
                       controller: controller,
                       focusNode: inputFocusNode,
                       autofocus: true,
@@ -506,7 +507,7 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
                       const SizedBox(height: 8),
                       Text(
                         errorMessage!,
-                        key: const Key('text_add_bucket_error'),
+                        key: AppKeys.textAddBucketError,
                         style: const TextStyle(color: CupertinoColors.systemRed, fontSize: 12),
                       ),
                     ],
@@ -514,12 +515,12 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
                 ),
                 actions: [
                   CupertinoDialogAction(
-                    key: const Key('btn_cancel_add_bucket'),
+                    key: AppKeys.btnCancelAddBucket,
                     onPressed: () => Navigator.of(ctx).pop(),
                     child: Text(l10n.cancelUpper),
                   ),
                   CupertinoDialogAction(
-                    key: const Key('btn_confirm_add_bucket'),
+                    key: AppKeys.btnConfirmAddBucket,
                     isDefaultAction: true,
                     onPressed: submit,
                     child: Text(l10n.addUpper),
@@ -546,17 +547,17 @@ class _CupertinoShellState extends State<CupertinoShell> with ShellNavigationMix
         builder: (ctx) {
           final l10n = ctx.l10n;
           return CupertinoAlertDialog(
-            key: const Key('dialog_delete_bucket'),
+            key: AppKeys.dialogDeleteBucket,
             title: Text(l10n.deleteBucketTitle(bucketName)),
             content: Text(l10n.deleteBucketConfirmMessage(bucketName)),
             actions: [
               CupertinoDialogAction(
-                key: const Key('btn_cancel_delete_bucket'),
+                key: AppKeys.btnCancelDeleteBucket,
                 onPressed: () => Navigator.of(ctx).pop(),
                 child: Text(l10n.cancelUpper),
               ),
               CupertinoDialogAction(
-                key: const Key('btn_confirm_delete_bucket'),
+                key: AppKeys.btnConfirmDeleteBucket,
                 isDestructiveAction: true,
                 onPressed: () => unawaited(
                   confirmDeleteBucketDialog(

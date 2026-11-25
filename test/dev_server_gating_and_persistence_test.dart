@@ -12,6 +12,7 @@ import 'package:s3nomi_app/src/utils/theme_colors.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/test_rust_lib.dart';
+import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 void main() {
   setUpAll(() async {
@@ -172,9 +173,9 @@ void main() {
           ),
         );
         await tester.pumpAndSettleAsync();
-        expect(find.byKey(const Key('btn_connect')), findsOneWidget);
-        expect(find.byKey(const Key('btn_start_local_server')), findsNothing);
-        expect(find.byKey(const Key('card_dev_local_server_sandbox')), findsNothing);
+        expect(find.byKey(AppKeys.btnConnect), findsOneWidget);
+        expect(find.byKey(AppKeys.btnStartLocalServer), findsNothing);
+        expect(find.byKey(AppKeys.cardDevLocalServerSandbox), findsNothing);
       },
       variant: const TargetPlatformVariant(<TargetPlatform>{
         TargetPlatform.android,
@@ -209,9 +210,9 @@ void main() {
           ),
         );
         await tester.pumpAndSettleAsync();
-        expect(find.byKey(const Key('btn_connect')), findsOneWidget);
-        expect(find.byKey(const Key('btn_start_local_server')), findsNothing);
-        expect(find.byKey(const Key('card_dev_local_server_sandbox')), findsNothing);
+        expect(find.byKey(AppKeys.btnConnect), findsOneWidget);
+        expect(find.byKey(AppKeys.btnStartLocalServer), findsNothing);
+        expect(find.byKey(AppKeys.cardDevLocalServerSandbox), findsNothing);
 
         // 2. Desktop developer sandbox mode at 375dp width & 2.0x WCAG AAA text scale (EN & ES)
         await tester.binding.setSurfaceSize(const Size(375, 900));
@@ -258,22 +259,22 @@ void main() {
           );
           await tester.pumpAndSettleAsync();
           expect(tester.takeException(), isNull);
-          expect(find.byKey(const Key('card_dev_local_server_sandbox')), findsOneWidget);
-          expect(find.byKey(const Key('notice_dev_server_sandbox')), findsOneWidget);
-          expect(find.byKey(const Key('btn_start_local_server')), findsOneWidget);
-          expect(find.byKey(const Key('btn_reset_local_dev_sandbox')), findsOneWidget);
+          expect(find.byKey(AppKeys.cardDevLocalServerSandbox), findsOneWidget);
+          expect(find.byKey(AppKeys.noticeDevServerSandbox), findsOneWidget);
+          expect(find.byKey(AppKeys.btnStartLocalServer), findsOneWidget);
+          expect(find.byKey(AppKeys.btnResetLocalDevSandbox), findsOneWidget);
           expect(
-            tester.getSize(find.byKey(const Key('btn_start_local_server'))).height,
+            tester.getSize(find.byKey(AppKeys.btnStartLocalServer)).height,
             greaterThanOrEqualTo(48.0),
           );
           expect(
-            tester.getSize(find.byKey(const Key('btn_reset_local_dev_sandbox'))).height,
+            tester.getSize(find.byKey(AppKeys.btnResetLocalDevSandbox)).height,
             greaterThanOrEqualTo(48.0),
           );
           // Connect button appears above the developer sandbox card
-          final connectDy = tester.getTopLeft(find.byKey(const Key('btn_connect'))).dy;
+          final connectDy = tester.getTopLeft(find.byKey(AppKeys.btnConnect)).dy;
           final devCardDy =
-              tester.getTopLeft(find.byKey(const Key('card_dev_local_server_sandbox'))).dy;
+              tester.getTopLeft(find.byKey(AppKeys.cardDevLocalServerSandbox)).dy;
           expect(connectDy, lessThan(devCardDy));
         }
 
@@ -408,15 +409,15 @@ void main() {
         await tester.pumpWidget(S3nomiApp(session: session));
         await tester.pumpAndSettleAsync();
 
-        final passField = find.byKey(const Key('input_passphrase'));
+        final passField = find.byKey(AppKeys.inputPassphrase);
         await tester.ensureVisible(passField);
         await tester.enterText(passField, 'StrongVaultPassphrase!2026');
-        final epField = find.byKey(const Key('input_endpoint'));
+        final epField = find.byKey(AppKeys.inputEndpoint);
         await tester.ensureVisible(epField);
         await tester.enterText(epField, 'http://127.0.0.1:99999');
         await tester.pumpAndSettleAsync();
 
-        final startBtn = find.byKey(const Key('btn_start_local_server'));
+        final startBtn = find.byKey(AppKeys.btnStartLocalServer);
         await tester.ensureVisible(startBtn);
         await tester.tap(startBtn);
         await tester.pumpAndSettleAsync();
@@ -451,14 +452,14 @@ void main() {
         await tester.enterText(epField, 'http://127.0.0.1:$port');
         await tester.pumpAndSettleAsync();
 
-        final resetBtn = find.byKey(const Key('btn_reset_local_dev_sandbox'));
+        final resetBtn = find.byKey(AppKeys.btnResetLocalDevSandbox);
         await tester.ensureVisible(resetBtn);
         await tester.tap(resetBtn);
         await tester.pumpAndSettleAsync();
-        expect(find.byKey(const Key('dialog_reset_local_dev_sandbox')), findsOneWidget);
+        expect(find.byKey(AppKeys.dialogResetLocalDevSandbox), findsOneWidget);
 
         // Cancel preserves database
-        await tester.tap(find.byKey(const Key('btn_cancel_reset_dev_sandbox')));
+        await tester.tap(find.byKey(AppKeys.btnCancelResetDevSandbox));
         await tester.pumpAndSettleAsync();
         expect(File('${dbDir.path}/version').existsSync(), isTrue);
 
@@ -466,7 +467,7 @@ void main() {
         await tester.ensureVisible(resetBtn);
         await tester.tap(resetBtn);
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(const Key('btn_confirm_reset_dev_sandbox')));
+        await tester.tap(find.byKey(AppKeys.btnConfirmResetDevSandbox));
         await tester.pumpAndSettleAsync();
         expect(runDir.existsSync(), isFalse);
         expect(session.getSpawnedServer(), isNull);

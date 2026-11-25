@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
+import '../constants/widget_keys.dart';
 
 class DurabilityInspectorView extends StatefulWidget {
   final ObjectMetadata? item;
@@ -56,7 +57,7 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
     final item = widget.item;
     if (item == null) {
       return SingleChildScrollView(
-        key: const Key('view_durability_inspector'),
+        key: AppKeys.viewDurabilityInspector,
         padding: const EdgeInsets.fromLTRB(24, 24, 24, 100),
         child: Center(
           child: ConstrainedBox(
@@ -69,7 +70,7 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                     Focus(
                       skipTraversal: true,
                       child: Semantics(
-                        key: const Key('btn_back_durability'),
+                        key: AppKeys.btnBackDurability,
                         button: true,
                         label: l10n.backToBucketExplorerSemantic,
                         child: IconButton(
@@ -124,7 +125,7 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                           ),
                           const SizedBox(height: 24),
                           FilledButton.icon(
-                            key: const Key('btn_back_to_explorer_empty'),
+                            key: AppKeys.btnBackToExplorerEmpty,
                             style: FilledButton.styleFrom(
                               visualDensity: VisualDensity.standard,
                               tapTargetSize: MaterialTapTargetSize.padded,
@@ -165,7 +166,7 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
     final pendingBorder = isDark ? Colors.amber.shade400 : Colors.amber.shade700;
 
     return SingleChildScrollView(
-      key: const Key('view_durability_inspector'),
+      key: AppKeys.viewDurabilityInspector,
       padding: const EdgeInsets.fromLTRB(24, 24, 24, 100),
       child: Center(
         child: ConstrainedBox(
@@ -178,7 +179,7 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                   Focus(
                     skipTraversal: true,
                     child: Semantics(
-                      key: const Key('btn_back_durability'),
+                      key: AppKeys.btnBackDurability,
                       button: true,
                       label: l10n.backToBucketExplorerSemantic,
                       child: IconButton(
@@ -234,24 +235,24 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                         _buildCoordinateRow(
                           l10n.datamapRootHashLabel,
                           dataMapDisplay,
-                          const Key('text_coord_datamap'),
+                          AppKeys.textCoordDatamap,
                         ),
                         const SizedBox(height: 12),
                         _buildCoordinateRow(
                           l10n.spoolBatchOffsetLabel,
                           l10n.bytesCountValue('${currentItem.batchOffset}'),
-                          const Key('text_coord_offset'),
+                          AppKeys.textCoordOffset,
                         ),
                         const SizedBox(height: 12),
                         _buildCoordinateRow(
                           l10n.constituentFileLengthLabel,
                           l10n.bytesCountValue('${currentItem.fileLength > BigInt.zero ? currentItem.fileLength : currentItem.sizeBytes}'),
-                          const Key('text_coord_length'),
+                          AppKeys.textCoordLength,
                         ),
                         const SizedBox(height: 20),
                         if (isCommitted)
                           Semantics(
-                            key: const Key('banner_swarm_verified'),
+                            key: AppKeys.bannerSwarmVerified,
                             label: l10n.swarmVerifiedSemantic,
                             child: Container(
                               padding: const EdgeInsets.all(12),
@@ -284,7 +285,7 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                           )
                         else
                           Semantics(
-                            key: const Key('banner_swarm_pending'),
+                            key: AppKeys.bannerSwarmPending,
                             label: l10n.swarmPendingSemantic,
                             child: Container(
                               padding: const EdgeInsets.all(12),

@@ -14,6 +14,7 @@ import 'package:s3nomi_app/src/views/connection_view.dart';
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
 import 'test_helpers/test_rust_lib.dart';
+import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 void main() {
   late MockS3Server mockServer;
@@ -304,7 +305,7 @@ void main() {
         await tester.pumpAndSettle();
 
         final connectBtn = find.descendant(
-          of: find.byKey(const Key('btn_connect')),
+          of: find.byKey(AppKeys.btnConnect),
           matching: find.byType(ElevatedButton),
         );
         await tester.ensureVisible(connectBtn);

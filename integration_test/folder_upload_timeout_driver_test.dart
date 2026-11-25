@@ -9,6 +9,7 @@ import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/utils/platform_io.dart';
 import 'test_helpers/mock_s3_timeout_server.dart';
+import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -82,23 +83,23 @@ void main() {
       await tester.pumpAndSettle();
 
       // Step 1: Connect to Mock S3 Timeout Endpoint
-      expect(find.byKey(const Key('view_connection')), findsOneWidget);
-      await tester.enterText(find.byKey(const Key('input_endpoint')), mockServer.endpoint);
-      await tester.enterText(find.byKey(const Key('input_tenant')), 'driver-tenant');
-      await tester.enterText(find.byKey(const Key('input_bucket')), 'driver-bucket');
-      await tester.enterText(find.byKey(const Key('input_access_key')), 'AKIA_DRIVER_TEST_KEY');
-      await tester.enterText(find.byKey(const Key('input_secret_key')), 'SECRET_DRIVER_TEST_KEY_S3NOMI');
-      await tester.enterText(find.byKey(const Key('input_passphrase')), 'MasterVaultPassphrase!2026');
+      expect(find.byKey(AppKeys.viewConnection), findsOneWidget);
+      await tester.enterText(find.byKey(AppKeys.inputEndpoint), mockServer.endpoint);
+      await tester.enterText(find.byKey(AppKeys.inputTenant), 'driver-tenant');
+      await tester.enterText(find.byKey(AppKeys.inputBucket), 'driver-bucket');
+      await tester.enterText(find.byKey(AppKeys.inputAccessKey), 'AKIA_DRIVER_TEST_KEY');
+      await tester.enterText(find.byKey(AppKeys.inputSecretKey), 'SECRET_DRIVER_TEST_KEY_S3NOMI');
+      await tester.enterText(find.byKey(AppKeys.inputPassphrase), 'MasterVaultPassphrase!2026');
       await tester.pumpAndSettle();
 
-      final connectBtn = find.byKey(const Key('btn_connect'));
+      final connectBtn = find.byKey(AppKeys.btnConnect);
       await tester.ensureVisible(connectBtn);
       await tester.tap(connectBtn);
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
-      if (find.byKey(const Key('input_confirm_passphrase')).evaluate().isNotEmpty) {
+      if (find.byKey(AppKeys.inputConfirmPassphrase).evaluate().isNotEmpty) {
         await tester.enterText(
-          find.byKey(const Key('input_confirm_passphrase')),
+          find.byKey(AppKeys.inputConfirmPassphrase),
           'MasterVaultPassphrase!2026',
         );
         await tester.ensureVisible(connectBtn);
@@ -108,8 +109,8 @@ void main() {
       }
 
       // Step 2: Storage Explorer View is active
-      expect(find.byKey(const Key('view_storage_explorer')), findsOneWidget);
-      expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
+      expect(find.byKey(AppKeys.viewStorageExplorer), findsOneWidget);
+      expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
 
       // Step 3: Trigger folder drop of no-std-http on DropTarget
       final dropTargetFinder = find.byType(DropTarget);
@@ -135,25 +136,25 @@ void main() {
       await tester.pumpAndSettle();
 
       // Step 5: Verify the timeout error was surfaced to the user in a red SnackBar
-      final errorSnackBarFinder = find.byKey(const Key('snackbar_drop_error'));
+      final errorSnackBarFinder = find.byKey(AppKeys.snackbarDropError);
       expect(errorSnackBarFinder, findsOneWidget);
       expect(find.textContaining('Upload failed:'), findsOneWidget);
       expect(find.textContaining('400 Bad Request'), findsOneWidget);
       expect(find.textContaining('RequestTimeout'), findsOneWidget);
 
       // Step 6: Verify the uploading progress indicator is cleanly removed (no lingering / pulsing tiles)
-      expect(find.byKey(const Key('tile_uploading_folder_no-std-http/')), findsNothing);
+      expect(find.byKey(AppKeys.uploadingFolderTile('no-std-http/')), findsNothing);
 
       // Step 7: Verify zero unhandled exceptions and full UI responsiveness
       expect(tester.takeException(), isNull);
 
       // Able to tap and interact with other controls (e.g. New Folder button)
-      final newFolderBtn = find.byKey(const Key('btn_new_folder'));
+      final newFolderBtn = find.byKey(AppKeys.btnNewFolder);
       expect(newFolderBtn, findsOneWidget);
       await tester.tap(newFolderBtn);
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('input_new_folder_name')), findsOneWidget);
+      expect(find.byKey(AppKeys.inputNewFolderName), findsOneWidget);
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
     });
@@ -236,12 +237,12 @@ void main() {
         await tester.pumpWidget(S3nomiApp(session: session));
         await tester.pumpAndSettle();
 
-        await tester.tap(find.byKey(const Key('nav_explorer')));
+        await tester.tap(find.byKey(AppKeys.navExplorer));
         await tester.pumpAndSettle();
 
         // Switch from Fast Mode to Sync Mode
         expect(session.isFastMode(), isTrue);
-        await tester.tap(find.byKey(const Key('btn_toggle_fast_mode')));
+        await tester.tap(find.byKey(AppKeys.btnToggleFastMode));
         await tester.pumpAndSettle();
         expect(session.isFastMode(), isFalse);
         expect(find.text('Sync Mode'), findsOneWidget);
@@ -262,19 +263,19 @@ void main() {
         await tester.pumpAndSettle();
 
         // Upload succeeds with spooled objects instead of failing
-        expect(find.byKey(const Key('snackbar_drop_success')), findsOneWidget);
-        expect(find.byKey(const Key('snackbar_drop_error')), findsNothing);
+        expect(find.byKey(AppKeys.snackbarDropSuccess), findsOneWidget);
+        expect(find.byKey(AppKeys.snackbarDropError), findsNothing);
         expect(session.listObjects(), isNotEmpty);
         expect(session.listObjects().every((o) => o.dataMap == 'spooled'), isTrue);
 
         // Navigate into no-std-http/ and verify On Disk (Spooled) badges are shown
-        await tester.tap(find.byKey(const Key('tile_folder_0')));
+        await tester.tap(find.byKey(AppKeys.folderTile(0)));
         await tester.pumpAndSettle();
         expect(find.text('On Disk (Spooled)'), findsWidgets);
 
         // Switch mock server to committed state and tap refresh button
         mockServer.setMode(timeout: false);
-        await tester.tap(find.byKey(const Key('btn_refresh_objects')));
+        await tester.tap(find.byKey(AppKeys.btnRefreshObjects));
         await tester.pump(const Duration(milliseconds: 300));
         await tester.pumpAndSettle();
 

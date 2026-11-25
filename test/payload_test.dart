@@ -10,6 +10,7 @@ import 'package:s3nomi_app/src/rust/api/payload.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
 import 'test_helpers/mock_s3_server.dart';
 import 'test_helpers/test_rust_lib.dart';
+import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 void main() {
   late MockS3Server mockServer;
@@ -2408,15 +2409,15 @@ void main() {
         await tester.pumpAndSettle();
 
         // Clear the passphrase input field and tap Connect
-        await tester.enterText(find.byKey(const Key('input_passphrase')), '');
+        await tester.enterText(find.byKey(AppKeys.inputPassphrase), '');
         await tester.pump();
-        final connectBtn = find.byKey(const Key('btn_connect'));
+        final connectBtn = find.byKey(AppKeys.btnConnect);
         await tester.ensureVisible(connectBtn);
         await tester.tap(connectBtn);
         await tester.pumpAndSettle();
 
         expect(connectedCount, equals(0));
-        expect(find.byKey(const Key('status_banner')), findsOneWidget);
+        expect(find.byKey(AppKeys.statusBanner), findsOneWidget);
         expect(
           find.textContaining('passphrase'),
           findsWidgets,
@@ -2460,7 +2461,7 @@ void main() {
 
         // Change tenant while leaving passphrase empty -> must be rejected to prevent cross-tenant vault key leak!
         await tester.enterText(
-          find.byKey(const Key('input_tenant')),
+          find.byKey(AppKeys.inputTenant),
           'tenant-two',
         );
         await tester.pump();
@@ -2469,7 +2470,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(connectedCount, equals(0));
-        expect(find.byKey(const Key('status_banner')), findsOneWidget);
+        expect(find.byKey(AppKeys.statusBanner), findsOneWidget);
         // Original session config and pre-derived key must remain untouched because validation failed before updateConfig
         expect(workerSession.getConfig().tenant, equals('tenant-one'));
         expect(workerSession.hasVaultKey(), isTrue);

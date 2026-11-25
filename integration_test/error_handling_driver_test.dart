@@ -10,6 +10,7 @@ import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/utils/platform_io.dart';
 import 'test_helpers/mock_s3_server.dart';
 import 'test_helpers/spawned_server_driver_helper.dart';
+import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -109,28 +110,28 @@ void main() {
       await tester.pumpAndSettle();
 
       // 1. Empty passphrase & Unreachable / Invalid Gateway handling in ConnectionView
-      final endpointField = find.byKey(const Key('input_endpoint'));
+      final endpointField = find.byKey(AppKeys.inputEndpoint);
       await tester.enterText(endpointField, 'http://127.0.0.1:1'); // Closed port
-      await tester.enterText(find.byKey(const Key('input_tenant')), 'driver-tenant');
-      await tester.enterText(find.byKey(const Key('input_bucket')), 'driver-bucket');
-      await tester.enterText(find.byKey(const Key('input_access_key')), 'AKIA_MOCK_TEST');
-      await tester.enterText(find.byKey(const Key('input_secret_key')), 'SECRET_MOCK_TEST_KEY');
-      final connectBtn = find.byKey(const Key('btn_connect'));
+      await tester.enterText(find.byKey(AppKeys.inputTenant), 'driver-tenant');
+      await tester.enterText(find.byKey(AppKeys.inputBucket), 'driver-bucket');
+      await tester.enterText(find.byKey(AppKeys.inputAccessKey), 'AKIA_MOCK_TEST');
+      await tester.enterText(find.byKey(AppKeys.inputSecretKey), 'SECRET_MOCK_TEST_KEY');
+      final connectBtn = find.byKey(AppKeys.btnConnect);
       await tester.ensureVisible(connectBtn);
       await tester.tap(connectBtn);
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('status_banner')), findsOneWidget);
+      expect(find.byKey(AppKeys.statusBanner), findsOneWidget);
       expect(
         find.textContaining('Vault passphrase is required for zero-knowledge encryption/decryption'),
         findsOneWidget,
       );
 
-      await tester.enterText(find.byKey(const Key('input_passphrase')), 'DriverVaultPass!2026');
+      await tester.enterText(find.byKey(AppKeys.inputPassphrase), 'DriverVaultPass!2026');
       await tester.ensureVisible(connectBtn);
       await tester.tap(connectBtn);
       for (int i = 0; i < 30; i++) {
         await tester.pump(const Duration(milliseconds: 100));
-        if (find.byKey(const Key('status_banner')).evaluate().isNotEmpty) {
+        if (find.byKey(AppKeys.statusBanner).evaluate().isNotEmpty) {
           break;
         }
       }
@@ -138,7 +139,7 @@ void main() {
 
       // Ensure no crash or uncaught exception and UI continues safely without offline sandbox demo button
       expect(tester.takeException(), isNull);
-      expect(find.byKey(const Key('status_banner')), findsOneWidget);
+      expect(find.byKey(AppKeys.statusBanner), findsOneWidget);
       expect(find.byKey(const Key('btn_offline_demo')), findsNothing);
 
       // Connect to live local mock S3nomi server to transition into BucketExplorerView
@@ -148,22 +149,22 @@ void main() {
       await tester.tap(connectBtn);
       for (int i = 0; i < 30; i++) {
         await tester.pump(const Duration(milliseconds: 100));
-        if (find.byKey(const Key('input_confirm_passphrase')).evaluate().isNotEmpty ||
-            find.byKey(const Key('view_storage_explorer')).evaluate().isNotEmpty) {
+        if (find.byKey(AppKeys.inputConfirmPassphrase).evaluate().isNotEmpty ||
+            find.byKey(AppKeys.viewStorageExplorer).evaluate().isNotEmpty) {
           break;
         }
       }
       await tester.pumpAndSettle();
-      if (find.byKey(const Key('input_confirm_passphrase')).evaluate().isNotEmpty) {
+      if (find.byKey(AppKeys.inputConfirmPassphrase).evaluate().isNotEmpty) {
         await tester.enterText(
-          find.byKey(const Key('input_confirm_passphrase')),
+          find.byKey(AppKeys.inputConfirmPassphrase),
           'DriverVaultPass!2026',
         );
         await tester.ensureVisible(connectBtn);
         await tester.tap(connectBtn);
         for (int i = 0; i < 30; i++) {
           await tester.pump(const Duration(milliseconds: 100));
-          if (find.byKey(const Key('view_storage_explorer')).evaluate().isNotEmpty) {
+          if (find.byKey(AppKeys.viewStorageExplorer).evaluate().isNotEmpty) {
             break;
           }
         }
@@ -171,33 +172,33 @@ void main() {
       }
 
       // 2. Upload Dialog: low-entropy warning, missing local file, invalid object key, random 4KB binary, and close button
-      final uploadFab = find.byKey(const Key('fab_upload'));
+      final uploadFab = find.byKey(AppKeys.fabUpload);
       expect(uploadFab, findsOneWidget);
       await tester.ensureVisible(uploadFab);
       await tester.tap(uploadFab);
       await tester.pumpAndSettle();
 
-      final studioBtn = find.byKey(const Key('btn_open_custom_payload'));
+      final studioBtn = find.byKey(AppKeys.btnOpenCustomPayload);
       expect(studioBtn, findsOneWidget);
       await tester.tap(studioBtn);
       await tester.pumpAndSettle();
 
       // Verify initial plaintext fails entropy requirement
-      expect(find.byKey(const Key('entropy_warning_badge')), findsOneWidget);
+      expect(find.byKey(AppKeys.entropyWarningBadge), findsOneWidget);
 
       // Submit button is disabled because zero-knowledge entropy requirement (>= 7.9) is not met
-      final submitBtn = tester.widget<ElevatedButton>(find.byKey(const Key('btn_submit_upload')));
+      final submitBtn = tester.widget<ElevatedButton>(find.byKey(AppKeys.btnSubmitUpload));
       expect(submitBtn.onPressed, isNull);
 
       // Verify 70..500B unencrypted ASCII text with 20+ distinct characters still fails entropy check
       await tester.enterText(
-        find.byKey(const Key('input_payload_content')),
+        find.byKey(AppKeys.inputPayloadContent),
         'The quick brown fox jumps over 13 lazy dogs! Confidential S3nomi record #2026-ALPHA-99.',
       );
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('entropy_warning_badge')), findsOneWidget);
+      expect(find.byKey(AppKeys.entropyWarningBadge), findsOneWidget);
       expect(
-        tester.widget<ElevatedButton>(find.byKey(const Key('btn_submit_upload'))).onPressed,
+        tester.widget<ElevatedButton>(find.byKey(AppKeys.btnSubmitUpload)).onPressed,
         isNull,
       );
 
@@ -214,21 +215,21 @@ void main() {
           passphrase: '',
         ),
       );
-      await tester.enterText(find.byKey(const Key('input_payload_content')), 'short_sec_12');
+      await tester.enterText(find.byKey(AppKeys.inputPayloadContent), 'short_sec_12');
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('entropy_warning_badge')), findsOneWidget);
-      final encryptBtn = find.byKey(const Key('btn_encrypt'));
+      expect(find.byKey(AppKeys.entropyWarningBadge), findsOneWidget);
+      final encryptBtn = find.byKey(AppKeys.btnEncrypt);
       await tester.ensureVisible(encryptBtn);
       await tester.tap(encryptBtn);
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('snackbar_encryption_error')), findsOneWidget);
+      expect(find.byKey(AppKeys.snackbarEncryptionError), findsOneWidget);
       expect(
         find.textContaining('Vault passphrase is required for zero-knowledge encryption/decryption'),
         findsOneWidget,
       );
-      expect(find.byKey(const Key('entropy_warning_badge')), findsOneWidget);
+      expect(find.byKey(AppKeys.entropyWarningBadge), findsOneWidget);
       expect(
-        tester.widget<ElevatedButton>(find.byKey(const Key('btn_submit_upload'))).onPressed,
+        tester.widget<ElevatedButton>(find.byKey(AppKeys.btnSubmitUpload)).onPressed,
         isNull,
       );
 
@@ -244,27 +245,27 @@ void main() {
       );
       await tester.tap(encryptBtn);
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('entropy_success_badge')), findsOneWidget);
+      expect(find.byKey(AppKeys.entropySuccessBadge), findsOneWidget);
       expect(
-        tester.widget<ElevatedButton>(find.byKey(const Key('btn_submit_upload'))).onPressed,
+        tester.widget<ElevatedButton>(find.byKey(AppKeys.btnSubmitUpload)).onPressed,
         isNotNull,
       );
 
       // Missing local file error handling
       await tester.enterText(
-        find.byKey(const Key('input_local_file_path')),
+        find.byKey(AppKeys.inputLocalFilePath),
         '/tmp/nonexistent_driver_test_file_987654.bin',
       );
-      await tester.tap(find.byKey(const Key('btn_load_local_file')));
+      await tester.tap(find.byKey(AppKeys.btnLoadLocalFile));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('snackbar_local_file_error')), findsOneWidget);
+      expect(find.byKey(AppKeys.snackbarLocalFileError), findsOneWidget);
 
       // Generate 4KB random binary and test invalid object key rejection
-      final genBtn = find.byKey(const Key('btn_generate_random'));
+      final genBtn = find.byKey(AppKeys.btnGenerateRandom);
       await tester.ensureVisible(genBtn);
       await tester.tap(genBtn);
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('entropy_success_badge')), findsOneWidget);
+      expect(find.byKey(AppKeys.entropySuccessBadge), findsOneWidget);
 
       for (final invalidKey in [
         '../invalid_traversal.bin',
@@ -273,20 +274,20 @@ void main() {
         '...',
         'bad\x7fkey.bin',
       ]) {
-        await tester.enterText(find.byKey(const Key('input_object_name')), invalidKey);
-        final submitFinder = find.byKey(const Key('btn_submit_upload'));
+        await tester.enterText(find.byKey(AppKeys.inputObjectName), invalidKey);
+        final submitFinder = find.byKey(AppKeys.btnSubmitUpload);
         await tester.ensureVisible(submitFinder);
         await tester.tap(submitFinder);
         await tester.pumpAndSettle();
         expect(
-          find.byKey(const Key('snackbar_invalid_object_key')),
+          find.byKey(AppKeys.snackbarInvalidObjectKey),
           findsOneWidget,
           reason: 'Expected key "$invalidKey" to be rejected by UploadDialog',
         );
       }
 
       // Close upload dialog via header close icon button
-      final closeBtn = find.byKey(const Key('btn_close_upload_dialog'));
+      final closeBtn = find.byKey(AppKeys.btnCloseUploadDialog);
       await tester.ensureVisible(closeBtn);
       await tester.tap(closeBtn);
       await tester.pumpAndSettle();
@@ -696,59 +697,59 @@ void main() {
         ),
       );
 
-      final refreshBtn = find.byKey(const Key('btn_refresh_objects'));
+      final refreshBtn = find.byKey(AppKeys.btnRefreshObjects);
       await tester.ensureVisible(refreshBtn);
       await tester.tap(refreshBtn);
       for (int i = 0; i < 30; i++) {
         await tester.pump(const Duration(milliseconds: 100));
-        if (find.byKey(const Key('snackbar_gateway_sync_error')).evaluate().isNotEmpty) {
+        if (find.byKey(AppKeys.snackbarGatewaySyncError).evaluate().isNotEmpty) {
           break;
         }
       }
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('banner_gateway_sync_error')), findsOneWidget);
-      expect(find.byKey(const Key('snackbar_gateway_sync_error')), findsOneWidget);
-      expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
+      expect(find.byKey(AppKeys.bannerGatewaySyncError), findsOneWidget);
+      expect(find.byKey(AppKeys.snackbarGatewaySyncError), findsOneWidget);
+      expect(find.byKey(AppKeys.fileTile(0)), findsOneWidget);
 
       ScaffoldMessenger.maybeOf(
-        tester.element(find.byKey(const Key('view_bucket_explorer'))),
+        tester.element(find.byKey(AppKeys.viewBucketExplorer)),
       )?.clearSnackBars();
       await tester.pumpAndSettle();
 
-      final objOptionsBtn = find.byKey(const Key('btn_object_options_0'));
+      final objOptionsBtn = find.byKey(AppKeys.fileOptions(0));
       await tester.ensureVisible(objOptionsBtn);
       await tester.tap(objOptionsBtn);
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('menu_item_delete_file')));
+      await tester.tap(find.byKey(AppKeys.menuItemDeleteFile));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('btn_confirm_delete_file')));
+      await tester.tap(find.byKey(AppKeys.btnConfirmDeleteFile));
       for (int i = 0; i < 30; i++) {
         await tester.pump(const Duration(milliseconds: 100));
-        if (find.byKey(const Key('snackbar_file_delete_error')).evaluate().isNotEmpty) {
+        if (find.byKey(AppKeys.snackbarFileDeleteError).evaluate().isNotEmpty) {
           break;
         }
       }
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('snackbar_file_delete_error')), findsOneWidget);
-      expect(find.byKey(const Key('tile_object_0')), findsOneWidget);
+      expect(find.byKey(AppKeys.snackbarFileDeleteError), findsOneWidget);
+      expect(find.byKey(AppKeys.fileTile(0)), findsOneWidget);
       expect(session.listObjects().any((o) => o.key == 'driver_protected.bin'), isTrue);
 
       ScaffoldMessenger.maybeOf(
-        tester.element(find.byKey(const Key('view_bucket_explorer'))),
+        tester.element(find.byKey(AppKeys.viewBucketExplorer)),
       )?.clearSnackBars();
       await tester.pumpAndSettle();
 
       // Dismiss gateway sync error banner
-      final dismissBannerBtn = find.byKey(const Key('btn_dismiss_gateway_sync_error'));
+      final dismissBannerBtn = find.byKey(AppKeys.btnDismissGatewaySyncError);
       await tester.ensureVisible(dismissBannerBtn);
       await tester.tap(dismissBannerBtn);
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('banner_gateway_sync_error')), findsNothing);
+      expect(find.byKey(AppKeys.bannerGatewaySyncError), findsNothing);
 
       // Verify the app remains completely alive and responsive
-      expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
+      expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
       expect(tester.takeException(), isNull);
       FocusManager.instance.primaryFocus?.unfocus();
       await tester.pumpWidget(const SizedBox.shrink());

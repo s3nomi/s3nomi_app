@@ -7,6 +7,7 @@ import 'package:s3nomi_app/src/rust/api/payload.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'test_helpers/mock_s3_server.dart';
 import 'test_helpers/test_rust_lib.dart';
+import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 void main() {
   late MockS3Server mockServer;
@@ -28,14 +29,17 @@ void main() {
             body: Center(
               child: SizedBox(
                 width: 200,
-                child: PulsingProgressBar(value: 0.65),
+                child: PulsingProgressBar(
+                  value: 0.65,
+                  indicatorKey: AppKeys.progressSyncUpload,
+                ),
               ),
             ),
           ),
         ),
       );
 
-      final progressFinder = find.byKey(const Key('progress_sync_upload'));
+      final progressFinder = find.byKey(AppKeys.progressSyncUpload);
       expect(progressFinder, findsOneWidget);
 
       final indicator = tester.widget<LinearProgressIndicator>(progressFinder);
@@ -44,6 +48,26 @@ void main() {
       // Pump 450ms (half of 900ms pulse cycle) to verify breathing animation
       await tester.pump(const Duration(milliseconds: 450));
       expect(progressFinder, findsOneWidget);
+
+      // Without an explicit indicatorKey, PulsingProgressBar must not attach a colliding default Key
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 200,
+                child: PulsingProgressBar(value: 0.35),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.byKey(AppKeys.progressSyncUpload), findsNothing);
+      final unkeyedIndicator = tester.widget<LinearProgressIndicator>(
+        find.byType(LinearProgressIndicator),
+      );
+      expect(unkeyedIndicator.key, isNull);
+      expect(unkeyedIndicator.value, equals(0.35));
     });
 
     test('uploadPayloadMode generates Autonomi folder datamap and commits to session', () async {
@@ -83,20 +107,20 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       // Open new folder dialog
-      final newFolderBtn = find.byKey(const Key('btn_new_folder'));
+      final newFolderBtn = find.byKey(AppKeys.btnNewFolder);
       await tester.tap(newFolderBtn);
       await tester.pumpAndSettle();
 
       // Enter folder name and confirm
-      await tester.enterText(find.byKey(const Key('input_new_folder_name')), 'confidential');
-      await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+      await tester.enterText(find.byKey(AppKeys.inputNewFolderName), 'confidential');
+      await tester.tap(find.byKey(AppKeys.btnConfirmCreateFolder));
 
       // Dialog should close, and uploading tile with pulsing progress bar should appear
       await tester.pump(const Duration(milliseconds: 50));
 
-      final uploadingTileFinder = find.byKey(const Key('tile_uploading_folder_confidential/'));
-      final progressBarFinder = find.byKey(const Key('progress_sync_upload'));
-      final activeFolderTileFinder = find.byKey(const Key('tile_folder_0'));
+      final uploadingTileFinder = find.byKey(AppKeys.uploadingFolderTile('confidential/'));
+      final progressBarFinder = find.byKey(AppKeys.progressSyncUpload);
+      final activeFolderTileFinder = find.byKey(AppKeys.folderTile(0));
 
       expect(uploadingTileFinder, findsOneWidget);
       expect(progressBarFinder, findsOneWidget);
@@ -110,8 +134,8 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       // Now uploading tile is gone and active folder tile is visible
-      expect(find.byKey(const Key('tile_uploading_folder_confidential/')), findsNothing);
-      expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
+      expect(find.byKey(AppKeys.uploadingFolderTile('confidential/')), findsNothing);
+      expect(find.byKey(AppKeys.folderTile(0)), findsOneWidget);
 
       // Verify the object in session has confirmed datamap and 0-byte folder marker size
       final createdObj = session.listObjects().firstWhere((o) => o.key == 'confidential/');
@@ -160,11 +184,11 @@ void main() {
         expect(find.text('root/'), findsOneWidget);
 
         // Navigate into subfolder named 'root/' and verify crumb_root and crumb_root/ do not collide
-        await tester.tap(find.byKey(const Key('tile_folder_1')));
+        await tester.tap(find.byKey(AppKeys.folderTile(1)));
         await tester.pumpAndSettleAsync();
 
-        expect(find.byKey(const Key('crumb_root')), findsOneWidget);
-        expect(find.byKey(const Key('crumb_root/')), findsOneWidget);
+        expect(find.byKey(AppKeys.crumbRoot), findsOneWidget);
+        expect(find.byKey(AppKeys.breadcrumbSegment('root/')), findsOneWidget);
       },
     );
 
@@ -192,14 +216,14 @@ void main() {
       );
       await tester.pumpAndSettleAsync();
 
-      await tester.tap(find.byKey(const Key('btn_new_folder')));
+      await tester.tap(find.byKey(AppKeys.btnNewFolder));
       await tester.pumpAndSettle();
 
-      await tester.enterText(find.byKey(const Key('input_new_folder_name')), 'alpha-only');
-      await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+      await tester.enterText(find.byKey(AppKeys.inputNewFolderName), 'alpha-only');
+      await tester.tap(find.byKey(AppKeys.btnConfirmCreateFolder));
       await tester.pump(const Duration(milliseconds: 50));
 
-      expect(find.byKey(const Key('tile_uploading_folder_alpha-only/')), findsOneWidget);
+      expect(find.byKey(AppKeys.uploadingFolderTile('alpha-only/')), findsOneWidget);
 
       // Switch active bucket mid-flight before the upload completes
       session.selectBucket(name: 'beta-vault');
@@ -219,7 +243,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
       await tester.pumpAndSettleAsync();
 
-      expect(find.byKey(const Key('tile_uploading_folder_alpha-only/')), findsNothing);
+      expect(find.byKey(AppKeys.uploadingFolderTile('alpha-only/')), findsNothing);
       expect(find.text('alpha-only/'), findsNothing);
       expect(session.listObjects(bucket: 'beta-vault').any((o) => o.key == 'alpha-only/'), isFalse);
       expect(session.listObjects(bucket: 'alpha-vault').any((o) => o.key == 'alpha-only/'), isTrue);
@@ -273,15 +297,15 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        final scrollViewFinder = find.byKey(const Key('view_bucket_explorer'));
+        final scrollViewFinder = find.byKey(AppKeys.viewBucketExplorer);
         expect(scrollViewFinder, findsOneWidget);
         expect(tester.widget(scrollViewFinder), isA<CustomScrollView>());
         expect(find.byType(SliverList, skipOffstage: false), findsNWidgets(2));
 
         // First folder tile is mounted, while distant folder/file tiles are lazily unbuilt
-        expect(find.byKey(const Key('tile_folder_0')), findsOneWidget);
-        expect(find.byKey(const Key('tile_folder_199')), findsNothing);
-        expect(find.byKey(const Key('tile_object_299')), findsNothing);
+        expect(find.byKey(AppKeys.folderTile(0)), findsOneWidget);
+        expect(find.byKey(AppKeys.folderTile(199)), findsNothing);
+        expect(find.byKey(AppKeys.fileTile(299)), findsNothing);
         expect(find.byType(ListTile).evaluate().length, lessThan(40));
 
         // Scroll to the bottom of the 500-item list and verify distant tiles build on demand
@@ -290,15 +314,15 @@ void main() {
           matching: find.byType(Scrollable),
         );
         await tester.scrollUntilVisible(
-          find.byKey(const Key('tile_object_299')),
+          find.byKey(AppKeys.fileTile(299)),
           600.0,
           scrollable: scrollableFinder,
           maxScrolls: 100,
         );
         await tester.pumpAndSettle();
 
-        expect(find.byKey(const Key('tile_object_299')), findsOneWidget);
-        expect(find.byKey(const Key('tile_folder_0')), findsNothing);
+        expect(find.byKey(AppKeys.fileTile(299)), findsOneWidget);
+        expect(find.byKey(AppKeys.folderTile(0)), findsNothing);
       },
     );
   });

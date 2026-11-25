@@ -18,6 +18,7 @@ import 'package:s3nomi_app/src/views/upload_dialog.dart';
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
 import 'test_helpers/test_rust_lib.dart';
+import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 void main() {
   late MockS3Server mockServer;
@@ -301,7 +302,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Tap Encrypt in Rust twice; second tap must be a no-op (no double encryption)
-      final encryptBtn = find.byKey(const Key('btn_encrypt'));
+      final encryptBtn = find.byKey(AppKeys.btnEncrypt);
       await tester.ensureVisible(encryptBtn);
       await tester.tap(encryptBtn);
       await tester.pumpAndSettle();
@@ -309,7 +310,7 @@ void main() {
       await tester.tap(encryptBtn);
       await tester.pumpAndSettle();
 
-      final submitBtn = find.byKey(const Key('btn_submit_upload'));
+      final submitBtn = find.byKey(AppKeys.btnSubmitUpload);
       await tester.ensureVisible(submitBtn);
       await tester.tap(submitBtn);
       await tester.pumpAndSettleAsync();
@@ -336,7 +337,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.enterText(find.byKey(const Key('input_payload_content')), largeText);
+      await tester.enterText(find.byKey(AppKeys.inputPayloadContent), largeText);
       await tester.pumpAndSettle();
 
       await tester.ensureVisible(encryptBtn);
@@ -371,29 +372,29 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.enterText(find.byKey(const Key('input_payload_content')), diverseAscii);
+      await tester.enterText(find.byKey(AppKeys.inputPayloadContent), diverseAscii);
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('entropy_warning_badge')), findsOneWidget);
-      expect(find.byKey(const Key('entropy_success_badge')), findsNothing);
+      expect(find.byKey(AppKeys.entropyWarningBadge), findsOneWidget);
+      expect(find.byKey(AppKeys.entropySuccessBadge), findsNothing);
       expect(
-        tester.widget<ElevatedButton>(find.byKey(const Key('btn_submit_upload'))).onPressed,
+        tester.widget<ElevatedButton>(find.byKey(AppKeys.btnSubmitUpload)).onPressed,
         isNull,
       );
 
-      await tester.enterText(find.byKey(const Key('input_payload_content')), smallText);
+      await tester.enterText(find.byKey(AppKeys.inputPayloadContent), smallText);
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('entropy_warning_badge')), findsOneWidget);
+      expect(find.byKey(AppKeys.entropyWarningBadge), findsOneWidget);
       expect(
-        tester.widget<ElevatedButton>(find.byKey(const Key('btn_submit_upload'))).onPressed,
+        tester.widget<ElevatedButton>(find.byKey(AppKeys.btnSubmitUpload)).onPressed,
         isNull,
       );
 
       await tester.ensureVisible(encryptBtn);
       await tester.tap(encryptBtn);
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('entropy_success_badge')), findsOneWidget);
+      expect(find.byKey(AppKeys.entropySuccessBadge), findsOneWidget);
       expect(
-        tester.widget<ElevatedButton>(find.byKey(const Key('btn_submit_upload'))).onPressed,
+        tester.widget<ElevatedButton>(find.byKey(AppKeys.btnSubmitUpload)).onPressed,
         isNotNull,
       );
 
@@ -441,53 +442,53 @@ void main() {
 
       // 1. Missing local file shows error snackbar
       await tester.enterText(
-        find.byKey(const Key('input_local_file_path')),
+        find.byKey(AppKeys.inputLocalFilePath),
         '${tempDir.path}/missing_file.bin',
       );
-      await tester.tap(find.byKey(const Key('btn_load_local_file')));
+      await tester.tap(find.byKey(AppKeys.btnLoadLocalFile));
       await tester.pump();
-      expect(find.byKey(const Key('snackbar_local_file_error')), findsOneWidget);
+      expect(find.byKey(AppKeys.snackbarLocalFileError), findsOneWidget);
       ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).hideCurrentSnackBar();
       await tester.pumpAndSettle();
 
       // 2. Load valid local file via zero-copy handle
       await tester.enterText(
-        find.byKey(const Key('input_local_file_path')),
+        find.byKey(AppKeys.inputLocalFilePath),
         localFile.path,
       );
-      await tester.tap(find.byKey(const Key('btn_load_local_file')));
+      await tester.tap(find.byKey(AppKeys.btnLoadLocalFile));
       await tester.pump();
-      expect(find.byKey(const Key('snackbar_local_file_loaded')), findsOneWidget);
+      expect(find.byKey(AppKeys.snackbarLocalFileLoaded), findsOneWidget);
       ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
       await tester.pumpAndSettle();
 
       // Object key updated with prefix + filename, and content field is read-only to prevent overwrite
       expect(find.text('team/reports/local_secret.txt'), findsOneWidget);
-      final contentField = tester.widget<TextField>(find.byKey(const Key('input_payload_content')));
+      final contentField = tester.widget<TextField>(find.byKey(AppKeys.inputPayloadContent));
       expect(contentField.readOnly, isTrue);
-      expect(find.byKey(const Key('btn_clear_external_payload')), findsOneWidget);
+      expect(find.byKey(AppKeys.btnClearExternalPayload), findsOneWidget);
 
       // Attempting to enter text while readOnly must not overwrite the loaded file
-      await tester.enterText(find.byKey(const Key('input_payload_content')), 'accidental edit');
+      await tester.enterText(find.byKey(AppKeys.inputPayloadContent), 'accidental edit');
       await tester.pumpAndSettle();
 
       // Encrypt and test invalid object key validation before committing
-      final encryptBtn = find.byKey(const Key('btn_encrypt'));
+      final encryptBtn = find.byKey(AppKeys.btnEncrypt);
       await tester.ensureVisible(encryptBtn);
       await tester.tap(encryptBtn);
       await tester.pumpAndSettle();
 
-      await tester.enterText(find.byKey(const Key('input_object_name')), '../bad_key.txt');
-      final submitBtn = find.byKey(const Key('btn_submit_upload'));
+      await tester.enterText(find.byKey(AppKeys.inputObjectName), '../bad_key.txt');
+      final submitBtn = find.byKey(AppKeys.btnSubmitUpload);
       await tester.ensureVisible(submitBtn);
       await tester.tap(submitBtn);
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('snackbar_invalid_object_key')), findsOneWidget);
+      expect(find.byKey(AppKeys.snackbarInvalidObjectKey), findsOneWidget);
       ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
       await tester.pumpAndSettle();
 
       // Restore valid key and commit upload
-      await tester.enterText(find.byKey(const Key('input_object_name')), 'team/reports/local_secret.txt');
+      await tester.enterText(find.byKey(AppKeys.inputObjectName), 'team/reports/local_secret.txt');
       await tester.ensureVisible(submitBtn);
       await tester.tap(submitBtn);
       await tester.pumpAndSettleAsync();
@@ -513,22 +514,22 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final genBtn = find.byKey(const Key('btn_generate_random'));
+      final genBtn = find.byKey(AppKeys.btnGenerateRandom);
       await tester.ensureVisible(genBtn);
       await tester.tap(genBtn);
       await tester.pumpAndSettle();
 
-      final hashTextWidget = tester.widget<Text>(find.byKey(const Key('text_blake3_hash')));
+      final hashTextWidget = tester.widget<Text>(find.byKey(AppKeys.textBlake3Hash));
       final displayedHash = hashTextWidget.data!.replaceFirst('BLAKE3 Hash: ', '').trim();
       expect(displayedHash.length, greaterThanOrEqualTo(24));
 
       // Clear external payload button switches back to editable text mode
-      final clearBtn = find.byKey(const Key('btn_clear_external_payload'));
+      final clearBtn = find.byKey(AppKeys.btnClearExternalPayload);
       await tester.ensureVisible(clearBtn);
       await tester.tap(clearBtn);
       await tester.pumpAndSettle();
       expect(
-        tester.widget<TextField>(find.byKey(const Key('input_payload_content'))).readOnly,
+        tester.widget<TextField>(find.byKey(AppKeys.inputPayloadContent)).readOnly,
         isFalse,
       );
 
@@ -537,7 +538,7 @@ void main() {
       await tester.tap(genBtn);
       await tester.pumpAndSettle();
       final secondDisplayedHash = tester
-          .widget<Text>(find.byKey(const Key('text_blake3_hash')))
+          .widget<Text>(find.byKey(AppKeys.textBlake3Hash))
           .data!
           .replaceFirst('BLAKE3 Hash: ', '')
           .trim();
@@ -633,19 +634,19 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final encryptBtn = find.byKey(const Key('btn_encrypt'));
+      final encryptBtn = find.byKey(AppKeys.btnEncrypt);
       await tester.ensureVisible(encryptBtn);
       await tester.tap(encryptBtn);
       await tester.pumpAndSettle();
 
-      final submitBtn = find.byKey(const Key('btn_submit_upload'));
+      final submitBtn = find.byKey(AppKeys.btnSubmitUpload);
       await tester.ensureVisible(submitBtn);
       await tester.tap(submitBtn);
       await tester.pumpAndSettleAsync();
 
       // 1. Gateway 403 error surfaces snackbar_upload_error and does not invoke onUploaded
       expect(uploadedItem, isNull);
-      expect(find.byKey(const Key('snackbar_upload_error')), findsOneWidget);
+      expect(find.byKey(AppKeys.snackbarUploadError), findsOneWidget);
       expect(session.listObjects(), isEmpty);
       ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
       await tester.pumpAndSettle();
@@ -811,14 +812,14 @@ void main() {
       await tester.pumpAndSettle();
 
       // Entering only slashes should be ignored and keep dialog open
-      await tester.enterText(find.byKey(const Key('input_new_folder_name')), '///');
-      await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+      await tester.enterText(find.byKey(AppKeys.inputNewFolderName), '///');
+      await tester.tap(find.byKey(AppKeys.btnConfirmCreateFolder));
       await tester.pumpAndSettle();
       expect(confirmedFolder, isNull);
 
       // Entering '/docs/' normalizes to 'parent/docs/'
-      await tester.enterText(find.byKey(const Key('input_new_folder_name')), '  /docs/  ');
-      await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+      await tester.enterText(find.byKey(AppKeys.inputNewFolderName), '  /docs/  ');
+      await tester.tap(find.byKey(AppKeys.btnConfirmCreateFolder));
       await tester.pumpAndSettle();
       expect(confirmedFolder, equals('parent/docs/'));
     });
@@ -844,29 +845,29 @@ void main() {
       await tester.pumpAndSettle();
 
       // 1. Tapping Encrypt in Rust without a passphrase surfaces snackbar_encryption_error
-      final encryptBtn = find.byKey(const Key('btn_encrypt'));
+      final encryptBtn = find.byKey(AppKeys.btnEncrypt);
       await tester.ensureVisible(encryptBtn);
       await tester.tap(encryptBtn);
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('snackbar_encryption_error')), findsOneWidget);
+      expect(find.byKey(AppKeys.snackbarEncryptionError), findsOneWidget);
       expect(
         find.textContaining('Vault passphrase is required for zero-knowledge encryption/decryption'),
         findsOneWidget,
       );
-      expect(find.byKey(const Key('entropy_warning_badge')), findsOneWidget);
+      expect(find.byKey(AppKeys.entropyWarningBadge), findsOneWidget);
       expect(
-        tester.widget<ElevatedButton>(find.byKey(const Key('btn_submit_upload'))).onPressed,
+        tester.widget<ElevatedButton>(find.byKey(AppKeys.btnSubmitUpload)).onPressed,
         isNull,
       );
 
       // 2. Tapping Generate 4KB Binary without a passphrase also surfaces snackbar_encryption_error
-      final genBtn = find.byKey(const Key('btn_generate_random'));
+      final genBtn = find.byKey(AppKeys.btnGenerateRandom);
       await tester.ensureVisible(genBtn);
       await tester.tap(genBtn);
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('snackbar_encryption_error')), findsOneWidget);
+      expect(find.byKey(AppKeys.snackbarEncryptionError), findsOneWidget);
       expect(
         find.textContaining('Vault passphrase is required for zero-knowledge encryption/decryption'),
         findsOneWidget,
@@ -1155,22 +1156,22 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.enterText(
-        find.byKey(const Key('input_local_file_path')),
+        find.byKey(AppKeys.inputLocalFilePath),
         spacedFile.path,
       );
-      await tester.tap(find.byKey(const Key('btn_load_local_file')));
+      await tester.tap(find.byKey(AppKeys.btnLoadLocalFile));
       await tester.pump();
-      expect(find.byKey(const Key('snackbar_local_file_loaded')), findsOneWidget);
+      expect(find.byKey(AppKeys.snackbarLocalFileLoaded), findsOneWidget);
       ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
       await tester.pumpAndSettle();
 
       expect(find.text('spaced_dir/ spaced_local.txt '), findsOneWidget);
-      final encryptBtn = find.byKey(const Key('btn_encrypt'));
+      final encryptBtn = find.byKey(AppKeys.btnEncrypt);
       await tester.ensureVisible(encryptBtn);
       await tester.tap(encryptBtn);
       await tester.pumpAndSettle();
 
-      final submitBtn = find.byKey(const Key('btn_submit_upload'));
+      final submitBtn = find.byKey(AppKeys.btnSubmitUpload);
       await tester.ensureVisible(submitBtn);
       await tester.tap(submitBtn);
       await tester.pumpAndSettleAsync();
@@ -1199,7 +1200,7 @@ void main() {
       );
       await tester.pumpAndSettleAsync();
       expect(
-        tester.widget<FilterChip>(find.byKey(const Key('btn_toggle_fast_mode'))).selected,
+        tester.widget<FilterChip>(find.byKey(AppKeys.btnToggleFastMode)).selected,
         isTrue,
       );
 
@@ -1216,7 +1217,7 @@ void main() {
       );
       await tester.pumpAndSettleAsync();
       expect(
-        tester.widget<FilterChip>(find.byKey(const Key('btn_toggle_fast_mode'))).selected,
+        tester.widget<FilterChip>(find.byKey(AppKeys.btnToggleFastMode)).selected,
         isFalse,
       );
     });
@@ -1267,41 +1268,41 @@ void main() {
 
         // Load the high-entropy unencrypted local file (do NOT click `btn_encrypt`!)
         await tester.enterText(
-          find.byKey(const Key('input_local_file_path')),
+          find.byKey(AppKeys.inputLocalFilePath),
           highEntropyFile.path,
         );
-        await tester.tap(find.byKey(const Key('btn_load_local_file')));
+        await tester.tap(find.byKey(AppKeys.btnLoadLocalFile));
         await tester.pump();
-        expect(find.byKey(const Key('snackbar_local_file_loaded')), findsOneWidget);
+        expect(find.byKey(AppKeys.snackbarLocalFileLoaded), findsOneWidget);
         ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
         await tester.pumpAndSettle();
 
         // Entropy is already compliant before clicking Encrypt in Rust, so Commit Upload is enabled
-        expect(find.byKey(const Key('entropy_success_badge')), findsOneWidget);
-        final submitBtn = find.byKey(const Key('btn_submit_upload'));
+        expect(find.byKey(AppKeys.entropySuccessBadge), findsOneWidget);
+        final submitBtn = find.byKey(AppKeys.btnSubmitUpload);
         expect(tester.widget<ElevatedButton>(submitBtn).onPressed, isNotNull);
 
         final preEncryptHash = tester
-            .widget<Text>(find.byKey(const Key('text_blake3_hash')))
+            .widget<Text>(find.byKey(AppKeys.textBlake3Hash))
             .data!;
 
         // 29.43: Trailing-slash key (`vault/bin/`) and reserved `.s3nomi-vault-canary.v3` must be
         // rejected BEFORE encrypting `_payload` in place or silently uploading a 0-byte folder marker.
         for (final badFileKey in const ['vault/bin/', '.s3nomi-vault-canary.v3', '/.s3nomi-vault-canary.v3']) {
-          await tester.enterText(find.byKey(const Key('input_object_name')), badFileKey);
+          await tester.enterText(find.byKey(AppKeys.inputObjectName), badFileKey);
           await tester.ensureVisible(submitBtn);
           await tester.tap(submitBtn);
           await tester.pumpAndSettle();
 
           expect(
-            find.byKey(const Key('snackbar_invalid_object_key')),
+            find.byKey(AppKeys.snackbarInvalidObjectKey),
             findsOneWidget,
             reason: 'Expected "$badFileKey" to be rejected as invalid file object key in UploadDialog',
           );
           expect(uploadedItems, isEmpty);
           // `_payload` must remain unmutated (unencrypted) when key validation fails
           expect(
-            tester.widget<Text>(find.byKey(const Key('text_blake3_hash'))).data,
+            tester.widget<Text>(find.byKey(AppKeys.textBlake3Hash)).data,
             equals(preEncryptHash),
           );
           ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
@@ -1311,7 +1312,7 @@ void main() {
         // 29.7: Restore valid object key and click Commit Upload ONCE (without clicking Encrypt in Rust).
         // Must await `_performEncryptInPlace()` and upload the 4096 + 48 byte v3 envelope on the first click!
         await tester.enterText(
-          find.byKey(const Key('input_object_name')),
+          find.byKey(AppKeys.inputObjectName),
           'vault/bin/unencrypted_high_entropy.bin',
         );
         await tester.ensureVisible(submitBtn);
@@ -1359,7 +1360,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        final encryptBtn = find.byKey(const Key('btn_encrypt'));
+        final encryptBtn = find.byKey(AppKeys.btnEncrypt);
         await tester.ensureVisible(encryptBtn);
         await tester.tap(encryptBtn);
         // Immediately unmount UploadDialog before pumping microtasks/frames
@@ -1526,9 +1527,9 @@ void main() {
         // Reset counter after initial mount sync
         listBucketsCount = 0;
 
-        await tester.tap(find.byKey(const Key('fab_upload')));
+        await tester.tap(find.byKey(AppKeys.fabUpload));
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const Key('btn_pick_folder')));
+        await tester.tap(find.byKey(AppKeys.btnPickFolder));
         await tester.pumpAndSettleAsync();
 
         expect(storedObjects.containsKey('picked_pkg/doc1.txt'), isTrue);
@@ -1578,7 +1579,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        final browseBtn = find.byKey(const Key('btn_browse_local_file'));
+        final browseBtn = find.byKey(AppKeys.btnBrowseLocalFile);
         expect(browseBtn, findsOneWidget);
         final browseSize = tester.getSize(browseBtn);
         expect(browseSize.width, greaterThanOrEqualTo(48.0));
@@ -1588,8 +1589,8 @@ void main() {
         fakePicker.onPickFile = () async => null;
         await tester.tap(browseBtn);
         await tester.pumpAndSettle();
-        expect(find.byKey(const Key('snackbar_local_file_error')), findsNothing);
-        expect(find.byKey(const Key('snackbar_local_file_loaded')), findsNothing);
+        expect(find.byKey(AppKeys.snackbarLocalFileError), findsNothing);
+        expect(find.byKey(AppKeys.snackbarLocalFileLoaded), findsNothing);
 
         // 2. Oversized file (`64 MiB + 1` reported via lengthSync) must be rejected BEFORE reading any bytes
         final maxCap = S3NomiPayload.maxBufferBytes().toInt();
@@ -1604,7 +1605,7 @@ void main() {
         await tester.tap(browseBtn);
         await tester.pumpAndSettle();
         expect(forbiddenReads, equals(0), reason: '64 MiB cap must reject before reading bytes');
-        expect(find.byKey(const Key('snackbar_local_file_error')), findsOneWidget);
+        expect(find.byKey(AppKeys.snackbarLocalFileError), findsOneWidget);
         expect(find.textContaining('64 MB'), findsOneWidget);
         ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
         await tester.pumpAndSettle();
@@ -1627,7 +1628,7 @@ void main() {
         await tester.tap(browseBtn);
         await tester.pumpAndSettle();
         expect(emittedChunks, equals(65), reason: 'Bounded stream reader must stop immediately once > 64 MiB is observed');
-        expect(find.byKey(const Key('snackbar_local_file_error')), findsOneWidget);
+        expect(find.byKey(AppKeys.snackbarLocalFileError), findsOneWidget);
         ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
         await tester.pumpAndSettle();
 
@@ -1644,24 +1645,24 @@ void main() {
             );
         await tester.tap(browseBtn);
         await tester.pump();
-        expect(find.byKey(const Key('snackbar_local_file_loaded')), findsOneWidget);
+        expect(find.byKey(AppKeys.snackbarLocalFileLoaded), findsOneWidget);
         ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
         await tester.pumpAndSettle();
         expect(
-          tester.widget<TextField>(find.byKey(const Key('input_local_file_path'))).controller!.text,
+          tester.widget<TextField>(find.byKey(AppKeys.inputLocalFilePath)).controller!.text,
           equals(nativePickedFile.path),
         );
         expect(
-          tester.widget<TextField>(find.byKey(const Key('input_object_name'))).controller!.text,
+          tester.widget<TextField>(find.byKey(AppKeys.inputObjectName)).controller!.text,
           equals('studio/picks/native_picked.txt'),
         );
 
         // Press keyboard Enter (`testTextInput.receiveAction(TextInputAction.done)`) inside `input_local_file_path`
-        await tester.tap(find.byKey(const Key('input_local_file_path')));
+        await tester.tap(find.byKey(AppKeys.inputLocalFilePath));
         await tester.pump();
         await tester.testTextInput.receiveAction(TextInputAction.done);
         await tester.pump();
-        expect(find.byKey(const Key('snackbar_local_file_loaded')), findsOneWidget);
+        expect(find.byKey(AppKeys.snackbarLocalFileLoaded), findsOneWidget);
         ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
         await tester.pumpAndSettle();
 
@@ -1680,25 +1681,25 @@ void main() {
             );
         await tester.tap(browseBtn);
         await tester.pump();
-        expect(find.byKey(const Key('snackbar_local_file_loaded')), findsOneWidget);
+        expect(find.byKey(AppKeys.snackbarLocalFileLoaded), findsOneWidget);
         ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
         await tester.pumpAndSettle();
 
         expect(
-          tester.widget<TextField>(find.byKey(const Key('input_local_file_path'))).controller!.text,
+          tester.widget<TextField>(find.byKey(AppKeys.inputLocalFilePath)).controller!.text,
           equals('cloud_secret.txt'),
         );
         expect(
-          tester.widget<TextField>(find.byKey(const Key('input_object_name'))).controller!.text,
+          tester.widget<TextField>(find.byKey(AppKeys.inputObjectName)).controller!.text,
           equals('studio/picks/cloud_secret.txt'),
         );
 
-        final encryptBtn = find.byKey(const Key('btn_encrypt'));
+        final encryptBtn = find.byKey(AppKeys.btnEncrypt);
         await tester.ensureVisible(encryptBtn);
         await tester.tap(encryptBtn);
         await tester.pumpAndSettle();
 
-        final submitBtn = find.byKey(const Key('btn_submit_upload'));
+        final submitBtn = find.byKey(AppKeys.btnSubmitUpload);
         await tester.ensureVisible(submitBtn);
         await tester.tap(submitBtn);
         await tester.pumpAndSettleAsync();
@@ -1737,7 +1738,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const Key('btn_browse_local_file')));
+        await tester.tap(find.byKey(AppKeys.btnBrowseLocalFile));
         await tester.pump();
         // Unmount while picker dialog is open, then complete picker
         await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));

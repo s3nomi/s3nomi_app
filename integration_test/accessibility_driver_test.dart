@@ -13,6 +13,7 @@ import 'package:s3nomi_app/src/utils/theme_colors.dart';
 import 'package:s3nomi_app/src/views/durability_inspector_view.dart';
 import 'package:s3nomi_app/src/views/settings_view.dart';
 import 'test_helpers/mock_s3_server.dart';
+import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 double _wcagContrastRatio(Color fg, Color bg) {
   final l1 = fg.computeLuminance();
@@ -71,36 +72,36 @@ void main() {
       await tester.pumpAndSettle();
 
       // Verify endpoint input has accessible label and is a text field
-      final endpointSemantics = tester.getSemantics(find.byKey(const Key('input_endpoint')));
+      final endpointSemantics = tester.getSemantics(find.byKey(AppKeys.inputEndpoint));
       expect(endpointSemantics.label, contains('S3nomi Gateway Endpoint URL'));
       expect(endpointSemantics.getSemanticsData().flagsCollection.isTextField, isTrue);
 
       // Verify tenant input
-      final tenantSemantics = tester.getSemantics(find.byKey(const Key('input_tenant')));
+      final tenantSemantics = tester.getSemantics(find.byKey(AppKeys.inputTenant));
       expect(tenantSemantics.label, contains('Tenant identifier input'));
       expect(tenantSemantics.getSemanticsData().flagsCollection.isTextField, isTrue);
 
       // Verify passphrase input is marked obscured and is a text field
-      final passSemantics = tester.getSemantics(find.byKey(const Key('input_passphrase')));
+      final passSemantics = tester.getSemantics(find.byKey(AppKeys.inputPassphrase));
       expect(passSemantics.label, contains('Client-Side Master Passphrase'));
       expect(passSemantics.getSemanticsData().flagsCollection.isObscured, isTrue);
 
       // Verify start server button is hidden on Web/mobile/non-dev environments and meets >= 48dp when enabled (29.9)
       if (ConnectionView.isDevLocalServerLauncherEnabledForCurrentPlatform()) {
-        final startServerSemantics = tester.getSemantics(find.byKey(const Key('btn_start_local_server')));
+        final startServerSemantics = tester.getSemantics(find.byKey(AppKeys.btnStartLocalServer));
         expect(startServerSemantics.label, contains('Start Local S3nomi Server'));
         expect(startServerSemantics.getSemanticsData().flagsCollection.isButton, isTrue);
-        final startServerSize = tester.getSize(find.byKey(const Key('btn_start_local_server')));
+        final startServerSize = tester.getSize(find.byKey(AppKeys.btnStartLocalServer));
         expect(startServerSize.height, greaterThanOrEqualTo(48.0));
       } else {
-        expect(find.byKey(const Key('btn_start_local_server')), findsNothing);
+        expect(find.byKey(AppKeys.btnStartLocalServer), findsNothing);
       }
 
       // Verify connect button has minimum accessible size (>= 48dp)
-      final connectSemantics = tester.getSemantics(find.byKey(const Key('btn_connect')));
+      final connectSemantics = tester.getSemantics(find.byKey(AppKeys.btnConnect));
       expect(connectSemantics.label, contains('Connect to S3nomi Gateway'));
       expect(connectSemantics.getSemanticsData().flagsCollection.isButton, isTrue);
-      final connectSize = tester.getSize(find.byKey(const Key('btn_connect')));
+      final connectSize = tester.getSize(find.byKey(AppKeys.btnConnect));
       expect(connectSize.height, greaterThanOrEqualTo(48.0));
 
       handle.dispose();
@@ -139,7 +140,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final optionsBtn = find.byKey(const Key('btn_object_options_0'));
+      final optionsBtn = find.byKey(AppKeys.fileOptions(0));
       expect(tester.getSize(optionsBtn).width, greaterThanOrEqualTo(48.0));
       expect(tester.getSize(optionsBtn).height, greaterThanOrEqualTo(48.0));
 
@@ -156,7 +157,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final quotaSemantics = tester.getSemantics(find.byKey(const Key('card_storage_quota')));
+      final quotaSemantics = tester.getSemantics(find.byKey(AppKeys.cardStorageQuota));
       expect(quotaSemantics.label.toLowerCase(), contains('tenant storage quota'));
 
       handle.dispose();
@@ -186,15 +187,15 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final backBtn = find.byKey(const Key('btn_back_durability'));
+      final backBtn = find.byKey(AppKeys.btnBackDurability);
       expect(tester.getSize(backBtn).width, greaterThanOrEqualTo(48.0));
       expect(tester.getSize(backBtn).height, greaterThanOrEqualTo(48.0));
 
-      expect(find.byKey(const Key('text_coord_datamap')), findsOneWidget);
-      expect(find.byKey(const Key('text_coord_offset')), findsOneWidget);
-      expect(find.byKey(const Key('text_coord_length')), findsOneWidget);
-      expect(find.byKey(const Key('banner_swarm_verified')), findsOneWidget);
-      expect(find.byKey(const Key('banner_swarm_pending')), findsNothing);
+      expect(find.byKey(AppKeys.textCoordDatamap), findsOneWidget);
+      expect(find.byKey(AppKeys.textCoordOffset), findsOneWidget);
+      expect(find.byKey(AppKeys.textCoordLength), findsOneWidget);
+      expect(find.byKey(AppKeys.bannerSwarmVerified), findsOneWidget);
+      expect(find.byKey(AppKeys.bannerSwarmPending), findsNothing);
 
       // Spooled object state must render pending banner rather than false 25-node verified banner
       final spooledItem = ObjectMetadata(
@@ -216,8 +217,8 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('banner_swarm_pending')), findsOneWidget);
-      expect(find.byKey(const Key('banner_swarm_verified')), findsNothing);
+      expect(find.byKey(AppKeys.bannerSwarmPending), findsOneWidget);
+      expect(find.byKey(AppKeys.bannerSwarmVerified), findsNothing);
 
       // Empty (item == null) state must meet >= 48x48 dp touch target on both back buttons
       var emptyBackTapped = false;
@@ -235,7 +236,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('No Object Selected'), findsOneWidget);
-      final emptyBackBtn = find.byKey(const Key('btn_back_to_explorer_empty'));
+      final emptyBackBtn = find.byKey(AppKeys.btnBackToExplorerEmpty);
       expect(tester.getSize(emptyBackBtn).width, greaterThanOrEqualTo(48.0));
       expect(tester.getSize(emptyBackBtn).height, greaterThanOrEqualTo(48.0));
       await tester.tap(emptyBackBtn);
@@ -257,33 +258,33 @@ void main() {
 
       // Check no layout overflows on initial view
       expect(tester.takeException(), isNull);
-      expect(find.byKey(const Key('view_connection')), findsOneWidget);
+      expect(find.byKey(AppKeys.viewConnection), findsOneWidget);
 
       // Trigger validation failure and verify no offline fallback demo button appears
-      await tester.enterText(find.byKey(const Key('input_endpoint')), 'invalid-endpoint');
-      await tester.ensureVisible(find.byKey(const Key('btn_connect')));
-      await tester.tap(find.byKey(const Key('btn_connect')));
+      await tester.enterText(find.byKey(AppKeys.inputEndpoint), 'invalid-endpoint');
+      await tester.ensureVisible(find.byKey(AppKeys.btnConnect));
+      await tester.tap(find.byKey(AppKeys.btnConnect));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('status_banner')), findsOneWidget);
+      expect(find.byKey(AppKeys.statusBanner), findsOneWidget);
       expect(find.byKey(const Key('btn_offline_demo')), findsNothing);
 
       // Restore connected mock server config and navigate to Storage Explorer under 2.0x text scale
       session.updateConfig(config: mockServer.config());
-      await tester.tap(find.byKey(const Key('nav_explorer')));
+      await tester.tap(find.byKey(AppKeys.navExplorer));
       await tester.pumpAndSettle();
 
       // Explorer under 2.0x scale
-      expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
+      expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
       expect(tester.takeException(), isNull);
 
       // Open settings under 2.0x scale
-      await tester.tap(find.byKey(const Key('open_settings_button')));
+      await tester.tap(find.byKey(AppKeys.openSettingsButton));
       await tester.pumpAndSettle();
       expect(find.text('Settings & Appearance'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
       // Close settings
-      await tester.tap(find.byKey(const Key('close_settings_button')));
+      await tester.tap(find.byKey(AppKeys.closeSettingsButton));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     });
@@ -323,7 +324,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final lightBadge = find.byKey(const Key('badge_spooled_0'));
+      final lightBadge = find.byKey(AppKeys.spooledBadge(0));
       expect(lightBadge, findsOneWidget);
       final lightBadgeDec =
           tester.widget<Container>(lightBadge).decoration as BoxDecoration;
@@ -360,7 +361,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final darkBadge = find.byKey(const Key('badge_spooled_0'));
+      final darkBadge = find.byKey(AppKeys.spooledBadge(0));
       expect(darkBadge, findsOneWidget);
       final darkBadgeDec =
           tester.widget<Container>(darkBadge).decoration as BoxDecoration;
@@ -418,39 +419,39 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('nav_explorer')));
+      await tester.tap(find.byKey(AppKeys.navExplorer));
       await tester.pumpAndSettle();
 
       // SettingsView focus restoration
-      final settingsBtn = find.byKey(const Key('open_settings_button'));
+      final settingsBtn = find.byKey(AppKeys.openSettingsButton);
       await tester.tap(settingsBtn);
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('close_settings_button')));
+      await tester.tap(find.byKey(AppKeys.closeSettingsButton));
       await tester.pumpAndSettle();
       expect(Focus.of(tester.element(settingsBtn)).hasFocus, isTrue);
 
       // UploadDialog focus restoration
-      final fabUpload = find.byKey(const Key('fab_upload'));
+      final fabUpload = find.byKey(AppKeys.fabUpload);
       await tester.tap(fabUpload);
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('btn_open_custom_payload')));
+      await tester.tap(find.byKey(AppKeys.btnOpenCustomPayload));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('btn_cancel_upload')));
+      await tester.tap(find.byKey(AppKeys.btnCancelUpload));
       await tester.pumpAndSettle();
       expect(Focus.of(tester.element(fabUpload)).hasFocus, isTrue);
 
       // DurabilityInspectorView focus restoration
-      final objectOptionsBtn = find.byKey(const Key('btn_object_options_0'));
+      final objectOptionsBtn = find.byKey(AppKeys.fileOptions(0));
       await tester.tap(objectOptionsBtn);
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('menu_item_inspect_file')));
+      await tester.tap(find.byKey(AppKeys.menuItemInspectFile));
       await tester.pumpAndSettle();
-      final backDurabilityBtn = find.byKey(const Key('btn_back_durability'));
+      final backDurabilityBtn = find.byKey(AppKeys.btnBackDurability);
       expect(Focus.of(tester.element(backDurabilityBtn)).hasFocus, isTrue);
       await tester.tap(backDurabilityBtn);
       await tester.pumpAndSettle();
       expect(
-        Focus.of(tester.element(find.byKey(const Key('btn_object_options_0')))).hasFocus,
+        Focus.of(tester.element(find.byKey(AppKeys.fileOptions(0)))).hasFocus,
         isTrue,
       );
 
@@ -500,8 +501,8 @@ void main() {
 
       await tester.sendKeyEvent(LogicalKeyboardKey.delete);
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('dialog_confirm_delete_file')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('btn_confirm_delete_file')));
+      expect(find.byKey(AppKeys.dialogConfirmDeleteFile), findsOneWidget);
+      await tester.tap(find.byKey(AppKeys.btnConfirmDeleteFile));
       await tester.pumpAndSettle();
       expect(find.text('f5_driver.txt'), findsNothing);
     });

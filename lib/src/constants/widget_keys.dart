@@ -1,0 +1,309 @@
+import 'package:flutter/foundation.dart' show Key, ValueKey;
+
+/// Centralized registry of widget and semantic [Key]s across `s3nomi_app`.
+///
+/// Grouping all production widget keys here provides compile-time safety across
+/// adaptive shells (`MaterialShell`, `CupertinoShell`, `FluentShell`), views,
+/// and unit/driver test suites while eliminating raw string key literals.
+abstract final class AppKeys {
+  // ── Shell & Global App ─────────────────────────────────────────────────────
+  static const Key errorWidgetRedactedMessage = Key(
+    'error_widget_redacted_message',
+  );
+  static const ValueKey<String> fluentShell = ValueKey<String>('fluent_shell');
+  static const ValueKey<String> cupertinoShell = ValueKey<String>(
+    'cupertino_shell',
+  );
+  static const ValueKey<String> materialShell = ValueKey<String>(
+    'material_shell',
+  );
+  static const Key appNavigationBar = Key('app_navigation_bar');
+  static const Key appNavigationRail = Key('app_navigation_rail');
+  static const Key appbarSnakeIcon = Key('appbar_snake_icon');
+  static const Key navConnection = Key('nav_connection');
+  static const Key navExplorer = Key('nav_explorer');
+  static const Key navCodeVault = Key('nav_code_vault');
+  static const Key openSettingsButton = Key('open_settings_button');
+  static const Key dropdownBucket = Key('dropdown_bucket');
+  static const Key btnAddBucket = Key('btn_add_bucket');
+  static const Key btnDeleteBucket = Key('btn_delete_bucket');
+
+  static ValueKey<String> explorerViewInstance(int connectionRevision) =>
+      ValueKey<String>('explorer_$connectionRevision');
+
+  // ── Connection & Vault Auth ────────────────────────────────────────────────
+  static const Key viewConnection = Key('view_connection');
+  static const Key inputEndpoint = Key('input_endpoint');
+  static const Key insecureEndpointWarning = Key('insecure_endpoint_warning');
+  static const Key inputTenant = Key('input_tenant');
+  static const Key inputBucket = Key('input_bucket');
+  static const Key inputAccessKey = Key('input_access_key');
+  static const Key inputSecretKey = Key('input_secret_key');
+  static const Key btnToggleSecretKeyVisibility = Key(
+    'btn_toggle_secret_key_visibility',
+  );
+  static const Key inputPassphrase = Key('input_passphrase');
+  static const Key btnTogglePassphraseVisibility = Key(
+    'btn_toggle_passphrase_visibility',
+  );
+  static const Key inputConfirmPassphrase = Key('input_confirm_passphrase');
+  static const Key btnToggleConfirmPassphraseVisibility = Key(
+    'btn_toggle_confirm_passphrase_visibility',
+  );
+  static const Key passphraseConfirmMatchBadge = Key(
+    'passphrase_confirm_match_badge',
+  );
+  static const Key passphraseStrengthBadge = Key('passphrase_strength_badge');
+  static const Key btnConnect = Key('btn_connect');
+  static const Key statusBanner = Key('status_banner');
+  static const Key cardDevLocalServerSandbox = Key(
+    'card_dev_local_server_sandbox',
+  );
+  static const Key noticeDevServerSandbox = Key('notice_dev_server_sandbox');
+  static const Key btnStartLocalServer = Key('btn_start_local_server');
+  static const Key btnResetLocalDevSandbox = Key('btn_reset_local_dev_sandbox');
+  static const Key cardKeychainPersistence = Key('card_keychain_persistence');
+  static const Key switchRememberCredentials = Key(
+    'switch_remember_credentials',
+  );
+  static const Key switchRememberVaultKey = Key('switch_remember_vault_key');
+  static const Key noticeKeychainUnavailable = Key(
+    'notice_keychain_unavailable',
+  );
+  static const Key btnLockVault = Key('btn_lock_vault');
+  static const Key btnForgetCredentials = Key('btn_forget_credentials');
+
+  // ── Storage Explorer ───────────────────────────────────────────────────────
+  static const Key focusStorageExplorer = Key('focus_storage_explorer');
+  static const Key viewStorageExplorer = Key('view_storage_explorer');
+  static const Key viewBucketExplorer = Key('view_bucket_explorer');
+  static const Key crumbRoot = Key('crumb_root');
+  static const Key btnNavigateUp = Key('btn_navigate_up');
+  static const Key btnNewFolder = Key('btn_new_folder');
+  static const Key btnToggleFastMode = Key('btn_toggle_fast_mode');
+  static const Key btnRefreshObjects = Key('btn_refresh_objects');
+  static const Key fabUpload = Key('fab_upload');
+  static const Key sheetUploadPicker = Key('sheet_upload_picker');
+  static const Key btnPickFiles = Key('btn_pick_files');
+  static const Key btnPickFolder = Key('btn_pick_folder');
+  static const Key btnOpenCustomPayload = Key('btn_open_custom_payload');
+  static const Key bannerGatewaySyncError = Key('banner_gateway_sync_error');
+  static const Key textGatewaySyncError = Key('text_gateway_sync_error');
+  static const Key btnRetryGatewaySync = Key('btn_retry_gateway_sync');
+  static const Key btnDismissGatewaySyncError = Key(
+    'btn_dismiss_gateway_sync_error',
+  );
+  static const Key progressSyncUpload = Key('progress_sync_upload');
+  static const Key menuItemOpenFolder = Key('menu_item_open_folder');
+  static const Key menuItemDownloadFolder = Key('menu_item_download_folder');
+  static const Key menuItemDeleteFolder = Key('menu_item_delete_folder');
+  static const Key menuItemDownloadFile = Key('menu_item_download_file');
+  static const Key menuItemPreviewFile = Key('menu_item_preview_file');
+  static const Key menuItemInspectFile = Key('menu_item_inspect_file');
+  static const Key menuItemDeleteFile = Key('menu_item_delete_file');
+
+  static Key breadcrumbSegment(String segmentId) => Key('crumb_$segmentId');
+  static String subfolderItemValue(String folder) => 'subfolder_item_$folder';
+  static ValueKey<String> subfolderItem(String folder) =>
+      ValueKey<String>(subfolderItemValue(folder));
+  static String fileItemValue(String objectKey) => 'file_item_$objectKey';
+  static ValueKey<String> fileItem(String objectKey) =>
+      ValueKey<String>(fileItemValue(objectKey));
+  static Key folderTile(int i) => Key('tile_folder_$i');
+  static Key folderGesture(int i) => Key('gesture_folder_$i');
+  static Key folderOptions(int i) => Key('btn_folder_options_$i');
+  static Key fileTile(int i) => Key('tile_object_$i');
+  static Key fileGesture(int i) => Key('gesture_object_$i');
+  static Key fileOptions(int i) => Key('btn_object_options_$i');
+  static Key spooledBadge(int i) => Key('badge_spooled_$i');
+  static Key scanningCard(String folderName) =>
+      Key('card_scanning_$folderName');
+  static Key scanningProgress(String folderName) =>
+      Key('progress_scanning_$folderName');
+  static Key uploadingFolderTile(String folderKey) =>
+      Key('tile_uploading_folder_$folderKey');
+  static Key pulsingBar(String folderKey) => Key('pulsing_bar_$folderKey');
+  static Key folderSyncUploadProgress(String folderKey) =>
+      Key('progress_sync_upload_$folderKey');
+  static Key downloadingFolderTile(String folderKey) =>
+      Key('tile_downloading_folder_$folderKey');
+  static Key folderDownloadProgressBar(String folderKey) =>
+      Key('progress_bar_download_$folderKey');
+  static Key deletingFolderTile(String folderKey) =>
+      Key('tile_deleting_folder_$folderKey');
+  static Key folderDeleteProgressBar(String folderKey) =>
+      Key('progress_bar_delete_$folderKey');
+
+  // ── Upload & Payload Studio ────────────────────────────────────────────────
+  static const Key dialogUpload = Key('dialog_upload');
+  static const Key btnCloseUploadDialog = Key('btn_close_upload_dialog');
+  static const Key inputObjectName = Key('input_object_name');
+  static const Key inputPayloadContent = Key('input_payload_content');
+  static const Key btnClearExternalPayload = Key('btn_clear_external_payload');
+  static const Key inputLocalFilePath = Key('input_local_file_path');
+  static const Key btnBrowseLocalFile = Key('btn_browse_local_file');
+  static const Key btnLoadLocalFile = Key('btn_load_local_file');
+  static const Key entropyGauge = Key('entropy_gauge');
+  static const Key entropyValueText = Key('entropy_value_text');
+  static const Key entropyProgressBar = Key('entropy_progress_bar');
+  static const Key entropyWarningBadge = Key('entropy_warning_badge');
+  static const Key entropySuccessBadge = Key('entropy_success_badge');
+  static const Key btnEncrypt = Key('btn_encrypt');
+  static const Key btnGenerateRandom = Key('btn_generate_random');
+  static const Key btnSliceChunk = Key('btn_slice_chunk');
+  static const Key textSliceChunkInfo = Key('text_slice_chunk_info');
+  static const Key textBlake3Hash = Key('text_blake3_hash');
+  static const Key btnCancelUpload = Key('btn_cancel_upload');
+  static const Key btnSubmitUpload = Key('btn_submit_upload');
+
+  // ── Settings & Diagnostics ─────────────────────────────────────────────────
+  static const Key closeSettingsButton = Key('close_settings_button');
+  static const Key themeModeSystem = Key('theme_mode_system');
+  static const Key themeModeLight = Key('theme_mode_light');
+  static const Key themeModeDark = Key('theme_mode_dark');
+  static const Key layoutPrefAuto = Key('layout_pref_auto');
+  static const Key layoutPrefDesktop = Key('layout_pref_desktop');
+  static const Key layoutPrefCompact = Key('layout_pref_compact');
+  static const Key designSystemAuto = Key('design_system_auto');
+  static const Key designSystemMaterial = Key('design_system_material');
+  static const Key designSystemCupertino = Key('design_system_cupertino');
+  static const Key designSystemFluent = Key('design_system_fluent');
+  static const Key settingsFastModeToggle = Key('settings_fast_mode_toggle');
+  static const Key btnSettingsLockVault = Key('btn_settings_lock_vault');
+  static const Key btnSettingsForgetCredentials = Key(
+    'btn_settings_forget_credentials',
+  );
+  static const Key cardDiagnosticLogs = Key('card_diagnostic_logs');
+  static const Key textDiagnosticLogCount = Key('text_diagnostic_log_count');
+  static const Key textDiagnosticsEmpty = Key('text_diagnostics_empty');
+  static const Key btnCopyDiagnosticLogs = Key('btn_copy_diagnostic_logs');
+  static const Key btnClearDiagnosticLogs = Key('btn_clear_diagnostic_logs');
+  static const Key cardStorageQuota = Key('card_storage_quota');
+  static const Key textQuotaStats = Key('text_quota_stats');
+  static const Key textMonthlyQuotaStats = Key('text_monthly_quota_stats');
+  static const Key textPendingUploads = Key('text_pending_uploads');
+
+  static Key colorPreset(String presetName) => Key('preset_$presetName');
+  static Key diagnosticLogEntry(int i) => Key('diagnostic_log_entry_$i');
+
+  // ── Durability Inspector ───────────────────────────────────────────────────
+  static const Key viewDurabilityInspector = Key('view_durability_inspector');
+  static const Key btnBackDurability = Key('btn_back_durability');
+  static const Key btnBackToExplorerEmpty = Key('btn_back_to_explorer_empty');
+  static const Key textCoordDatamap = Key('text_coord_datamap');
+  static const Key textCoordOffset = Key('text_coord_offset');
+  static const Key textCoordLength = Key('text_coord_length');
+  static const Key bannerSwarmVerified = Key('banner_swarm_verified');
+  static const Key bannerSwarmPending = Key('banner_swarm_pending');
+
+  // ── DRM Code Vault Viewer ──────────────────────────────────────────────────
+  static const Key drmViewportSemantics = Key('drm_viewport_semantics');
+  static const Key drmDumbCanvas = Key('drm_dumb_canvas');
+  static const Key drmLoader = Key('drm_loader');
+  static const Key btnDrmBack = Key('btn_drm_back');
+  static const Key vaultFileDropdown = Key('vault_file_dropdown');
+  static const Key btnDrmZoomOut = Key('btn_drm_zoom_out');
+  static const Key btnDrmZoomReset = Key('btn_drm_zoom_reset');
+  static const Key drmZoomPercentageLabel = Key('drm_zoom_percentage_label');
+  static const Key btnDrmZoomIn = Key('btn_drm_zoom_in');
+  static const Key btnDrmSplitAdd = Key('btn_drm_split_add');
+  static const Key drmSplitCountLabel = Key('drm_split_count_label');
+  static const Key btnDrmSplitRemove = Key('btn_drm_split_remove');
+  static const Key drmSecurityBarActivePaneLine = Key(
+    'drm_security_bar_active_pane_line',
+  );
+
+  static Key drmSplitDivider(int i) => Key('drm_split_divider_$i');
+  static Key drmPaneVaultFileDropdown(int paneNumber) =>
+      Key('vault_file_dropdown_$paneNumber');
+  static Key drmPaneLineLabel(int paneNumber) =>
+      Key('drm_pane_line_label_$paneNumber');
+  static Key drmClosePane(int paneNumber) =>
+      Key('btn_drm_close_pane_$paneNumber');
+  static Key drmRetryPane(int paneNumber) =>
+      Key('btn_drm_retry_pane_$paneNumber');
+  static Key drmPaneDumbCanvas(int paneNumber) =>
+      Key('drm_dumb_canvas_$paneNumber');
+
+  // ── Snackbars ──────────────────────────────────────────────────────────────
+  static const Key snackbarBucketAdded = Key('snackbar_bucket_added');
+  static const Key snackbarBucketDeleted = Key('snackbar_bucket_deleted');
+  static const Key snackbarBucketDeleteError = Key(
+    'snackbar_bucket_delete_error',
+  );
+  static const Key snackbarDiagnosticsCopied = Key(
+    'snackbar_diagnostics_copied',
+  );
+  static const Key snackbarDownloadSuccess = Key('snackbar_download_success');
+  static const Key snackbarDownloadFailed = Key('snackbar_download_failed');
+  static const Key snackbarDownloadFolderSuccess = Key(
+    'snackbar_download_folder_success',
+  );
+  static const Key snackbarDownloadFolderWarning = Key(
+    'snackbar_download_folder_warning',
+  );
+  static const Key snackbarDownloadFolderFailed = Key(
+    'snackbar_download_folder_failed',
+  );
+  static const Key snackbarDropSuccess = Key('snackbar_drop_success');
+  static const Key snackbarDropError = Key('snackbar_drop_error');
+  static const Key snackbarEncryptionError = Key('snackbar_encryption_error');
+  static const Key snackbarEntropyWarning = Key('snackbar_entropy_warning');
+  static const Key snackbarFileDeleted = Key('snackbar_file_deleted');
+  static const Key snackbarFileDeleteError = Key('snackbar_file_delete_error');
+  static const Key snackbarFolderCreateError = Key(
+    'snackbar_folder_create_error',
+  );
+  static const Key snackbarFolderDeleted = Key('snackbar_folder_deleted');
+  static const Key snackbarFolderDeleteError = Key(
+    'snackbar_folder_delete_error',
+  );
+  static const Key snackbarFolderUploadPartial = Key(
+    'snackbar_folder_upload_partial',
+  );
+  static const Key snackbarGatewaySyncError = Key(
+    'snackbar_gateway_sync_error',
+  );
+  static const Key snackbarInvalidFolderName = Key(
+    'snackbar_invalid_folder_name',
+  );
+  static const Key snackbarInvalidObjectKey = Key(
+    'snackbar_invalid_object_key',
+  );
+  static const Key snackbarLocalFileError = Key('snackbar_local_file_error');
+  static const Key snackbarLocalFileLoaded = Key('snackbar_local_file_loaded');
+  static const Key snackbarUploadError = Key('snackbar_upload_error');
+
+  // ── Confirmation & Action Dialogs ──────────────────────────────────────────
+  static const Key dialogAddBucket = Key('dialog_add_bucket');
+  static const Key inputNewBucketName = Key('input_new_bucket_name');
+  static const Key textAddBucketError = Key('text_add_bucket_error');
+  static const Key btnCancelAddBucket = Key('btn_cancel_add_bucket');
+  static const Key btnConfirmAddBucket = Key('btn_confirm_add_bucket');
+  static const Key dialogDeleteBucket = Key('dialog_delete_bucket');
+  static const Key btnCancelDeleteBucket = Key('btn_cancel_delete_bucket');
+  static const Key btnConfirmDeleteBucket = Key('btn_confirm_delete_bucket');
+  static const Key inputNewFolderName = Key('input_new_folder_name');
+  static const Key btnCancelNewFolder = Key('btn_cancel_new_folder');
+  static const Key btnConfirmCreateFolder = Key('btn_confirm_create_folder');
+  static const Key dialogConfirmDeleteFolder = Key(
+    'dialog_confirm_delete_folder',
+  );
+  static const Key btnCancelDeleteFolder = Key('btn_cancel_delete_folder');
+  static const Key btnConfirmDeleteFolder = Key('btn_confirm_delete_folder');
+  static const Key dialogConfirmDeleteFile = Key('dialog_confirm_delete_file');
+  static const Key btnCancelDeleteFile = Key('btn_cancel_delete_file');
+  static const Key btnConfirmDeleteFile = Key('btn_confirm_delete_file');
+  static const Key dialogConfirmOverwrite = Key('dialog_confirm_overwrite');
+  static const Key btnOverwriteCancel = Key('btn_overwrite_cancel');
+  static const Key btnOverwriteConfirm = Key('btn_overwrite_confirm');
+  static const Key dialogResetLocalDevSandbox = Key(
+    'dialog_reset_local_dev_sandbox',
+  );
+  static const Key btnCancelResetDevSandbox = Key(
+    'btn_cancel_reset_dev_sandbox',
+  );
+  static const Key btnConfirmResetDevSandbox = Key(
+    'btn_confirm_reset_dev_sandbox',
+  );
+}

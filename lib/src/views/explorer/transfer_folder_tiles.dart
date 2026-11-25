@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../l10n/l10n.dart';
 import '../../models/folder_transfer_models.dart';
 import '../../widgets/pulsing_progress_bar.dart';
+import '../../constants/widget_keys.dart';
 
 /// Renders a folder tile currently undergoing directory tree pre-scanning.
 class ScanningFolderTile extends StatelessWidget {
@@ -30,7 +31,7 @@ class ScanningFolderTile extends StatelessWidget {
 
     final Widget scanningSpinner = isCupertino
         ? cupertino.CupertinoActivityIndicator(
-            key: Key('progress_scanning_$folderName'),
+            key: AppKeys.scanningProgress(folderName),
             radius: 7,
           )
         : (isFluent
@@ -38,7 +39,7 @@ class ScanningFolderTile extends StatelessWidget {
                 width: 14,
                 height: 14,
                 child: fluent.ProgressRing(
-                  key: Key('progress_scanning_$folderName'),
+                  key: AppKeys.scanningProgress(folderName),
                   strokeWidth: 2,
                 ),
               )
@@ -46,7 +47,7 @@ class ScanningFolderTile extends StatelessWidget {
                 width: 14,
                 height: 14,
                 child: CircularProgressIndicator(
-                  key: Key('progress_scanning_$folderName'),
+                  key: AppKeys.scanningProgress(folderName),
                   strokeWidth: 2,
                   valueColor: AlwaysStoppedAnimation<Color>(theme.colorScheme.primary),
                 ),
@@ -56,7 +57,7 @@ class ScanningFolderTile extends StatelessWidget {
       container: true,
       label: l10n.scanningFolderSemantic(folderName),
       child: Card(
-        key: Key('card_scanning_$folderName'),
+        key: AppKeys.scanningCard(folderName),
         margin: const EdgeInsets.symmetric(vertical: 4),
         elevation: isCupertino ? 0 : (isFluent ? 0 : 2),
         color: isCupertino
@@ -211,7 +212,7 @@ class UploadingFolderTile extends StatelessWidget {
       button: true,
       label: l10n.syncingFolderSemantic(displayName, statusText),
       child: InkWell(
-        key: Key('tile_uploading_folder_${item.key}'),
+        key: AppKeys.uploadingFolderTile(item.key),
         borderRadius: BorderRadius.circular(8),
         onTap: onTap,
         child: Container(
@@ -320,8 +321,8 @@ class UploadingFolderTile extends StatelessWidget {
               ),
               const SizedBox(height: 10),
               PulsingProgressBar(
-                key: Key('pulsing_bar_${item.key}'),
-                indicatorKey: indicatorKey ?? Key('progress_sync_upload_${item.key}'),
+                key: AppKeys.pulsingBar(item.key),
+                indicatorKey: indicatorKey ?? AppKeys.folderSyncUploadProgress(item.key),
                 value: item.progress,
               ),
             ],
@@ -400,7 +401,7 @@ class DownloadingFolderTile extends StatelessWidget {
         statusText,
       ),
       child: InkWell(
-        key: Key('tile_downloading_folder_${item.key}'),
+        key: AppKeys.downloadingFolderTile(item.key),
         borderRadius: BorderRadius.circular(8),
         onTap: onTap,
         child: Container(
@@ -512,7 +513,7 @@ class DownloadingFolderTile extends StatelessWidget {
               ClipRRect(
                 borderRadius: BorderRadius.circular(4),
                 child: LinearProgressIndicator(
-                  key: Key('progress_bar_download_${item.key}'),
+                  key: AppKeys.folderDownloadProgressBar(item.key),
                   value: item.progress,
                   minHeight: 6,
                   backgroundColor: Colors.teal.withAlpha(30),
@@ -580,7 +581,7 @@ class DeletingFolderTile extends StatelessWidget {
       container: true,
       label: l10n.deletingFolderSemantic(displayName, statusText),
       child: Container(
-        key: Key('tile_deleting_folder_${item.key}'),
+        key: AppKeys.deletingFolderTile(item.key),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         decoration: BoxDecoration(
           color: Colors.red.withAlpha(25),
@@ -664,7 +665,7 @@ class DeletingFolderTile extends StatelessWidget {
             ClipRRect(
               borderRadius: BorderRadius.circular(4),
               child: LinearProgressIndicator(
-                key: Key('progress_bar_delete_${item.key}'),
+                key: AppKeys.folderDeleteProgressBar(item.key),
                 value: item.progress,
                 minHeight: 6,
                 backgroundColor: Colors.red.withAlpha(30),

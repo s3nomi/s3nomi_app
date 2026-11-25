@@ -15,6 +15,7 @@ import '../rust/api/payload.dart';
 import '../utils/accessibility.dart';
 import '../utils/s3nomi_error_formatter.dart';
 import '../utils/theme_colors.dart';
+import '../constants/widget_keys.dart';
 
 class SecureCodeView extends StatefulWidget {
   final S3NomiSession session;
@@ -1244,7 +1245,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         iconTheme: IconThemeData(color: textColor),
         leading: widget.onBack != null
             ? IconButton(
-                key: const Key('btn_drm_back'),
+                key: AppKeys.btnDrmBack,
                 icon: Icon(Icons.arrow_back, color: textColor),
                 tooltip: l10n.backButton,
                 constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
@@ -1306,7 +1307,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                 button: true,
                 label: l10n.backButton,
                 child: cupertino.CupertinoButton(
-                  key: const Key('btn_drm_back'),
+                  key: AppKeys.btnDrmBack,
                   minimumSize: const Size(48, 48),
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                   onPressed: _handleBack,
@@ -1401,7 +1402,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                     minHeight: 48,
                   ),
                   child: fluent.IconButton(
-                    key: const Key('btn_drm_back'),
+                    key: AppKeys.btnDrmBack,
                     icon: Icon(
                       fluent.FluentIcons.back,
                       size: 14,
@@ -1519,7 +1520,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                   '${activeFrameForSemantics?.totalLines ?? 0}';
 
               return Semantics(
-                key: const Key('drm_viewport_semantics'),
+                key: AppKeys.drmViewportSemantics,
                 container: true,
                 label: context.l10n.drmViewportSemanticSummary(
                   activeFileForSemantics,
@@ -1777,12 +1778,12 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       return Center(
         child: isCupertino
             ? const cupertino.CupertinoActivityIndicator(
-                key: Key('drm_loader'),
+                key: AppKeys.drmLoader,
                 radius: 14,
               )
             : (isFluent
-                  ? const fluent.ProgressRing(key: Key('drm_loader'))
-                  : const CircularProgressIndicator(key: Key('drm_loader'))),
+                  ? const fluent.ProgressRing(key: AppKeys.drmLoader)
+                  : const CircularProgressIndicator(key: AppKeys.drmLoader)),
       );
     }
 
@@ -1911,7 +1912,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                 excluding: true,
                 child: _decodedImage != null
                     ? RawImage(
-                        key: const Key('drm_dumb_canvas'),
+                        key: AppKeys.drmDumbCanvas,
                         image: _decodedImage,
                         fit: BoxFit.none,
                         alignment: Alignment.topLeft,
@@ -1969,7 +1970,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
               child: MouseRegion(
                 cursor: SystemMouseCursors.resizeColumn,
                 child: GestureDetector(
-                  key: Key('drm_split_divider_$dividerIdx'),
+                  key: AppKeys.drmSplitDivider(dividerIdx),
                   behavior: HitTestBehavior.opaque,
                   onHorizontalDragUpdate: (details) {
                     _onResizeSplitDivider(
@@ -2106,7 +2107,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                   ),
                   child: DropdownButtonHideUnderline(
                     child: DropdownButton<String>(
-                      key: Key('vault_file_dropdown_$paneNumber'),
+                      key: AppKeys.drmPaneVaultFileDropdown(paneNumber),
                       value: _vaultFiles.any((f) => f.path == pane.filePath)
                           ? pane.filePath
                           : (_vaultFiles.isNotEmpty
@@ -2156,7 +2157,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
 
             final lineLabelWidget = Text(
               context.l10n.drmCompactLinePosition(displayLine, totalLinesStr),
-              key: Key('drm_pane_line_label_$paneNumber'),
+              key: AppKeys.drmPaneLineLabel(paneNumber),
               overflow: TextOverflow.ellipsis,
               maxLines: 1,
               style: TextStyle(
@@ -2172,7 +2173,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
               child: Tooltip(
                 message: context.l10n.drmClosePaneTooltip,
                 child: InkWell(
-                  key: Key('btn_drm_close_pane_$paneNumber'),
+                  key: AppKeys.drmClosePane(paneNumber),
                   borderRadius: BorderRadius.circular(4),
                   onTap: () => _removeSplitPaneAt(extraIndex),
                   child: ConstrainedBox(
@@ -2305,7 +2306,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                               minHeight: 48,
                             ),
                             child: cupertino.CupertinoButton.filled(
-                              key: Key('btn_drm_retry_pane_$paneNumber'),
+                              key: AppKeys.drmRetryPane(paneNumber),
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 16,
                                 vertical: 8,
@@ -2334,7 +2335,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                               minHeight: 48,
                             ),
                             child: fluent.FilledButton(
-                              key: Key('btn_drm_retry_pane_$paneNumber'),
+                              key: AppKeys.drmRetryPane(paneNumber),
                               onPressed: () {
                                 setState(() {
                                   pane.isLoading = true;
@@ -2357,7 +2358,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                               minHeight: 48,
                             ),
                             child: ElevatedButton(
-                              key: Key('btn_drm_retry_pane_$paneNumber'),
+                              key: AppKeys.drmRetryPane(paneNumber),
                               onPressed: () {
                                 setState(() {
                                   pane.isLoading = true;
@@ -2418,7 +2419,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                           excluding: true,
                           child: pane.decodedImage != null
                               ? RawImage(
-                                  key: Key('drm_dumb_canvas_$paneNumber'),
+                                  key: AppKeys.drmPaneDumbCanvas(paneNumber),
                                   image: pane.decodedImage,
                                   fit: BoxFit.none,
                                   alignment: Alignment.topLeft,
@@ -2621,7 +2622,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                       ),
                       child: DropdownButtonHideUnderline(
                         child: DropdownButton<String>(
-                          key: const Key('vault_file_dropdown'),
+                          key: AppKeys.vaultFileDropdown,
                           value: selectedValue,
                           dropdownColor: barBg,
                           style: TextStyle(
@@ -2731,7 +2732,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                 child: Tooltip(
                   message: l10n.drmZoomOutTooltip,
                   child: InkWell(
-                    key: const Key('btn_drm_zoom_out'),
+                    key: AppKeys.btnDrmZoomOut,
                     borderRadius: BorderRadius.circular(4),
                     onTap: canZoomOut ? () => _adjustZoom(-1) : null,
                     child: ConstrainedBox(
@@ -2763,7 +2764,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                 child: Tooltip(
                   message: l10n.drmZoomResetTooltip,
                   child: InkWell(
-                    key: const Key('btn_drm_zoom_reset'),
+                    key: AppKeys.btnDrmZoomReset,
                     borderRadius: BorderRadius.circular(4),
                     onTap: _resetZoom,
                     child: ConstrainedBox(
@@ -2777,7 +2778,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                           padding: const EdgeInsets.symmetric(horizontal: 4),
                           child: Text(
                             '$_zoomPercent%',
-                            key: const Key('drm_zoom_percentage_label'),
+                            key: AppKeys.drmZoomPercentageLabel,
                             style: TextStyle(
                               color: textColor,
                               fontSize: 11,
@@ -2798,7 +2799,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                 child: Tooltip(
                   message: l10n.drmZoomInTooltip,
                   child: InkWell(
-                    key: const Key('btn_drm_zoom_in'),
+                    key: AppKeys.btnDrmZoomIn,
                     borderRadius: BorderRadius.circular(4),
                     onTap: canZoomIn ? () => _adjustZoom(1) : null,
                     child: ConstrainedBox(
@@ -2847,7 +2848,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                   child: Tooltip(
                     message: l10n.drmOpenSplitPaneTooltip,
                     child: InkWell(
-                      key: const Key('btn_drm_split_add'),
+                      key: AppKeys.btnDrmSplitAdd,
                       borderRadius: BorderRadius.circular(4),
                       onTap: canSplitMore ? _addSplitPane : null,
                       child: ConstrainedBox(
@@ -2875,7 +2876,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                   padding: const EdgeInsets.symmetric(horizontal: 4),
                   child: Text(
                     '${totalPanes}x',
-                    key: const Key('drm_split_count_label'),
+                    key: AppKeys.drmSplitCountLabel,
                     style: TextStyle(
                       color: textColor,
                       fontSize: 11,
@@ -2891,7 +2892,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                     child: Tooltip(
                       message: l10n.drmCloseSplitPaneTooltip,
                       child: InkWell(
-                        key: const Key('btn_drm_split_remove'),
+                        key: AppKeys.btnDrmSplitRemove,
                         borderRadius: BorderRadius.circular(4),
                         onTap: () => _removeSplitPaneAt(_extraPanes.length - 1),
                         child: ConstrainedBox(
@@ -3004,7 +3005,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                     extraDisplayLine,
                     '${activeExtraFrame.totalLines}',
                   ),
-                  key: const Key('drm_security_bar_active_pane_line'),
+                  key: AppKeys.drmSecurityBarActivePaneLine,
                   style: TextStyle(
                     color: secondaryTextColor,
                     fontSize: isCupertino || isFluent ? 11 : 12,

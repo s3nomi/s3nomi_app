@@ -5,6 +5,7 @@ import 'package:s3nomi_app/main.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'test_helpers/walkthrough_gateway.dart';
+import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -45,266 +46,266 @@ Future<List<String>> runLiveDriverWalkthrough({
 
     await _expectKey(
       tester,
-      const Key('view_connection'),
+      AppKeys.viewConnection,
       failures,
       'ConnectionView initial screen',
     );
     await _enterTextByKey(
       tester,
-      const Key('input_endpoint'),
+      AppKeys.inputEndpoint,
       mockGateway.endpoint,
       failures,
     );
     await _enterTextByKey(
       tester,
-      const Key('input_tenant'),
+      AppKeys.inputTenant,
       'autonomi-enterprise',
       failures,
     );
     await _enterTextByKey(
       tester,
-      const Key('input_bucket'),
+      AppKeys.inputBucket,
       'zero-knowledge-vault',
       failures,
     );
     await _enterTextByKey(
       tester,
-      const Key('input_access_key'),
+      AppKeys.inputAccessKey,
       'AKIA_S3NOMI_LIVE_DRIVER',
       failures,
     );
     await _enterTextByKey(
       tester,
-      const Key('input_secret_key'),
+      AppKeys.inputSecretKey,
       'SECRET_S3NOMI_LIVE_DRIVER_KEY_2026',
       failures,
     );
     await _enterTextByKey(
       tester,
-      const Key('input_passphrase'),
+      AppKeys.inputPassphrase,
       'Correct-Horse-Battery-Staple!2026#ZK',
       failures,
     );
     await _pause(tester, 200);
 
-    await _tapByKey(tester, const Key('btn_connect'), failures);
+    await _tapByKey(tester, AppKeys.btnConnect, failures);
     await _waitForKey(
       tester,
-      const Key('input_confirm_passphrase'),
+      AppKeys.inputConfirmPassphrase,
       failures,
       'Confirm Master Passphrase input on new vault',
     );
     await _enterTextByKey(
       tester,
-      const Key('input_confirm_passphrase'),
+      AppKeys.inputConfirmPassphrase,
       'Correct-Horse-Battery-Staple!2026#ZK',
       failures,
     );
     await _pause(tester, 150);
-    await _tapByKey(tester, const Key('btn_connect'), failures);
+    await _tapByKey(tester, AppKeys.btnConnect, failures);
     await _waitForKey(
       tester,
-      const Key('view_storage_explorer'),
+      AppKeys.viewStorageExplorer,
       failures,
       'StorageExplorerView after connect',
     );
     await _pause(tester, 250);
 
-    await _tapByKey(tester, const Key('btn_new_folder'), failures);
+    await _tapByKey(tester, AppKeys.btnNewFolder, failures);
     await _waitForKey(
       tester,
-      const Key('input_new_folder_name'),
+      AppKeys.inputNewFolderName,
       failures,
       'New Folder dialog input',
     );
     await _enterTextByKey(
       tester,
-      const Key('input_new_folder_name'),
+      AppKeys.inputNewFolderName,
       'customer_docs',
       failures,
     );
-    await _tapByKey(tester, const Key('btn_confirm_create_folder'), failures);
+    await _tapByKey(tester, AppKeys.btnConfirmCreateFolder, failures);
     await _waitForKey(
       tester,
-      const Key('tile_folder_0'),
+      AppKeys.folderTile(0),
       failures,
       'Created folder tile_folder_0',
     );
 
-    await _tapByKey(tester, const Key('tile_folder_0'), failures);
+    await _tapByKey(tester, AppKeys.folderTile(0), failures);
     await _waitForKey(
       tester,
-      const Key('btn_navigate_up'),
+      AppKeys.btnNavigateUp,
       failures,
       'Folder breadcrumb up button',
     );
-    await _tapByKey(tester, const Key('btn_navigate_up'), failures);
+    await _tapByKey(tester, AppKeys.btnNavigateUp, failures);
     await _waitForKey(
       tester,
-      const Key('tile_folder_0'),
+      AppKeys.folderTile(0),
       failures,
       'Returned to root prefix',
     );
 
-    await _tapByKey(tester, const Key('fab_upload'), failures);
+    await _tapByKey(tester, AppKeys.fabUpload, failures);
     await _waitForKey(
       tester,
-      const Key('btn_open_custom_payload'),
+      AppKeys.btnOpenCustomPayload,
       failures,
       'Upload picker sheet',
     );
-    await _tapByKey(tester, const Key('btn_open_custom_payload'), failures);
+    await _tapByKey(tester, AppKeys.btnOpenCustomPayload, failures);
     await _waitForKey(
       tester,
-      const Key('dialog_upload'),
+      AppKeys.dialogUpload,
       failures,
       'Cryptographic Payload Studio dialog',
     );
 
-    await _tapByKey(tester, const Key('btn_slice_chunk'), failures);
+    await _tapByKey(tester, AppKeys.btnSliceChunk, failures);
     await _waitForKey(
       tester,
-      const Key('text_slice_chunk_info'),
+      AppKeys.textSliceChunkInfo,
       failures,
       'Opaque slice chunk badge',
     );
 
-    await _tapByKey(tester, const Key('btn_encrypt'), failures);
+    await _tapByKey(tester, AppKeys.btnEncrypt, failures);
     await _waitForKey(
       tester,
-      const Key('entropy_success_badge'),
+      AppKeys.entropySuccessBadge,
       failures,
       'ChaCha20-Poly1305 high-entropy compliance badge',
     );
 
-    await _tapByKey(tester, const Key('btn_submit_upload'), failures);
+    await _tapByKey(tester, AppKeys.btnSubmitUpload, failures);
     await _waitForKey(
       tester,
-      const Key('tile_object_0'),
+      AppKeys.fileTile(0),
       failures,
       'Uploaded encrypted object tile',
     );
 
-    await _tapByKey(tester, const Key('btn_toggle_fast_mode'), failures);
-    await _tapByKey(tester, const Key('btn_toggle_fast_mode'), failures);
-    await _tapByKey(tester, const Key('btn_refresh_objects'), failures);
+    await _tapByKey(tester, AppKeys.btnToggleFastMode, failures);
+    await _tapByKey(tester, AppKeys.btnToggleFastMode, failures);
+    await _tapByKey(tester, AppKeys.btnRefreshObjects, failures);
 
-    await _tapByKey(tester, const Key('btn_object_options_0'), failures);
+    await _tapByKey(tester, AppKeys.fileOptions(0), failures);
     await _waitForKey(
       tester,
-      const Key('menu_item_inspect_file'),
+      AppKeys.menuItemInspectFile,
       failures,
       'Object context menu inspect item',
     );
-    await _tapByKey(tester, const Key('menu_item_inspect_file'), failures);
+    await _tapByKey(tester, AppKeys.menuItemInspectFile, failures);
     await _waitForKey(
       tester,
-      const Key('view_durability_inspector'),
+      AppKeys.viewDurabilityInspector,
       failures,
       'DurabilityInspectorView',
     );
     await _expectKey(
       tester,
-      const Key('text_coord_datamap'),
+      AppKeys.textCoordDatamap,
       failures,
       'Autonomi DataMap coordinate card',
     );
-    await _tapByKey(tester, const Key('btn_back_durability'), failures);
+    await _tapByKey(tester, AppKeys.btnBackDurability, failures);
     await _waitForKey(
       tester,
-      const Key('view_storage_explorer'),
+      AppKeys.viewStorageExplorer,
       failures,
       'StorageExplorerView after durability inspection',
     );
 
-    await _tapByKey(tester, const Key('btn_object_options_0'), failures);
+    await _tapByKey(tester, AppKeys.fileOptions(0), failures);
     await _waitForKey(
       tester,
-      const Key('menu_item_preview_file'),
+      AppKeys.menuItemPreviewFile,
       failures,
       'Object context menu preview item',
     );
-    await _tapByKey(tester, const Key('menu_item_preview_file'), failures);
+    await _tapByKey(tester, AppKeys.menuItemPreviewFile, failures);
     await _waitForKey(
       tester,
-      const Key('drm_dumb_canvas'),
+      AppKeys.drmDumbCanvas,
       failures,
       'DRM Secure Preview canvas',
     );
-    await _tapByKey(tester, const Key('btn_drm_back'), failures);
+    await _tapByKey(tester, AppKeys.btnDrmBack, failures);
     await _waitForKey(
       tester,
-      const Key('view_storage_explorer'),
+      AppKeys.viewStorageExplorer,
       failures,
       'StorageExplorerView after DRM preview',
     );
 
-    await _tapByKey(tester, const Key('nav_code_vault'), failures);
+    await _tapByKey(tester, AppKeys.navCodeVault, failures);
     await _waitForKey(
       tester,
-      const Key('drm_dumb_canvas'),
+      AppKeys.drmDumbCanvas,
       failures,
       'DRM Code Vault canvas',
     );
     await _scrollByKey(
       tester,
-      const Key('drm_dumb_canvas'),
+      AppKeys.drmDumbCanvas,
       const Offset(0, -180),
     );
     await _scrollByKey(
       tester,
-      const Key('drm_dumb_canvas'),
+      AppKeys.drmDumbCanvas,
       const Offset(0, 180),
     );
 
-    await _tapByKey(tester, const Key('open_settings_button'), failures);
+    await _tapByKey(tester, AppKeys.openSettingsButton, failures);
     await _waitForKey(
       tester,
-      const Key('theme_mode_dark'),
+      AppKeys.themeModeDark,
       failures,
       'Settings drawer theme controls',
     );
-    await _tapByKey(tester, const Key('theme_mode_dark'), failures);
-    await _tapByKey(tester, const Key('preset_forestEmerald'), failures);
-    await _tapByKey(tester, const Key('preset_oceanBlue'), failures);
+    await _tapByKey(tester, AppKeys.themeModeDark, failures);
+    await _tapByKey(tester, AppKeys.colorPreset('forestEmerald'), failures);
+    await _tapByKey(tester, AppKeys.colorPreset('oceanBlue'), failures);
 
-    await _tapByKey(tester, const Key('design_system_cupertino'), failures);
+    await _tapByKey(tester, AppKeys.designSystemCupertino, failures);
     await _waitForKey(
       tester,
-      const ValueKey('cupertino_shell'),
+      AppKeys.cupertinoShell,
       failures,
       'CupertinoShell active',
     );
-    await _tapByKey(tester, const Key('nav_explorer'), failures);
+    await _tapByKey(tester, AppKeys.navExplorer, failures);
 
-    await _tapByKey(tester, const Key('open_settings_button'), failures);
+    await _tapByKey(tester, AppKeys.openSettingsButton, failures);
     await _waitForKey(
       tester,
-      const Key('design_system_fluent'),
+      AppKeys.designSystemFluent,
       failures,
       'Cupertino Settings drawer',
     );
-    await _tapByKey(tester, const Key('design_system_fluent'), failures);
+    await _tapByKey(tester, AppKeys.designSystemFluent, failures);
     await _waitForKey(
       tester,
-      const ValueKey('fluent_shell'),
+      AppKeys.fluentShell,
       failures,
       'FluentShell active',
     );
-    await _tapByKey(tester, const Key('nav_explorer'), failures);
+    await _tapByKey(tester, AppKeys.navExplorer, failures);
 
-    await _tapByKey(tester, const Key('open_settings_button'), failures);
+    await _tapByKey(tester, AppKeys.openSettingsButton, failures);
     await _waitForKey(
       tester,
-      const Key('design_system_material'),
+      AppKeys.designSystemMaterial,
       failures,
       'Fluent Settings drawer',
     );
-    await _tapByKey(tester, const Key('theme_mode_light'), failures);
-    await _tapByKey(tester, const Key('design_system_material'), failures);
+    await _tapByKey(tester, AppKeys.themeModeLight, failures);
+    await _tapByKey(tester, AppKeys.designSystemMaterial, failures);
     await _waitForKey(
       tester,
-      const ValueKey('material_shell'),
+      AppKeys.materialShell,
       failures,
       'MaterialShell restored',
     );

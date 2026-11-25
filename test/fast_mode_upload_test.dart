@@ -18,6 +18,7 @@ import 'package:s3nomi_app/src/views/upload_dialog.dart';
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
 import 'test_helpers/test_rust_lib.dart';
+import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 double _wcagContrastRatio(Color fg, Color bg) {
   final l1 = fg.computeLuminance();
@@ -109,7 +110,7 @@ void main() {
 
         // Find the Fast Mode filter chip
         final fastModeChipFinder = find.byKey(
-          const Key('btn_toggle_fast_mode'),
+          AppKeys.btnToggleFastMode,
         );
         expect(fastModeChipFinder, findsOneWidget);
         expect(find.text('Fast Mode'), findsOneWidget);
@@ -260,7 +261,7 @@ void main() {
           await tester.pumpAndSettleAsync();
 
           for (var idx = 0; idx < 2; idx++) {
-            final badgeFinder = find.byKey(Key('badge_spooled_$idx'));
+            final badgeFinder = find.byKey(AppKeys.spooledBadge(idx));
             expect(badgeFinder, findsOneWidget);
 
             final badgeContainer = tester.widget<Container>(badgeFinder);
@@ -325,7 +326,7 @@ void main() {
           await tester.pumpAndSettleAsync();
 
           for (var idx = 0; idx < 2; idx++) {
-            final badgeFinder = find.byKey(Key('badge_spooled_$idx'));
+            final badgeFinder = find.byKey(AppKeys.spooledBadge(idx));
             expect(badgeFinder, findsOneWidget);
 
             final badgeContainer = tester.widget<Container>(badgeFinder);
@@ -391,7 +392,7 @@ void main() {
 
         expect(find.text('No Object Selected'), findsOneWidget);
         final emptyBackBtn = find.byKey(
-          const Key('btn_back_to_explorer_empty'),
+          AppKeys.btnBackToExplorerEmpty,
         );
         expect(emptyBackBtn, findsOneWidget);
         expect(tester.getSize(emptyBackBtn).height, greaterThanOrEqualTo(48.0));
@@ -421,8 +422,8 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Pending (Spooled in Local Gateway)'), findsOneWidget);
-        expect(find.byKey(const Key('banner_swarm_pending')), findsOneWidget);
-        expect(find.byKey(const Key('banner_swarm_verified')), findsNothing);
+        expect(find.byKey(AppKeys.bannerSwarmPending), findsOneWidget);
+        expect(find.byKey(AppKeys.bannerSwarmVerified), findsNothing);
 
         // 3. Empty dataMap state (dataMap == '')
         final emptyDmItem = ObjectMetadata(
@@ -446,8 +447,8 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Pending chunk ingestion'), findsOneWidget);
-        expect(find.byKey(const Key('banner_swarm_pending')), findsOneWidget);
-        expect(find.byKey(const Key('banner_swarm_verified')), findsNothing);
+        expect(find.byKey(AppKeys.bannerSwarmPending), findsOneWidget);
+        expect(find.byKey(AppKeys.bannerSwarmVerified), findsNothing);
 
         // 4. Legacy datamap prefixes (enc:, raw:, autonomi://datamap/, autonomi://folder-marker/) are NOT treated as committed
         for (final legacyDm in [
@@ -477,8 +478,8 @@ void main() {
           await tester.pumpAndSettle();
 
           expect(find.text('Pending chunk ingestion'), findsOneWidget);
-          expect(find.byKey(const Key('banner_swarm_pending')), findsOneWidget);
-          expect(find.byKey(const Key('banner_swarm_verified')), findsNothing);
+          expect(find.byKey(AppKeys.bannerSwarmPending), findsOneWidget);
+          expect(find.byKey(AppKeys.bannerSwarmVerified), findsNothing);
         }
 
         // 5. Committed autonomi://{DataMap JSON} state
@@ -504,8 +505,8 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text(committedDm), findsOneWidget);
-        expect(find.byKey(const Key('banner_swarm_verified')), findsOneWidget);
-        expect(find.byKey(const Key('banner_swarm_pending')), findsNothing);
+        expect(find.byKey(AppKeys.bannerSwarmVerified), findsOneWidget);
+        expect(find.byKey(AppKeys.bannerSwarmPending), findsNothing);
       },
     );
 
@@ -633,11 +634,14 @@ void main() {
         ]) {
           session.setDesignSystem(system: system);
           await tester.pumpWidget(
-            S3nomiApp(session: session, key: ValueKey(system.name)),
+            S3nomiApp(
+              session: session,
+              key: ValueKey('shell_switch_${system.name}'),
+            ),
           );
           await tester.pumpAndSettleAsync();
 
-          await tester.tap(find.byKey(const Key('nav_explorer')));
+          await tester.tap(find.byKey(AppKeys.navExplorer));
           await tester.pumpAndSettleAsync();
 
           final explorerElementBefore = tester.element(
@@ -645,23 +649,23 @@ void main() {
           );
 
           // Navigate into 'nested/' subfolder
-          await tester.tap(find.byKey(const Key('tile_folder_0')));
+          await tester.tap(find.byKey(AppKeys.folderTile(0)));
           await tester.pumpAndSettleAsync();
-          expect(find.byKey(const Key('crumb_nested')), findsOneWidget);
+          expect(find.byKey(AppKeys.breadcrumbSegment('nested')), findsOneWidget);
           expect(find.text('spooled_doc.txt'), findsOneWidget);
 
           // Open Durability Inspector on nested/spooled_doc.txt
-          await tester.tap(find.byKey(const Key('btn_object_options_0')));
+          await tester.tap(find.byKey(AppKeys.fileOptions(0)));
           await tester.pumpAndSettleAsync();
-          await tester.tap(find.byKey(const Key('menu_item_inspect_file')));
+          await tester.tap(find.byKey(AppKeys.menuItemInspectFile));
           await tester.pumpAndSettleAsync();
 
           expect(
-            find.byKey(const Key('view_durability_inspector')),
+            find.byKey(AppKeys.viewDurabilityInspector),
             findsOneWidget,
           );
-          expect(find.byKey(const Key('banner_swarm_pending')), findsOneWidget);
-          expect(find.byKey(const Key('banner_swarm_verified')), findsNothing);
+          expect(find.byKey(AppKeys.bannerSwarmPending), findsOneWidget);
+          expect(find.byKey(AppKeys.bannerSwarmVerified), findsNothing);
 
           // StorageExplorerView must remain mounted in the IndexedStack (same Element)
           final explorerElementDuring = tester.element(
@@ -673,13 +677,13 @@ void main() {
           );
 
           // Return to explorer and verify subfolder navigation ('nested/') was preserved
-          await tester.tap(find.byKey(const Key('btn_back_durability')));
+          await tester.tap(find.byKey(AppKeys.btnBackDurability));
           await tester.pumpAndSettleAsync();
-          expect(find.byKey(const Key('crumb_nested')), findsOneWidget);
+          expect(find.byKey(AppKeys.breadcrumbSegment('nested')), findsOneWidget);
           expect(find.text('spooled_doc.txt'), findsOneWidget);
 
           // Navigate back up to root for the next shell iteration
-          await tester.tap(find.byKey(const Key('btn_navigate_up')));
+          await tester.tap(find.byKey(AppKeys.btnNavigateUp));
           await tester.pumpAndSettleAsync();
         }
       },
@@ -895,21 +899,21 @@ void main() {
           await tester.pumpAndSettleAsync();
 
           // Navigate to Storage Explorer
-          await tester.tap(find.byKey(const Key('nav_explorer')));
+          await tester.tap(find.byKey(AppKeys.navExplorer));
           await tester.pumpAndSettleAsync();
-          expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
+          expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
 
           // 1. SettingsView focus restoration to open_settings_button
-          final settingsBtn = find.byKey(const Key('open_settings_button'));
+          final settingsBtn = find.byKey(AppKeys.openSettingsButton);
           expect(settingsBtn, findsOneWidget);
           await tester.tap(settingsBtn);
           await tester.pumpAndSettleAsync();
           expect(
-            find.byKey(const Key('close_settings_button')),
+            find.byKey(AppKeys.closeSettingsButton),
             findsOneWidget,
           );
 
-          await tester.tap(find.byKey(const Key('close_settings_button')));
+          await tester.tap(find.byKey(AppKeys.closeSettingsButton));
           await tester.pumpAndSettleAsync();
           expect(
             Focus.of(tester.element(settingsBtn)).hasFocus,
@@ -919,20 +923,20 @@ void main() {
           );
 
           // 2. UploadDialog focus restoration to fab_upload
-          final fabUpload = find.byKey(const Key('fab_upload'));
+          final fabUpload = find.byKey(AppKeys.fabUpload);
           expect(fabUpload, findsOneWidget);
           await tester.tap(fabUpload);
           await tester.pumpAndSettleAsync();
           expect(
-            find.byKey(const Key('btn_open_custom_payload')),
+            find.byKey(AppKeys.btnOpenCustomPayload),
             findsOneWidget,
           );
 
-          await tester.tap(find.byKey(const Key('btn_open_custom_payload')));
+          await tester.tap(find.byKey(AppKeys.btnOpenCustomPayload));
           await tester.pumpAndSettleAsync();
-          expect(find.byKey(const Key('btn_cancel_upload')), findsOneWidget);
+          expect(find.byKey(AppKeys.btnCancelUpload), findsOneWidget);
 
-          await tester.tap(find.byKey(const Key('btn_cancel_upload')));
+          await tester.tap(find.byKey(AppKeys.btnCancelUpload));
           await tester.pumpAndSettleAsync();
           expect(
             Focus.of(tester.element(fabUpload)).hasFocus,
@@ -942,16 +946,16 @@ void main() {
           );
 
           // 3. NewFolderDialog focus restoration to btn_new_folder
-          final newFolderBtn = find.byKey(const Key('btn_new_folder'));
+          final newFolderBtn = find.byKey(AppKeys.btnNewFolder);
           expect(newFolderBtn, findsOneWidget);
           await tester.tap(newFolderBtn);
           await tester.pumpAndSettleAsync();
           expect(
-            find.byKey(const Key('btn_cancel_new_folder')),
+            find.byKey(AppKeys.btnCancelNewFolder),
             findsOneWidget,
           );
 
-          await tester.tap(find.byKey(const Key('btn_cancel_new_folder')));
+          await tester.tap(find.byKey(AppKeys.btnCancelNewFolder));
           await tester.pumpAndSettleAsync();
           expect(
             Focus.of(tester.element(newFolderBtn)).hasFocus,
@@ -962,16 +966,16 @@ void main() {
 
           // 4. DurabilityInspectorView focus restoration to btn_object_options_0
           final objectOptionsBtn = find.byKey(
-            const Key('btn_object_options_0'),
+            AppKeys.fileOptions(0),
           );
           expect(objectOptionsBtn, findsOneWidget);
           await tester.tap(objectOptionsBtn);
           await tester.pumpAndSettleAsync();
-          await tester.tap(find.byKey(const Key('menu_item_inspect_file')));
+          await tester.tap(find.byKey(AppKeys.menuItemInspectFile));
           await tester.pumpAndSettleAsync();
 
           final backDurabilityBtn = find.byKey(
-            const Key('btn_back_durability'),
+            AppKeys.btnBackDurability,
           );
           expect(backDurabilityBtn, findsOneWidget);
           expect(
@@ -985,7 +989,7 @@ void main() {
           await tester.pumpAndSettleAsync();
           expect(
             Focus.of(
-              tester.element(find.byKey(const Key('btn_object_options_0'))),
+              tester.element(find.byKey(AppKeys.fileOptions(0))),
             ).hasFocus,
             isTrue,
             reason:
@@ -1123,11 +1127,11 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.delete);
         await tester.pumpAndSettleAsync();
         expect(
-          find.byKey(const Key('dialog_confirm_delete_file')),
+          find.byKey(AppKeys.dialogConfirmDeleteFile),
           findsOneWidget,
         );
 
-        await tester.tap(find.byKey(const Key('btn_confirm_delete_file')));
+        await tester.tap(find.byKey(AppKeys.btnConfirmDeleteFile));
         await tester.pumpAndSettleAsync();
         expect(find.text('top_secret.txt'), findsNothing);
 
@@ -1143,11 +1147,11 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.delete);
         await tester.pumpAndSettleAsync();
         expect(
-          find.byKey(const Key('dialog_confirm_delete_folder')),
+          find.byKey(AppKeys.dialogConfirmDeleteFolder),
           findsOneWidget,
         );
 
-        await tester.tap(find.byKey(const Key('btn_confirm_delete_folder')));
+        await tester.tap(find.byKey(AppKeys.btnConfirmDeleteFolder));
         await tester.pumpAndSettleAsync();
         expect(find.text('archive/'), findsNothing);
       },
@@ -1202,7 +1206,7 @@ void main() {
         // 1. Verify the first file item Column (file_item_notes.txt) does NOT render an inner Divider
         // because the section Divider between folders and files is already rendered above it.
         final firstFileColumn = find.byKey(
-          const ValueKey<String>('file_item_notes.txt'),
+          AppKeys.fileItem('notes.txt'),
         );
         expect(firstFileColumn, findsOneWidget);
         expect(
@@ -1211,7 +1215,7 @@ void main() {
         );
 
         // 2. Focus the file tile, press Delete, cancel the dialog, and verify focus returns to the file tile
-        final fileTile = find.byKey(const Key('tile_object_0'));
+        final fileTile = find.byKey(AppKeys.fileTile(0));
         Focus.of(tester.element(fileTile)).requestFocus();
         await tester.pumpAndSettleAsync();
         expect(Focus.of(tester.element(fileTile)).hasFocus, isTrue);
@@ -1219,24 +1223,24 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.delete);
         await tester.pumpAndSettleAsync();
         expect(
-          find.byKey(const Key('dialog_confirm_delete_file')),
+          find.byKey(AppKeys.dialogConfirmDeleteFile),
           findsOneWidget,
         );
 
-        await tester.tap(find.byKey(const Key('btn_cancel_delete_file')));
+        await tester.tap(find.byKey(AppKeys.btnCancelDeleteFile));
         await tester.pumpAndSettleAsync();
         expect(
-          find.byKey(const Key('dialog_confirm_delete_file')),
+          find.byKey(AppKeys.dialogConfirmDeleteFile),
           findsNothing,
         );
         expect(
-          Focus.of(tester.element(find.byKey(const Key('tile_object_0'))))
+          Focus.of(tester.element(find.byKey(AppKeys.fileTile(0))))
               .hasFocus,
           isTrue,
         );
 
         // 3. Move focus away from the file row to btn_new_folder; pressing Delete must NOT prompt to delete notes.txt
-        final newFolderBtn = find.byKey(const Key('btn_new_folder'));
+        final newFolderBtn = find.byKey(AppKeys.btnNewFolder);
         Focus.of(tester.element(newFolderBtn)).requestFocus();
         await tester.pumpAndSettleAsync();
         expect(Focus.of(tester.element(newFolderBtn)).hasFocus, isTrue);
@@ -1244,11 +1248,11 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.delete);
         await tester.pumpAndSettleAsync();
         expect(
-          find.byKey(const Key('dialog_confirm_delete_file')),
+          find.byKey(AppKeys.dialogConfirmDeleteFile),
           findsNothing,
         );
         expect(
-          find.byKey(const Key('dialog_confirm_delete_folder')),
+          find.byKey(AppKeys.dialogConfirmDeleteFolder),
           findsNothing,
         );
       },
@@ -1339,13 +1343,13 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
-        await tester.tap(find.byKey(const Key('fab_upload')));
+        await tester.tap(find.byKey(AppKeys.fabUpload));
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(const Key('btn_pick_folder')));
+        await tester.tap(find.byKey(AppKeys.btnPickFolder));
         await tester.pumpAndSettleAsync();
 
         expect(
-          find.byKey(const Key('snackbar_folder_upload_partial')),
+          find.byKey(AppKeys.snackbarFolderUploadPartial),
           findsOneWidget,
         );
         expect(
@@ -1407,25 +1411,25 @@ void main() {
         await tester.pumpWidget(S3nomiApp(session: session));
         await tester.pumpAndSettleAsync();
 
-        await tester.tap(find.byKey(const Key('nav_explorer')));
+        await tester.tap(find.byKey(AppKeys.navExplorer));
         await tester.pumpAndSettleAsync();
 
         // Open secret_notes.txt in DRM Code Vault (index 2) via options menu
-        await tester.tap(find.byKey(const Key('btn_object_options_0')));
+        await tester.tap(find.byKey(AppKeys.fileOptions(0)));
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(const Key('menu_item_preview_file')));
+        await tester.tap(find.byKey(AppKeys.menuItemPreviewFile));
         await tester.pumpAndSettleAsync();
-        expect(find.byKey(const Key('btn_drm_back')), findsOneWidget);
+        expect(find.byKey(AppKeys.btnDrmBack), findsOneWidget);
 
         // Switch bucket from the shell's top bar dropdown to drm-bucket-b
-        await tester.tap(find.byKey(const Key('dropdown_bucket')));
+        await tester.tap(find.byKey(AppKeys.dropdownBucket));
         await tester.pumpAndSettleAsync();
         await tester.tap(find.text('drm-bucket-b').last);
         await tester.pumpAndSettleAsync();
 
         // Active view must return to StorageExplorerView (index 1) and clear S3 DRM preview
-        expect(find.byKey(const Key('view_bucket_explorer')), findsOneWidget);
-        expect(find.byKey(const Key('btn_drm_back')), findsNothing);
+        expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
+        expect(find.byKey(AppKeys.btnDrmBack), findsNothing);
 
         // 3. UploadDialog clears _sliceInfo when payload changes
         await tester.pumpWidget(
@@ -1441,16 +1445,16 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
-        await tester.tap(find.byKey(const Key('btn_slice_chunk')));
+        await tester.tap(find.byKey(AppKeys.btnSliceChunk));
         await tester.pumpAndSettleAsync();
-        expect(find.byKey(const Key('text_slice_chunk_info')), findsOneWidget);
+        expect(find.byKey(AppKeys.textSliceChunkInfo), findsOneWidget);
 
         await tester.enterText(
-          find.byKey(const Key('input_payload_content')),
+          find.byKey(AppKeys.inputPayloadContent),
           'Updated payload content clears stale slice chunk hash',
         );
         await tester.pumpAndSettleAsync();
-        expect(find.byKey(const Key('text_slice_chunk_info')), findsNothing);
+        expect(find.byKey(AppKeys.textSliceChunkInfo), findsNothing);
       },
     );
   });

@@ -14,6 +14,7 @@ import 'src/utils/app_persistence.dart';
 import 'src/utils/apple_storage_bridge.dart';
 import 'src/utils/diagnostic_logger.dart';
 import 'src/utils/platform_io.dart';
+import 'src/constants/widget_keys.dart';
 
 /// Builds the accessible, secret-redacted fallback UI when a widget fails to build.
 Widget buildSanitizedErrorFallbackWidget(FlutterErrorDetails errorDetails) {
@@ -61,7 +62,7 @@ Widget buildSanitizedErrorFallbackWidget(FlutterErrorDetails errorDetails) {
                     const SizedBox(height: 8),
                     Text(
                       safeException,
-                      key: const Key('error_widget_redacted_message'),
+                      key: AppKeys.errorWidgetRedactedMessage,
                       textAlign: TextAlign.center,
                       style: const TextStyle(
                         color: Colors.white70,
@@ -169,14 +170,14 @@ class _S3nomiAppState extends State<S3nomiApp> {
     switch (active) {
       case AppDesignSystem.fluent:
         return FluentShell(
-          key: const ValueKey('fluent_shell'),
+          key: AppKeys.fluentShell,
           session: widget.session,
           onThemeChanged: _onThemeChanged,
           locale: widget.locale,
         );
       case AppDesignSystem.cupertino:
         return CupertinoShell(
-          key: const ValueKey('cupertino_shell'),
+          key: AppKeys.cupertinoShell,
           session: widget.session,
           onThemeChanged: _onThemeChanged,
           locale: widget.locale,
@@ -184,7 +185,7 @@ class _S3nomiAppState extends State<S3nomiApp> {
       case AppDesignSystem.material:
       case AppDesignSystem.auto:
         return MaterialShell(
-          key: const ValueKey('material_shell'),
+          key: AppKeys.materialShell,
           session: widget.session,
           onThemeChanged: _onThemeChanged,
           locale: widget.locale,

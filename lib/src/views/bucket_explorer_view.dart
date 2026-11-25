@@ -23,6 +23,7 @@ import 'explorer/explorer_dialogs.dart';
 import 'explorer/transfer_folder_tiles.dart';
 import 'secure_code_view.dart';
 import 'upload_dialog.dart';
+import '../constants/widget_keys.dart';
 
 export '../models/folder_transfer_models.dart';
 export '../utils/folder_transfer_workers.dart';
@@ -744,7 +745,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
               messenger?.clearSnackBars();
               messenger?.showSnackBar(
                 SnackBar(
-                  key: const Key('snackbar_gateway_sync_error'),
+                  key: AppKeys.snackbarGatewaySyncError,
                   content: Text(
                     context.l10n.gatewaySyncFailedMessage(cleanErr),
                     maxLines: 2,
@@ -991,11 +992,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             ),
           },
           child: Focus(
-            key: const Key('focus_storage_explorer'),
+            key: AppKeys.focusStorageExplorer,
             focusNode: _explorerFocusNode,
             autofocus: widget.isActive,
             child: Scaffold(
-              key: const Key('view_storage_explorer'),
+              key: AppKeys.viewStorageExplorer,
               backgroundColor: _isCupertino
                   ? cupertino.CupertinoColors.systemGroupedBackground
                         .resolveFrom(context)
@@ -1232,7 +1233,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                     messenger.hideCurrentSnackBar();
                     messenger.showSnackBar(
                       SnackBar(
-                        key: const Key('snackbar_drop_error'),
+                        key: AppKeys.snackbarDropError,
                         content: SelectableText(
                           l10n.dropUploadFailedSnackbar(dropError),
                         ),
@@ -1257,7 +1258,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                       messenger.hideCurrentSnackBar();
                       messenger.showSnackBar(
                         SnackBar(
-                          key: const Key('snackbar_drop_success'),
+                          key: AppKeys.snackbarDropSuccess,
                           content: Text(
                             l10n.dropUploadSuccessSnackbar(
                               uploadedCount,
@@ -1471,15 +1472,17 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
                             final subfolderIndexByKey = <String, int>{
                               for (int i = 0; i < visibleSubfolders.length; i++)
-                                'subfolder_item_${visibleSubfolders[i]}': i,
+                                AppKeys.subfolderItemValue(
+                                  visibleSubfolders[i],
+                                ): i,
                             };
                             final fileIndexByKey = <String, int>{
                               for (int i = 0; i < _files.length; i++)
-                                'file_item_${_files[i].key}': i,
+                                AppKeys.fileItemValue(_files[i].key): i,
                             };
 
                             return CustomScrollView(
-                              key: const Key('view_bucket_explorer'),
+                              key: AppKeys.viewBucketExplorer,
                               slivers: [
                                 SliverPadding(
                                   padding: EdgeInsets.fromLTRB(
@@ -1627,9 +1630,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                                       _gatewaySyncError!,
                                                     ),
                                                 child: Container(
-                                                  key: const Key(
-                                                    'banner_gateway_sync_error',
-                                                  ),
+                                                  key: AppKeys.bannerGatewaySyncError,
                                                   margin: const EdgeInsets.only(
                                                     bottom: 12,
                                                   ),
@@ -1663,9 +1664,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                                           l10n.gatewaySyncFailedMessage(
                                                             _gatewaySyncError!,
                                                           ),
-                                                          key: const Key(
-                                                            'text_gateway_sync_error',
-                                                          ),
+                                                          key: AppKeys.textGatewaySyncError,
                                                           maxLines: 2,
                                                           overflow: TextOverflow
                                                               .ellipsis,
@@ -1676,9 +1675,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                                         ),
                                                       ),
                                                       TextButton(
-                                                        key: const Key(
-                                                          'btn_retry_gateway_sync',
-                                                        ),
+                                                        key: AppKeys.btnRetryGatewaySync,
                                                         style:
                                                             TextButton.styleFrom(
                                                               minimumSize:
@@ -1698,9 +1695,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                                         ),
                                                       ),
                                                       IconButton(
-                                                        key: const Key(
-                                                          'btn_dismiss_gateway_sync_error',
-                                                        ),
+                                                        key: AppKeys.btnDismissGatewaySyncError,
                                                         constraints:
                                                             const BoxConstraints(
                                                               minWidth: 48,
@@ -1750,12 +1745,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                           _buildUploadingFolderTile(
                                             visibleUploadingFolders[idx],
                                             indicatorKey: idx == 0
-                                                ? const Key(
-                                                    'progress_sync_upload',
-                                                  )
-                                                : Key(
-                                                    'progress_sync_upload_${visibleUploadingFolders[idx].key}',
-                                                  ),
+                                                ? AppKeys.progressSyncUpload
+                                                : AppKeys.folderSyncUploadProgress(visibleUploadingFolders[idx].key),
                                           ),
                                           const SizedBox(height: 6),
                                         ],
@@ -1796,9 +1787,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                         final showDivider =
                                             idx > 0 || hasTransferTiles;
                                         return Column(
-                                          key: ValueKey<String>(
-                                            'subfolder_item_$folder',
-                                          ),
+                                          key: AppKeys.subfolderItem(folder),
                                           mainAxisSize: MainAxisSize.min,
                                           crossAxisAlignment:
                                               CrossAxisAlignment.stretch,
@@ -1841,9 +1830,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                         final item = _files[idx];
                                         final showDivider = idx > 0;
                                         return Column(
-                                          key: ValueKey<String>(
-                                            'file_item_${item.key}',
-                                          ),
+                                          key: AppKeys.fileItem(item.key),
                                           mainAxisSize: MainAxisSize.min,
                                           crossAxisAlignment:
                                               CrossAxisAlignment.stretch,

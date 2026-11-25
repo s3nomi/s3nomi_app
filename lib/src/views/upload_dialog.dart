@@ -14,6 +14,7 @@ import '../utils/android_saf_bridge.dart';
 import '../utils/apple_storage_bridge.dart';
 import '../utils/platform_io.dart';
 import '../utils/s3nomi_error_formatter.dart';
+import '../constants/widget_keys.dart';
 
 class UploadDialog extends StatefulWidget {
   final String bucket;
@@ -150,7 +151,7 @@ class _UploadDialogState extends State<UploadDialog> {
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
-          key: const Key('snackbar_local_file_error'),
+          key: AppKeys.snackbarLocalFileError,
           content: Text(msg),
           backgroundColor: Colors.red,
         ),
@@ -199,7 +200,7 @@ class _UploadDialogState extends State<UploadDialog> {
         ..hideCurrentSnackBar()
         ..showSnackBar(
           SnackBar(
-            key: const Key('snackbar_local_file_loaded'),
+            key: AppKeys.snackbarLocalFileLoaded,
             content: Text(l10n.loadedFileSnackbar(fileName, len)),
             backgroundColor: Colors.teal,
           ),
@@ -296,7 +297,7 @@ class _UploadDialogState extends State<UploadDialog> {
           ..hideCurrentSnackBar()
           ..showSnackBar(
             SnackBar(
-              key: const Key('snackbar_encryption_error'),
+              key: AppKeys.snackbarEncryptionError,
               content: Text(
                 l10n.failedGenerateRandomBytesError(
                   S3nomiErrorFormatter.format(e, l10n),
@@ -482,7 +483,7 @@ class _UploadDialogState extends State<UploadDialog> {
           ..hideCurrentSnackBar()
           ..showSnackBar(
             SnackBar(
-              key: const Key('snackbar_local_file_error'),
+              key: AppKeys.snackbarLocalFileError,
               content: Text(
                 context.l10n.errorReadingFile(
                   S3nomiErrorFormatter.format(e, context.l10n),
@@ -532,7 +533,7 @@ class _UploadDialogState extends State<UploadDialog> {
             ..hideCurrentSnackBar()
             ..showSnackBar(
               SnackBar(
-                key: const Key('snackbar_local_file_error'),
+                key: AppKeys.snackbarLocalFileError,
                 content: Text(l10n.fileNotFoundError(filePath)),
                 backgroundColor: Colors.red,
               ),
@@ -582,7 +583,7 @@ class _UploadDialogState extends State<UploadDialog> {
           ..hideCurrentSnackBar()
           ..showSnackBar(
             SnackBar(
-              key: const Key('snackbar_local_file_error'),
+              key: AppKeys.snackbarLocalFileError,
               content: Text(
                 l10n.errorReadingFile(S3nomiErrorFormatter.format(e, l10n)),
               ),
@@ -631,7 +632,7 @@ class _UploadDialogState extends State<UploadDialog> {
           ..hideCurrentSnackBar()
           ..showSnackBar(
             SnackBar(
-              key: const Key('snackbar_encryption_error'),
+              key: AppKeys.snackbarEncryptionError,
               content: Text(
                 l10n.encryptionErrorSnackbar(
                   S3nomiErrorFormatter.format(e, l10n),
@@ -713,7 +714,7 @@ class _UploadDialogState extends State<UploadDialog> {
       messenger.hideCurrentSnackBar();
       messenger.showSnackBar(
         SnackBar(
-          key: const Key('snackbar_entropy_warning'),
+          key: AppKeys.snackbarEntropyWarning,
           content: Text(l10n.cannotUploadLowEntropySnackbar),
           backgroundColor: Colors.red,
         ),
@@ -745,7 +746,7 @@ class _UploadDialogState extends State<UploadDialog> {
       messenger.hideCurrentSnackBar();
       messenger.showSnackBar(
         SnackBar(
-          key: const Key('snackbar_invalid_object_key'),
+          key: AppKeys.snackbarInvalidObjectKey,
           content: Text(l10n.invalidObjectKeySnackbar(cleanErr)),
           backgroundColor: Colors.red,
         ),
@@ -759,7 +760,7 @@ class _UploadDialogState extends State<UploadDialog> {
       messenger.hideCurrentSnackBar();
       messenger.showSnackBar(
         SnackBar(
-          key: const Key('snackbar_encryption_error'),
+          key: AppKeys.snackbarEncryptionError,
           content: Text(
             l10n.encryptionErrorSnackbar(l10n.missingPassphraseError),
           ),
@@ -810,7 +811,7 @@ class _UploadDialogState extends State<UploadDialog> {
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            key: const Key('snackbar_upload_error'),
+            key: AppKeys.snackbarUploadError,
             content: Text(
               context.l10n.uploadPreparationFailedSnackbar(
                 S3nomiErrorFormatter.format(e, context.l10n),
@@ -832,7 +833,7 @@ class _UploadDialogState extends State<UploadDialog> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     return Dialog(
-      key: const Key('dialog_upload'),
+      key: AppKeys.dialogUpload,
       backgroundColor: Colors.transparent,
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       child: Material(
@@ -875,7 +876,7 @@ class _UploadDialogState extends State<UploadDialog> {
                         button: true,
                         label: l10n.closeUploadDialogSemantic,
                         child: IconButton(
-                          key: const Key('btn_close_upload_dialog'),
+                          key: AppKeys.btnCloseUploadDialog,
                           icon: const Icon(Icons.close),
                           tooltip: l10n.closeDialogTooltip,
                           constraints: const BoxConstraints(
@@ -893,7 +894,7 @@ class _UploadDialogState extends State<UploadDialog> {
                     label: l10n.objectKeyNameSemantic,
                     textField: true,
                     child: TextField(
-                      key: const Key('input_object_name'),
+                      key: AppKeys.inputObjectName,
                       controller: _keyCtrl,
                       focusNode: _keyFocusNode,
                       enabled: !_isBusy,
@@ -914,7 +915,7 @@ class _UploadDialogState extends State<UploadDialog> {
                     label: l10n.payloadDataSemantic,
                     textField: true,
                     child: TextField(
-                      key: const Key('input_payload_content'),
+                      key: AppKeys.inputPayloadContent,
                       controller: _contentCtrl,
                       enabled: !_isBusy,
                       readOnly: _isExternalPayloadLoaded,
@@ -926,7 +927,7 @@ class _UploadDialogState extends State<UploadDialog> {
                         border: const OutlineInputBorder(),
                         suffixIcon: _isExternalPayloadLoaded
                             ? IconButton(
-                                key: const Key('btn_clear_external_payload'),
+                                key: AppKeys.btnClearExternalPayload,
                                 tooltip: l10n.clearExternalPayloadTooltip,
                                 constraints: const BoxConstraints(
                                   minWidth: 48,
@@ -960,7 +961,7 @@ class _UploadDialogState extends State<UploadDialog> {
                         label: l10n.loadLocalFileSemantic,
                         textField: true,
                         child: TextField(
-                          key: const Key('input_local_file_path'),
+                          key: AppKeys.inputLocalFilePath,
                           controller: _localFileCtrl,
                           enabled: !_isBusy,
                           textInputAction: TextInputAction.done,
@@ -977,7 +978,7 @@ class _UploadDialogState extends State<UploadDialog> {
                         button: true,
                         label: l10n.browseLocalFileSemantic,
                         child: OutlinedButton(
-                          key: const Key('btn_browse_local_file'),
+                          key: AppKeys.btnBrowseLocalFile,
                           focusNode: _browseButtonFocusNode,
                           style: OutlinedButton.styleFrom(
                             minimumSize: Size(120, buttonMinHeight),
@@ -1001,7 +1002,7 @@ class _UploadDialogState extends State<UploadDialog> {
                         button: true,
                         label: l10n.loadLocalFileActionSemantic,
                         child: ElevatedButton(
-                          key: const Key('btn_load_local_file'),
+                          key: AppKeys.btnLoadLocalFile,
                           style: ElevatedButton.styleFrom(
                             minimumSize: Size(120, buttonMinHeight),
                             padding: const EdgeInsets.symmetric(
@@ -1077,7 +1078,7 @@ class _UploadDialogState extends State<UploadDialog> {
                               : l10n.entropyWarningSemanticSuffix,
                         ),
                         child: Container(
-                          key: const Key('entropy_gauge'),
+                          key: AppKeys.entropyGauge,
                           padding: const EdgeInsets.all(16),
                           decoration: BoxDecoration(
                             color: _isEntropyValid
@@ -1106,7 +1107,7 @@ class _UploadDialogState extends State<UploadDialog> {
                                     l10n.entropyBitsPerByteValue(
                                       _entropy.toStringAsFixed(4),
                                     ),
-                                    key: const Key('entropy_value_text'),
+                                    key: AppKeys.entropyValueText,
                                     style: TextStyle(
                                       fontWeight: FontWeight.bold,
                                       color: _isEntropyValid ? validFg : warnFg,
@@ -1120,7 +1121,7 @@ class _UploadDialogState extends State<UploadDialog> {
                                 value:
                                     '${((_entropy / 8.0) * 100).toStringAsFixed(0)}%',
                                 child: LinearProgressIndicator(
-                                  key: const Key('entropy_progress_bar'),
+                                  key: AppKeys.entropyProgressBar,
                                   value: (_entropy / 8.0).clamp(0.0, 1.0),
                                   backgroundColor: Colors.grey.shade300,
                                   color: _isEntropyValid ? validFg : warnFg,
@@ -1130,7 +1131,7 @@ class _UploadDialogState extends State<UploadDialog> {
                               const SizedBox(height: 12),
                               if (!_isEntropyValid)
                                 Row(
-                                  key: const Key('entropy_warning_badge'),
+                                  key: AppKeys.entropyWarningBadge,
                                   children: [
                                     Icon(
                                       Icons.warning_amber_rounded,
@@ -1150,7 +1151,7 @@ class _UploadDialogState extends State<UploadDialog> {
                                 )
                               else
                                 Row(
-                                  key: const Key('entropy_success_badge'),
+                                  key: AppKeys.entropySuccessBadge,
                                   children: [
                                     Icon(Icons.check_circle, color: validFg),
                                     const SizedBox(width: 8),
@@ -1182,7 +1183,7 @@ class _UploadDialogState extends State<UploadDialog> {
                         button: true,
                         label: l10n.encryptInRustSemantic,
                         child: ElevatedButton(
-                          key: const Key('btn_encrypt'),
+                          key: AppKeys.btnEncrypt,
                           style: ElevatedButton.styleFrom(
                             minimumSize: const Size(180, 48),
                             padding: const EdgeInsets.symmetric(
@@ -1205,7 +1206,7 @@ class _UploadDialogState extends State<UploadDialog> {
                         button: true,
                         label: l10n.generateRandomBinarySemantic,
                         child: OutlinedButton(
-                          key: const Key('btn_generate_random'),
+                          key: AppKeys.btnGenerateRandom,
                           style: OutlinedButton.styleFrom(
                             minimumSize: const Size(180, 48),
                             padding: const EdgeInsets.symmetric(
@@ -1230,7 +1231,7 @@ class _UploadDialogState extends State<UploadDialog> {
                         button: true,
                         label: l10n.sliceOpaqueChunkSemantic,
                         child: OutlinedButton(
-                          key: const Key('btn_slice_chunk'),
+                          key: AppKeys.btnSliceChunk,
                           style: OutlinedButton.styleFrom(
                             minimumSize: const Size(180, 48),
                             padding: const EdgeInsets.symmetric(
@@ -1259,7 +1260,7 @@ class _UploadDialogState extends State<UploadDialog> {
                       label: _sliceInfo!,
                       child: Text(
                         _sliceInfo!,
-                        key: const Key('text_slice_chunk_info'),
+                        key: AppKeys.textSliceChunkInfo,
                         style: TextStyle(
                           fontSize: 12,
                           color: Theme.of(context).brightness == Brightness.dark
@@ -1276,7 +1277,7 @@ class _UploadDialogState extends State<UploadDialog> {
                       label: l10n.payloadBlake3HashSemantic(_blake3Hash!),
                       child: Text(
                         l10n.blake3HashLabel(_blake3Hash!),
-                        key: const Key('text_blake3_hash'),
+                        key: AppKeys.textBlake3Hash,
                         style: TextStyle(
                           fontSize: 11,
                           fontFamily: 'monospace',
@@ -1297,7 +1298,7 @@ class _UploadDialogState extends State<UploadDialog> {
                         button: true,
                         label: l10n.cancelUploadSemantic,
                         child: TextButton(
-                          key: const Key('btn_cancel_upload'),
+                          key: AppKeys.btnCancelUpload,
                           style: TextButton.styleFrom(
                             minimumSize: const Size(80, 48),
                           ),
@@ -1311,7 +1312,7 @@ class _UploadDialogState extends State<UploadDialog> {
                             ? l10n.commitUploadSemantic
                             : l10n.cannotUploadEntropyBelowThresholdSemantic,
                         child: ElevatedButton(
-                          key: const Key('btn_submit_upload'),
+                          key: AppKeys.btnSubmitUpload,
                           onPressed: (_isEntropyValid && !_isBusy)
                               ? _submitUpload
                               : null,

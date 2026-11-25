@@ -8,6 +8,7 @@ import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
 import '../utils/app_persistence.dart';
 import '../utils/s3nomi_error_formatter.dart';
+import '../constants/widget_keys.dart';
 
 class ConnectionView extends StatefulWidget {
   final S3NomiSession session;
@@ -417,12 +418,12 @@ class _ConnectionViewState extends State<ConnectionView> {
         final dialogL10n = dialogCtx.l10n;
         final errColor = Theme.of(dialogCtx).colorScheme.error;
         return AlertDialog(
-          key: const Key('dialog_reset_local_dev_sandbox'),
+          key: AppKeys.dialogResetLocalDevSandbox,
           title: Text(dialogL10n.resetLocalDevSandboxDialogTitle),
           content: Text(dialogL10n.resetLocalDevSandboxDialogBody(port)),
           actions: [
             TextButton(
-              key: const Key('btn_cancel_reset_dev_sandbox'),
+              key: AppKeys.btnCancelResetDevSandbox,
               style: TextButton.styleFrom(minimumSize: const Size(88, 48)),
               onPressed: () => Navigator.of(dialogCtx).pop(false),
               child: Text(
@@ -430,7 +431,7 @@ class _ConnectionViewState extends State<ConnectionView> {
               ),
             ),
             FilledButton(
-              key: const Key('btn_confirm_reset_dev_sandbox'),
+              key: AppKeys.btnConfirmResetDevSandbox,
               style: FilledButton.styleFrom(
                 backgroundColor: errColor,
                 foregroundColor: Colors.white,
@@ -840,7 +841,7 @@ class _ConnectionViewState extends State<ConnectionView> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     return SingleChildScrollView(
-      key: const Key('view_connection'),
+      key: AppKeys.viewConnection,
       padding: const EdgeInsets.fromLTRB(24, 24, 24, 100),
       child: Center(
         child: ConstrainedBox(
@@ -885,7 +886,7 @@ class _ConnectionViewState extends State<ConnectionView> {
                 label: l10n.endpointUrlSemantic,
                 textField: true,
                 child: TextField(
-                  key: const Key('input_endpoint'),
+                  key: AppKeys.inputEndpoint,
                   controller: _endpointCtrl,
                   textInputAction: TextInputAction.next,
                   decoration: InputDecoration(
@@ -907,7 +908,7 @@ class _ConnectionViewState extends State<ConnectionView> {
                     return Semantics(
                       liveRegion: true,
                       child: Container(
-                        key: const Key('insecure_endpoint_warning'),
+                        key: AppKeys.insecureEndpointWarning,
                         padding: const EdgeInsets.symmetric(
                           horizontal: 12,
                           vertical: 8,
@@ -950,7 +951,7 @@ class _ConnectionViewState extends State<ConnectionView> {
                       label: l10n.tenantIdSemantic,
                       textField: true,
                       child: TextField(
-                        key: const Key('input_tenant'),
+                        key: AppKeys.inputTenant,
                         controller: _tenantCtrl,
                         textInputAction: TextInputAction.next,
                         decoration: InputDecoration(
@@ -967,7 +968,7 @@ class _ConnectionViewState extends State<ConnectionView> {
                       label: l10n.defaultBucketSemantic,
                       textField: true,
                       child: TextField(
-                        key: const Key('input_bucket'),
+                        key: AppKeys.inputBucket,
                         controller: _bucketCtrl,
                         textInputAction: TextInputAction.next,
                         decoration: InputDecoration(
@@ -985,7 +986,7 @@ class _ConnectionViewState extends State<ConnectionView> {
                 label: l10n.awsAccessKeySemantic,
                 textField: true,
                 child: TextField(
-                  key: const Key('input_access_key'),
+                  key: AppKeys.inputAccessKey,
                   controller: _accessKeyCtrl,
                   textInputAction: TextInputAction.next,
                   decoration: InputDecoration(
@@ -998,8 +999,8 @@ class _ConnectionViewState extends State<ConnectionView> {
               const SizedBox(height: 16),
               _buildObscurableSecretField(
                 context: context,
-                fieldKey: const Key('input_secret_key'),
-                toggleKey: const Key('btn_toggle_secret_key_visibility'),
+                fieldKey: AppKeys.inputSecretKey,
+                toggleKey: AppKeys.btnToggleSecretKeyVisibility,
                 controller: _secretKeyCtrl,
                 isShown: _showSecretKey,
                 onToggleVisibility: () {
@@ -1026,8 +1027,8 @@ class _ConnectionViewState extends State<ConnectionView> {
               const SizedBox(height: 16),
               _buildObscurableSecretField(
                 context: context,
-                fieldKey: const Key('input_passphrase'),
-                toggleKey: const Key('btn_toggle_passphrase_visibility'),
+                fieldKey: AppKeys.inputPassphrase,
+                toggleKey: AppKeys.btnTogglePassphraseVisibility,
                 controller: _passphraseCtrl,
                 isShown: _showPassphrase,
                 onToggleVisibility: () {
@@ -1065,10 +1066,8 @@ class _ConnectionViewState extends State<ConnectionView> {
                 const SizedBox(height: 16),
                 _buildObscurableSecretField(
                   context: context,
-                  fieldKey: const Key('input_confirm_passphrase'),
-                  toggleKey: const Key(
-                    'btn_toggle_confirm_passphrase_visibility',
-                  ),
+                  fieldKey: AppKeys.inputConfirmPassphrase,
+                  toggleKey: AppKeys.btnToggleConfirmPassphraseVisibility,
                   controller: _confirmPassphraseCtrl,
                   focusNode: _confirmPassphraseFocusNode,
                   isShown: _showConfirmPassphrase,
@@ -1124,7 +1123,7 @@ class _ConnectionViewState extends State<ConnectionView> {
                     return Align(
                       alignment: Alignment.centerLeft,
                       child: Container(
-                        key: const Key('passphrase_confirm_match_badge'),
+                        key: AppKeys.passphraseConfirmMatchBadge,
                         padding: const EdgeInsets.symmetric(
                           horizontal: 8,
                           vertical: 4,
@@ -1213,7 +1212,7 @@ class _ConnectionViewState extends State<ConnectionView> {
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           Container(
-                            key: const Key('passphrase_strength_badge'),
+                            key: AppKeys.passphraseStrengthBadge,
                             padding: const EdgeInsets.symmetric(
                               horizontal: 8,
                               vertical: 4,
@@ -1253,7 +1252,7 @@ class _ConnectionViewState extends State<ConnectionView> {
               ),
               const SizedBox(height: 24),
               Semantics(
-                key: const Key('btn_connect'),
+                key: AppKeys.btnConnect,
                 button: true,
                 label: _isConnecting
                     ? l10n.connectingToGatewaySemantic
@@ -1331,7 +1330,7 @@ class _ConnectionViewState extends State<ConnectionView> {
                         _statusMessage!,
                       ),
                       child: Container(
-                        key: const Key('status_banner'),
+                        key: AppKeys.statusBanner,
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
                           color: statusBg,
@@ -1381,7 +1380,7 @@ class _ConnectionViewState extends State<ConnectionView> {
     final trackedServer = widget.session.getSpawnedServer();
 
     return Card(
-      key: const Key('card_dev_local_server_sandbox'),
+      key: AppKeys.cardDevLocalServerSandbox,
       elevation: 0,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
@@ -1413,7 +1412,7 @@ class _ConnectionViewState extends State<ConnectionView> {
             const SizedBox(height: 8),
             Text(
               l10n.devServerSandboxNotice,
-              key: const Key('notice_dev_server_sandbox'),
+              key: AppKeys.noticeDevServerSandbox,
               style: TextStyle(
                 fontSize: 12,
                 color: isDark ? Colors.grey.shade300 : Colors.grey.shade800,
@@ -1421,7 +1420,7 @@ class _ConnectionViewState extends State<ConnectionView> {
             ),
             const SizedBox(height: 12),
             Semantics(
-              key: const Key('btn_start_local_server'),
+              key: AppKeys.btnStartLocalServer,
               button: true,
               label: _isStartingServer
                   ? l10n.startingLocalServerSemantic
@@ -1472,7 +1471,7 @@ class _ConnectionViewState extends State<ConnectionView> {
                 button: true,
                 label: l10n.resetLocalDevSandboxSemantic,
                 child: OutlinedButton(
-                  key: const Key('btn_reset_local_dev_sandbox'),
+                  key: AppKeys.btnResetLocalDevSandbox,
                   style: OutlinedButton.styleFrom(
                     minimumSize: const Size(double.infinity, 48),
                     padding: const EdgeInsets.symmetric(
@@ -1522,7 +1521,7 @@ class _ConnectionViewState extends State<ConnectionView> {
         _rememberCredentials;
 
     return Card(
-      key: const Key('card_keychain_persistence'),
+      key: AppKeys.cardKeychainPersistence,
       elevation: 0,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
@@ -1557,7 +1556,7 @@ class _ConnectionViewState extends State<ConnectionView> {
             const SizedBox(height: 8),
             if (keychainSupported) ...[
               SwitchListTile.adaptive(
-                key: const Key('switch_remember_credentials'),
+                key: AppKeys.switchRememberCredentials,
                 contentPadding: EdgeInsets.zero,
                 title: Text(
                   l10n.rememberCredentialsTitle,
@@ -1588,7 +1587,7 @@ class _ConnectionViewState extends State<ConnectionView> {
                       },
               ),
               SwitchListTile.adaptive(
-                key: const Key('switch_remember_vault_key'),
+                key: AppKeys.switchRememberVaultKey,
                 contentPadding: EdgeInsets.zero,
                 title: Text(
                   l10n.rememberVaultKeyTitle,
@@ -1621,7 +1620,7 @@ class _ConnectionViewState extends State<ConnectionView> {
               ),
             ] else ...[
               Container(
-                key: const Key('notice_keychain_unavailable'),
+                key: AppKeys.noticeKeychainUnavailable,
                 padding: const EdgeInsets.symmetric(
                   horizontal: 10,
                   vertical: 8,
@@ -1665,7 +1664,7 @@ class _ConnectionViewState extends State<ConnectionView> {
                   button: true,
                   label: l10n.lockVaultSemantic,
                   child: OutlinedButton(
-                    key: const Key('btn_lock_vault'),
+                    key: AppKeys.btnLockVault,
                     style: OutlinedButton.styleFrom(
                       minimumSize: const Size(140, 48),
                       padding: const EdgeInsets.symmetric(
@@ -1691,7 +1690,7 @@ class _ConnectionViewState extends State<ConnectionView> {
                   button: true,
                   label: l10n.forgetCredentialsSemantic,
                   child: OutlinedButton(
-                    key: const Key('btn_forget_credentials'),
+                    key: AppKeys.btnForgetCredentials,
                     style: OutlinedButton.styleFrom(
                       minimumSize: const Size(160, 48),
                       padding: const EdgeInsets.symmetric(

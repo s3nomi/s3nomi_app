@@ -10,6 +10,7 @@ import 'package:s3nomi_app/src/utils/apple_storage_bridge.dart';
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
 import 'test_helpers/test_rust_lib.dart';
+import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 void main() {
   late MockS3Server mockServer;
@@ -262,32 +263,32 @@ void main() {
         // 29.30: Devnet Active badge must NOT appear before connecting
         expect(find.textContaining('Devnet Active'), findsNothing);
 
-        await tester.enterText(find.byKey(const Key('input_endpoint')), mockServer.endpoint);
-        await tester.enterText(find.byKey(const Key('input_tenant')), 'test-tenant');
-        await tester.enterText(find.byKey(const Key('input_bucket')), 'test-bucket');
-        await tester.enterText(find.byKey(const Key('input_access_key')), 'AKIA_MOCK_TEST');
-        await tester.enterText(find.byKey(const Key('input_secret_key')), 'WRONG_SECRET');
-        await tester.enterText(find.byKey(const Key('input_passphrase')), 'VaultMasterPass!2026');
+        await tester.enterText(find.byKey(AppKeys.inputEndpoint), mockServer.endpoint);
+        await tester.enterText(find.byKey(AppKeys.inputTenant), 'test-tenant');
+        await tester.enterText(find.byKey(AppKeys.inputBucket), 'test-bucket');
+        await tester.enterText(find.byKey(AppKeys.inputAccessKey), 'AKIA_MOCK_TEST');
+        await tester.enterText(find.byKey(AppKeys.inputSecretKey), 'WRONG_SECRET');
+        await tester.enterText(find.byKey(AppKeys.inputPassphrase), 'VaultMasterPass!2026');
         await tester.pumpAndSettleAsync();
 
         // Failed connection must NOT activate the Devnet Active badge (29.30)
-        final connectBtn = find.byKey(const Key('btn_connect'));
+        final connectBtn = find.byKey(AppKeys.btnConnect);
         await tester.ensureVisible(connectBtn);
         await tester.runAsync(() async {
           await tester.tap(connectBtn);
           await Future<void>.delayed(const Duration(milliseconds: 250));
         });
         await tester.pumpAndSettleAsync();
-        expect(find.byKey(const Key('view_connection')), findsOneWidget);
+        expect(find.byKey(AppKeys.viewConnection), findsOneWidget);
         expect(find.textContaining('Devnet Active'), findsNothing);
 
         // Fix secret key, enable both opt-in OS Keychain switches, and connect
-        await tester.enterText(find.byKey(const Key('input_secret_key')), 'SECRET_MOCK_TEST_KEY');
-        await tester.ensureVisible(find.byKey(const Key('switch_remember_credentials')));
-        await tester.tap(find.byKey(const Key('switch_remember_credentials')));
+        await tester.enterText(find.byKey(AppKeys.inputSecretKey), 'SECRET_MOCK_TEST_KEY');
+        await tester.ensureVisible(find.byKey(AppKeys.switchRememberCredentials));
+        await tester.tap(find.byKey(AppKeys.switchRememberCredentials));
         await tester.pumpAndSettleAsync();
-        await tester.ensureVisible(find.byKey(const Key('switch_remember_vault_key')));
-        await tester.tap(find.byKey(const Key('switch_remember_vault_key')));
+        await tester.ensureVisible(find.byKey(AppKeys.switchRememberVaultKey));
+        await tester.tap(find.byKey(AppKeys.switchRememberVaultKey));
         await tester.pumpAndSettleAsync();
 
         await tester.ensureVisible(connectBtn);
@@ -296,7 +297,7 @@ void main() {
         await tester.runAsync(() async {
           for (int i = 0;
               i < 60 &&
-                  find.byKey(const Key('input_confirm_passphrase')).evaluate().isEmpty;
+                  find.byKey(AppKeys.inputConfirmPassphrase).evaluate().isEmpty;
               i++) {
             await Future<void>.delayed(const Duration(milliseconds: 50));
           }
@@ -305,7 +306,7 @@ void main() {
         await tester.pumpAndSettleAsync();
 
         // Day-1 new vault confirmation step (29.5)
-        final confirmInput = find.byKey(const Key('input_confirm_passphrase'));
+        final confirmInput = find.byKey(AppKeys.inputConfirmPassphrase);
         expect(confirmInput, findsOneWidget);
         await tester.enterText(confirmInput, 'VaultMasterPass!2026');
         await tester.pumpAndSettleAsync();
@@ -324,22 +325,22 @@ void main() {
         });
         await tester.pumpAndSettleAsync();
 
-        expect(find.byKey(const Key('view_storage_explorer')), findsOneWidget);
+        expect(find.byKey(AppKeys.viewStorageExplorer), findsOneWidget);
         expect(find.textContaining('Devnet Active'), findsOneWidget);
 
         // Open Settings, switch theme to Dark & toggle default upload durability mode, verify persisted
-        await tester.tap(find.byKey(const Key('open_settings_button')));
+        await tester.tap(find.byKey(AppKeys.openSettingsButton));
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(const Key('theme_mode_dark')));
+        await tester.tap(find.byKey(AppKeys.themeModeDark));
         await tester.pumpAndSettleAsync();
-        await tester.ensureVisible(find.byKey(const Key('settings_fast_mode_toggle')));
-        await tester.tap(find.byKey(const Key('settings_fast_mode_toggle')));
+        await tester.ensureVisible(find.byKey(AppKeys.settingsFastModeToggle));
+        await tester.tap(find.byKey(AppKeys.settingsFastModeToggle));
         await tester.pumpAndSettleAsync();
         expect(prefs.debugEntries[AppPersistenceService.prefKeyThemeMode], equals('dark'));
         expect(prefs.debugEntries[AppPersistenceService.prefKeyFastMode], isFalse);
 
         // Close Settings and verify BucketExplorerView synced _fastMode = false (29.31)
-        final closeSettingsBtn = find.byKey(const Key('close_settings_button'));
+        final closeSettingsBtn = find.byKey(AppKeys.closeSettingsButton);
         await tester.ensureVisible(closeSettingsBtn);
         await tester.tap(closeSettingsBtn);
         await tester.pumpAndSettleAsync();
@@ -359,12 +360,12 @@ void main() {
         await tester.pumpAndSettleAsync();
 
         // Starts on ConnectionView with Devnet badge OFF (29.30) and green "Vault Key Ready" badge (29.31)!
-        expect(find.byKey(const Key('view_connection')), findsOneWidget);
+        expect(find.byKey(AppKeys.viewConnection), findsOneWidget);
         expect(find.textContaining('Devnet Active'), findsNothing);
         expect(find.text('Vault Key Ready'), findsOneWidget);
 
         // Reconnect in one click WITHOUT re-typing the passphrase!
-        final connectBtn2 = find.byKey(const Key('btn_connect'));
+        final connectBtn2 = find.byKey(AppKeys.btnConnect);
         await tester.ensureVisible(connectBtn2);
         await tester.tap(connectBtn2);
         await tester.pump();
@@ -379,13 +380,13 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 150));
         });
         await tester.pumpAndSettleAsync();
-        expect(find.byKey(const Key('view_storage_explorer')), findsOneWidget);
+        expect(find.byKey(AppKeys.viewStorageExplorer), findsOneWidget);
         expect(find.textContaining('Devnet Active'), findsOneWidget);
 
         // Click "Lock Vault" inside Settings -> zeroizes vault key, wipes keychain vault key, returns to ConnectionView!
-        await tester.tap(find.byKey(const Key('open_settings_button')));
+        await tester.tap(find.byKey(AppKeys.openSettingsButton));
         await tester.pumpAndSettleAsync();
-        final settingsLockBtn = find.byKey(const Key('btn_settings_lock_vault'));
+        final settingsLockBtn = find.byKey(AppKeys.btnSettingsLockVault);
         await tester.ensureVisible(settingsLockBtn);
         expect(tester.getSize(settingsLockBtn).height, greaterThanOrEqualTo(48.0));
         await tester.tap(settingsLockBtn);
@@ -393,12 +394,12 @@ void main() {
 
         expect(session2.hasVaultKey(), isFalse);
         expect(keychain.debugSecrets.containsKey(AppPersistenceService.keychainAccountVaultDerivedKey), isFalse);
-        expect(find.byKey(const Key('view_connection')), findsOneWidget);
+        expect(find.byKey(AppKeys.viewConnection), findsOneWidget);
         expect(find.textContaining('Devnet Active'), findsNothing);
         expect(find.text('Weak Passphrase'), findsOneWidget);
 
         // Click "Forget Credentials" on ConnectionView -> wipes S3 keys in memory, keychain, and TextEditingControllers!
-        final forgetBtn = find.byKey(const Key('btn_forget_credentials'));
+        final forgetBtn = find.byKey(AppKeys.btnForgetCredentials);
         await tester.ensureVisible(forgetBtn);
         expect(tester.getSize(forgetBtn).height, greaterThanOrEqualTo(48.0));
         await tester.tap(forgetBtn);
@@ -408,11 +409,11 @@ void main() {
         expect(session2.getConfig().accessKey, isEmpty);
         expect(session2.getConfig().secretKey, isEmpty);
         expect(
-          tester.widget<TextField>(find.byKey(const Key('input_access_key'))).controller?.text,
+          tester.widget<TextField>(find.byKey(AppKeys.inputAccessKey)).controller?.text,
           isEmpty,
         );
         expect(
-          tester.widget<TextField>(find.byKey(const Key('input_secret_key'))).controller?.text,
+          tester.widget<TextField>(find.byKey(AppKeys.inputSecretKey)).controller?.text,
           isEmpty,
         );
       },

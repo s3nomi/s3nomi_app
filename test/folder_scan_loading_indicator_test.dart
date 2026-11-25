@@ -10,6 +10,7 @@ import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
 import 'test_helpers/mock_s3_server.dart';
 import 'test_helpers/test_rust_lib.dart';
+import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 void main() {
   late MockS3Server mockServer;
@@ -69,8 +70,8 @@ void main() {
       await tester.pump();
 
       // Check for the scanning card and circular progress indicator
-      final cardFinder = find.byKey(const Key('card_scanning_test_scan_pkg'));
-      final spinnerFinder = find.byKey(const Key('progress_scanning_test_scan_pkg'));
+      final cardFinder = find.byKey(AppKeys.scanningCard('test_scan_pkg'));
+      final spinnerFinder = find.byKey(AppKeys.scanningProgress('test_scan_pkg'));
 
       expect(cardFinder, findsOneWidget);
       expect(spinnerFinder, findsOneWidget);
@@ -81,8 +82,8 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       // After scan and upload complete, the scanning card is removed
-      expect(find.byKey(const Key('card_scanning_test_scan_pkg')), findsNothing);
-      expect(find.byKey(const Key('progress_scanning_test_scan_pkg')), findsNothing);
+      expect(find.byKey(AppKeys.scanningCard('test_scan_pkg')), findsNothing);
+      expect(find.byKey(AppKeys.scanningProgress('test_scan_pkg')), findsNothing);
 
       // Files are now present
       final listing = session.listFoldersAndFiles(prefix: 'test_scan_pkg/');
@@ -147,12 +148,12 @@ void main() {
       );
 
       await tester.pump();
-      expect(find.byKey(const Key('card_scanning_scoped_pkg')), findsOneWidget);
+      expect(find.byKey(AppKeys.scanningCard('scoped_pkg')), findsOneWidget);
 
       // Navigate into other_dir/ while scan is in progress; scanning card should not appear in other_dir/
-      await tester.tap(find.byKey(const Key('tile_folder_0')));
+      await tester.tap(find.byKey(AppKeys.folderTile(0)));
       await tester.pump();
-      expect(find.byKey(const Key('card_scanning_scoped_pkg')), findsNothing);
+      expect(find.byKey(AppKeys.scanningCard('scoped_pkg')), findsNothing);
 
       // Switch buckets; scanning state and prefix reset cleanly
       session.selectBucket(name: 'bucket-two');
@@ -160,7 +161,7 @@ void main() {
         activeBucket = 'bucket-two';
       });
       await tester.pumpAndSettleAsync();
-      expect(find.byKey(const Key('card_scanning_scoped_pkg')), findsNothing);
+      expect(find.byKey(AppKeys.scanningCard('scoped_pkg')), findsNothing);
       expect(session.getConfig().bucket, equals('bucket-two'));
     });
 
@@ -191,14 +192,14 @@ void main() {
 
       // Navigate down into nested folders with repeated 'src' segment names
       for (int depth = 0; depth < 5; depth++) {
-        await tester.tap(find.byKey(const Key('tile_folder_0')));
+        await tester.tap(find.byKey(AppKeys.folderTile(0)));
         await tester.pumpAndSettleAsync();
       }
 
       expect(tester.takeException(), isNull);
-      expect(find.byKey(const Key('crumb_src')), findsOneWidget);
-      expect(find.byKey(const Key('crumb_src/lib/src/')), findsOneWidget);
-      expect(find.byKey(const Key('crumb_src/lib/src/components/src/')), findsOneWidget);
+      expect(find.byKey(AppKeys.breadcrumbSegment('src')), findsOneWidget);
+      expect(find.byKey(AppKeys.breadcrumbSegment('src/lib/src/')), findsOneWidget);
+      expect(find.byKey(AppKeys.breadcrumbSegment('src/lib/src/components/src/')), findsOneWidget);
     });
 
     testWidgets('ConnectionView syncs active bucket on rebuild and validates bucket name and credentials on connect', (tester) async {
@@ -231,42 +232,42 @@ void main() {
       setHostState(() {});
       await tester.pumpAndSettle();
 
-      final bucketField = tester.widget<TextField>(find.byKey(const Key('input_bucket')));
+      final bucketField = tester.widget<TextField>(find.byKey(AppKeys.inputBucket));
       expect(bucketField.controller?.text, equals('vault_primary'));
 
       // Enter a reserved s3nomi bucket name ('__batch__') and attempt to connect
-      await tester.enterText(find.byKey(const Key('input_bucket')), '__batch__');
-      await tester.ensureVisible(find.byKey(const Key('btn_connect')));
-      await tester.tap(find.byKey(const Key('btn_connect')));
+      await tester.enterText(find.byKey(AppKeys.inputBucket), '__batch__');
+      await tester.ensureVisible(find.byKey(AppKeys.btnConnect));
+      await tester.tap(find.byKey(AppKeys.btnConnect));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('status_banner')), findsOneWidget);
+      expect(find.byKey(AppKeys.statusBanner), findsOneWidget);
       expect(find.textContaining('Invalid bucket configuration'), findsOneWidget);
       expect(find.byKey(const Key('btn_offline_demo')), findsNothing);
       expect(connectedCount, equals(0));
 
       // Fix bucket name to underscored 'vault_primary', keep credentials empty -> must reject missing S3 credentials
-      await tester.ensureVisible(find.byKey(const Key('input_bucket')));
-      await tester.enterText(find.byKey(const Key('input_bucket')), 'vault_primary');
-      await tester.ensureVisible(find.byKey(const Key('btn_connect')));
-      await tester.tap(find.byKey(const Key('btn_connect')));
+      await tester.ensureVisible(find.byKey(AppKeys.inputBucket));
+      await tester.enterText(find.byKey(AppKeys.inputBucket), 'vault_primary');
+      await tester.ensureVisible(find.byKey(AppKeys.btnConnect));
+      await tester.tap(find.byKey(AppKeys.btnConnect));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('status_banner')), findsOneWidget);
+      expect(find.byKey(AppKeys.statusBanner), findsOneWidget);
       expect(find.textContaining('AWS Access Key ID and Secret Access Key are required'), findsOneWidget);
       expect(find.byKey(const Key('btn_offline_demo')), findsNothing);
       expect(connectedCount, equals(0));
 
       // Enter valid mock S3nomi server endpoint & S3 credentials with empty passphrase -> must reject missing vault passphrase
-      await tester.enterText(find.byKey(const Key('input_endpoint')), mockServer.endpoint);
-      await tester.enterText(find.byKey(const Key('input_tenant')), 'test-tenant');
-      await tester.enterText(find.byKey(const Key('input_access_key')), 'AKIA_MOCK_TEST');
-      await tester.enterText(find.byKey(const Key('input_secret_key')), 'SECRET_MOCK_TEST_KEY');
-      await tester.ensureVisible(find.byKey(const Key('btn_connect')));
-      await tester.tap(find.byKey(const Key('btn_connect')));
+      await tester.enterText(find.byKey(AppKeys.inputEndpoint), mockServer.endpoint);
+      await tester.enterText(find.byKey(AppKeys.inputTenant), 'test-tenant');
+      await tester.enterText(find.byKey(AppKeys.inputAccessKey), 'AKIA_MOCK_TEST');
+      await tester.enterText(find.byKey(AppKeys.inputSecretKey), 'SECRET_MOCK_TEST_KEY');
+      await tester.ensureVisible(find.byKey(AppKeys.btnConnect));
+      await tester.tap(find.byKey(AppKeys.btnConnect));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('status_banner')), findsOneWidget);
+      expect(find.byKey(AppKeys.statusBanner), findsOneWidget);
       expect(
         find.textContaining('Vault passphrase is required for zero-knowledge encryption/decryption'),
         findsOneWidget,
@@ -274,18 +275,18 @@ void main() {
       expect(connectedCount, equals(0));
 
       // Enter valid passphrase -> new vault prompts for passphrase confirmation, then verifyAndConnect succeeds and invokes onConnected
-      await tester.enterText(find.byKey(const Key('input_passphrase')), 'ValidPassphrase!2026');
-      await tester.ensureVisible(find.byKey(const Key('btn_connect')));
-      await tester.tap(find.byKey(const Key('btn_connect')));
+      await tester.enterText(find.byKey(AppKeys.inputPassphrase), 'ValidPassphrase!2026');
+      await tester.ensureVisible(find.byKey(AppKeys.btnConnect));
+      await tester.tap(find.byKey(AppKeys.btnConnect));
       await tester.pumpAndSettleAsync();
-      expect(find.byKey(const Key('input_confirm_passphrase')), findsOneWidget);
+      expect(find.byKey(AppKeys.inputConfirmPassphrase), findsOneWidget);
       expect(connectedCount, equals(0));
       await tester.enterText(
-        find.byKey(const Key('input_confirm_passphrase')),
+        find.byKey(AppKeys.inputConfirmPassphrase),
         'ValidPassphrase!2026',
       );
-      await tester.ensureVisible(find.byKey(const Key('btn_connect')));
-      await tester.tap(find.byKey(const Key('btn_connect')));
+      await tester.ensureVisible(find.byKey(AppKeys.btnConnect));
+      await tester.tap(find.byKey(AppKeys.btnConnect));
       await tester.pumpAndSettleAsync();
       expect(connectedCount, equals(1));
     });
@@ -320,43 +321,43 @@ void main() {
       await tester.pumpAndSettle();
 
       // 1. '..' path segment -> rejected, dialog stays open
-      await tester.enterText(find.byKey(const Key('input_new_folder_name')), 'sub/../escape');
-      await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+      await tester.enterText(find.byKey(AppKeys.inputNewFolderName), 'sub/../escape');
+      await tester.tap(find.byKey(AppKeys.btnConfirmCreateFolder));
       await tester.pumpAndSettle();
       expect(confirmedPath, isNull);
-      expect(find.byKey(const Key('input_new_folder_name')), findsOneWidget);
+      expect(find.byKey(AppKeys.inputNewFolderName), findsOneWidget);
 
       // 2. '.' path segment -> rejected, dialog stays open
-      await tester.enterText(find.byKey(const Key('input_new_folder_name')), 'sub/./escape');
-      await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+      await tester.enterText(find.byKey(AppKeys.inputNewFolderName), 'sub/./escape');
+      await tester.tap(find.byKey(AppKeys.btnConfirmCreateFolder));
       await tester.pumpAndSettle();
       expect(confirmedPath, isNull);
-      expect(find.byKey(const Key('input_new_folder_name')), findsOneWidget);
+      expect(find.byKey(AppKeys.inputNewFolderName), findsOneWidget);
 
       // 3. '..' substring anywhere in key -> rejected, dialog stays open
-      await tester.enterText(find.byKey(const Key('input_new_folder_name')), 'report..v2');
-      await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+      await tester.enterText(find.byKey(AppKeys.inputNewFolderName), 'report..v2');
+      await tester.tap(find.byKey(AppKeys.btnConfirmCreateFolder));
       await tester.pumpAndSettle();
       expect(confirmedPath, isNull);
-      expect(find.byKey(const Key('input_new_folder_name')), findsOneWidget);
+      expect(find.byKey(AppKeys.inputNewFolderName), findsOneWidget);
 
       // 4. Dot-only folder name ('...' or '.') -> rejected, dialog stays open
-      await tester.enterText(find.byKey(const Key('input_new_folder_name')), '...');
-      await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+      await tester.enterText(find.byKey(AppKeys.inputNewFolderName), '...');
+      await tester.tap(find.byKey(AppKeys.btnConfirmCreateFolder));
       await tester.pumpAndSettle();
       expect(confirmedPath, isNull);
-      expect(find.byKey(const Key('input_new_folder_name')), findsOneWidget);
+      expect(find.byKey(AppKeys.inputNewFolderName), findsOneWidget);
 
       // 5. Control character (0x7F DEL) -> rejected, dialog stays open
-      await tester.enterText(find.byKey(const Key('input_new_folder_name')), 'bad\x7ffolder');
-      await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+      await tester.enterText(find.byKey(AppKeys.inputNewFolderName), 'bad\x7ffolder');
+      await tester.tap(find.byKey(AppKeys.btnConfirmCreateFolder));
       await tester.pumpAndSettle();
       expect(confirmedPath, isNull);
-      expect(find.byKey(const Key('input_new_folder_name')), findsOneWidget);
+      expect(find.byKey(AppKeys.inputNewFolderName), findsOneWidget);
 
       // 6. Valid path with duplicate slashes -> normalized to 'base/alpha/beta/'
-      await tester.enterText(find.byKey(const Key('input_new_folder_name')), '///alpha///beta///');
-      await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+      await tester.enterText(find.byKey(AppKeys.inputNewFolderName), '///alpha///beta///');
+      await tester.tap(find.byKey(AppKeys.btnConfirmCreateFolder));
       await tester.pumpAndSettle();
       expect(confirmedPath, equals('base/alpha/beta/'));
     });
@@ -402,13 +403,13 @@ void main() {
       await tester.pumpAndSettleAsync();
 
       // Navigate to Storage Explorer in MaterialShell
-      await tester.tap(find.byKey(const Key('nav_explorer')));
+      await tester.tap(find.byKey(AppKeys.navExplorer));
       await tester.pumpAndSettleAsync();
       expect(find.text('alpha_secret.txt'), findsOneWidget);
       expect(find.text('beta_report.pdf'), findsNothing);
 
       // Switch to beta-bucket via dropdown_bucket in MaterialShell
-      await tester.tap(find.byKey(const Key('dropdown_bucket')));
+      await tester.tap(find.byKey(AppKeys.dropdownBucket));
       await tester.pumpAndSettleAsync();
       await tester.tap(find.text('beta-bucket').last);
       await tester.pumpAndSettleAsync();
@@ -417,39 +418,39 @@ void main() {
       expect(find.text('alpha_secret.txt'), findsNothing);
 
       // Add delta_bucket via btn_add_bucket dialog in MaterialShell (test validation + duplicate + confirm)
-      await tester.tap(find.byKey(const Key('btn_add_bucket')));
+      await tester.tap(find.byKey(AppKeys.btnAddBucket));
       await tester.pumpAndSettleAsync();
-      expect(find.byKey(const Key('dialog_add_bucket')), findsOneWidget);
-      await tester.enterText(find.byKey(const Key('input_new_bucket_name')), '__batch__');
-      await tester.tap(find.byKey(const Key('btn_confirm_add_bucket')));
+      expect(find.byKey(AppKeys.dialogAddBucket), findsOneWidget);
+      await tester.enterText(find.byKey(AppKeys.inputNewBucketName), '__batch__');
+      await tester.tap(find.byKey(AppKeys.btnConfirmAddBucket));
       await tester.pumpAndSettleAsync();
-      expect(find.byKey(const Key('dialog_add_bucket')), findsOneWidget);
+      expect(find.byKey(AppKeys.dialogAddBucket), findsOneWidget);
 
-      await tester.enterText(find.byKey(const Key('input_new_bucket_name')), 'alpha-bucket');
-      await tester.tap(find.byKey(const Key('btn_confirm_add_bucket')));
+      await tester.enterText(find.byKey(AppKeys.inputNewBucketName), 'alpha-bucket');
+      await tester.tap(find.byKey(AppKeys.btnConfirmAddBucket));
       await tester.pumpAndSettleAsync();
       expect(find.textContaining('already exists'), findsOneWidget);
 
-      await tester.enterText(find.byKey(const Key('input_new_bucket_name')), 'delta_bucket');
-      await tester.tap(find.byKey(const Key('btn_confirm_add_bucket')));
+      await tester.enterText(find.byKey(AppKeys.inputNewBucketName), 'delta_bucket');
+      await tester.tap(find.byKey(AppKeys.btnConfirmAddBucket));
       await tester.pumpAndSettleAsync();
-      expect(find.byKey(const Key('snackbar_bucket_added')), findsOneWidget);
+      expect(find.byKey(AppKeys.snackbarBucketAdded), findsOneWidget);
       expect(session.currentBucket(), equals('delta_bucket'));
       expect(find.text('beta_report.pdf'), findsNothing);
 
       // Delete delta_bucket in MaterialShell (test CANCEL then DELETE)
-      await tester.tap(find.byKey(const Key('btn_delete_bucket')));
+      await tester.tap(find.byKey(AppKeys.btnDeleteBucket));
       await tester.pumpAndSettleAsync();
-      expect(find.byKey(const Key('dialog_delete_bucket')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('btn_cancel_delete_bucket')));
+      expect(find.byKey(AppKeys.dialogDeleteBucket), findsOneWidget);
+      await tester.tap(find.byKey(AppKeys.btnCancelDeleteBucket));
       await tester.pumpAndSettleAsync();
       expect(session.listBuckets().contains('delta_bucket'), isTrue);
 
-      await tester.tap(find.byKey(const Key('btn_delete_bucket')));
+      await tester.tap(find.byKey(AppKeys.btnDeleteBucket));
       await tester.pumpAndSettleAsync();
-      await tester.tap(find.byKey(const Key('btn_confirm_delete_bucket')));
+      await tester.tap(find.byKey(AppKeys.btnConfirmDeleteBucket));
       await tester.pumpAndSettleAsync();
-      expect(find.byKey(const Key('snackbar_bucket_deleted')), findsOneWidget);
+      expect(find.byKey(AppKeys.snackbarBucketDeleted), findsOneWidget);
       expect(session.listBuckets().contains('delta_bucket'), isFalse);
       expect(session.currentBucket(), equals('alpha-bucket'));
       expect(find.text('alpha_secret.txt'), findsOneWidget);
@@ -458,43 +459,43 @@ void main() {
       session.setDesignSystem(system: AppDesignSystem.cupertino);
       await tester.pumpWidget(S3nomiApp(session: session, key: const ValueKey('cup')));
       await tester.pumpAndSettleAsync();
-      await tester.tap(find.byKey(const Key('nav_explorer')));
+      await tester.tap(find.byKey(AppKeys.navExplorer));
       await tester.pumpAndSettleAsync();
-      await tester.tap(find.byKey(const Key('dropdown_bucket')));
+      await tester.tap(find.byKey(AppKeys.dropdownBucket));
       await tester.pumpAndSettleAsync();
       await tester.tap(find.text('gamma-bucket').last);
       await tester.pumpAndSettleAsync();
       expect(session.currentBucket(), equals('gamma-bucket'));
 
-      await tester.tap(find.byKey(const Key('btn_delete_bucket')));
+      await tester.tap(find.byKey(AppKeys.btnDeleteBucket));
       await tester.pumpAndSettleAsync();
-      expect(find.byKey(const Key('dialog_delete_bucket')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('btn_confirm_delete_bucket')));
+      expect(find.byKey(AppKeys.dialogDeleteBucket), findsOneWidget);
+      await tester.tap(find.byKey(AppKeys.btnConfirmDeleteBucket));
       await tester.pumpAndSettleAsync();
-      expect(find.byKey(const Key('snackbar_bucket_deleted')), findsOneWidget);
+      expect(find.byKey(AppKeys.snackbarBucketDeleted), findsOneWidget);
       expect(session.listBuckets().contains('gamma-bucket'), isFalse);
 
       // Switch to FluentShell and delete beta-bucket
       session.setDesignSystem(system: AppDesignSystem.fluent);
       await tester.pumpWidget(S3nomiApp(session: session, key: const ValueKey('flu')));
       await tester.pumpAndSettleAsync();
-      await tester.tap(find.byKey(const Key('nav_explorer')));
+      await tester.tap(find.byKey(AppKeys.navExplorer));
       await tester.pumpAndSettleAsync();
-      await tester.tap(find.byKey(const Key('dropdown_bucket')));
+      await tester.tap(find.byKey(AppKeys.dropdownBucket));
       await tester.pumpAndSettleAsync();
       await tester.tap(find.text('beta-bucket').last);
       await tester.pumpAndSettleAsync();
       expect(session.currentBucket(), equals('beta-bucket'));
       expect(find.text('beta_report.pdf'), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('btn_delete_bucket')));
+      await tester.tap(find.byKey(AppKeys.btnDeleteBucket));
       await tester.pumpAndSettleAsync();
-      expect(find.byKey(const Key('dialog_delete_bucket')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('btn_confirm_delete_bucket')));
+      expect(find.byKey(AppKeys.dialogDeleteBucket), findsOneWidget);
+      await tester.tap(find.byKey(AppKeys.btnConfirmDeleteBucket));
       await tester.pumpAndSettleAsync();
-      expect(find.byKey(const Key('snackbar_bucket_deleted')), findsOneWidget);
+      expect(find.byKey(AppKeys.snackbarBucketDeleted), findsOneWidget);
       expect(session.listBuckets(), equals(['alpha-bucket']));
-      expect(find.byKey(const Key('btn_delete_bucket')), findsNothing);
+      expect(find.byKey(AppKeys.btnDeleteBucket), findsNothing);
       expect(find.text('alpha_secret.txt'), findsOneWidget);
     });
 
@@ -529,20 +530,20 @@ void main() {
       await tester.pumpWidget(S3nomiApp(session: session));
       await tester.pumpAndSettleAsync();
 
-      await tester.tap(find.byKey(const Key('nav_explorer')));
+      await tester.tap(find.byKey(AppKeys.navExplorer));
       await tester.pumpAndSettleAsync();
 
       final explorerStateBefore = tester.state(find.byType(StorageExplorerView));
 
       // Start an in-flight folder creation in alpha-bucket (has a 350ms pre-flight delay)
-      await tester.tap(find.byKey(const Key('btn_new_folder')));
+      await tester.tap(find.byKey(AppKeys.btnNewFolder));
       await tester.pumpAndSettle();
-      await tester.enterText(find.byKey(const Key('input_new_folder_name')), 'inflight_alpha_folder');
-      await tester.tap(find.byKey(const Key('btn_confirm_create_folder')));
+      await tester.enterText(find.byKey(AppKeys.inputNewFolderName), 'inflight_alpha_folder');
+      await tester.tap(find.byKey(AppKeys.btnConfirmCreateFolder));
       await tester.pump(const Duration(milliseconds: 50));
 
       // Also execute explicit bucket-scoped upload and delete calls while switching to beta-bucket
-      await tester.tap(find.byKey(const Key('dropdown_bucket')));
+      await tester.tap(find.byKey(AppKeys.dropdownBucket));
       await tester.pumpAndSettleAsync();
       await tester.tap(find.text('beta-bucket').last);
       await tester.pumpAndSettleAsync();
@@ -578,7 +579,7 @@ void main() {
       expect(find.textContaining('inflight_alpha_folder'), findsNothing);
 
       // Switch back to alpha-bucket and verify the alpha-bucket scoped uploads landed in alpha-bucket
-      await tester.tap(find.byKey(const Key('dropdown_bucket')));
+      await tester.tap(find.byKey(AppKeys.dropdownBucket));
       await tester.pumpAndSettleAsync();
       await tester.tap(find.text('alpha-bucket').last);
       await tester.pumpAndSettleAsync();

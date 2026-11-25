@@ -16,6 +16,7 @@ import 'package:s3nomi_app/src/views/settings_view.dart';
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
 import 'test_helpers/test_rust_lib.dart';
+import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 void main() {
   late MockS3Server mockServer;
@@ -576,14 +577,14 @@ void main() {
         );
         await tester.pumpAndSettleAsync();
 
-        expect(find.byKey(const Key('card_diagnostic_logs')), findsOneWidget);
+        expect(find.byKey(AppKeys.cardDiagnosticLogs), findsOneWidget);
         expect(find.text('1 recorded events'), findsOneWidget);
         expect(find.textContaining('DO_NOT_SHOW_SECRET'), findsNothing);
         expect(find.textContaining('https://gateway.example.com'), findsOneWidget);
 
         // Verify >= 48x48dp accessible tap targets on Copy & Clear buttons
-        final copyBtn = find.byKey(const Key('btn_copy_diagnostic_logs'));
-        final clearBtn = find.byKey(const Key('btn_clear_diagnostic_logs'));
+        final copyBtn = find.byKey(AppKeys.btnCopyDiagnosticLogs);
+        final clearBtn = find.byKey(AppKeys.btnClearDiagnosticLogs);
         await tester.ensureVisible(copyBtn);
         await tester.pumpAndSettleAsync();
         expect(tester.getSize(copyBtn).height, greaterThanOrEqualTo(48.0));
@@ -596,7 +597,7 @@ void main() {
         expect(copiedClipboardText, contains('Zero-Telemetry / Secrets Redacted'));
         expect(copiedClipboardText, isNot(contains('DO_NOT_SHOW_SECRET')));
         expect(copiedClipboardText, contains('https://gateway.example.com'));
-        expect(find.byKey(const Key('snackbar_diagnostics_copied')), findsOneWidget);
+        expect(find.byKey(AppKeys.snackbarDiagnosticsCopied), findsOneWidget);
         expect(
           announcements.any((m) => m.contains('copied to clipboard')),
           isTrue,
@@ -606,7 +607,7 @@ void main() {
         await tester.tap(clearBtn);
         await tester.pumpAndSettleAsync();
         expect(AppDiagnosticLogger.instance.count, equals(0));
-        expect(find.byKey(const Key('text_diagnostics_empty')), findsOneWidget);
+        expect(find.byKey(AppKeys.textDiagnosticsEmpty), findsOneWidget);
 
         // Verify sanitized ErrorWidget fallback never renders unredacted secrets on screen
         final errorFallback = buildSanitizedErrorFallbackWidget(
@@ -617,7 +618,7 @@ void main() {
         await tester.pumpWidget(errorFallback);
         await tester.pump();
         final errTextWidget = tester.widget<Text>(
-          find.byKey(const Key('error_widget_redacted_message')),
+          find.byKey(AppKeys.errorWidgetRedactedMessage),
         );
         expect(errTextWidget.data, isNot(contains('HiddenVaultSecret!42')));
         expect(errTextWidget.data, contains('[REDACTED]'));
