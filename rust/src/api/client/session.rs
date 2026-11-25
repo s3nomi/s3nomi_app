@@ -979,12 +979,10 @@ impl S3nomiSession {
             )
         };
 
-        let derived = Zeroizing::new(
-            crate::api::payload::S3nomiPayload::derive_key_from_passphrase_sync(
-                &passphrase,
-                &tenant,
-            )?,
-        );
+        let derived = Zeroizing::new(crate::crypto_v3::derive_key_from_passphrase_sync(
+            &passphrase,
+            &tenant,
+        )?);
         let mut inner = self.write_inner();
         if let Some(existing) = inner
             .derived_key
@@ -1055,22 +1053,22 @@ impl S3nomiSession {
         http_client: &S3HttpClient,
         bucket: &str,
         effective_tenant: &str,
-        derived_key: [u8; 32],
+        mut derived_key: [u8; 32],
         create_canary_if_empty: bool,
     ) -> Result<BucketVaultStatus, S3nomiError> {
-        use crate::api::payload::{
-            S3nomiPayload, ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, ENVELOPE_OVERHEAD_LEN,
-            STREAM_FRAME_WIRE_LEN,
+        use crate::crypto_v3::{
+            build_vault_canary_v3, open_first_chunk_v3_preview, verify_vault_canary_v3,
+            ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, ENVELOPE_OVERHEAD_LEN, STREAM_FRAME_WIRE_LEN,
         };
+
+        let key_guard = Zeroizing::new(derived_key);
+        derived_key.zeroize();
 
         let clean_bucket = crate::s3_utils::normalize_bucket_name(bucket).to_string();
         if clean_bucket.is_empty() {
-            let mut k = derived_key;
-            k.zeroize();
             return Ok(BucketVaultStatus::UninitializedEmptyVault);
         }
         validate_bucket_name(&clean_bucket)?;
-        let key_guard = Zeroizing::new(derived_key);
         let key_hash = S3nomiSessionInner::compute_key_commitment(&key_guard);
 
         if !create_canary_if_empty {
@@ -1097,7 +1095,7 @@ impl S3nomiSession {
                 http_client.get_object_optional(&clean_bucket, VAULT_CANARY_OBJECT_KEY, 65_536)?
             {
                 if !canary_bytes.is_empty() {
-                    if let Err(err) = S3nomiPayload::verify_vault_canary_v3(
+                    if let Err(err) = verify_vault_canary_v3(
                         &canary_bytes,
                         *key_guard,
                         &clean_bucket,
@@ -1135,7 +1133,7 @@ impl S3nomiSession {
                         if range.bytes.len() >= ENVELOPE_OVERHEAD_LEN
                             && range.bytes[..4] == ENVELOPE_MAGIC_V3 =>
                     {
-                        if S3nomiPayload::decrypt_first_chunk_preview(
+                        if open_first_chunk_v3_preview(
                             &range.bytes,
                             range.total_object_size,
                             *key_guard,
@@ -1153,11 +1151,8 @@ impl S3nomiSession {
                             )));
                         }
                         if create_canary_if_empty {
-                            let canary_wire = S3nomiPayload::build_vault_canary_v3(
-                                *key_guard,
-                                &clean_bucket,
-                                effective_tenant,
-                            )?;
+                            let canary_wire =
+                                build_vault_canary_v3(*key_guard, &clean_bucket, effective_tenant)?;
                             let _ = http_client.put_object_advanced(
                                 &clean_bucket,
                                 VAULT_CANARY_OBJECT_KEY,
@@ -1181,8 +1176,7 @@ impl S3nomiSession {
 
         // 3. Bucket is empty / uninitialized: write `.s3nomi-vault-canary.v3` when requested.
         if create_canary_if_empty {
-            let canary_wire =
-                S3nomiPayload::build_vault_canary_v3(*key_guard, &clean_bucket, effective_tenant)?;
+            let canary_wire = build_vault_canary_v3(*key_guard, &clean_bucket, effective_tenant)?;
             let _ = http_client.put_object_advanced(
                 &clean_bucket,
                 VAULT_CANARY_OBJECT_KEY,

@@ -10479,12 +10479,13 @@ fn test_vault_lock_forget_credentials_hex_key_import_export_and_active_flag() {
 #[test]
 fn test_vault_canary_v3_codec_cross_bucket_binding_and_entropy() {
     use crate::api::payload::S3nomiPayload;
+    use crate::crypto_v3::{build_vault_canary_v3, verify_vault_canary_v3};
 
     let key_a = [0x42u8; 32];
     let key_b = [0x99u8; 32];
 
     // 1. Canary wire bytes must satisfy S3nomi zero-knowledge entropy inspection
-    let canary = S3nomiPayload::build_vault_canary_v3(key_a, "vault-alpha", "tenant-1").unwrap();
+    let canary = build_vault_canary_v3(key_a, "vault-alpha", "tenant-1").unwrap();
     let inspect_payload = S3nomiPayload::new(canary.to_vec());
     assert!(
         inspect_payload.is_entropy_valid(),
@@ -10492,35 +10493,27 @@ fn test_vault_canary_v3_codec_cross_bucket_binding_and_entropy() {
     );
 
     // 2. Valid key + matching bucket + matching tenant succeeds
-    S3nomiPayload::verify_vault_canary_v3(&canary, key_a, "vault-alpha", "tenant-1")
+    verify_vault_canary_v3(&canary, key_a, "vault-alpha", "tenant-1")
         .expect("matching key, bucket, and tenant must verify");
 
     // 3. Wrong master key fails with explicit passphrase mismatch diagnostic
     let wrong_key_err =
-        S3nomiPayload::verify_vault_canary_v3(&canary, key_b, "vault-alpha", "tenant-1")
-            .unwrap_err();
+        verify_vault_canary_v3(&canary, key_b, "vault-alpha", "tenant-1").unwrap_err();
     assert!(wrong_key_err.contains("Vault passphrase mismatch"));
 
     // 4. Cross-bucket canary transplant is rejected even under the same master key
     let wrong_bucket_err =
-        S3nomiPayload::verify_vault_canary_v3(&canary, key_a, "vault-beta", "tenant-1")
-            .unwrap_err();
+        verify_vault_canary_v3(&canary, key_a, "vault-beta", "tenant-1").unwrap_err();
     assert!(wrong_bucket_err.contains("canary belongs to bucket 'vault-alpha'"));
 
     // 5. Mismatched tenant tag is rejected
     let wrong_tenant_err =
-        S3nomiPayload::verify_vault_canary_v3(&canary, key_a, "vault-alpha", "tenant-2")
-            .unwrap_err();
+        verify_vault_canary_v3(&canary, key_a, "vault-alpha", "tenant-2").unwrap_err();
     assert!(wrong_tenant_err.contains("tenant mismatch"));
 
     // 6. Corrupt / non-v3 header is rejected
-    let corrupt_err = S3nomiPayload::verify_vault_canary_v3(
-        b"not-a-v3-envelope",
-        key_a,
-        "vault-alpha",
-        "tenant-1",
-    )
-    .unwrap_err();
+    let corrupt_err =
+        verify_vault_canary_v3(b"not-a-v3-envelope", key_a, "vault-alpha", "tenant-1").unwrap_err();
     assert!(corrupt_err.contains("Corrupt or unsupported vault canary"));
 }
 
@@ -10861,7 +10854,10 @@ fn test_per_bucket_vault_canary_verification_pre_canary_upgrade_bucket_switch_an
 
 #[test]
 fn test_29_6_gateway_tenant_verification_canary_salted_tags_and_download_diagnostics() {
-    use crate::api::payload::{S3nomiPayload, VAULT_CANARY_TRAILER_LEN};
+    use crate::api::payload::S3nomiPayload;
+    use crate::crypto_v3::{
+        build_vault_canary_v3, verify_vault_canary_v3, VAULT_CANARY_TRAILER_LEN,
+    };
     use crate::s3_utils::VAULT_CANARY_OBJECT_KEY;
     use std::collections::BTreeMap;
     use std::io::{Read, Write};
@@ -10904,9 +10900,8 @@ fn test_29_6_gateway_tenant_verification_canary_salted_tags_and_download_diagnos
         S3nomiPayload::derive_key_from_passphrase("WrongVaultPass!2026", "mytenant").unwrap();
     assert_ne!(key_lower, key_upper);
 
-    let canary_b1 = S3nomiPayload::build_vault_canary_v3(key_lower, "a", "mytenant").unwrap();
-    let canary_b2 =
-        S3nomiPayload::build_vault_canary_v3(key_lower, &"b".repeat(63), "mytenant").unwrap();
+    let canary_b1 = build_vault_canary_v3(key_lower, "a", "mytenant").unwrap();
+    let canary_b2 = build_vault_canary_v3(key_lower, &"b".repeat(63), "mytenant").unwrap();
     assert!(S3nomiPayload::new(canary_b1.to_vec()).is_entropy_valid());
     assert!(S3nomiPayload::new(canary_b2.to_vec()).is_entropy_valid());
     assert_ne!(
@@ -10917,7 +10912,7 @@ fn test_29_6_gateway_tenant_verification_canary_salted_tags_and_download_diagnos
 
     // Same passphrase + differently cased `MyTenant` -> must report `Vault tenant mismatch` (NOT passphrase mismatch!)
     let case_canary_err =
-        S3nomiPayload::verify_vault_canary_v3(&canary_b1, key_upper, "a", "MyTenant").unwrap_err();
+        verify_vault_canary_v3(&canary_b1, key_upper, "a", "MyTenant").unwrap_err();
     assert!(
         case_canary_err.contains("Vault tenant mismatch"),
         "expected Vault tenant mismatch, got: {case_canary_err}"
@@ -10925,14 +10920,12 @@ fn test_29_6_gateway_tenant_verification_canary_salted_tags_and_download_diagnos
     assert!(!case_canary_err.contains("Vault passphrase mismatch"));
 
     // Empty tenant against tenant-bound canary with wrong key -> reports `Vault tenant mismatch`
-    let blank_canary_err =
-        S3nomiPayload::verify_vault_canary_v3(&canary_b1, key_upper, "a", "   ").unwrap_err();
+    let blank_canary_err = verify_vault_canary_v3(&canary_b1, key_upper, "a", "   ").unwrap_err();
     assert!(blank_canary_err.contains("Vault tenant mismatch"));
 
     // Matching `mytenant` + wrong passphrase -> must report `Vault passphrase mismatch`!
     let wrong_pass_canary_err =
-        S3nomiPayload::verify_vault_canary_v3(&canary_b1, key_wrong_pass, "a", "mytenant")
-            .unwrap_err();
+        verify_vault_canary_v3(&canary_b1, key_wrong_pass, "a", "mytenant").unwrap_err();
     assert!(
         wrong_pass_canary_err.contains("Vault passphrase mismatch"),
         "expected Vault passphrase mismatch, got: {wrong_pass_canary_err}"
@@ -10943,16 +10936,14 @@ fn test_29_6_gateway_tenant_verification_canary_salted_tags_and_download_diagnos
     let trailer_start = tampered_tenant_trailer.len() - VAULT_CANARY_TRAILER_LEN;
     tampered_tenant_trailer[trailer_start] ^= 0x80;
     let tamper_err1 =
-        S3nomiPayload::verify_vault_canary_v3(&tampered_tenant_trailer, key_lower, "a", "mytenant")
-            .unwrap_err();
+        verify_vault_canary_v3(&tampered_tenant_trailer, key_lower, "a", "mytenant").unwrap_err();
     assert!(tamper_err1.contains("Corrupt or tampered vault canary"));
 
     let mut tampered_key_trailer = canary_b1.to_vec();
     let last_idx = tampered_key_trailer.len() - 1;
     tampered_key_trailer[last_idx] ^= 0x01;
     let tamper_err2 =
-        S3nomiPayload::verify_vault_canary_v3(&tampered_key_trailer, key_lower, "a", "mytenant")
-            .unwrap_err();
+        verify_vault_canary_v3(&tampered_key_trailer, key_lower, "a", "mytenant").unwrap_err();
     assert!(tamper_err2.contains("Corrupt or tampered vault canary"));
 
     // 3. End-to-end session verification against gateway `x-s3nomi-tenant-id`, `<Owner><ID>` XML fallback,

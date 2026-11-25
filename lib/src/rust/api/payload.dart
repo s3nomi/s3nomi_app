@@ -9,10 +9,9 @@ import '../lib.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `compute_salted_canary_key_tag`, `compute_salted_canary_tenant_tag`, `ct_eq_16`, `decode_canary_hex_tag`, `inspection_slice`, `open_verified_regular_file_with_darwin_root`, `read_exact_or_eof`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `EnvelopeHeaderV3`, `StreamDecryptorV3`, `StreamEncryptorV3`, `V3WireLayout`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `drop`, `drop`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `zeroize`, `zeroize`
-// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `build_stream_chunk_aad`, `build_vault_canary_v3`, `chunk_plain_len`, `chunk_plain_len`, `chunk_plain_len`, `chunk_wire_len`, `chunk_wire_len`, `chunk_wire_range`, `compute`, `decode`, `decrypt_chunk_in_place`, `decrypt_first_chunk_preview`, `decrypt_v3_reader_to_writer`, `derive_argon2id_key`, `derive_key_from_passphrase_sync`, `derive_key_with_salt`, `derive_payload_key_v3`, `derive_payload_key`, `derive_stream_chunk_nonce`, `derive_tenant_master_salt`, `effective_entropy_threshold`, `encode`, `encrypt_chunk`, `encrypt_slice_to_envelope_with_key`, `finish`, `from_header_bytes`, `generate_base_nonce`, `generate_salt`, `get_data`, `header_bytes`, `header`, `header`, `into_envelope_bytes_with_key`, `is_encrypted`, `is_entropy_valid_for_entropy`, `is_envelope_encrypted`, `is_finished`, `is_finished`, `new`, `new`, `next_chunk_index`, `next_chunk_index`, `open_verified_regular_file`, `to_envelope_bytes_with_key`, `verify_vault_canary_v3`
+// These functions are ignored because they are not marked as `pub`: `inspection_slice`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `fmt`
+// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `decrypt_first_chunk_preview`, `effective_entropy_threshold`, `get_data`, `into_envelope_bytes_with_key`, `is_encrypted`, `is_entropy_valid_for_entropy`, `is_envelope_encrypted`, `to_envelope_bytes_with_key`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiPayload>>
 abstract class S3NomiPayload implements RustOpaqueInterface {

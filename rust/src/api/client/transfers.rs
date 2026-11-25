@@ -395,7 +395,7 @@ struct StreamingUploadInner {
     clean_key: String,
     is_sync: bool,
     upload_id: Option<String>,
-    encryptor: crate::api::payload::StreamEncryptorV3,
+    encryptor: crate::crypto_v3::StreamEncryptorV3,
     completed_parts: Vec<(i32, String)>,
     total_wire_bytes: u64,
     finished_or_aborted: bool,
@@ -428,8 +428,8 @@ struct StreamingDownloadInner {
     target_bucket: String,
     clean_key: String,
     etag: String,
-    layout: crate::api::payload::V3WireLayout,
-    decryptor: crate::api::payload::StreamDecryptorV3,
+    layout: crate::crypto_v3::V3WireLayout,
+    decryptor: crate::crypto_v3::StreamDecryptorV3,
     buffered_first_chunk: Option<Zeroizing<Vec<u8>>>,
     yielded_chunks: u32,
     hasher: blake3::Hasher,
@@ -510,6 +510,9 @@ impl S3nomiSession {
         aead_err: S3nomiError,
         already_prefixed: bool,
     ) -> S3nomiError {
+        let key_guard = Zeroizing::new(derived_key);
+        derived_key.zeroize();
+
         if aead_err.code == S3nomiErrorCode::AeadDecryptionFailed
             && !target_bucket.trim().is_empty()
         {
@@ -518,15 +521,12 @@ impl S3nomiSession {
                 http_client.get_object_optional(target_bucket, VAULT_CANARY_OBJECT_KEY, 65_536)
             {
                 if !canary_bytes.is_empty() {
-                    if let Err(canary_diag) =
-                        crate::api::payload::S3nomiPayload::verify_vault_canary_v3(
-                            &canary_bytes,
-                            derived_key,
-                            target_bucket,
-                            &effective_tenant,
-                        )
-                    {
-                        derived_key.zeroize();
+                    if let Err(canary_diag) = crate::crypto_v3::verify_vault_canary_v3(
+                        &canary_bytes,
+                        *key_guard,
+                        target_bucket,
+                        &effective_tenant,
+                    ) {
                         let msg = if already_prefixed {
                             format!("{canary_diag} ({aead_err})")
                         } else {
@@ -537,7 +537,6 @@ impl S3nomiSession {
                 }
             }
         }
-        derived_key.zeroize();
         if already_prefixed {
             aead_err
         } else {
@@ -673,9 +672,10 @@ impl S3nomiSession {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            use crate::api::payload::{
-                S3nomiPayload, StreamEncryptorV3, DEFAULT_STREAM_CHUNK_SHIFT,
-                ENVELOPE_OVERHEAD_LEN, MAX_STREAM_UPLOAD_BYTES, STREAM_CHUNK_PLAIN_LEN,
+            use crate::crypto_v3::{
+                seal_single_chunk_v3_in_place, StreamEncryptorV3, DEFAULT_STREAM_CHUNK_SHIFT,
+                ENVELOPE_OVERHEAD_LEN, MAX_STREAM_PARTS, MAX_STREAM_UPLOAD_BYTES,
+                STREAM_CHUNK_PLAIN_LEN,
             };
             use std::io::Read;
 
@@ -687,7 +687,7 @@ impl S3nomiSession {
 
             if file_len <= STREAM_CHUNK_PLAIN_LEN as u64 {
                 let cap = (file_len as usize).saturating_add(ENVELOPE_OVERHEAD_LEN);
-                let mut raw = Vec::with_capacity(cap);
+                let mut raw = Zeroizing::new(Vec::with_capacity(cap));
                 (&mut file)
                     .take((STREAM_CHUNK_PLAIN_LEN as u64) + 1)
                     .read_to_end(&mut raw)
@@ -695,8 +695,8 @@ impl S3nomiSession {
                         S3nomiError::internal(format!("Failed to read file {file_path}: {e}"))
                     })?;
                 if raw.len() <= STREAM_CHUNK_PLAIN_LEN {
-                    let payload = S3nomiPayload::new(raw);
-                    let encrypted_bytes = payload.into_envelope_bytes_with_key(*derived_key)?;
+                    seal_single_chunk_v3_in_place(&mut raw, *derived_key)?;
+                    let encrypted_bytes = bytes::Bytes::from(std::mem::take(&mut *raw));
                     return self.upload_payload_internal(
                         clean_key,
                         encrypted_bytes,
@@ -779,10 +779,9 @@ impl S3nomiSession {
                 let part_number = (encryptor.next_chunk_index() as i32)
                     .checked_add(1)
                     .ok_or_else(|| S3nomiError::internal("Multipart part number overflow"))?;
-                if part_number > crate::api::payload::MAX_STREAM_PARTS as i32 {
+                if part_number > MAX_STREAM_PARTS as i32 {
                     return Err(S3nomiError::object_too_large_for_buffer(format!(
-                        "File exceeds maximum S3 Multipart Upload limit of {} parts",
-                        crate::api::payload::MAX_STREAM_PARTS
+                        "File exceeds maximum S3 Multipart Upload limit of {MAX_STREAM_PARTS} parts"
                     )));
                 }
 
@@ -836,7 +835,7 @@ impl S3nomiSession {
         is_sync: bool,
         bucket: Option<String>,
     ) -> Result<StreamingUploadSession, S3nomiError> {
-        use crate::api::payload::{
+        use crate::crypto_v3::{
             StreamEncryptorV3, DEFAULT_STREAM_CHUNK_SHIFT, MAX_STREAM_UPLOAD_BYTES,
             STREAM_CHUNK_PLAIN_LEN,
         };
@@ -1057,7 +1056,7 @@ impl S3nomiSession {
         key: String,
         bucket: Option<String>,
     ) -> Result<StreamingDownloadSession, S3nomiError> {
-        use crate::api::payload::{
+        use crate::crypto_v3::{
             EnvelopeHeaderV3, StreamDecryptorV3, V3WireLayout, ENVELOPE_HEADER_LEN,
             STREAM_FRAME_WIRE_LEN,
         };
@@ -1268,24 +1267,33 @@ impl S3nomiSession {
         is_sync: bool,
         bucket: Option<String>,
     ) -> Result<ObjectMetadata, S3nomiError> {
-        let payload = crate::api::payload::S3nomiPayload::new(raw_bytes);
-        let clean_key = validate_and_normalize_object_key(&key)?;
-        reject_reserved_canary_key(&clean_key)?;
-        let encrypted_bytes = if clean_key.ends_with('/') {
-            let _ = self.read_inner().require_http_client()?;
-            bytes::Bytes::new()
-        } else {
-            {
-                let inner = self.read_inner();
-                if !inner.has_vault_key_configured() {
-                    return Err(S3nomiError::missing_vault_key(
-                        "Vault passphrase is required for zero-knowledge encryption/decryption",
-                    ));
+        let (clean_key, encrypted_bytes) = {
+            let mut raw = Zeroizing::new(raw_bytes);
+            let clean_key = validate_and_normalize_object_key(&key)?;
+            reject_reserved_canary_key(&clean_key)?;
+            let encrypted_bytes = if clean_key.ends_with('/') {
+                let _ = self.read_inner().require_http_client()?;
+                bytes::Bytes::new()
+            } else {
+                {
+                    let inner = self.read_inner();
+                    if !inner.has_vault_key_configured() {
+                        return Err(S3nomiError::missing_vault_key(
+                            "Vault passphrase is required for zero-knowledge encryption/decryption",
+                        ));
+                    }
+                    let _ = inner.require_http_client()?;
                 }
-                let _ = inner.require_http_client()?;
-            }
-            let derived_key = Zeroizing::new(self.derive_vault_key()?);
-            payload.into_envelope_bytes_with_key(*derived_key)?
+                let derived_key = Zeroizing::new(self.derive_vault_key()?);
+                if raw.len() <= crate::crypto_v3::STREAM_CHUNK_PLAIN_LEN {
+                    crate::crypto_v3::seal_single_chunk_v3_in_place(&mut raw, *derived_key)?;
+                    bytes::Bytes::from(std::mem::take(&mut *raw))
+                } else {
+                    let mut env = crate::crypto_v3::seal_v3_slice(&raw, *derived_key)?;
+                    bytes::Bytes::from(std::mem::take(&mut *env))
+                }
+            };
+            (clean_key, encrypted_bytes)
         };
         self.upload_payload_internal(clean_key, encrypted_bytes, is_sync, bucket)
     }
@@ -1804,7 +1812,7 @@ impl S3nomiSession {
         is_sync: bool,
         bucket: Option<String>,
     ) -> Result<ObjectMetadata, S3nomiError> {
-        use crate::api::payload::{
+        use crate::crypto_v3::{
             EnvelopeHeaderV3, V3WireLayout, ENVELOPE_HEADER_LEN, STREAM_FRAME_WIRE_LEN,
         };
 
@@ -2065,9 +2073,8 @@ impl S3nomiSession {
         key: String,
         bucket: Option<String>,
     ) -> Result<crate::api::payload::S3nomiPayload, S3nomiError> {
-        use crate::api::payload::{
-            ENVELOPE_HEADER_LEN, ENVELOPE_TAG_LEN, MAX_PAYLOAD_BUFFER_BYTES, STREAM_CHUNK_PLAIN_LEN,
-        };
+        use crate::api::payload::MAX_PAYLOAD_BUFFER_BYTES;
+        use crate::crypto_v3::{ENVELOPE_HEADER_LEN, ENVELOPE_TAG_LEN, STREAM_CHUNK_PLAIN_LEN};
 
         let trimmed_key = normalize_object_key(&key);
         if is_empty_or_slash_only_key(trimmed_key) {
@@ -2158,7 +2165,7 @@ impl S3nomiSession {
         key: String,
         bucket: Option<String>,
     ) -> Result<crate::api::payload::S3nomiPayload, S3nomiError> {
-        use crate::api::payload::{ENVELOPE_HEADER_LEN, STREAM_FRAME_WIRE_LEN};
+        use crate::crypto_v3::{ENVELOPE_HEADER_LEN, STREAM_FRAME_WIRE_LEN};
 
         let trimmed_key = normalize_object_key(&key);
         let (http_client, target_bucket) = {

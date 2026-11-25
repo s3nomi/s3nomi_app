@@ -1646,7 +1646,7 @@ impl S3HttpClient {
                         )));
                     }
                     let declared = resp.content_length();
-                    return match crate::api::payload::decrypt_v3_reader_to_writer(
+                    return match crate::crypto_v3::decrypt_v3_reader_to_writer(
                         resp,
                         part_file,
                         *key_guard,

@@ -2516,7 +2516,7 @@ fn test_request_timeout_does_not_trigger_slow_down_retry_on_fast_mode_upload() {
 
 #[test]
 fn test_v3_stream_truncation_retries_as_stream_interrupted_while_tampering_fails_fast() {
-    use crate::api::payload::{decrypt_v3_reader_to_writer, StreamEncryptorV3};
+    use crate::crypto_v3::{decrypt_v3_reader_to_writer, StreamEncryptorV3};
     use crate::errors::S3nomiErrorCode;
     use std::io::{Cursor, Read, Seek, SeekFrom, Write};
     use std::net::TcpListener;
