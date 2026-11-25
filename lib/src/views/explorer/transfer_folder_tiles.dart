@@ -1,8 +1,10 @@
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:cupertino_ui/cupertino_ui.dart' as cupertino;
 import 'package:material_ui/material_ui.dart';
+
 import '../../l10n/l10n.dart';
 import '../../models/folder_transfer_models.dart';
+import '../../utils/s3nomi_ffi_validators.dart';
 import '../../widgets/pulsing_progress_bar.dart';
 import '../../constants/widget_keys.dart';
 
@@ -24,10 +26,18 @@ class ScanningFolderTile extends StatelessWidget {
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final folderIcon = isCupertino
-        ? const Icon(cupertino.CupertinoIcons.folder_open, color: cupertino.CupertinoColors.systemYellow, size: 26)
+        ? const Icon(
+            cupertino.CupertinoIcons.folder_open,
+            color: cupertino.CupertinoColors.systemYellow,
+            size: 26,
+          )
         : (isFluent
-            ? const Icon(fluent.FluentIcons.folder_open, color: Colors.amber, size: 26)
-            : const Icon(Icons.folder_open, color: Colors.amber, size: 26));
+              ? const Icon(
+                  fluent.FluentIcons.folder_open,
+                  color: Colors.amber,
+                  size: 26,
+                )
+              : const Icon(Icons.folder_open, color: Colors.amber, size: 26));
 
     final Widget scanningSpinner = isCupertino
         ? cupertino.CupertinoActivityIndicator(
@@ -35,23 +45,25 @@ class ScanningFolderTile extends StatelessWidget {
             radius: 7,
           )
         : (isFluent
-            ? SizedBox(
-                width: 14,
-                height: 14,
-                child: fluent.ProgressRing(
-                  key: AppKeys.scanningProgress(folderName),
-                  strokeWidth: 2,
-                ),
-              )
-            : SizedBox(
-                width: 14,
-                height: 14,
-                child: CircularProgressIndicator(
-                  key: AppKeys.scanningProgress(folderName),
-                  strokeWidth: 2,
-                  valueColor: AlwaysStoppedAnimation<Color>(theme.colorScheme.primary),
-                ),
-              ));
+              ? SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: fluent.ProgressRing(
+                    key: AppKeys.scanningProgress(folderName),
+                    strokeWidth: 2,
+                  ),
+                )
+              : SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    key: AppKeys.scanningProgress(folderName),
+                    strokeWidth: 2,
+                    valueColor: AlwaysStoppedAnimation<Color>(
+                      theme.colorScheme.primary,
+                    ),
+                  ),
+                ));
 
     return Semantics(
       container: true,
@@ -61,7 +73,9 @@ class ScanningFolderTile extends StatelessWidget {
         margin: const EdgeInsets.symmetric(vertical: 4),
         elevation: isCupertino ? 0 : (isFluent ? 0 : 2),
         color: isCupertino
-            ? cupertino.CupertinoColors.systemBackground.resolveFrom(context).withAlpha(180)
+            ? cupertino.CupertinoColors.systemBackground
+                  .resolveFrom(context)
+                  .withAlpha(180)
             : theme.colorScheme.surfaceContainerHighest.withAlpha(180),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(10),
@@ -90,7 +104,9 @@ class ScanningFolderTile extends StatelessWidget {
                           style: TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 14,
-                            fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                            fontFamily: isCupertino
+                                ? '.SF Pro Text'
+                                : (isFluent ? 'Segoe UI' : null),
                           ),
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -99,7 +115,9 @@ class ScanningFolderTile extends StatelessWidget {
                           l10n.scanningDirectorySubtitle,
                           style: TextStyle(
                             fontSize: 11,
-                            fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                            fontFamily: isCupertino
+                                ? '.SF Pro Text'
+                                : (isFluent ? 'Segoe UI' : null),
                             color: theme.colorScheme.onSurfaceVariant,
                           ),
                         ),
@@ -107,7 +125,10 @@ class ScanningFolderTile extends StatelessWidget {
                     ),
                   ),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
                     decoration: BoxDecoration(
                       color: theme.colorScheme.primary.withAlpha(30),
                       borderRadius: BorderRadius.circular(12),
@@ -122,7 +143,9 @@ class ScanningFolderTile extends StatelessWidget {
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.bold,
-                            fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                            fontFamily: isCupertino
+                                ? '.SF Pro Text'
+                                : (isFluent ? 'Segoe UI' : null),
                             color: theme.colorScheme.primary,
                           ),
                         ),
@@ -137,7 +160,9 @@ class ScanningFolderTile extends StatelessWidget {
                 child: LinearProgressIndicator(
                   minHeight: 4,
                   backgroundColor: theme.colorScheme.surfaceContainerHighest,
-                  valueColor: AlwaysStoppedAnimation<Color>(theme.colorScheme.primary.withAlpha(150)),
+                  valueColor: AlwaysStoppedAnimation<Color>(
+                    theme.colorScheme.primary.withAlpha(150),
+                  ),
                 ),
               ),
             ],
@@ -149,8 +174,12 @@ class ScanningFolderTile extends StatelessWidget {
 }
 
 String _resolveTransferFolderDisplayName(String key, String currentPrefix) {
-  if (key.startsWith(currentPrefix) && key.length > currentPrefix.length) {
-    return key.substring(currentPrefix.length);
+  final cleanKey = s3NormalizeFolderPrefix(key);
+  final cleanPrefix = s3NormalizeFolderPrefix(currentPrefix);
+  if (cleanKey.isNotEmpty &&
+      cleanKey.startsWith(cleanPrefix) &&
+      cleanKey.length > cleanPrefix.length) {
+    return cleanKey.substring(cleanPrefix.length);
   }
   final segments = key.split('/').where((s) => s.isNotEmpty).toList();
   return segments.isNotEmpty ? '${segments.last}/' : key;
@@ -178,34 +207,70 @@ class UploadingFolderTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final displayName = _resolveTransferFolderDisplayName(item.key, currentPrefix);
+    final displayName = _resolveTransferFolderDisplayName(
+      item.key,
+      currentPrefix,
+    );
     final percent = (item.progress * 100).clamp(0, 100).toInt();
-    final isErrorStatus = item.isErrorStatus || item.status.startsWith('Error ');
+    final isErrorStatus =
+        item.isErrorStatus || item.status.startsWith('Error ');
     final statusText = (isErrorStatus || item.hasCustomStatus)
         ? item.status
         : (item.totalFiles > 0
-            ? l10n.filesConfirmedProgress(item.completedFiles, item.totalFiles, percent)
-            : (item.status == 'Synchronizing with Autonomi...'
-                ? l10n.synchronizingWithAutonomiStatus
-                : item.status));
+              ? l10n.filesConfirmedProgress(
+                  item.completedFiles,
+                  item.totalFiles,
+                  percent,
+                )
+              : (item.status == 'Synchronizing with Autonomi...'
+                    ? l10n.synchronizingWithAutonomiStatus
+                    : item.status));
 
     final folderZipIcon = isCupertino
-        ? const Icon(cupertino.CupertinoIcons.folder_badge_plus, color: cupertino.CupertinoColors.systemYellow, size: 28)
+        ? const Icon(
+            cupertino.CupertinoIcons.folder_badge_plus,
+            color: cupertino.CupertinoColors.systemYellow,
+            size: 28,
+          )
         : (isFluent
-            ? const Icon(fluent.FluentIcons.folder, color: Colors.amber, size: 28)
-            : const Icon(Icons.folder_zip_outlined, color: Colors.amber, size: 28));
+              ? const Icon(
+                  fluent.FluentIcons.folder,
+                  color: Colors.amber,
+                  size: 28,
+                )
+              : const Icon(
+                  Icons.folder_zip_outlined,
+                  color: Colors.amber,
+                  size: 28,
+                ));
 
     final chevronIcon = isCupertino
-        ? const Icon(cupertino.CupertinoIcons.chevron_right, size: 14, color: cupertino.CupertinoColors.systemGrey)
+        ? const Icon(
+            cupertino.CupertinoIcons.chevron_right,
+            size: 14,
+            color: cupertino.CupertinoColors.systemGrey,
+          )
         : (isFluent
-            ? const Icon(fluent.FluentIcons.chevron_right, size: 12, color: Colors.grey)
-            : const Icon(Icons.chevron_right, size: 16, color: Colors.grey));
+              ? const Icon(
+                  fluent.FluentIcons.chevron_right,
+                  size: 12,
+                  color: Colors.grey,
+                )
+              : const Icon(Icons.chevron_right, size: 16, color: Colors.grey));
 
     final spinner = isCupertino
         ? const cupertino.CupertinoActivityIndicator(radius: 6)
         : (isFluent
-            ? const SizedBox(width: 12, height: 12, child: fluent.ProgressRing(strokeWidth: 2))
-            : const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2)));
+              ? const SizedBox(
+                  width: 12,
+                  height: 12,
+                  child: fluent.ProgressRing(strokeWidth: 2),
+                )
+              : const SizedBox(
+                  width: 12,
+                  height: 12,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ));
 
     return Semantics(
       container: true,
@@ -245,7 +310,9 @@ class UploadingFolderTile extends StatelessWidget {
                                 style: TextStyle(
                                   fontWeight: FontWeight.bold,
                                   fontSize: 15,
-                                  fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                                  fontFamily: isCupertino
+                                      ? '.SF Pro Text'
+                                      : (isFluent ? 'Segoe UI' : null),
                                 ),
                               ),
                             ),
@@ -259,11 +326,14 @@ class UploadingFolderTile extends StatelessWidget {
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
-                            fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                            fontFamily: isCupertino
+                                ? '.SF Pro Text'
+                                : (isFluent ? 'Segoe UI' : null),
                             color: Theme.of(context).colorScheme.primary,
                           ),
                         ),
-                        if (item.latestDatamap != null && item.latestDatamap!.isNotEmpty)
+                        if (item.latestDatamap != null &&
+                            item.latestDatamap!.isNotEmpty)
                           Padding(
                             padding: const EdgeInsets.only(top: 2.0),
                             child: Text(
@@ -275,19 +345,26 @@ class UploadingFolderTile extends StatelessWidget {
                               style: TextStyle(
                                 fontSize: 11,
                                 fontFamily: 'monospace',
-                                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurfaceVariant,
                               ),
                             ),
                           ),
-                        if (item.currentFileName != null && item.currentFileName!.isNotEmpty)
+                        if (item.currentFileName != null &&
+                            item.currentFileName!.isNotEmpty)
                           Padding(
                             padding: const EdgeInsets.only(top: 2.0),
                             child: Text(
                               l10n.uploadingFileLabel(item.currentFileName!),
                               style: TextStyle(
                                 fontSize: 11,
-                                fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
-                                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                fontFamily: isCupertino
+                                    ? '.SF Pro Text'
+                                    : (isFluent ? 'Segoe UI' : null),
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurfaceVariant,
                               ),
                             ),
                           ),
@@ -295,9 +372,13 @@ class UploadingFolderTile extends StatelessWidget {
                     ),
                   ),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
                     decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.primary.withAlpha(40),
+                      color: Theme.of(context).colorScheme.primary
+                          .withAlpha(40),
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Row(
@@ -310,7 +391,9 @@ class UploadingFolderTile extends StatelessWidget {
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.bold,
-                            fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                            fontFamily: isCupertino
+                                ? '.SF Pro Text'
+                                : (isFluent ? 'Segoe UI' : null),
                             color: Theme.of(context).colorScheme.primary,
                           ),
                         ),
@@ -322,7 +405,8 @@ class UploadingFolderTile extends StatelessWidget {
               const SizedBox(height: 10),
               PulsingProgressBar(
                 key: AppKeys.pulsingBar(item.key),
-                indicatorKey: indicatorKey ?? AppKeys.folderSyncUploadProgress(item.key),
+                indicatorKey:
+                    indicatorKey ?? AppKeys.folderSyncUploadProgress(item.key),
                 value: item.progress,
               ),
             ],
@@ -356,41 +440,65 @@ class DownloadingFolderTile extends StatelessWidget {
     final isDark = isCupertino
         ? cupertino.CupertinoTheme.of(context).brightness == Brightness.dark
         : (isFluent
-            ? fluent.FluentTheme.maybeOf(context)?.brightness == Brightness.dark
-            : Theme.of(context).brightness == Brightness.dark);
+              ? fluent.FluentTheme.maybeOf(context)?.brightness ==
+                    Brightness.dark
+              : Theme.of(context).brightness == Brightness.dark);
     final tealFg = isDark ? Colors.tealAccent.shade200 : Colors.teal.shade800;
-    final displayName = _resolveTransferFolderDisplayName(item.key, currentPrefix);
+    final displayName = _resolveTransferFolderDisplayName(
+      item.key,
+      currentPrefix,
+    );
     final percent = (item.progress * 100).clamp(0, 100).toInt();
     final statusText = item.totalFiles > 0 && item.progress < 1.0
-        ? l10n.filesDownloadedProgress(item.completedFiles, item.totalFiles, percent)
+        ? l10n.filesDownloadedProgress(
+            item.completedFiles,
+            item.totalFiles,
+            percent,
+          )
         : (item.status == 'Downloaded empty folder (100%)'
-            ? l10n.downloadedEmptyFolderStatus
-            : item.status);
+              ? l10n.downloadedEmptyFolderStatus
+              : item.status);
 
     final downloadIcon = isCupertino
-        ? const Icon(cupertino.CupertinoIcons.cloud_download, color: cupertino.CupertinoColors.systemTeal, size: 28)
+        ? const Icon(
+            cupertino.CupertinoIcons.cloud_download,
+            color: cupertino.CupertinoColors.systemTeal,
+            size: 28,
+          )
         : (isFluent
-            ? Icon(fluent.FluentIcons.download, color: tealFg, size: 28)
-            : Icon(Icons.downloading, color: tealFg, size: 28));
+              ? Icon(fluent.FluentIcons.download, color: tealFg, size: 28)
+              : Icon(Icons.downloading, color: tealFg, size: 28));
 
     final spinner = isCupertino
         ? const cupertino.CupertinoActivityIndicator(radius: 6)
         : (isFluent
-            ? const SizedBox(width: 12, height: 12, child: fluent.ProgressRing(strokeWidth: 2))
-            : SizedBox(
-                width: 12,
-                height: 12,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  valueColor: AlwaysStoppedAnimation<Color>(tealFg),
-                ),
-              ));
+              ? const SizedBox(
+                  width: 12,
+                  height: 12,
+                  child: fluent.ProgressRing(strokeWidth: 2),
+                )
+              : SizedBox(
+                  width: 12,
+                  height: 12,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    valueColor: AlwaysStoppedAnimation<Color>(tealFg),
+                  ),
+                ));
 
     final checkIcon = isCupertino
-        ? const Icon(cupertino.CupertinoIcons.check_mark_circled_solid, size: 14, color: cupertino.CupertinoColors.systemTeal)
+        ? const Icon(
+            cupertino.CupertinoIcons.check_mark_circled_solid,
+            size: 14,
+            color: cupertino.CupertinoColors.systemTeal,
+          )
         : (isFluent
-            ? Icon(fluent.FluentIcons.completed_solid, size: 14, color: tealFg)
-            : Icon(Icons.check_circle, size: 14, color: tealFg));
+              ? Icon(
+                  fluent.FluentIcons.completed_solid,
+                  size: 14,
+                  color: tealFg,
+                )
+              : Icon(Icons.check_circle, size: 14, color: tealFg));
 
     return Semantics(
       container: true,
@@ -409,9 +517,7 @@ class DownloadingFolderTile extends StatelessWidget {
           decoration: BoxDecoration(
             color: Colors.teal.withAlpha(25),
             borderRadius: BorderRadius.circular(8),
-            border: Border.all(
-              color: Colors.teal.withAlpha(80),
-            ),
+            border: Border.all(color: Colors.teal.withAlpha(80)),
           ),
           margin: const EdgeInsets.symmetric(vertical: 4),
           child: Column(
@@ -434,7 +540,9 @@ class DownloadingFolderTile extends StatelessWidget {
                                 style: TextStyle(
                                   fontWeight: FontWeight.bold,
                                   fontSize: 15,
-                                  fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                                  fontFamily: isCupertino
+                                      ? '.SF Pro Text'
+                                      : (isFluent ? 'Segoe UI' : null),
                                 ),
                               ),
                             ),
@@ -445,8 +553,12 @@ class DownloadingFolderTile extends StatelessWidget {
                                   '→ ${item.destinationPath}',
                                   style: TextStyle(
                                     fontSize: 11,
-                                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                                    fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant,
+                                    fontFamily: isCupertino
+                                        ? '.SF Pro Text'
+                                        : (isFluent ? 'Segoe UI' : null),
                                   ),
                                   overflow: TextOverflow.ellipsis,
                                 ),
@@ -461,18 +573,25 @@ class DownloadingFolderTile extends StatelessWidget {
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
                             color: tealFg,
-                            fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                            fontFamily: isCupertino
+                                ? '.SF Pro Text'
+                                : (isFluent ? 'Segoe UI' : null),
                           ),
                         ),
-                        if (item.currentFileName != null && item.currentFileName!.isNotEmpty)
+                        if (item.currentFileName != null &&
+                            item.currentFileName!.isNotEmpty)
                           Padding(
                             padding: const EdgeInsets.only(top: 2.0),
                             child: Text(
                               l10n.downloadingFileLabel(item.currentFileName!),
                               style: TextStyle(
                                 fontSize: 11,
-                                fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
-                                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                fontFamily: isCupertino
+                                    ? '.SF Pro Text'
+                                    : (isFluent ? 'Segoe UI' : null),
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurfaceVariant,
                               ),
                             ),
                           ),
@@ -480,7 +599,10 @@ class DownloadingFolderTile extends StatelessWidget {
                     ),
                   ),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
                     decoration: BoxDecoration(
                       color: Colors.teal.withAlpha(40),
                       borderRadius: BorderRadius.circular(12),
@@ -501,7 +623,9 @@ class DownloadingFolderTile extends StatelessWidget {
                             fontSize: 11,
                             fontWeight: FontWeight.bold,
                             color: tealFg,
-                            fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                            fontFamily: isCupertino
+                                ? '.SF Pro Text'
+                                : (isFluent ? 'Segoe UI' : null),
                           ),
                         ),
                       ],
@@ -549,33 +673,45 @@ class DeletingFolderTile extends StatelessWidget {
     final isDark = isCupertino
         ? cupertino.CupertinoTheme.of(context).brightness == Brightness.dark
         : (isFluent
-            ? fluent.FluentTheme.maybeOf(context)?.brightness == Brightness.dark
-            : Theme.of(context).brightness == Brightness.dark);
+              ? fluent.FluentTheme.maybeOf(context)?.brightness ==
+                    Brightness.dark
+              : Theme.of(context).brightness == Brightness.dark);
     final redFg = isDark ? Colors.redAccent.shade100 : Colors.red.shade800;
-    final displayName = _resolveTransferFolderDisplayName(item.key, currentPrefix);
+    final displayName = _resolveTransferFolderDisplayName(
+      item.key,
+      currentPrefix,
+    );
     final percent = (item.progress * 100).clamp(0, 100).toInt();
     final statusText = item.totalFiles > 0
         ? l10n.itemsDeletedProgress(item.deletedFiles, item.totalFiles, percent)
         : item.status;
 
     final deleteIcon = isCupertino
-        ? const Icon(cupertino.CupertinoIcons.trash, color: cupertino.CupertinoColors.systemRed, size: 28)
+        ? const Icon(
+            cupertino.CupertinoIcons.trash,
+            color: cupertino.CupertinoColors.systemRed,
+            size: 28,
+          )
         : (isFluent
-            ? Icon(fluent.FluentIcons.delete, color: redFg, size: 28)
-            : Icon(Icons.delete_sweep_outlined, color: redFg, size: 28));
+              ? Icon(fluent.FluentIcons.delete, color: redFg, size: 28)
+              : Icon(Icons.delete_sweep_outlined, color: redFg, size: 28));
 
     final spinner = isCupertino
         ? const cupertino.CupertinoActivityIndicator(radius: 6)
         : (isFluent
-            ? const SizedBox(width: 12, height: 12, child: fluent.ProgressRing(strokeWidth: 2))
-            : SizedBox(
-                width: 12,
-                height: 12,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  valueColor: AlwaysStoppedAnimation<Color>(redFg),
-                ),
-              ));
+              ? const SizedBox(
+                  width: 12,
+                  height: 12,
+                  child: fluent.ProgressRing(strokeWidth: 2),
+                )
+              : SizedBox(
+                  width: 12,
+                  height: 12,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    valueColor: AlwaysStoppedAnimation<Color>(redFg),
+                  ),
+                ));
 
     return Semantics(
       container: true,
@@ -586,9 +722,7 @@ class DeletingFolderTile extends StatelessWidget {
         decoration: BoxDecoration(
           color: Colors.red.withAlpha(25),
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-            color: Colors.red.withAlpha(80),
-          ),
+          border: Border.all(color: Colors.red.withAlpha(80)),
         ),
         margin: const EdgeInsets.symmetric(vertical: 4),
         child: Column(
@@ -608,7 +742,9 @@ class DeletingFolderTile extends StatelessWidget {
                         style: TextStyle(
                           fontWeight: FontWeight.bold,
                           fontSize: 15,
-                          fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                          fontFamily: isCupertino
+                              ? '.SF Pro Text'
+                              : (isFluent ? 'Segoe UI' : null),
                         ),
                       ),
                       const SizedBox(height: 2),
@@ -618,18 +754,25 @@ class DeletingFolderTile extends StatelessWidget {
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
                           color: redFg,
-                          fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                          fontFamily: isCupertino
+                              ? '.SF Pro Text'
+                              : (isFluent ? 'Segoe UI' : null),
                         ),
                       ),
-                      if (item.currentFileName != null && item.currentFileName!.isNotEmpty)
+                      if (item.currentFileName != null &&
+                          item.currentFileName!.isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.only(top: 2.0),
                           child: Text(
                             l10n.deletingFileLabel(item.currentFileName!),
                             style: TextStyle(
                               fontSize: 11,
-                              fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
-                              color: Theme.of(context).colorScheme.onSurfaceVariant,
+                              fontFamily: isCupertino
+                                  ? '.SF Pro Text'
+                                  : (isFluent ? 'Segoe UI' : null),
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant,
                             ),
                           ),
                         ),
@@ -637,7 +780,10 @@ class DeletingFolderTile extends StatelessWidget {
                   ),
                 ),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
                   decoration: BoxDecoration(
                     color: Colors.red.withAlpha(40),
                     borderRadius: BorderRadius.circular(12),
@@ -653,7 +799,9 @@ class DeletingFolderTile extends StatelessWidget {
                           fontSize: 11,
                           fontWeight: FontWeight.bold,
                           color: redFg,
-                          fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                          fontFamily: isCupertino
+                              ? '.SF Pro Text'
+                              : (isFluent ? 'Segoe UI' : null),
                         ),
                       ),
                     ],

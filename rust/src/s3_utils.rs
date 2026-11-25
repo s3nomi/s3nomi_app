@@ -22,6 +22,16 @@ pub fn is_vault_canary_key(key: &str) -> bool {
     normalize_object_key(key) == VAULT_CANARY_OBJECT_KEY
 }
 
+/// Rejects direct user upload, download, or deletion of the reserved `.s3nomi-vault-canary.v3` sentinel.
+pub fn reject_reserved_canary_key(key: &str) -> Result<(), S3nomiError> {
+    if is_vault_canary_key(key) {
+        return Err(S3nomiError::invalid_object_key(format!(
+            "Object key '{VAULT_CANARY_OBJECT_KEY}' is reserved for S3nomi vault key verification"
+        )));
+    }
+    Ok(())
+}
+
 /// Encodes arbitrary bytes as a lowercase hexadecimal string.
 pub fn hex_encode(bytes: impl AsRef<[u8]>) -> String {
     hex::encode(bytes.as_ref())
@@ -60,15 +70,20 @@ pub fn normalize_bucket_name(name: &str) -> &str {
     name.trim().trim_matches('/')
 }
 
-/// Normalizes an S3 object key by stripping leading `'/'` characters while preserving
-/// valid leading and trailing spaces in S3 object keys.
-pub fn normalize_object_key(key: &str) -> &str {
-    key.trim_start_matches('/')
+#[inline]
+fn is_ws_or_bom(c: char) -> bool {
+    c.is_whitespace() || c == '\u{FEFF}'
 }
 
-/// Returns `true` if `key` is empty or consists solely of whitespace and `'/'` characters.
+/// Normalizes an S3 object key by stripping leading `'/'` (and leading UTF-8 BOM `U+FEFF`)
+/// characters while preserving valid leading and trailing spaces in S3 object keys.
+pub fn normalize_object_key(key: &str) -> &str {
+    key.trim_start_matches(['/', '\u{FEFF}'])
+}
+
+/// Returns `true` if `key` is empty or consists solely of whitespace, `U+FEFF`, and `'/'` characters.
 pub fn is_empty_or_slash_only_key(key: &str) -> bool {
-    key.trim_matches(|c: char| c.is_whitespace() || c == '/')
+    key.trim_matches(|c: char| is_ws_or_bom(c) || c == '/')
         .is_empty()
 }
 
@@ -104,7 +119,7 @@ pub fn normalize_etag(etag: &str) -> String {
 /// device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`, `LPT1`..`LPT9`, and superscript
 /// variants `COM¹`/`COM²`/`COM³`/`LPT¹`/`LPT²`/`LPT³`).
 pub fn is_windows_reserved_device_stem(stem: &str) -> bool {
-    let trimmed = stem.trim();
+    let trimmed = stem.trim_matches(is_ws_or_bom);
     if trimmed.is_empty() {
         return false;
     }
@@ -146,23 +161,29 @@ pub fn is_windows_reserved_device_stem(stem: &str) -> bool {
 /// Windows/NTFS/FAT32/exFAT filesystems (replacing `< > : " / \ | ? *` and control
 /// characters, stripping trailing dots/spaces, and prefixing `_` onto Windows DOS device names).
 pub fn sanitize_local_path_segment(segment: &str, fallback: &str) -> String {
-    let trimmed = segment.trim();
+    let eff_fallback = fallback.trim_start_matches('\u{FEFF}');
+    let trimmed = segment.trim_matches(is_ws_or_bom);
     if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
-        return fallback.to_string();
+        return eff_fallback.to_string();
     }
     let replaced: String = trimmed
         .chars()
         .map(|c| {
-            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+            if c.is_control()
+                || c == '\u{FEFF}'
+                || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+            {
                 '_'
             } else {
                 c
             }
         })
         .collect();
-    let cleaned = replaced.trim_end_matches(['.', ' ']).trim_start();
+    let cleaned = replaced
+        .trim_end_matches(['.', ' '])
+        .trim_start_matches(is_ws_or_bom);
     if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
-        return fallback.to_string();
+        return eff_fallback.to_string();
     }
     let stem = cleaned.split('.').next().unwrap_or("");
     if is_windows_reserved_device_stem(stem) {
@@ -209,6 +230,23 @@ pub fn sanitize_download_filename(key: &str) -> String {
         .next()
         .unwrap_or("");
     sanitize_local_path_segment(leaf, "downloaded_object")
+}
+
+/// Sanitizes a suggested local download filename or host path (`/` or `\`) for native
+/// mobile/browser export bridges (`AndroidSafBridge`, `AppleStorageBridge`, `platform_io_web`),
+/// stripping `.` and `..` segments, neutralizing Win32/POSIX hazardous characters and DOS
+/// device stems, and returning `fallback` (defaulting to `"download.bin"`) when empty.
+pub fn sanitize_bridge_download_filename(path_or_name: &str, fallback: &str) -> String {
+    let eff_fallback = if fallback.trim_matches(is_ws_or_bom).is_empty() {
+        "download.bin"
+    } else {
+        fallback.trim_start_matches('\u{FEFF}')
+    };
+    let leaf = path_or_name
+        .split(['/', '\\'])
+        .rfind(|s| !s.is_empty() && *s != "." && *s != "..")
+        .unwrap_or("");
+    sanitize_local_path_segment(leaf, eff_fallback)
 }
 
 /// Builds the canonical S3 object request path `/{bucket}/{key}` with RFC 3986 encoding.
@@ -342,7 +380,7 @@ pub fn validate_object_key(key: &str) -> Result<(), S3nomiError> {
             "Object key cannot contain null bytes",
         ));
     }
-    if key.chars().any(|c| c.is_ascii_control()) {
+    if key.chars().any(|c| c.is_ascii_control() || c == '\u{FEFF}') {
         return Err(S3nomiError::invalid_object_key(
             "Object key cannot contain control characters",
         ));
@@ -381,6 +419,19 @@ pub fn validate_and_normalize_object_key(key: &str) -> Result<String, S3nomiErro
     Ok(normalize_object_key(key).to_string())
 }
 
+/// Validates and normalizes an S3 file object key for payload upload, rejecting folder-marker
+/// trailing `'/'` keys and the reserved `.s3nomi-vault-canary.v3` sentinel (`29.43`, `30.8`).
+pub fn validate_upload_file_key(key: &str) -> Result<String, S3nomiError> {
+    let clean = validate_and_normalize_object_key(key)?;
+    if clean.ends_with('/') {
+        return Err(S3nomiError::invalid_object_key(
+            "Object key cannot end with \"/\" when uploading a file payload",
+        ));
+    }
+    reject_reserved_canary_key(&clean)?;
+    Ok(clean)
+}
+
 /// Normalizes `folder_path` to a trailing-slash folder marker key and validates it.
 pub fn validate_and_normalize_folder_key(folder_path: &str) -> Result<String, S3nomiError> {
     let clean = normalize_folder_prefix(folder_path)
@@ -392,9 +443,10 @@ pub fn validate_and_normalize_folder_key(folder_path: &str) -> Result<String, S3
 /// Returns `true` if and only if `data_map` is a committed `autonomi://` DataMap URI
 /// (excluding empty strings, `"spooled"`, and legacy synthetic prefixes).
 pub fn is_committed_datamap(data_map: &str) -> bool {
-    let trimmed = data_map.trim();
+    let trimmed = data_map.trim_matches(is_ws_or_bom);
     !trimmed.is_empty()
         && trimmed != SPOOLED_DATAMAP
+        && !trimmed.contains('\u{FEFF}')
         && trimmed.starts_with(AUTONOMI_URI_PREFIX)
         && trimmed.len() > AUTONOMI_URI_PREFIX.len()
         && !trimmed.starts_with("autonomi://datamap/")
@@ -566,6 +618,30 @@ mod tests {
             sanitize_download_relative_path("logs:2026/NUL.txt", "linux"),
             "logs:2026/NUL.txt"
         );
+
+        assert_eq!(
+            sanitize_bridge_download_filename(
+                r"C:\Users\Alice\Downloads\report.pdf",
+                "download.bin"
+            ),
+            "report.pdf"
+        );
+        assert_eq!(
+            sanitize_bridge_download_filename(r"sub\NUL.txt", "download.bin"),
+            "_NUL.txt"
+        );
+        assert_eq!(
+            sanitize_bridge_download_filename("secret_parent/   ", "download.bin"),
+            "download.bin"
+        );
+        for empty_like in ["", "///", r"\\", ".", "..", "..."] {
+            assert_eq!(
+                sanitize_bridge_download_filename(empty_like, "download.bin"),
+                "download.bin"
+            );
+        }
+        assert_eq!(sanitize_local_path_segment("unnamed.", "folder"), "unnamed");
+        assert_eq!(sanitize_local_path_segment("...", "folder"), "folder");
     }
 
     #[test]
@@ -685,5 +761,31 @@ mod tests {
         assert!(is_vault_canary_key("///.s3nomi-vault-canary.v3"));
         assert!(!is_vault_canary_key("nested/.s3nomi-vault-canary.v3"));
         assert!(!is_vault_canary_key("doc.bin"));
+
+        // 30.8: validate_upload_file_key positive & negative invariants
+        assert_eq!(
+            validate_upload_file_key("///vault/docs/report.pdf"),
+            Ok("vault/docs/report.pdf".to_string())
+        );
+        assert_eq!(
+            validate_upload_file_key("  spaced file.bin "),
+            Ok("  spaced file.bin ".to_string())
+        );
+        assert_eq!(
+            validate_upload_file_key("nested/.s3nomi-vault-canary.v3"),
+            Ok("nested/.s3nomi-vault-canary.v3".to_string())
+        );
+        for bad in [
+            "",
+            "///",
+            "vault/bin/",
+            ".s3nomi-vault-canary.v3",
+            "///.s3nomi-vault-canary.v3",
+            "vault/../escape.bin",
+            "bad\0null.bin",
+        ] {
+            let err = validate_upload_file_key(bad).expect_err(bad);
+            assert_eq!(err.code, crate::errors::S3nomiErrorCode::InvalidObjectKey);
+        }
     }
 }

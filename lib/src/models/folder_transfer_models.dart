@@ -1,27 +1,18 @@
 import 'dart:async';
+
 import 'package:flutter/foundation.dart';
+
 import '../rust/api/client.dart';
 import '../utils/debug_rust_lib_override.dart';
+import '../utils/s3nomi_ffi_validators.dart';
 
 /// Returns `true` when two S3 folder prefixes are identical or have an
 /// ancestor/descendant relationship (e.g. `'project/'` and `'project/sub/'`),
 /// while returning `false` for sibling prefixes that merely share a text
 /// prefix (e.g. `'project/'` and `'project_v2/'`).
 bool doTransferPrefixesOverlap(String prefixA, String prefixB) {
-  String normalizePrefix(String p) {
-    var clean = p;
-    while (clean.startsWith('/')) {
-      clean = clean.substring(1);
-    }
-    if (clean.isEmpty) return '';
-    if (!clean.endsWith('/')) {
-      clean = '$clean/';
-    }
-    return clean;
-  }
-
-  final cleanA = normalizePrefix(prefixA);
-  final cleanB = normalizePrefix(prefixB);
+  final cleanA = s3NormalizeFolderPrefix(prefixA);
+  final cleanB = s3NormalizeFolderPrefix(prefixB);
   if (cleanA.isEmpty || cleanB.isEmpty) return false;
   return cleanA.startsWith(cleanB) || cleanB.startsWith(cleanA);
 }
@@ -33,14 +24,8 @@ bool doesKeyFallUnderPrefix(String key, String folderPrefix) {
   while (cleanKey.startsWith('/')) {
     cleanKey = cleanKey.substring(1);
   }
-  var cleanPrefix = folderPrefix;
-  while (cleanPrefix.startsWith('/')) {
-    cleanPrefix = cleanPrefix.substring(1);
-  }
+  final cleanPrefix = s3NormalizeFolderPrefix(folderPrefix);
   if (cleanKey.isEmpty || cleanPrefix.isEmpty) return false;
-  if (!cleanPrefix.endsWith('/')) {
-    cleanPrefix = '$cleanPrefix/';
-  }
   return cleanKey == cleanPrefix || cleanKey.startsWith(cleanPrefix);
 }
 
@@ -145,7 +130,8 @@ typedef DirectoryUploadPoolRunner = Future<bool> Function({
     Map<dynamic, dynamic> msg,
     void Function() shutdownAll,
     bool Function() decrementAndCheckDone,
-  ) onMessage,
+  )
+  onMessage,
 });
 
 class DirectoryScanArgs {

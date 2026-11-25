@@ -14,6 +14,7 @@ import '../utils/android_saf_bridge.dart';
 import '../utils/apple_storage_bridge.dart';
 import '../utils/platform_io.dart';
 import '../utils/s3nomi_error_formatter.dart';
+import '../utils/s3nomi_ffi_validators.dart';
 import '../constants/widget_keys.dart';
 
 class UploadDialog extends StatefulWidget {
@@ -67,10 +68,9 @@ class _UploadDialogState extends State<UploadDialog> {
     super.initState();
     _previousFocusNode =
         widget.returnFocusNode ?? FocusManager.instance.primaryFocus;
-    final defaultKey = widget.prefix.isNotEmpty
-        ? (widget.prefix.endsWith('/')
-              ? '${widget.prefix}confidential_document.txt'
-              : '${widget.prefix}/confidential_document.txt')
+    final cleanPrefix = s3NormalizeFolderPrefix(widget.prefix);
+    final defaultKey = cleanPrefix.isNotEmpty
+        ? '${cleanPrefix}confidential_document.txt'
         : 'confidential_document.txt';
     _keyCtrl = TextEditingController(text: defaultKey);
     _recomputePayload();
@@ -164,11 +164,8 @@ class _UploadDialogState extends State<UploadDialog> {
     required String displayPathOrName,
   }) {
     final l10n = context.l10n;
-    final fullKey = widget.prefix.isNotEmpty
-        ? (widget.prefix.endsWith('/')
-              ? '${widget.prefix}$fileName'
-              : '${widget.prefix}/$fileName')
-        : fileName;
+    final cleanPrefix = s3NormalizeFolderPrefix(widget.prefix);
+    final fullKey = cleanPrefix.isNotEmpty ? '$cleanPrefix$fileName' : fileName;
     final len = payload.len().toInt();
     final entropy = payload.computeEntropy();
     final valid = payload.isEntropyValid();
@@ -722,24 +719,9 @@ class _UploadDialogState extends State<UploadDialog> {
       return;
     }
 
-    final rawKey = _keyCtrl.text;
-    final key = rawKey.replaceFirst(RegExp(r'^/+'), '');
+    final String key;
     try {
-      validateObjectKey(key: rawKey);
-      validateObjectKey(key: key);
-      if (key.endsWith('/')) {
-        throw const S3nomiError(
-          code: S3nomiErrorCode.invalidObjectKey,
-          message:
-              'Object key cannot end with "/" when uploading a file payload',
-        );
-      }
-      if (key == '.s3nomi-vault-canary.v3') {
-        throw const S3nomiError(
-          code: S3nomiErrorCode.invalidObjectKey,
-          message: "Reserved system key '.s3nomi-vault-canary.v3' cannot be modified directly",
-        );
-      }
+      key = s3ValidateUploadFileKey(_keyCtrl.text);
     } catch (e) {
       final cleanErr = S3nomiErrorFormatter.format(e, l10n);
       final messenger = ScaffoldMessenger.of(context);

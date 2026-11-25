@@ -10168,24 +10168,24 @@ fn test_commit_part_file_without_hard_link_for_fuse_and_vfat_mounts() {
     ));
     std::fs::create_dir_all(&sandbox).unwrap();
 
-    assert!(S3nomiSession::is_hard_link_unsupported_error(
+    assert!(crate::fs_security::is_hard_link_unsupported_error(
         &std::io::Error::from(std::io::ErrorKind::Unsupported)
     ));
-    assert!(S3nomiSession::is_hard_link_unsupported_error(
+    assert!(crate::fs_security::is_hard_link_unsupported_error(
         &std::io::Error::from(std::io::ErrorKind::PermissionDenied)
     ));
     #[cfg(unix)]
     {
-        assert!(S3nomiSession::is_hard_link_unsupported_error(
+        assert!(crate::fs_security::is_hard_link_unsupported_error(
             &std::io::Error::from_raw_os_error(libc::EPERM)
         ));
-        assert!(S3nomiSession::is_hard_link_unsupported_error(
+        assert!(crate::fs_security::is_hard_link_unsupported_error(
             &std::io::Error::from_raw_os_error(libc::EOPNOTSUPP)
         ));
-        assert!(S3nomiSession::is_hard_link_unsupported_error(
+        assert!(crate::fs_security::is_hard_link_unsupported_error(
             &std::io::Error::from_raw_os_error(libc::ENOSYS)
         ));
-        assert!(!S3nomiSession::is_hard_link_unsupported_error(
+        assert!(!crate::fs_security::is_hard_link_unsupported_error(
             &std::io::Error::from_raw_os_error(libc::ENOSPC)
         ));
     }
@@ -10195,7 +10195,7 @@ fn test_commit_part_file_without_hard_link_for_fuse_and_vfat_mounts() {
     let payload1 = b"decrypted-zero-knowledge-content-1";
     std::fs::write(&part1, payload1).unwrap();
 
-    S3nomiSession::commit_part_file_without_hard_link(&part1, &dest1, &dest1, false)
+    crate::fs_security::commit_part_file_without_hard_link(&part1, &dest1, &dest1, false)
         .expect("commit_part_file_without_hard_link must succeed when target does not exist");
     assert!(!part1.exists(), "part file must be removed/moved on commit");
     assert_eq!(std::fs::read(&dest1).unwrap(), payload1);
@@ -10203,7 +10203,7 @@ fn test_commit_part_file_without_hard_link_for_fuse_and_vfat_mounts() {
     let part1_dup = sandbox.join(".dl1_dup.s3nomi.part");
     std::fs::write(&part1_dup, b"new-payload-must-not-clobber").unwrap();
     let err_keep =
-        S3nomiSession::commit_part_file_without_hard_link(&part1_dup, &dest1, &dest1, false)
+        crate::fs_security::commit_part_file_without_hard_link(&part1_dup, &dest1, &dest1, false)
             .expect_err("must refuse to clobber existing target");
     assert!(err_keep.starts_with("Refusing to overwrite existing file:"));
     assert!(
@@ -10213,7 +10213,7 @@ fn test_commit_part_file_without_hard_link_for_fuse_and_vfat_mounts() {
     assert_eq!(std::fs::read(&dest1).unwrap(), payload1);
 
     let err_rm =
-        S3nomiSession::commit_part_file_without_hard_link(&part1_dup, &dest1, &dest1, true)
+        crate::fs_security::commit_part_file_without_hard_link(&part1_dup, &dest1, &dest1, true)
             .expect_err("must refuse to clobber existing target");
     assert!(err_rm.starts_with("Refusing to overwrite existing file:"));
     assert!(!part1_dup.exists());
@@ -10223,7 +10223,7 @@ fn test_commit_part_file_without_hard_link_for_fuse_and_vfat_mounts() {
     let payload2: Vec<u8> = (0..(150 * 1024)).map(|i| (i % 251) as u8).collect();
     std::fs::write(&part2, &payload2).unwrap();
 
-    S3nomiSession::commit_part_file_exclusive_copy(&part2, &dest2, &dest2, false)
+    crate::fs_security::commit_part_file_exclusive_copy(&part2, &dest2, &dest2, false)
         .expect("exclusive copy fallback must succeed on multi-block payload");
     assert!(!part2.exists());
     assert_eq!(std::fs::read(&dest2).unwrap(), payload2);
@@ -10231,13 +10231,13 @@ fn test_commit_part_file_without_hard_link_for_fuse_and_vfat_mounts() {
     let part2_dup = sandbox.join(".dl2_dup.s3nomi.part");
     std::fs::write(&part2_dup, b"should-not-overwrite").unwrap();
     let err_copy_keep =
-        S3nomiSession::commit_part_file_exclusive_copy(&part2_dup, &dest2, &dest2, false)
+        crate::fs_security::commit_part_file_exclusive_copy(&part2_dup, &dest2, &dest2, false)
             .expect_err("exclusive copy must refuse to overwrite existing target");
     assert!(err_copy_keep.starts_with("Refusing to overwrite existing file:"));
     assert!(part2_dup.exists());
     assert_eq!(std::fs::read(&dest2).unwrap(), payload2);
 
-    let _ = S3nomiSession::commit_part_file_exclusive_copy(&part2_dup, &dest2, &dest2, true);
+    let _ = crate::fs_security::commit_part_file_exclusive_copy(&part2_dup, &dest2, &dest2, true);
     assert!(!part2_dup.exists());
 
     let _ = std::fs::remove_dir_all(&sandbox);

@@ -5,8 +5,8 @@ use crate::s3_utils::{
     committed_or_spooled_datamap, is_committed_datamap as s3_is_committed_datamap,
     is_empty_or_slash_only_key, normalize_folder_prefix as s3_normalize_folder_prefix,
     normalize_listing_prefix, normalize_manifest_datamap as s3_normalize_manifest_datamap,
-    normalize_object_key, sanitize_download_filename, validate_and_normalize_folder_key,
-    validate_and_normalize_object_key, SPOOLED_DATAMAP,
+    normalize_object_key, validate_and_normalize_folder_key, validate_and_normalize_object_key,
+    SPOOLED_DATAMAP,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::s3_utils::{
@@ -283,6 +283,36 @@ pub fn default_local_server_bucket() -> String {
 #[flutter_rust_bridge::frb(sync)]
 pub fn validate_object_key(key: &str) -> Result<(), S3nomiError> {
     crate::s3_utils::validate_object_key(key)
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn validate_upload_file_key(key: String) -> Result<String, S3nomiError> {
+    crate::s3_utils::validate_upload_file_key(&key)
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn normalize_s3_folder_prefix(prefix: String) -> String {
+    crate::s3_utils::normalize_folder_prefix(&prefix).unwrap_or_default()
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn is_committed_datamap(datamap: String) -> bool {
+    crate::s3_utils::is_committed_datamap(&datamap)
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn sanitize_download_filename(key: String) -> String {
+    crate::s3_utils::sanitize_download_filename(&key)
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn sanitize_bridge_download_filename(path_or_name: String, fallback: String) -> String {
+    crate::s3_utils::sanitize_bridge_download_filename(&path_or_name, &fallback)
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn sanitize_local_path_segment(segment: String, fallback: String) -> String {
+    crate::s3_utils::sanitize_local_path_segment(&segment, &fallback)
 }
 
 #[flutter_rust_bridge::frb(sync)]

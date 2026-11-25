@@ -10,6 +10,7 @@ import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
 import '../rust/api/payload.dart';
 import 's3nomi_error_formatter.dart';
+import 's3nomi_ffi_validators.dart';
 import 'web_runtime_config.dart';
 import 'zip_stream_writer.dart';
 
@@ -453,26 +454,6 @@ void logStderr(String message) {}
 
 void registerProcessSignalHandlers(void Function() onShutdown) {}
 
-String _sanitizeDownloadFileName(String pathOrKey) {
-  final segs = pathOrKey
-      .split(RegExp(r'[/\\]'))
-      .where((s) => s.isNotEmpty && s != '.' && s != '..')
-      .toList();
-  final raw = segs.isNotEmpty ? segs.last : 'download.bin';
-  final cleaned = raw.replaceAll(RegExp(r'[\x00-\x1f<>:"|?*]'), '_');
-  return cleaned.trim().isEmpty ? 'download.bin' : cleaned;
-}
-
-String _sanitizeSegmentName(String segment, {String fallback = 'folder'}) {
-  final cleaned = segment
-      .replaceAll(RegExp(r'[\x00-\x1f<>:"|?*\\/]'), '_')
-      .trim();
-  if (cleaned.isEmpty || cleaned == '.' || cleaned == '..') {
-    return fallback;
-  }
-  return cleaned;
-}
-
 bool _triggerAnchorDownloadFromParts(String safeName, JSArray<JSAny?> parts) {
   final doc = globalContext.getProperty<JSObject?>('document'.toJS);
   if (doc == null) return false;
@@ -515,7 +496,7 @@ bool _triggerAnchorDownloadFromParts(String safeName, JSArray<JSAny?> parts) {
 /// zeroizes `bytes` immediately, and retains ZERO duplicate in-memory copies in production.
 bool triggerBrowserDownload(String fileName, Uint8List bytes) {
   try {
-    final safeName = _sanitizeDownloadFileName(fileName);
+    final safeName = s3SanitizeBridgeFilename(fileName);
     final jsBytes = Uint8List.fromList(bytes).toJS;
     final parts = <JSAny?>[jsBytes].toJS;
     if (!_triggerAnchorDownloadFromParts(safeName, parts)) {
@@ -608,7 +589,7 @@ Future<String?> streamDownloadObjectOnWeb({
   String? bucket,
   bool allowFilePicker = false,
 }) async {
-  final safeName = _sanitizeDownloadFileName(targetPathOrName);
+  final safeName = s3SanitizeBridgeFilename(targetPathOrName);
 
   JSObject? pickedFileHandle;
   String effectiveSavedName = safeName;
@@ -765,7 +746,7 @@ Future<JSObject?> _getSubdirectoryHandle(
   String rawSegment, {
   required bool create,
 }) async {
-  final safeSeg = _sanitizeSegmentName(rawSegment, fallback: 'folder');
+  final safeSeg = s3SanitizeLocalSegment(rawSegment, fallback: 'folder');
   final opts = JSObject()..setProperty('create'.toJS, create.toJS);
   try {
     final p = parentDir.callMethod<JSPromise<JSObject>>(
@@ -800,7 +781,7 @@ Future<bool> _directoryTreeFileExists(
     if (nextDir == null) return false;
     currentDir = nextDir;
   }
-  final leaf = _sanitizeDownloadFileName(segs.last);
+  final leaf = s3SanitizeBridgeFilename(segs.last);
   final opts = JSObject()..setProperty('create'.toJS, false.toJS);
   try {
     final p = currentDir.callMethod<JSPromise<JSObject>>(
@@ -854,7 +835,7 @@ Future<WebFolderDownloadResult?> downloadFolderOnWeb({
   required bool Function() shouldAbort,
   String? bucket,
 }) async {
-  final safeFolderName = _sanitizeSegmentName(
+  final safeFolderName = s3SanitizeLocalSegment(
     folderDirName,
     fallback: 'downloaded_folder',
   );
@@ -976,7 +957,7 @@ Future<WebFolderDownloadResult?> downloadFolderOnWeb({
               .where((s) => s.isNotEmpty && s != '.' && s != '..')
               .toList();
           if (segs.isEmpty) continue;
-          final leafName = _sanitizeDownloadFileName(segs.last);
+          final leafName = s3SanitizeBridgeFilename(segs.last);
           onProgress(leafName, downloadedFiles, failedFiles);
 
           JSObject? parentDir;
@@ -1567,7 +1548,7 @@ Future<WebPickedDirectoryForUpload?> pickDirectoryForUploadOnWeb() async {
               .toDart;
       final rawName =
           dirHandle.getProperty<JSString?>('name'.toJS)?.toDart ?? 'folder';
-      final folderName = _sanitizeSegmentName(rawName, fallback: 'folder');
+      final folderName = s3SanitizeLocalSegment(rawName, fallback: 'folder');
       final files = <WebUploadFileSliceSource>[];
       final emptyDirs = <String>[];
       await _enumerateJsDirectoryHandleForUpload(
@@ -1656,7 +1637,7 @@ Future<WebPickedDirectoryForUpload?> pickDirectoryForUploadOnWeb() async {
           String relInsideFolder;
           if (segs.length >= 2) {
             if (i == 0) {
-              rootFolderName = _sanitizeSegmentName(
+              rootFolderName = s3SanitizeLocalSegment(
                 segs.first,
                 fallback: 'folder',
               );

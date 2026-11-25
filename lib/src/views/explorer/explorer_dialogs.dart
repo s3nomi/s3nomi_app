@@ -6,6 +6,7 @@ import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
 import '../../utils/accessibility.dart';
 import '../../utils/s3nomi_error_formatter.dart';
+import '../../utils/s3nomi_ffi_validators.dart';
 import '../../constants/widget_keys.dart';
 
 /// Shows an adaptive confirmation dialog tailored to Cupertino, Fluent, or Material.
@@ -131,7 +132,8 @@ Future<bool> confirmDeleteFolderDialog({
   FocusNode? returnFocusNode,
 }) {
   final l10n = context.l10n;
-  final cleanFolder = folder.endsWith('/') ? folder : '$folder/';
+  final normalized = s3NormalizeFolderPrefix(folder);
+  final cleanFolder = normalized.isNotEmpty ? normalized : folder;
   return showAdaptiveConfirmDialog(
     context: context,
     isCupertino: isCupertino,

@@ -1,9 +1,12 @@
 import 'dart:async';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+
 import '../rust/api/client.dart';
 import 'platform_io.dart';
+import 's3nomi_ffi_validators.dart';
 
 /// 8 MiB chunk size matching `STREAM_CHUNK_PLAIN_LEN` (`1 << 23`).
 const int kAppleStreamChunkBytes = 8 * 1024 * 1024;
@@ -37,7 +40,9 @@ class AppleSecurityScopedDirectory {
 /// Native iOS & macOS storage, streaming document-export, and security-scoped folder bridge
 /// communicating with `ios/Runner/AppDelegate.swift` and `macos/Runner/MainFlutterWindow.swift`.
 abstract final class AppleStorageBridge {
-  static const MethodChannel channel = MethodChannel('com.s3nomi.app/apple_storage');
+  static const MethodChannel channel = MethodChannel(
+    'com.s3nomi.app/apple_storage',
+  );
 
   static bool get isIOSPlatform =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
@@ -46,14 +51,6 @@ abstract final class AppleStorageBridge {
       !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
 
   static bool get isApplePlatform => isIOSPlatform || isMacOSPlatform;
-
-  static String _sanitizeFileName(String raw) {
-    final cleaned = raw
-        .trim()
-        .replaceAll(RegExp(r'[/\\\x00]'), '_')
-        .replaceAll(RegExp(r'^\.+$'), '_');
-    return cleaned.isEmpty ? 'download.bin' : cleaned;
-  }
 
   /// Queries Apple's native writable directory at startup (`Documents/` on iOS exposed to
   /// the Files app via `UIFileSharingEnabled` + `LSSupportsOpeningDocumentsInPlace`;
@@ -71,7 +68,9 @@ abstract final class AppleStorageBridge {
     } on PlatformException catch (e) {
       debugPrint('AppleStorageBridge.initAppleDownloadsDirBridge error: $e');
     } catch (e) {
-      debugPrint('AppleStorageBridge.initAppleDownloadsDirBridge unexpected error: $e');
+      debugPrint(
+        'AppleStorageBridge.initAppleDownloadsDirBridge unexpected error: $e',
+      );
     }
     return null;
   }
@@ -90,7 +89,7 @@ abstract final class AppleStorageBridge {
     required String suggestedFileName,
     String? bucket,
   }) async {
-    final safeName = _sanitizeFileName(suggestedFileName);
+    final safeName = s3SanitizeBridgeFilename(suggestedFileName);
     int? handleId;
     StreamingDownloadSession? dl;
     try {
@@ -112,21 +111,22 @@ abstract final class AppleStorageBridge {
 
       handleId = opened?['handleId'] as int?;
       if (handleId == null) {
-        throw StateError('iOS export bridge did not return a valid write stream handle');
+        throw StateError(
+          'iOS export bridge did not return a valid write stream handle',
+        );
       }
 
       while (true) {
-        final chunk = await session.readNextStreamingDownloadChunk(download: dl);
+        final chunk = await session.readNextStreamingDownloadChunk(
+          download: dl,
+        );
         if (chunk == null) break;
         final bytes = Uint8List.fromList(chunk);
         chunk.fillRange(0, chunk.length, 0);
         try {
           await channel.invokeMethod<int>(
             'writeExportStreamChunk',
-            <String, Object?>{
-              'handleId': handleId,
-              'bytes': bytes,
-            },
+            <String, Object?>{'handleId': handleId, 'bytes': bytes},
           );
         } finally {
           bytes.fillRange(0, bytes.length, 0);
@@ -161,7 +161,8 @@ abstract final class AppleStorageBridge {
   /// Presents an iOS directory picker (`UIDocumentPickerViewController` for `.folder`, `asCopy: false`)
   /// that calls `url.startAccessingSecurityScopedResource()` and keeps the kernel security-scope token
   /// alive until [AppleSecurityScopedDirectory.release] is called.
-  static Future<AppleSecurityScopedDirectory?> pickSecurityScopedDirectory() async {
+  static Future<AppleSecurityScopedDirectory?>
+  pickSecurityScopedDirectory() async {
     try {
       final res = await channel.invokeMapMethod<Object?, Object?>(
         'pickSecurityScopedDirectory',
@@ -183,7 +184,10 @@ abstract final class AppleStorageBridge {
       return AppleSecurityScopedDirectory(
         handleId: null,
         path: fallback.trim(),
-        displayName: localDirectoryLeafName(fallback.trim(), fallback: 'folder'),
+        displayName: localDirectoryLeafName(
+          fallback.trim(),
+          fallback: 'folder',
+        ),
       );
     }
   }
@@ -215,21 +219,17 @@ abstract final class AppleStorageBridge {
     required String account,
     required String value,
   }) async {
-    await channel.invokeMethod<bool>(
-      'keychainWrite',
-      <String, Object?>{
-        'account': account,
-        'value': value,
-      },
-    );
+    await channel.invokeMethod<bool>('keychainWrite', <String, Object?>{
+      'account': account,
+      'value': value,
+    });
   }
 
   /// Reads a UTF-8 secret from Apple `Security.framework` Keychain (`null` if absent).
   static Future<String?> keychainRead({required String account}) async {
-    return await channel.invokeMethod<String>(
-      'keychainRead',
-      <String, Object?>{'account': account},
-    );
+    return await channel.invokeMethod<String>('keychainRead', <String, Object?>{
+      'account': account,
+    });
   }
 
   /// Deletes a secret from Apple `Security.framework` Keychain.

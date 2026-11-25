@@ -32,6 +32,34 @@ String defaultLocalServerBucket() =>
 void validateObjectKey({required String key}) =>
     RustLib.instance.api.crateApiClientConfigValidateObjectKey(key: key);
 
+String validateUploadFileKey({required String key}) =>
+    RustLib.instance.api.crateApiClientConfigValidateUploadFileKey(key: key);
+
+String normalizeS3FolderPrefix({required String prefix}) => RustLib.instance.api
+    .crateApiClientConfigNormalizeS3FolderPrefix(prefix: prefix);
+
+bool isCommittedDatamap({required String datamap}) => RustLib.instance.api
+    .crateApiClientConfigIsCommittedDatamap(datamap: datamap);
+
+String sanitizeDownloadFilename({required String key}) =>
+    RustLib.instance.api.crateApiClientConfigSanitizeDownloadFilename(key: key);
+
+String sanitizeBridgeDownloadFilename({
+  required String pathOrName,
+  required String fallback,
+}) => RustLib.instance.api.crateApiClientConfigSanitizeBridgeDownloadFilename(
+  pathOrName: pathOrName,
+  fallback: fallback,
+);
+
+String sanitizeLocalPathSegment({
+  required String segment,
+  required String fallback,
+}) => RustLib.instance.api.crateApiClientConfigSanitizeLocalPathSegment(
+  segment: segment,
+  fallback: fallback,
+);
+
 String sanitizeDownloadPathForOs({
   required String relPath,
   required String osName,

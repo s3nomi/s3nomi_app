@@ -9,7 +9,8 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
   }) async {
     final triggerNode = returnFocusNode ?? _getFolderOptionsFocusNode(folder);
     _lastTriggerFocusNode = triggerNode;
-    final overlay = Overlay.maybeOf(context)?.context.findRenderObject() as RenderBox?;
+    final overlay =
+        Overlay.maybeOf(context)?.context.findRenderObject() as RenderBox?;
     final position = overlay != null
         ? RelativeRect.fromRect(
             globalPosition & Size.zero,
@@ -23,20 +24,52 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
           );
 
     final openIcon = _isCupertino
-        ? const Icon(cupertino.CupertinoIcons.folder_open, size: 20, color: Colors.amber)
+        ? const Icon(
+            cupertino.CupertinoIcons.folder_open,
+            size: 20,
+            color: Colors.amber,
+          )
         : (_isFluent
-            ? const Icon(fluent.FluentIcons.folder_open, size: 18, color: Colors.amber)
-            : const Icon(Icons.folder_open, size: 20, color: Colors.amber));
+              ? const Icon(
+                  fluent.FluentIcons.folder_open,
+                  size: 18,
+                  color: Colors.amber,
+                )
+              : const Icon(Icons.folder_open, size: 20, color: Colors.amber));
     final downloadFolderIcon = _isCupertino
-        ? const Icon(cupertino.CupertinoIcons.cloud_download, size: 20, color: Colors.blueAccent)
+        ? const Icon(
+            cupertino.CupertinoIcons.cloud_download,
+            size: 20,
+            color: Colors.blueAccent,
+          )
         : (_isFluent
-            ? const Icon(fluent.FluentIcons.download, size: 18, color: Colors.blueAccent)
-            : const Icon(Icons.download_for_offline_outlined, size: 20, color: Colors.blueAccent));
+              ? const Icon(
+                  fluent.FluentIcons.download,
+                  size: 18,
+                  color: Colors.blueAccent,
+                )
+              : const Icon(
+                  Icons.download_for_offline_outlined,
+                  size: 20,
+                  color: Colors.blueAccent,
+                ));
     final deleteFolderIcon = _isCupertino
-        ? const Icon(cupertino.CupertinoIcons.trash, size: 20, color: Colors.redAccent)
+        ? const Icon(
+            cupertino.CupertinoIcons.trash,
+            size: 20,
+            color: Colors.redAccent,
+          )
         : (_isFluent
-            ? const Icon(fluent.FluentIcons.delete, size: 18, color: Colors.redAccent)
-            : const Icon(Icons.delete_outline, size: 20, color: Colors.redAccent));
+              ? const Icon(
+                  fluent.FluentIcons.delete,
+                  size: 18,
+                  color: Colors.redAccent,
+                )
+              : const Icon(
+                  Icons.delete_outline,
+                  size: 20,
+                  color: Colors.redAccent,
+                ));
 
     final l10n = context.l10n;
     final selectedValue = await showMenu<String>(
@@ -110,7 +143,8 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
   }) async {
     final triggerNode = returnFocusNode ?? _getObjectOptionsFocusNode(item.key);
     _lastTriggerFocusNode = triggerNode;
-    final overlay = Overlay.maybeOf(context)?.context.findRenderObject() as RenderBox?;
+    final overlay =
+        Overlay.maybeOf(context)?.context.findRenderObject() as RenderBox?;
     final position = overlay != null
         ? RelativeRect.fromRect(
             globalPosition & Size.zero,
@@ -124,25 +158,73 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
           );
 
     final downloadFileIcon = _isCupertino
-        ? const Icon(cupertino.CupertinoIcons.cloud_download, size: 20, color: Colors.blueAccent)
+        ? const Icon(
+            cupertino.CupertinoIcons.cloud_download,
+            size: 20,
+            color: Colors.blueAccent,
+          )
         : (_isFluent
-            ? const Icon(fluent.FluentIcons.download, size: 18, color: Colors.blueAccent)
-            : const Icon(Icons.download_for_offline_outlined, size: 20, color: Colors.blueAccent));
+              ? const Icon(
+                  fluent.FluentIcons.download,
+                  size: 18,
+                  color: Colors.blueAccent,
+                )
+              : const Icon(
+                  Icons.download_for_offline_outlined,
+                  size: 20,
+                  color: Colors.blueAccent,
+                ));
     final previewFileIcon = _isCupertino
-        ? const Icon(cupertino.CupertinoIcons.shield, size: 20, color: Colors.indigoAccent)
+        ? const Icon(
+            cupertino.CupertinoIcons.shield,
+            size: 20,
+            color: Colors.indigoAccent,
+          )
         : (_isFluent
-            ? const Icon(fluent.FluentIcons.shield, size: 18, color: Colors.indigoAccent)
-            : const Icon(Icons.shield_outlined, size: 20, color: Colors.indigoAccent));
+              ? const Icon(
+                  fluent.FluentIcons.shield,
+                  size: 18,
+                  color: Colors.indigoAccent,
+                )
+              : const Icon(
+                  Icons.shield_outlined,
+                  size: 20,
+                  color: Colors.indigoAccent,
+                ));
     final inspectFileIcon = _isCupertino
-        ? const Icon(cupertino.CupertinoIcons.graph_square, size: 20, color: Colors.teal)
+        ? const Icon(
+            cupertino.CupertinoIcons.graph_square,
+            size: 20,
+            color: Colors.teal,
+          )
         : (_isFluent
-            ? const Icon(fluent.FluentIcons.analytics_view, size: 18, color: Colors.teal)
-            : const Icon(Icons.analytics_outlined, size: 20, color: Colors.teal));
+              ? const Icon(
+                  fluent.FluentIcons.analytics_view,
+                  size: 18,
+                  color: Colors.teal,
+                )
+              : const Icon(
+                  Icons.analytics_outlined,
+                  size: 20,
+                  color: Colors.teal,
+                ));
     final deleteFileIcon = _isCupertino
-        ? const Icon(cupertino.CupertinoIcons.trash, size: 20, color: Colors.redAccent)
+        ? const Icon(
+            cupertino.CupertinoIcons.trash,
+            size: 20,
+            color: Colors.redAccent,
+          )
         : (_isFluent
-            ? const Icon(fluent.FluentIcons.delete, size: 18, color: Colors.redAccent)
-            : const Icon(Icons.delete_outline, size: 20, color: Colors.redAccent));
+              ? const Icon(
+                  fluent.FluentIcons.delete,
+                  size: 18,
+                  color: Colors.redAccent,
+                )
+              : const Icon(
+                  Icons.delete_outline,
+                  size: 20,
+                  color: Colors.redAccent,
+                ));
 
     final l10n = context.l10n;
     final selectedValue = await showMenu<String>(
@@ -178,7 +260,12 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
             children: [
               inspectFileIcon,
               const SizedBox(width: 12),
-              Expanded(child: Text(l10n.inspectCoordinatesMenu, overflow: TextOverflow.ellipsis)),
+              Expanded(
+                child: Text(
+                  l10n.inspectCoordinatesMenu,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
             ],
           ),
         ),
@@ -211,12 +298,14 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
         break;
       case 'preview':
         AppAccessibility.recordTriggerFocus(triggerNode);
-        _pendingRestoreObjectKeyBySession[identityHashCode(widget.session)] = item.key;
+        _pendingRestoreObjectKeyBySession[identityHashCode(widget.session)] =
+            item.key;
         _previewObjectSecureDrm(item);
         break;
       case 'inspect':
         AppAccessibility.recordTriggerFocus(triggerNode);
-        _pendingRestoreObjectKeyBySession[identityHashCode(widget.session)] = item.key;
+        _pendingRestoreObjectKeyBySession[identityHashCode(widget.session)] =
+            item.key;
         widget.onInspectDurability(item);
         break;
       case 'delete':
@@ -229,9 +318,8 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
     String folder, {
     FocusNode? returnFocusNode,
   }) async {
-    final clean = folder.replaceAll(RegExp(r'^/+'), '');
-    if (clean.replaceAll('/', '').trim().isEmpty) return;
-    final normalizedPrefix = clean.endsWith('/') ? clean : '$clean/';
+    final normalizedPrefix = s3NormalizeFolderPrefix(folder);
+    if (normalizedPrefix.isEmpty) return;
     if (_hasAnyOverlappingFolderTransfer(normalizedPrefix)) {
       if (mounted) {
         AppAccessibility.restoreFocus(returnFocusNode, _explorerFocusNode);
@@ -295,9 +383,14 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
   }
 
   void _handleRefresh() {
-    unawaited(_loadStateFromRust(syncGateway: true, showSyncErrorSnackBar: true));
+    unawaited(
+      _loadStateFromRust(syncGateway: true, showSyncErrorSnackBar: true),
+    );
     if (mounted) {
-      AppAccessibility.announce(context, context.l10n.storageObjectsRefreshedAnnouncement);
+      AppAccessibility.announce(
+        context,
+        context.l10n.storageObjectsRefreshedAnnouncement,
+      );
     }
   }
 
@@ -329,7 +422,8 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
         unawaited(
           _promptAndDeleteObject(
             item,
-            returnFocusNode: _objectTileFocusNodes[item.key] ?? _explorerFocusNode,
+            returnFocusNode:
+                _objectTileFocusNodes[item.key] ?? _explorerFocusNode,
           ),
         );
         return;
@@ -340,7 +434,8 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
       unawaited(
         _promptAndDeleteFolder(
           targetFolder,
-          returnFocusNode: _folderTileFocusNodes[targetFolder] ?? _explorerFocusNode,
+          returnFocusNode:
+              _folderTileFocusNodes[targetFolder] ?? _explorerFocusNode,
         ),
       );
     }
@@ -348,13 +443,24 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
 
   IconData _getFileIcon(String key) {
     final lower = key.toLowerCase();
-    if (lower.endsWith('.txt') || lower.endsWith('.md') || lower.endsWith('.doc')) {
+    if (lower.endsWith('.txt') ||
+        lower.endsWith('.md') ||
+        lower.endsWith('.doc')) {
       return Icons.description_outlined;
-    } else if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.svg')) {
+    } else if (lower.endsWith('.png') ||
+        lower.endsWith('.jpg') ||
+        lower.endsWith('.svg')) {
       return Icons.image_outlined;
-    } else if (lower.endsWith('.json') || lower.endsWith('.yaml') || lower.endsWith('.xml') || lower.endsWith('.rs') || lower.endsWith('.dart') || lower.endsWith('.js')) {
+    } else if (lower.endsWith('.json') ||
+        lower.endsWith('.yaml') ||
+        lower.endsWith('.xml') ||
+        lower.endsWith('.rs') ||
+        lower.endsWith('.dart') ||
+        lower.endsWith('.js')) {
       return Icons.data_object_outlined;
-    } else if (lower.endsWith('.zip') || lower.endsWith('.tar') || lower.endsWith('.gz')) {
+    } else if (lower.endsWith('.zip') ||
+        lower.endsWith('.tar') ||
+        lower.endsWith('.gz')) {
       return Icons.folder_zip_outlined;
     } else {
       return Icons.lock;
@@ -363,13 +469,24 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
 
   IconData _getCupertinoFileIcon(String key) {
     final lower = key.toLowerCase();
-    if (lower.endsWith('.txt') || lower.endsWith('.md') || lower.endsWith('.doc')) {
+    if (lower.endsWith('.txt') ||
+        lower.endsWith('.md') ||
+        lower.endsWith('.doc')) {
       return cupertino.CupertinoIcons.doc_text;
-    } else if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.svg')) {
+    } else if (lower.endsWith('.png') ||
+        lower.endsWith('.jpg') ||
+        lower.endsWith('.svg')) {
       return cupertino.CupertinoIcons.photo;
-    } else if (lower.endsWith('.json') || lower.endsWith('.yaml') || lower.endsWith('.xml') || lower.endsWith('.rs') || lower.endsWith('.dart') || lower.endsWith('.js')) {
+    } else if (lower.endsWith('.json') ||
+        lower.endsWith('.yaml') ||
+        lower.endsWith('.xml') ||
+        lower.endsWith('.rs') ||
+        lower.endsWith('.dart') ||
+        lower.endsWith('.js')) {
       return cupertino.CupertinoIcons.chevron_left_slash_chevron_right;
-    } else if (lower.endsWith('.zip') || lower.endsWith('.tar') || lower.endsWith('.gz')) {
+    } else if (lower.endsWith('.zip') ||
+        lower.endsWith('.tar') ||
+        lower.endsWith('.gz')) {
       return cupertino.CupertinoIcons.archivebox;
     } else {
       return cupertino.CupertinoIcons.lock_fill;
@@ -378,13 +495,24 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
 
   IconData _getFluentFileIcon(String key) {
     final lower = key.toLowerCase();
-    if (lower.endsWith('.txt') || lower.endsWith('.md') || lower.endsWith('.doc')) {
+    if (lower.endsWith('.txt') ||
+        lower.endsWith('.md') ||
+        lower.endsWith('.doc')) {
       return fluent.FluentIcons.page;
-    } else if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.svg')) {
+    } else if (lower.endsWith('.png') ||
+        lower.endsWith('.jpg') ||
+        lower.endsWith('.svg')) {
       return fluent.FluentIcons.photo2;
-    } else if (lower.endsWith('.json') || lower.endsWith('.yaml') || lower.endsWith('.xml') || lower.endsWith('.rs') || lower.endsWith('.dart') || lower.endsWith('.js')) {
+    } else if (lower.endsWith('.json') ||
+        lower.endsWith('.yaml') ||
+        lower.endsWith('.xml') ||
+        lower.endsWith('.rs') ||
+        lower.endsWith('.dart') ||
+        lower.endsWith('.js')) {
       return fluent.FluentIcons.code;
-    } else if (lower.endsWith('.zip') || lower.endsWith('.tar') || lower.endsWith('.gz')) {
+    } else if (lower.endsWith('.zip') ||
+        lower.endsWith('.tar') ||
+        lower.endsWith('.gz')) {
       return fluent.FluentIcons.archive;
     } else {
       return fluent.FluentIcons.lock;
@@ -433,7 +561,9 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
       currentPrefix: _currentPrefix,
       isCupertino: _isCupertino,
       isFluent: _isFluent,
-      onTap: item.key == _currentPrefix ? null : () => _navigateIntoFolder(item.key),
+      onTap: item.key == _currentPrefix
+          ? null
+          : () => _navigateIntoFolder(item.key),
     );
   }
 
@@ -448,24 +578,43 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
 
   Widget _buildFolderTile(int idx, String folder) {
     final l10n = context.l10n;
-    final displayName = folder.startsWith(_currentPrefix)
-        ? folder.substring(_currentPrefix.length)
+    final cleanFolder = s3NormalizeFolderPrefix(folder);
+    final cleanCurrent = s3NormalizeFolderPrefix(_currentPrefix);
+    final displayName =
+        (cleanFolder.isNotEmpty && cleanFolder.startsWith(cleanCurrent))
+        ? cleanFolder.substring(cleanCurrent.length)
         : folder;
     final folderScopeNode = _getFolderScopeFocusNode(folder);
     final folderTileNode = _getFolderTileFocusNode(folder);
     final folderOptionsNode = _getFolderOptionsFocusNode(folder);
 
     final folderIcon = _isCupertino
-        ? const Icon(cupertino.CupertinoIcons.folder_fill, color: cupertino.CupertinoColors.systemYellow, size: 28)
+        ? const Icon(
+            cupertino.CupertinoIcons.folder_fill,
+            color: cupertino.CupertinoColors.systemYellow,
+            size: 28,
+          )
         : (_isFluent
-            ? const Icon(fluent.FluentIcons.folder_fill, color: Colors.amber, size: 26)
-            : const Icon(Icons.folder, color: Colors.amber, size: 28));
+              ? const Icon(
+                  fluent.FluentIcons.folder_fill,
+                  color: Colors.amber,
+                  size: 26,
+                )
+              : const Icon(Icons.folder, color: Colors.amber, size: 28));
 
     final chevronIcon = _isCupertino
-        ? const Icon(cupertino.CupertinoIcons.chevron_right, size: 16, color: cupertino.CupertinoColors.systemGrey)
+        ? const Icon(
+            cupertino.CupertinoIcons.chevron_right,
+            size: 16,
+            color: cupertino.CupertinoColors.systemGrey,
+          )
         : (_isFluent
-            ? const Icon(fluent.FluentIcons.chevron_right, size: 12, color: Colors.grey)
-            : const Icon(Icons.chevron_right, color: Colors.grey));
+              ? const Icon(
+                  fluent.FluentIcons.chevron_right,
+                  size: 12,
+                  color: Colors.grey,
+                )
+              : const Icon(Icons.chevron_right, color: Colors.grey));
 
     Widget buildOptionsButton(BuildContext btnContext) {
       if (_isCupertino) {
@@ -492,7 +641,11 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
                   ),
                 );
               },
-              child: const Icon(cupertino.CupertinoIcons.ellipsis, color: cupertino.CupertinoColors.systemGrey, size: 20),
+              child: const Icon(
+                cupertino.CupertinoIcons.ellipsis,
+                color: cupertino.CupertinoColors.systemGrey,
+                size: 20,
+              ),
             ),
           ),
         );
@@ -506,7 +659,11 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
               child: fluent.IconButton(
                 key: AppKeys.folderOptions(idx),
                 focusNode: folderOptionsNode,
-                icon: const Icon(fluent.FluentIcons.more, color: Colors.grey, size: 16),
+                icon: const Icon(
+                  fluent.FluentIcons.more,
+                  color: Colors.grey,
+                  size: 16,
+                ),
                 onPressed: () {
                   final box = btnContext.findRenderObject() as RenderBox?;
                   final pos = box != null
@@ -597,14 +754,18 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
               style: TextStyle(
                 fontWeight: FontWeight.bold,
                 fontSize: 15,
-                fontFamily: _isCupertino ? '.SF Pro Text' : (_isFluent ? 'Segoe UI' : null),
+                fontFamily: _isCupertino
+                    ? '.SF Pro Text'
+                    : (_isFluent ? 'Segoe UI' : null),
               ),
             ),
             subtitle: Text(
               l10n.folderTileSubtitle(folder),
               style: TextStyle(
                 fontSize: 12,
-                fontFamily: _isCupertino ? '.SF Pro Text' : (_isFluent ? 'Segoe UI' : null),
+                fontFamily: _isCupertino
+                    ? '.SF Pro Text'
+                    : (_isFluent ? 'Segoe UI' : null),
               ),
             ),
             onTap: () => _navigateIntoFolder(folder),
@@ -637,32 +798,52 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
     final objectScopeNode = _getObjectScopeFocusNode(item.key);
     final objectTileNode = _getObjectTileFocusNode(item.key);
     final objectOptionsNode = _getObjectOptionsFocusNode(item.key);
-    final isDark = Theme.of(context).brightness == Brightness.dark ||
+    final isDark =
+        Theme.of(context).brightness == Brightness.dark ||
         (_isCupertino &&
-            cupertino.CupertinoTheme.of(context).brightness == Brightness.dark) ||
+            cupertino.CupertinoTheme.of(context).brightness ==
+                Brightness.dark) ||
         (_isFluent &&
             fluent.FluentTheme.maybeOf(context)?.brightness ==
                 fluent.Brightness.dark);
     final spooledFg = isDark ? Colors.amber.shade300 : const Color(0xFF78350F);
-    final spooledBorder = isDark ? Colors.amber.shade400 : Colors.amber.shade700;
+    final spooledBorder = isDark
+        ? Colors.amber.shade400
+        : Colors.amber.shade700;
 
     final fileIcon = _isCupertino
-        ? Icon(_getCupertinoFileIcon(item.key), color: cupertino.CupertinoColors.activeBlue, size: 26)
+        ? Icon(
+            _getCupertinoFileIcon(item.key),
+            color: cupertino.CupertinoColors.activeBlue,
+            size: 26,
+          )
         : (_isFluent
-            ? Icon(_getFluentFileIcon(item.key), color: Colors.blueAccent, size: 24)
-            : Icon(_getFileIcon(item.key), color: Colors.blueAccent));
+              ? Icon(
+                  _getFluentFileIcon(item.key),
+                  color: Colors.blueAccent,
+                  size: 24,
+                )
+              : Icon(_getFileIcon(item.key), color: Colors.blueAccent));
 
     final datamapCheckIcon = _isCupertino
-        ? const Icon(cupertino.CupertinoIcons.check_mark_circled_solid, size: 16, color: cupertino.CupertinoColors.systemGreen)
+        ? const Icon(
+            cupertino.CupertinoIcons.check_mark_circled_solid,
+            size: 16,
+            color: cupertino.CupertinoColors.systemGreen,
+          )
         : (_isFluent
-            ? const Icon(fluent.FluentIcons.completed_solid, size: 16, color: Colors.green)
-            : const Icon(Icons.check_circle, size: 16, color: Colors.green));
+              ? const Icon(
+                  fluent.FluentIcons.completed_solid,
+                  size: 16,
+                  color: Colors.green,
+                )
+              : const Icon(Icons.check_circle, size: 16, color: Colors.green));
 
     final spooledIcon = _isCupertino
         ? Icon(cupertino.CupertinoIcons.clock, size: 12, color: spooledFg)
         : (_isFluent
-            ? Icon(fluent.FluentIcons.clock, size: 12, color: spooledFg)
-            : Icon(Icons.hourglass_top, size: 12, color: spooledFg));
+              ? Icon(fluent.FluentIcons.clock, size: 12, color: spooledFg)
+              : Icon(Icons.hourglass_top, size: 12, color: spooledFg));
 
     Widget buildOptionsButton(BuildContext btnContext) {
       if (_isCupertino) {
@@ -690,7 +871,11 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
                   ),
                 );
               },
-              child: const Icon(cupertino.CupertinoIcons.ellipsis, color: cupertino.CupertinoColors.systemGrey, size: 20),
+              child: const Icon(
+                cupertino.CupertinoIcons.ellipsis,
+                color: cupertino.CupertinoColors.systemGrey,
+                size: 20,
+              ),
             ),
           ),
         );
@@ -704,7 +889,11 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
               child: fluent.IconButton(
                 key: AppKeys.fileOptions(idx),
                 focusNode: objectOptionsNode,
-                icon: const Icon(fluent.FluentIcons.more, color: Colors.grey, size: 16),
+                icon: const Icon(
+                  fluent.FluentIcons.more,
+                  color: Colors.grey,
+                  size: 16,
+                ),
                 onPressed: () {
                   final box = btnContext.findRenderObject() as RenderBox?;
                   final pos = box != null
@@ -798,7 +987,9 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
               displayName,
               style: TextStyle(
                 fontWeight: FontWeight.w600,
-                fontFamily: _isCupertino ? '.SF Pro Text' : (_isFluent ? 'Segoe UI' : null),
+                fontFamily: _isCupertino
+                    ? '.SF Pro Text'
+                    : (_isFluent ? 'Segoe UI' : null),
               ),
             ),
             subtitle: Column(
@@ -808,7 +999,11 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
                   l10n.objectTileSubtitle(kbSize, item.key),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontFamily: _isCupertino ? '.SF Pro Text' : (_isFluent ? 'Segoe UI' : null)),
+                  style: TextStyle(
+                    fontFamily: _isCupertino
+                        ? '.SF Pro Text'
+                        : (_isFluent ? 'Segoe UI' : null),
+                  ),
                 ),
                 const SizedBox(height: 3),
                 if (item.dataMap == 'spooled' || item.dataMap.isEmpty)
@@ -818,7 +1013,10 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
                         message: l10n.spooledBadgeTooltip,
                         child: Container(
                           key: AppKeys.spooledBadge(idx),
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
                           decoration: BoxDecoration(
                             color: Colors.amber.withAlpha(40),
                             borderRadius: BorderRadius.circular(4),
@@ -831,7 +1029,11 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
                               const SizedBox(width: 4),
                               Text(
                                 l10n.spooledBadgeLabel,
-                                style: TextStyle(fontSize: 11, color: spooledFg, fontWeight: FontWeight.w600),
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: spooledFg,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
                             ],
                           ),
@@ -839,10 +1041,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
                       ),
                     ],
                   )
-                else if (item.dataMap.startsWith('autonomi://') &&
-                    item.dataMap.length > 'autonomi://'.length &&
-                    !item.dataMap.startsWith('autonomi://datamap/') &&
-                    !item.dataMap.startsWith('autonomi://folder-marker/'))
+                else if (s3IsCommittedDatamap(item.dataMap))
                   Tooltip(
                     message: l10n.confirmedOnAutonomiTooltip(item.dataMap),
                     child: Padding(
@@ -872,15 +1071,15 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
     final semanticLabel = _fastMode
         ? l10n.fastModeActiveSemantic
         : l10n.syncModeActiveSemantic;
-    final tooltipMsg = _fastMode
-        ? l10n.fastModeTooltip
-        : l10n.syncModeTooltip;
+    final tooltipMsg = _fastMode ? l10n.fastModeTooltip : l10n.syncModeTooltip;
 
     void toggle() {
       _updateExplorerState(() => _fastMode = !_fastMode);
       widget.session.setFastMode(enabled: _fastMode);
       unawaited(
-        AppPersistenceService.instance.persistUiPreferencesFromSession(widget.session),
+        AppPersistenceService.instance.persistUiPreferencesFromSession(
+          widget.session,
+        ),
       );
       if (mounted) {
         AppAccessibility.announce(
@@ -893,7 +1092,8 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
     }
 
     if (_isCupertino) {
-      final isDark = Theme.of(context).brightness == Brightness.dark ||
+      final isDark =
+          Theme.of(context).brightness == Brightness.dark ||
           cupertino.CupertinoTheme.of(context).brightness == Brightness.dark;
       final cupFastFg = _fastMode
           ? (isDark ? Colors.amber.shade200 : const Color(0xFF78350F))
@@ -919,7 +1119,9 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(
-                    _fastMode ? cupertino.CupertinoIcons.bolt_fill : cupertino.CupertinoIcons.cloud_fill,
+                    _fastMode
+                        ? cupertino.CupertinoIcons.bolt_fill
+                        : cupertino.CupertinoIcons.cloud_fill,
                     size: 14,
                     color: cupFastFg,
                   ),
@@ -961,14 +1163,20 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
-                      _fastMode ? fluent.FluentIcons.lightning_bolt : fluent.FluentIcons.cloud,
+                      _fastMode
+                          ? fluent.FluentIcons.lightning_bolt
+                          : fluent.FluentIcons.cloud,
                       size: 14,
                       color: _fastMode ? Colors.amber.shade800 : Colors.teal,
                     ),
                     const SizedBox(width: 6),
                     Text(
                       _fastMode ? l10n.fastModeLabel : l10n.syncModeLabel,
-                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, fontFamily: 'Segoe UI'),
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        fontFamily: 'Segoe UI',
+                      ),
                     ),
                   ],
                 ),
@@ -997,7 +1205,9 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
                   size: 18,
                   color: _fastMode ? Colors.amber.shade800 : Colors.teal,
                 ),
-                label: Text(_fastMode ? l10n.fastModeLabel : l10n.syncModeLabel),
+                label: Text(
+                  _fastMode ? l10n.fastModeLabel : l10n.syncModeLabel,
+                ),
                 onSelected: (val) {
                   _updateExplorerState(() {
                     _fastMode = val;
@@ -1040,7 +1250,10 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
               padding: EdgeInsets.zero,
               minimumSize: const Size(48, 48),
               onPressed: _handleRefresh,
-              child: const Icon(cupertino.CupertinoIcons.arrow_clockwise, size: 20),
+              child: const Icon(
+                cupertino.CupertinoIcons.arrow_clockwise,
+                size: 20,
+              ),
             ),
           ),
         ),
@@ -1098,11 +1311,19 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(cupertino.CupertinoIcons.cloud_upload, size: 20, color: cupertino.CupertinoColors.white),
+              const Icon(
+                cupertino.CupertinoIcons.cloud_upload,
+                size: 20,
+                color: cupertino.CupertinoColors.white,
+              ),
               const SizedBox(width: 8),
               Text(
                 l10n.uploadButton,
-                style: const TextStyle(fontWeight: FontWeight.w600, color: cupertino.CupertinoColors.white, fontFamily: '.SF Pro Text'),
+                style: const TextStyle(
+                  fontWeight: FontWeight.w600,
+                  color: cupertino.CupertinoColors.white,
+                  fontFamily: '.SF Pro Text',
+                ),
               ),
             ],
           ),
@@ -1118,11 +1339,19 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(fluent.FluentIcons.upload, size: 16, color: Colors.white),
+              const Icon(
+                fluent.FluentIcons.upload,
+                size: 16,
+                color: Colors.white,
+              ),
               const SizedBox(width: 8),
               Text(
                 l10n.uploadButton,
-                style: const TextStyle(fontWeight: FontWeight.w600, color: Colors.white, fontFamily: 'Segoe UI'),
+                style: const TextStyle(
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white,
+                  fontFamily: 'Segoe UI',
+                ),
               ),
             ],
           ),

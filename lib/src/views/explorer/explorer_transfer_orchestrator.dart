@@ -2,10 +2,8 @@ part of "../bucket_explorer_view.dart";
 
 extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
   Future<void> _startSyncFolderUpload(String fullPath) async {
-    final cleanPath = fullPath.endsWith('/') ? fullPath : '$fullPath/';
-    if (cleanPath.trim().isEmpty) return;
-
-    final cleanNormalized = cleanPath.replaceAll(RegExp(r'^/+'), '');
+    final cleanNormalized = s3NormalizeFolderPrefix(fullPath);
+    if (cleanNormalized.isEmpty) return;
     final initialBucket = widget.session.currentBucket();
     final initialBucketGen = _bucketSwitchGeneration;
     final alreadyExistsInBucket = widget.session
@@ -14,11 +12,11 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           (o) => o.key == cleanNormalized || o.key.startsWith(cleanNormalized),
         );
 
-    if (_subfolders.contains(cleanPath) ||
+    if (_subfolders.contains(cleanNormalized) ||
         alreadyExistsInBucket ||
-        _hasOverlappingUpload(cleanPath) ||
-        _hasOverlappingDownload(cleanPath) ||
-        _hasOverlappingDelete(cleanPath)) {
+        _hasOverlappingUpload(cleanNormalized) ||
+        _hasOverlappingDownload(cleanNormalized) ||
+        _hasOverlappingDelete(cleanNormalized)) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(context.l10n.folderAlreadyExistsSnackbar)),
@@ -28,7 +26,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
     }
 
     final item = UploadingFolderItem(
-      key: cleanPath,
+      key: cleanNormalized,
       status: context.l10n.synchronizingWithAutonomiStatus,
     );
     _updateExplorerState(() {
@@ -37,7 +35,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
 
     try {
       final created = await widget.session.createFolder(
-        folderPath: cleanPath,
+        folderPath: cleanNormalized,
         bucket: initialBucket,
       );
       if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) {
@@ -62,7 +60,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       final meta = widget.session
           .listObjects(bucket: initialBucket)
           .firstWhere(
-            (o) => o.key == cleanNormalized || o.key == cleanPath,
+            (o) => o.key == cleanNormalized,
             orElse: () => ObjectMetadata(
               key: cleanNormalized,
               sizeBytes: BigInt.zero,
@@ -89,9 +87,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         AppAccessibility.announce(
           context,
           meta.dataMap == 'spooled'
-              ? l10n.folderSpooledAnnouncement(cleanPath)
+              ? l10n.folderSpooledAnnouncement(cleanNormalized)
               : l10n.folderCreatedWithDatamapAnnouncement(
-                  cleanPath,
+                  cleanNormalized,
                   meta.dataMap,
                 ),
         );
@@ -151,9 +149,8 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
   }
 
   Future<void> _deleteFolder(String folderPrefix) async {
-    final clean = folderPrefix.replaceAll(RegExp(r'^/+'), '');
-    if (clean.replaceAll('/', '').trim().isEmpty) return;
-    final normalizedPrefix = clean.endsWith('/') ? clean : '$clean/';
+    final normalizedPrefix = s3NormalizeFolderPrefix(folderPrefix);
+    if (normalizedPrefix.isEmpty) return;
 
     // Prevent deleting a folder when it or any parent/child folder has an
     // active upload, download, or delete in flight.
@@ -530,13 +527,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       );
     }
 
-    var initialPrefix = (prefix ?? _currentPrefix).replaceAll(r'\', '/');
-    while (initialPrefix.startsWith('/')) {
-      initialPrefix = initialPrefix.substring(1);
-    }
-    if (initialPrefix.isNotEmpty && !initialPrefix.endsWith('/')) {
-      initialPrefix = '$initialPrefix/';
-    }
+    final initialPrefix = s3NormalizeFolderPrefix(
+      (prefix ?? _currentPrefix).replaceAll(r'\', '/'),
+    );
     final rootFolderKey = '$initialPrefix$baseDirName/';
     final initialBucket = bucket ?? widget.session.currentBucket();
     final initialBucketGen = _bucketSwitchGeneration;
@@ -2016,10 +2009,8 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       await _downloadFolderOnWeb(folderPrefix);
       return;
     }
-    final cleanPrefix = folderPrefix.replaceAll(RegExp(r'^/+'), '');
-    final normalizedPrefix = cleanPrefix.endsWith('/')
-        ? cleanPrefix
-        : '$cleanPrefix/';
+    final normalizedPrefix = s3NormalizeFolderPrefix(folderPrefix);
+    if (normalizedPrefix.isEmpty) return;
     final initialBucket = widget.session.currentBucket();
     final initialBucketGen = _bucketSwitchGeneration;
 
@@ -2624,10 +2615,8 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
   }
 
   Future<void> _downloadFolderOnAndroidSaf(String folderPrefix) async {
-    final cleanPrefix = folderPrefix.replaceAll(RegExp(r'^/+'), '');
-    final normalizedPrefix = cleanPrefix.endsWith('/')
-        ? cleanPrefix
-        : '$cleanPrefix/';
+    final normalizedPrefix = s3NormalizeFolderPrefix(folderPrefix);
+    if (normalizedPrefix.isEmpty) return;
     final initialBucket = widget.session.currentBucket();
     final initialBucketGen = _bucketSwitchGeneration;
 
@@ -3075,13 +3064,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
   Future<void> _pickAndUploadFolderOnAndroidSaf() async {
     final initialBucket = widget.session.currentBucket();
     final initialBucketGen = _bucketSwitchGeneration;
-    var cleanPrefix = _currentPrefix.replaceAll(r'\', '/');
-    while (cleanPrefix.startsWith('/')) {
-      cleanPrefix = cleanPrefix.substring(1);
-    }
-    if (cleanPrefix.isNotEmpty && !cleanPrefix.endsWith('/')) {
-      cleanPrefix = '$cleanPrefix/';
-    }
+    final cleanPrefix = s3NormalizeFolderPrefix(
+      _currentPrefix.replaceAll(r'\', '/'),
+    );
 
     String? rootFolderKey;
     final newFolderItems = <UploadingFolderItem>[];
@@ -3139,15 +3124,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       final files = listing.files;
       final emptyFolderKeys =
           listing.emptyDirs
-              .map((rel) {
-                final cleanRel = rel
-                    .replaceAll('\\', '/')
-                    .replaceFirst(RegExp(r'^/+'), '');
-                final withSlash = cleanRel.endsWith('/')
-                    ? cleanRel
-                    : '$cleanRel/';
-                return '$resolvedRootKey$withSlash';
-              })
+              .map((rel) => s3NormalizeFolderPrefix(rel.replaceAll('\\', '/')))
+              .where((withSlash) => withSlash.isNotEmpty)
+              .map((withSlash) => '$resolvedRootKey$withSlash')
               .toSet()
               .toList()
             ..sort();
@@ -3549,10 +3528,8 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
   }
 
   Future<void> _downloadFolderOnWeb(String folderPrefix) async {
-    final cleanPrefix = folderPrefix.replaceAll(RegExp(r'^/+'), '');
-    final normalizedPrefix = cleanPrefix.endsWith('/')
-        ? cleanPrefix
-        : '$cleanPrefix/';
+    final normalizedPrefix = s3NormalizeFolderPrefix(folderPrefix);
+    if (normalizedPrefix.isEmpty) return;
     final initialBucket = widget.session.currentBucket();
     final initialBucketGen = _bucketSwitchGeneration;
 
@@ -3953,13 +3930,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
   }) async {
     final initialBucket = bucket;
     final initialBucketGen = _bucketSwitchGeneration;
-    var cleanPrefix = prefix.replaceAll(r'\', '/');
-    while (cleanPrefix.startsWith('/')) {
-      cleanPrefix = cleanPrefix.substring(1);
-    }
-    if (cleanPrefix.isNotEmpty && !cleanPrefix.endsWith('/')) {
-      cleanPrefix = '$cleanPrefix/';
-    }
+    final cleanPrefix = s3NormalizeFolderPrefix(prefix.replaceAll(r'\', '/'));
 
     if (!widget.session.hasVaultKey()) {
       throw const S3nomiError(
@@ -3986,15 +3957,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       final files = picked.files;
       final emptyFolderKeys =
           picked.emptyDirs
-              .map((rel) {
-                final cleanRel = rel
-                    .replaceAll('\\', '/')
-                    .replaceFirst(RegExp(r'^/+'), '');
-                final withSlash = cleanRel.endsWith('/')
-                    ? cleanRel
-                    : '$cleanRel/';
-                return '$resolvedRootKey$withSlash';
-              })
+              .map((rel) => s3NormalizeFolderPrefix(rel.replaceAll('\\', '/')))
+              .where((withSlash) => withSlash.isNotEmpty)
+              .map((withSlash) => '$resolvedRootKey$withSlash')
               .toSet()
               .toList()
             ..sort();

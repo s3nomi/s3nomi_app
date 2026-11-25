@@ -1761,7 +1761,7 @@ impl S3nomiPayload {
         file_path: &str,
         max_bytes: u64,
     ) -> Result<(std::fs::File, u64), S3nomiError> {
-        Self::open_verified_regular_file_with_darwin_root(file_path, max_bytes, None)
+        crate::fs_security::open_verified_regular_file_read(file_path, max_bytes)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1771,160 +1771,11 @@ impl S3nomiPayload {
         max_bytes: u64,
         darwin_fs_root: Option<&std::path::Path>,
     ) -> Result<(std::fs::File, u64), S3nomiError> {
-        use std::path::{Component, PathBuf};
-
-        if file_path.trim().is_empty() {
-            return Err(S3nomiError::filesystem_security(
-                "File path cannot be empty",
-            ));
-        }
-        let trimmed = file_path;
-        if trimmed.split(['/', '\\']).any(|seg| seg == "..") {
-            return Err(S3nomiError::filesystem_security(
-                "Path traversal error: file path cannot contain '..' segments",
-            ));
-        }
-        if trimmed.contains('\0') {
-            return Err(S3nomiError::filesystem_security(
-                "Path traversal error: file path cannot contain null bytes",
-            ));
-        }
-
-        let raw_path = std::path::Path::new(trimmed);
-        let normalized = match darwin_fs_root {
-            Some(fs_root) => crate::api::client::local_server::normalize_darwin_system_root_path(
-                raw_path, fs_root,
-            ),
-            None => crate::api::client::local_server::normalize_platform_system_root_path(raw_path),
-        };
-        let path = normalized.as_path();
-
-        let mut cur = PathBuf::new();
-        let mut comps = path.components().peekable();
-        while let Some(comp) = comps.next() {
-            let is_last = comps.peek().is_none();
-            match comp {
-                Component::Prefix(p) => cur.push(p.as_os_str()),
-                Component::RootDir => cur.push(comp.as_os_str()),
-                Component::CurDir => {
-                    if cur.as_os_str().is_empty() {
-                        cur.push(".");
-                    }
-                }
-                Component::ParentDir => {
-                    return Err(S3nomiError::filesystem_security(
-                        "Path traversal error: file path cannot contain '..' segments",
-                    ));
-                }
-                Component::Normal(part) => {
-                    cur.push(part);
-                    match std::fs::symlink_metadata(&cur) {
-                        Ok(meta) => {
-                            if meta.file_type().is_symlink() {
-                                return Err(S3nomiError::filesystem_security(format!(
-                                    "Path traversal error: refusing to follow symlink at '{}'",
-                                    cur.display()
-                                )));
-                            }
-                            if !is_last && !meta.file_type().is_dir() {
-                                return Err(S3nomiError::not_found(format!(
-                                    "File does not exist: {trimmed} (parent '{}' is not a directory)",
-                                    cur.display()
-                                )));
-                            }
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                            return Err(S3nomiError::not_found(format!(
-                                "File does not exist: {trimmed}"
-                            )));
-                        }
-                        Err(e) => {
-                            return Err(S3nomiError::internal(format!(
-                                "Failed to read metadata for {trimmed}: {e}"
-                            )));
-                        }
-                    }
-                }
-            }
-        }
-
-        let metadata = match std::fs::symlink_metadata(path) {
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(S3nomiError::not_found(format!(
-                    "File does not exist: {trimmed}"
-                )));
-            }
-            Err(e) => {
-                return Err(S3nomiError::internal(format!(
-                    "Failed to read metadata for {trimmed}: {e}"
-                )));
-            }
-        };
-        if metadata.file_type().is_symlink() {
-            return Err(S3nomiError::filesystem_security(format!(
-                "Path traversal error: refusing to follow symlink at '{trimmed}'"
-            )));
-        }
-        if !metadata.is_file() {
-            return Err(S3nomiError::filesystem_security(format!(
-                "Path is not a regular file: {trimmed}"
-            )));
-        }
-        if metadata.len() > max_bytes {
-            return Err(S3nomiError::object_too_large_for_buffer(format!(
-                "File size ({} MB) exceeds maximum permitted allocation of {} MB",
-                metadata.len() / (1024 * 1024),
-                max_bytes / (1024 * 1024)
-            )));
-        }
-
-        let mut opts = std::fs::OpenOptions::new();
-        opts.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            opts.custom_flags(0x0020_0000);
-        }
-        let file = opts
-            .open(path)
-            .map_err(|e| S3nomiError::internal(format!("Failed to read file {trimmed}: {e}")))?;
-
-        let fd_meta = file.metadata().map_err(|e| {
-            S3nomiError::internal(format!("Failed to read metadata for {trimmed}: {e}"))
-        })?;
-        if fd_meta.file_type().is_symlink() {
-            return Err(S3nomiError::filesystem_security(format!(
-                "Path traversal error: refusing to follow symlink at '{trimmed}'"
-            )));
-        }
-        if !fd_meta.is_file() {
-            return Err(S3nomiError::filesystem_security(format!(
-                "Path is not a regular file: {trimmed}"
-            )));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if fd_meta.dev() != metadata.dev() || fd_meta.ino() != metadata.ino() {
-                return Err(S3nomiError::filesystem_security(format!(
-                    "File changed concurrently during open (TOCTOU detected): {trimmed}"
-                )));
-            }
-        }
-        if fd_meta.len() > max_bytes {
-            return Err(S3nomiError::object_too_large_for_buffer(format!(
-                "File size ({} MB) exceeds maximum permitted allocation of {} MB",
-                fd_meta.len() / (1024 * 1024),
-                max_bytes / (1024 * 1024)
-            )));
-        }
-        Ok((file, fd_meta.len()))
+        crate::fs_security::open_verified_regular_file_read_with_darwin_root(
+            file_path,
+            max_bytes,
+            darwin_fs_root,
+        )
     }
 
     /// Create a new in-memory payload (up to 64 MiB, e.g. for Payload Studio) by reading a file

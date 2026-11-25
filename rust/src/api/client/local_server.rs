@@ -22,73 +22,11 @@ fn platform_downloads_dir_override_store() -> &'static std::sync::RwLock<Option<
     OVERRIDE.get_or_init(|| std::sync::RwLock::new(None))
 }
 
+pub(crate) use crate::fs_security::validate_downloads_dir_path;
 #[cfg(not(target_arch = "wasm32"))]
-#[flutter_rust_bridge::frb(ignore)]
-pub(crate) fn normalize_darwin_system_root_path(
-    path: &std::path::Path,
-    fs_root: &std::path::Path,
-) -> std::path::PathBuf {
-    use std::path::{Component, Path, PathBuf};
-
-    let Ok(rel) = path.strip_prefix(fs_root) else {
-        return path.to_path_buf();
-    };
-    let mut comps = rel.components();
-    let Some(Component::Normal(first_os)) = comps.next() else {
-        return path.to_path_buf();
-    };
-    let Some(first_str) = first_os.to_str() else {
-        return path.to_path_buf();
-    };
-    if !matches!(first_str, "var" | "tmp" | "etc") {
-        return path.to_path_buf();
-    }
-
-    let root_link = fs_root.join(first_str);
-    let private_parent = fs_root.join("private");
-    let private_target = private_parent.join(first_str);
-
-    let is_expected_ssv_link = root_link
-        .symlink_metadata()
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false)
-        && std::fs::read_link(&root_link)
-            .map(|target| {
-                target == Path::new("private").join(first_str) || target == private_target
-            })
-            .unwrap_or(false)
-        && private_parent
-            .symlink_metadata()
-            .map(|m| m.file_type().is_dir() && !m.file_type().is_symlink())
-            .unwrap_or(false)
-        && private_target
-            .symlink_metadata()
-            .map(|m| m.file_type().is_dir() && !m.file_type().is_symlink())
-            .unwrap_or(false);
-
-    if !is_expected_ssv_link {
-        return path.to_path_buf();
-    }
-
-    let mut rewritten = PathBuf::from(&private_target);
-    for rem in comps {
-        rewritten.push(rem.as_os_str());
-    }
-    rewritten
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[flutter_rust_bridge::frb(ignore)]
-pub(crate) fn normalize_platform_system_root_path(path: &std::path::Path) -> std::path::PathBuf {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    {
-        return normalize_darwin_system_root_path(path, std::path::Path::new("/"));
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-    {
-        path.to_path_buf()
-    }
-}
+pub(crate) use crate::fs_security::{
+    normalize_darwin_system_root_path, normalize_platform_system_root_path,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 #[flutter_rust_bridge::frb(ignore)]
@@ -199,67 +137,6 @@ pub(crate) fn resolve_apple_platform_downloads_dir(
         .map(std::path::Path::to_path_buf)
         .or_else(|| home_dir.map(|h| h.join("Downloads")))?;
     Some(normalize_darwin_system_root_path(&dl, fs_root))
-}
-
-#[flutter_rust_bridge::frb(ignore)]
-pub(crate) fn validate_downloads_dir_path(raw: &str) -> Result<String, S3nomiError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(S3nomiError::filesystem_security(
-            "Downloads directory override cannot be empty",
-        ));
-    }
-    if trimmed.contains('\0') {
-        return Err(S3nomiError::filesystem_security(
-            "Downloads directory override cannot contain null bytes",
-        ));
-    }
-    if trimmed.split(['/', '\\']).any(|seg| seg == "..") {
-        return Err(S3nomiError::filesystem_security(
-            "Path traversal error: downloads directory override cannot contain '..' segments",
-        ));
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let normalized_p = normalize_platform_system_root_path(std::path::Path::new(trimmed));
-        let mut cur = std::path::PathBuf::new();
-        for comp in normalized_p.components() {
-            match comp {
-                std::path::Component::Prefix(pref) => cur.push(pref.as_os_str()),
-                std::path::Component::RootDir => cur.push(comp.as_os_str()),
-                std::path::Component::CurDir => {
-                    if cur.as_os_str().is_empty() {
-                        cur.push(".");
-                    }
-                }
-                std::path::Component::ParentDir => {
-                    return Err(S3nomiError::filesystem_security(
-                        "Path traversal error: downloads directory override cannot contain '..' segments",
-                    ));
-                }
-                std::path::Component::Normal(seg) => {
-                    cur.push(seg);
-                    if let Ok(meta) = std::fs::symlink_metadata(&cur) {
-                        if meta.file_type().is_symlink() {
-                            return Err(S3nomiError::filesystem_security(format!(
-                                "Path traversal error: refusing symlink in downloads directory override '{}'",
-                                cur.display()
-                            )));
-                        }
-                        if !meta.file_type().is_dir() {
-                            return Err(S3nomiError::filesystem_security(format!(
-                                "Downloads directory override '{}' is not a directory",
-                                cur.display()
-                            )));
-                        }
-                    }
-                }
-            }
-        }
-        return Ok(normalized_p.to_string_lossy().to_string());
-    }
-    #[cfg(target_arch = "wasm32")]
-    Ok(trimmed.to_string())
 }
 
 /// Registers (or clears when `path` is `None`) a host-provided writable Downloads directory,
@@ -1109,74 +986,7 @@ pub(super) fn ensure_secure_server_dir(dir: &std::path::Path) -> Result<(), S3no
 pub(super) fn open_secure_server_file_for_write(
     path: &std::path::Path,
 ) -> Result<std::fs::File, S3nomiError> {
-    if let Ok(meta) = std::fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
-            return Err(S3nomiError::filesystem_security(format!(
-                "Security error: refusing to write to symlink {}",
-                path.display()
-            )));
-        }
-        if !meta.file_type().is_file() {
-            return Err(S3nomiError::filesystem_security(format!(
-                "Security error: server file path {} is not a regular file",
-                path.display()
-            )));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let current_uid = unsafe { libc::geteuid() };
-            if meta.uid() != current_uid {
-                return Err(S3nomiError::filesystem_security(format!(
-                    "Security error: server file {} is owned by UID {}, expected {}",
-                    path.display(),
-                    meta.uid(),
-                    current_uid
-                )));
-            }
-        }
-        let _ = std::fs::remove_file(path);
-    }
-
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        opts.custom_flags(0x0020_0000);
-    }
-    let file = opts.open(path).map_err(|e| {
-        S3nomiError::local_daemon(format!(
-            "Failed to create secure file {}: {}",
-            path.display(),
-            e
-        ))
-    })?;
-    let fd_meta = file.metadata().map_err(|e| {
-        S3nomiError::local_daemon(format!(
-            "Failed to inspect secure file {}: {}",
-            path.display(),
-            e
-        ))
-    })?;
-    if fd_meta.file_type().is_symlink() || !fd_meta.file_type().is_file() {
-        let _ = std::fs::remove_file(path);
-        return Err(S3nomiError::filesystem_security(format!(
-            "Security error: opened file {} is not a regular file",
-            path.display()
-        )));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(file)
+    crate::fs_security::open_secure_daemon_file_write(path)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1199,55 +1009,7 @@ pub(super) fn write_secure_server_file(
 pub(super) fn read_secure_server_file_to_string(
     path: &std::path::Path,
 ) -> Result<String, S3nomiError> {
-    use std::io::Read;
-    let meta = std::fs::symlink_metadata(path).map_err(|e| {
-        S3nomiError::local_daemon(format!("Failed to inspect {}: {}", path.display(), e))
-    })?;
-    if meta.file_type().is_symlink() {
-        return Err(S3nomiError::filesystem_security(format!(
-            "Security error: refusing to read symlink {}",
-            path.display()
-        )));
-    }
-    if !meta.file_type().is_file() {
-        return Err(S3nomiError::filesystem_security(format!(
-            "Security error: {} is not a regular file",
-            path.display()
-        )));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let current_uid = unsafe { libc::geteuid() };
-        if meta.uid() != current_uid {
-            return Err(S3nomiError::filesystem_security(format!(
-                "Security error: {} is owned by UID {}, expected {}",
-                path.display(),
-                meta.uid(),
-                current_uid
-            )));
-        }
-    }
-    let mut opts = std::fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        opts.custom_flags(0x0020_0000);
-    }
-    let file = opts.open(path).map_err(|e| {
-        S3nomiError::local_daemon(format!("Failed to open {}: {}", path.display(), e))
-    })?;
-    let mut out = String::new();
-    file.take(64 * 1024).read_to_string(&mut out).map_err(|e| {
-        S3nomiError::local_daemon(format!("Failed to read {}: {}", path.display(), e))
-    })?;
-    Ok(out)
+    crate::fs_security::read_secure_daemon_file_to_string(path, 64 * 1024)
 }
 
 /// Gracefully stops a spawned local `s3nomi` daemon (polling `SIGTERM` up to 3s for clean Fjall

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../rust/api/client.dart';
 import 'platform_io.dart';
 import 's3nomi_error_formatter.dart';
+import 's3nomi_ffi_validators.dart';
 
 /// 8 MiB chunk size matching `STREAM_CHUNK_PLAIN_LEN` (`1 << 23`).
 const int kAndroidSafStreamChunkBytes = 8 * 1024 * 1024;
@@ -73,14 +74,6 @@ abstract final class AndroidSafBridge {
   static bool get isAndroidPlatform =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
-  static String _sanitizeFileName(String raw) {
-    final cleaned = raw
-        .trim()
-        .replaceAll(RegExp(r'[/\\\x00]'), '_')
-        .replaceAll(RegExp(r'^\.+$'), '_');
-    return cleaned.isEmpty ? 'download.bin' : cleaned;
-  }
-
   /// Queries Android's app-scoped writable Downloads directory at startup and registers
   /// it in Rust so `getPlatformDownloadsDir()` / `downloadObjectToDownloadsFolder()`
   /// never fall back to read-only `/Downloads` on Android.
@@ -108,12 +101,10 @@ abstract final class AndroidSafBridge {
     required String fileName,
     String? mimeType,
   }) async {
+    final safeFileName = s3SanitizeBridgeFilename(fileName);
     final res = await channel.invokeMapMethod<Object?, Object?>(
       'createDocument',
-      <String, Object?>{
-        'fileName': _sanitizeFileName(fileName),
-        'mimeType': mimeType,
-      },
+      <String, Object?>{'fileName': safeFileName, 'mimeType': mimeType},
     );
     if (res == null) return null;
     final uri = res['uri'] as String?;
@@ -123,7 +114,7 @@ abstract final class AndroidSafBridge {
       uri: uri,
       displayName: (displayName != null && displayName.isNotEmpty)
           ? displayName
-          : _sanitizeFileName(fileName),
+          : safeFileName,
     );
   }
 
@@ -250,7 +241,7 @@ abstract final class AndroidSafBridge {
     required String suggestedFileName,
     String? bucket,
   }) async {
-    final safeName = _sanitizeFileName(suggestedFileName);
+    final safeName = s3SanitizeBridgeFilename(suggestedFileName);
     final picked = await createDocument(fileName: safeName);
     if (picked == null) {
       return null;

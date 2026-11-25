@@ -7,15 +7,12 @@ import '../rust/api/client.dart';
 import '../rust/frb_generated.dart';
 import 'platform_io.dart';
 import 's3nomi_error_formatter.dart';
+import 's3nomi_ffi_validators.dart';
 
 DirectoryScanResult scanDirectoryWorker(DirectoryScanArgs args) {
-  var cleanPrefix = args.currentPrefix.replaceAll(r'\', '/');
-  while (cleanPrefix.startsWith('/')) {
-    cleanPrefix = cleanPrefix.substring(1);
-  }
-  if (cleanPrefix.isNotEmpty && !cleanPrefix.endsWith('/')) {
-    cleanPrefix = '$cleanPrefix/';
-  }
+  final cleanPrefix = s3NormalizeFolderPrefix(
+    args.currentPrefix.replaceAll(r'\', '/'),
+  );
   final rootFolderKey = '$cleanPrefix${args.baseDirName}/';
   final filePaths = <String>[];
   final fileKeys = <String>[];
@@ -292,7 +289,8 @@ Future<void> _runUploadWorkerSlice({
     if (!cancelled) {
       for (final emptyKey in emptyFolderKeys) {
         if (shouldStop()) break;
-        final cleanEmptyKey = emptyKey.endsWith('/') ? emptyKey : '$emptyKey/';
+        final cleanEmptyKey = s3NormalizeFolderPrefix(emptyKey);
+        if (cleanEmptyKey.isEmpty) continue;
         try {
           if (await session.createFolder(
             folderPath: cleanEmptyKey,

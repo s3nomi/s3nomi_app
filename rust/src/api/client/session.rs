@@ -6,7 +6,7 @@ use crate::s3_utils::{
     is_empty_or_slash_only_key, is_vault_canary_key,
     normalize_folder_prefix as s3_normalize_folder_prefix, normalize_listing_prefix,
     normalize_manifest_datamap as s3_normalize_manifest_datamap, normalize_object_key,
-    sanitize_download_filename, validate_and_normalize_folder_key,
+    reject_reserved_canary_key, sanitize_download_filename, validate_and_normalize_folder_key,
     validate_and_normalize_object_key, SPOOLED_DATAMAP, VAULT_CANARY_OBJECT_KEY,
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -1981,11 +1981,7 @@ impl S3nomiSession {
         bucket: Option<String>,
     ) -> Result<bool, S3nomiError> {
         let clean_key = normalize_object_key(&key).to_string();
-        if is_vault_canary_key(&clean_key) {
-            return Err(S3nomiError::invalid_object_key(format!(
-                "Object key '{VAULT_CANARY_OBJECT_KEY}' is reserved for S3nomi vault key verification"
-            )));
-        }
+        reject_reserved_canary_key(&clean_key)?;
         let (http_client, target_bucket) = {
             let inner = self.read_inner();
             let http_client = inner.require_http_client()?;

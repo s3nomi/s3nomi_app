@@ -18,6 +18,7 @@ import '../utils/apple_storage_bridge.dart';
 import '../utils/folder_transfer_workers.dart';
 import '../utils/platform_io.dart';
 import '../utils/s3nomi_error_formatter.dart';
+import '../utils/s3nomi_ffi_validators.dart';
 import 'explorer/explorer_breadcrumbs.dart';
 import 'explorer/explorer_dialogs.dart';
 import 'explorer/transfer_folder_tiles.dart';
@@ -521,11 +522,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   bool _isDirectChildFolder(String folderKey, String prefix) {
-    final cleanKey = folderKey.endsWith('/') ? folderKey : '$folderKey/';
-    final cleanPrefix = prefix.isEmpty || prefix.endsWith('/')
-        ? prefix
-        : '$prefix/';
-    if (cleanKey == cleanPrefix) return false;
+    final cleanKey = s3NormalizeFolderPrefix(folderKey);
+    final cleanPrefix = s3NormalizeFolderPrefix(prefix);
+    if (cleanKey.isEmpty || cleanKey == cleanPrefix) return false;
     if (!cleanKey.startsWith(cleanPrefix)) return false;
     final rel = cleanKey.substring(cleanPrefix.length);
     final firstSlash = rel.indexOf('/');
@@ -533,12 +532,12 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   bool _isDirectChildFile(String fileKey, String prefix) {
-    final cleanPrefix = prefix.isEmpty || prefix.endsWith('/')
-        ? prefix
-        : '$prefix/';
-    if (!fileKey.startsWith(cleanPrefix)) return false;
-    final rel = fileKey.substring(cleanPrefix.length);
-    return !rel.contains('/');
+    final cleanFileKey = fileKey.replaceFirst(RegExp(r'^/+'), '');
+    if (cleanFileKey.isEmpty || cleanFileKey.endsWith('/')) return false;
+    final cleanPrefix = s3NormalizeFolderPrefix(prefix);
+    if (!cleanFileKey.startsWith(cleanPrefix)) return false;
+    final rel = cleanFileKey.substring(cleanPrefix.length);
+    return rel.isNotEmpty && !rel.contains('/');
   }
 
   bool _hasOverlappingUpload(String folderPrefix) {
@@ -1383,14 +1382,19 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                             final deletingKeySet = _deletingFolders
                                 .map((d) => d.key)
                                 .toSet();
+                            final normalizedCurrentPrefix =
+                                s3NormalizeFolderPrefix(_currentPrefix);
                             final visibleScanningFolders = _scanningFolders
                                 .where(
-                                  (k) =>
-                                      _isDirectChildFolder(k, _currentPrefix),
+                                  (k) => _isDirectChildFolder(
+                                    k,
+                                    normalizedCurrentPrefix,
+                                  ),
                                 )
                                 .map((k) {
-                                  final rel = k.substring(
-                                    _currentPrefix.length,
+                                  final cleanK = s3NormalizeFolderPrefix(k);
+                                  final rel = cleanK.substring(
+                                    normalizedCurrentPrefix.length,
                                   );
                                   return rel.endsWith('/')
                                       ? rel.substring(0, rel.length - 1)
@@ -1401,7 +1405,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                 .where(
                                   (u) => _isDirectChildFolder(
                                     u.key,
-                                    _currentPrefix,
+                                    normalizedCurrentPrefix,
                                   ),
                                 )
                                 .toList();
@@ -1411,9 +1415,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                       (d) =>
                                           _isDirectChildFolder(
                                             d.key,
-                                            _currentPrefix,
+                                            normalizedCurrentPrefix,
                                           ) ||
-                                          d.key == _currentPrefix,
+                                          (normalizedCurrentPrefix.isNotEmpty &&
+                                              s3NormalizeFolderPrefix(d.key) ==
+                                                  normalizedCurrentPrefix),
                                     )
                                     .toList();
                             final visibleDeletingFolders = _deletingFolders
@@ -1421,9 +1427,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                   (d) =>
                                       _isDirectChildFolder(
                                         d.key,
-                                        _currentPrefix,
+                                        normalizedCurrentPrefix,
                                       ) ||
-                                      d.key == _currentPrefix,
+                                      (normalizedCurrentPrefix.isNotEmpty &&
+                                          s3NormalizeFolderPrefix(d.key) ==
+                                              normalizedCurrentPrefix),
                                 )
                                 .toList();
                             final visibleSubfolders = _subfolders
@@ -1630,7 +1638,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                                       _gatewaySyncError!,
                                                     ),
                                                 child: Container(
-                                                  key: AppKeys.bannerGatewaySyncError,
+                                                  key: AppKeys
+                                                      .bannerGatewaySyncError,
                                                   margin: const EdgeInsets.only(
                                                     bottom: 12,
                                                   ),
@@ -1664,7 +1673,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                                           l10n.gatewaySyncFailedMessage(
                                                             _gatewaySyncError!,
                                                           ),
-                                                          key: AppKeys.textGatewaySyncError,
+                                                          key: AppKeys
+                                                              .textGatewaySyncError,
                                                           maxLines: 2,
                                                           overflow: TextOverflow
                                                               .ellipsis,
@@ -1675,7 +1685,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                                         ),
                                                       ),
                                                       TextButton(
-                                                        key: AppKeys.btnRetryGatewaySync,
+                                                        key: AppKeys
+                                                            .btnRetryGatewaySync,
                                                         style:
                                                             TextButton.styleFrom(
                                                               minimumSize:
@@ -1695,7 +1706,8 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                                         ),
                                                       ),
                                                       IconButton(
-                                                        key: AppKeys.btnDismissGatewaySyncError,
+                                                        key: AppKeys
+                                                            .btnDismissGatewaySyncError,
                                                         constraints:
                                                             const BoxConstraints(
                                                               minWidth: 48,
@@ -1746,7 +1758,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                             visibleUploadingFolders[idx],
                                             indicatorKey: idx == 0
                                                 ? AppKeys.progressSyncUpload
-                                                : AppKeys.folderSyncUploadProgress(visibleUploadingFolders[idx].key),
+                                                : AppKeys.folderSyncUploadProgress(
+                                                    visibleUploadingFolders[idx]
+                                                        .key,
+                                                  ),
                                           ),
                                           const SizedBox(height: 6),
                                         ],

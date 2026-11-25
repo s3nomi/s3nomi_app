@@ -1,7 +1,9 @@
 import 'package:material_ui/material_ui.dart';
+
 import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
+import '../utils/s3nomi_ffi_validators.dart';
 import '../constants/widget_keys.dart';
 
 class DurabilityInspectorView extends StatefulWidget {
@@ -17,17 +19,21 @@ class DurabilityInspectorView extends StatefulWidget {
   });
 
   @override
-  State<DurabilityInspectorView> createState() => _DurabilityInspectorViewState();
+  State<DurabilityInspectorView> createState() =>
+      _DurabilityInspectorViewState();
 }
 
 class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
-  final FocusNode _backButtonFocusNode = FocusNode(debugLabel: 'btn_back_durability');
+  final FocusNode _backButtonFocusNode = FocusNode(
+    debugLabel: 'btn_back_durability',
+  );
   FocusNode? _previousFocusNode;
 
   @override
   void initState() {
     super.initState();
-    _previousFocusNode = widget.returnFocusNode ??
+    _previousFocusNode =
+        widget.returnFocusNode ??
         AppAccessibility.consumeTriggerFocus() ??
         FocusManager.instance.primaryFocus;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -39,7 +45,10 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
 
   void _handleBack({bool announce = false}) {
     if (announce && mounted) {
-      AppAccessibility.announce(context, context.l10n.returningToBucketExplorerAnnouncement);
+      AppAccessibility.announce(
+        context,
+        context.l10n.returningToBucketExplorerAnnouncement,
+      );
     }
     widget.onBack();
     AppAccessibility.restoreFocus(widget.returnFocusNode, _previousFocusNode);
@@ -77,7 +86,10 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                           focusNode: _backButtonFocusNode,
                           icon: const Icon(Icons.arrow_back),
                           tooltip: l10n.backToBucketExplorerTooltip,
-                          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                          constraints: const BoxConstraints(
+                            minWidth: 48,
+                            minHeight: 48,
+                          ),
                           onPressed: () => _handleBack(announce: true),
                         ),
                       ),
@@ -88,7 +100,10 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                         header: true,
                         child: Text(
                           l10n.durabilityInspectorTitle,
-                          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                          style: const TextStyle(
+                            fontSize: 22,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
                     ),
@@ -100,24 +115,35 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                   label: l10n.noObjectSelectedCardSemantic,
                   child: Card(
                     elevation: 1,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
                     child: Padding(
                       padding: const EdgeInsets.all(32.0),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(Icons.analytics_outlined, size: 64, color: Colors.teal),
+                          const Icon(
+                            Icons.analytics_outlined,
+                            size: 64,
+                            color: Colors.teal,
+                          ),
                           const SizedBox(height: 16),
                           Text(
                             l10n.noObjectSelectedTitle,
-                            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                            style: const TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
                           const SizedBox(height: 8),
                           Text(
                             l10n.noObjectSelectedDescription,
                             textAlign: TextAlign.center,
                             style: TextStyle(
-                              color: Theme.of(context).brightness == Brightness.dark
+                              color:
+                                  Theme.of(context).brightness ==
+                                      Brightness.dark
                                   ? Colors.grey.shade300
                                   : Colors.grey.shade800,
                               fontSize: 14,
@@ -149,10 +175,7 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
 
     final currentItem = item;
     final trimmedDataMap = currentItem.dataMap.trim();
-    final isCommitted = trimmedDataMap.startsWith('autonomi://') &&
-        trimmedDataMap.length > 'autonomi://'.length &&
-        !trimmedDataMap.startsWith('autonomi://datamap/') &&
-        !trimmedDataMap.startsWith('autonomi://folder-marker/');
+    final isCommitted = s3IsCommittedDatamap(currentItem.dataMap);
     final String dataMapDisplay;
     if (isCommitted) {
       dataMapDisplay = trimmedDataMap;
@@ -163,7 +186,9 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
     }
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final pendingFg = isDark ? Colors.amber.shade300 : const Color(0xFF78350F);
-    final pendingBorder = isDark ? Colors.amber.shade400 : Colors.amber.shade700;
+    final pendingBorder = isDark
+        ? Colors.amber.shade400
+        : Colors.amber.shade700;
 
     return SingleChildScrollView(
       key: AppKeys.viewDurabilityInspector,
@@ -186,7 +211,10 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                         focusNode: _backButtonFocusNode,
                         icon: const Icon(Icons.arrow_back),
                         tooltip: l10n.backToBucketExplorerTooltip,
-                        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                        constraints: const BoxConstraints(
+                          minWidth: 48,
+                          minHeight: 48,
+                        ),
                         onPressed: () => _handleBack(announce: true),
                       ),
                     ),
@@ -197,7 +225,10 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                       header: true,
                       child: Text(
                         l10n.durabilityInspectorObjectTitle(currentItem.key),
-                        style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                        style: const TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.bold,
+                        ),
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
@@ -210,7 +241,9 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                 label: l10n.durabilityCoordinatesCardSemantic(currentItem.key),
                 child: Card(
                   elevation: 2,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
                   child: Padding(
                     padding: const EdgeInsets.all(20.0),
                     child: Column(
@@ -220,12 +253,18 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                           header: true,
                           child: Row(
                             children: [
-                              const Icon(Icons.hub_outlined, color: Colors.teal),
+                              const Icon(
+                                Icons.hub_outlined,
+                                color: Colors.teal,
+                              ),
                               const SizedBox(width: 10),
                               Expanded(
                                 child: Text(
                                   l10n.autonomiCoordinatesHeader,
-                                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                                  style: const TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.bold,
+                                  ),
                                 ),
                               ),
                             ],
@@ -246,7 +285,9 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                         const SizedBox(height: 12),
                         _buildCoordinateRow(
                           l10n.constituentFileLengthLabel,
-                          l10n.bytesCountValue('${currentItem.fileLength > BigInt.zero ? currentItem.fileLength : currentItem.sizeBytes}'),
+                          l10n.bytesCountValue(
+                            '${currentItem.fileLength > BigInt.zero ? currentItem.fileLength : currentItem.sizeBytes}',
+                          ),
                           AppKeys.textCoordLength,
                         ),
                         const SizedBox(height: 20),
@@ -260,21 +301,27 @@ class _DurabilityInspectorViewState extends State<DurabilityInspectorView> {
                                 color: Colors.teal.withAlpha(20),
                                 borderRadius: BorderRadius.circular(8),
                                 border: Border.all(
-                                  color: isDark ? Colors.tealAccent.shade200 : Colors.teal.shade900,
+                                  color: isDark
+                                      ? Colors.tealAccent.shade200
+                                      : Colors.teal.shade900,
                                 ),
                               ),
                               child: Row(
                                 children: [
                                   Icon(
                                     Icons.verified,
-                                    color: isDark ? Colors.tealAccent.shade200 : Colors.teal.shade900,
+                                    color: isDark
+                                        ? Colors.tealAccent.shade200
+                                        : Colors.teal.shade900,
                                   ),
                                   const SizedBox(width: 10),
                                   Expanded(
                                     child: Text(
                                       l10n.swarmVerifiedBanner,
                                       style: TextStyle(
-                                        color: isDark ? Colors.tealAccent.shade200 : Colors.teal.shade900,
+                                        color: isDark
+                                            ? Colors.tealAccent.shade200
+                                            : Colors.teal.shade900,
                                         fontWeight: FontWeight.w600,
                                       ),
                                     ),
