@@ -1,3 +1,6 @@
+pub mod downloads_dir;
+pub use downloads_dir::*;
+
 use crate::errors::S3nomiError;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::errors::S3nomiErrorCode;

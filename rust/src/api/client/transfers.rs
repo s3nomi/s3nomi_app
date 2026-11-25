@@ -1,17 +1,30 @@
-use super::config::{is_endpoint_secure, validate_bucket_name, INSECURE_ENDPOINT_ERROR};
+//! Thin `#[frb]` FFI facade for zero-knowledge object transfers, paginated gateway streaming,
+//! datamap polling, and folder operations (`30.12`).
+
 use super::metrics::ObjectMetadata;
 use super::session::S3nomiSession;
-use crate::errors::{S3nomiError, S3nomiErrorCode};
-use crate::s3_client::S3HttpClient;
-use crate::s3_utils::{
-    committed_or_spooled_datamap, is_committed_datamap as s3_is_committed_datamap,
-    is_empty_or_slash_only_key, is_vault_canary_key,
-    normalize_folder_prefix as s3_normalize_folder_prefix, normalize_listing_prefix,
-    normalize_manifest_datamap as s3_normalize_manifest_datamap, normalize_object_key,
-    reject_reserved_canary_key, sanitize_download_filename, validate_and_normalize_folder_key,
-    validate_and_normalize_object_key, VAULT_CANARY_OBJECT_KEY,
+use crate::api::payload::S3nomiPayload;
+use crate::errors::S3nomiError;
+use crate::transfer_engine::{
+    for_each_gateway_object_page_from_credentials, session_apply_datamap_updates,
+    session_begin_streaming_download, session_begin_streaming_upload, session_create_folder,
+    session_delete_folder, session_delete_folder_remote, session_delete_objects_batch,
+    session_delete_remote_objects, session_download_first_chunk_preview,
+    session_download_object_to_downloads_folder, session_download_object_to_path,
+    session_download_object_to_payload, session_fetch_pending_datamaps,
+    session_remove_local_folder, session_remove_local_objects, session_update_pending_datamaps,
+    session_upload_file_from_path, session_upload_object, session_upload_payload,
+    session_upload_streaming_chunk, write_downloaded_payload_to_path as engine_write_payload,
+    StreamingDownloadCore, StreamingUploadCore,
 };
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use crate::fs_security::validate_windows_normal_component;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[allow(unused_imports)]
+pub(crate) use crate::fs_security::verify_path_no_symlinks as verify_no_symlink_components;
 
 /// Owned connection details for streaming a bucket listing without borrowing the session.
 /// Marked `#[frb(opaque)]` so `secret_key` remains strictly in Rust memory and is never
@@ -90,10 +103,10 @@ pub fn stream_gateway_objects_with_prefix(
     prefix: Option<String>,
     sink: crate::frb_generated::StreamSink<Vec<ObjectMetadata>>,
 ) -> Result<(), S3nomiError> {
-    // Report failures through the stream itself. Returning `Err` from a stream
-    // function only rejects its (unawaited) Dart Future, which surfaces as an
-    // uncaught async error instead of reaching the caller's `await for`.
-    if let Err(e) = stream_gateway_objects_inner(source, prefix.as_deref(), &sink) {
+    if let Err(e) = for_each_gateway_object_page_with_prefix(source, prefix.as_deref(), |metas| {
+        sink.add(metas)
+            .map_err(|err| S3nomiError::stream_interrupted(format!("Stream closed: {err}")))
+    }) {
         let _ = sink.add_error(flutter_rust_bridge::for_generated::anyhow::Error::msg(
             e.to_stream_wire_string(),
         ));
@@ -114,436 +127,53 @@ where
 pub(super) fn for_each_gateway_object_page_with_prefix<F>(
     source: &GatewayListSource,
     prefix: Option<&str>,
-    mut on_page: F,
+    on_page: F,
 ) -> Result<(), S3nomiError>
 where
     F: FnMut(Vec<ObjectMetadata>) -> Result<(), S3nomiError>,
 {
-    let http_client = S3HttpClient::new(
-        source.endpoint.clone(),
-        source.access_key.clone(),
-        source.secret_key.clone(),
-    );
-    if !http_client.is_configured() {
-        if source.endpoint.trim().is_empty() {
-            return Err(S3nomiError::invalid_endpoint(
-                "Not connected to an S3nomi gateway",
-            ));
-        }
-        return Err(S3nomiError::auth_failed(
-            "Not connected to an S3nomi gateway",
-        ));
-    }
-    if !is_endpoint_secure(&source.endpoint) {
-        return Err(S3nomiError::insecure_endpoint(INSECURE_ENDPOINT_ERROR));
-    }
-    let bucket = source.bucket.trim();
-    if bucket.is_empty() {
-        return Ok(());
-    }
-    let clean_prefix = prefix.map(normalize_listing_prefix).unwrap_or_default();
-    http_client.list_objects_paged(bucket, &clean_prefix, |page| {
-        let metas: Vec<ObjectMetadata> = page
-            .into_iter()
-            .filter(|rec| !is_vault_canary_key(&rec.key))
-            .map(|rec| ObjectMetadata {
-                key: rec.key,
-                size_bytes: rec.size_bytes,
-                last_modified_epoch_ms: rec.last_modified,
-                data_map: rec.data_map,
-                batch_offset: rec.batch_offset,
-                file_length: rec.file_length,
-            })
-            .collect();
-        if metas.is_empty() {
-            Ok(())
-        } else {
-            on_page(metas)
-        }
-    })
-}
-
-pub(super) fn stream_gateway_objects_inner(
-    source: &GatewayListSource,
-    prefix: Option<&str>,
-    sink: &crate::frb_generated::StreamSink<Vec<ObjectMetadata>>,
-) -> Result<(), S3nomiError> {
-    for_each_gateway_object_page_with_prefix(source, prefix, |metas| {
-        sink.add(metas)
-            .map_err(|e| S3nomiError::stream_interrupted(format!("Stream closed: {}", e)))
-    })
-}
-
-#[cfg(test)]
-pub(crate) use crate::fs_security::validate_windows_normal_component;
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn verify_no_symlink_components(
-    file_path: &std::path::Path,
-    overwrite: bool,
-) -> Result<(), S3nomiError> {
-    crate::fs_security::verify_path_no_symlinks(file_path, overwrite)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn prepare_and_canonicalize_download_target(
-    file_path: &std::path::Path,
-    overwrite: bool,
-) -> Result<std::path::PathBuf, S3nomiError> {
-    crate::fs_security::prepare_canonical_parent_and_leaf(file_path, overwrite)
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(super) fn trigger_wasm_browser_download(
-    payload_bytes: &[u8],
-    target_path: &str,
-) -> Result<(), S3nomiError> {
-    use wasm_bindgen::JsCast;
-    use wasm_bindgen::JsValue;
-
-    let raw_name = std::path::Path::new(target_path)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or(target_path);
-    let download_name = sanitize_download_filename(raw_name);
-
-    let global = js_sys::global();
-    let doc = js_sys::Reflect::get(&global, &JsValue::from_str("document"))
-        .ok()
-        .filter(|d| d.is_object() && !d.is_null() && !d.is_undefined())
-        .ok_or_else(|| {
-            S3nomiError::internal(
-                "Browser DOM document is unavailable in Worker context; use downloadObjectToPayload and triggerBrowserDownload on the main UI thread",
-            )
-        })?;
-    let create_el_fn = js_sys::Reflect::get(&doc, &JsValue::from_str("createElement"))
-        .ok()
-        .and_then(|v| v.dyn_into::<js_sys::Function>().ok())
-        .ok_or_else(|| S3nomiError::internal("document.createElement is unavailable"))?;
-
-    let u8_array = js_sys::Uint8Array::new_with_length(payload_bytes.len() as u32);
-    u8_array.copy_from(payload_bytes);
-
-    // Invoke optional `@visibleForTesting` Chrome download observer hook when installed
-    // (`globalThis.__s3nomiTestDownloadHook(targetPath, chunkIndex, chunkBytes, isComplete, totalBytes, blake3Hex)`).
-    if let Ok(hook_val) =
-        js_sys::Reflect::get(&global, &JsValue::from_str("__s3nomiTestDownloadHook"))
-    {
-        if let Ok(hook_fn) = hook_val.dyn_into::<js_sys::Function>() {
-            let blake3_hex = blake3::hash(payload_bytes).to_hex().to_string();
-            let args = js_sys::Array::new();
-            args.push(&JsValue::from_str(target_path));
-            args.push(&JsValue::from_f64(0.0));
-            args.push(&u8_array);
-            args.push(&JsValue::from_bool(true));
-            args.push(&JsValue::from_f64(payload_bytes.len() as f64));
-            args.push(&JsValue::from_str(&blake3_hex));
-            let _ = js_sys::Reflect::apply(&hook_fn, &global, &args);
-        }
-    }
-
-    let parts = js_sys::Array::new();
-    parts.push(&u8_array);
-
-    let blob_opts = js_sys::Object::new();
-    let _ = js_sys::Reflect::set(
-        &blob_opts,
-        &JsValue::from_str("type"),
-        &JsValue::from_str("application/octet-stream"),
-    );
-
-    let blob_ctor = js_sys::Reflect::get(&global, &JsValue::from_str("Blob"))
-        .map_err(|_| S3nomiError::internal("Browser Blob API is unavailable"))?;
-    let blob_ctor_fn = blob_ctor
-        .dyn_ref::<js_sys::Function>()
-        .ok_or_else(|| S3nomiError::internal("Browser Blob constructor is unavailable"))?;
-
-    let blob_args = js_sys::Array::of2(&parts, &blob_opts);
-    let blob = js_sys::Reflect::construct(blob_ctor_fn, &blob_args)
-        .map_err(|_| S3nomiError::internal("Failed to construct download Blob"))?;
-
-    let url_obj = js_sys::Reflect::get(&global, &JsValue::from_str("URL"))
-        .map_err(|_| S3nomiError::internal("Browser URL API is unavailable"))?;
-    let create_obj_url = js_sys::Reflect::get(&url_obj, &JsValue::from_str("createObjectURL"))
-        .ok()
-        .and_then(|v| v.dyn_into::<js_sys::Function>().ok())
-        .ok_or_else(|| S3nomiError::internal("URL.createObjectURL is unavailable"))?;
-    let revoke_obj_url = js_sys::Reflect::get(&url_obj, &JsValue::from_str("revokeObjectURL"))
-        .ok()
-        .and_then(|v| v.dyn_into::<js_sys::Function>().ok());
-
-    let object_url = create_obj_url
-        .call1(&url_obj, &blob)
-        .map_err(|_| S3nomiError::internal("URL.createObjectURL failed"))?;
-
-    let click_result: Result<(), S3nomiError> = (|| {
-        let anchor = create_el_fn
-            .call1(&doc, &JsValue::from_str("a"))
-            .map_err(|_| S3nomiError::internal("Failed to create download anchor element"))?;
-        let _ = js_sys::Reflect::set(&anchor, &JsValue::from_str("href"), &object_url);
-        let _ = js_sys::Reflect::set(
-            &anchor,
-            &JsValue::from_str("download"),
-            &JsValue::from_str(&download_name),
-        );
-        let body = js_sys::Reflect::get(&doc, &JsValue::from_str("body")).ok();
-        let appended = if let Some(ref b) = body {
-            if b.is_object() && !b.is_null() {
-                js_sys::Reflect::get(b, &JsValue::from_str("appendChild"))
-                    .ok()
-                    .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
-                    .and_then(|f| f.call1(b, &anchor).ok())
-                    .is_some()
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        let click_fn = js_sys::Reflect::get(&anchor, &JsValue::from_str("click"))
-            .ok()
-            .and_then(|v| v.dyn_into::<js_sys::Function>().ok())
-            .ok_or_else(|| S3nomiError::internal("Anchor click method is unavailable"))?;
-        let click_res = click_fn
-            .call0(&anchor)
-            .map(|_| ())
-            .map_err(|_| S3nomiError::internal("Anchor click invocation failed"));
-        if appended {
-            if let Some(ref b) = body {
-                if let Some(remove_fn) = js_sys::Reflect::get(b, &JsValue::from_str("removeChild"))
-                    .ok()
-                    .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
-                {
-                    let _ = remove_fn.call1(b, &anchor);
-                }
-            }
-        }
-        click_res
-    })();
-
-    if let Err(err) = click_result {
-        if let Some(revoke_fn) = revoke_obj_url {
-            let _ = revoke_fn.call1(&url_obj, &object_url);
-        }
-        return Err(err);
-    }
-
-    if let Some(revoke_fn) = revoke_obj_url {
-        let scheduled = js_sys::Reflect::get(&global, &JsValue::from_str("setTimeout"))
-            .ok()
-            .and_then(|v| v.dyn_into::<js_sys::Function>().ok())
-            .and_then(|set_timeout_fn| {
-                let bound_revoke = revoke_fn.bind1(&url_obj, &object_url);
-                set_timeout_fn
-                    .call2(&global, &bound_revoke, &JsValue::from_f64(30_000.0))
-                    .ok()
-            })
-            .is_some();
-        if !scheduled {
-            let _ = revoke_fn.call1(&url_obj, &object_url);
-        }
-    }
-
-    Ok(())
-}
-
-struct MultipartAbortGuard<'a> {
-    http_client: &'a S3HttpClient,
-    bucket: &'a str,
-    key: &'a str,
-    upload_id: &'a str,
-    active: bool,
-}
-
-impl<'a> MultipartAbortGuard<'a> {
-    fn new(
-        http_client: &'a S3HttpClient,
-        bucket: &'a str,
-        key: &'a str,
-        upload_id: &'a str,
-    ) -> Self {
-        Self {
-            http_client,
-            bucket,
-            key,
-            upload_id,
-            active: true,
-        }
-    }
-
-    fn defuse(&mut self) {
-        self.active = false;
-    }
-}
-
-impl Drop for MultipartAbortGuard<'_> {
-    fn drop(&mut self) {
-        if self.active && !self.upload_id.is_empty() {
-            let _ = self
-                .http_client
-                .abort_multipart_upload(self.bucket, self.key, self.upload_id);
-        }
-    }
-}
-
-struct StreamingUploadInner {
-    http_client: S3HttpClient,
-    target_bucket: String,
-    clean_key: String,
-    is_sync: bool,
-    upload_id: Option<String>,
-    encryptor: crate::crypto_v3::StreamEncryptorV3,
-    completed_parts: Vec<(i32, String)>,
-    total_wire_bytes: u64,
-    finished_or_aborted: bool,
-}
-
-impl Drop for StreamingUploadInner {
-    fn drop(&mut self) {
-        if !self.finished_or_aborted {
-            if let Some(ref uid) = self.upload_id {
-                let _ = self.http_client.abort_multipart_upload(
-                    &self.target_bucket,
-                    &self.clean_key,
-                    uid,
-                );
-            }
-            self.finished_or_aborted = true;
-        }
-    }
+    for_each_gateway_object_page_from_credentials(
+        &source.endpoint,
+        &source.access_key,
+        &source.secret_key,
+        &source.bucket,
+        prefix,
+        on_page,
+    )
 }
 
 /// Opaque handle for chunked streaming AEAD + S3 Multipart uploads (e.g. Web `Blob.slice` uploads).
 /// Automatically fires `AbortMultipartUpload` on drop if not finalized.
 #[flutter_rust_bridge::frb(opaque)]
-pub struct StreamingUploadSession {
-    inner: std::sync::Mutex<StreamingUploadInner>,
-}
-
-struct StreamingDownloadInner {
-    http_client: S3HttpClient,
-    target_bucket: String,
-    clean_key: String,
-    etag: String,
-    layout: crate::crypto_v3::V3WireLayout,
-    decryptor: crate::crypto_v3::StreamDecryptorV3,
-    buffered_first_chunk: Option<Zeroizing<Vec<u8>>>,
-    yielded_chunks: u32,
-    hasher: blake3::Hasher,
-}
-
-impl Drop for StreamingDownloadInner {
-    fn drop(&mut self) {
-        use zeroize::Zeroize;
-        self.hasher.zeroize();
-    }
-}
+pub struct StreamingUploadSession(pub(crate) StreamingUploadCore);
 
 /// Opaque handle for chunked Range (`If-Match`) streaming AEAD downloads with ~8 MiB peak memory.
 #[flutter_rust_bridge::frb(opaque)]
-pub struct StreamingDownloadSession {
-    inner: std::sync::Mutex<StreamingDownloadInner>,
-    total_plaintext_bytes: u64,
-    total_chunks: u32,
-}
+pub struct StreamingDownloadSession(pub(crate) StreamingDownloadCore);
 
 impl StreamingDownloadSession {
     #[flutter_rust_bridge::frb(sync)]
     pub fn total_plaintext_bytes(&self) -> u64 {
-        self.total_plaintext_bytes
+        self.0.total_plaintext_bytes()
     }
 
     #[flutter_rust_bridge::frb(sync)]
     pub fn total_chunks(&self) -> u32 {
-        self.total_chunks
+        self.0.total_chunks()
     }
 
     #[flutter_rust_bridge::frb(sync)]
     pub fn blake3_hex(&self) -> String {
-        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        guard.hasher.finalize().to_hex().to_string()
+        self.0.blake3_hex()
     }
 }
 
 impl S3nomiSession {
-    #[flutter_rust_bridge::frb(ignore)]
-    pub(super) fn ensure_bucket_vault_verified_for_write(
-        &self,
-        target_bucket: &str,
-    ) -> Result<(), S3nomiError> {
-        let clean_bucket = crate::s3_utils::normalize_bucket_name(target_bucket);
-        if clean_bucket.is_empty() {
-            return Ok(());
-        }
-        let should_verify = self
-            .read_inner()
-            .vault_auth
-            .should_verify_bucket_vault_for_write(clean_bucket);
-        if should_verify {
-            let _ = self.verify_bucket_vault(Some(clean_bucket.to_string()), true)?;
-        }
-        Ok(())
-    }
-
-    /// Zero-happy-path-overhead diagnostic enricher (`29.6`, `29.37`): when an object download fails
-    /// ChaCha20-Poly1305 AEAD verification (`S3nomiErrorCode::AeadDecryptionFailed`), probes
-    /// `.s3nomi-vault-canary.v3` (if present in `target_bucket`) so wrong-tenant / case-mismatched
-    /// `tenant_id` errors are reported explicitly instead of surfacing an opaque AEAD tag failure.
-    #[flutter_rust_bridge::frb(ignore)]
-    fn diagnose_object_decryption_error(
-        &self,
-        http_client: &S3HttpClient,
-        target_bucket: &str,
-        clean_key: &str,
-        mut derived_key: [u8; 32],
-        aead_err: S3nomiError,
-        already_prefixed: bool,
-    ) -> S3nomiError {
-        let key_guard = Zeroizing::new(derived_key);
-        derived_key.zeroize();
-
-        if aead_err.code == S3nomiErrorCode::AeadDecryptionFailed
-            && !target_bucket.trim().is_empty()
-        {
-            let effective_tenant = self
-                .read_inner()
-                .vault_auth
-                .config()
-                .tenant
-                .trim()
-                .to_string();
-            if let Ok(Some(canary_bytes)) =
-                http_client.get_object_optional(target_bucket, VAULT_CANARY_OBJECT_KEY, 65_536)
-            {
-                if !canary_bytes.is_empty() {
-                    if let Err(canary_diag) = crate::crypto_v3::verify_vault_canary_v3(
-                        &canary_bytes,
-                        *key_guard,
-                        target_bucket,
-                        &effective_tenant,
-                    ) {
-                        let msg = if already_prefixed {
-                            format!("{canary_diag} ({aead_err})")
-                        } else {
-                            format!("Failed to decrypt '{clean_key}': {canary_diag} ({aead_err})")
-                        };
-                        return S3nomiError::new(canary_diag.code, msg);
-                    }
-                }
-            }
-        }
-        if already_prefixed {
-            aead_err
-        } else {
-            aead_err.with_prefix(format!("Failed to decrypt '{clean_key}'"))
-        }
-    }
-
     #[flutter_rust_bridge::frb(ignore, name = "_rust_upload_payload")]
     pub fn upload_payload(
         &self,
         key: String,
-        payload: &crate::api::payload::S3nomiPayload,
+        payload: &S3nomiPayload,
     ) -> Result<ObjectMetadata, S3nomiError> {
         self.upload_payload_in_bucket(key, payload, None)
     }
@@ -552,18 +182,17 @@ impl S3nomiSession {
     pub fn upload_payload_in_bucket(
         &self,
         key: String,
-        payload: &crate::api::payload::S3nomiPayload,
+        payload: &S3nomiPayload,
         bucket: Option<String>,
     ) -> Result<ObjectMetadata, S3nomiError> {
-        let is_sync = !self.is_fast_mode();
-        self.upload_payload_mode_in_bucket(key, payload, is_sync, bucket)
+        self.upload_payload_mode_in_bucket(key, payload, !self.is_fast_mode(), bucket)
     }
 
     #[flutter_rust_bridge::frb(ignore, name = "_rust_upload_payload_mode")]
     pub fn upload_payload_mode(
         &self,
         key: String,
-        payload: &crate::api::payload::S3nomiPayload,
+        payload: &S3nomiPayload,
         is_sync: bool,
     ) -> Result<ObjectMetadata, S3nomiError> {
         self.upload_payload_mode_in_bucket(key, payload, is_sync, None)
@@ -573,32 +202,11 @@ impl S3nomiSession {
     pub fn upload_payload_mode_in_bucket(
         &self,
         key: String,
-        payload: &crate::api::payload::S3nomiPayload,
+        payload: &S3nomiPayload,
         is_sync: bool,
         bucket: Option<String>,
     ) -> Result<ObjectMetadata, S3nomiError> {
-        let clean_key = validate_and_normalize_object_key(&key)?;
-        reject_reserved_canary_key(&clean_key)?;
-        let encrypted_bytes = if clean_key.ends_with('/') {
-            let _ = self.read_inner().vault_auth.require_http_client()?;
-            bytes::Bytes::new()
-        } else if payload.is_envelope_encrypted() {
-            let _ = self.read_inner().vault_auth.require_http_client()?;
-            bytes::Bytes::copy_from_slice(payload.get_data())
-        } else {
-            {
-                let inner = self.read_inner();
-                if !inner.vault_auth.has_vault_key_configured() {
-                    return Err(S3nomiError::missing_vault_key(
-                        "Vault passphrase is required for zero-knowledge encryption/decryption",
-                    ));
-                }
-                let _ = inner.vault_auth.require_http_client()?;
-            }
-            let derived_key = Zeroizing::new(self.derive_vault_key()?);
-            payload.to_envelope_bytes_with_key(*derived_key)?
-        };
-        self.upload_payload_internal(clean_key, encrypted_bytes, is_sync, bucket)
+        session_upload_payload(self, &key, payload, is_sync, bucket)
     }
 
     #[flutter_rust_bridge::frb(ignore, name = "_rust_upload_file_from_path")]
@@ -617,8 +225,7 @@ impl S3nomiSession {
         file_path: String,
         bucket: Option<String>,
     ) -> Result<ObjectMetadata, S3nomiError> {
-        let is_sync = !self.is_fast_mode();
-        self.upload_file_from_path_mode_in_bucket(key, file_path, is_sync, bucket)
+        self.upload_file_from_path_mode_in_bucket(key, file_path, !self.is_fast_mode(), bucket)
     }
 
     #[flutter_rust_bridge::frb(ignore, name = "_rust_upload_file_from_path_mode")]
@@ -639,186 +246,7 @@ impl S3nomiSession {
         is_sync: bool,
         bucket: Option<String>,
     ) -> Result<ObjectMetadata, S3nomiError> {
-        let clean_key = validate_and_normalize_object_key(&key)?;
-        reject_reserved_canary_key(&clean_key)?;
-        if clean_key.ends_with('/') {
-            let _ = self.read_inner().vault_auth.require_http_client()?;
-            let _ = crate::api::payload::S3nomiPayload::from_file(&file_path)?;
-            return self.upload_payload_internal(clean_key, bytes::Bytes::new(), is_sync, bucket);
-        }
-
-        {
-            let inner = self.read_inner();
-            if !inner.vault_auth.has_vault_key_configured() {
-                return Err(S3nomiError::missing_vault_key(
-                    "Vault passphrase is required for zero-knowledge encryption/decryption",
-                ));
-            }
-            let _ = inner.vault_auth.require_http_client()?;
-        }
-
-        #[cfg(target_arch = "wasm32")]
-        {
-            let payload = crate::api::payload::S3nomiPayload::from_file(&file_path)?;
-            let derived_key = Zeroizing::new(self.derive_vault_key()?);
-            let encrypted_bytes = payload.into_envelope_bytes_with_key(*derived_key)?;
-            return self.upload_payload_internal(clean_key, encrypted_bytes, is_sync, bucket);
-        }
-
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            use crate::crypto_v3::{
-                seal_single_chunk_v3_in_place, StreamEncryptorV3, DEFAULT_STREAM_CHUNK_SHIFT,
-                ENVELOPE_OVERHEAD_LEN, MAX_STREAM_PARTS, MAX_STREAM_UPLOAD_BYTES,
-                STREAM_CHUNK_PLAIN_LEN,
-            };
-            use std::io::Read;
-
-            let (mut file, file_len) = crate::fs_security::open_verified_regular_file_read(
-                &file_path,
-                MAX_STREAM_UPLOAD_BYTES,
-            )?;
-            let derived_key = Zeroizing::new(self.derive_vault_key()?);
-
-            if file_len <= STREAM_CHUNK_PLAIN_LEN as u64 {
-                let cap = (file_len as usize).saturating_add(ENVELOPE_OVERHEAD_LEN);
-                let mut raw = Zeroizing::new(Vec::with_capacity(cap));
-                (&mut file)
-                    .take((STREAM_CHUNK_PLAIN_LEN as u64) + 1)
-                    .read_to_end(&mut raw)
-                    .map_err(|e| {
-                        S3nomiError::internal(format!("Failed to read file {file_path}: {e}"))
-                    })?;
-                if raw.len() <= STREAM_CHUNK_PLAIN_LEN {
-                    seal_single_chunk_v3_in_place(&mut raw, *derived_key)?;
-                    let encrypted_bytes = bytes::Bytes::from(std::mem::take(&mut *raw));
-                    return self.upload_payload_internal(
-                        clean_key,
-                        encrypted_bytes,
-                        is_sync,
-                        bucket,
-                    );
-                }
-                // File grew past 8 MiB concurrently: fall through to streaming multipart after rewind
-                use std::io::{Seek, SeekFrom};
-                file.seek(SeekFrom::Start(0)).map_err(|e| {
-                    S3nomiError::internal(format!("Failed to seek {file_path}: {e}"))
-                })?;
-            }
-
-            let (http_client, target_bucket) = {
-                let inner = self.read_inner();
-                let http_client = inner.vault_auth.require_http_client()?;
-                let target_bucket = inner.catalog.resolve_target_bucket(bucket);
-                if !target_bucket.is_empty() {
-                    validate_bucket_name(&target_bucket)?;
-                }
-                (http_client, target_bucket)
-            };
-            self.ensure_bucket_vault_verified_for_write(&target_bucket)?;
-
-            let upload_id = http_client.create_multipart_upload(&target_bucket, &clean_key)?;
-            let mut abort_guard =
-                MultipartAbortGuard::new(&http_client, &target_bucket, &clean_key, &upload_id);
-            let mut encryptor = StreamEncryptorV3::new(*derived_key, DEFAULT_STREAM_CHUNK_SHIFT)?;
-            let mut plain_buf: Zeroizing<Vec<u8>> =
-                Zeroizing::new(vec![0u8; STREAM_CHUNK_PLAIN_LEN]);
-            let mut parts: Vec<(i32, String)> = Vec::new();
-            let mut total_wire_bytes: u64 = 0;
-            let mut carry_byte: Option<u8> = None;
-
-            loop {
-                if http_client.is_cancelled() {
-                    return Err(S3nomiError::cancelled());
-                }
-                plain_buf.resize(STREAM_CHUNK_PLAIN_LEN, 0);
-                let mut filled = 0usize;
-                if let Some(b) = carry_byte.take() {
-                    plain_buf[0] = b;
-                    filled = 1;
-                }
-                while filled < STREAM_CHUNK_PLAIN_LEN {
-                    match file.read(&mut plain_buf[filled..]) {
-                        Ok(0) => break,
-                        Ok(n) => filled += n,
-                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(e) => {
-                            return Err(S3nomiError::internal(format!(
-                                "Failed reading {file_path}: {e}"
-                            )))
-                        }
-                    }
-                }
-                plain_buf.truncate(filled);
-
-                // 1-byte EOF lookahead so exact 8 MiB multiples mark the final 8 MiB chunk `is_final = true`
-                let mut lookahead = [0u8; 1];
-                let peek_n = loop {
-                    match file.read(&mut lookahead) {
-                        Ok(n) => break n,
-                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(e) => {
-                            return Err(S3nomiError::internal(format!(
-                                "Failed reading {file_path}: {e}"
-                            )))
-                        }
-                    }
-                };
-                let is_final = if peek_n == 0 {
-                    true
-                } else {
-                    carry_byte = Some(lookahead[0]);
-                    false
-                };
-
-                let part_number = (encryptor.next_chunk_index() as i32)
-                    .checked_add(1)
-                    .ok_or_else(|| S3nomiError::internal("Multipart part number overflow"))?;
-                if part_number > MAX_STREAM_PARTS as i32 {
-                    return Err(S3nomiError::object_too_large_for_buffer(format!(
-                        "File exceeds maximum S3 Multipart Upload limit of {MAX_STREAM_PARTS} parts"
-                    )));
-                }
-
-                let enc_frame = encryptor.encrypt_chunk(&plain_buf, is_final)?;
-                plain_buf.zeroize();
-                total_wire_bytes = total_wire_bytes.saturating_add(enc_frame.len() as u64);
-                let etag = http_client.upload_part(
-                    &target_bucket,
-                    &clean_key,
-                    &upload_id,
-                    part_number,
-                    bytes::Bytes::from(enc_frame),
-                )?;
-                parts.push((part_number, etag));
-
-                if is_final {
-                    break;
-                }
-            }
-
-            // If file shrunk concurrently to <= 1 part during read, abort multipart and single-PUT if 1 part
-            if parts.len() == 1 {
-                // Single-part CompleteMultipartUpload is valid on S3/s3nomi (`part_rows.len() == 1` skips 5 MiB check!)
-            }
-
-            let res = http_client.complete_multipart_upload(
-                &target_bucket,
-                &clean_key,
-                &upload_id,
-                &parts,
-                is_sync,
-                total_wire_bytes,
-            )?;
-            abort_guard.defuse();
-            drop(abort_guard);
-            Ok(self.record_uploaded_object_metadata(
-                target_bucket,
-                clean_key,
-                total_wire_bytes,
-                res,
-            ))
-        }
+        session_upload_file_from_path(self, &key, &file_path, is_sync, bucket)
     }
 
     /// Starts a chunked streaming AEAD upload session (used on Web with `Blob.slice` to upload
@@ -830,63 +258,8 @@ impl S3nomiSession {
         is_sync: bool,
         bucket: Option<String>,
     ) -> Result<StreamingUploadSession, S3nomiError> {
-        use crate::crypto_v3::{
-            StreamEncryptorV3, DEFAULT_STREAM_CHUNK_SHIFT, MAX_STREAM_UPLOAD_BYTES,
-            STREAM_CHUNK_PLAIN_LEN,
-        };
-
-        let clean_key = validate_and_normalize_object_key(&key)?;
-        reject_reserved_canary_key(&clean_key)?;
-        if clean_key.ends_with('/') {
-            return Err(S3nomiError::invalid_object_key(
-                "Folder markers should be created with createFolder",
-            ));
-        }
-        if total_plaintext_bytes > MAX_STREAM_UPLOAD_BYTES {
-            return Err(S3nomiError::object_too_large_for_buffer(format!(
-                "File size ({} MB) exceeds maximum supported streaming upload size ({} MB)",
-                total_plaintext_bytes / (1024 * 1024),
-                MAX_STREAM_UPLOAD_BYTES / (1024 * 1024)
-            )));
-        }
-
-        let (http_client, target_bucket) = {
-            let inner = self.read_inner();
-            if !inner.vault_auth.has_vault_key_configured() {
-                return Err(S3nomiError::missing_vault_key(
-                    "Vault passphrase is required for zero-knowledge encryption/decryption",
-                ));
-            }
-            let http_client = inner.vault_auth.require_http_client()?;
-            let target_bucket = inner.catalog.resolve_target_bucket(bucket);
-            if !target_bucket.is_empty() {
-                validate_bucket_name(&target_bucket)?;
-            }
-            (http_client, target_bucket)
-        };
-        let derived_key = Zeroizing::new(self.derive_vault_key()?);
-        self.ensure_bucket_vault_verified_for_write(&target_bucket)?;
-
-        let encryptor = StreamEncryptorV3::new(*derived_key, DEFAULT_STREAM_CHUNK_SHIFT)?;
-        let upload_id = if total_plaintext_bytes > STREAM_CHUNK_PLAIN_LEN as u64 {
-            Some(http_client.create_multipart_upload(&target_bucket, &clean_key)?)
-        } else {
-            None
-        };
-
-        Ok(StreamingUploadSession {
-            inner: std::sync::Mutex::new(StreamingUploadInner {
-                http_client,
-                target_bucket,
-                clean_key,
-                is_sync,
-                upload_id,
-                encryptor,
-                completed_parts: Vec::new(),
-                total_wire_bytes: 0,
-                finished_or_aborted: false,
-            }),
-        })
+        session_begin_streaming_upload(self, &key, total_plaintext_bytes, is_sync, bucket)
+            .map(StreamingUploadSession)
     }
 
     /// Encrypts and uploads the next `<= 8 MiB` plaintext chunk for `upload`.
@@ -894,134 +267,10 @@ impl S3nomiSession {
     pub fn upload_streaming_chunk(
         &self,
         upload: &StreamingUploadSession,
-        mut plaintext_chunk: Vec<u8>,
+        plaintext_chunk: Vec<u8>,
         is_final: bool,
     ) -> Result<Option<ObjectMetadata>, S3nomiError> {
-        use zeroize::Zeroize;
-
-        let mut guard = upload.inner.lock().unwrap_or_else(|p| p.into_inner());
-        if guard.finished_or_aborted {
-            plaintext_chunk.zeroize();
-            return Err(S3nomiError::internal(
-                "Streaming upload session is already finalized or aborted",
-            ));
-        }
-        if guard.http_client.is_cancelled() {
-            plaintext_chunk.zeroize();
-            if let Some(ref uid) = guard.upload_id {
-                let _ = guard.http_client.abort_multipart_upload(
-                    &guard.target_bucket,
-                    &guard.clean_key,
-                    uid,
-                );
-            }
-            guard.finished_or_aborted = true;
-            return Err(S3nomiError::cancelled());
-        }
-
-        let part_number = (guard.encryptor.next_chunk_index() as i32) + 1;
-        let enc_res = guard.encryptor.encrypt_chunk(&plaintext_chunk, is_final);
-        plaintext_chunk.zeroize();
-        let enc_frame = match enc_res {
-            Ok(f) => f,
-            Err(e) => {
-                if let Some(ref uid) = guard.upload_id {
-                    let _ = guard.http_client.abort_multipart_upload(
-                        &guard.target_bucket,
-                        &guard.clean_key,
-                        uid,
-                    );
-                }
-                guard.finished_or_aborted = true;
-                return Err(e);
-            }
-        };
-        guard.total_wire_bytes = guard
-            .total_wire_bytes
-            .saturating_add(enc_frame.len() as u64);
-
-        if guard.upload_id.is_none() {
-            if !is_final {
-                // Caller passed more than 1 chunk despite `total_plaintext_bytes <= 8 MiB`: promote to Multipart!
-                let uid = guard
-                    .http_client
-                    .create_multipart_upload(&guard.target_bucket, &guard.clean_key)?;
-                guard.upload_id = Some(uid);
-            } else {
-                let target_bucket = guard.target_bucket.clone();
-                let clean_key = guard.clean_key.clone();
-                let is_sync = guard.is_sync;
-                let total_wire = guard.total_wire_bytes;
-                let res = guard.http_client.put_object_advanced(
-                    &target_bucket,
-                    &clean_key,
-                    bytes::Bytes::from(enc_frame),
-                    is_sync,
-                );
-                guard.finished_or_aborted = true;
-                let put_res = res?;
-                drop(guard);
-                return Ok(Some(self.record_uploaded_object_metadata(
-                    target_bucket,
-                    clean_key,
-                    total_wire,
-                    put_res,
-                )));
-            }
-        }
-
-        let uid = guard.upload_id.clone().unwrap_or_default();
-        let etag = match guard.http_client.upload_part(
-            &guard.target_bucket,
-            &guard.clean_key,
-            &uid,
-            part_number,
-            bytes::Bytes::from(enc_frame),
-        ) {
-            Ok(t) => t,
-            Err(e) => {
-                let _ = guard.http_client.abort_multipart_upload(
-                    &guard.target_bucket,
-                    &guard.clean_key,
-                    &uid,
-                );
-                guard.finished_or_aborted = true;
-                return Err(e);
-            }
-        };
-        guard.completed_parts.push((part_number, etag));
-
-        if !is_final {
-            return Ok(None);
-        }
-
-        let target_bucket = guard.target_bucket.clone();
-        let clean_key = guard.clean_key.clone();
-        let is_sync = guard.is_sync;
-        let total_wire = guard.total_wire_bytes;
-        let parts = guard.completed_parts.clone();
-        let complete_res = guard.http_client.complete_multipart_upload(
-            &target_bucket,
-            &clean_key,
-            &uid,
-            &parts,
-            is_sync,
-            total_wire,
-        );
-        if complete_res.is_err() {
-            let _ = guard
-                .http_client
-                .abort_multipart_upload(&target_bucket, &clean_key, &uid);
-        }
-        guard.finished_or_aborted = true;
-        let put_res = complete_res?;
-        drop(guard);
-        Ok(Some(self.record_uploaded_object_metadata(
-            target_bucket,
-            clean_key,
-            total_wire,
-            put_res,
-        )))
+        session_upload_streaming_chunk(self, &upload.0, plaintext_chunk, is_final)
     }
 
     /// Explicitly aborts an in-flight `StreamingUploadSession` and removes gateway `.part` files.
@@ -1029,19 +278,7 @@ impl S3nomiSession {
         &self,
         upload: &StreamingUploadSession,
     ) -> Result<(), S3nomiError> {
-        let mut guard = upload.inner.lock().unwrap_or_else(|p| p.into_inner());
-        if guard.finished_or_aborted {
-            return Ok(());
-        }
-        guard.finished_or_aborted = true;
-        if let Some(ref uid) = guard.upload_id {
-            guard.http_client.abort_multipart_upload(
-                &guard.target_bucket,
-                &guard.clean_key,
-                uid,
-            )?;
-        }
-        Ok(())
+        upload.0.abort()
     }
 
     /// Begins a chunked Range (`If-Match`) streaming download, fetching and authenticating Chunk 0
@@ -1051,116 +288,7 @@ impl S3nomiSession {
         key: String,
         bucket: Option<String>,
     ) -> Result<StreamingDownloadSession, S3nomiError> {
-        use crate::crypto_v3::{
-            EnvelopeHeaderV3, StreamDecryptorV3, V3WireLayout, ENVELOPE_HEADER_LEN,
-            STREAM_FRAME_WIRE_LEN,
-        };
-
-        let trimmed_key = normalize_object_key(&key);
-        if is_empty_or_slash_only_key(trimmed_key) {
-            return Err(S3nomiError::invalid_object_key(
-                "Object key cannot be empty",
-            ));
-        }
-        reject_reserved_canary_key(trimmed_key)?;
-        if trimmed_key.ends_with('/') {
-            return Err(S3nomiError::invalid_object_key(
-                "Cannot download a folder marker as a single file",
-            ));
-        }
-
-        let (http_client, target_bucket) = {
-            let inner = self.read_inner();
-            let target_bucket = inner.catalog.resolve_target_bucket(bucket);
-            if inner.vault_auth.is_http_client_configured()
-                && !inner.vault_auth.has_vault_key_configured()
-            {
-                return Err(S3nomiError::missing_vault_key(
-                    "Vault passphrase is required for zero-knowledge encryption/decryption",
-                ));
-            }
-            let http_client = inner.vault_auth.require_http_client()?;
-            if target_bucket.trim().is_empty() {
-                return Err(S3nomiError::invalid_bucket_name(
-                    "Target bucket cannot be empty",
-                ));
-            }
-            (http_client, target_bucket)
-        };
-        let derived_key = Zeroizing::new(self.derive_vault_key()?);
-
-        let chunk0_max_end = ((ENVELOPE_HEADER_LEN + STREAM_FRAME_WIRE_LEN) as u64) - 1;
-        let first_range =
-            http_client.get_object_range(&target_bucket, trimmed_key, 0, chunk0_max_end, None)?;
-        if first_range.bytes.len() < ENVELOPE_HEADER_LEN {
-            return Err(S3nomiError::internal(format!(
-                "Failed to decrypt '{trimmed_key}': Payload too short for ChaCha20-Poly1305 v3 envelope"
-            )));
-        }
-
-        let header = EnvelopeHeaderV3::decode(&first_range.bytes[..ENVELOPE_HEADER_LEN])
-            .map_err(|e| e.with_prefix(format!("Failed to decrypt '{trimmed_key}'")))?;
-        let layout = V3WireLayout::compute(header, first_range.total_object_size)
-            .map_err(|e| e.with_prefix(format!("Failed to decrypt '{trimmed_key}'")))?;
-        let (_, expected_end0) = layout.chunk_wire_range(0)?;
-
-        // If header configured a larger `chunk_shift` (e.g. 24 = 16 MiB) than our initial 8 MiB probe,
-        // fetch the exact remainder of chunk 0 using `If-Match`.
-        let mut raw_chunk0 = first_range.bytes;
-        if (raw_chunk0.len() as u64) < expected_end0 {
-            let extra = http_client.get_object_range(
-                &target_bucket,
-                trimmed_key,
-                raw_chunk0.len() as u64,
-                expected_end0 - 1,
-                if first_range.etag.is_empty() {
-                    None
-                } else {
-                    Some(first_range.etag.as_str())
-                },
-            )?;
-            raw_chunk0.extend_from_slice(&extra.bytes);
-        } else if (raw_chunk0.len() as u64) > expected_end0 {
-            raw_chunk0.truncate(expected_end0 as usize);
-        }
-        if (raw_chunk0.len() as u64) != expected_end0 {
-            return Err(S3nomiError::stream_interrupted(format!(
-                "Failed to decrypt '{trimmed_key}': truncated chunk 0 ({} of {expected_end0} bytes)",
-                raw_chunk0.len()
-            )));
-        }
-
-        let mut decryptor =
-            StreamDecryptorV3::from_header_bytes(*derived_key, &raw_chunk0[..ENVELOPE_HEADER_LEN])
-                .map_err(|e| e.with_prefix(format!("Failed to decrypt '{trimmed_key}'")))?;
-        let is_final = layout.total_chunks == 1;
-        let mut frame0 = Zeroizing::new(raw_chunk0[ENVELOPE_HEADER_LEN..].to_vec());
-        if let Err(e) = decryptor.decrypt_chunk_in_place(&mut frame0, is_final) {
-            return Err(self.diagnose_object_decryption_error(
-                &http_client,
-                &target_bucket,
-                trimmed_key,
-                *derived_key,
-                e,
-                false,
-            ));
-        }
-
-        Ok(StreamingDownloadSession {
-            total_plaintext_bytes: layout.total_plaintext_len,
-            total_chunks: layout.total_chunks,
-            inner: std::sync::Mutex::new(StreamingDownloadInner {
-                http_client,
-                target_bucket,
-                clean_key: trimmed_key.to_string(),
-                etag: first_range.etag,
-                layout,
-                decryptor,
-                buffered_first_chunk: Some(frame0),
-                yielded_chunks: 0,
-                hasher: blake3::Hasher::new(),
-            }),
-        })
+        session_begin_streaming_download(self, &key, bucket).map(StreamingDownloadSession)
     }
 
     /// Reads, authenticates, and decrypts the next chunk (`<= 8 MiB`) from an active
@@ -1169,61 +297,7 @@ impl S3nomiSession {
         &self,
         download: &StreamingDownloadSession,
     ) -> Result<Option<Vec<u8>>, S3nomiError> {
-        let mut guard = download.inner.lock().unwrap_or_else(|p| p.into_inner());
-        if guard.http_client.is_cancelled() {
-            return Err(S3nomiError::cancelled());
-        }
-        if guard.yielded_chunks >= guard.layout.total_chunks {
-            if !guard.decryptor.is_finished() {
-                return Err(S3nomiError::aead_decryption_failed(
-                    "Decryption failure: stream ended without authenticated final frame",
-                ));
-            }
-            return Ok(None);
-        }
-
-        if guard.yielded_chunks == 0 {
-            if let Some(mut first) = guard.buffered_first_chunk.take() {
-                guard.hasher.update(&first);
-                guard.yielded_chunks = 1;
-                return Ok(Some(std::mem::take(&mut *first)));
-            }
-        }
-
-        let idx = guard.yielded_chunks;
-        let (start, end_excl) = guard.layout.chunk_wire_range(idx)?;
-        let if_match = if guard.etag.is_empty() {
-            None
-        } else {
-            Some(guard.etag.as_str())
-        };
-        let range_res = guard.http_client.get_object_range(
-            &guard.target_bucket,
-            &guard.clean_key,
-            start,
-            end_excl - 1,
-            if_match,
-        )?;
-        let expected_len = (end_excl - start) as usize;
-        if range_res.bytes.len() != expected_len {
-            return Err(S3nomiError::stream_interrupted(format!(
-                "Failed to decrypt '{}': incomplete Range frame {} ({} of {expected_len} bytes)",
-                guard.clean_key,
-                idx,
-                range_res.bytes.len()
-            )));
-        }
-
-        let is_final = idx + 1 == guard.layout.total_chunks;
-        let mut frame = Zeroizing::new(range_res.bytes);
-        let clean_key_copy = guard.clean_key.clone();
-        guard
-            .decryptor
-            .decrypt_chunk_in_place(&mut frame, is_final)
-            .map_err(|e| e.with_prefix(format!("Failed to decrypt '{clean_key_copy}'")))?;
-        guard.hasher.update(&frame);
-        guard.yielded_chunks = idx + 1;
-        Ok(Some(std::mem::take(&mut *frame)))
+        download.0.read_next_chunk()
     }
 
     #[flutter_rust_bridge::frb(ignore, name = "_rust_upload_object")]
@@ -1242,8 +316,7 @@ impl S3nomiSession {
         raw_bytes: Vec<u8>,
         bucket: Option<String>,
     ) -> Result<ObjectMetadata, S3nomiError> {
-        let is_sync = !self.is_fast_mode();
-        self.upload_object_mode_in_bucket(key, raw_bytes, is_sync, bucket)
+        self.upload_object_mode_in_bucket(key, raw_bytes, !self.is_fast_mode(), bucket)
     }
 
     #[flutter_rust_bridge::frb(ignore, name = "_rust_upload_object_mode")]
@@ -1264,35 +337,7 @@ impl S3nomiSession {
         is_sync: bool,
         bucket: Option<String>,
     ) -> Result<ObjectMetadata, S3nomiError> {
-        let (clean_key, encrypted_bytes) = {
-            let mut raw = Zeroizing::new(raw_bytes);
-            let clean_key = validate_and_normalize_object_key(&key)?;
-            reject_reserved_canary_key(&clean_key)?;
-            let encrypted_bytes = if clean_key.ends_with('/') {
-                let _ = self.read_inner().vault_auth.require_http_client()?;
-                bytes::Bytes::new()
-            } else {
-                {
-                    let inner = self.read_inner();
-                    if !inner.vault_auth.has_vault_key_configured() {
-                        return Err(S3nomiError::missing_vault_key(
-                            "Vault passphrase is required for zero-knowledge encryption/decryption",
-                        ));
-                    }
-                    let _ = inner.vault_auth.require_http_client()?;
-                }
-                let derived_key = Zeroizing::new(self.derive_vault_key()?);
-                if raw.len() <= crate::crypto_v3::STREAM_CHUNK_PLAIN_LEN {
-                    crate::crypto_v3::seal_single_chunk_v3_in_place(&mut raw, *derived_key)?;
-                    bytes::Bytes::from(std::mem::take(&mut *raw))
-                } else {
-                    let mut env = crate::crypto_v3::seal_v3_slice(&raw, *derived_key)?;
-                    bytes::Bytes::from(std::mem::take(&mut *env))
-                }
-            };
-            (clean_key, encrypted_bytes)
-        };
-        self.upload_payload_internal(clean_key, encrypted_bytes, is_sync, bucket)
+        session_upload_object(self, &key, raw_bytes, is_sync, bucket)
     }
 
     #[flutter_rust_bridge::frb(ignore, name = "_rust_upload_object_sync")]
@@ -1314,7 +359,6 @@ impl S3nomiSession {
         self.upload_object_mode_in_bucket(key, raw_bytes, true, bucket)
     }
 
-    /// Convenience wrapper (not exposed over FFI) running fetch + apply back to back.
     #[flutter_rust_bridge::frb(ignore)]
     pub fn update_pending_datamaps(&self) -> Result<usize, S3nomiError> {
         self.update_pending_datamaps_in_bucket(None)
@@ -1325,15 +369,7 @@ impl S3nomiSession {
         &self,
         bucket: Option<String>,
     ) -> Result<usize, S3nomiError> {
-        let target_bucket = {
-            let inner = self.read_inner();
-            inner.catalog.resolve_target_bucket(bucket)
-        };
-        if target_bucket.trim().is_empty() {
-            return Ok(0);
-        }
-        let updates = self.fetch_pending_datamaps_in_bucket(Some(target_bucket.clone()));
-        Ok(self.apply_datamap_updates_in_bucket(updates, Some(target_bucket)))
+        session_update_pending_datamaps(self, bucket)
     }
 
     /// Network phase: HEADs every object lacking a real datamap. Takes `&self` so
@@ -1345,210 +381,19 @@ impl S3nomiSession {
 
     #[flutter_rust_bridge::frb(name = "fetch_pending_datamaps")]
     pub fn fetch_pending_datamaps_in_bucket(&self, bucket: Option<String>) -> Vec<ObjectMetadata> {
-        self.collect_datamap_updates(bucket)
+        session_fetch_pending_datamaps(self, bucket)
     }
 
+    #[cfg(test)]
     #[flutter_rust_bridge::frb(ignore)]
     pub(super) fn is_committed_datamap(data_map: &str) -> bool {
-        s3_is_committed_datamap(data_map)
+        crate::s3_utils::is_committed_datamap(data_map)
     }
 
+    #[cfg(test)]
     #[flutter_rust_bridge::frb(ignore)]
     pub(super) fn normalize_manifest_datamap(raw: &str) -> String {
-        s3_normalize_manifest_datamap(raw)
-    }
-
-    #[flutter_rust_bridge::frb(ignore)]
-    pub(super) fn collect_datamap_updates(&self, bucket: Option<String>) -> Vec<ObjectMetadata> {
-        let (http_client, endpoint, target_bucket, pending, overwritten_datamaps) = {
-            let inner = self.read_inner();
-            let target_bucket = inner.catalog.resolve_target_bucket(bucket);
-            let pending = inner
-                .catalog
-                .pending_datamap_objects_in_bucket(&target_bucket);
-            (
-                inner.vault_auth.clone_http_client(),
-                inner.vault_auth.config().endpoint.clone(),
-                target_bucket,
-                pending,
-                inner.catalog.overwritten_datamaps().clone(),
-            )
-        };
-
-        if !http_client.is_configured()
-            || !is_endpoint_secure(&endpoint)
-            || target_bucket.trim().is_empty()
-            || pending.is_empty()
-        {
-            return Vec::new();
-        }
-
-        if http_client.is_cancelled() {
-            return Vec::new();
-        }
-
-        if let Ok(manifest_entries) = http_client.get_bucket_manifest(&target_bucket) {
-            let mut by_key: std::collections::HashMap<String, crate::s3_client::ManifestEntry> =
-                std::collections::HashMap::with_capacity(manifest_entries.len());
-            for entry in manifest_entries {
-                if entry.is_latest == Some(false) {
-                    continue;
-                }
-                match by_key.entry(entry.key.clone()) {
-                    std::collections::hash_map::Entry::Vacant(v) => {
-                        v.insert(entry);
-                    }
-                    std::collections::hash_map::Entry::Occupied(mut o) => {
-                        if entry.is_latest == Some(true) && o.get().is_latest != Some(true) {
-                            o.insert(entry);
-                        }
-                    }
-                }
-            }
-
-            let mut updates = Vec::new();
-            let mut resolved_keys = std::collections::HashSet::new();
-            for obj in &pending {
-                if let Some(entry) = by_key.get(&obj.key) {
-                    let normalized = Self::normalize_manifest_datamap(&entry.datamap);
-                    if Self::is_committed_datamap(&normalized) {
-                        let size_matches = entry.size == obj.size_bytes;
-                        let old_dm =
-                            overwritten_datamaps.get(&(target_bucket.clone(), obj.key.clone()));
-                        let was_overwritten = old_dm.is_some();
-                        if (entry.is_latest == Some(true) || was_overwritten) && !size_matches {
-                            continue;
-                        }
-                        if old_dm.is_some_and(|prev| prev == &normalized || prev == &entry.datamap)
-                        {
-                            continue;
-                        }
-                        let mut updated = obj.clone();
-                        updated.data_map = normalized;
-                        if entry.batch_offset > 0 {
-                            updated.batch_offset = entry.batch_offset;
-                        }
-                        if entry.file_length > 0 {
-                            updated.file_length = entry.file_length;
-                        }
-                        resolved_keys.insert(obj.key.clone());
-                        updates.push(updated);
-                    }
-                }
-            }
-            {
-                let still_uncommitted: Vec<&str> = pending
-                    .iter()
-                    .filter(|obj| !resolved_keys.contains(&obj.key))
-                    .map(|obj| obj.key.as_str())
-                    .collect();
-                self.write_inner()
-                    .mark_verified_uncommitted_keys(&target_bucket, still_uncommitted);
-            }
-            return updates;
-        }
-
-        if http_client.is_cancelled() {
-            return Vec::new();
-        }
-
-        let (updates, verified_uncommitted) = Self::collect_datamap_updates_via_head_with_verified(
-            &http_client,
-            &target_bucket,
-            &pending,
-            &overwritten_datamaps,
-        );
-        if !verified_uncommitted.is_empty() {
-            self.write_inner()
-                .mark_verified_uncommitted_keys(&target_bucket, verified_uncommitted);
-        }
-        updates
-    }
-
-    #[flutter_rust_bridge::frb(ignore)]
-    #[allow(dead_code)]
-    pub(super) fn collect_datamap_updates_via_head(
-        http_client: &S3HttpClient,
-        current_bucket: &str,
-        pending: &[ObjectMetadata],
-        overwritten_datamaps: &std::collections::HashMap<(String, String), String>,
-    ) -> Vec<ObjectMetadata> {
-        Self::collect_datamap_updates_via_head_with_verified(
-            http_client,
-            current_bucket,
-            pending,
-            overwritten_datamaps,
-        )
-        .0
-    }
-
-    #[flutter_rust_bridge::frb(ignore)]
-    fn collect_datamap_updates_via_head_with_verified(
-        http_client: &S3HttpClient,
-        current_bucket: &str,
-        pending: &[ObjectMetadata],
-        overwritten_datamaps: &std::collections::HashMap<(String, String), String>,
-    ) -> (Vec<ObjectMetadata>, Vec<String>) {
-        const MAX_CONCURRENT_HEADS: usize = 16;
-        if pending.is_empty() {
-            return (Vec::new(), Vec::new());
-        }
-        let updates_mutex: std::sync::Mutex<Vec<ObjectMetadata>> =
-            std::sync::Mutex::new(Vec::new());
-        let uncommitted_mutex: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-        let _ = crate::s3_client::run_cancellable_work_queue(
-            pending,
-            MAX_CONCURRENT_HEADS,
-            &http_client.cancel_flag,
-            |obj| match http_client.head_object(current_bucket, &obj.key) {
-                Ok(head_res) => {
-                    if Self::is_committed_datamap(&head_res.data_map) {
-                        let old_dm = overwritten_datamaps
-                            .get(&(current_bucket.to_string(), obj.key.clone()));
-                        let was_overwritten = old_dm.is_some();
-                        let normalized_dm = Self::normalize_manifest_datamap(&head_res.data_map);
-                        if !(was_overwritten
-                            && head_res.file_length > 0
-                            && head_res.file_length != obj.size_bytes)
-                            && !old_dm.is_some_and(|prev| {
-                                prev == &head_res.data_map || prev == &normalized_dm
-                            })
-                        {
-                            let mut updated = obj.clone();
-                            updated.data_map = head_res.data_map;
-                            if head_res.batch_offset > 0 {
-                                updated.batch_offset = head_res.batch_offset;
-                            }
-                            if head_res.file_length > 0 {
-                                updated.file_length = head_res.file_length;
-                            }
-                            let mut guard = updates_mutex.lock().unwrap_or_else(|e| e.into_inner());
-                            guard.push(updated);
-                        } else {
-                            let mut guard =
-                                uncommitted_mutex.lock().unwrap_or_else(|e| e.into_inner());
-                            guard.push(obj.key.clone());
-                        }
-                    } else {
-                        let mut guard = uncommitted_mutex.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.push(obj.key.clone());
-                    }
-                    Ok(())
-                }
-                Err(e) if e.code == S3nomiErrorCode::NotFound => Ok(()),
-                Err(e) => Err(e),
-            },
-        );
-
-        (
-            updates_mutex
-                .into_inner()
-                .unwrap_or_else(|e| e.into_inner()),
-            uncommitted_mutex
-                .into_inner()
-                .unwrap_or_else(|e| e.into_inner()),
-        )
+        crate::s3_utils::normalize_manifest_datamap(raw)
     }
 
     /// Local-state phase; fast, so the write lock is held briefly.
@@ -1564,102 +409,7 @@ impl S3nomiSession {
         updates: Vec<ObjectMetadata>,
         bucket: Option<String>,
     ) -> usize {
-        let mut inner = self.write_inner();
-        let target_bucket = inner.catalog.resolve_target_bucket(bucket);
-        inner.apply_datamap_updates(&target_bucket, updates)
-    }
-
-    pub(super) fn record_uploaded_object_metadata(
-        &self,
-        target_bucket: String,
-        clean_key: String,
-        payload_len: u64,
-        res: crate::s3_client::PutObjectResult,
-    ) -> ObjectMetadata {
-        let data_map = committed_or_spooled_datamap(&res.data_map);
-        let batch_offset = res.batch_offset;
-        let file_length = res.file_length;
-
-        let meta = ObjectMetadata {
-            key: clean_key,
-            size_bytes: payload_len,
-            last_modified_epoch_ms: chrono::Utc::now().timestamp_millis(),
-            data_map,
-            batch_offset,
-            file_length,
-        };
-
-        self.write_inner()
-            .upsert_objects(&target_bucket, vec![meta.clone()]);
-        meta
-    }
-
-    pub(super) fn upload_payload_internal(
-        &self,
-        clean_key: String,
-        encrypted_bytes: bytes::Bytes,
-        is_sync: bool,
-        bucket: Option<String>,
-    ) -> Result<ObjectMetadata, S3nomiError> {
-        use crate::crypto_v3::{
-            EnvelopeHeaderV3, V3WireLayout, ENVELOPE_HEADER_LEN, STREAM_FRAME_WIRE_LEN,
-        };
-
-        let payload_len = encrypted_bytes.len() as u64;
-        let (http_client, target_bucket) = {
-            let inner = self.read_inner();
-            let http_client = inner.vault_auth.require_http_client()?;
-            let target_bucket = inner.catalog.resolve_target_bucket(bucket);
-            if !target_bucket.is_empty() {
-                validate_bucket_name(&target_bucket)?;
-            }
-            (http_client, target_bucket)
-        };
-        if !clean_key.ends_with('/') && !is_vault_canary_key(&clean_key) {
-            self.ensure_bucket_vault_verified_for_write(&target_bucket)?;
-        }
-
-        let res = if !clean_key.ends_with('/')
-            && encrypted_bytes.len() > ENVELOPE_HEADER_LEN + STREAM_FRAME_WIRE_LEN
-        {
-            let header = EnvelopeHeaderV3::decode(&encrypted_bytes[..ENVELOPE_HEADER_LEN])?;
-            let layout = V3WireLayout::compute(header, payload_len)?;
-            let upload_id = http_client.create_multipart_upload(&target_bucket, &clean_key)?;
-            let mut abort_guard =
-                MultipartAbortGuard::new(&http_client, &target_bucket, &clean_key, &upload_id);
-            let mut parts = Vec::with_capacity(layout.total_chunks as usize);
-            for chunk_idx in 0..layout.total_chunks {
-                if http_client.is_cancelled() {
-                    return Err(S3nomiError::cancelled());
-                }
-                let (start, end) = layout.chunk_wire_range(chunk_idx)?;
-                let part_number = (chunk_idx as i32) + 1;
-                let part_slice = encrypted_bytes.slice(start as usize..end as usize);
-                let etag = http_client.upload_part(
-                    &target_bucket,
-                    &clean_key,
-                    &upload_id,
-                    part_number,
-                    part_slice,
-                )?;
-                parts.push((part_number, etag));
-            }
-            let complete = http_client.complete_multipart_upload(
-                &target_bucket,
-                &clean_key,
-                &upload_id,
-                &parts,
-                is_sync,
-                payload_len,
-            )?;
-            abort_guard.defuse();
-            drop(abort_guard);
-            complete
-        } else {
-            http_client.put_object_advanced(&target_bucket, &clean_key, encrypted_bytes, is_sync)?
-        };
-
-        Ok(self.record_uploaded_object_metadata(target_bucket, clean_key, payload_len, res))
+        session_apply_datamap_updates(self, updates, bucket)
     }
 
     /// Saves an object to `target_path`, streaming and authenticating 8 MiB v3 frames directly
@@ -1684,127 +434,7 @@ impl S3nomiSession {
         overwrite: bool,
         bucket: Option<String>,
     ) -> Result<String, S3nomiError> {
-        let trimmed_key = normalize_object_key(&key);
-        if is_empty_or_slash_only_key(trimmed_key) {
-            return Err(S3nomiError::invalid_object_key(
-                "Object key cannot be empty",
-            ));
-        }
-        reject_reserved_canary_key(trimmed_key)?;
-        if trimmed_key.ends_with('/') {
-            return Err(S3nomiError::invalid_object_key(
-                "Cannot download a folder marker as a single file",
-            ));
-        }
-
-        if target_path.trim().is_empty() {
-            return Err(S3nomiError::filesystem_security(
-                "Target path cannot be empty",
-            ));
-        }
-        let trimmed_target = target_path.as_str();
-        if trimmed_target.split(['/', '\\']).any(|seg| seg == "..") {
-            return Err(S3nomiError::filesystem_security(
-                "Path traversal error: target path cannot contain '..' segments",
-            ));
-        }
-        if trimmed_target.contains('\0') {
-            return Err(S3nomiError::filesystem_security(
-                "Path traversal error: target path cannot contain null bytes",
-            ));
-        }
-        if trimmed_target.ends_with(['/', '\\']) {
-            return Err(S3nomiError::filesystem_security(
-                "Target path cannot be a directory",
-            ));
-        }
-
-        let (http_client, target_bucket, expected_size) = {
-            let inner = self.read_inner();
-            let target_bucket = inner.catalog.resolve_target_bucket(bucket);
-            if inner.vault_auth.is_http_client_configured()
-                && !inner.vault_auth.has_vault_key_configured()
-            {
-                return Err(S3nomiError::missing_vault_key(
-                    "Vault passphrase is required for zero-knowledge encryption/decryption",
-                ));
-            }
-            let bucket_objs = inner.catalog.objects_in_bucket(&target_bucket);
-            let obj_meta = bucket_objs.and_then(|objs| objs.iter().find(|o| o.key == trimmed_key));
-            if !inner.vault_auth.is_http_client_configured() {
-                if bucket_objs.map(|objs| objs.is_empty()).unwrap_or(true) {
-                    let _ = inner.vault_auth.require_http_client()?;
-                }
-                if obj_meta.is_none() {
-                    return Err(S3nomiError::not_found(format!(
-                        "Object '{trimmed_key}' not found in bucket '{target_bucket}'"
-                    )));
-                }
-            } else if target_bucket.trim().is_empty() {
-                return Err(S3nomiError::invalid_bucket_name(
-                    "Target bucket cannot be empty",
-                ));
-            }
-            let expected_size = obj_meta
-                .map(|o| o.size_bytes.max(o.file_length))
-                .unwrap_or(0);
-            let http_client = inner.vault_auth.require_http_client()?;
-            (http_client, target_bucket, expected_size)
-        };
-
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (http_client, expected_size);
-            let payload = self.download_object_to_payload_in_bucket(
-                trimmed_key.to_string(),
-                Some(target_bucket),
-            )?;
-            return Self::write_downloaded_payload_to_path(
-                payload.get_data(),
-                trimmed_target,
-                overwrite,
-            );
-        }
-
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let file_path = std::path::Path::new(trimmed_target);
-            let resolved_target = crate::fs_security::validate_and_prepare_download_target(
-                trimmed_target,
-                overwrite,
-            )?;
-            let derived_key = Zeroizing::new(self.derive_vault_key()?);
-            let parent_dir = resolved_target
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| std::path::Path::new("."));
-            let mut part_file =
-                crate::fs_security::AtomicPartFile::create_sibling(parent_dir, file_path)?;
-
-            let stream_res = http_client
-                .stream_v3_object_to_file(
-                    &target_bucket,
-                    trimmed_key,
-                    expected_size,
-                    *derived_key,
-                    part_file.file_mut()?,
-                )
-                .and_then(|_| part_file.sync_and_close());
-            if let Err(e) = stream_res {
-                drop(part_file);
-                return Err(self.diagnose_object_decryption_error(
-                    &http_client,
-                    &target_bucket,
-                    trimmed_key,
-                    *derived_key,
-                    e,
-                    true,
-                ));
-            }
-
-            part_file.commit_to_target(&resolved_target, file_path, overwrite)?;
-            Ok(resolved_target.to_string_lossy().to_string())
-        }
+        session_download_object_to_path(self, &key, &target_path, overwrite, bucket)
     }
 
     #[flutter_rust_bridge::frb(ignore)]
@@ -1813,48 +443,11 @@ impl S3nomiSession {
         trimmed_target: &str,
         overwrite: bool,
     ) -> Result<String, S3nomiError> {
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = overwrite;
-            trigger_wasm_browser_download(payload_bytes, trimmed_target)?;
-            Ok(trimmed_target.to_string())
-        }
-
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            use std::io::Write;
-            let file_path = std::path::Path::new(trimmed_target);
-            let resolved_target = crate::fs_security::validate_and_prepare_download_target(
-                trimmed_target,
-                overwrite,
-            )?;
-            let parent_dir = resolved_target
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| std::path::Path::new("."));
-            let mut part_file =
-                crate::fs_security::AtomicPartFile::create_sibling(parent_dir, file_path)?;
-
-            part_file
-                .file_mut()?
-                .write_all(payload_bytes)
-                .map_err(|e| {
-                    S3nomiError::internal(format!(
-                        "Failed to write to {}: {e}",
-                        file_path.display()
-                    ))
-                })?;
-            part_file.sync_and_close()?;
-            part_file.commit_to_target(&resolved_target, file_path, overwrite)?;
-            Ok(resolved_target.to_string_lossy().to_string())
-        }
+        engine_write_payload(payload_bytes, trimmed_target, overwrite)
     }
 
     #[flutter_rust_bridge::frb(ignore, name = "_rust_download_object_to_payload")]
-    pub fn download_object_to_payload(
-        &self,
-        key: String,
-    ) -> Result<crate::api::payload::S3nomiPayload, S3nomiError> {
+    pub fn download_object_to_payload(&self, key: String) -> Result<S3nomiPayload, S3nomiError> {
         self.download_object_to_payload_in_bucket(key, None)
     }
 
@@ -1863,91 +456,8 @@ impl S3nomiSession {
         &self,
         key: String,
         bucket: Option<String>,
-    ) -> Result<crate::api::payload::S3nomiPayload, S3nomiError> {
-        use crate::api::payload::MAX_PAYLOAD_BUFFER_BYTES;
-        use crate::crypto_v3::{ENVELOPE_HEADER_LEN, ENVELOPE_TAG_LEN, STREAM_CHUNK_PLAIN_LEN};
-
-        let trimmed_key = normalize_object_key(&key);
-        if is_empty_or_slash_only_key(trimmed_key) {
-            return Err(S3nomiError::invalid_object_key(
-                "Object key cannot be empty",
-            ));
-        }
-        reject_reserved_canary_key(trimmed_key)?;
-        if trimmed_key.ends_with('/') {
-            return Err(S3nomiError::invalid_object_key(
-                "Cannot download a folder marker as a single file",
-            ));
-        }
-
-        let max_in_memory_wire_bytes = (ENVELOPE_HEADER_LEN
-            + MAX_PAYLOAD_BUFFER_BYTES
-            + (MAX_PAYLOAD_BUFFER_BYTES.div_ceil(STREAM_CHUNK_PLAIN_LEN) + 1) * ENVELOPE_TAG_LEN)
-            as u64;
-
-        let (http_client, target_bucket, expected_size) = {
-            let inner = self.read_inner();
-            let target_bucket = inner.catalog.resolve_target_bucket(bucket);
-            if inner.vault_auth.is_http_client_configured()
-                && !inner.vault_auth.has_vault_key_configured()
-            {
-                return Err(S3nomiError::missing_vault_key(
-                    "Vault passphrase is required for zero-knowledge encryption/decryption",
-                ));
-            }
-            let bucket_objs = inner.catalog.objects_in_bucket(&target_bucket);
-            let obj_meta = bucket_objs.and_then(|objs| objs.iter().find(|o| o.key == trimmed_key));
-            if !inner.vault_auth.is_http_client_configured() {
-                if bucket_objs.map(|objs| objs.is_empty()).unwrap_or(true) {
-                    let _ = inner.vault_auth.require_http_client()?;
-                }
-                if obj_meta.is_none() {
-                    return Err(S3nomiError::not_found(format!(
-                        "Object '{trimmed_key}' not found in bucket '{target_bucket}'"
-                    )));
-                }
-            }
-            let expected_size = obj_meta
-                .map(|o| o.size_bytes.max(o.file_length))
-                .unwrap_or(0);
-            let http_client = inner.vault_auth.require_http_client()?;
-            if target_bucket.trim().is_empty() {
-                return Err(S3nomiError::invalid_bucket_name(
-                    "Target bucket cannot be empty",
-                ));
-            }
-            (http_client, target_bucket, expected_size)
-        };
-        if expected_size > max_in_memory_wire_bytes {
-            return Err(S3nomiError::object_too_large_for_buffer(format!(
-                "Object too large to buffer in memory ({expected_size} bytes, limit {} MB); use streaming download instead",
-                MAX_PAYLOAD_BUFFER_BYTES / (1024 * 1024)
-            )));
-        }
-
-        let derived_key = Zeroizing::new(self.derive_vault_key()?);
-        let enc_bytes =
-            http_client.get_object_with_size_hint(&target_bucket, trimmed_key, expected_size)?;
-        if enc_bytes.len() as u64 > max_in_memory_wire_bytes {
-            return Err(S3nomiError::object_too_large_for_buffer(format!(
-                "Object too large to buffer in memory ({} bytes, limit {} MB); use streaming download instead",
-                enc_bytes.len(),
-                MAX_PAYLOAD_BUFFER_BYTES / (1024 * 1024)
-            )));
-        }
-
-        let mut payload = crate::api::payload::S3nomiPayload::new(enc_bytes);
-        if let Err(e) = payload.decrypt_envelope_with_key(*derived_key) {
-            return Err(self.diagnose_object_decryption_error(
-                &http_client,
-                &target_bucket,
-                trimmed_key,
-                *derived_key,
-                e,
-                false,
-            ));
-        }
-        Ok(payload)
+    ) -> Result<S3nomiPayload, S3nomiError> {
+        session_download_object_to_payload(self, &key, bucket)
     }
 
     /// Fetches and decrypts only Chunk 0 (`<= 8 MiB`) of a large remote S3 object via HTTP `Range`
@@ -1957,40 +467,8 @@ impl S3nomiSession {
         &self,
         key: String,
         bucket: Option<String>,
-    ) -> Result<crate::api::payload::S3nomiPayload, S3nomiError> {
-        use crate::crypto_v3::{ENVELOPE_HEADER_LEN, STREAM_FRAME_WIRE_LEN};
-
-        let trimmed_key = normalize_object_key(&key);
-        let (http_client, target_bucket) = {
-            let inner = self.read_inner();
-            let target_bucket = inner.catalog.resolve_target_bucket(bucket);
-            let http_client = inner.vault_auth.require_http_client()?;
-            if target_bucket.trim().is_empty() {
-                return Err(S3nomiError::invalid_bucket_name(
-                    "Target bucket cannot be empty",
-                ));
-            }
-            (http_client, target_bucket)
-        };
-        let derived_key = Zeroizing::new(self.derive_vault_key()?);
-        let end_inclusive = ((ENVELOPE_HEADER_LEN + STREAM_FRAME_WIRE_LEN) as u64) - 1;
-        let range_res =
-            http_client.get_object_range(&target_bucket, trimmed_key, 0, end_inclusive, None)?;
-        crate::api::payload::S3nomiPayload::decrypt_first_chunk_preview(
-            &range_res.bytes,
-            range_res.total_object_size,
-            *derived_key,
-        )
-        .map_err(|e| {
-            self.diagnose_object_decryption_error(
-                &http_client,
-                &target_bucket,
-                trimmed_key,
-                *derived_key,
-                e,
-                false,
-            )
-        })
+    ) -> Result<S3nomiPayload, S3nomiError> {
+        session_download_first_chunk_preview(self, &key, bucket)
     }
 
     #[flutter_rust_bridge::frb(ignore, name = "_rust_download_object_to_downloads_folder")]
@@ -2004,138 +482,7 @@ impl S3nomiSession {
         key: String,
         bucket: Option<String>,
     ) -> Result<String, S3nomiError> {
-        let trimmed_key = normalize_object_key(&key);
-        if is_empty_or_slash_only_key(trimmed_key) {
-            return Err(S3nomiError::invalid_object_key(
-                "Object key cannot be empty",
-            ));
-        }
-        reject_reserved_canary_key(trimmed_key)?;
-        if trimmed_key.ends_with('/') {
-            return Err(S3nomiError::invalid_object_key(
-                "Cannot download a folder marker as a single file",
-            ));
-        }
-        let dl_dir = self.get_downloads_dir();
-        let sanitized = sanitize_download_filename(trimmed_key);
-        let dir = std::path::Path::new(&dl_dir);
-
-        #[cfg(target_arch = "wasm32")]
-        {
-            let payload =
-                self.download_object_to_payload_in_bucket(trimmed_key.to_string(), bucket)?;
-            let candidate = dir.join(&sanitized);
-            return Self::write_downloaded_payload_to_path(
-                payload.get_data(),
-                &candidate.to_string_lossy(),
-                false,
-            );
-        }
-
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let base = std::path::Path::new(&sanitized);
-            let stem = base
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or(&sanitized);
-            let ext = base.extension().and_then(|e| e.to_str());
-            let (http_client, target_bucket, expected_size) = {
-                let inner = self.read_inner();
-                let target_bucket = inner.catalog.resolve_target_bucket(bucket);
-                if inner.vault_auth.is_http_client_configured()
-                    && !inner.vault_auth.has_vault_key_configured()
-                {
-                    return Err(S3nomiError::missing_vault_key(
-                        "Vault passphrase is required for zero-knowledge encryption/decryption",
-                    ));
-                }
-                let bucket_objs = inner.catalog.objects_in_bucket(&target_bucket);
-                let obj_meta =
-                    bucket_objs.and_then(|objs| objs.iter().find(|o| o.key == trimmed_key));
-                if !inner.vault_auth.is_http_client_configured() {
-                    if bucket_objs.map(|objs| objs.is_empty()).unwrap_or(true) {
-                        let _ = inner.vault_auth.require_http_client()?;
-                    }
-                    if obj_meta.is_none() {
-                        return Err(S3nomiError::not_found(format!(
-                            "Object '{trimmed_key}' not found in bucket '{target_bucket}'"
-                        )));
-                    }
-                }
-                let expected_size = obj_meta
-                    .map(|o| o.size_bytes.max(o.file_length))
-                    .unwrap_or(0);
-                let http_client = inner.vault_auth.require_http_client()?;
-                if target_bucket.trim().is_empty() {
-                    return Err(S3nomiError::invalid_bucket_name(
-                        "Target bucket cannot be empty",
-                    ));
-                }
-                (http_client, target_bucket, expected_size)
-            };
-
-            let derived_key = Zeroizing::new(self.derive_vault_key()?);
-            let probe_candidate = dir.join(&sanitized);
-            verify_no_symlink_components(&probe_candidate, true)?;
-            let canonical_probe = prepare_and_canonicalize_download_target(&probe_candidate, true)?;
-            let canonical_dir = canonical_probe
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or(dir);
-
-            // Stream and authenticate once into a sibling `.part` file (`~8 MiB` RAM), flush via
-            // `sync_all()`, then atomically link into the first available `stem (n).ext` slot!
-            let mut part_file = crate::fs_security::AtomicPartFile::create_sibling(
-                canonical_dir,
-                &probe_candidate,
-            )?;
-            let stream_res = http_client
-                .stream_v3_object_to_file(
-                    &target_bucket,
-                    trimmed_key,
-                    expected_size,
-                    *derived_key,
-                    part_file.file_mut()?,
-                )
-                .and_then(|_| part_file.sync_and_close());
-            if let Err(e) = stream_res {
-                drop(part_file);
-                return Err(self.diagnose_object_decryption_error(
-                    &http_client,
-                    &target_bucket,
-                    trimmed_key,
-                    *derived_key,
-                    e,
-                    true,
-                ));
-            }
-
-            let mut n = 0u32;
-            loop {
-                let candidate_name = if n == 0 {
-                    sanitized.clone()
-                } else {
-                    match ext {
-                        Some(e) => format!("{} ({}).{}", stem, n, e),
-                        None => format!("{} ({})", stem, n),
-                    }
-                };
-                let resolved_candidate = canonical_dir.join(&candidate_name);
-                if resolved_candidate.exists() || resolved_candidate.symlink_metadata().is_ok() {
-                    n = n.saturating_add(1);
-                    continue;
-                }
-                match part_file.try_commit_non_overwriting(&resolved_candidate) {
-                    Ok(()) => return Ok(resolved_candidate.to_string_lossy().to_string()),
-                    Err(e) if e.code == S3nomiErrorCode::AlreadyExists => {
-                        n = n.saturating_add(1);
-                        continue;
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
-        }
+        session_download_object_to_downloads_folder(self, &key, bucket)
     }
 
     #[flutter_rust_bridge::frb(ignore, name = "_rust_create_folder")]
@@ -2149,47 +496,12 @@ impl S3nomiSession {
         folder_path: String,
         bucket: Option<String>,
     ) -> Result<bool, S3nomiError> {
-        let clean = validate_and_normalize_folder_key(&folder_path)?;
-        let (http_client, target_bucket) = {
-            let inner = self.read_inner();
-            let http_client = inner.vault_auth.require_http_client()?;
-            let target_bucket = inner.catalog.resolve_target_bucket(bucket);
-            if !target_bucket.is_empty() {
-                validate_bucket_name(&target_bucket)?;
-            }
-            if inner
-                .catalog
-                .objects_in_bucket(&target_bucket)
-                .map(|objs| objs.iter().any(|o| o.key == clean))
-                .unwrap_or(false)
-            {
-                return Ok(false);
-            }
-            (http_client, target_bucket)
-        };
-
-        let res =
-            http_client.put_object_advanced(&target_bucket, &clean, bytes::Bytes::new(), false)?;
-        let data_map = committed_or_spooled_datamap(&res.data_map);
-
-        let folder_marker = ObjectMetadata {
-            key: clean,
-            size_bytes: 0,
-            last_modified_epoch_ms: chrono::Utc::now().timestamp_millis(),
-            data_map,
-            batch_offset: 0,
-            file_length: 0,
-        };
-        self.add_object_in_bucket(folder_marker, Some(target_bucket));
-        Ok(true)
+        session_create_folder(self, &folder_path, bucket)
     }
 
-    /// Convenience wrapper (not exposed over FFI) running both phases back to back.
     #[flutter_rust_bridge::frb(ignore)]
     pub fn delete_objects_batch(&self, keys: Vec<String>) -> Result<usize, S3nomiError> {
-        let target_bucket = self.read_inner().catalog.current_bucket().to_string();
-        self.delete_remote_objects_in_bucket(keys.clone(), Some(target_bucket.clone()))?;
-        Ok(self.remove_local_objects_in_bucket(keys, Some(target_bucket)))
+        session_delete_objects_batch(self, keys)
     }
 
     /// Network phase of a batch delete. Takes `&self` so flutter_rust_bridge only
@@ -2206,33 +518,7 @@ impl S3nomiSession {
         keys: Vec<String>,
         bucket: Option<String>,
     ) -> Result<(), S3nomiError> {
-        let (http_client, current_bucket) = {
-            let inner = self.read_inner();
-            (
-                inner.vault_auth.require_http_client()?,
-                inner.catalog.resolve_target_bucket(bucket),
-            )
-        };
-        if keys.is_empty() {
-            return Ok(());
-        }
-        if !current_bucket.is_empty() {
-            validate_bucket_name(&current_bucket)?;
-        }
-
-        const MAX_DELETE_WORKERS: usize = 16;
-        crate::s3_client::run_cancellable_work_queue(
-            &keys,
-            MAX_DELETE_WORKERS,
-            &http_client.cancel_flag,
-            |k| {
-                let clean_k = normalize_object_key(k);
-                if !is_empty_or_slash_only_key(clean_k) && !is_vault_canary_key(clean_k) {
-                    http_client.delete_object(&current_bucket, clean_k)?;
-                }
-                Ok(())
-            },
-        )
+        session_delete_remote_objects(self, &keys, bucket)
     }
 
     /// Local-state phase of a batch delete; fast, so the write lock is held briefly.
@@ -2247,19 +533,13 @@ impl S3nomiSession {
         keys: Vec<String>,
         bucket: Option<String>,
     ) -> usize {
-        let key_set: std::collections::HashSet<String> = keys
-            .into_iter()
-            .map(|k| normalize_object_key(&k).to_string())
-            .filter(|k| !is_empty_or_slash_only_key(k))
-            .collect();
-        let mut inner = self.write_inner();
-        let target_bucket = inner.catalog.resolve_target_bucket(bucket);
-        inner.remove_keys(&target_bucket, &key_set)
+        session_remove_local_objects(self, keys, bucket)
     }
 
+    #[cfg(test)]
     #[flutter_rust_bridge::frb(ignore)]
     pub(super) fn normalize_folder_prefix(folder_prefix: &str) -> Option<String> {
-        s3_normalize_folder_prefix(folder_prefix)
+        crate::s3_utils::normalize_folder_prefix(folder_prefix)
     }
 
     /// Convenience wrapper running both folder-delete phases back to back on a worker thread.
@@ -2274,9 +554,7 @@ impl S3nomiSession {
         folder_prefix: String,
         bucket: Option<String>,
     ) -> Result<usize, S3nomiError> {
-        let target_bucket = self.read_inner().catalog.resolve_target_bucket(bucket);
-        self.delete_folder_remote_in_bucket(folder_prefix.clone(), Some(target_bucket.clone()))?;
-        Ok(self.remove_local_folder_in_bucket(folder_prefix, Some(target_bucket)))
+        session_delete_folder(self, &folder_prefix, bucket)
     }
 
     /// Network phase of a folder delete. Takes `&self` so flutter_rust_bridge only
@@ -2292,50 +570,7 @@ impl S3nomiSession {
         folder_prefix: String,
         bucket: Option<String>,
     ) -> Result<(), S3nomiError> {
-        let Some(clean) = Self::normalize_folder_prefix(&folder_prefix) else {
-            self.read_inner().vault_auth.require_http_client()?;
-            return Ok(());
-        };
-
-        let (http_client, target_bucket, local_keys) = {
-            let inner = self.read_inner();
-            let http_client = inner.vault_auth.require_http_client()?;
-            let target_bucket = inner.catalog.resolve_target_bucket(bucket);
-            if !target_bucket.is_empty() {
-                validate_bucket_name(&target_bucket)?;
-            }
-            let local_keys: Vec<String> = inner
-                .catalog
-                .objects_in_bucket(&target_bucket)
-                .map(|objs| {
-                    objs.iter()
-                        .filter(|o| o.key.starts_with(&clean))
-                        .map(|o| o.key.clone())
-                        .collect()
-                })
-                .unwrap_or_default();
-            (http_client, target_bucket, local_keys)
-        };
-
-        let mut key_set: std::collections::BTreeSet<String> = local_keys.into_iter().collect();
-        if !target_bucket.trim().is_empty() {
-            http_client.list_objects_paged(&target_bucket, &clean, |page| {
-                for rec in page {
-                    let k = normalize_object_key(&rec.key).to_string();
-                    if !is_empty_or_slash_only_key(&k) && k.starts_with(&clean) {
-                        key_set.insert(k);
-                    }
-                }
-                Ok(())
-            })?;
-        }
-
-        if key_set.is_empty() {
-            key_set.insert(clean);
-        }
-
-        let keys_to_delete: Vec<String> = key_set.into_iter().collect();
-        self.delete_remote_objects_in_bucket(keys_to_delete, Some(target_bucket))
+        session_delete_folder_remote(self, &folder_prefix, bucket)
     }
 
     /// Local-state phase of a folder delete; fast, so the write lock is held briefly.
@@ -2351,11 +586,6 @@ impl S3nomiSession {
         folder_prefix: String,
         bucket: Option<String>,
     ) -> usize {
-        let Some(clean) = Self::normalize_folder_prefix(&folder_prefix) else {
-            return 0;
-        };
-        let mut inner = self.write_inner();
-        let target_bucket = inner.catalog.resolve_target_bucket(bucket);
-        inner.remove_prefix(&target_bucket, &clean)
+        session_remove_local_folder(self, &folder_prefix, bucket)
     }
 }

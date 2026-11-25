@@ -1,0 +1,511 @@
+//! Cross-platform Downloads directory resolution & override validation (`30.12`).
+//!
+//! Centralizes Android `/proc/self/cmdline` app-storage discovery, Apple iOS `Documents/` and
+//! macOS App Sandbox container unwrapping (with Signed System Volume `/var -> /private/var`
+//! normalization), Linux `$XDG_DOWNLOAD_DIR`, and Windows `%USERPROFILE%` / `%HOMEDRIVE%%HOMEPATH%`
+//! fallbacks outside `crate::api`.
+
+#[cfg(not(target_arch = "wasm32"))]
+use super::normalize_darwin_system_root_path;
+use super::validate_downloads_dir_path;
+use crate::errors::S3nomiError;
+use std::sync::{OnceLock, RwLock};
+
+fn platform_downloads_dir_override_store() -> &'static RwLock<Option<String>> {
+    static OVERRIDE: OnceLock<RwLock<Option<String>>> = OnceLock::new();
+    OVERRIDE.get_or_init(|| RwLock::new(None))
+}
+
+/// Extracts `<real_home>` when `home` points inside a macOS App Sandbox container
+/// (`<real_home>/Library/Containers/<bundle_id>/Data`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn extract_macos_sandbox_real_home(home: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::path::{Component, PathBuf};
+
+    let comps: Vec<Component<'_>> = home.components().collect();
+    if comps.len() < 5 {
+        return None;
+    }
+    let n = comps.len();
+    let (
+        Component::Normal(lib_os),
+        Component::Normal(containers_os),
+        Component::Normal(bundle_os),
+        Component::Normal(data_os),
+    ) = (comps[n - 4], comps[n - 3], comps[n - 2], comps[n - 1])
+    else {
+        return None;
+    };
+    if lib_os != "Library" || containers_os != "Containers" || data_os != "Data" {
+        return None;
+    }
+    let bundle_id = bundle_os.to_str()?;
+    if bundle_id.is_empty()
+        || !bundle_id.contains('.')
+        || bundle_id.starts_with('.')
+        || bundle_id.ends_with('.')
+        || bundle_id.contains("..")
+        || !bundle_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
+    {
+        return None;
+    }
+
+    let mut real_home = PathBuf::new();
+    for c in &comps[..n - 4] {
+        real_home.push(c.as_os_str());
+    }
+    if real_home.as_os_str().is_empty() {
+        None
+    } else {
+        Some(real_home)
+    }
+}
+
+/// Resolves the canonical writable user-visible Downloads/Documents directory on Apple platforms:
+/// - **iOS**: resolves container `Documents/` (`UIFileSharingEnabled` / Files app root) instead of
+///   `$HOME/Downloads` (which is unwritable/invisible at the iOS container root), normalizing `/var` -> `/private/var`.
+/// - **macOS**: unwraps App Sandbox container `$HOME` (`<real_home>/Library/Containers/<bundle_id>/Data/Downloads`
+///   symlink created by `containermanagerd`) to `<real_home>/Downloads` after verifying canonical target identity.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn resolve_apple_platform_downloads_dir(
+    is_ios: bool,
+    home_dir: Option<&std::path::Path>,
+    document_dir: Option<&std::path::Path>,
+    download_dir: Option<&std::path::Path>,
+    fs_root: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    if is_ios {
+        let doc = document_dir
+            .map(std::path::Path::to_path_buf)
+            .or_else(|| home_dir.map(|h| h.join("Documents")))?;
+        return Some(normalize_darwin_system_root_path(&doc, fs_root));
+    }
+
+    if let Some(raw_home) = home_dir {
+        let norm_home = normalize_darwin_system_root_path(raw_home, fs_root);
+        if let Some(real_home) = extract_macos_sandbox_real_home(&norm_home) {
+            let real_downloads =
+                normalize_darwin_system_root_path(&real_home.join("Downloads"), fs_root);
+            let container_downloads = norm_home.join("Downloads");
+            let real_downloads_safe = real_downloads
+                .symlink_metadata()
+                .map(|m| m.file_type().is_dir() && !m.file_type().is_symlink())
+                .unwrap_or(false);
+            if real_downloads_safe {
+                match container_downloads.symlink_metadata() {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        if let (Ok(canon_container), Ok(canon_real)) = (
+                            std::fs::canonicalize(&container_downloads),
+                            std::fs::canonicalize(&real_downloads),
+                        ) {
+                            if canon_container == canon_real {
+                                return Some(real_downloads);
+                            }
+                        }
+                        // Refuse container symlink if it points outside `<real_home>/Downloads`.
+                        return None;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        return Some(real_downloads);
+                    }
+                    Ok(meta) if meta.file_type().is_dir() => {
+                        return Some(container_downloads);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let dl = download_dir
+        .map(std::path::Path::to_path_buf)
+        .or_else(|| home_dir.map(|h| h.join("Downloads")))?;
+    Some(normalize_darwin_system_root_path(&dl, fs_root))
+}
+
+/// Registers (or clears when `path` is `None`) a host-provided writable Downloads directory,
+/// used on mobile platforms such as Android where `dirs::download_dir()` and `$HOME` are unset.
+pub fn set_platform_downloads_dir_override(path: Option<String>) -> Result<(), S3nomiError> {
+    let validated = match path {
+        Some(raw) => Some(validate_downloads_dir_path(&raw)?),
+        None => None,
+    };
+    let mut guard = platform_downloads_dir_override_store()
+        .write()
+        .unwrap_or_else(|p| p.into_inner());
+    *guard = validated;
+    Ok(())
+}
+
+/// Pure helper resolving an Android app-scoped writable Downloads directory from `/proc/self/cmdline`
+/// and effective UID (`user_id = euid / 100_000`) so Android never falls back to read-only `/Downloads`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn resolve_android_app_downloads_dir_from_proc(
+    cmdline_bytes: &[u8],
+    euid: u32,
+    external_storage_root: &std::path::Path,
+    data_user_root: &std::path::Path,
+    data_legacy_root: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    let raw_arg0 = cmdline_bytes.split(|&b| b == 0).next().unwrap_or(&[]);
+    let proc_name = std::str::from_utf8(raw_arg0).ok()?.trim();
+    // Strip optional Android `:process_suffix` (e.g. `com.s3nomi.app:background`).
+    let pkg = proc_name.split(':').next().unwrap_or("").trim();
+    if pkg.is_empty()
+        || !pkg.contains('.')
+        || pkg.starts_with('.')
+        || pkg.ends_with('.')
+        || pkg.contains("..")
+        || !pkg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_')
+    {
+        return None;
+    }
+
+    let user_id = euid / 100_000;
+    let ext_app_root = external_storage_root
+        .join(user_id.to_string())
+        .join("Android")
+        .join("data")
+        .join(pkg);
+    if ext_app_root
+        .symlink_metadata()
+        .map(|m| m.file_type().is_dir() && !m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Some(ext_app_root.join("files").join("Download"));
+    }
+
+    let internal_user_app = data_user_root.join(user_id.to_string()).join(pkg);
+    if internal_user_app
+        .symlink_metadata()
+        .map(|m| m.file_type().is_dir() && !m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Some(internal_user_app.join("files").join("Downloads"));
+    }
+
+    let legacy_app = data_legacy_root.join(pkg);
+    if legacy_app
+        .symlink_metadata()
+        .map(|m| m.file_type().is_dir() && !m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Some(legacy_app.join("files").join("Downloads"));
+    }
+
+    Some(internal_user_app.join("files").join("Downloads"))
+}
+
+/// Pure desktop Downloads directory resolver covering Linux (`$XDG_DOWNLOAD_DIR`, `dirs::download_dir()`,
+/// `$HOME/Downloads`) and Windows (`dirs::download_dir()`, `%USERPROFILE%\Downloads`,
+/// `%HOMEDRIVE%%HOMEPATH%\Downloads`, `dirs::home_dir()\Downloads`) before falling back to `current_dir()/Downloads`.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_desktop_downloads_dir_fallback(
+    is_windows: bool,
+    xdg_download_dir: Option<&str>,
+    os_download_dir: Option<&std::path::Path>,
+    env_home: Option<&str>,
+    env_userprofile: Option<&str>,
+    env_homedrive: Option<&str>,
+    env_homepath: Option<&str>,
+    os_home_dir: Option<&std::path::Path>,
+    current_dir: Option<&std::path::Path>,
+) -> std::path::PathBuf {
+    use std::path::{Path, PathBuf};
+
+    if !is_windows {
+        if let Some(raw_xdg) = xdg_download_dir.map(str::trim).filter(|s| !s.is_empty()) {
+            let xdg_path = Path::new(raw_xdg);
+            if xdg_path.is_absolute() {
+                if let Ok(valid_xdg) = validate_downloads_dir_path(raw_xdg) {
+                    return PathBuf::from(valid_xdg);
+                }
+            }
+        }
+    }
+
+    if let Some(dl) = os_download_dir.filter(|p| !p.as_os_str().is_empty()) {
+        return dl.to_path_buf();
+    }
+
+    let non_empty_path = |opt: Option<&str>| -> Option<PathBuf> {
+        let s = opt?.trim();
+        if s.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(s))
+        }
+    };
+
+    if is_windows {
+        if let Some(up) = non_empty_path(env_userprofile) {
+            return up.join("Downloads");
+        }
+        if let (Some(drive), Some(hpath)) = (
+            env_homedrive.map(str::trim).filter(|s| !s.is_empty()),
+            env_homepath.map(str::trim).filter(|s| !s.is_empty()),
+        ) {
+            return PathBuf::from(format!("{drive}{hpath}")).join("Downloads");
+        }
+        if let Some(home) = non_empty_path(env_home) {
+            return home.join("Downloads");
+        }
+        if let Some(home) = os_home_dir.filter(|p| !p.as_os_str().is_empty()) {
+            return home.join("Downloads");
+        }
+    } else {
+        if let Some(home) = non_empty_path(env_home) {
+            return home.join("Downloads");
+        }
+        if let Some(home) = os_home_dir.filter(|p| !p.as_os_str().is_empty()) {
+            return home.join("Downloads");
+        }
+        if let Some(up) = non_empty_path(env_userprofile) {
+            return up.join("Downloads");
+        }
+    }
+
+    current_dir
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.join("Downloads"))
+        .unwrap_or_else(|| PathBuf::from("Downloads"))
+}
+
+/// Resolves the canonical writable Downloads directory on the active host OS.
+pub fn get_platform_downloads_dir() -> String {
+    if let Some(override_dir) = platform_downloads_dir_override_store()
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+    {
+        return override_dir;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        return "Downloads".to_string();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Ok(env_dir) = std::env::var("S3NOMI_DOWNLOADS_DIR") {
+            if let Ok(valid) = validate_downloads_dir_path(&env_dir) {
+                return valid;
+            }
+        }
+        #[cfg(target_os = "android")]
+        {
+            if let Ok(cmdline) = std::fs::read("/proc/self/cmdline") {
+                let euid = unsafe { libc::geteuid() };
+                if let Some(android_dir) = resolve_android_app_downloads_dir_from_proc(
+                    &cmdline,
+                    euid,
+                    std::path::Path::new("/storage/emulated"),
+                    std::path::Path::new("/data/user"),
+                    std::path::Path::new("/data/data"),
+                ) {
+                    return android_dir.to_string_lossy().to_string();
+                }
+            }
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            let env_home = std::env::var_os("HOME")
+                .filter(|h| !h.is_empty())
+                .map(std::path::PathBuf::from);
+            let home_dir = env_home.or_else(dirs::home_dir);
+            let doc_dir = dirs::document_dir();
+            let dl_dir = dirs::download_dir();
+            if let Some(apple_dir) = resolve_apple_platform_downloads_dir(
+                cfg!(target_os = "ios"),
+                home_dir.as_deref(),
+                doc_dir.as_deref(),
+                dl_dir.as_deref(),
+                std::path::Path::new("/"),
+            ) {
+                return apple_dir.to_string_lossy().to_string();
+            }
+        }
+        let xdg_dl = std::env::var("XDG_DOWNLOAD_DIR").ok();
+        let os_dl = dirs::download_dir();
+        let env_home = std::env::var("HOME").ok();
+        let env_up = std::env::var("USERPROFILE").ok();
+        let env_hd = std::env::var("HOMEDRIVE").ok();
+        let env_hp = std::env::var("HOMEPATH").ok();
+        let os_home = dirs::home_dir();
+        let cur_dir = std::env::current_dir().ok();
+        resolve_desktop_downloads_dir_fallback(
+            cfg!(windows),
+            xdg_dl.as_deref(),
+            os_dl.as_deref(),
+            env_home.as_deref(),
+            env_up.as_deref(),
+            env_hd.as_deref(),
+            env_hp.as_deref(),
+            os_home.as_deref(),
+            cur_dir.as_deref(),
+        )
+        .to_string_lossy()
+        .to_string()
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn test_downloads_dir_pure_resolvers_cover_desktop_android_and_apple_guards() {
+        let tmp = std::env::temp_dir().join(format!(
+            "s3nomi_dl_dir_unit_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let xdg_valid = tmp.join("custom_xdg_downloads");
+        std::fs::create_dir_all(&xdg_valid).unwrap();
+        let xdg_str = xdg_valid.to_string_lossy().to_string();
+        assert_eq!(
+            resolve_desktop_downloads_dir_fallback(
+                false,
+                Some(&xdg_str),
+                Some(Path::new("/ignored/os/dl")),
+                Some("/ignored/home"),
+                None,
+                None,
+                None,
+                None,
+                None,
+            ),
+            super::super::normalize_platform_system_root_path(&xdg_valid)
+        );
+
+        // Traversal in XDG_DOWNLOAD_DIR is rejected and falls back cleanly.
+        let fallback = resolve_desktop_downloads_dir_fallback(
+            false,
+            Some("/tmp/../etc/passwd"),
+            None,
+            Some("/home/alice"),
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(fallback, Path::new("/home/alice/Downloads"));
+
+        // Android package validation rejects traversal or non-package argv[0].
+        assert!(resolve_android_app_downloads_dir_from_proc(
+            b"com.s3nomi..bad\0",
+            10123,
+            &tmp,
+            &tmp,
+            &tmp,
+        )
+        .is_none());
+        let android_dl = resolve_android_app_downloads_dir_from_proc(
+            b"com.s3nomi.app:worker\0",
+            200_042,
+            &tmp.join("ext"),
+            &tmp.join("user"),
+            &tmp.join("legacy"),
+        )
+        .unwrap();
+        assert_eq!(
+            android_dl,
+            tmp.join("user/2/com.s3nomi.app/files/Downloads")
+        );
+
+        // macOS sandbox container home extraction rejects invalid bundle IDs.
+        assert!(extract_macos_sandbox_real_home(Path::new(
+            "/Users/alice/Library/Containers/invalid_no_dot/Data"
+        ))
+        .is_none());
+        assert_eq!(
+            extract_macos_sandbox_real_home(Path::new(
+                "/Users/alice/Library/Containers/com.s3nomi.app/Data"
+            )),
+            Some(Path::new("/Users/alice").to_path_buf())
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_resolve_apple_platform_downloads_dir_ios_ssv_and_macos_sandbox_symlink_guard() {
+        use std::os::unix::fs::symlink;
+
+        let fake_root = std::env::temp_dir().join(format!(
+            "s3nomi_apple_dl_unit_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&fake_root);
+        let private_var = fake_root.join("private/var");
+        std::fs::create_dir_all(&private_var).unwrap();
+        symlink(Path::new("private/var"), fake_root.join("var")).unwrap();
+
+        // 1. iOS resolves Documents/ and normalizes /var -> /private/var under fake_root.
+        let ios_home = fake_root.join("var/mobile/Containers/Data/Application/UUID");
+        std::fs::create_dir_all(ios_home.join("Documents")).unwrap();
+        let ios_dl =
+            resolve_apple_platform_downloads_dir(true, Some(&ios_home), None, None, &fake_root)
+                .unwrap();
+        assert_eq!(
+            ios_dl,
+            private_var.join("mobile/Containers/Data/Application/UUID/Documents")
+        );
+
+        // 2. macOS App Sandbox unwraps valid container symlink to <real_home>/Downloads,
+        //    and rejects a tampered symlink pointing outside <real_home>/Downloads (`None`).
+        let real_home = fake_root.join("Users/alice");
+        let real_downloads = real_home.join("Downloads");
+        let container_home = real_home.join("Library/Containers/com.s3nomi.app/Data");
+        let outside_dir = fake_root.join("Users/mallory/Downloads");
+        std::fs::create_dir_all(&real_downloads).unwrap();
+        std::fs::create_dir_all(&container_home).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let container_dl_link = container_home.join("Downloads");
+        symlink(&real_downloads, &container_dl_link).unwrap();
+        assert_eq!(
+            resolve_apple_platform_downloads_dir(
+                false,
+                Some(&container_home),
+                None,
+                None,
+                &fake_root,
+            ),
+            Some(real_downloads.clone())
+        );
+
+        std::fs::remove_file(&container_dl_link).unwrap();
+        symlink(&outside_dir, &container_dl_link).unwrap();
+        assert!(
+            resolve_apple_platform_downloads_dir(
+                false,
+                Some(&container_home),
+                None,
+                None,
+                &fake_root,
+            )
+            .is_none(),
+            "container Downloads symlink pointing outside <real_home>/Downloads must be rejected"
+        );
+
+        let _ = std::fs::remove_dir_all(&fake_root);
+    }
+}

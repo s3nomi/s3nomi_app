@@ -1,0 +1,294 @@
+use super::context::{
+    commit_uploaded_object_metadata, ensure_session_bucket_vault_verified_for_write,
+    prepare_upload_target, PreparedUploadTarget,
+};
+use crate::api::client::metrics::ObjectMetadata;
+use crate::api::client::session::S3nomiSession;
+use crate::crypto_v3::{
+    StreamEncryptorV3, DEFAULT_STREAM_CHUNK_SHIFT, MAX_STREAM_UPLOAD_BYTES, STREAM_CHUNK_PLAIN_LEN,
+};
+use crate::errors::S3nomiError;
+use crate::s3_client::{PutObjectResult, S3HttpClient};
+use crate::s3_utils::{reject_reserved_canary_key, validate_and_normalize_object_key};
+use std::sync::Mutex;
+use zeroize::{Zeroize, Zeroizing};
+
+pub struct CompletedStreamingUpload {
+    pub target_bucket: String,
+    pub clean_key: String,
+    pub total_wire_bytes: u64,
+    pub put_result: PutObjectResult,
+}
+
+struct StreamingUploadInner {
+    http_client: S3HttpClient,
+    target_bucket: String,
+    clean_key: String,
+    is_sync: bool,
+    upload_id: Option<String>,
+    encryptor: StreamEncryptorV3,
+    completed_parts: Vec<(i32, String)>,
+    total_wire_bytes: u64,
+    finished_or_aborted: bool,
+}
+
+impl Drop for StreamingUploadInner {
+    fn drop(&mut self) {
+        if !self.finished_or_aborted {
+            if let Some(ref uid) = self.upload_id {
+                let _ = self.http_client.abort_multipart_upload(
+                    &self.target_bucket,
+                    &self.clean_key,
+                    uid,
+                );
+            }
+            self.finished_or_aborted = true;
+        }
+    }
+}
+
+/// Core stateful chunked AEAD + S3 Multipart upload engine (`30.12`).
+///
+/// Automatically fires `AbortMultipartUpload` on drop if not finalized.
+pub struct StreamingUploadCore {
+    inner: Mutex<StreamingUploadInner>,
+}
+
+/// Validates key, canary guard, folder-marker prohibition, and `MAX_STREAM_UPLOAD_BYTES` limit
+/// prior to session auth/KDF checks.
+pub fn validate_streaming_upload_request(
+    key: &str,
+    total_plaintext_bytes: u64,
+) -> Result<String, S3nomiError> {
+    let clean_key = validate_and_normalize_object_key(key)?;
+    reject_reserved_canary_key(&clean_key)?;
+    if clean_key.ends_with('/') {
+        return Err(S3nomiError::invalid_object_key(
+            "Folder markers should be created with createFolder",
+        ));
+    }
+    if total_plaintext_bytes > MAX_STREAM_UPLOAD_BYTES {
+        return Err(S3nomiError::object_too_large_for_buffer(format!(
+            "File size ({} MB) exceeds maximum supported streaming upload size ({} MB)",
+            total_plaintext_bytes / (1024 * 1024),
+            MAX_STREAM_UPLOAD_BYTES / (1024 * 1024)
+        )));
+    }
+    Ok(clean_key)
+}
+
+impl StreamingUploadCore {
+    pub fn begin(
+        target: PreparedUploadTarget,
+        mut derived_key: [u8; 32],
+        total_plaintext_bytes: u64,
+        is_sync: bool,
+    ) -> Result<Self, S3nomiError> {
+        let key_guard = Zeroizing::new(derived_key);
+        derived_key.zeroize();
+
+        let encryptor = StreamEncryptorV3::new(*key_guard, DEFAULT_STREAM_CHUNK_SHIFT)?;
+        let upload_id = if total_plaintext_bytes > STREAM_CHUNK_PLAIN_LEN as u64 {
+            Some(
+                target
+                    .http_client
+                    .create_multipart_upload(&target.target_bucket, &target.clean_key)?,
+            )
+        } else {
+            None
+        };
+
+        Ok(Self {
+            inner: Mutex::new(StreamingUploadInner {
+                http_client: target.http_client,
+                target_bucket: target.target_bucket,
+                clean_key: target.clean_key,
+                is_sync,
+                upload_id,
+                encryptor,
+                completed_parts: Vec::new(),
+                total_wire_bytes: 0,
+                finished_or_aborted: false,
+            }),
+        })
+    }
+
+    pub fn upload_chunk(
+        &self,
+        mut plaintext_chunk: Vec<u8>,
+        is_final: bool,
+    ) -> Result<Option<CompletedStreamingUpload>, S3nomiError> {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.finished_or_aborted {
+            plaintext_chunk.zeroize();
+            return Err(S3nomiError::internal(
+                "Streaming upload session is already finalized or aborted",
+            ));
+        }
+        if guard.http_client.is_cancelled() {
+            plaintext_chunk.zeroize();
+            if let Some(ref uid) = guard.upload_id {
+                let _ = guard.http_client.abort_multipart_upload(
+                    &guard.target_bucket,
+                    &guard.clean_key,
+                    uid,
+                );
+            }
+            guard.finished_or_aborted = true;
+            return Err(S3nomiError::cancelled());
+        }
+
+        let part_number = (guard.encryptor.next_chunk_index() as i32) + 1;
+        let enc_res = guard.encryptor.encrypt_chunk(&plaintext_chunk, is_final);
+        plaintext_chunk.zeroize();
+        let enc_frame = match enc_res {
+            Ok(f) => f,
+            Err(e) => {
+                if let Some(ref uid) = guard.upload_id {
+                    let _ = guard.http_client.abort_multipart_upload(
+                        &guard.target_bucket,
+                        &guard.clean_key,
+                        uid,
+                    );
+                }
+                guard.finished_or_aborted = true;
+                return Err(e);
+            }
+        };
+        guard.total_wire_bytes = guard
+            .total_wire_bytes
+            .saturating_add(enc_frame.len() as u64);
+
+        if guard.upload_id.is_none() {
+            if !is_final {
+                // Caller passed more than 1 chunk despite `total_plaintext_bytes <= 8 MiB`: promote to Multipart!
+                let uid = guard
+                    .http_client
+                    .create_multipart_upload(&guard.target_bucket, &guard.clean_key)?;
+                guard.upload_id = Some(uid);
+            } else {
+                let target_bucket = guard.target_bucket.clone();
+                let clean_key = guard.clean_key.clone();
+                let is_sync = guard.is_sync;
+                let total_wire = guard.total_wire_bytes;
+                let res = guard.http_client.put_object_advanced(
+                    &target_bucket,
+                    &clean_key,
+                    bytes::Bytes::from(enc_frame),
+                    is_sync,
+                );
+                guard.finished_or_aborted = true;
+                let put_result = res?;
+                return Ok(Some(CompletedStreamingUpload {
+                    target_bucket,
+                    clean_key,
+                    total_wire_bytes: total_wire,
+                    put_result,
+                }));
+            }
+        }
+
+        let uid = guard.upload_id.clone().unwrap_or_default();
+        let etag = match guard.http_client.upload_part(
+            &guard.target_bucket,
+            &guard.clean_key,
+            &uid,
+            part_number,
+            bytes::Bytes::from(enc_frame),
+        ) {
+            Ok(t) => t,
+            Err(e) => {
+                let _ = guard.http_client.abort_multipart_upload(
+                    &guard.target_bucket,
+                    &guard.clean_key,
+                    &uid,
+                );
+                guard.finished_or_aborted = true;
+                return Err(e);
+            }
+        };
+        guard.completed_parts.push((part_number, etag));
+
+        if !is_final {
+            return Ok(None);
+        }
+
+        let target_bucket = guard.target_bucket.clone();
+        let clean_key = guard.clean_key.clone();
+        let is_sync = guard.is_sync;
+        let total_wire = guard.total_wire_bytes;
+        let parts = guard.completed_parts.clone();
+        let complete_res = guard.http_client.complete_multipart_upload(
+            &target_bucket,
+            &clean_key,
+            &uid,
+            &parts,
+            is_sync,
+            total_wire,
+        );
+        if complete_res.is_err() {
+            let _ = guard
+                .http_client
+                .abort_multipart_upload(&target_bucket, &clean_key, &uid);
+        }
+        guard.finished_or_aborted = true;
+        let put_result = complete_res?;
+        Ok(Some(CompletedStreamingUpload {
+            target_bucket,
+            clean_key,
+            total_wire_bytes: total_wire,
+            put_result,
+        }))
+    }
+
+    pub fn abort(&self) -> Result<(), S3nomiError> {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.finished_or_aborted {
+            return Ok(());
+        }
+        guard.finished_or_aborted = true;
+        if let Some(ref uid) = guard.upload_id {
+            guard.http_client.abort_multipart_upload(
+                &guard.target_bucket,
+                &guard.clean_key,
+                uid,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+pub fn session_begin_streaming_upload(
+    session: &S3nomiSession,
+    key: &str,
+    total_plaintext_bytes: u64,
+    is_sync: bool,
+    bucket: Option<String>,
+) -> Result<StreamingUploadCore, S3nomiError> {
+    let _ = validate_streaming_upload_request(key, total_plaintext_bytes)?;
+    let target = {
+        let inner = session.read_inner();
+        prepare_upload_target(&inner.vault_auth, &inner.catalog, key, bucket, true, true)?
+    };
+    let derived_key = Zeroizing::new(session.derive_vault_key()?);
+    ensure_session_bucket_vault_verified_for_write(session, &target.target_bucket)?;
+    StreamingUploadCore::begin(target, *derived_key, total_plaintext_bytes, is_sync)
+}
+
+pub fn session_upload_streaming_chunk(
+    session: &S3nomiSession,
+    core: &StreamingUploadCore,
+    plaintext_chunk: Vec<u8>,
+    is_final: bool,
+) -> Result<Option<ObjectMetadata>, S3nomiError> {
+    let Some(done) = core.upload_chunk(plaintext_chunk, is_final)? else {
+        return Ok(None);
+    };
+    Ok(Some(commit_uploaded_object_metadata(
+        session,
+        &done.target_bucket,
+        done.clean_key,
+        done.total_wire_bytes,
+        done.put_result,
+    )))
+}

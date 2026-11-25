@@ -4,7 +4,7 @@ use super::config::{
 };
 use super::local_server::{
     get_platform_downloads_dir, shutdown_and_cleanup_local_server, stop_local_s3nomi_gateway,
-    stop_local_server_preserving_data, validate_downloads_dir_path, LocalServerInfo,
+    stop_local_server_preserving_data, LocalServerInfo,
 };
 use super::metrics::{
     parse_metrics_response_for_tenant, ConnectionStatus, ObjectMetadata, S3FolderListing,
@@ -12,6 +12,7 @@ use super::metrics::{
 };
 use super::transfers::{for_each_gateway_object_page, GatewayListSource};
 use crate::errors::S3nomiError;
+use crate::fs_security::validate_downloads_dir_path;
 use crate::s3_client::S3HttpClient;
 use crate::s3_utils::{
     is_empty_or_slash_only_key, normalize_bucket_name, normalize_object_key,
@@ -122,7 +123,7 @@ impl S3nomiSessionInner {
         self.quota.apply_metrics_status(status, matches_local);
     }
 
-    pub(super) fn upsert_objects(
+    pub(crate) fn upsert_objects(
         &mut self,
         target_bucket: &str,
         items: Vec<ObjectMetadata>,
@@ -131,17 +132,17 @@ impl S3nomiSessionInner {
             .upsert_objects(target_bucket, items, &mut self.quota)
     }
 
-    pub(super) fn remove_keys(&mut self, target_bucket: &str, keys: &HashSet<String>) -> usize {
+    pub(crate) fn remove_keys(&mut self, target_bucket: &str, keys: &HashSet<String>) -> usize {
         self.catalog
             .remove_keys(target_bucket, keys, &mut self.quota)
     }
 
-    pub(super) fn remove_prefix(&mut self, target_bucket: &str, clean_prefix: &str) -> usize {
+    pub(crate) fn remove_prefix(&mut self, target_bucket: &str, clean_prefix: &str) -> usize {
         self.catalog
             .remove_prefix(target_bucket, clean_prefix, &mut self.quota)
     }
 
-    pub(super) fn apply_datamap_updates(
+    pub(crate) fn apply_datamap_updates(
         &mut self,
         target_bucket: &str,
         updates: Vec<ObjectMetadata>,
@@ -150,7 +151,7 @@ impl S3nomiSessionInner {
             .apply_datamap_updates(target_bucket, updates, &mut self.quota)
     }
 
-    pub(super) fn mark_verified_uncommitted_keys<I, S>(&mut self, target_bucket: &str, keys: I)
+    pub(crate) fn mark_verified_uncommitted_keys<I, S>(&mut self, target_bucket: &str, keys: I)
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,

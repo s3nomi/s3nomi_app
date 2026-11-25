@@ -26,7 +26,6 @@ impl std::fmt::Debug for ConnectionConfig {
 
 #[cfg(test)]
 pub(crate) use crate::s3_utils::ensure_endpoint_secure_transport;
-pub(crate) use crate::s3_utils::INSECURE_ENDPOINT_ERROR;
 
 #[flutter_rust_bridge::frb(sync)]
 pub fn validate_endpoint(endpoint: &str) -> Result<(), S3nomiError> {
