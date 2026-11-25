@@ -254,8 +254,8 @@ void main() {
     );
 
     test(
-      '3. GitHub Actions CI workflow (.github/workflows/ci.yml) enforces Rust, WASM, Dart, and all 6 release targets',
-      () {
+      '3. GitHub Actions CI workflow (.github/workflows/ci.yml) and tool/dev.sh enforce Rust, WASM, Dart, caching, freshness gates, and all 6 release targets',
+      () async {
         final ciFile = File('.github/workflows/ci.yml');
         expect(ciFile.existsSync(), isTrue);
         final raw = ciFile.readAsStringSync();
@@ -285,6 +285,146 @@ void main() {
         expect(raw, contains('flutter build macos --release'));
         expect(raw, contains('flutter build ios --release --no-codesign'));
         expect(raw, contains('flutter build web --release'));
+
+        // Item 30.5 CI caching, prebuilt binary actions, l10n/web/pkg freshness, & WASM artifact sharing
+        expect(raw, contains('taiki-e/install-action@v2'));
+        expect(raw, isNot(contains('cargo install --locked cargo-audit')));
+        expect(raw, isNot(contains('cargo install --locked wasm-pack')));
+        expect(raw, contains('git diff --exit-code lib/src/l10n/'));
+        expect(raw, contains('git diff --exit-code web/pkg/package.json'));
+        expect(raw, contains('./tool/dev.sh verify-web-pkg'));
+
+        final wasmSteps =
+            ((jobs['wasm-verification'] as YamlMap)['steps'] as YamlList)
+                .cast<YamlMap>();
+        final wasmCacheStep = wasmSteps.firstWhere(
+          (s) => s['uses'] == 'Swatinem/rust-cache@v2',
+          orElse: () => YamlMap(),
+        );
+        expect(
+          wasmCacheStep.isNotEmpty,
+          isTrue,
+          reason: 'wasm-verification must cache Cargo artifacts via Swatinem/rust-cache@v2',
+        );
+        final wasmCacheWith = wasmCacheStep['with'] as YamlMap?;
+        expect(
+          '${wasmCacheWith?['key'] ?? ''}',
+          contains('nightly_hash'),
+          reason: 'wasm-verification Swatinem/rust-cache@v2 must key on rustc +nightly -vV',
+        );
+        expect(
+          wasmSteps.any((s) => s['uses'] == 'actions/cache@v4'),
+          isTrue,
+          reason: 'wasm-verification must cache flutter_rust_bridge_codegen binary',
+        );
+        expect(
+          wasmSteps.any((s) => s['uses'] == 'actions/upload-artifact@v4'),
+          isTrue,
+          reason: 'wasm-verification must upload verified web/pkg artifact',
+        );
+
+        final dartSteps =
+            ((jobs['dart-analyze-and-test'] as YamlMap)['steps'] as YamlList)
+                .cast<YamlMap>();
+        final dartTestStep = dartSteps.firstWhere(
+          (s) => '${s['run'] ?? ''}'.contains('flutter test'),
+        );
+        final dartTestEnv = dartTestStep['env'] as YamlMap?;
+        expect('${dartTestEnv?['S3NOMI_SKIP_CARGO_BUILD']}', equals('1'));
+        expect(
+          '${dartTestEnv?['S3NOMI_TEST_FFI_LIB_PATH'] ?? ''}',
+          contains('rust/target/dev-ffi/librust_lib_s3nomi_app.so'),
+        );
+
+        final smokeJob = jobs['release-smoke-builds'] as YamlMap;
+        final smokeNeeds = (smokeJob['needs'] as YamlList).cast<String>();
+        expect(
+          smokeNeeds,
+          containsAll(<String>[
+            'rust-checks',
+            'wasm-verification',
+            'dart-analyze-and-test',
+          ]),
+        );
+        final smokeSteps = (smokeJob['steps'] as YamlList).cast<YamlMap>();
+        final smokeCacheStep = smokeSteps.firstWhere(
+          (s) => s['uses'] == 'Swatinem/rust-cache@v2',
+          orElse: () => YamlMap(),
+        );
+        expect(smokeCacheStep.isNotEmpty, isTrue);
+        expect(
+          '${(smokeCacheStep['with'] as YamlMap?)?['key'] ?? ''}',
+          contains('matrix.target'),
+          reason: 'release-smoke-builds Swatinem/rust-cache@v2 must key on matrix.target',
+        );
+        expect(
+          smokeSteps.any((s) => s['uses'] == 'actions/download-artifact@v4'),
+          isTrue,
+          reason: 'release-smoke-builds (web) must download verified web-wasm-pkg artifact',
+        );
+
+        // Item 30.5 developer & agent task runner (`tool/dev.sh`) contract & self-tests
+        final devScript = File('tool/dev.sh');
+        expect(devScript.existsSync(), isTrue);
+        final devScriptRaw = devScript.readAsStringSync();
+        expect(
+          devScriptRaw,
+          contains('from __future__ import annotations'),
+          reason: 'tool/dev.sh Python helper must support macOS Python 3.9+',
+        );
+        if (!Platform.isWindows) {
+          expect(
+            devScript.statSync().mode & 0x49,
+            isNonZero,
+            reason: 'tool/dev.sh must have executable permission bits set',
+          );
+
+          final helpRes = await Process.run('./tool/dev.sh', const ['--help']);
+          expect(helpRes.exitCode, equals(0));
+          final helpOut = '${helpRes.stdout}';
+          for (final subcmd in const <String>[
+            'quick',
+            'rust',
+            'codegen',
+            'wasm',
+            'verify-web-pkg',
+            'fmt',
+            'ci',
+            '--self-test',
+          ]) {
+            expect(helpOut, contains(subcmd));
+          }
+
+          final noArgRes = await Process.run('./tool/dev.sh', const <String>[]);
+          expect(noArgRes.exitCode, equals(2));
+          final badCmdRes = await Process.run(
+            './tool/dev.sh',
+            const <String>['nonexistent-subcmd'],
+          );
+          expect(badCmdRes.exitCode, equals(2));
+
+          final devSelfTestRes = await Process.run(
+            './tool/dev.sh',
+            const <String>['--self-test'],
+          );
+          expect(
+            devSelfTestRes.exitCode,
+            equals(0),
+            reason:
+                'tool/dev.sh --self-test failed:\n${devSelfTestRes.stdout}\n${devSelfTestRes.stderr}',
+          );
+
+          final verifyWebRes = await Process.run(
+            './tool/dev.sh',
+            const <String>['verify-web-pkg'],
+          );
+          expect(
+            verifyWebRes.exitCode,
+            equals(0),
+            reason:
+                'tool/dev.sh verify-web-pkg failed:\n${verifyWebRes.stdout}\n${verifyWebRes.stderr}',
+          );
+        }
       },
     );
 
