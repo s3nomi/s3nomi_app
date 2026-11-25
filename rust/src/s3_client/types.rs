@@ -1,0 +1,377 @@
+use crate::errors::S3nomiError;
+#[cfg(any(target_arch = "wasm32", test))]
+use crate::s3_utils::ensure_endpoint_secure_transport;
+use crate::s3_utils::{
+    normalize_bucket_name, normalize_etag, resolve_put_response_datamap, validate_bucket_name,
+};
+use reqwest::header::HeaderMap;
+#[cfg(any(target_arch = "wasm32", test))]
+use reqwest::header::{HeaderName, HeaderValue};
+
+#[derive(Debug, Clone, Default)]
+pub struct S3ObjectRecord {
+    pub key: String,
+    pub size_bytes: u64,
+    pub last_modified: i64,
+    pub etag: String,
+    pub data_map: String,
+    pub batch_offset: u64,
+    pub file_length: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct S3ObjectPage {
+    pub objects: Vec<S3ObjectRecord>,
+    pub next_continuation_token: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PutObjectResult {
+    pub key: String,
+    pub etag: String,
+    pub data_map: String,
+    pub batch_offset: u64,
+    pub file_length: u64,
+}
+
+pub type S3PutResult = PutObjectResult;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TenantQuotaHeaders {
+    pub tenant_id: Option<String>,
+    pub used_bytes: Option<u64>,
+    pub quota_bytes: Option<u64>,
+    pub monthly_used_bytes: Option<u64>,
+    pub monthly_quota_bytes: Option<u64>,
+}
+
+pub(crate) fn parse_tenant_quota_headers(headers: &HeaderMap) -> TenantQuotaHeaders {
+    let get_u64 = |name: &str| -> Option<u64> {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+    };
+    let tenant_id = headers
+        .get("x-s3nomi-tenant-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    TenantQuotaHeaders {
+        tenant_id,
+        used_bytes: get_u64("x-s3nomi-tenant-used-bytes"),
+        quota_bytes: get_u64("x-s3nomi-tenant-quota-bytes"),
+        monthly_used_bytes: get_u64("x-s3nomi-tenant-monthly-used-bytes"),
+        monthly_quota_bytes: get_u64("x-s3nomi-tenant-monthly-quota-bytes"),
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct HeadObjectResult {
+    pub key: String,
+    pub etag: String,
+    pub data_map: String,
+    pub batch_offset: u64,
+    pub file_length: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RangeObjectResult {
+    pub bytes: Vec<u8>,
+    pub total_object_size: u64,
+    pub etag: String,
+}
+
+/// Parsed S3nomi commit coordinates and normalized ETag extracted from `PutObject`,
+/// `CompleteMultipartUpload`, or `HeadObject` HTTP response headers (`30.10`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct S3nomiCommitHeaders {
+    pub etag: String,
+    pub raw_datamap: Option<String>,
+    pub batch_offset: u64,
+    pub file_length: Option<u64>,
+}
+
+pub(crate) fn parse_s3nomi_commit_headers(headers: &HeaderMap) -> S3nomiCommitHeaders {
+    let etag = normalize_etag(
+        headers
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or(""),
+    );
+    let raw_datamap = headers
+        .get("x-amz-meta-datamap")
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string);
+    let batch_offset = headers
+        .get("x-amz-meta-batch-offset")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let file_length = headers
+        .get("x-amz-meta-file-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
+    S3nomiCommitHeaders {
+        etag,
+        raw_datamap,
+        batch_offset,
+        file_length,
+    }
+}
+
+impl S3nomiCommitHeaders {
+    pub(crate) fn into_put_result(
+        self,
+        clean_key: &str,
+        is_sync: bool,
+        fallback_file_length: u64,
+        etag_override: Option<String>,
+    ) -> PutObjectResult {
+        let etag = match etag_override {
+            Some(override_tag) if !override_tag.is_empty() => override_tag,
+            _ => self.etag,
+        };
+        let data_map =
+            resolve_put_response_datamap(self.raw_datamap.as_deref(), clean_key, is_sync);
+        PutObjectResult {
+            key: clean_key.to_string(),
+            etag,
+            data_map,
+            batch_offset: self.batch_offset,
+            file_length: self.file_length.unwrap_or(fallback_file_length),
+        }
+    }
+
+    pub(crate) fn into_head_result(self, clean_key: &str) -> HeadObjectResult {
+        HeadObjectResult {
+            key: clean_key.to_string(),
+            etag: self.etag,
+            data_map: self.raw_datamap.unwrap_or_default(),
+            batch_offset: self.batch_offset,
+            file_length: self.file_length.unwrap_or(0),
+        }
+    }
+}
+
+pub(crate) fn validate_non_empty_bucket(bucket: &str) -> Result<&str, S3nomiError> {
+    let clean_bucket = normalize_bucket_name(bucket);
+    if !clean_bucket.is_empty() {
+        validate_bucket_name(clean_bucket)?;
+    }
+    Ok(clean_bucket)
+}
+
+/// Parses `Content-Range: bytes <start>-<end>/<total>` returning `<total>` when numeric.
+pub fn parse_content_range_total(header_val: &str) -> Option<u64> {
+    let trimmed = header_val.trim();
+    let (_, total_part) = trimmed.rsplit_once('/')?;
+    let clean_total = total_part.trim();
+    if clean_total == "*" || clean_total.is_empty() {
+        return None;
+    }
+    clean_total.parse::<u64>().ok()
+}
+
+/// Authoritative list of non-CORS-safelisted response headers that MUST be listed explicitly in
+/// `Access-Control-Expose-Headers` on any cross-origin reverse proxy fronting `s3nomi` for Web
+/// browsers (note: the WHATWG Fetch Standard does NOT treat `x-s3nomi-*` as a prefix wildcard).
+pub const S3NOMI_REQUIRED_CORS_EXPOSE_HEADERS: &str = "ETag, Content-Range, Accept-Ranges, Content-Length, x-amz-request-id, x-amz-meta-datamap, x-amz-meta-batch-offset, x-amz-meta-file-length, x-s3nomi-tenant-id, x-s3nomi-tenant-used-bytes, x-s3nomi-tenant-quota-bytes, x-s3nomi-tenant-monthly-used-bytes, x-s3nomi-tenant-monthly-quota-bytes";
+
+/// Resolves the authoritative total object wire size from an HTTP `206 Partial Content` response.
+/// On `wasm32` (`require_exposed_content_range == true`), browsers strip `Content-Range` from
+/// `xhr.getAllResponseHeaders()` unless the gateway's reverse proxy exposes `Content-Range` via
+/// `Access-Control-Expose-Headers`; silently falling back to `start + received_len` would treat
+/// Chunk 0 (`8 MiB + 48 B`) of any multi-chunk object as `total_chunks == 1` (`is_final = true`)
+/// and fail Poly1305 AEAD tag verification with a misleading decryption error.
+pub(crate) fn resolve_206_total_object_size(
+    resp_headers: &HeaderMap,
+    start: u64,
+    received_len: u64,
+    require_exposed_content_range: bool,
+) -> Result<u64, S3nomiError> {
+    if let Some(total) = resp_headers
+        .get("content-range")
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_content_range_total)
+    {
+        return Ok(total);
+    }
+    if require_exposed_content_range {
+        let raw_cr = resp_headers
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .unwrap_or("");
+        if raw_cr.is_empty() {
+            return Err(S3nomiError::cors_header_missing(format!(
+                "S3 GET Range received 206 Partial Content without an exposed Content-Range header \
+                 (CORS configuration error: configure your S3nomi reverse proxy to include \
+                 {S3NOMI_REQUIRED_CORS_EXPOSE_HEADERS} in Access-Control-Expose-Headers)"
+            )));
+        }
+        return Err(S3nomiError::internal(format!(
+            "S3 GET Range received 206 Partial Content with invalid or unknown-total Content-Range '{raw_cr}' \
+             (expected 'bytes start-end/total')"
+        )));
+    }
+    Ok(start.saturating_add(received_len))
+}
+
+/// Returns `true` when `request_url` targets a different `(scheme, host, port)` origin than
+/// `page_origin` (used on `wasm32` to attach actionable CORS diagnostics to XHR status-0 errors).
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn is_cross_origin_request_url(request_url: &str, page_origin: Option<&str>) -> bool {
+    let Some(origin_str) = page_origin
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "null")
+    else {
+        return false;
+    };
+    let (Ok(req_u), Ok(page_u)) = (url::Url::parse(request_url), url::Url::parse(origin_str))
+    else {
+        return false;
+    };
+    req_u.scheme() != page_u.scheme()
+        || req_u.host_str() != page_u.host_str()
+        || req_u.port_or_known_default() != page_u.port_or_known_default()
+}
+
+/// Verifies that a completed browser `XMLHttpRequest` (`xhr.responseURL`) was not redirected
+/// to a different `(scheme, host, port)` origin or an SSRF / cleartext non-loopback `http://` URL.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn validate_xhr_response_url(
+    request_url: &str,
+    response_url: Option<&str>,
+) -> Result<(), S3nomiError> {
+    let Some(resp_str) = response_url.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let Ok(resp_u) = url::Url::parse(resp_str) else {
+        return Err(S3nomiError::invalid_endpoint(format!(
+            "Security error: HTTP response returned an invalid final URL ('{resp_str}')"
+        )));
+    };
+    if is_cross_origin_request_url(resp_str, Some(request_url)) {
+        return Err(S3nomiError::invalid_endpoint(format!(
+            "Security error: HTTP redirect to a different origin ('{resp_str}') is forbidden"
+        )));
+    }
+    let origin_endpoint = match (resp_u.host_str(), resp_u.port()) {
+        (Some(h), Some(p)) => format!("{}://{}:{}", resp_u.scheme(), h, p),
+        (Some(h), None) => format!("{}://{}", resp_u.scheme(), h),
+        _ => {
+            return Err(S3nomiError::invalid_endpoint(format!(
+                "Security error: HTTP response URL missing host ('{resp_str}')"
+            )))
+        }
+    };
+    ensure_endpoint_secure_transport(&origin_endpoint)
+}
+
+fn deserialize_non_negative_u64<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct NonNegativeU64Visitor;
+
+    impl<'de> serde::de::Visitor<'de> for NonNegativeU64Visitor {
+        type Value = u64;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("a signed or unsigned 64-bit integer")
+        }
+
+        fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(if value < 0 { 0 } else { value as u64 })
+        }
+
+        fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(value)
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(0)
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(0)
+        }
+
+        fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            deserializer.deserialize_any(self)
+        }
+
+        fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            let trimmed = value.trim();
+            if let Ok(v) = trimmed.parse::<u64>() {
+                Ok(v)
+            } else if let Ok(v) = trimmed.parse::<i64>() {
+                Ok(if v < 0 { 0 } else { v as u64 })
+            } else {
+                Err(E::custom(format!("invalid integer '{}'", value)))
+            }
+        }
+    }
+
+    deserializer.deserialize_any(NonNegativeU64Visitor)
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn parse_raw_response_headers(raw_headers: &str) -> HeaderMap {
+    let mut resp_headers = HeaderMap::new();
+    for line in raw_headers.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            if let (Ok(hn), Ok(hv)) = (
+                HeaderName::from_bytes(k.trim().as_bytes()),
+                HeaderValue::from_bytes(v.trim().as_bytes()),
+            ) {
+                resp_headers.append(hn, hv);
+            }
+        }
+    }
+    resp_headers
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ManifestEntry {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default, deserialize_with = "deserialize_non_negative_u64")]
+    pub size: u64,
+    #[serde(default)]
+    pub etag: String,
+    #[serde(default)]
+    pub datamap: String,
+    #[serde(default)]
+    pub datamap_json: serde_json::Value,
+    #[serde(default, deserialize_with = "deserialize_non_negative_u64")]
+    pub batch_offset: u64,
+    #[serde(default, deserialize_with = "deserialize_non_negative_u64")]
+    pub file_length: u64,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub version_id: Option<String>,
+    #[serde(default)]
+    pub is_latest: Option<bool>,
+}

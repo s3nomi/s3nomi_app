@@ -2742,3 +2742,231 @@ fn test_s3_http_error_classification_eliminates_404_substring_false_positives() 
     let err_404 = client_404.head_object("b1", "missing.bin").unwrap_err();
     assert_eq!(err_404.code, S3nomiErrorCode::NotFound);
 }
+
+#[test]
+fn test_30_10_work_queue_commit_headers_bounded_range_and_xml_walker_invariants() {
+    use crate::errors::{S3nomiError, S3nomiErrorCode};
+    use crate::s3_client::types::parse_s3nomi_commit_headers;
+    use reqwest::header::{HeaderMap, HeaderValue};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    // 1. `run_cancellable_work_queue`: empty, parallel completion, cancellation, error short-circuit,
+    //    and panic `AbortOnDrop` sibling termination.
+    let cancel = AtomicBool::new(false);
+    run_cancellable_work_queue::<u32, _>(&[], 4, &cancel, |_| {
+        panic!("empty slice must not invoke worker_fn")
+    })
+    .expect("empty slice succeeds");
+
+    let items: Vec<usize> = (0..64).collect();
+    let seen = Mutex::new(Vec::new());
+    run_cancellable_work_queue(&items, 8, &cancel, |&v| {
+        seen.lock().unwrap().push(v);
+        Ok(())
+    })
+    .expect("all 64 items processed");
+    let mut out = seen.into_inner().unwrap();
+    out.sort_unstable();
+    assert_eq!(out, items);
+
+    let pre_cancelled = AtomicBool::new(true);
+    let cancel_err = run_cancellable_work_queue(&items, 4, &pre_cancelled, |_| Ok(()))
+        .expect_err("pre-cancelled queue must return Cancelled");
+    assert_eq!(cancel_err.code, S3nomiErrorCode::Cancelled);
+
+    // Post-final-item cancellation race guard: if `cancel_flag` flips to `true` while the final
+    // item is completing and 100% of items succeed, Native must return `Ok(())` (matching wasm32).
+    let post_final_cancel = AtomicBool::new(false);
+    run_cancellable_work_queue(&[0usize], 1, &post_final_cancel, |_| {
+        post_final_cancel.store(true, Ordering::Release);
+        Ok(())
+    })
+    .expect("post-final-item cancel_flag flip after 100% completion must return Ok(())");
+
+    let multi_final_cancel = AtomicBool::new(false);
+    let completed_count = AtomicUsize::new(0);
+    run_cancellable_work_queue(&[10usize, 20, 30, 40], 4, &multi_final_cancel, |_| {
+        if completed_count.fetch_add(1, Ordering::SeqCst) == 3 {
+            multi_final_cancel.store(true, Ordering::Release);
+        }
+        Ok(())
+    })
+    .expect("multi-worker post-final-item cancel_flag flip must return Ok(())");
+    assert_eq!(completed_count.load(Ordering::SeqCst), 4);
+
+    let calls_before_err = AtomicUsize::new(0);
+    let fail_err = run_cancellable_work_queue(&items, 2, &cancel, |&v| {
+        calls_before_err.fetch_add(1, Ordering::SeqCst);
+        if v == 3 {
+            return Err(S3nomiError::rate_limited("simulated 503"));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        Ok(())
+    })
+    .expect_err("worker error must abort queue");
+    assert_eq!(fail_err.code, S3nomiErrorCode::RateLimited);
+    assert!(calls_before_err.load(Ordering::SeqCst) < items.len());
+
+    let panic_calls = AtomicUsize::new(0);
+    let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = run_cancellable_work_queue(&items, 2, &cancel, |&v| {
+            panic_calls.fetch_add(1, Ordering::SeqCst);
+            if v == 1 {
+                panic!("simulated worker panic");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            Ok(())
+        });
+    }));
+    assert!(panic_res.is_err(), "worker panic must unwind cleanly");
+    assert!(
+        panic_calls.load(Ordering::SeqCst) < items.len(),
+        "AbortOnDrop guard must stop sibling workers on panic"
+    );
+
+    // 2. `parse_s3nomi_commit_headers` + `try_downgrade_sync_commit_timeout` parity across PUT/MPU/HEAD
+    let mut hdrs = HeaderMap::new();
+    hdrs.insert("etag", HeaderValue::from_static("  \"hdr-etag-99\" "));
+    hdrs.insert(
+        "x-amz-meta-datamap",
+        HeaderValue::from_static("autonomi://{\"c\":1}"),
+    );
+    hdrs.insert("x-amz-meta-batch-offset", HeaderValue::from_static(" 512 "));
+    hdrs.insert("x-amz-meta-file-length", HeaderValue::from_static(" 4096 "));
+    let parsed = parse_s3nomi_commit_headers(&hdrs);
+    let put_res = parsed
+        .clone()
+        .into_put_result("doc.bin", true, 100, Some("xml-etag-1".into()));
+    assert_eq!(put_res.etag, "xml-etag-1");
+    assert_eq!(put_res.data_map, "autonomi://{\"c\":1}");
+    assert_eq!(put_res.batch_offset, 512);
+    assert_eq!(put_res.file_length, 4096);
+
+    let head_res = parsed.into_head_result("doc.bin");
+    assert_eq!(head_res.etag, "hdr-etag-99");
+    assert_eq!(head_res.batch_offset, 512);
+    assert_eq!(head_res.file_length, 4096);
+
+    let downgraded = S3HttpClient::try_downgrade_sync_commit_timeout(
+        true,
+        408,
+        &hdrs,
+        "<Error><Code>RequestTimeout</Code><Message>Upload spooled but timed out</Message></Error>",
+        "doc.bin",
+        8192,
+    )
+    .expect("sync 408 RequestTimeout must downgrade to spooled");
+    assert_eq!(downgraded.data_map, SPOOLED_DATAMAP);
+    assert_eq!(downgraded.etag, "hdr-etag-99");
+    assert_eq!(downgraded.batch_offset, 0);
+    assert_eq!(downgraded.file_length, 8192);
+    assert!(S3HttpClient::try_downgrade_sync_commit_timeout(
+        false,
+        408,
+        &hdrs,
+        "<Error><Code>RequestTimeout</Code></Error>",
+        "doc.bin",
+        8192,
+    )
+    .is_none());
+
+    // 3. `get_object_range` oversized 206 (> max_slice) and oversized 200 (> MAX_OBJECT_BYTES) fail fast
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let hits_srv = std::sync::Arc::clone(&hits);
+    let srv = std::thread::spawn(move || {
+        for step in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut req = [0u8; 1024];
+            let _ = stream.read(&mut req);
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            if step == 0 {
+                // Requested 4 bytes (0..=3), server sends 6 bytes on 206 without Content-Length
+                let resp = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-5/10\r\nConnection: close\r\n\r\nABCDEF";
+                let _ = stream.write_all(resp.as_bytes());
+            } else {
+                // Server ignores Range and declares Content-Length > MAX_OBJECT_BYTES on 200 OK
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    MAX_OBJECT_BYTES + 1
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+            let _ = stream.flush();
+        }
+    });
+    let client = S3HttpClient::new(format!("http://127.0.0.1:{port}"), "ak".into(), "sk".into());
+    let over_206 = client.get_object_range("b1", "k1", 0, 3, None).unwrap_err();
+    assert_eq!(over_206.code, S3nomiErrorCode::ObjectTooLargeForBuffer);
+    let over_200 = client.get_object_range("b1", "k1", 0, 3, None).unwrap_err();
+    assert_eq!(over_200.code, S3nomiErrorCode::ObjectTooLargeForBuffer);
+    srv.join().unwrap();
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        2,
+        "ObjectTooLargeForBuffer must fail permanently without retry"
+    );
+
+    // 4. XML walker edge cases: empty `<Code/>` followed by valid `<Code>`, second `<Code>` ignored,
+    //    and `<Error/>` on HTTP 200 CompleteMultipartUpload rejected as in-body error.
+    let multi_code_err = crate::s3_client::xml::parse_s3_error_xml(
+        "<Error><Code/><Code>SlowDown</Code><Code>IgnoredLater</Code><Message>busy</Message></Error>",
+    )
+    .expect("second non-empty Code after empty Code must parse");
+    assert_eq!(multi_code_err.code, "SlowDown");
+    assert_eq!(multi_code_err.message, "busy");
+
+    let empty_err_root = parse_complete_multipart_upload_xml("<Error/>")
+        .expect_err("<Error/> on HTTP 200 CompleteMultipartUpload must fail");
+    assert!(empty_err_root.contains("in-body error"));
+
+    // 5. Control-plane & `/metrics` `MAX_CONTROL_PLANE_BODY_BYTES` fail-fast + `/metrics` truncation rejection
+    let cp_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let cp_port = cp_listener.local_addr().unwrap().port();
+    let cp_hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let cp_hits_srv = std::sync::Arc::clone(&cp_hits);
+    let cp_srv = std::thread::spawn(move || {
+        for step in 0..3 {
+            let (mut stream, _) = cp_listener.accept().unwrap();
+            let mut req = [0u8; 1024];
+            let _ = stream.read(&mut req);
+            cp_hits_srv.fetch_add(1, Ordering::SeqCst);
+            match step {
+                0 | 1 => {
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        MAX_CONTROL_PLANE_BODY_BYTES + 1
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+                _ => {
+                    // Truncated `/metrics` wire stream: declares 128 bytes, closes after 24 bytes
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Length: 128\r\nConnection: close\r\n\r\ns3nomi_spool_used_bytes ";
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }
+            let _ = stream.flush();
+        }
+    });
+    let cp_client = S3HttpClient::new(
+        format!("http://127.0.0.1:{cp_port}"),
+        "ak".into(),
+        "sk".into(),
+    );
+    let over_lb = cp_client.list_buckets_with_quota().unwrap_err();
+    assert_eq!(over_lb.code, S3nomiErrorCode::ObjectTooLargeForBuffer);
+    let over_metrics = cp_client.fetch_metrics(None).unwrap_err();
+    assert_eq!(over_metrics.code, S3nomiErrorCode::ObjectTooLargeForBuffer);
+    let trunc_metrics = cp_client.fetch_metrics(None).unwrap_err();
+    assert_eq!(trunc_metrics.code, S3nomiErrorCode::StreamInterrupted);
+    cp_srv.join().unwrap();
+    assert_eq!(
+        cp_hits.load(Ordering::SeqCst),
+        3,
+        "MAX_CONTROL_PLANE_BODY_BYTES overflow and single-shot /metrics truncation must not retry"
+    );
+}

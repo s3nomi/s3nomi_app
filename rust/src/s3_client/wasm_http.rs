@@ -1,4 +1,6 @@
 use super::*;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use std::time::Duration;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
 

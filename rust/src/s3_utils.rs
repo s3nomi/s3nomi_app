@@ -17,6 +17,231 @@ pub const DEFAULT_LOCAL_SERVER_TENANT: &str = "dev-tenant";
 /// Canonical default bucket name for local S3nomi daemon provisioning (`29.6`).
 pub const DEFAULT_LOCAL_SERVER_BUCKET: &str = "dev-bucket";
 
+/// Canonical error message returned when a non-loopback `http://` gateway endpoint is rejected.
+pub const INSECURE_ENDPOINT_ERROR: &str =
+    "Gateway endpoint is not secure (HTTPS or loopback required)";
+
+fn extract_embedded_ipv4(v6: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
+    if let Some(v4) = v6.to_ipv4_mapped() {
+        return Some(v4);
+    }
+    if !v6.is_loopback() && !v6.is_unspecified() {
+        if let Some(v4) = v6.to_ipv4() {
+            return Some(v4);
+        }
+    }
+    let segs = v6.segments();
+    if segs[0..6] == [0, 0, 0, 0, 0xffff, 0] || segs[0..6] == [0x0064, 0xff9b, 0, 0, 0, 0] {
+        return Some(std::net::Ipv4Addr::from(
+            ((segs[6] as u32) << 16) | (segs[7] as u32),
+        ));
+    }
+    None
+}
+
+fn validate_endpoint_ipv4(v4: std::net::Ipv4Addr) -> Result<(), S3nomiError> {
+    if v4.octets()[0] == 0 {
+        return Err(S3nomiError::invalid_endpoint(format!(
+            "Forbidden: Unspecified IPv4 address ({v4}) is rejected"
+        )));
+    }
+    if v4.is_link_local() {
+        return Err(S3nomiError::invalid_endpoint(format!(
+            "Forbidden: Cloud metadata service or link-local IP ({v4}) is rejected"
+        )));
+    }
+    if v4 == std::net::Ipv4Addr::new(100, 100, 100, 200) {
+        return Err(S3nomiError::invalid_endpoint(
+            "Forbidden: Cloud metadata service IP (100.100.100.200) is rejected",
+        ));
+    }
+    if v4.is_multicast() || v4.is_broadcast() {
+        return Err(S3nomiError::invalid_endpoint(format!(
+            "Forbidden: Multicast or broadcast IPv4 address ({v4}) is rejected"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_endpoint_ipv6(v6: std::net::Ipv6Addr) -> Result<(), S3nomiError> {
+    if v6.is_unspecified() {
+        return Err(S3nomiError::invalid_endpoint(
+            "Forbidden: Unspecified IPv6 address (::) is rejected",
+        ));
+    }
+    if v6.is_multicast() {
+        return Err(S3nomiError::invalid_endpoint(format!(
+            "Forbidden: Multicast IPv6 address ({v6}) is rejected"
+        )));
+    }
+    let segs = v6.segments();
+    if (segs[0] & 0xffc0) == 0xfe80 {
+        return Err(S3nomiError::invalid_endpoint(format!(
+            "Forbidden: Link-local IPv6 address ({v6}) is rejected"
+        )));
+    }
+    if segs[0] == 0xfd00 && segs[1] == 0x0ec2 {
+        return Err(S3nomiError::invalid_endpoint(format!(
+            "Forbidden: Cloud metadata service IPv6 address ({v6}) is rejected"
+        )));
+    }
+    if let Some(v4) = extract_embedded_ipv4(v6) {
+        validate_endpoint_ipv4(v4)?;
+    }
+    Ok(())
+}
+
+fn validate_endpoint_ip(ip: std::net::IpAddr) -> Result<(), S3nomiError> {
+    match ip {
+        std::net::IpAddr::V4(v4) => validate_endpoint_ipv4(v4),
+        std::net::IpAddr::V6(v6) => validate_endpoint_ipv6(v6),
+    }
+}
+
+fn validate_endpoint_domain(domain: &str) -> Result<(), S3nomiError> {
+    let clean = domain.trim_end_matches('.').to_ascii_lowercase();
+    if clean.is_empty() {
+        return Err(S3nomiError::invalid_endpoint(
+            "Endpoint must include a host name or IP address",
+        ));
+    }
+    if matches!(
+        clean.as_str(),
+        "metadata.google.internal"
+            | "metadata.goog"
+            | "metadata"
+            | "instance-data"
+            | "instance-data.ec2.internal"
+            | "metadata.azure.internal"
+    ) || clean.ends_with(".metadata.google.internal")
+        || clean.ends_with(".metadata.goog")
+        || clean.contains("169.254.169.254")
+    {
+        return Err(S3nomiError::invalid_endpoint(format!(
+            "Forbidden: Cloud metadata service host ({domain}) is rejected"
+        )));
+    }
+    Ok(())
+}
+
+fn parse_and_validate_endpoint(endpoint: &str) -> Result<url::Url, S3nomiError> {
+    let trimmed = endpoint.trim();
+    if trimmed.is_empty() {
+        return Err(S3nomiError::invalid_endpoint("Endpoint cannot be empty"));
+    }
+    if trimmed.contains('\0') {
+        return Err(S3nomiError::invalid_endpoint(
+            "Forbidden: Endpoint contains null bytes",
+        ));
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || (c as u32) < 0x20 || c == '\x7f')
+    {
+        return Err(S3nomiError::invalid_endpoint(
+            "Endpoint cannot contain whitespace or control characters",
+        ));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else {
+        return Err(S3nomiError::invalid_endpoint(
+            "Endpoint must start with http:// or https://",
+        ));
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() {
+        return Err(S3nomiError::invalid_endpoint(
+            "Endpoint must include a host name or IP address",
+        ));
+    }
+    if authority.contains('\\') {
+        return Err(S3nomiError::invalid_endpoint(
+            "Forbidden: Endpoint authority cannot contain backslashes",
+        ));
+    }
+    if authority.contains('@') {
+        return Err(S3nomiError::invalid_endpoint(
+            "Forbidden: Endpoint URL cannot contain userinfo credentials",
+        ));
+    }
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|e| S3nomiError::invalid_endpoint(format!("Invalid endpoint URL: {e}")))?;
+    if parsed.path() != "/" {
+        return Err(S3nomiError::invalid_endpoint(
+            "Endpoint URL cannot contain a path component",
+        ));
+    }
+    if parsed.query().is_some() || trimmed.contains('?') {
+        return Err(S3nomiError::invalid_endpoint(
+            "Endpoint URL cannot contain a query string",
+        ));
+    }
+    if parsed.fragment().is_some() || trimmed.contains('#') {
+        return Err(S3nomiError::invalid_endpoint(
+            "Endpoint URL cannot contain a URL fragment",
+        ));
+    }
+    match parsed.host() {
+        Some(url::Host::Ipv4(v4)) => {
+            validate_endpoint_ip(std::net::IpAddr::V4(v4))?;
+            let raw_host = authority.split(':').next().unwrap_or("");
+            if raw_host.parse::<std::net::Ipv4Addr>() != Ok(v4) {
+                return Err(S3nomiError::invalid_endpoint(format!(
+                    "Forbidden: Non-canonical IPv4 address encoding ({raw_host}) is rejected"
+                )));
+            }
+            Ok(parsed)
+        }
+        Some(url::Host::Ipv6(v6)) => {
+            validate_endpoint_ip(std::net::IpAddr::V6(v6))?;
+            Ok(parsed)
+        }
+        Some(url::Host::Domain(domain)) => {
+            validate_endpoint_domain(domain)?;
+            Ok(parsed)
+        }
+        None => Err(S3nomiError::invalid_endpoint(
+            "Endpoint must include a host name or IP address",
+        )),
+    }
+}
+
+/// Validates an S3nomi gateway endpoint URL against SSRF, cloud metadata IPs/hosts,
+/// non-canonical IPv4 encodings, userinfo, and path/query/fragment injection (`3.4`, `30.10`).
+pub fn validate_endpoint(endpoint: &str) -> Result<(), S3nomiError> {
+    parse_and_validate_endpoint(endpoint).map(|_| ())
+}
+
+/// Returns `true` if `endpoint` passes `validate_endpoint` and uses either `https://`
+/// or a loopback host (`127.0.0.0/8`, `[::1]`, or `localhost`).
+pub fn is_endpoint_secure(endpoint: &str) -> bool {
+    let Ok(parsed) = parse_and_validate_endpoint(endpoint) else {
+        return false;
+    };
+    if parsed.scheme() == "https" {
+        return true;
+    }
+    match parsed.host() {
+        Some(url::Host::Ipv4(v4)) => v4.is_loopback(),
+        Some(url::Host::Ipv6(v6)) => v6.is_loopback(),
+        Some(url::Host::Domain(d)) => d.trim_end_matches('.').eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
+}
+
+/// Validates `endpoint` and requires HTTPS or loopback transport (`29.8`, `29.47`, `30.10`).
+pub fn ensure_endpoint_secure_transport(endpoint: &str) -> Result<(), S3nomiError> {
+    validate_endpoint(endpoint)?;
+    if !is_endpoint_secure(endpoint) {
+        return Err(S3nomiError::insecure_endpoint(INSECURE_ENDPOINT_ERROR));
+    }
+    Ok(())
+}
+
 /// Returns `true` if `key` matches the reserved per-bucket vault canary sentinel (`29.5`, `29.35`).
 pub fn is_vault_canary_key(key: &str) -> bool {
     normalize_object_key(key) == VAULT_CANARY_OBJECT_KEY
@@ -786,6 +1011,85 @@ mod tests {
         ] {
             let err = validate_upload_file_key(bad).expect_err(bad);
             assert_eq!(err.code, crate::errors::S3nomiErrorCode::InvalidObjectKey);
+        }
+    }
+
+    #[test]
+    fn test_endpoint_ssrf_and_secure_transport_validators_30_10() {
+        use crate::errors::S3nomiErrorCode;
+
+        // Positive: HTTPS remote endpoints and HTTP/HTTPS loopback endpoints pass both validators
+        for valid_secure in [
+            "https://s3nomi.example.com",
+            "https://s3nomi.example.com:9443",
+            "https://203.0.113.10:8443/",
+            "http://127.0.0.1:8080",
+            "http://127.0.0.42:9120",
+            "http://[::1]:8080",
+            "http://localhost:8080",
+            "http://localhost.:8080",
+        ] {
+            assert!(
+                validate_endpoint(valid_secure).is_ok(),
+                "expected valid endpoint: {valid_secure}"
+            );
+            assert!(
+                is_endpoint_secure(valid_secure),
+                "expected secure endpoint: {valid_secure}"
+            );
+            assert!(
+                ensure_endpoint_secure_transport(valid_secure).is_ok(),
+                "expected secure transport ok: {valid_secure}"
+            );
+        }
+
+        // Valid syntax + non-SSRF remote cleartext HTTP passes `validate_endpoint`
+        // but is rejected by `is_endpoint_secure` / `ensure_endpoint_secure_transport`
+        let remote_http = "http://203.0.113.10:8080";
+        assert!(validate_endpoint(remote_http).is_ok());
+        assert!(!is_endpoint_secure(remote_http));
+        let insecure_err = ensure_endpoint_secure_transport(remote_http).unwrap_err();
+        assert_eq!(insecure_err.code, S3nomiErrorCode::InsecureEndpoint);
+        assert_eq!(insecure_err.message, INSECURE_ENDPOINT_ERROR);
+
+        // Negative: SSRF, metadata hosts, non-canonical IPv4, userinfo, paths/queries/fragments
+        for forbidden in [
+            "",
+            "   ",
+            "ftp://s3nomi.example.com",
+            "https://user:pass@s3nomi.example.com",
+            "https://s3nomi.example.com/v1",
+            "https://s3nomi.example.com?x=1",
+            "https://s3nomi.example.com#frag",
+            "https://s3nomi.example.com\\evil",
+            "https://s3nomi.example.com\0",
+            "http://0.0.0.0:8080",
+            "https://169.254.169.254",
+            "https://100.100.100.200",
+            "https://224.0.0.1",
+            "https://255.255.255.255",
+            "http://0177.0.0.1:8080",
+            "http://2130706433:8080",
+            "https://[::]",
+            "https://[fe80::1]:8080",
+            "https://[fd00:ec2::254]",
+            "https://[::ffff:169.254.169.254]",
+            "https://[64:ff9b::a9fe:a9fe]",
+            "https://metadata.google.internal",
+            "https://sub.metadata.goog.",
+            "https://instance-data.ec2.internal",
+            "https://metadata.azure.internal",
+        ] {
+            let err = validate_endpoint(forbidden).expect_err(forbidden);
+            assert_eq!(err.code, S3nomiErrorCode::InvalidEndpoint, "{forbidden}");
+            assert!(!is_endpoint_secure(forbidden), "{forbidden}");
+            assert_eq!(
+                ensure_endpoint_secure_transport(forbidden)
+                    .unwrap_err()
+                    .code,
+                S3nomiErrorCode::InvalidEndpoint,
+                "{forbidden}"
+            );
         }
     }
 }

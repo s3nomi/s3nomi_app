@@ -1517,32 +1517,32 @@ impl S3nomiSession {
         pending: &[ObjectMetadata],
         overwritten_datamaps: &std::collections::HashMap<(String, String), String>,
     ) -> (Vec<ObjectMetadata>, Vec<String>) {
-        #[cfg(target_arch = "wasm32")]
-        {
-            let mut updates = Vec::new();
-            let mut verified_uncommitted = Vec::new();
-            for obj in pending {
-                if http_client.is_cancelled() {
-                    break;
-                }
-                match http_client.head_object(current_bucket, &obj.key) {
-                    Ok(head_res) => {
-                        if Self::is_committed_datamap(&head_res.data_map) {
-                            let old_dm = overwritten_datamaps
-                                .get(&(current_bucket.to_string(), obj.key.clone()));
-                            let was_overwritten = old_dm.is_some();
-                            let normalized_dm =
-                                Self::normalize_manifest_datamap(&head_res.data_map);
-                            if (was_overwritten
-                                && head_res.file_length > 0
-                                && head_res.file_length != obj.size_bytes)
-                                || old_dm.is_some_and(|prev| {
-                                    prev == &head_res.data_map || prev == &normalized_dm
-                                })
-                            {
-                                verified_uncommitted.push(obj.key.clone());
-                                continue;
-                            }
+        const MAX_CONCURRENT_HEADS: usize = 16;
+        if pending.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        let updates_mutex: std::sync::Mutex<Vec<ObjectMetadata>> =
+            std::sync::Mutex::new(Vec::new());
+        let uncommitted_mutex: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+        let _ = crate::s3_client::run_cancellable_work_queue(
+            pending,
+            MAX_CONCURRENT_HEADS,
+            &http_client.cancel_flag,
+            |obj| match http_client.head_object(current_bucket, &obj.key) {
+                Ok(head_res) => {
+                    if Self::is_committed_datamap(&head_res.data_map) {
+                        let old_dm = overwritten_datamaps
+                            .get(&(current_bucket.to_string(), obj.key.clone()));
+                        let was_overwritten = old_dm.is_some();
+                        let normalized_dm = Self::normalize_manifest_datamap(&head_res.data_map);
+                        if !(was_overwritten
+                            && head_res.file_length > 0
+                            && head_res.file_length != obj.size_bytes)
+                            && !old_dm.is_some_and(|prev| {
+                                prev == &head_res.data_map || prev == &normalized_dm
+                            })
+                        {
                             let mut updated = obj.clone();
                             updated.data_map = head_res.data_map;
                             if head_res.batch_offset > 0 {
@@ -1551,102 +1551,32 @@ impl S3nomiSession {
                             if head_res.file_length > 0 {
                                 updated.file_length = head_res.file_length;
                             }
-                            updates.push(updated);
+                            let mut guard = updates_mutex.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.push(updated);
                         } else {
-                            verified_uncommitted.push(obj.key.clone());
+                            let mut guard =
+                                uncommitted_mutex.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.push(obj.key.clone());
                         }
+                    } else {
+                        let mut guard = uncommitted_mutex.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.push(obj.key.clone());
                     }
-                    Err(e) => {
-                        if e.code != S3nomiErrorCode::NotFound {
-                            break;
-                        }
-                    }
+                    Ok(())
                 }
-            }
-            return (updates, verified_uncommitted);
-        }
+                Err(e) if e.code == S3nomiErrorCode::NotFound => Ok(()),
+                Err(e) => Err(e),
+            },
+        );
 
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-            const MAX_CONCURRENT_HEADS: usize = 16;
-            let workers = pending.len().min(MAX_CONCURRENT_HEADS);
-            if workers == 0 {
-                return (Vec::new(), Vec::new());
-            }
-            let next = AtomicUsize::new(0);
-            let abort = AtomicBool::new(false);
-            let abort_ref = &abort;
-            let bucket = current_bucket;
-            let updates_mutex: std::sync::Mutex<Vec<ObjectMetadata>> =
-                std::sync::Mutex::new(Vec::new());
-            let uncommitted_mutex: std::sync::Mutex<Vec<String>> =
-                std::sync::Mutex::new(Vec::new());
-
-            std::thread::scope(|scope| {
-                for _ in 0..workers {
-                    scope.spawn(|| loop {
-                        if abort_ref.load(Ordering::Relaxed) || http_client.is_cancelled() {
-                            abort_ref.store(true, Ordering::Relaxed);
-                            break;
-                        }
-                        let idx = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(obj) = pending.get(idx) else {
-                            break;
-                        };
-                        match http_client.head_object(bucket, &obj.key) {
-                            Ok(head_res) => {
-                                if Self::is_committed_datamap(&head_res.data_map) {
-                                    let old_dm = overwritten_datamaps
-                                        .get(&(bucket.to_string(), obj.key.clone()));
-                                    let was_overwritten = old_dm.is_some();
-                                    let normalized_dm =
-                                        Self::normalize_manifest_datamap(&head_res.data_map);
-                                    if !(was_overwritten
-                                        && head_res.file_length > 0
-                                        && head_res.file_length != obj.size_bytes)
-                                        && !old_dm.is_some_and(|prev| {
-                                            prev == &head_res.data_map || prev == &normalized_dm
-                                        })
-                                    {
-                                        let mut updated = obj.clone();
-                                        updated.data_map = head_res.data_map;
-                                        if head_res.batch_offset > 0 {
-                                            updated.batch_offset = head_res.batch_offset;
-                                        }
-                                        if head_res.file_length > 0 {
-                                            updated.file_length = head_res.file_length;
-                                        }
-                                        if let Ok(mut guard) = updates_mutex.lock() {
-                                            guard.push(updated);
-                                        }
-                                    } else if let Ok(mut guard) = uncommitted_mutex.lock() {
-                                        guard.push(obj.key.clone());
-                                    }
-                                } else if let Ok(mut guard) = uncommitted_mutex.lock() {
-                                    guard.push(obj.key.clone());
-                                }
-                            }
-                            Err(e) => {
-                                if e.code != S3nomiErrorCode::NotFound {
-                                    abort_ref.store(true, Ordering::Relaxed);
-                                    break;
-                                }
-                            }
-                        }
-                    });
-                }
-            });
-
-            (
-                updates_mutex
-                    .into_inner()
-                    .unwrap_or_else(|e| e.into_inner()),
-                uncommitted_mutex
-                    .into_inner()
-                    .unwrap_or_else(|e| e.into_inner()),
-            )
-        }
+        (
+            updates_mutex
+                .into_inner()
+                .unwrap_or_else(|e| e.into_inner()),
+            uncommitted_mutex
+                .into_inner()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
     }
 
     /// Local-state phase; fast, so the write lock is held briefly.
@@ -2424,77 +2354,19 @@ impl S3nomiSession {
             validate_bucket_name(&current_bucket)?;
         }
 
-        #[cfg(target_arch = "wasm32")]
-        {
-            for k in &keys {
-                if http_client.is_cancelled() {
-                    return Err(S3nomiError::cancelled());
-                }
+        const MAX_DELETE_WORKERS: usize = 16;
+        crate::s3_client::run_cancellable_work_queue(
+            &keys,
+            MAX_DELETE_WORKERS,
+            &http_client.cancel_flag,
+            |k| {
                 let clean_k = normalize_object_key(k);
                 if !is_empty_or_slash_only_key(clean_k) && !is_vault_canary_key(clean_k) {
                     http_client.delete_object(&current_bucket, clean_k)?;
                 }
-            }
-            return Ok(());
-        }
-
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
-            // Bounded worker pool: at most 16 workers, created once per call,
-            // each pulling the next key from a shared counter.
-            const MAX_WORKERS: usize = 16;
-            let workers = keys.len().min(MAX_WORKERS);
-            let next = AtomicUsize::new(0);
-            let abort = AtomicBool::new(false);
-            let first_err: std::sync::Mutex<Option<S3nomiError>> = std::sync::Mutex::new(None);
-            let keys_ref = &keys;
-            let client_ref = &http_client;
-            let bucket_ref = &current_bucket;
-            let abort_ref = &abort;
-            let err_ref = &first_err;
-            std::thread::scope(|scope| {
-                for _ in 0..workers {
-                    scope.spawn(|| loop {
-                        if abort_ref.load(AtomicOrdering::Relaxed) || client_ref.is_cancelled() {
-                            if client_ref.is_cancelled() {
-                                abort_ref.store(true, AtomicOrdering::Relaxed);
-                                let mut guard = err_ref.lock().unwrap_or_else(|e| e.into_inner());
-                                if guard.is_none() {
-                                    *guard = Some(S3nomiError::cancelled());
-                                }
-                            }
-                            break;
-                        }
-                        let i = next.fetch_add(1, AtomicOrdering::Relaxed);
-                        match keys_ref.get(i) {
-                            Some(k) => {
-                                let clean_k = normalize_object_key(k);
-                                if !is_empty_or_slash_only_key(clean_k)
-                                    && !is_vault_canary_key(clean_k)
-                                {
-                                    if let Err(e) = client_ref.delete_object(bucket_ref, clean_k) {
-                                        abort_ref.store(true, AtomicOrdering::Relaxed);
-                                        let mut guard =
-                                            err_ref.lock().unwrap_or_else(|e| e.into_inner());
-                                        if guard.is_none() {
-                                            *guard = Some(e);
-                                        }
-                                        break;
-                                    }
-                                }
-                            }
-                            None => break,
-                        }
-                    });
-                }
-            });
-
-            if let Some(err) = first_err.into_inner().unwrap_or_else(|e| e.into_inner()) {
-                return Err(err);
-            }
-            Ok(())
-        }
+                Ok(())
+            },
+        )
     }
 
     /// Local-state phase of a batch delete; fast, so the write lock is held briefly.

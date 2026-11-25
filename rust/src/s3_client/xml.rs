@@ -1,5 +1,9 @@
-use super::*;
+use super::types::{S3ObjectPage, S3ObjectRecord};
 use crate::errors::{S3nomiError, S3nomiErrorCode};
+use crate::s3_utils::{normalize_etag, normalize_object_key, validate_object_key, SPOOLED_DATAMAP};
+use chrono::{DateTime, Utc};
+use quick_xml::events::{BytesRef, Event};
+use quick_xml::Reader;
 
 /// Structured S3 `<Error><Code>...</Code><Message>...</Message></Error>` payload (`30.6`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,155 +46,7 @@ pub(crate) fn classify_s3_xml_error_code(status: u16, s3_code: &str) -> S3nomiEr
     }
 }
 
-/// Parses an S3 XML `<Error>` response body strictly at root depth (`<Error>` -> direct children
-/// `<Code>` and `<Message>`), returning `None` if `xml` is not a well-formed `<Error>` document
-/// with a non-empty `<Code>`.
-pub fn parse_s3_error_xml(xml: &str) -> Option<S3XmlError> {
-    use quick_xml::events::Event;
-    use quick_xml::Reader;
-
-    let trimmed = xml.trim_start_matches('\u{feff}').trim();
-    if !trimmed.starts_with('<') {
-        return None;
-    }
-
-    let mut reader = Reader::from_str(trimmed);
-    reader.config_mut().trim_text(false);
-
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum ErrField {
-        None,
-        Code,
-        Message,
-    }
-
-    let mut root_seen = false;
-    let mut root_closed = false;
-    let mut root_depth = 0usize;
-    let mut active_field = ErrField::None;
-    let mut code = String::new();
-    let mut message = String::new();
-    let mut has_code = false;
-    let mut has_message = false;
-
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(e)) => {
-                let local = e.local_name();
-                let name = local.as_ref();
-                if root_depth == 0 {
-                    if root_closed || name != "Error" {
-                        return None;
-                    }
-                    root_seen = true;
-                    root_depth = 1;
-                    active_field = ErrField::None;
-                } else if root_depth == 1 {
-                    root_depth = 2;
-                    if name == "Code" && !has_code {
-                        code.clear();
-                        active_field = ErrField::Code;
-                    } else if name == "Message" && !has_message {
-                        message.clear();
-                        active_field = ErrField::Message;
-                    } else {
-                        active_field = ErrField::None;
-                    }
-                } else {
-                    root_depth += 1;
-                    active_field = ErrField::None;
-                }
-            }
-            Ok(Event::Empty(e)) => {
-                let local = e.local_name();
-                let name = local.as_ref();
-                if root_depth == 0 {
-                    return None;
-                } else if root_depth == 1 {
-                    if name == "Code" && !has_code {
-                        code.clear();
-                    } else if name == "Message" && !has_message {
-                        message.clear();
-                    }
-                }
-            }
-            Ok(Event::Text(t)) => {
-                if root_depth == 0 {
-                    if !t.xml10_content().trim().is_empty() {
-                        return None;
-                    }
-                } else if root_depth == 2 {
-                    match active_field {
-                        ErrField::Code => code.push_str(&t.xml10_content()),
-                        ErrField::Message => message.push_str(&t.xml10_content()),
-                        ErrField::None => {}
-                    }
-                }
-            }
-            Ok(Event::CData(c)) => {
-                if root_depth == 0 {
-                    return None;
-                } else if root_depth == 2 {
-                    match active_field {
-                        ErrField::Code => code.push_str(&c),
-                        ErrField::Message => message.push_str(&c),
-                        ErrField::None => {}
-                    }
-                }
-            }
-            Ok(Event::GeneralRef(r)) => {
-                if root_depth == 0 {
-                    return None;
-                } else if root_depth == 2 {
-                    match active_field {
-                        ErrField::Code => append_xml_general_ref(&mut code, &r),
-                        ErrField::Message => append_xml_general_ref(&mut message, &r),
-                        ErrField::None => {}
-                    }
-                }
-            }
-            Ok(Event::End(e)) => {
-                let local = e.local_name();
-                let name = local.as_ref();
-                if root_depth == 1 {
-                    root_depth = 0;
-                    root_closed = true;
-                    active_field = ErrField::None;
-                } else if root_depth == 2 {
-                    if active_field == ErrField::Code && name == "Code" && !code.trim().is_empty() {
-                        has_code = true;
-                    } else if active_field == ErrField::Message
-                        && name == "Message"
-                        && !message.trim().is_empty()
-                    {
-                        has_message = true;
-                    }
-                    root_depth = 1;
-                    active_field = ErrField::None;
-                } else {
-                    root_depth = root_depth.saturating_sub(1);
-                }
-            }
-            Ok(Event::Eof) => break,
-            Err(_) => return None,
-            _ => {}
-        }
-    }
-
-    if !root_seen || !root_closed || root_depth != 0 {
-        return None;
-    }
-    let clean_code = code.trim();
-    if clean_code.is_empty() {
-        return None;
-    }
-    Some(S3XmlError {
-        code: clean_code.to_string(),
-        message: message.trim().to_string(),
-    })
-}
-
-fn append_xml_general_ref(buf: &mut String, r: &quick_xml::events::BytesRef<'_>) {
+fn append_xml_general_ref(buf: &mut String, r: &BytesRef<'_>) {
     if let Ok(Some(ch)) = r.resolve_char_ref() {
         buf.push(ch);
     } else if let Some(entity) = quick_xml::escape::resolve_xml_entity(r.as_ref()) {
@@ -202,315 +58,361 @@ fn append_xml_general_ref(buf: &mut String, r: &quick_xml::events::BytesRef<'_>)
     }
 }
 
-pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectPage, S3nomiError> {
-    use quick_xml::events::Event;
-    use quick_xml::Reader;
+#[inline]
+fn path_eq(path: &[String], expected: &[&str]) -> bool {
+    path.len() == expected.len() && path.iter().zip(expected).all(|(a, b)| a == b)
+}
 
-    let mut reader = Reader::from_str(xml);
+#[inline]
+fn set_stack_slot(stack: &mut Vec<String>, depth: usize, name: &str) {
+    if depth < stack.len() {
+        stack[depth].clear();
+        stack[depth].push_str(name);
+    } else {
+        stack.push(name.to_string());
+    }
+}
+
+trait RootScopedXmlVisitor {
+    fn on_unexpected_root(&mut self, found_name: &str, is_empty: bool) -> Result<(), S3nomiError>;
+    fn on_start(&mut self, _path: &[String]) {}
+    fn on_empty(&mut self, _path: &[String]) {}
+    fn target_text_buf(&mut self, _path: &[String]) -> Option<&mut String> {
+        None
+    }
+    fn on_end(&mut self, _path: &[String]) -> Result<(), S3nomiError> {
+        Ok(())
+    }
+}
+
+/// Shared root-scoped S3 XML event walker (`30.10`).
+///
+/// Enforces strict root element matching (`expected_root`, ignoring XML namespace prefixes and
+/// leading UTF-8 BOMs), rejects stray text/CDATA/entities outside `<expected_root>` or extra
+/// elements after `</expected_root>`, reuses a small tag-name stack (`path: &[String]` relative
+/// to root) with zero per-item heap churn, and unifies `Text`, `CData`, and `GeneralRef`
+/// character/entity unescaping onto a single `target_text_buf` hook.
+fn walk_root_scoped_xml<V: RootScopedXmlVisitor>(
+    xml: &str,
+    op_name: &str,
+    expected_root: &str,
+    allow_empty_root: bool,
+    visitor: &mut V,
+) -> Result<(), S3nomiError> {
+    let clean_xml = xml.trim_start_matches('\u{feff}');
+    let mut reader = Reader::from_str(clean_xml);
     reader.config_mut().trim_text(false);
-
-    let mut records = Vec::new();
-    let mut is_truncated = false;
-    let mut next_token: Option<String> = None;
 
     let mut root_seen = false;
     let mut root_closed = false;
-    // Depth relative to `<ListBucketResult>`:
-    // 0 = outside `<ListBucketResult>`
-    // 1 = directly inside `<ListBucketResult>`
-    // 2 = inside a direct child of `<ListBucketResult>` (`Contents`, `IsTruncated`, `NextContinuationToken`, `CommonPrefixes`, etc.)
-    // >=3 = deeper descendants
-    let mut root_depth: usize = 0;
-
-    // Depth inside `<Contents>`:
-    // 0 = outside `<Contents>`
-    // 1 = directly inside `<Contents>`
-    // 2 = inside a direct child of `<Contents>` (`Key`, `Size`, `ETag`, `LastModified`, etc.)
-    // >2 = inside nested descendants (e.g. `<Owner><ID>`)
-    let mut contents_depth: usize = 0;
-
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum ActiveField {
-        None,
-        ContentsKey,
-        ContentsSize,
-        ContentsETag,
-        ContentsLastModified,
-        TopIsTruncated,
-        TopNextContinuationToken,
-    }
-
-    let mut active_field = ActiveField::None;
-    let mut cur_key = String::new();
-    let mut cur_size = String::new();
-    let mut cur_etag = String::new();
-    let mut cur_last_modified = String::new();
-    let mut cur_top_text = String::new();
+    let mut in_root = false;
+    let mut active_depth = 0usize;
+    let mut stack: Vec<String> = Vec::with_capacity(6);
 
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 let local = e.local_name();
                 let name = local.as_ref();
-                if root_depth == 0 {
+                if !in_root {
                     if root_closed {
-                        return Err(S3nomiError::internal(
-                            "Invalid ListObjectsV2 XML: unexpected element after closing </ListBucketResult>",
-                        ));
-                    }
-                    if name != "ListBucketResult" {
                         return Err(S3nomiError::internal(format!(
-                            "Invalid ListObjectsV2 XML: expected <ListBucketResult> root element, found <{}>",
-                            name
+                            "Invalid {op_name} XML: unexpected element after closing </{expected_root}>"
+                        )));
+                    }
+                    if name != expected_root {
+                        visitor.on_unexpected_root(name, false)?;
+                        return Err(S3nomiError::internal(format!(
+                            "Invalid {op_name} XML: expected <{expected_root}> root element, found <{name}>"
                         )));
                     }
                     root_seen = true;
-                    root_depth = 1;
-                    active_field = ActiveField::None;
-                } else if root_depth == 1 {
-                    root_depth = 2;
-                    if name == "Contents" {
-                        contents_depth = 1;
-                        active_field = ActiveField::None;
-                        cur_key.clear();
-                        cur_size.clear();
-                        cur_etag.clear();
-                        cur_last_modified.clear();
-                    } else if name == "IsTruncated" {
-                        active_field = ActiveField::TopIsTruncated;
-                        cur_top_text.clear();
-                    } else if name == "NextContinuationToken" {
-                        active_field = ActiveField::TopNextContinuationToken;
-                        cur_top_text.clear();
-                    } else {
-                        active_field = ActiveField::None;
-                    }
+                    in_root = true;
+                    active_depth = 0;
                 } else {
-                    root_depth += 1;
-                    if contents_depth > 0 {
-                        contents_depth += 1;
-                        if contents_depth == 2 {
-                            active_field = match name {
-                                "Key" => {
-                                    cur_key.clear();
-                                    ActiveField::ContentsKey
-                                }
-                                "Size" => {
-                                    cur_size.clear();
-                                    ActiveField::ContentsSize
-                                }
-                                "ETag" => {
-                                    cur_etag.clear();
-                                    ActiveField::ContentsETag
-                                }
-                                "LastModified" => {
-                                    cur_last_modified.clear();
-                                    ActiveField::ContentsLastModified
-                                }
-                                _ => ActiveField::None,
-                            };
-                        } else {
-                            active_field = ActiveField::None;
-                        }
-                    } else {
-                        active_field = ActiveField::None;
-                    }
+                    set_stack_slot(&mut stack, active_depth, name);
+                    active_depth += 1;
+                    visitor.on_start(&stack[..active_depth]);
                 }
             }
             Ok(Event::Empty(e)) => {
                 let local = e.local_name();
                 let name = local.as_ref();
-                if root_depth == 0 {
+                if !in_root {
                     if root_closed {
-                        return Err(S3nomiError::internal(
-                            "Invalid ListObjectsV2 XML: unexpected element after closing </ListBucketResult>",
-                        ));
-                    }
-                    if name != "ListBucketResult" {
                         return Err(S3nomiError::internal(format!(
-                            "Invalid ListObjectsV2 XML: expected <ListBucketResult> root element, found <{}/>",
-                            name
+                            "Invalid {op_name} XML: unexpected element after closing </{expected_root}>"
+                        )));
+                    }
+                    if name != expected_root {
+                        visitor.on_unexpected_root(name, true)?;
+                        return Err(S3nomiError::internal(format!(
+                            "Invalid {op_name} XML: expected <{expected_root}> root element, found <{name}/>"
+                        )));
+                    }
+                    if !allow_empty_root {
+                        return Err(S3nomiError::internal(format!(
+                            "Invalid {op_name} XML: empty root <{expected_root}/>"
                         )));
                     }
                     root_seen = true;
                     root_closed = true;
-                } else if contents_depth == 1 {
-                    match name {
-                        "Key" => cur_key.clear(),
-                        "Size" => cur_size.clear(),
-                        "ETag" => cur_etag.clear(),
-                        "LastModified" => cur_last_modified.clear(),
-                        _ => {}
-                    }
-                } else if root_depth == 1 {
-                    if name == "IsTruncated" {
-                        is_truncated = false;
-                    } else if name == "NextContinuationToken" {
-                        next_token = None;
-                    }
+                } else {
+                    set_stack_slot(&mut stack, active_depth, name);
+                    visitor.on_empty(&stack[..active_depth + 1]);
                 }
             }
             Ok(Event::Text(t)) => {
-                if root_depth == 0 {
+                if !in_root {
                     if !t.xml10_content().trim().is_empty() {
-                        return Err(S3nomiError::internal(
-                            "Invalid ListObjectsV2 XML: unexpected text outside <ListBucketResult>",
-                        ));
+                        return Err(S3nomiError::internal(format!(
+                            "Invalid {op_name} XML: unexpected text outside <{expected_root}>"
+                        )));
                     }
-                    continue;
-                }
-                let target = match active_field {
-                    ActiveField::ContentsKey if contents_depth == 2 => Some(&mut cur_key),
-                    ActiveField::ContentsSize if contents_depth == 2 => Some(&mut cur_size),
-                    ActiveField::ContentsETag if contents_depth == 2 => Some(&mut cur_etag),
-                    ActiveField::ContentsLastModified if contents_depth == 2 => {
-                        Some(&mut cur_last_modified)
+                } else if active_depth > 0 {
+                    if let Some(buf) = visitor.target_text_buf(&stack[..active_depth]) {
+                        buf.push_str(&t.xml10_content());
                     }
-                    ActiveField::TopIsTruncated | ActiveField::TopNextContinuationToken
-                        if root_depth == 2 && contents_depth == 0 =>
-                    {
-                        Some(&mut cur_top_text)
-                    }
-                    _ => None,
-                };
-                if let Some(buf) = target {
-                    buf.push_str(&t.xml10_content());
                 }
             }
             Ok(Event::CData(c)) => {
-                if root_depth == 0 {
-                    return Err(S3nomiError::internal(
-                        "Invalid ListObjectsV2 XML: unexpected CDATA outside <ListBucketResult>",
-                    ));
-                }
-                let target = match active_field {
-                    ActiveField::ContentsKey if contents_depth == 2 => Some(&mut cur_key),
-                    ActiveField::ContentsSize if contents_depth == 2 => Some(&mut cur_size),
-                    ActiveField::ContentsETag if contents_depth == 2 => Some(&mut cur_etag),
-                    ActiveField::ContentsLastModified if contents_depth == 2 => {
-                        Some(&mut cur_last_modified)
+                if !in_root {
+                    return Err(S3nomiError::internal(format!(
+                        "Invalid {op_name} XML: unexpected CDATA outside <{expected_root}>"
+                    )));
+                } else if active_depth > 0 {
+                    if let Some(buf) = visitor.target_text_buf(&stack[..active_depth]) {
+                        buf.push_str(&c);
                     }
-                    ActiveField::TopIsTruncated | ActiveField::TopNextContinuationToken
-                        if root_depth == 2 && contents_depth == 0 =>
-                    {
-                        Some(&mut cur_top_text)
-                    }
-                    _ => None,
-                };
-                if let Some(buf) = target {
-                    buf.push_str(&c);
                 }
             }
             Ok(Event::GeneralRef(r)) => {
-                if root_depth == 0 {
-                    return Err(S3nomiError::internal(
-                        "Invalid ListObjectsV2 XML: unexpected entity reference outside <ListBucketResult>",
-                    ));
-                }
-                let target = match active_field {
-                    ActiveField::ContentsKey if contents_depth == 2 => Some(&mut cur_key),
-                    ActiveField::ContentsSize if contents_depth == 2 => Some(&mut cur_size),
-                    ActiveField::ContentsETag if contents_depth == 2 => Some(&mut cur_etag),
-                    ActiveField::ContentsLastModified if contents_depth == 2 => {
-                        Some(&mut cur_last_modified)
+                if !in_root {
+                    return Err(S3nomiError::internal(format!(
+                        "Invalid {op_name} XML: unexpected entity reference outside <{expected_root}>"
+                    )));
+                } else if active_depth > 0 {
+                    if let Some(buf) = visitor.target_text_buf(&stack[..active_depth]) {
+                        append_xml_general_ref(buf, &r);
                     }
-                    ActiveField::TopIsTruncated | ActiveField::TopNextContinuationToken
-                        if root_depth == 2 && contents_depth == 0 =>
-                    {
-                        Some(&mut cur_top_text)
-                    }
-                    _ => None,
-                };
-                if let Some(buf) = target {
-                    append_xml_general_ref(buf, &r);
                 }
             }
-            Ok(Event::End(e)) => {
-                let local = e.local_name();
-                let name = local.as_ref();
-                if root_depth == 1 {
-                    root_depth = 0;
+            Ok(Event::End(_)) => {
+                if active_depth == 0 {
+                    in_root = false;
                     root_closed = true;
-                    active_field = ActiveField::None;
-                } else if contents_depth > 0 {
-                    root_depth = root_depth.saturating_sub(1);
-                    if contents_depth == 2 {
-                        active_field = ActiveField::None;
-                        contents_depth = 1;
-                    } else if contents_depth == 1 && name == "Contents" {
-                        contents_depth = 0;
-                        active_field = ActiveField::None;
-                        if validate_object_key(&cur_key).is_ok() {
-                            let key = normalize_object_key(&cur_key).to_string();
-                            let size_bytes = cur_size.trim().parse::<u64>().unwrap_or(0);
-                            let etag = normalize_etag(&cur_etag);
-                            let last_modified =
-                                DateTime::parse_from_rfc3339(cur_last_modified.trim())
-                                    .ok()
-                                    .map(|dt| dt.with_timezone(&Utc).timestamp_millis())
-                                    .unwrap_or_else(|| {
-                                        DateTime::<Utc>::UNIX_EPOCH.timestamp_millis()
-                                    });
-                            records.push(S3ObjectRecord {
-                                key,
-                                size_bytes,
-                                last_modified,
-                                etag,
-                                data_map: SPOOLED_DATAMAP.to_string(),
-                                batch_offset: 0,
-                                file_length: size_bytes,
-                            });
-                        }
-                    } else {
-                        contents_depth = contents_depth.saturating_sub(1);
-                    }
                 } else {
-                    root_depth = root_depth.saturating_sub(1);
-                    if root_depth == 1 {
-                        if active_field == ActiveField::TopIsTruncated && name == "IsTruncated" {
-                            let trimmed = cur_top_text.trim();
-                            if trimmed.eq_ignore_ascii_case("true") {
-                                is_truncated = true;
-                            } else if trimmed.eq_ignore_ascii_case("false") || trimmed.is_empty() {
-                                is_truncated = false;
-                            } else {
-                                return Err(S3nomiError::internal(format!(
-                                    "Invalid ListObjectsV2 XML: invalid <IsTruncated> value '{}'",
-                                    trimmed
-                                )));
-                            }
-                        } else if active_field == ActiveField::TopNextContinuationToken
-                            && name == "NextContinuationToken"
-                        {
-                            if cur_top_text.is_empty() {
-                                next_token = None;
-                            } else {
-                                next_token = Some(cur_top_text.clone());
-                            }
-                        }
-                        active_field = ActiveField::None;
-                    }
+                    visitor.on_end(&stack[..active_depth])?;
+                    active_depth -= 1;
                 }
             }
             Ok(Event::Eof) => break,
             Err(e) => {
-                return Err(S3nomiError::internal(format!(
-                    "Invalid ListObjectsV2 XML: {}",
-                    e
-                )));
+                return Err(S3nomiError::internal(format!("Invalid {op_name} XML: {e}")));
             }
             _ => {}
         }
     }
 
-    if !root_seen || !root_closed || root_depth != 0 {
-        return Err(S3nomiError::internal(
-            "Invalid ListObjectsV2 XML: missing or unclosed <ListBucketResult> root element",
-        ));
+    if !root_seen || !root_closed || in_root || active_depth != 0 {
+        return Err(S3nomiError::internal(format!(
+            "Invalid {op_name} XML: missing or unclosed <{expected_root}> root element"
+        )));
+    }
+    Ok(())
+}
+
+/// Parses an S3 XML `<Error>` response body strictly at root depth (`<Error>` -> direct children
+/// `<Code>` and `<Message>`), returning `None` if `xml` is not a well-formed `<Error>` document
+/// with a non-empty `<Code>`.
+pub fn parse_s3_error_xml(xml: &str) -> Option<S3XmlError> {
+    let trimmed = xml.trim_start_matches('\u{feff}').trim();
+    if !trimmed.starts_with('<') {
+        return None;
     }
 
-    let next_continuation_token = if is_truncated {
-        let token = next_token.filter(|t| !t.is_empty()).ok_or_else(|| {
+    struct ErrorXmlVisitor {
+        code: String,
+        message: String,
+        has_code: bool,
+        has_message: bool,
+    }
+
+    impl RootScopedXmlVisitor for ErrorXmlVisitor {
+        fn on_unexpected_root(&mut self, _found: &str, _is_empty: bool) -> Result<(), S3nomiError> {
+            Ok(())
+        }
+
+        fn on_start(&mut self, path: &[String]) {
+            if path_eq(path, &["Code"]) && !self.has_code {
+                self.code.clear();
+            } else if path_eq(path, &["Message"]) && !self.has_message {
+                self.message.clear();
+            }
+        }
+
+        fn on_empty(&mut self, path: &[String]) {
+            self.on_start(path);
+        }
+
+        fn target_text_buf(&mut self, path: &[String]) -> Option<&mut String> {
+            if path_eq(path, &["Code"]) && !self.has_code {
+                Some(&mut self.code)
+            } else if path_eq(path, &["Message"]) && !self.has_message {
+                Some(&mut self.message)
+            } else {
+                None
+            }
+        }
+
+        fn on_end(&mut self, path: &[String]) -> Result<(), S3nomiError> {
+            if path_eq(path, &["Code"]) && !self.has_code && !self.code.trim().is_empty() {
+                self.has_code = true;
+            } else if path_eq(path, &["Message"])
+                && !self.has_message
+                && !self.message.trim().is_empty()
+            {
+                self.has_message = true;
+            }
+            Ok(())
+        }
+    }
+
+    let mut visitor = ErrorXmlVisitor {
+        code: String::new(),
+        message: String::new(),
+        has_code: false,
+        has_message: false,
+    };
+    walk_root_scoped_xml(trimmed, "Error", "Error", false, &mut visitor).ok()?;
+    let clean_code = visitor.code.trim();
+    if clean_code.is_empty() {
+        return None;
+    }
+    Some(S3XmlError {
+        code: clean_code.to_string(),
+        message: visitor.message.trim().to_string(),
+    })
+}
+
+pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectPage, S3nomiError> {
+    struct ListObjectsVisitor {
+        records: Vec<S3ObjectRecord>,
+        is_truncated: bool,
+        next_token: Option<String>,
+        cur_key: String,
+        cur_size: String,
+        cur_etag: String,
+        cur_last_modified: String,
+        cur_top_text: String,
+    }
+
+    impl RootScopedXmlVisitor for ListObjectsVisitor {
+        fn on_unexpected_root(&mut self, _found: &str, _is_empty: bool) -> Result<(), S3nomiError> {
+            Ok(())
+        }
+
+        fn on_start(&mut self, path: &[String]) {
+            if path_eq(path, &["Contents"]) {
+                self.cur_key.clear();
+                self.cur_size.clear();
+                self.cur_etag.clear();
+                self.cur_last_modified.clear();
+            } else if path_eq(path, &["Contents", "Key"]) {
+                self.cur_key.clear();
+            } else if path_eq(path, &["Contents", "Size"]) {
+                self.cur_size.clear();
+            } else if path_eq(path, &["Contents", "ETag"]) {
+                self.cur_etag.clear();
+            } else if path_eq(path, &["Contents", "LastModified"]) {
+                self.cur_last_modified.clear();
+            } else if path_eq(path, &["IsTruncated"]) || path_eq(path, &["NextContinuationToken"]) {
+                self.cur_top_text.clear();
+            }
+        }
+
+        fn on_empty(&mut self, path: &[String]) {
+            if path_eq(path, &["IsTruncated"]) {
+                self.is_truncated = false;
+            } else if path_eq(path, &["NextContinuationToken"]) {
+                self.next_token = None;
+            } else {
+                self.on_start(path);
+            }
+        }
+
+        fn target_text_buf(&mut self, path: &[String]) -> Option<&mut String> {
+            if path_eq(path, &["Contents", "Key"]) {
+                Some(&mut self.cur_key)
+            } else if path_eq(path, &["Contents", "Size"]) {
+                Some(&mut self.cur_size)
+            } else if path_eq(path, &["Contents", "ETag"]) {
+                Some(&mut self.cur_etag)
+            } else if path_eq(path, &["Contents", "LastModified"]) {
+                Some(&mut self.cur_last_modified)
+            } else if path_eq(path, &["IsTruncated"]) || path_eq(path, &["NextContinuationToken"]) {
+                Some(&mut self.cur_top_text)
+            } else {
+                None
+            }
+        }
+
+        fn on_end(&mut self, path: &[String]) -> Result<(), S3nomiError> {
+            if path_eq(path, &["Contents"]) {
+                if validate_object_key(&self.cur_key).is_ok() {
+                    let key = normalize_object_key(&self.cur_key).to_string();
+                    let size_bytes = self.cur_size.trim().parse::<u64>().unwrap_or(0);
+                    let etag = normalize_etag(&self.cur_etag);
+                    let last_modified = DateTime::parse_from_rfc3339(self.cur_last_modified.trim())
+                        .ok()
+                        .map(|dt| dt.with_timezone(&Utc).timestamp_millis())
+                        .unwrap_or_else(|| DateTime::<Utc>::UNIX_EPOCH.timestamp_millis());
+                    self.records.push(S3ObjectRecord {
+                        key,
+                        size_bytes,
+                        last_modified,
+                        etag,
+                        data_map: SPOOLED_DATAMAP.to_string(),
+                        batch_offset: 0,
+                        file_length: size_bytes,
+                    });
+                }
+            } else if path_eq(path, &["IsTruncated"]) {
+                let trimmed = self.cur_top_text.trim();
+                if trimmed.eq_ignore_ascii_case("true") {
+                    self.is_truncated = true;
+                } else if trimmed.eq_ignore_ascii_case("false") || trimmed.is_empty() {
+                    self.is_truncated = false;
+                } else {
+                    return Err(S3nomiError::internal(format!(
+                        "Invalid ListObjectsV2 XML: invalid <IsTruncated> value '{trimmed}'"
+                    )));
+                }
+            } else if path_eq(path, &["NextContinuationToken"]) {
+                self.next_token = if self.cur_top_text.is_empty() {
+                    None
+                } else {
+                    Some(self.cur_top_text.clone())
+                };
+            }
+            Ok(())
+        }
+    }
+
+    let mut visitor = ListObjectsVisitor {
+        records: Vec::new(),
+        is_truncated: false,
+        next_token: None,
+        cur_key: String::new(),
+        cur_size: String::new(),
+        cur_etag: String::new(),
+        cur_last_modified: String::new(),
+        cur_top_text: String::new(),
+    };
+    walk_root_scoped_xml(xml, "ListObjectsV2", "ListBucketResult", true, &mut visitor)?;
+
+    let next_continuation_token = if visitor.is_truncated {
+        let token = visitor.next_token.filter(|t| !t.is_empty()).ok_or_else(|| {
             S3nomiError::internal(
                 "Invalid ListObjectsV2 XML: <IsTruncated>true</IsTruncated> missing <NextContinuationToken>",
             )
@@ -521,7 +423,7 @@ pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectP
     };
 
     Ok(S3ObjectPage {
-        objects: records,
+        objects: visitor.records,
         next_continuation_token,
     })
 }
@@ -547,195 +449,72 @@ pub fn parse_list_buckets_xml(xml: &str) -> Result<Vec<String>, S3nomiError> {
 pub fn parse_list_buckets_xml_with_owner(
     xml: &str,
 ) -> Result<(Vec<String>, Option<String>), S3nomiError> {
-    use quick_xml::events::Event;
-    use quick_xml::Reader;
+    struct ListBucketsVisitor {
+        buckets: Vec<String>,
+        owner_id: Option<String>,
+        cur_name: String,
+        cur_owner_id: String,
+    }
 
-    let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(false);
+    impl RootScopedXmlVisitor for ListBucketsVisitor {
+        fn on_unexpected_root(&mut self, _found: &str, _is_empty: bool) -> Result<(), S3nomiError> {
+            Ok(())
+        }
 
-    let mut buckets = Vec::new();
-    let mut owner_id: Option<String> = None;
-    let mut root_seen = false;
-    let mut root_closed = false;
-    // Depth relative to `<ListAllMyBucketsResult>`:
-    // 0 = outside `<ListAllMyBucketsResult>`
-    // 1 = directly inside `<ListAllMyBucketsResult>`
-    // 2 = inside a direct child of `<ListAllMyBucketsResult>` (`<Buckets>`, `<Owner>`, etc.)
-    // 3 = inside a direct child of `<Buckets>` (`<Bucket>`) or `<Owner>` (`<ID>`, `<DisplayName>`)
-    // 4 = inside a direct child of `<Bucket>` (`<Name>`, `<CreationDate>`, etc.)
-    // >4 = deeper descendants
-    let mut root_depth: usize = 0;
-    let mut in_buckets_container = false;
-    let mut in_owner_container = false;
-    let mut in_bucket_entry = false;
-    let mut in_name = false;
-    let mut in_owner_id = false;
-    let mut cur_name = String::new();
-    let mut cur_owner_id = String::new();
+        fn on_start(&mut self, path: &[String]) {
+            if path_eq(path, &["Buckets", "Bucket"])
+                || path_eq(path, &["Buckets", "Bucket", "Name"])
+            {
+                self.cur_name.clear();
+            } else if path_eq(path, &["Owner", "ID"]) {
+                self.cur_owner_id.clear();
+            }
+        }
 
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(e)) => {
-                let local = e.local_name();
-                let name = local.as_ref();
-                if root_depth == 0 {
-                    if root_closed {
-                        return Err(S3nomiError::internal(
-                            "Invalid ListBuckets XML: unexpected element after closing </ListAllMyBucketsResult>",
-                        ));
-                    }
-                    if name != "ListAllMyBucketsResult" {
-                        return Err(S3nomiError::internal(format!(
-                            "Invalid ListBuckets XML: expected <ListAllMyBucketsResult> root element, found <{}>",
-                            name
-                        )));
-                    }
-                    root_seen = true;
-                    root_depth = 1;
-                } else if root_depth == 1 {
-                    root_depth = 2;
-                    in_buckets_container = name == "Buckets";
-                    in_owner_container = name == "Owner";
-                } else if root_depth == 2 {
-                    root_depth = 3;
-                    if in_buckets_container && name == "Bucket" {
-                        in_bucket_entry = true;
-                        in_name = false;
-                        in_owner_id = false;
-                        cur_name.clear();
-                    } else if in_owner_container && name == "ID" {
-                        in_bucket_entry = false;
-                        in_name = false;
-                        in_owner_id = true;
-                        cur_owner_id.clear();
-                    } else {
-                        in_bucket_entry = false;
-                        in_owner_id = false;
-                    }
-                } else if root_depth == 3 {
-                    root_depth = 4;
-                    in_owner_id = false;
-                    if in_bucket_entry && name == "Name" {
-                        in_name = true;
-                        cur_name.clear();
-                    } else {
-                        in_name = false;
-                    }
-                } else {
-                    root_depth += 1;
-                    in_name = false;
-                    in_owner_id = false;
+        fn on_empty(&mut self, path: &[String]) {
+            self.on_start(path);
+        }
+
+        fn target_text_buf(&mut self, path: &[String]) -> Option<&mut String> {
+            if path_eq(path, &["Buckets", "Bucket", "Name"]) {
+                Some(&mut self.cur_name)
+            } else if path_eq(path, &["Owner", "ID"]) {
+                Some(&mut self.cur_owner_id)
+            } else {
+                None
+            }
+        }
+
+        fn on_end(&mut self, path: &[String]) -> Result<(), S3nomiError> {
+            if path_eq(path, &["Buckets", "Bucket"]) {
+                let trimmed = self.cur_name.trim();
+                if !trimmed.is_empty() {
+                    self.buckets.push(trimmed.to_string());
+                }
+            } else if path_eq(path, &["Owner", "ID"]) {
+                let trimmed = self.cur_owner_id.trim();
+                if !trimmed.is_empty() && self.owner_id.is_none() {
+                    self.owner_id = Some(trimmed.to_string());
                 }
             }
-            Ok(Event::Empty(e)) => {
-                let local = e.local_name();
-                let name = local.as_ref();
-                if root_depth == 0 {
-                    if root_closed {
-                        return Err(S3nomiError::internal(
-                            "Invalid ListBuckets XML: unexpected element after closing </ListAllMyBucketsResult>",
-                        ));
-                    }
-                    if name != "ListAllMyBucketsResult" {
-                        return Err(S3nomiError::internal(format!(
-                            "Invalid ListBuckets XML: expected <ListAllMyBucketsResult> root element, found <{}/>",
-                            name
-                        )));
-                    }
-                    root_seen = true;
-                    root_closed = true;
-                } else if root_depth == 3 && in_bucket_entry && name == "Name" {
-                    cur_name.clear();
-                } else if root_depth == 2 && in_owner_container && name == "ID" {
-                    cur_owner_id.clear();
-                }
-            }
-            Ok(Event::Text(t)) => {
-                if root_depth == 0 {
-                    if !t.xml10_content().trim().is_empty() {
-                        return Err(S3nomiError::internal(
-                            "Invalid ListBuckets XML: unexpected text outside <ListAllMyBucketsResult>",
-                        ));
-                    }
-                } else if in_name && root_depth == 4 {
-                    cur_name.push_str(&t.xml10_content());
-                } else if in_owner_id && root_depth == 3 {
-                    cur_owner_id.push_str(&t.xml10_content());
-                }
-            }
-            Ok(Event::CData(c)) => {
-                if root_depth == 0 {
-                    return Err(S3nomiError::internal(
-                        "Invalid ListBuckets XML: unexpected CDATA outside <ListAllMyBucketsResult>",
-                    ));
-                } else if in_name && root_depth == 4 {
-                    cur_name.push_str(&c);
-                } else if in_owner_id && root_depth == 3 {
-                    cur_owner_id.push_str(&c);
-                }
-            }
-            Ok(Event::GeneralRef(r)) => {
-                if root_depth == 0 {
-                    return Err(S3nomiError::internal(
-                        "Invalid ListBuckets XML: unexpected entity reference outside <ListAllMyBucketsResult>",
-                    ));
-                } else if in_name && root_depth == 4 {
-                    append_xml_general_ref(&mut cur_name, &r);
-                } else if in_owner_id && root_depth == 3 {
-                    append_xml_general_ref(&mut cur_owner_id, &r);
-                }
-            }
-            Ok(Event::End(e)) => {
-                let local = e.local_name();
-                let name = local.as_ref();
-                if root_depth == 1 {
-                    root_depth = 0;
-                    root_closed = true;
-                } else if root_depth == 2 {
-                    root_depth = 1;
-                    in_buckets_container = false;
-                    in_owner_container = false;
-                } else if root_depth == 3 {
-                    root_depth = 2;
-                    if in_bucket_entry && name == "Bucket" {
-                        in_bucket_entry = false;
-                        in_name = false;
-                        let trimmed = cur_name.trim();
-                        if !trimmed.is_empty() {
-                            buckets.push(trimmed.to_string());
-                        }
-                    } else if in_owner_id && name == "ID" {
-                        in_owner_id = false;
-                        let trimmed = cur_owner_id.trim();
-                        if !trimmed.is_empty() && owner_id.is_none() {
-                            owner_id = Some(trimmed.to_string());
-                        }
-                    }
-                } else if root_depth == 4 {
-                    root_depth = 3;
-                    in_name = false;
-                } else {
-                    root_depth = root_depth.saturating_sub(1);
-                }
-            }
-            Ok(Event::Eof) => break,
-            Err(e) => {
-                return Err(S3nomiError::internal(format!(
-                    "Invalid ListBuckets XML: {}",
-                    e
-                )));
-            }
-            _ => {}
+            Ok(())
         }
     }
 
-    if !root_seen || !root_closed || root_depth != 0 {
-        return Err(S3nomiError::internal(
-            "Invalid ListBuckets XML: missing or unclosed <ListAllMyBucketsResult> root element",
-        ));
-    }
-
-    Ok((buckets, owner_id))
+    let mut visitor = ListBucketsVisitor {
+        buckets: Vec::new(),
+        owner_id: None,
+        cur_name: String::new(),
+        cur_owner_id: String::new(),
+    };
+    walk_root_scoped_xml(
+        xml,
+        "ListBuckets",
+        "ListAllMyBucketsResult",
+        true,
+        &mut visitor,
+    )?;
+    Ok((visitor.buckets, visitor.owner_id))
 }
 
 fn escape_xml_text(s: &str) -> String {
@@ -775,117 +554,45 @@ pub fn format_complete_multipart_upload_xml(parts: &[(i32, String)]) -> String {
 
 /// Parses `<InitiateMultipartUploadResult>` XML returning the non-empty `<UploadId>`.
 pub fn parse_initiate_multipart_upload_xml(xml: &str) -> Result<String, S3nomiError> {
-    use quick_xml::events::Event;
-    use quick_xml::Reader;
+    struct InitiateMpuVisitor {
+        upload_id: String,
+    }
 
-    let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(false);
+    impl RootScopedXmlVisitor for InitiateMpuVisitor {
+        fn on_unexpected_root(&mut self, _found: &str, _is_empty: bool) -> Result<(), S3nomiError> {
+            Ok(())
+        }
 
-    let mut root_seen = false;
-    let mut root_closed = false;
-    let mut root_depth = 0usize;
-    let mut in_upload_id = false;
-    let mut upload_id = String::new();
+        fn on_start(&mut self, path: &[String]) {
+            if path_eq(path, &["UploadId"]) {
+                self.upload_id.clear();
+            }
+        }
 
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(e)) => {
-                let local = e.local_name();
-                let name = local.as_ref();
-                if root_depth == 0 {
-                    if root_closed {
-                        return Err(S3nomiError::internal(
-                            "Invalid InitiateMultipartUpload XML: unexpected element after closing root",
-                        ));
-                    }
-                    if name != "InitiateMultipartUploadResult" {
-                        return Err(S3nomiError::internal(format!(
-                            "Invalid InitiateMultipartUpload XML: expected <InitiateMultipartUploadResult>, found <{name}>"
-                        )));
-                    }
-                    root_seen = true;
-                    root_depth = 1;
-                } else if root_depth == 1 {
-                    root_depth = 2;
-                    if name == "UploadId" {
-                        in_upload_id = true;
-                        upload_id.clear();
-                    } else {
-                        in_upload_id = false;
-                    }
-                } else {
-                    root_depth += 1;
-                    in_upload_id = false;
-                }
+        fn on_empty(&mut self, path: &[String]) {
+            self.on_start(path);
+        }
+
+        fn target_text_buf(&mut self, path: &[String]) -> Option<&mut String> {
+            if path_eq(path, &["UploadId"]) {
+                Some(&mut self.upload_id)
+            } else {
+                None
             }
-            Ok(Event::Empty(e)) => {
-                let local = e.local_name();
-                let name = local.as_ref();
-                if root_depth == 0 {
-                    return Err(S3nomiError::internal(format!(
-                        "Invalid InitiateMultipartUpload XML: empty root <{name}/> missing <UploadId>"
-                    )));
-                } else if root_depth == 1 && name == "UploadId" {
-                    upload_id.clear();
-                }
-            }
-            Ok(Event::Text(t)) => {
-                if root_depth == 0 {
-                    if !t.xml10_content().trim().is_empty() {
-                        return Err(S3nomiError::internal(
-                            "Invalid InitiateMultipartUpload XML: unexpected text outside root",
-                        ));
-                    }
-                } else if in_upload_id && root_depth == 2 {
-                    upload_id.push_str(&t.xml10_content());
-                }
-            }
-            Ok(Event::CData(c)) => {
-                if root_depth == 0 {
-                    return Err(S3nomiError::internal(
-                        "Invalid InitiateMultipartUpload XML: unexpected CDATA outside root",
-                    ));
-                } else if in_upload_id && root_depth == 2 {
-                    upload_id.push_str(&c);
-                }
-            }
-            Ok(Event::GeneralRef(r)) => {
-                if root_depth == 0 {
-                    return Err(S3nomiError::internal(
-                        "Invalid InitiateMultipartUpload XML: unexpected entity outside root",
-                    ));
-                } else if in_upload_id && root_depth == 2 {
-                    append_xml_general_ref(&mut upload_id, &r);
-                }
-            }
-            Ok(Event::End(_)) => {
-                if root_depth == 1 {
-                    root_depth = 0;
-                    root_closed = true;
-                    in_upload_id = false;
-                } else if root_depth == 2 {
-                    root_depth = 1;
-                    in_upload_id = false;
-                } else {
-                    root_depth = root_depth.saturating_sub(1);
-                }
-            }
-            Ok(Event::Eof) => break,
-            Err(e) => {
-                return Err(S3nomiError::internal(format!(
-                    "Invalid InitiateMultipartUpload XML: {e}"
-                )))
-            }
-            _ => {}
         }
     }
 
-    if !root_seen || !root_closed || root_depth != 0 {
-        return Err(S3nomiError::internal(
-            "Invalid InitiateMultipartUpload XML: missing or unclosed <InitiateMultipartUploadResult>",
-        ));
-    }
-    let clean = upload_id.trim();
+    let mut visitor = InitiateMpuVisitor {
+        upload_id: String::new(),
+    };
+    walk_root_scoped_xml(
+        xml,
+        "InitiateMultipartUpload",
+        "InitiateMultipartUploadResult",
+        false,
+        &mut visitor,
+    )?;
+    let clean = visitor.upload_id.trim();
     if clean.is_empty() {
         return Err(S3nomiError::internal(
             "Invalid InitiateMultipartUpload XML: missing <UploadId>",
@@ -897,130 +604,59 @@ pub fn parse_initiate_multipart_upload_xml(xml: &str) -> Result<String, S3nomiEr
 /// Parses `<CompleteMultipartUploadResult>` XML returning the normalized `<ETag>`
 /// (and rejecting S3 `<Error>` bodies returned on HTTP 200).
 pub fn parse_complete_multipart_upload_xml(xml: &str) -> Result<String, S3nomiError> {
-    use quick_xml::events::Event;
-    use quick_xml::Reader;
-
     let clean_xml = xml.trim_start_matches('\u{feff}');
-    let mut reader = Reader::from_str(clean_xml);
-    reader.config_mut().trim_text(false);
 
-    let mut root_seen = false;
-    let mut root_closed = false;
-    let mut root_depth = 0usize;
-    let mut in_etag = false;
-    let mut etag = String::new();
+    struct CompleteMpuVisitor<'a> {
+        raw_xml: &'a str,
+        etag: String,
+    }
 
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(e)) => {
-                let local = e.local_name();
-                let name = local.as_ref();
-                if root_depth == 0 {
-                    if root_closed {
-                        return Err(S3nomiError::internal(
-                            "Invalid CompleteMultipartUpload XML: unexpected element after closing root",
-                        ));
-                    }
-                    if name == "Error" {
-                        let code = parse_s3_error_xml(clean_xml)
-                            .map(|err| classify_s3_xml_error_code(200, &err.code))
-                            .unwrap_or(S3nomiErrorCode::Internal);
-                        return Err(S3nomiError::new(
-                            code,
-                            format!(
-                                "S3 CompleteMultipartUpload returned in-body error: {}",
-                                clean_xml.trim()
-                            ),
-                        ));
-                    }
-                    if name != "CompleteMultipartUploadResult" {
-                        return Err(S3nomiError::internal(format!(
-                            "Invalid CompleteMultipartUpload XML: expected <CompleteMultipartUploadResult>, found <{name}>"
-                        )));
-                    }
-                    root_seen = true;
-                    root_depth = 1;
-                } else if root_depth == 1 {
-                    root_depth = 2;
-                    if name == "ETag" {
-                        in_etag = true;
-                        etag.clear();
-                    } else {
-                        in_etag = false;
-                    }
-                } else {
-                    root_depth += 1;
-                    in_etag = false;
-                }
+    impl RootScopedXmlVisitor for CompleteMpuVisitor<'_> {
+        fn on_unexpected_root(&mut self, found: &str, _is_empty: bool) -> Result<(), S3nomiError> {
+            if found == "Error" {
+                let code = parse_s3_error_xml(self.raw_xml)
+                    .map(|err| classify_s3_xml_error_code(200, &err.code))
+                    .unwrap_or(S3nomiErrorCode::Internal);
+                return Err(S3nomiError::new(
+                    code,
+                    format!(
+                        "S3 CompleteMultipartUpload returned in-body error: {}",
+                        self.raw_xml.trim()
+                    ),
+                ));
             }
-            Ok(Event::Empty(e)) => {
-                let local = e.local_name();
-                let name = local.as_ref();
-                if root_depth == 0 {
-                    if name != "CompleteMultipartUploadResult" {
-                        return Err(S3nomiError::internal(format!(
-                            "Invalid CompleteMultipartUpload XML: expected <CompleteMultipartUploadResult>, found <{name}/>"
-                        )));
-                    }
-                    root_seen = true;
-                    root_closed = true;
-                }
+            Ok(())
+        }
+
+        fn on_start(&mut self, path: &[String]) {
+            if path_eq(path, &["ETag"]) {
+                self.etag.clear();
             }
-            Ok(Event::Text(t)) => {
-                if root_depth == 0 {
-                    if !t.xml10_content().trim().is_empty() {
-                        return Err(S3nomiError::internal(
-                            "Invalid CompleteMultipartUpload XML: unexpected text outside root",
-                        ));
-                    }
-                } else if in_etag && root_depth == 2 {
-                    etag.push_str(&t.xml10_content());
-                }
+        }
+
+        fn on_empty(&mut self, path: &[String]) {
+            self.on_start(path);
+        }
+
+        fn target_text_buf(&mut self, path: &[String]) -> Option<&mut String> {
+            if path_eq(path, &["ETag"]) {
+                Some(&mut self.etag)
+            } else {
+                None
             }
-            Ok(Event::CData(c)) => {
-                if root_depth == 0 {
-                    return Err(S3nomiError::internal(
-                        "Invalid CompleteMultipartUpload XML: unexpected CDATA outside root",
-                    ));
-                } else if in_etag && root_depth == 2 {
-                    etag.push_str(&c);
-                }
-            }
-            Ok(Event::GeneralRef(r)) => {
-                if root_depth == 0 {
-                    return Err(S3nomiError::internal(
-                        "Invalid CompleteMultipartUpload XML: unexpected entity outside root",
-                    ));
-                } else if in_etag && root_depth == 2 {
-                    append_xml_general_ref(&mut etag, &r);
-                }
-            }
-            Ok(Event::End(_)) => {
-                if root_depth == 1 {
-                    root_depth = 0;
-                    root_closed = true;
-                    in_etag = false;
-                } else if root_depth == 2 {
-                    root_depth = 1;
-                    in_etag = false;
-                } else {
-                    root_depth = root_depth.saturating_sub(1);
-                }
-            }
-            Ok(Event::Eof) => break,
-            Err(e) => {
-                return Err(S3nomiError::internal(format!(
-                    "Invalid CompleteMultipartUpload XML: {e}"
-                )))
-            }
-            _ => {}
         }
     }
 
-    if !root_seen || !root_closed || root_depth != 0 {
-        return Err(S3nomiError::internal(
-            "Invalid CompleteMultipartUpload XML: missing or unclosed <CompleteMultipartUploadResult>",
-        ));
-    }
-    Ok(normalize_etag(&etag))
+    let mut visitor = CompleteMpuVisitor {
+        raw_xml: clean_xml,
+        etag: String::new(),
+    };
+    walk_root_scoped_xml(
+        clean_xml,
+        "CompleteMultipartUpload",
+        "CompleteMultipartUploadResult",
+        true,
+        &mut visitor,
+    )?;
+    Ok(normalize_etag(&visitor.etag))
 }
