@@ -362,7 +362,7 @@ fn wire__crate__api__payload__S3NomiPayload_decrypt_chacha20_impl(
             let api_key = <[u8; 32]>::sse_decode(&mut deserializer);
             let api_nonce = <[u8; 12]>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, String>((move || {
+            transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                 let mut api_that_guard = None;
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -416,7 +416,7 @@ fn wire__crate__api__payload__S3NomiPayload_decrypt_envelope_impl(
             let api_tenant_id = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_that_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -468,7 +468,7 @@ fn wire__crate__api__payload__S3NomiPayload_decrypt_envelope_with_key_impl(
             >>::sse_decode(&mut deserializer);
             let api_key = <[u8; 32]>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, String>((move || {
+            transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                 let mut api_that_guard = None;
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -522,7 +522,7 @@ fn wire__crate__api__payload__S3NomiPayload_decrypt_with_passphrase_impl(
             let api_nonce = <[u8; 12]>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_that_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -575,7 +575,7 @@ fn wire__crate__api__payload__S3NomiPayload_derive_key_from_passphrase_impl(
             let api_tenant_id = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let output_ok = crate::api::payload::S3nomiPayload::derive_key_from_passphrase(
                         &api_passphrase,
                         &api_tenant_id,
@@ -613,7 +613,7 @@ fn wire__crate__api__payload__S3NomiPayload_encrypt_chacha20_impl(
             let api_key = <[u8; 32]>::sse_decode(&mut deserializer);
             let api_nonce = <[u8; 12]>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, String>((move || {
+            transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                 let mut api_that_guard = None;
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -667,7 +667,7 @@ fn wire__crate__api__payload__S3NomiPayload_encrypt_envelope_impl(
             let api_tenant_id = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_that_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -719,7 +719,7 @@ fn wire__crate__api__payload__S3NomiPayload_encrypt_envelope_with_key_impl(
             >>::sse_decode(&mut deserializer);
             let api_key = <[u8; 32]>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, String>((move || {
+            transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                 let mut api_that_guard = None;
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -772,7 +772,7 @@ fn wire__crate__api__payload__S3NomiPayload_encrypt_with_passphrase_impl(
             let api_tenant_id = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_that_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -821,7 +821,7 @@ fn wire__crate__api__payload__S3NomiPayload_from_bytes_checked_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_data = <Vec<u8>>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, String>((move || {
+            transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                 let output_ok = crate::api::payload::S3nomiPayload::from_bytes_checked(api_data)?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -851,7 +851,7 @@ fn wire__crate__api__payload__S3NomiPayload_from_file_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_file_path = <String>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, String>((move || {
+            transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                 let output_ok = crate::api::payload::S3nomiPayload::from_file(&api_file_path)?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -880,7 +880,7 @@ fn wire__crate__api__payload__S3NomiPayload_generate_nonce_impl(
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             deserializer.end();
-            transform_result_sse::<_, String>((move || {
+            transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                 let output_ok = crate::api::payload::S3nomiPayload::generate_nonce()?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -1144,7 +1144,7 @@ fn wire__crate__api__payload__S3NomiPayload_random_bytes_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_len = <usize>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, String>((move || {
+            transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                 let output_ok = crate::api::payload::S3nomiPayload::random_bytes(api_len)?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -1178,7 +1178,7 @@ fn wire__crate__api__payload__S3NomiPayload_slice_chunk_impl(
             let api_offset = <usize>::sse_decode(&mut deserializer);
             let api_length = <usize>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, String>((move || {
+            transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                 let mut api_that_guard = None;
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -1233,7 +1233,7 @@ fn wire__crate__api__client__session__S3NomiSession_abort_streaming_upload_impl(
             >>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_that_guard = None;
                     let mut api_upload_guard = None;
                     let decode_indices_ =
@@ -1347,7 +1347,7 @@ fn wire__crate__api__client__session__S3NomiSession_add_bucket_impl(
             let api_name = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_that_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -1721,7 +1721,7 @@ fn wire__crate__api__client__session__S3NomiSession_begin_streaming_download_imp
             let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_that_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -1779,7 +1779,7 @@ fn wire__crate__api__client__session__S3NomiSession_begin_streaming_upload_impl(
             let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_that_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -1887,7 +1887,7 @@ fn wire__crate__api__client__session__S3NomiSession_create_folder_in_bucket_impl
             let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_that_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -1990,7 +1990,7 @@ fn wire__crate__api__client__session__S3NomiSession_delete_bucket_impl(
             let api_name = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_that_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -2044,7 +2044,7 @@ fn wire__crate__api__client__session__S3NomiSession_delete_folder_in_bucket_impl
             let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_that_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -2101,7 +2101,7 @@ fn wire__crate__api__client__session__S3NomiSession_delete_folder_remote_in_buck
             let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_that_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -2140,7 +2140,7 @@ fn wire__crate__api__client__session__S3NomiSession_delete_remote_objects_in_buc
             let api_that = <RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>>>::sse_decode(&mut deserializer);
 let api_keys = <Vec<String>>::sse_decode(&mut deserializer);
 let api_bucket = <Option<String>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
-                    transform_result_sse::<_, String>((move ||  {
+                    transform_result_sse::<_, crate::errors::S3nomiError>((move ||  {
                         let mut api_that_guard = None;
 let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false)]);
         for i in decode_indices_ {
@@ -2179,7 +2179,7 @@ fn wire__crate__api__client__session__S3NomiSession_derive_vault_key_impl(
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>,
             >>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, String>((move || {
+            transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                 let mut api_that_guard = None;
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -2213,7 +2213,7 @@ fn wire__crate__api__client__session__S3NomiSession_download_object_to_downloads
             let api_that = <RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>>>::sse_decode(&mut deserializer);
 let api_key = <String>::sse_decode(&mut deserializer);
 let api_bucket = <Option<String>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
-                    transform_result_sse::<_, String>((move ||  {
+                    transform_result_sse::<_, crate::errors::S3nomiError>((move ||  {
                         let mut api_that_guard = None;
 let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false)]);
         for i in decode_indices_ {
@@ -2241,7 +2241,7 @@ let api_key = <String>::sse_decode(&mut deserializer);
 let api_target_path = <String>::sse_decode(&mut deserializer);
 let api_overwrite = <bool>::sse_decode(&mut deserializer);
 let api_bucket = <Option<String>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
-                    transform_result_sse::<_, String>((move ||  {
+                    transform_result_sse::<_, crate::errors::S3nomiError>((move ||  {
                         let mut api_that_guard = None;
 let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false)]);
         for i in decode_indices_ {
@@ -2267,7 +2267,7 @@ fn wire__crate__api__client__session__S3NomiSession_download_object_to_payload_i
             let api_that = <RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>>>::sse_decode(&mut deserializer);
 let api_key = <String>::sse_decode(&mut deserializer);
 let api_bucket = <Option<String>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
-                    transform_result_sse::<_, String>((move ||  {
+                    transform_result_sse::<_, crate::errors::S3nomiError>((move ||  {
                         let mut api_that_guard = None;
 let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false)]);
         for i in decode_indices_ {
@@ -2309,7 +2309,7 @@ fn wire__crate__api__client__session__S3NomiSession_encrypt_payload_envelope_imp
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiPayload>,
             >>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, String>((move || {
+            transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                 let mut api_that_guard = None;
                 let mut api_payload_guard = None;
                 let decode_indices_ =
@@ -2419,7 +2419,7 @@ fn wire__crate__api__client__session__S3NomiSession_fetch_gateway_metadata_impl(
             >>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_that_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -3131,7 +3131,7 @@ fn wire__crate__api__client__session__S3NomiSession_import_vault_key_hex_impl(
             >>::sse_decode(&mut deserializer);
             let api_hex_key = <String>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, String>((move || {
+            transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                 let mut api_that_guard = None;
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -3183,7 +3183,7 @@ fn wire__crate__api__client__session__S3NomiSession_initialize_bucket_vault_cana
             let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_that_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -3666,7 +3666,7 @@ fn wire__crate__api__client__session__S3NomiSession_probe_bucket_vault_status_im
             >>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_that_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -3702,7 +3702,7 @@ fn wire__crate__api__client__session__S3NomiSession_read_next_streaming_download
             let mut deserializer = flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_that = <RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<S3nomiSession>>>::sse_decode(&mut deserializer);
 let api_download = <RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<StreamingDownloadSession>>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
-                    transform_result_sse::<_, String>((move ||  {
+                    transform_result_sse::<_, crate::errors::S3nomiError>((move ||  {
                         let mut api_that_guard = None;
 let mut api_download_guard = None;
 let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false), flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_download, 1, false)]);
@@ -3858,7 +3858,7 @@ fn wire__crate__api__client__session__S3NomiSession_remove_object_in_bucket_impl
             let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_that_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -4172,7 +4172,7 @@ fn wire__crate__api__client__session__S3NomiSession_set_downloads_dir_override_i
             >>::sse_decode(&mut deserializer);
             let api_path = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, String>((move || {
+            transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                 let mut api_that_guard = None;
                 let decode_indices_ =
                     flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -4681,7 +4681,7 @@ fn wire__crate__api__client__session__S3NomiSession_upload_file_from_path_in_buc
 let api_key = <String>::sse_decode(&mut deserializer);
 let api_file_path = <String>::sse_decode(&mut deserializer);
 let api_bucket = <Option<String>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
-                    transform_result_sse::<_, String>((move ||  {
+                    transform_result_sse::<_, crate::errors::S3nomiError>((move ||  {
                         let mut api_that_guard = None;
 let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false)]);
         for i in decode_indices_ {
@@ -4709,7 +4709,7 @@ let api_key = <String>::sse_decode(&mut deserializer);
 let api_file_path = <String>::sse_decode(&mut deserializer);
 let api_is_sync = <bool>::sse_decode(&mut deserializer);
 let api_bucket = <Option<String>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
-                    transform_result_sse::<_, String>((move ||  {
+                    transform_result_sse::<_, crate::errors::S3nomiError>((move ||  {
                         let mut api_that_guard = None;
 let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false)]);
         for i in decode_indices_ {
@@ -4753,7 +4753,7 @@ fn wire__crate__api__client__session__S3NomiSession_upload_object_in_bucket_impl
             let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_that_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -4812,7 +4812,7 @@ fn wire__crate__api__client__session__S3NomiSession_upload_object_mode_in_bucket
             let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_that_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -4871,7 +4871,7 @@ fn wire__crate__api__client__session__S3NomiSession_upload_object_sync_in_bucket
             let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_that_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -4931,7 +4931,7 @@ fn wire__crate__api__client__session__S3NomiSession_upload_payload_in_bucket_imp
             let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_that_guard = None;
                     let mut api_payload_guard = None;
                     let decode_indices_ =
@@ -5001,7 +5001,7 @@ fn wire__crate__api__client__session__S3NomiSession_upload_payload_mode_in_bucke
             let api_bucket = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_that_guard = None;
                     let mut api_payload_guard = None;
                     let decode_indices_ =
@@ -5070,7 +5070,7 @@ fn wire__crate__api__client__session__S3NomiSession_upload_streaming_chunk_impl(
             let api_is_final = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_that_guard = None;
                     let mut api_upload_guard = None;
                     let decode_indices_ =
@@ -5133,7 +5133,7 @@ fn wire__crate__api__client__session__S3NomiSession_verify_and_connect_impl(
             >>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_that_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -5186,7 +5186,7 @@ fn wire__crate__api__client__session__S3NomiSession_verify_bucket_vault_impl(
             let api_create_canary_if_empty = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_that_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -5240,7 +5240,7 @@ fn wire__crate__api__client__session__S3NomiSession_warm_vault_key_impl(
             >>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_that_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -5800,7 +5800,7 @@ fn wire__crate__api__client__keychain__desktop_keychain_delete_impl(
             let api_account = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let output_ok =
                         crate::api::client::keychain::desktop_keychain_delete(api_account)?;
                     std::result::Result::Ok(output_ok)
@@ -5834,7 +5834,7 @@ fn wire__crate__api__client__keychain__desktop_keychain_read_impl(
             let api_account = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let output_ok =
                         crate::api::client::keychain::desktop_keychain_read(api_account)?;
                     std::result::Result::Ok(output_ok)
@@ -5869,7 +5869,7 @@ fn wire__crate__api__client__keychain__desktop_keychain_write_impl(
             let api_secret = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let output_ok = crate::api::client::keychain::desktop_keychain_write(
                         api_account,
                         api_secret,
@@ -6835,7 +6835,7 @@ fn wire__crate__api__drm__render_drm_viewport_from_payload_impl(
             let api_is_dark = <Option<bool>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_payload_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -6887,7 +6887,7 @@ let api_font_size = <f32>::sse_decode(&mut deserializer);
 let api_preset = <Option<crate::api::client::config::AppColorPreset>>::sse_decode(&mut deserializer);
 let api_is_dark = <Option<bool>>::sse_decode(&mut deserializer);
 let api_bucket = <Option<String>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
-                    transform_result_sse::<_, String>((move ||  {
+                    transform_result_sse::<_, crate::errors::S3nomiError>((move ||  {
                         let mut api_session_guard = None;
 let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_session, 0, false)]);
         for i in decode_indices_ {
@@ -6934,7 +6934,7 @@ fn wire__crate__api__drm__render_drm_viewport_from_vault_impl(
             let api_is_dark = <Option<bool>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let output_ok = crate::api::drm::render_drm_viewport_from_vault(
                         api_file_path,
                         api_tenant_id,
@@ -7076,7 +7076,7 @@ fn wire__crate__api__client__local_server__set_platform_downloads_dir_override_i
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_path = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, String>((move || {
+            transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                 let output_ok =
                     crate::api::client::local_server::set_platform_downloads_dir_override(
                         api_path,
@@ -7110,7 +7110,7 @@ fn wire__crate__api__client__local_server__shutdown_and_cleanup_local_server_imp
             let api_port = <u16>::sse_decode(&mut deserializer);
             let api_pid = <u32>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, String>((move || {
+            transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                 let output_ok =
                     crate::api::client::local_server::shutdown_and_cleanup_local_server(
                         api_port, api_pid,
@@ -7147,7 +7147,7 @@ fn wire__crate__api__client__local_server__start_local_s3nomi_gateway_impl(
             let api_bucket = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let output_ok = crate::api::client::local_server::start_local_s3nomi_gateway(
                         api_port, api_tenant, api_bucket,
                     )?;
@@ -7180,7 +7180,7 @@ fn wire__crate__api__client__local_server__stop_local_s3nomi_gateway_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_pid = <u32>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, String>((move || {
+            transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                 let output_ok =
                     crate::api::client::local_server::stop_local_s3nomi_gateway(api_pid)?;
                 std::result::Result::Ok(output_ok)
@@ -7212,7 +7212,7 @@ fn wire__crate__api__client__local_server__stop_local_server_preserving_data_imp
             let api_port = <u16>::sse_decode(&mut deserializer);
             let api_pid = <u32>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, String>((move || {
+            transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                 let output_ok =
                     crate::api::client::local_server::stop_local_server_preserving_data(
                         api_port, api_pid,
@@ -7254,7 +7254,7 @@ fn wire__crate__api__client__transfers__stream_gateway_objects_with_prefix_impl(
             >>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
-                transform_result_sse::<_, String>((move || {
+                transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                     let mut api_source_guard = None;
                     let decode_indices_ =
                         flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
@@ -7306,7 +7306,7 @@ fn wire__crate__api__client__config__validate_bucket_name_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_name = <String>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, String>((move || {
+            transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                 let output_ok = crate::api::client::config::validate_bucket_name(&api_name)?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -7336,7 +7336,7 @@ fn wire__crate__api__client__config__validate_endpoint_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_endpoint = <String>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, String>((move || {
+            transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                 let output_ok = crate::api::client::config::validate_endpoint(&api_endpoint)?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -7366,7 +7366,7 @@ fn wire__crate__api__client__config__validate_object_key_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_key = <String>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, String>((move || {
+            transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                 let output_ok = crate::api::client::config::validate_object_key(&api_key)?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -7396,7 +7396,7 @@ fn wire__crate__api__client__config__validate_tenant_name_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_name = <String>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, String>((move || {
+            transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                 let output_ok = crate::api::client::config::validate_tenant_name(&api_name)?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -7427,7 +7427,7 @@ fn wire__crate__api__drm__verify_forensic_watermark_impl(
             let api_frame = <crate::api::drm::DrmViewportFrame>::sse_decode(&mut deserializer);
             let api_expected_tenant_id = <String>::sse_decode(&mut deserializer);
             deserializer.end();
-            transform_result_sse::<_, String>((move || {
+            transform_result_sse::<_, crate::errors::S3nomiError>((move || {
                 let output_ok =
                     crate::api::drm::verify_forensic_watermark(api_frame, api_expected_tenant_id)?;
                 std::result::Result::Ok(output_ok)
@@ -8135,6 +8135,50 @@ impl SseDecode for crate::api::client::metrics::S3FolderListing {
             current_prefix: var_currentPrefix,
             subfolders: var_subfolders,
             files: var_files,
+        };
+    }
+}
+
+impl SseDecode for crate::errors::S3nomiError {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_code = <crate::errors::S3nomiErrorCode>::sse_decode(deserializer);
+        let mut var_message = <String>::sse_decode(deserializer);
+        return crate::errors::S3nomiError {
+            code: var_code,
+            message: var_message,
+        };
+    }
+}
+
+impl SseDecode for crate::errors::S3nomiErrorCode {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::errors::S3nomiErrorCode::Cancelled,
+            1 => crate::errors::S3nomiErrorCode::RateLimited,
+            2 => crate::errors::S3nomiErrorCode::NotFound,
+            3 => crate::errors::S3nomiErrorCode::AlreadyExists,
+            4 => crate::errors::S3nomiErrorCode::ObjectTooLargeForBuffer,
+            5 => crate::errors::S3nomiErrorCode::StreamInterrupted,
+            6 => crate::errors::S3nomiErrorCode::AeadDecryptionFailed,
+            7 => crate::errors::S3nomiErrorCode::VaultPassphraseMismatch,
+            8 => crate::errors::S3nomiErrorCode::VaultTenantMismatch,
+            9 => crate::errors::S3nomiErrorCode::TenantIdMismatch,
+            10 => crate::errors::S3nomiErrorCode::TenantIdCaseMismatch,
+            11 => crate::errors::S3nomiErrorCode::InsecureEndpoint,
+            12 => crate::errors::S3nomiErrorCode::InvalidEndpoint,
+            13 => crate::errors::S3nomiErrorCode::InvalidBucketName,
+            14 => crate::errors::S3nomiErrorCode::InvalidObjectKey,
+            15 => crate::errors::S3nomiErrorCode::InvalidTenantName,
+            16 => crate::errors::S3nomiErrorCode::MissingVaultKey,
+            17 => crate::errors::S3nomiErrorCode::AuthFailed,
+            18 => crate::errors::S3nomiErrorCode::CorsHeaderMissing,
+            19 => crate::errors::S3nomiErrorCode::FilesystemSecurity,
+            20 => crate::errors::S3nomiErrorCode::LocalDaemon,
+            21 => crate::errors::S3nomiErrorCode::Internal,
+            _ => unreachable!("Invalid variant for S3nomiErrorCode: {}", inner),
         };
     }
 }
@@ -9427,6 +9471,63 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::client::metrics::S3FolderList
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::errors::S3nomiError {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.code.into_into_dart().into_dart(),
+            self.message.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::errors::S3nomiError {}
+impl flutter_rust_bridge::IntoIntoDart<crate::errors::S3nomiError> for crate::errors::S3nomiError {
+    fn into_into_dart(self) -> crate::errors::S3nomiError {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::errors::S3nomiErrorCode {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Cancelled => 0.into_dart(),
+            Self::RateLimited => 1.into_dart(),
+            Self::NotFound => 2.into_dart(),
+            Self::AlreadyExists => 3.into_dart(),
+            Self::ObjectTooLargeForBuffer => 4.into_dart(),
+            Self::StreamInterrupted => 5.into_dart(),
+            Self::AeadDecryptionFailed => 6.into_dart(),
+            Self::VaultPassphraseMismatch => 7.into_dart(),
+            Self::VaultTenantMismatch => 8.into_dart(),
+            Self::TenantIdMismatch => 9.into_dart(),
+            Self::TenantIdCaseMismatch => 10.into_dart(),
+            Self::InsecureEndpoint => 11.into_dart(),
+            Self::InvalidEndpoint => 12.into_dart(),
+            Self::InvalidBucketName => 13.into_dart(),
+            Self::InvalidObjectKey => 14.into_dart(),
+            Self::InvalidTenantName => 15.into_dart(),
+            Self::MissingVaultKey => 16.into_dart(),
+            Self::AuthFailed => 17.into_dart(),
+            Self::CorsHeaderMissing => 18.into_dart(),
+            Self::FilesystemSecurity => 19.into_dart(),
+            Self::LocalDaemon => 20.into_dart(),
+            Self::Internal => 21.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::errors::S3nomiErrorCode
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::errors::S3nomiErrorCode>
+    for crate::errors::S3nomiErrorCode
+{
+    fn into_into_dart(self) -> crate::errors::S3nomiErrorCode {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::client::metrics::StorageQuotaInfo {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -10051,6 +10152,50 @@ impl SseEncode for crate::api::client::metrics::S3FolderListing {
         <String>::sse_encode(self.current_prefix, serializer);
         <Vec<String>>::sse_encode(self.subfolders, serializer);
         <Vec<crate::api::client::metrics::ObjectMetadata>>::sse_encode(self.files, serializer);
+    }
+}
+
+impl SseEncode for crate::errors::S3nomiError {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <crate::errors::S3nomiErrorCode>::sse_encode(self.code, serializer);
+        <String>::sse_encode(self.message, serializer);
+    }
+}
+
+impl SseEncode for crate::errors::S3nomiErrorCode {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::errors::S3nomiErrorCode::Cancelled => 0,
+                crate::errors::S3nomiErrorCode::RateLimited => 1,
+                crate::errors::S3nomiErrorCode::NotFound => 2,
+                crate::errors::S3nomiErrorCode::AlreadyExists => 3,
+                crate::errors::S3nomiErrorCode::ObjectTooLargeForBuffer => 4,
+                crate::errors::S3nomiErrorCode::StreamInterrupted => 5,
+                crate::errors::S3nomiErrorCode::AeadDecryptionFailed => 6,
+                crate::errors::S3nomiErrorCode::VaultPassphraseMismatch => 7,
+                crate::errors::S3nomiErrorCode::VaultTenantMismatch => 8,
+                crate::errors::S3nomiErrorCode::TenantIdMismatch => 9,
+                crate::errors::S3nomiErrorCode::TenantIdCaseMismatch => 10,
+                crate::errors::S3nomiErrorCode::InsecureEndpoint => 11,
+                crate::errors::S3nomiErrorCode::InvalidEndpoint => 12,
+                crate::errors::S3nomiErrorCode::InvalidBucketName => 13,
+                crate::errors::S3nomiErrorCode::InvalidObjectKey => 14,
+                crate::errors::S3nomiErrorCode::InvalidTenantName => 15,
+                crate::errors::S3nomiErrorCode::MissingVaultKey => 16,
+                crate::errors::S3nomiErrorCode::AuthFailed => 17,
+                crate::errors::S3nomiErrorCode::CorsHeaderMissing => 18,
+                crate::errors::S3nomiErrorCode::FilesystemSecurity => 19,
+                crate::errors::S3nomiErrorCode::LocalDaemon => 20,
+                crate::errors::S3nomiErrorCode::Internal => 21,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
     }
 }
 

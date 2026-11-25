@@ -1,6 +1,5 @@
 #![allow(unused_imports)]
-use std::cmp::Ordering;
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use super::*;
 use crate::s3_client::S3HttpClient;
 use crate::s3_utils::{
     committed_or_spooled_datamap, is_committed_datamap as s3_is_committed_datamap,
@@ -15,7 +14,8 @@ use crate::s3_utils::{
     escape_shell_double_quoted, unescape_shell_double_quoted,
     validate_tenant_name as s3_validate_tenant_name,
 };
-use super::*;
+use std::cmp::Ordering;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// Result of the network phase of a gateway sync, applied to the session afterwards.
 #[derive(Debug, Clone, Default)]
@@ -133,14 +133,17 @@ impl Drop for S3nomiSession {
 
 impl ZeroizeOnDrop for S3nomiSession {}
 
-
 impl S3nomiSessionInner {
     pub(super) fn compute_key_commitment(derived_key: &[u8; 32]) -> [u8; 32] {
         *blake3::hash(derived_key).as_bytes()
     }
 
     pub(super) fn normalized_endpoint_key(&self) -> String {
-        self.config.endpoint.trim().trim_end_matches('/').to_string()
+        self.config
+            .endpoint
+            .trim()
+            .trim_end_matches('/')
+            .to_string()
     }
 
     pub(super) fn spawned_server_matches_endpoint(&self, endpoint: &str) -> bool {
@@ -239,7 +242,7 @@ impl S3nomiSessionInner {
     pub(super) fn resolve_and_verify_gateway_tenant(
         configured_tenant: &str,
         gateway_tenant: Option<&str>,
-    ) -> Result<String, String> {
+    ) -> Result<String, S3nomiError> {
         let user_tid = configured_tenant.trim();
         if !user_tid.is_empty() {
             validate_tenant_name(user_tid)?;
@@ -249,12 +252,18 @@ impl S3nomiSessionInner {
                 return Ok(srv_tid.to_string());
             }
             if user_tid.eq_ignore_ascii_case(srv_tid) {
-                return Err(format!(
-                    "Tenant ID capitalization mismatch: entered '{user_tid}', but these S3 credentials belong to gateway tenant '{srv_tid}'. Enter '{srv_tid}' with exact capitalization or leave Tenant ID blank to auto-detect."
+                return Err(S3nomiError::new(
+                    S3nomiErrorCode::TenantIdCaseMismatch,
+                    format!(
+                        "Tenant ID capitalization mismatch: entered '{user_tid}', but these S3 credentials belong to gateway tenant '{srv_tid}'. Enter '{srv_tid}' with exact capitalization or leave Tenant ID blank to auto-detect."
+                    ),
                 ));
             }
-            return Err(format!(
-                "Tenant ID mismatch: entered '{user_tid}', but these S3 credentials belong to gateway tenant '{srv_tid}'. Enter '{srv_tid}' or leave Tenant ID blank to auto-detect."
+            return Err(S3nomiError::new(
+                S3nomiErrorCode::TenantIdMismatch,
+                format!(
+                    "Tenant ID mismatch: entered '{user_tid}', but these S3 credentials belong to gateway tenant '{srv_tid}'. Enter '{srv_tid}' or leave Tenant ID blank to auto-detect."
+                ),
             ));
         }
         Ok(user_tid.to_string())
@@ -505,7 +514,8 @@ impl S3nomiSessionInner {
                 self.pending_pre_metrics_bytes.clear();
             } else {
                 self.overwritten_datamaps.retain(|(b, _), _| !b.is_empty());
-                self.unverified_listed_pending.retain(|(b, _)| !b.is_empty());
+                self.unverified_listed_pending
+                    .retain(|(b, _)| !b.is_empty());
                 self.unverified_pre_metrics_bytes
                     .retain(|(b, _), _| !b.is_empty());
                 self.pending_pre_metrics_bytes
@@ -570,23 +580,28 @@ impl S3nomiSessionInner {
     pub(super) fn clone_http_client(&self) -> S3HttpClient {
         let mut client = self.http_client.clone();
         if !self.is_worker_session && !self.explicitly_cancelled && client.is_cancelled() {
-            client.cancel_flag =
-                crate::s3_client::current_endpoint_cancel_flag(&client.endpoint);
+            client.cancel_flag = crate::s3_client::current_endpoint_cancel_flag(&client.endpoint);
         }
         client
     }
 
-    pub(super) fn require_http_client(&self) -> Result<S3HttpClient, String> {
+    pub(super) fn require_http_client(&self) -> Result<S3HttpClient, S3nomiError> {
         if !self.http_client.is_configured() {
-            return Err("Not connected to an S3nomi gateway".to_string());
+            if self.config.endpoint.trim().is_empty() {
+                return Err(S3nomiError::invalid_endpoint(
+                    "Not connected to an S3nomi gateway",
+                ));
+            }
+            return Err(S3nomiError::auth_failed(
+                "Not connected to an S3nomi gateway",
+            ));
         }
         if !is_endpoint_secure(&self.config.endpoint) {
-            return Err(INSECURE_ENDPOINT_ERROR.to_string());
+            return Err(S3nomiError::insecure_endpoint(INSECURE_ENDPOINT_ERROR));
         }
         Ok(self.clone_http_client())
     }
 }
-
 
 impl S3nomiSession {
     #[flutter_rust_bridge::frb(ignore)]
@@ -671,7 +686,7 @@ impl S3nomiSession {
     /// Sets (or clears when `path` is `None`) a session-scoped writable Downloads directory override,
     /// checked before the process-global `get_platform_downloads_dir()` fallback.
     #[flutter_rust_bridge::frb(sync)]
-    pub fn set_downloads_dir_override(&self, path: Option<String>) -> Result<(), String> {
+    pub fn set_downloads_dir_override(&self, path: Option<String>) -> Result<(), S3nomiError> {
         let validated = match path {
             Some(raw) => Some(validate_downloads_dir_path(&raw)?),
             None => None,
@@ -770,17 +785,22 @@ impl S3nomiSession {
     /// Imports a 64-character hex-encoded 256-bit vault key from the OS Keychain, zeroizing
     /// the hex string buffer immediately and rejecting malformed or all-zero keys.
     #[flutter_rust_bridge::frb(sync)]
-    pub fn import_vault_key_hex(&self, mut hex_key: String) -> Result<(), String> {
+    pub fn import_vault_key_hex(&self, mut hex_key: String) -> Result<(), S3nomiError> {
         let trimmed = Zeroizing::new(hex_key.trim().to_string());
         hex_key.zeroize();
         if trimmed.len() != 64 {
-            return Err("Vault key hex must be exactly 64 hex characters (32 bytes)".to_string());
+            return Err(S3nomiError::missing_vault_key(
+                "Vault key hex must be exactly 64 hex characters (32 bytes)",
+            ));
         }
         let mut decoded = Zeroizing::new([0u8; 32]);
-        hex::decode_to_slice(trimmed.as_bytes(), &mut *decoded)
-            .map_err(|_| "Vault key hex contains invalid hexadecimal characters".to_string())?;
+        hex::decode_to_slice(trimmed.as_bytes(), &mut *decoded).map_err(|_| {
+            S3nomiError::missing_vault_key("Vault key hex contains invalid hexadecimal characters")
+        })?;
         if decoded.iter().all(|&b| b == 0) {
-            return Err("All-zero vault key is rejected".to_string());
+            return Err(S3nomiError::missing_vault_key(
+                "All-zero vault key is rejected",
+            ));
         }
         self.set_derived_key(*decoded);
         Ok(())
@@ -839,11 +859,8 @@ impl S3nomiSession {
             srv.secret_key.clear();
         }
         inner.http_client.zeroize();
-        inner.http_client = S3HttpClient::new(
-            inner.config.endpoint.clone(),
-            String::new(),
-            String::new(),
-        );
+        inner.http_client =
+            S3HttpClient::new(inner.config.endpoint.clone(), String::new(), String::new());
         inner.buckets.clear();
         inner.deleted_buckets.clear();
         inner.current_bucket.clear();
@@ -930,13 +947,13 @@ impl S3nomiSession {
 
     /// Asynchronously derives and caches the 256-bit Argon2id vault master key on FRB's
     /// background worker pool / Web Worker so the UI thread never blocks on 64 MiB Argon2id.
-    pub fn warm_vault_key(&self) -> Result<[u8; 32], String> {
+    pub fn warm_vault_key(&self) -> Result<[u8; 32], S3nomiError> {
         self.derive_vault_key()
     }
 
     /// Returns the session's 256-bit vault encryption key derived once in Rust and cached.
     #[flutter_rust_bridge::frb(sync)]
-    pub fn derive_vault_key(&self) -> Result<[u8; 32], String> {
+    pub fn derive_vault_key(&self) -> Result<[u8; 32], S3nomiError> {
         let (passphrase, tenant) = {
             let inner = self.read_inner();
             if let Some(key) = inner
@@ -947,16 +964,14 @@ impl S3nomiSession {
                 return Ok(**key);
             }
             if inner.config.passphrase.trim().is_empty() {
-                return Err(
-                    "Vault passphrase is required for zero-knowledge encryption/decryption"
-                        .to_string(),
-                );
+                return Err(S3nomiError::missing_vault_key(
+                    "Vault passphrase is required for zero-knowledge encryption/decryption",
+                ));
             }
             if inner.config.tenant.trim().is_empty() {
-                return Err(
-                    "Tenant ID is required for domain-separated Argon2id key derivation"
-                        .to_string(),
-                );
+                return Err(S3nomiError::invalid_tenant_name(
+                    "Tenant ID is required for domain-separated Argon2id key derivation",
+                ));
             }
             (
                 Zeroizing::new(inner.config.passphrase.clone()),
@@ -985,13 +1000,13 @@ impl S3nomiSession {
         {
             inner.derived_key = Some(derived.clone());
         } else if inner.config.passphrase.trim().is_empty() {
-            return Err(
-                "Vault passphrase is required for zero-knowledge encryption/decryption".to_string(),
-            );
+            return Err(S3nomiError::missing_vault_key(
+                "Vault passphrase is required for zero-knowledge encryption/decryption",
+            ));
         } else if inner.config.tenant.trim().is_empty() {
-            return Err(
-                "Tenant ID is required for domain-separated Argon2id key derivation".to_string(),
-            );
+            return Err(S3nomiError::invalid_tenant_name(
+                "Tenant ID is required for domain-separated Argon2id key derivation",
+            ));
         }
         Ok(*derived)
     }
@@ -1002,7 +1017,7 @@ impl S3nomiSession {
     pub fn encrypt_payload_envelope(
         &self,
         payload: &mut crate::api::payload::S3nomiPayload,
-    ) -> Result<(), String> {
+    ) -> Result<(), S3nomiError> {
         let key = Zeroizing::new(self.derive_vault_key()?);
         payload.encrypt_envelope_with_key(*key)
     }
@@ -1022,7 +1037,10 @@ impl S3nomiSession {
 
     #[flutter_rust_bridge::frb(sync)]
     pub fn get_metrics_token(&self) -> Option<String> {
-        self.read_inner().metrics_token.as_ref().map(|t| (**t).clone())
+        self.read_inner()
+            .metrics_token
+            .as_ref()
+            .map(|t| (**t).clone())
     }
 
     /// Returns whether per-bucket vault canary verification is active on this session (`29.5`, `29.34`).
@@ -1039,7 +1057,7 @@ impl S3nomiSession {
         effective_tenant: &str,
         derived_key: [u8; 32],
         create_canary_if_empty: bool,
-    ) -> Result<BucketVaultStatus, String> {
+    ) -> Result<BucketVaultStatus, S3nomiError> {
         use crate::api::payload::{
             S3nomiPayload, ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, ENVELOPE_OVERHEAD_LEN,
             STREAM_FRAME_WIRE_LEN,
@@ -1111,7 +1129,8 @@ impl S3nomiSession {
                     && o.size_bytes >= (ENVELOPE_OVERHEAD_LEN as u64)
             }) {
                 let chunk0_end = ((ENVELOPE_HEADER_LEN + STREAM_FRAME_WIRE_LEN) as u64) - 1;
-                match http_client.get_object_range(&clean_bucket, &sample.key, 0, chunk0_end, None) {
+                match http_client.get_object_range(&clean_bucket, &sample.key, 0, chunk0_end, None)
+                {
                     Ok(range)
                         if range.bytes.len() >= ENVELOPE_OVERHEAD_LEN
                             && range.bytes[..4] == ENVELOPE_MAGIC_V3 =>
@@ -1128,10 +1147,10 @@ impl S3nomiSession {
                             if inner.current_bucket == clean_bucket {
                                 inner.gateway_session_active = false;
                             }
-                            return Err(format!(
+                            return Err(S3nomiError::vault_passphrase_mismatch(format!(
                                 "Vault passphrase mismatch for bucket '{clean_bucket}': failed to decrypt existing encrypted object '{}'. Enter the passphrase used when this vault was created.",
                                 sample.key
-                            ));
+                            )));
                         }
                         if create_canary_if_empty {
                             let canary_wire = S3nomiPayload::build_vault_canary_v3(
@@ -1154,10 +1173,7 @@ impl S3nomiSession {
                         return Ok(BucketVaultStatus::VerifiedExistingVault);
                     }
                     Ok(_) => {}
-                    Err(e)
-                        if e.contains("404")
-                            || e.contains("NoSuchKey")
-                            || e.contains("NoSuchBucket") => {}
+                    Err(e) if e.code == S3nomiErrorCode::NotFound => {}
                     Err(e) => return Err(e),
                 }
             }
@@ -1165,11 +1181,8 @@ impl S3nomiSession {
 
         // 3. Bucket is empty / uninitialized: write `.s3nomi-vault-canary.v3` when requested.
         if create_canary_if_empty {
-            let canary_wire = S3nomiPayload::build_vault_canary_v3(
-                *key_guard,
-                &clean_bucket,
-                effective_tenant,
-            )?;
+            let canary_wire =
+                S3nomiPayload::build_vault_canary_v3(*key_guard, &clean_bucket, effective_tenant)?;
             let _ = http_client.put_object_advanced(
                 &clean_bucket,
                 VAULT_CANARY_OBJECT_KEY,
@@ -1192,7 +1205,7 @@ impl S3nomiSession {
     /// derives the Argon2id master key, and probes whether the target bucket already contains a
     /// verified vault canary / encrypted object (`VerifiedExistingVault`) or is a brand-new vault
     /// requiring double-entry passphrase confirmation (`UninitializedEmptyVault`).
-    pub fn probe_bucket_vault_status(&self) -> Result<BucketVaultStatus, String> {
+    pub fn probe_bucket_vault_status(&self) -> Result<BucketVaultStatus, S3nomiError> {
         let res = self.probe_bucket_vault_status_impl();
         if res.is_err() {
             self.write_inner().gateway_session_active = false;
@@ -1200,7 +1213,7 @@ impl S3nomiSession {
         res
     }
 
-    fn probe_bucket_vault_status_impl(&self) -> Result<BucketVaultStatus, String> {
+    fn probe_bucket_vault_status_impl(&self) -> Result<BucketVaultStatus, S3nomiError> {
         let (endpoint, bucket, tenant, http_client, has_vault_key) = {
             let inner = self.read_inner();
             (
@@ -1220,15 +1233,14 @@ impl S3nomiSession {
             validate_bucket_name(&bucket)?;
         }
         if !http_client.is_configured() {
-            return Err(
-                "AWS Access Key ID and Secret Access Key are required to authenticate with S3nomi"
-                    .to_string(),
-            );
+            return Err(S3nomiError::auth_failed(
+                "AWS Access Key ID and Secret Access Key are required to authenticate with S3nomi",
+            ));
         }
         if !has_vault_key {
-            return Err(
-                "Vault passphrase is required for zero-knowledge encryption/decryption".to_string(),
-            );
+            return Err(S3nomiError::missing_vault_key(
+                "Vault passphrase is required for zero-knowledge encryption/decryption",
+            ));
         }
 
         let (remote_buckets, quota_hdrs) = http_client.list_buckets_with_quota()?;
@@ -1272,15 +1284,14 @@ impl S3nomiSession {
         &self,
         bucket: Option<String>,
         create_canary_if_empty: bool,
-    ) -> Result<BucketVaultStatus, String> {
+    ) -> Result<BucketVaultStatus, S3nomiError> {
         let (http_client, target_bucket, effective_tenant) = {
             let mut inner = self.write_inner();
             inner.vault_canary_guard_enabled = true;
             if inner.http_client.is_configured() && !inner.has_vault_key_configured() {
-                return Err(
-                    "Vault passphrase is required for zero-knowledge encryption/decryption"
-                        .to_string(),
-                );
+                return Err(S3nomiError::missing_vault_key(
+                    "Vault passphrase is required for zero-knowledge encryption/decryption",
+                ));
             }
             let http_client = inner.require_http_client()?;
             let target_bucket = inner.resolve_target_bucket(bucket);
@@ -1302,7 +1313,10 @@ impl S3nomiSession {
 
     /// Explicitly writes and binds the per-bucket `.s3nomi-vault-canary.v3` sentinel on initial vault
     /// creation after the user confirms their new Master Passphrase (`29.5`).
-    pub fn initialize_bucket_vault_canary(&self, bucket: Option<String>) -> Result<bool, String> {
+    pub fn initialize_bucket_vault_canary(
+        &self,
+        bucket: Option<String>,
+    ) -> Result<bool, S3nomiError> {
         let target_bucket = self.read_inner().resolve_target_bucket(bucket);
         if target_bucket.trim().is_empty() {
             return Ok(false);
@@ -1318,7 +1332,7 @@ impl S3nomiSession {
     /// the per-bucket `.s3nomi-vault-canary.v3` key sentinel (`29.5`), and fetches `/metrics`
     /// (with an optional Bearer token) to populate spool and tenant quota telemetry
     /// without failing the S3 connection if `/metrics` returns `401` or `403`.
-    pub fn verify_and_connect(&self) -> Result<ConnectionStatus, String> {
+    pub fn verify_and_connect(&self) -> Result<ConnectionStatus, S3nomiError> {
         let result = self.verify_and_connect_impl();
         let mut inner = self.write_inner();
         inner.gateway_session_active = result.is_ok()
@@ -1328,7 +1342,7 @@ impl S3nomiSession {
         result
     }
 
-    fn verify_and_connect_impl(&self) -> Result<ConnectionStatus, String> {
+    fn verify_and_connect_impl(&self) -> Result<ConnectionStatus, S3nomiError> {
         let (endpoint, bucket, tenant, http_client, token, has_vault_key) = {
             let inner = self.read_inner();
             (
@@ -1350,16 +1364,15 @@ impl S3nomiSession {
         }
 
         if !http_client.is_configured() {
-            return Err(
-                "AWS Access Key ID and Secret Access Key are required to authenticate with S3nomi"
-                    .to_string(),
-            );
+            return Err(S3nomiError::auth_failed(
+                "AWS Access Key ID and Secret Access Key are required to authenticate with S3nomi",
+            ));
         }
 
         if !has_vault_key {
-            return Err(
-                "Vault passphrase is required for zero-knowledge encryption/decryption".to_string(),
-            );
+            return Err(S3nomiError::missing_vault_key(
+                "Vault passphrase is required for zero-knowledge encryption/decryption",
+            ));
         }
 
         let (remote_buckets, quota_hdrs) = http_client.list_buckets_with_quota()?;
@@ -1427,8 +1440,7 @@ impl S3nomiSession {
 
         match http_client.fetch_metrics(token.as_deref().map(String::as_str)) {
             Ok((200, body)) => {
-                let mut parsed =
-                    parse_metrics_response_for_tenant(200, &body, &effective_tenant);
+                let mut parsed = parse_metrics_response_for_tenant(200, &body, &effective_tenant);
                 if parsed.tenant_used_bytes.is_none() {
                     parsed.tenant_used_bytes = quota_hdrs.used_bytes;
                 }
@@ -1549,7 +1561,6 @@ impl S3nomiSession {
             false
         }
     }
-
 
     #[flutter_rust_bridge::frb(sync)]
     pub fn get_theme_mode(&self) -> AppThemeMode {
@@ -1724,7 +1735,7 @@ impl S3nomiSession {
         self.read_inner().current_bucket.clone()
     }
 
-    pub fn add_bucket(&self, name: String) -> Result<bool, String> {
+    pub fn add_bucket(&self, name: String) -> Result<bool, S3nomiError> {
         let trimmed = name.trim().to_string();
         validate_bucket_name(&trimmed)?;
         let mut inner = self.write_inner();
@@ -1752,7 +1763,7 @@ impl S3nomiSession {
         }
     }
 
-    pub fn delete_bucket(&self, name: String) -> Result<bool, String> {
+    pub fn delete_bucket(&self, name: String) -> Result<bool, S3nomiError> {
         let trimmed = name.trim();
         let (http_client, local_keys) = {
             let inner = self.read_inner();
@@ -1794,7 +1805,9 @@ impl S3nomiSession {
             inner.buckets.remove(pos);
             inner.bucket_objects.remove(trimmed);
             inner.overwritten_datamaps.retain(|(b, _), _| b != trimmed);
-            inner.unverified_listed_pending.retain(|(b, _)| b != trimmed);
+            inner
+                .unverified_listed_pending
+                .retain(|(b, _)| b != trimmed);
             inner
                 .unverified_pre_metrics_bytes
                 .retain(|(b, _), _| b != trimmed);
@@ -1819,7 +1832,6 @@ impl S3nomiSession {
             Ok(false)
         }
     }
-
 
     #[flutter_rust_bridge::frb(ignore, name = "_rust_list_objects")]
     pub fn list_objects(&self) -> Vec<ObjectMetadata> {
@@ -1857,11 +1869,7 @@ impl S3nomiSession {
     }
 
     #[flutter_rust_bridge::frb(sync, name = "add_objects_batch")]
-    pub fn add_objects_batch_in_bucket(
-        &self,
-        items: Vec<ObjectMetadata>,
-        bucket: Option<String>,
-    ) {
+    pub fn add_objects_batch_in_bucket(&self, items: Vec<ObjectMetadata>, bucket: Option<String>) {
         let normalized_items: Vec<ObjectMetadata> = items
             .into_iter()
             .filter_map(|mut item| {
@@ -1962,7 +1970,7 @@ impl S3nomiSession {
     }
 
     #[flutter_rust_bridge::frb(ignore, name = "_rust_remove_object")]
-    pub fn remove_object(&self, key: String) -> Result<bool, String> {
+    pub fn remove_object(&self, key: String) -> Result<bool, S3nomiError> {
         self.remove_object_in_bucket(key, None)
     }
 
@@ -1971,12 +1979,12 @@ impl S3nomiSession {
         &self,
         key: String,
         bucket: Option<String>,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, S3nomiError> {
         let clean_key = normalize_object_key(&key).to_string();
         if is_vault_canary_key(&clean_key) {
-            return Err(format!(
+            return Err(S3nomiError::invalid_object_key(format!(
                 "Object key '{VAULT_CANARY_OBJECT_KEY}' is reserved for S3nomi vault key verification"
-            ));
+            )));
         }
         let (http_client, target_bucket) = {
             let inner = self.read_inner();
@@ -1997,7 +2005,10 @@ impl S3nomiSession {
             .objects_in_bucket(&target_bucket)
             .is_some_and(|objs| objs.iter().any(|o| o.key == clean_key))
         {
-            inner.promote_unverified_pending_keys(&target_bucket, std::iter::once(clean_key.as_str()));
+            inner.promote_unverified_pending_keys(
+                &target_bucket,
+                std::iter::once(clean_key.as_str()),
+            );
         }
         let before_local = inner.local_multi_bucket_used_bytes();
         let before_pending = inner.local_counted_pending_uploads();
@@ -2059,7 +2070,7 @@ impl S3nomiSession {
     }
 
     #[flutter_rust_bridge::frb(ignore)]
-    pub fn remove_object_by_key(&self, key: String) -> Result<bool, String> {
+    pub fn remove_object_by_key(&self, key: String) -> Result<bool, S3nomiError> {
         self.remove_object(key)
     }
 
@@ -2067,7 +2078,7 @@ impl S3nomiSession {
     /// `apply_gateway_snapshot`, and paged object streaming via `for_each_gateway_object_page`
     /// without buffering the entire bucket catalog into a single `Vec`.
     #[flutter_rust_bridge::frb(ignore)]
-    pub fn sync_from_gateway(&self) -> Result<usize, String> {
+    pub fn sync_from_gateway(&self) -> Result<usize, S3nomiError> {
         let meta = self.fetch_gateway_metadata()?;
         self.apply_gateway_snapshot(meta);
         if !self.current_bucket().trim().is_empty() {
@@ -2111,8 +2122,7 @@ impl S3nomiSession {
                     inner.server_quota_synced = true;
                 }
             }
-            if snapshot.tenant_used_bytes.is_some()
-                || snapshot.tenant_monthly_used_bytes.is_some()
+            if snapshot.tenant_used_bytes.is_some() || snapshot.tenant_monthly_used_bytes.is_some()
             {
                 if snapshot.objects_listed {
                     inner.mark_existing_objects_pre_metrics();
@@ -2192,7 +2202,9 @@ impl S3nomiSession {
                         }
                     }
                 }
-                inner.objects.retain(|o| remote_keys.contains(o.key.as_str()));
+                inner
+                    .objects
+                    .retain(|o| remote_keys.contains(o.key.as_str()));
                 inner
                     .overwritten_datamaps
                     .retain(|(b, k), _| b != &active_bucket || remote_keys.contains(k.as_str()));
@@ -2328,7 +2340,7 @@ impl S3nomiSession {
     /// Network phase for gateway metadata (`list_buckets` and `/metrics` only).
     /// Pair with `stream_gateway_objects` for paginated object listing and
     /// `fetch_pending_datamaps` for datamap resolution.
-    pub fn fetch_gateway_metadata(&self) -> Result<GatewaySnapshot, String> {
+    pub fn fetch_gateway_metadata(&self) -> Result<GatewaySnapshot, S3nomiError> {
         let (http_client, token, tenant) = {
             let inner = self.read_inner();
             (
@@ -2438,10 +2450,7 @@ impl S3nomiSession {
                     .is_some();
                 let prev_size_bytes = inner.objects[i].size_bytes;
                 let prev_committed = if Self::is_committed_datamap(&inner.objects[i].data_map) {
-                    Some((
-                        prev_size_bytes,
-                        inner.objects[i].data_map.clone(),
-                    ))
+                    Some((prev_size_bytes, inner.objects[i].data_map.clone()))
                 } else {
                     None
                 };
@@ -2661,5 +2670,4 @@ impl S3nomiSession {
             files,
         }
     }
-
 }

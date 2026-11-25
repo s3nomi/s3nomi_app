@@ -10,7 +10,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
     final initialBucketGen = _bucketSwitchGeneration;
     final alreadyExistsInBucket = widget.session
         .listObjects(bucket: initialBucket)
-        .any((o) => o.key == cleanNormalized || o.key.startsWith(cleanNormalized));
+        .any(
+          (o) => o.key == cleanNormalized || o.key.startsWith(cleanNormalized),
+        );
 
     if (_subfolders.contains(cleanPath) ||
         alreadyExistsInBucket ||
@@ -88,13 +90,17 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           context,
           meta.dataMap == 'spooled'
               ? l10n.folderSpooledAnnouncement(cleanPath)
-              : l10n.folderCreatedWithDatamapAnnouncement(cleanPath, meta.dataMap),
+              : l10n.folderCreatedWithDatamapAnnouncement(
+                  cleanPath,
+                  meta.dataMap,
+                ),
         );
       }
     } catch (e) {
       _uploadingFolders.remove(item);
       if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
         final l10n = context.l10n;
+        final cleanErr = S3nomiErrorFormatter.format(e, l10n);
         _updateExplorerState(() {});
         _refreshLocalStateFromRust();
         final messenger = ScaffoldMessenger.maybeOf(context);
@@ -102,11 +108,14 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         messenger?.showSnackBar(
           SnackBar(
             key: const Key('snackbar_folder_create_error'),
-            content: Text(l10n.failedToSyncFolderMessage('$e')),
+            content: Text(l10n.failedToSyncFolderMessage(cleanErr)),
             backgroundColor: Colors.red,
           ),
         );
-        AppAccessibility.announce(context, l10n.failedToSyncFolderMessage('$e'));
+        AppAccessibility.announce(
+          context,
+          l10n.failedToSyncFolderMessage(cleanErr),
+        );
       }
     } finally {
       _uploadingFolders.remove(item);
@@ -122,7 +131,8 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       isCupertino: _isCupertino,
       isFluent: _isFluent,
       folder: folder,
-      returnFocusNode: returnFocusNode ?? _lastTriggerFocusNode ?? _explorerFocusNode,
+      returnFocusNode:
+          returnFocusNode ?? _lastTriggerFocusNode ?? _explorerFocusNode,
     );
   }
 
@@ -135,7 +145,8 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       isCupertino: _isCupertino,
       isFluent: _isFluent,
       fileKey: fileKey,
-      returnFocusNode: returnFocusNode ?? _lastTriggerFocusNode ?? _explorerFocusNode,
+      returnFocusNode:
+          returnFocusNode ?? _lastTriggerFocusNode ?? _explorerFocusNode,
     );
   }
 
@@ -154,7 +165,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
     final initialBucketGen = _bucketSwitchGeneration;
     final allObjects = widget.session.listObjects(bucket: initialBucket);
     final keysToDelete = allObjects
-        .where((o) => o.key.startsWith(normalizedPrefix) || o.key == normalizedPrefix)
+        .where(
+          (o) =>
+              o.key.startsWith(normalizedPrefix) || o.key == normalizedPrefix,
+        )
         .map((o) => o.key)
         .toList();
 
@@ -191,7 +205,11 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         try {
           await _syncRemotePrefixIntoSession(normalizedPrefix, initialBucket);
         } catch (_) {}
-        if (!mounted || isDeleteCancelled || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
+        if (!mounted ||
+            isDeleteCancelled ||
+            !_isSameBucketSession(initialBucket, initialBucketGen)) {
+          return;
+        }
         final knownKeys = keysToDelete.toSet();
         for (final obj in widget.session.listObjects(bucket: initialBucket)) {
           if ((obj.key.startsWith(normalizedPrefix) ||
@@ -211,7 +229,11 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           folderPrefix: normalizedPrefix,
           bucket: initialBucket,
         );
-        if (!mounted || isDeleteCancelled || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
+        if (!mounted ||
+            isDeleteCancelled ||
+            !_isSameBucketSession(initialBucket, initialBucketGen)) {
+          return;
+        }
         final removed = widget.session.removeLocalFolder(
           folderPrefix: normalizedPrefix,
           bucket: initialBucket,
@@ -226,19 +248,33 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         int lastUiUpdateMs = 0;
 
         for (int i = 0; i < keysToDelete.length; i += chunkSize) {
-          if (!mounted || isDeleteCancelled || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
-          final end = (i + chunkSize < keysToDelete.length) ? i + chunkSize : keysToDelete.length;
+          if (!mounted ||
+              isDeleteCancelled ||
+              !_isSameBucketSession(initialBucket, initialBucketGen)) {
+            return;
+          }
+          final end = (i + chunkSize < keysToDelete.length)
+              ? i + chunkSize
+              : keysToDelete.length;
           final chunk = keysToDelete.sublist(i, end);
 
           final currentKey = chunk.last;
-          final shortName = currentKey.substring(currentKey.lastIndexOf('/') + 1);
-          deleteItem.currentFileName = shortName.isNotEmpty ? shortName : currentKey;
+          final shortName = currentKey.substring(
+            currentKey.lastIndexOf('/') + 1,
+          );
+          deleteItem.currentFileName = shortName.isNotEmpty
+              ? shortName
+              : currentKey;
 
           await widget.session.deleteRemoteObjects(
             keys: chunk,
             bucket: initialBucket,
           );
-          if (!mounted || isDeleteCancelled || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
+          if (!mounted ||
+              isDeleteCancelled ||
+              !_isSameBucketSession(initialBucket, initialBucketGen)) {
+            return;
+          }
           final removed = (widget.session.removeLocalObjects(
             keys: chunk,
             bucket: initialBucket,
@@ -249,7 +285,11 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           deleteItem.progress = (end / totalCount).clamp(0.0, 1.0);
           final pct = (deleteItem.progress * 100).toInt();
           if (mounted) {
-            deleteItem.status = context.l10n.itemsDeletedProgress(end, totalCount, pct);
+            deleteItem.status = context.l10n.itemsDeletedProgress(
+              end,
+              totalCount,
+              pct,
+            );
           }
 
           final now = DateTime.now().millisecondsSinceEpoch;
@@ -262,14 +302,22 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           await Future<void>.delayed(const Duration(milliseconds: 10));
         }
 
-        if (!mounted || isDeleteCancelled || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
+        if (!mounted ||
+            isDeleteCancelled ||
+            !_isSameBucketSession(initialBucket, initialBucketGen)) {
+          return;
+        }
 
         // Clean up any remaining folder marker
         await widget.session.deleteFolderRemote(
           folderPrefix: normalizedPrefix,
           bucket: initialBucket,
         );
-        if (!mounted || isDeleteCancelled || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
+        if (!mounted ||
+            isDeleteCancelled ||
+            !_isSameBucketSession(initialBucket, initialBucketGen)) {
+          return;
+        }
         final leftover = widget.session
             .removeLocalFolder(
               folderPrefix: normalizedPrefix,
@@ -287,20 +335,30 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
 
       await Future<void>.delayed(const Duration(milliseconds: 60));
 
-      if (mounted && !isDeleteCancelled && _isSameBucketSession(initialBucket, initialBucketGen)) {
+      if (mounted &&
+          !isDeleteCancelled &&
+          _isSameBucketSession(initialBucket, initialBucketGen)) {
         final l10n = context.l10n;
         _updateExplorerState(() {
           _deletingFolders.remove(deleteItem);
           if (doesKeyFallUnderPrefix(_currentPrefix, normalizedPrefix)) {
-            final stripped = normalizedPrefix.substring(0, normalizedPrefix.length - 1);
+            final stripped = normalizedPrefix.substring(
+              0,
+              normalizedPrefix.length - 1,
+            );
             final lastSlash = stripped.lastIndexOf('/');
-            _currentPrefix = lastSlash >= 0 ? stripped.substring(0, lastSlash + 1) : '';
+            _currentPrefix = lastSlash >= 0
+                ? stripped.substring(0, lastSlash + 1)
+                : '';
           }
         });
         unawaited(_loadStateFromRust());
 
         final itemsCount = totalRemoved > 0 ? totalRemoved : totalCount;
-        AppAccessibility.announce(context, l10n.folderAndItemsDeletedAnnouncement(folderPrefix, itemsCount));
+        AppAccessibility.announce(
+          context,
+          l10n.folderAndItemsDeletedAnnouncement(folderPrefix, itemsCount),
+        );
         final messenger = ScaffoldMessenger.maybeOf(context);
         messenger?.hideCurrentSnackBar();
         messenger?.showSnackBar(
@@ -312,8 +370,11 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         );
       }
     } catch (e) {
-      if (mounted && !isDeleteCancelled && _isSameBucketSession(initialBucket, initialBucketGen)) {
+      if (mounted &&
+          !isDeleteCancelled &&
+          _isSameBucketSession(initialBucket, initialBucketGen)) {
         final l10n = context.l10n;
+        final cleanErr = S3nomiErrorFormatter.format(e, l10n);
         _updateExplorerState(() {
           _deletingFolders.remove(deleteItem);
         });
@@ -323,11 +384,14 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         messenger?.showSnackBar(
           SnackBar(
             key: const Key('snackbar_folder_delete_error'),
-            content: Text(l10n.deleteFolderFailedMessage('$e')),
+            content: Text(l10n.deleteFolderFailedMessage(cleanErr)),
             backgroundColor: Colors.red,
           ),
         );
-        AppAccessibility.announce(context, l10n.deleteFolderFailedMessage('$e'));
+        AppAccessibility.announce(
+          context,
+          l10n.deleteFolderFailedMessage(cleanErr),
+        );
       }
     } finally {
       _activeTransferCancels.remove(cancelDelete);
@@ -358,14 +422,22 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
               if (mounted) {
                 AppAccessibility.announce(
                   context,
-                  context.l10n.objectUploadedToBucketAnnouncement(newItem.key, dialogBucket),
+                  context.l10n.objectUploadedToBucketAnnouncement(
+                    newItem.key,
+                    dialogBucket,
+                  ),
                 );
               }
             } catch (e) {
               if (mounted) {
+                final l10n = context.l10n;
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
-                    content: Text(context.l10n.errorAddingObjectSnackbar('$e')),
+                    content: Text(
+                      l10n.errorAddingObjectSnackbar(
+                        S3nomiErrorFormatter.format(e, l10n),
+                      ),
+                    ),
                     backgroundColor: Colors.red,
                   ),
                 );
@@ -375,7 +447,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         ),
       ).whenComplete(() {
         if (mounted) {
-          AppAccessibility.restoreFocus(_fabUploadFocusNode, _explorerFocusNode);
+          AppAccessibility.restoreFocus(
+            _fabUploadFocusNode,
+            _explorerFocusNode,
+          );
         }
       }),
     );
@@ -449,8 +524,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       return (uploadedCount: 0, errorCount: 0);
     }
     if (!widget.session.hasVaultKey()) {
-      throw StateError(
-        'Vault passphrase is required for zero-knowledge encryption/decryption',
+      throw const S3nomiError(
+        code: S3nomiErrorCode.missingVaultKey,
+        message: 'Vault passphrase is required for zero-knowledge encryption/decryption',
       );
     }
 
@@ -476,7 +552,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
     });
     try {
       if (mounted) {
-        AppAccessibility.announce(context, context.l10n.scanningAndIndexingFolderAnnouncement(baseDirName));
+        AppAccessibility.announce(
+          context,
+          context.l10n.scanningAndIndexingFolderAnnouncement(baseDirName),
+        );
       }
       // Yield execution to allow the UI to immediately render the loading circle
       await Future<void>.delayed(const Duration(milliseconds: 60));
@@ -501,8 +580,12 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           try {
             scanResult = await compute(scanDirectoryWorker, scanArgs);
           } catch (isolateErr, st) {
-            debugPrint('Directory scan isolate error: $isolateErr\n$st; running direct scan');
-            logStderr('Directory scan isolate error: $isolateErr\n$st; running direct scan');
+            debugPrint(
+              'Directory scan isolate error: $isolateErr\n$st; running direct scan',
+            );
+            logStderr(
+              'Directory scan isolate error: $isolateErr\n$st; running direct scan',
+            );
             scanResult = scanDirectoryWorker(scanArgs);
           }
         }
@@ -547,7 +630,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         totalFiles: fileKeys.length,
         completedFiles: 0,
         progress: 0.0,
-        status: uploadL10n.uploadingFolderConfirmingProgress(0, fileKeys.length),
+        status: uploadL10n.uploadingFolderConfirmingProgress(
+          0,
+          fileKeys.length,
+        ),
       );
       newFolderItems.add(rootItem);
       folderItemMap[rootFolderKey] = rootItem;
@@ -571,13 +657,18 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
 
       // If completely empty directory (0 files anywhere)
       if (fileKeys.isEmpty) {
-        final foldersToCreate = <String>{rootFolderKey, ...emptyFolderKeys}.toList()
-          ..sort();
+        final foldersToCreate = <String>{
+          rootFolderKey,
+          ...emptyFolderKeys,
+        }.toList()..sort();
         int createdFolders = 0;
         int folderErrorCount = 0;
         Object? folderCreateError;
         for (final folderKey in foldersToCreate) {
-          if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) break;
+          if (!mounted ||
+              !_isSameBucketSession(initialBucket, initialBucketGen)) {
+            break;
+          }
           try {
             final created = await widget.session.createFolder(
               folderPath: folderKey,
@@ -595,7 +686,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           _refreshLocalStateFromRust();
         }
         if (createdFolders == 0 && folderCreateError != null) {
-          throw Exception('Folder upload failed: $folderCreateError');
+          S3nomiErrorFormatter.throwPreservingStructuredError(
+            folderCreateError,
+          );
         }
         if (mounted &&
             _isSameBucketSession(initialBucket, initialBucketGen) &&
@@ -613,7 +706,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                   createdFolders,
                   foldersToCreate.length,
                   folderErrorCount,
-                  '$folderCreateError',
+                  S3nomiErrorFormatter.format(folderCreateError, l10n),
                 ),
                 style: const TextStyle(color: Colors.white),
               ),
@@ -666,7 +759,8 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             );
 
             // If a non-root subfolder processed all its files, remove it from active uploading
-            if (item.key != rootFolderKey && processedFiles >= item.totalFiles) {
+            if (item.key != rootFolderKey &&
+                processedFiles >= item.totalFiles) {
               _uploadingFolders.remove(item);
               folderItemMap.remove(prefix);
             }
@@ -675,7 +769,11 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         }
       }
 
-      void updateFolderStatus(String fileKey, String status, {bool isError = false}) {
+      void updateFolderStatus(
+        String fileKey,
+        String status, {
+        bool isError = false,
+      }) {
         int statusSlash = fileKey.indexOf('/', initialPrefix.length);
         while (statusSlash != -1) {
           final prefix = fileKey.substring(0, statusSlash + 1);
@@ -689,7 +787,8 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
               item.progress = item.totalFiles > 0
                   ? (processedFiles / item.totalFiles).clamp(0.0, 1.0)
                   : 1.0;
-              if (item.key != rootFolderKey && processedFiles >= item.totalFiles) {
+              if (item.key != rootFolderKey &&
+                  processedFiles >= item.totalFiles) {
                 _uploadingFolders.remove(item);
                 folderItemMap.remove(prefix);
               }
@@ -705,7 +804,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         final meta = ObjectMetadata(
           key: fileKey,
           sizeBytes: BigInt.from(msg['sizeBytes'] as int),
-          lastModifiedEpochMs: toPlatformInt64((msg['lastModifiedEpochMs'] as num).toInt()),
+          lastModifiedEpochMs: toPlatformInt64(
+            (msg['lastModifiedEpochMs'] as num).toInt(),
+          ),
           dataMap: datamap,
           batchOffset: BigInt.from(msg['batchOffset'] as int),
           fileLength: BigInt.from(msg['fileLength'] as int),
@@ -724,7 +825,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         trailingUiTimer?.cancel();
         trailingUiTimer = null;
         lastUiUpdateMs = DateTime.now().millisecondsSinceEpoch;
-        if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
+        if (!mounted ||
+            !_isSameBucketSession(initialBucket, initialBucketGen)) {
+          return;
+        }
         if (syncRust) {
           trailingRustSyncTimer?.cancel();
           trailingRustSyncTimer = null;
@@ -749,7 +853,8 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             Duration(milliseconds: (1000 - rustElapsed).clamp(1, 1000)),
             () {
               trailingRustSyncTimer = null;
-              if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
+              if (mounted &&
+                  _isSameBucketSession(initialBucket, initialBucketGen)) {
                 lastRustSyncMs = DateTime.now().millisecondsSinceEpoch;
                 lastUiUpdateMs = lastRustSyncMs;
                 trailingUiTimer?.cancel();
@@ -767,7 +872,8 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             Duration(milliseconds: (100 - uiElapsed).clamp(1, 100)),
             () {
               trailingUiTimer = null;
-              if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
+              if (mounted &&
+                  _isSameBucketSession(initialBucket, initialBucketGen)) {
                 lastUiUpdateMs = DateTime.now().millisecondsSinceEpoch;
                 _updateExplorerState(() {});
               }
@@ -782,14 +888,16 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           bucket: initialBucket,
           createCanaryIfEmpty: true,
         );
-        if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) {
+        if (!mounted ||
+            !_isSameBucketSession(initialBucket, initialBucketGen)) {
           return (uploadedCount: 0, errorCount: 0);
         }
       }
 
       try {
         bool isolateRan = false;
-        final poolRunner = widget.directoryUploadPoolRunner ??
+        final poolRunner =
+            widget.directoryUploadPoolRunner ??
             (!isTestEnv ? runDirectoryUploadIsolatePool : null);
         if (poolRunner != null) {
           final cfg = widget.session.getConfig();
@@ -814,7 +922,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
               registerCancel: _activeTransferCancels.add,
               unregisterCancel: _activeTransferCancels.remove,
               shouldAbort: () {
-                final abort = !_isSameBucketSession(initialBucket, initialBucketGen);
+                final abort = !_isSameBucketSession(
+                  initialBucket,
+                  initialBucketGen,
+                );
                 if (abort) {
                   widget.session.cancelActiveTransfers();
                 }
@@ -826,7 +937,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                   final fileKey = msg['key'] as String;
                   final fileName = msg['fileName'] as String;
                   final fileSize = msg['fileSize'] as int? ?? 0;
-                  final sizeStr = fileSize > 0 ? ' (${formatBytes(bytes: BigInt.from(fileSize))})' : '';
+                  final sizeStr = fileSize > 0
+                      ? ' (${formatBytes(bytes: BigInt.from(fileSize))})'
+                      : '';
                   int statusSlash = fileKey.indexOf('/', initialPrefix.length);
                   while (statusSlash != -1) {
                     final prefix = fileKey.substring(0, statusSlash + 1);
@@ -847,7 +960,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                   scheduleThrottledUiUpdate(includeRustSync: false);
                 } else if (type == 'success') {
                   final meta = parseWorkerSuccessMap(msg);
-                  widget.session.addObjectsBatch(items: [meta], bucket: initialBucket);
+                  widget.session.addObjectsBatch(
+                    items: [meta],
+                    bucket: initialBucket,
+                  );
                   scheduleThrottledUiUpdate(includeRustSync: true);
                 } else if (type == 'batch_success') {
                   final items = msg['items'];
@@ -859,7 +975,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                       }
                     }
                     if (batch.isNotEmpty) {
-                      widget.session.addObjectsBatch(items: batch, bucket: initialBucket);
+                      widget.session.addObjectsBatch(
+                        items: batch,
+                        bucket: initialBucket,
+                      );
                     }
                   }
                   scheduleThrottledUiUpdate(includeRustSync: true);
@@ -867,18 +986,36 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                   final fileKey = msg['key'] as String;
                   final fileName = msg['fileName'] as String;
                   final errStr = msg['error'] as String;
-                  lastError = errStr;
+                  final errCode = S3nomiErrorFormatter.tryParseCodeName(
+                    msg['errorCode'] as String?,
+                  );
+                  lastError = errCode != null
+                      ? S3nomiError(code: errCode, message: errStr)
+                      : errStr;
                   errorCount++;
                   final l10n = mounted ? context.l10n : uploadL10n;
                   updateFolderStatus(
                     fileKey,
-                    l10n.uploadingFolderFileError(fileName, errStr),
+                    l10n.uploadingFolderFileError(
+                      fileName,
+                      S3nomiErrorFormatter.format(
+                        errStr,
+                        l10n,
+                        errorCode: errCode,
+                      ),
+                    ),
                     isError: true,
                   );
                   scheduleThrottledUiUpdate(includeRustSync: false);
                 } else if (type == 'done') {
                   if (msg['lastError'] != null) {
-                    lastError = msg['lastError'];
+                    final doneErrStr = '${msg['lastError']}';
+                    final doneCode = S3nomiErrorFormatter.tryParseCodeName(
+                      msg['lastErrorCode'] as String?,
+                    );
+                    lastError = doneCode != null
+                        ? S3nomiError(code: doneCode, message: doneErrStr)
+                        : doneErrStr;
                   }
                   final createdEmpty = msg['createdEmptyFolders'];
                   if (createdEmpty is List && createdEmpty.isNotEmpty) {
@@ -894,18 +1031,31 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                           emptyBatch.add(
                             ObjectMetadata(
                               key: folderKey,
-                              sizeBytes: BigInt.from((entry['sizeBytes'] as int?) ?? 0),
-                              lastModifiedEpochMs: toPlatformInt64(((entry['lastModifiedEpochMs'] as num?) ?? 0).toInt()),
-                              dataMap: (entry['dataMap'] as String?) ?? 'spooled',
-                              batchOffset: BigInt.from((entry['batchOffset'] as int?) ?? 0),
-                              fileLength: BigInt.from((entry['fileLength'] as int?) ?? 0),
+                              sizeBytes: BigInt.from(
+                                (entry['sizeBytes'] as int?) ?? 0,
+                              ),
+                              lastModifiedEpochMs: toPlatformInt64(
+                                ((entry['lastModifiedEpochMs'] as num?) ?? 0)
+                                    .toInt(),
+                              ),
+                              dataMap:
+                                  (entry['dataMap'] as String?) ?? 'spooled',
+                              batchOffset: BigInt.from(
+                                (entry['batchOffset'] as int?) ?? 0,
+                              ),
+                              fileLength: BigInt.from(
+                                (entry['fileLength'] as int?) ?? 0,
+                              ),
                             ),
                           );
                         }
                       }
                     }
                     if (emptyBatch.isNotEmpty) {
-                      widget.session.addObjectsBatch(items: emptyBatch, bucket: initialBucket);
+                      widget.session.addObjectsBatch(
+                        items: emptyBatch,
+                        bucket: initialBucket,
+                      );
                     }
                   }
                   flushUiUpdate(syncRust: true);
@@ -913,7 +1063,16 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                     shutdownAll();
                   }
                 } else if (type == 'fatal_error') {
-                  lastError = msg['error'];
+                  final fatalCode = S3nomiErrorFormatter.tryParseCodeName(
+                    msg['errorCode'] as String?,
+                  );
+                  final fatalStr = S3nomiErrorFormatter.cleanMessage(
+                    msg['error'],
+                  ).split('\n').first.trim();
+                  lastError = fatalCode != null
+                      ? S3nomiError(code: fatalCode, message: fatalStr)
+                      : fatalStr;
+                  errorCount++;
                   flushUiUpdate(syncRust: true);
                   if (decrementAndCheckDone()) {
                     shutdownAll();
@@ -929,13 +1088,18 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         if (!isolateRan) {
           // Fallback for Flutter widget test environments (FakeAsync)
           for (int i = 0; i < fileKeys.length; i++) {
-            if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) break;
+            if (!mounted ||
+                !_isSameBucketSession(initialBucket, initialBucketGen)) {
+              break;
+            }
             final filePath = filePaths[i];
             final fileKey = fileKeys[i];
             if (uploadedFileKeys.contains(fileKey)) continue;
             final fileName = fileKey.substring(fileKey.lastIndexOf('/') + 1);
             final int fileSize = localFileLengthSync(filePath);
-            final sizeStr = fileSize > 0 ? ' (${formatBytes(bytes: BigInt.from(fileSize))})' : '';
+            final sizeStr = fileSize > 0
+                ? ' (${formatBytes(bytes: BigInt.from(fileSize))})'
+                : '';
 
             int statusSlash = fileKey.indexOf('/', initialPrefix.length);
             while (statusSlash != -1) {
@@ -956,7 +1120,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             }
 
             await Future<void>.delayed(Duration.zero);
-            if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) break;
+            if (!mounted ||
+                !_isSameBucketSession(initialBucket, initialBucketGen)) {
+              break;
+            }
 
             try {
               final meta = await _uploadFile(
@@ -965,17 +1132,24 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                 isSync: !_fastMode,
                 bucket: initialBucket,
               );
-              if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) break;
+              if (!mounted ||
+                  !_isSameBucketSession(initialBucket, initialBucketGen)) {
+                break;
+              }
               uploadedFileKeys.add(fileKey);
               uploadedCount++;
               consecutiveErrors = 0;
 
-              final datamap = meta.dataMap.isNotEmpty ? meta.dataMap : 'spooled';
+              final datamap = meta.dataMap.isNotEmpty
+                  ? meta.dataMap
+                  : 'spooled';
               updateFolderProgress(fileKey, datamap);
 
               final isDirectChild = _isDirectChildFile(fileKey, _currentPrefix);
               final now = DateTime.now().millisecondsSinceEpoch;
-              if (isDirectChild || (now - lastUiUpdateMs >= 80) || i == fileKeys.length - 1) {
+              if (isDirectChild ||
+                  (now - lastUiUpdateMs >= 80) ||
+                  i == fileKeys.length - 1) {
                 lastUiUpdateMs = now;
                 if (mounted) {
                   _updateExplorerState(() {});
@@ -989,7 +1163,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
               final l10n = mounted ? context.l10n : uploadL10n;
               updateFolderStatus(
                 fileKey,
-                l10n.uploadingFolderFileError(fileName, '$e'),
+                l10n.uploadingFolderFileError(
+                  fileName,
+                  S3nomiErrorFormatter.format(e, l10n),
+                ),
                 isError: true,
               );
               if (mounted) _updateExplorerState(() {});
@@ -1000,9 +1177,13 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             }
           }
 
-          if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
+          if (mounted &&
+              _isSameBucketSession(initialBucket, initialBucketGen)) {
             for (final emptyKey in emptyFolderKeys) {
-              if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) break;
+              if (!mounted ||
+                  !_isSameBucketSession(initialBucket, initialBucketGen)) {
+                break;
+              }
               try {
                 await widget.session.createFolder(
                   folderPath: emptyKey,
@@ -1016,19 +1197,22 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           }
         }
 
-        if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) {
+        if (!mounted ||
+            !_isSameBucketSession(initialBucket, initialBucketGen)) {
           return (uploadedCount: uploadedCount, errorCount: errorCount);
         }
 
         if (uploadedCount == 0 && lastError != null) {
-          throw Exception('Folder upload failed: $lastError');
+          S3nomiErrorFormatter.throwPreservingStructuredError(lastError);
         }
 
         final rootItem = _uploadingFolders.firstWhere(
           (u) => u.key == rootFolderKey,
           orElse: () => UploadingFolderItem(
             key: rootFolderKey,
-            status: mounted ? context.l10n.synchronizingWithAutonomiStatus : uploadL10n.synchronizingWithAutonomiStatus,
+            status: mounted
+                ? context.l10n.synchronizingWithAutonomiStatus
+                : uploadL10n.synchronizingWithAutonomiStatus,
           ),
         );
         if (mounted) {
@@ -1039,7 +1223,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             rootItem.hasCustomStatus = true;
             rootItem.status = (_fastMode || spooledCount > 0)
                 ? l10n.uploadedFilesToDiskStatus(uploadedCount)
-                : l10n.uploadedFilesIntoFolderStatus(uploadedCount, baseDirName);
+                : l10n.uploadedFilesIntoFolderStatus(
+                    uploadedCount,
+                    baseDirName,
+                  );
           });
         }
         await Future.delayed(const Duration(milliseconds: 150));
@@ -1060,7 +1247,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                   uploadedCount,
                   fileKeys.length,
                   errorCount,
-                  '$lastError',
+                  S3nomiErrorFormatter.format(lastError, l10n),
                 ),
                 style: const TextStyle(color: Colors.white),
               ),
@@ -1081,7 +1268,8 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
               _uploadingFolders.remove(item);
             }
           });
-          if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
+          if (mounted &&
+              _isSameBucketSession(initialBucket, initialBucketGen)) {
             if (syncGatewayOnComplete) {
               unawaited(_loadStateFromRust(syncGateway: true));
             } else {
@@ -1116,7 +1304,8 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
 
       int count = 0;
       for (final file in webFiles) {
-        if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) {
+        if (!mounted ||
+            !_isSameBucketSession(initialBucket, initialBucketGen)) {
           break;
         }
         final targetKey = '$initialPrefix${file.relPath}';
@@ -1128,9 +1317,11 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           isSync: !_fastMode,
           bucket: initialBucket,
           shouldAbort: () =>
-              !mounted || !_isSameBucketSession(initialBucket, initialBucketGen),
+              !mounted ||
+              !_isSameBucketSession(initialBucket, initialBucketGen),
         );
-        if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) {
+        if (!mounted ||
+            !_isSameBucketSession(initialBucket, initialBucketGen)) {
           break;
         }
         count++;
@@ -1141,8 +1332,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         unawaited(_loadStateFromRust(syncGateway: true));
         if (count > 0) {
           final l10n = context.l10n;
-          final targetPrefixLabel =
-              initialPrefix.isEmpty ? l10n.rootCrumbLabel : initialPrefix;
+          final targetPrefixLabel = initialPrefix.isEmpty
+              ? l10n.rootCrumbLabel
+              : initialPrefix;
           final messenger = ScaffoldMessenger.of(context);
           messenger.hideCurrentSnackBar();
           messenger.showSnackBar(
@@ -1168,7 +1360,11 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
-            content: SelectableText(l10n.filePickerUploadErrorSnackbar('$e')),
+            content: SelectableText(
+              l10n.filePickerUploadErrorSnackbar(
+                S3nomiErrorFormatter.format(e, l10n),
+              ),
+            ),
             backgroundColor: Colors.red.shade800,
             duration: const Duration(seconds: 45),
             action: SnackBarAction(
@@ -1197,7 +1393,8 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
     List<String?> pickedAndroidPaths = const <String?>[];
     try {
       final files = await FilePicker.pickFiles();
-      if (files.isEmpty || !_isSameBucketSession(initialBucket, initialBucketGen)) {
+      if (files.isEmpty ||
+          !_isSameBucketSession(initialBucket, initialBucketGen)) {
         if (files.isNotEmpty) {
           final paths = files.map((f) => f.path).toList(growable: false);
           await AndroidSafBridge.wipeAndClearAndroidPickedFiles(paths);
@@ -1209,7 +1406,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
 
       int count = 0;
       for (final file in files) {
-        if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) break;
+        if (!mounted ||
+            !_isSameBucketSession(initialBucket, initialBucketGen)) {
+          break;
+        }
         final targetKey = '$initialPrefix${file.name}';
         try {
           if (!kIsWeb && file.path != null && file.path!.isNotEmpty) {
@@ -1228,12 +1428,16 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
               isSync: !_fastMode,
               bucket: initialBucket,
               shouldAbort: () =>
-                  !mounted || !_isSameBucketSession(initialBucket, initialBucketGen),
+                  !mounted ||
+                  !_isSameBucketSession(initialBucket, initialBucketGen),
             );
           } else {
             final bytes = await file.xFile.readAsBytes();
             try {
-              if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) break;
+              if (!mounted ||
+                  !_isSameBucketSession(initialBucket, initialBucketGen)) {
+                break;
+              }
               await _uploadBytes(
                 targetKey,
                 bytes,
@@ -1252,11 +1456,16 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           }
           if (AppleStorageBridge.isIOSPlatform &&
               file.path != null &&
-              file.path!.replaceAll('\\', '/').contains('/flutter_file_picker/')) {
+              file.path!
+                  .replaceAll('\\', '/')
+                  .contains('/flutter_file_picker/')) {
             scrubAndDeleteLocalTempFileSync(file.path!);
           }
         }
-        if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) break;
+        if (!mounted ||
+            !_isSameBucketSession(initialBucket, initialBucketGen)) {
+          break;
+        }
         count++;
         _refreshLocalStateFromRust();
       }
@@ -1265,16 +1474,23 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         unawaited(_loadStateFromRust(syncGateway: true));
         if (count > 0) {
           final l10n = context.l10n;
-          final targetPrefixLabel = initialPrefix.isEmpty ? l10n.rootCrumbLabel : initialPrefix;
+          final targetPrefixLabel = initialPrefix.isEmpty
+              ? l10n.rootCrumbLabel
+              : initialPrefix;
           final messenger = ScaffoldMessenger.of(context);
           messenger.hideCurrentSnackBar();
           messenger.showSnackBar(
             SnackBar(
-              content: Text(l10n.uploadedFilesIntoPrefixSnackbar(count, targetPrefixLabel)),
+              content: Text(
+                l10n.uploadedFilesIntoPrefixSnackbar(count, targetPrefixLabel),
+              ),
               backgroundColor: Colors.green,
             ),
           );
-          AppAccessibility.announce(context, l10n.uploadedFilesIntoCurrentDirAnnouncement(count));
+          AppAccessibility.announce(
+            context,
+            l10n.uploadedFilesIntoCurrentDirAnnouncement(count),
+          );
         }
       }
     } catch (e, st) {
@@ -1286,7 +1502,11 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
-            content: SelectableText(l10n.filePickerUploadErrorSnackbar('$e')),
+            content: SelectableText(
+              l10n.filePickerUploadErrorSnackbar(
+                S3nomiErrorFormatter.format(e, l10n),
+              ),
+            ),
             backgroundColor: Colors.red.shade800,
             duration: const Duration(seconds: 45),
             action: SnackBarAction(
@@ -1326,11 +1546,18 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       } else {
         selectedDirectory = await FilePicker.getDirectoryPath();
       }
-      if (selectedDirectory == null || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
+      if (selectedDirectory == null ||
+          !_isSameBucketSession(initialBucket, initialBucketGen)) {
+        return;
+      }
 
-      if (!await localDirectoryExists(selectedDirectory) || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
+      if (!await localDirectoryExists(selectedDirectory) ||
+          !_isSameBucketSession(initialBucket, initialBucketGen)) {
+        return;
+      }
 
-      final baseDirName = (iosScopedDir != null && iosScopedDir.displayName.trim().isNotEmpty)
+      final baseDirName =
+          (iosScopedDir != null && iosScopedDir.displayName.trim().isNotEmpty)
           ? iosScopedDir.displayName.trim()
           : localDirectoryLeafName(selectedDirectory, fallback: 'folder');
       final result = await _uploadDirectoryRecursive(
@@ -1346,18 +1573,29 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         unawaited(_loadStateFromRust(syncGateway: true));
         if (count > 0) {
           final l10n = context.l10n;
-          final targetPrefixLabel = initialPrefix.isEmpty ? l10n.rootCrumbLabel : initialPrefix;
+          final targetPrefixLabel = initialPrefix.isEmpty
+              ? l10n.rootCrumbLabel
+              : initialPrefix;
           if (result.errorCount == 0) {
             final messenger = ScaffoldMessenger.of(context);
             messenger.hideCurrentSnackBar();
             messenger.showSnackBar(
               SnackBar(
-                content: Text(l10n.uploadedFolderIntoPrefixSnackbar(baseDirName, count, targetPrefixLabel)),
+                content: Text(
+                  l10n.uploadedFolderIntoPrefixSnackbar(
+                    baseDirName,
+                    count,
+                    targetPrefixLabel,
+                  ),
+                ),
                 backgroundColor: Colors.green,
               ),
             );
           }
-          AppAccessibility.announce(context, l10n.uploadedFolderAnnouncement(baseDirName, count));
+          AppAccessibility.announce(
+            context,
+            l10n.uploadedFolderAnnouncement(baseDirName, count),
+          );
         }
       }
     } catch (e, st) {
@@ -1365,11 +1603,14 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       logStderr('Folder picker upload error: $e\n$st');
       if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
         final l10n = context.l10n;
+        final cleanErr = S3nomiErrorFormatter.format(e, l10n);
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
-            content: SelectableText(l10n.folderPickerUploadErrorSnackbar('$e')),
+            content: SelectableText(
+              l10n.folderPickerUploadErrorSnackbar(cleanErr),
+            ),
             backgroundColor: Colors.red.shade800,
             duration: const Duration(seconds: 45),
             action: SnackBarAction(
@@ -1379,7 +1620,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             ),
           ),
         );
-        AppAccessibility.announce(context, l10n.folderPickerUploadErrorSnackbar('$e'));
+        AppAccessibility.announce(
+          context,
+          l10n.folderPickerUploadErrorSnackbar(cleanErr),
+        );
       }
     } finally {
       await iosScopedDir?.release();
@@ -1389,7 +1633,11 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
   void _openUploadPickerMenu() {
     final l10n = context.l10n;
     _lastTriggerFocusNode = _fabUploadFocusNode;
-    final title = l10n.uploadPickerTitle(_currentPrefix.isEmpty ? _selectedBucket : '$_selectedBucket/$_currentPrefix');
+    final title = l10n.uploadPickerTitle(
+      _currentPrefix.isEmpty
+          ? _selectedBucket
+          : '$_selectedBucket/$_currentPrefix',
+    );
     bool openingSubDialog = false;
 
     if (_isCupertino) {
@@ -1399,7 +1647,13 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
               context: context,
               builder: (ctx) => cupertino.CupertinoActionSheet(
                 key: const Key('sheet_upload_picker'),
-                title: Text(title, style: const TextStyle(fontFamily: '.SF Pro Text', fontWeight: FontWeight.bold)),
+                title: Text(
+                  title,
+                  style: const TextStyle(
+                    fontFamily: '.SF Pro Text',
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
                 message: Text(l10n.uploadPickerMessage),
                 actions: [
                   cupertino.CupertinoActionSheetAction(
@@ -1412,7 +1666,11 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                       mainAxisSize: MainAxisSize.min,
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        const Icon(cupertino.CupertinoIcons.doc, size: 20, color: cupertino.CupertinoColors.activeBlue),
+                        const Icon(
+                          cupertino.CupertinoIcons.doc,
+                          size: 20,
+                          color: cupertino.CupertinoColors.activeBlue,
+                        ),
                         const SizedBox(width: 8),
                         Flexible(
                           child: Text(
@@ -1433,7 +1691,11 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                       mainAxisSize: MainAxisSize.min,
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        const Icon(cupertino.CupertinoIcons.folder, size: 20, color: cupertino.CupertinoColors.systemYellow),
+                        const Icon(
+                          cupertino.CupertinoIcons.folder,
+                          size: 20,
+                          color: cupertino.CupertinoColors.systemYellow,
+                        ),
                         const SizedBox(width: 8),
                         Flexible(
                           child: Text(
@@ -1455,7 +1717,11 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                       mainAxisSize: MainAxisSize.min,
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        const Icon(cupertino.CupertinoIcons.shield, size: 20, color: cupertino.CupertinoColors.systemTeal),
+                        const Icon(
+                          cupertino.CupertinoIcons.shield,
+                          size: 20,
+                          color: cupertino.CupertinoColors.systemTeal,
+                        ),
                         const SizedBox(width: 8),
                         Flexible(
                           child: Text(
@@ -1476,7 +1742,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             )
             .whenComplete(() {
               if (!openingSubDialog && mounted) {
-                AppAccessibility.restoreFocus(_fabUploadFocusNode, _explorerFocusNode);
+                AppAccessibility.restoreFocus(
+                  _fabUploadFocusNode,
+                  _explorerFocusNode,
+                );
               }
             }),
       );
@@ -1490,13 +1759,22 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
               context: context,
               builder: (ctx) => fluent.ContentDialog(
                 key: const Key('sheet_upload_picker'),
-                title: Text(title, style: const TextStyle(fontFamily: 'Segoe UI', fontWeight: FontWeight.bold)),
+                title: Text(
+                  title,
+                  style: const TextStyle(
+                    fontFamily: 'Segoe UI',
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
                 content: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     fluent.ListTile(
                       key: const Key('btn_pick_files'),
-                      leading: const Icon(fluent.FluentIcons.page, color: Colors.blueAccent),
+                      leading: const Icon(
+                        fluent.FluentIcons.page,
+                        color: Colors.blueAccent,
+                      ),
                       title: Text(l10n.uploadFilesOptionTitle),
                       subtitle: Text(l10n.uploadFilesOptionSubtitle),
                       onPressed: () {
@@ -1506,7 +1784,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                     ),
                     fluent.ListTile(
                       key: const Key('btn_pick_folder'),
-                      leading: const Icon(fluent.FluentIcons.folder, color: Colors.amber),
+                      leading: const Icon(
+                        fluent.FluentIcons.folder,
+                        color: Colors.amber,
+                      ),
                       title: Text(l10n.uploadFolderOptionTitle),
                       subtitle: Text(l10n.uploadFolderOptionSubtitle),
                       onPressed: () {
@@ -1516,7 +1797,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                     ),
                     fluent.ListTile(
                       key: const Key('btn_open_custom_payload'),
-                      leading: const Icon(fluent.FluentIcons.security_group, color: Colors.teal),
+                      leading: const Icon(
+                        fluent.FluentIcons.security_group,
+                        color: Colors.teal,
+                      ),
                       title: Text(l10n.payloadStudioOptionTitle),
                       subtitle: Text(l10n.payloadStudioOptionSubtitle),
                       onPressed: () {
@@ -1537,7 +1821,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             )
             .whenComplete(() {
               if (!openingSubDialog && mounted) {
-                AppAccessibility.restoreFocus(_fabUploadFocusNode, _explorerFocusNode);
+                AppAccessibility.restoreFocus(
+                  _fabUploadFocusNode,
+                  _explorerFocusNode,
+                );
               }
             }),
       );
@@ -1558,13 +1845,19 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
                 child: Text(
                   title,
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16,
+                  ),
                 ),
               ),
               const Divider(),
               ListTile(
                 key: const Key('btn_pick_files'),
-                leading: const Icon(Icons.upload_file, color: Colors.blueAccent),
+                leading: const Icon(
+                  Icons.upload_file,
+                  color: Colors.blueAccent,
+                ),
                 title: Text(l10n.uploadFilesOptionTitle),
                 subtitle: Text(l10n.uploadFilesOptionSubtitle),
                 onTap: () {
@@ -1574,7 +1867,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
               ),
               ListTile(
                 key: const Key('btn_pick_folder'),
-                leading: const Icon(Icons.drive_folder_upload, color: Colors.amber),
+                leading: const Icon(
+                  Icons.drive_folder_upload,
+                  color: Colors.amber,
+                ),
                 title: Text(l10n.uploadFolderOptionTitle),
                 subtitle: Text(l10n.uploadFolderOptionSubtitle),
                 onTap: () {
@@ -1598,7 +1894,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         ),
       ).whenComplete(() {
         if (!openingSubDialog && mounted) {
-          AppAccessibility.restoreFocus(_fabUploadFocusNode, _explorerFocusNode);
+          AppAccessibility.restoreFocus(
+            _fabUploadFocusNode,
+            _explorerFocusNode,
+          );
         }
       }),
     );
@@ -1634,12 +1933,13 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         final leafName = cleanKey.contains('/')
             ? cleanKey.substring(cleanKey.lastIndexOf('/') + 1)
             : cleanKey;
-        final androidSaved = await AndroidSafBridge.streamDownloadObjectOnAndroid(
-          session: widget.session,
-          key: key,
-          suggestedFileName: leafName,
-          bucket: initialBucket,
-        );
+        final androidSaved =
+            await AndroidSafBridge.streamDownloadObjectOnAndroid(
+              session: widget.session,
+              key: key,
+              suggestedFileName: leafName,
+              bucket: initialBucket,
+            );
         if (androidSaved == null) {
           return;
         }
@@ -1676,21 +1976,28 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             duration: const Duration(seconds: 4),
           ),
         );
-        AppAccessibility.announce(context, l10n.downloadedObjectAnnouncement(key, savedPath));
+        AppAccessibility.announce(
+          context,
+          l10n.downloadedObjectAnnouncement(key, savedPath),
+        );
       }
     } catch (e) {
       if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
         final l10n = context.l10n;
+        final cleanErr = S3nomiErrorFormatter.format(e, l10n);
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
             key: const Key('snackbar_download_failed'),
-            content: Text(l10n.downloadFailedSnackbar('$e')),
+            content: Text(l10n.downloadFailedSnackbar(cleanErr)),
             backgroundColor: Colors.red,
           ),
         );
-        AppAccessibility.announce(context, l10n.downloadFailedForObjectAnnouncement(key, '$e'));
+        AppAccessibility.announce(
+          context,
+          l10n.downloadFailedForObjectAnnouncement(key, cleanErr),
+        );
       }
     } finally {
       if (_bucketSwitchGeneration == initialBucketGen &&
@@ -1710,7 +2017,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       return;
     }
     final cleanPrefix = folderPrefix.replaceAll(RegExp(r'^/+'), '');
-    final normalizedPrefix = cleanPrefix.endsWith('/') ? cleanPrefix : '$cleanPrefix/';
+    final normalizedPrefix = cleanPrefix.endsWith('/')
+        ? cleanPrefix
+        : '$cleanPrefix/';
     final initialBucket = widget.session.currentBucket();
     final initialBucketGen = _bucketSwitchGeneration;
 
@@ -1718,7 +2027,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
     if (_hasOverlappingDownload(normalizedPrefix) ||
         _hasOverlappingDelete(normalizedPrefix) ||
         _hasOverlappingUpload(normalizedPrefix) ||
-        _inFlightObjectDeleteKeys.any((k) => doesKeyFallUnderPrefix(k, normalizedPrefix))) {
+        _inFlightObjectDeleteKeys.any(
+          (k) => doesKeyFallUnderPrefix(k, normalizedPrefix),
+        )) {
       return;
     }
     _inFlightDownloadKeys.add(normalizedPrefix);
@@ -1746,20 +2057,27 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       }
 
       final isWindowsTarget = defaultTargetPlatform == TargetPlatform.windows;
-      final segments = normalizedPrefix.split('/').where((s) => s.trim().isNotEmpty).toList();
-      final rawFolderDirName = segments.isNotEmpty ? segments.last.trim() : 'downloaded_folder';
+      final segments = normalizedPrefix
+          .split('/')
+          .where((s) => s.trim().isNotEmpty)
+          .toList();
+      final rawFolderDirName = segments.isNotEmpty
+          ? segments.last.trim()
+          : 'downloaded_folder';
       final sanitizedFolderDir = isWindowsTarget
           ? sanitizeDownloadPathForOs(
               relPath: rawFolderDirName,
               osName: defaultTargetPlatform.name,
             )
           : rawFolderDirName;
-      final folderDirName =
-          sanitizedFolderDir.isNotEmpty ? sanitizedFolderDir : 'downloaded_folder';
+      final folderDirName = sanitizedFolderDir.isNotEmpty
+          ? sanitizedFolderDir
+          : 'downloaded_folder';
 
       final ownerKey = '$initialBucket::$normalizedPrefix';
-      var targetBaseDirPath =
-          folderDirName.isNotEmpty ? '$selectedDirectory/$folderDirName' : selectedDirectory;
+      var targetBaseDirPath = folderDirName.isNotEmpty
+          ? '$selectedDirectory/$folderDirName'
+          : selectedDirectory;
       if (folderDirName.isNotEmpty) {
         var counter = 1;
         while (_reservedDownloadTargetDirs.contains(targetBaseDirPath) ||
@@ -1774,7 +2092,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       _reservedDownloadTargetDirs.add(reservedTargetDir);
 
       var allObjects = widget.session.listObjects(bucket: initialBucket);
-      var folderObjects = allObjects.where((o) => o.key.startsWith(normalizedPrefix)).toList();
+      var folderObjects = allObjects
+          .where((o) => o.key.startsWith(normalizedPrefix))
+          .toList();
 
       bool isSafeRelPath(String rel) {
         final norm = rel.replaceAll('\\', '/');
@@ -1783,26 +2103,37 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
 
       var filesToDownload = folderObjects.where((o) {
         final relPath = o.key.substring(normalizedPrefix.length);
-        return relPath.isNotEmpty && !relPath.endsWith('/') && isSafeRelPath(relPath);
+        return relPath.isNotEmpty &&
+            !relPath.endsWith('/') &&
+            isSafeRelPath(relPath);
       }).toList();
 
       if (_syncInProgress || filesToDownload.isEmpty) {
         try {
           await _syncRemotePrefixIntoSession(normalizedPrefix, initialBucket);
         } catch (_) {}
-        if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
+        if (!mounted ||
+            !_isSameBucketSession(initialBucket, initialBucketGen)) {
+          return;
+        }
         allObjects = widget.session.listObjects(bucket: initialBucket);
-        folderObjects = allObjects.where((o) => o.key.startsWith(normalizedPrefix)).toList();
+        folderObjects = allObjects
+            .where((o) => o.key.startsWith(normalizedPrefix))
+            .toList();
         filesToDownload = folderObjects.where((o) {
           final relPath = o.key.substring(normalizedPrefix.length);
-          return relPath.isNotEmpty && !relPath.endsWith('/') && isSafeRelPath(relPath);
+          return relPath.isNotEmpty &&
+              !relPath.endsWith('/') &&
+              isSafeRelPath(relPath);
         }).toList();
       }
 
       final resolvedRelPathByObjectKey = <String, String>{};
       final usedWinLowerRelPaths = <String>{};
       for (final obj in filesToDownload) {
-        final rawRel = obj.key.substring(normalizedPrefix.length).replaceAll('\\', '/');
+        final rawRel = obj.key
+            .substring(normalizedPrefix.length)
+            .replaceAll('\\', '/');
         var cleanRel = isWindowsTarget
             ? sanitizeDownloadPathForOs(
                 relPath: rawRel,
@@ -1817,8 +2148,12 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           var dupIdx = 1;
           while (!usedWinLowerRelPaths.add(candidate.toLowerCase())) {
             final slashIdx = cleanRel.lastIndexOf('/');
-            final dirPart = slashIdx >= 0 ? cleanRel.substring(0, slashIdx + 1) : '';
-            final leafPart = slashIdx >= 0 ? cleanRel.substring(slashIdx + 1) : cleanRel;
+            final dirPart = slashIdx >= 0
+                ? cleanRel.substring(0, slashIdx + 1)
+                : '';
+            final leafPart = slashIdx >= 0
+                ? cleanRel.substring(slashIdx + 1)
+                : cleanRel;
             final dotIdx = leafPart.lastIndexOf('.');
             if (dotIdx > 0) {
               final stem = leafPart.substring(0, dotIdx);
@@ -1850,7 +2185,11 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           targetBaseDirPath: targetBaseDirPath,
           returnFocusNode: _lastTriggerFocusNode ?? _explorerFocusNode,
         );
-        if (!mounted || !confirmed || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
+        if (!mounted ||
+            !confirmed ||
+            !_isSameBucketSession(initialBucket, initialBucketGen)) {
+          return;
+        }
         overwriteExisting = true;
       }
 
@@ -1860,7 +2199,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       // Pre-create any subdirectories
       for (final obj in folderObjects) {
         final relPath = obj.key.substring(normalizedPrefix.length);
-        if (relPath.isNotEmpty && relPath.endsWith('/') && isSafeRelPath(relPath)) {
+        if (relPath.isNotEmpty &&
+            relPath.endsWith('/') &&
+            isSafeRelPath(relPath)) {
           final cleanSubdir = isWindowsTarget
               ? sanitizeDownloadPathForOs(
                   relPath: relPath,
@@ -1881,7 +2222,11 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         progress: filesToDownload.isEmpty ? 1.0 : 0.0,
         status: filesToDownload.isEmpty
             ? downloadL10n.downloadedEmptyFolderStatus
-            : downloadL10n.filesDownloadedProgress(0, filesToDownload.length, 0),
+            : downloadL10n.filesDownloadedProgress(
+                0,
+                filesToDownload.length,
+                0,
+              ),
         destinationPath: targetBaseDirPath,
       );
 
@@ -1891,7 +2236,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
 
       int downloadedFiles = 0;
       int failedFiles = 0;
-      String? lastError;
+      Object? lastError;
       int lastUiUpdateMs = 0;
       bool isDownloadCancelled = false;
 
@@ -1905,17 +2250,23 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       _activeTransferCancels.add(cancelDownload);
 
       if (filesToDownload.isNotEmpty) {
-        final desiredWorkers =
-            filesToDownload.length.clamp(1, _effectiveMaxUploadWorkers);
-        final acquiredSlots = await TransferWorkerPoolLimiter.acquireWorkerSlots(
-          desiredWorkers,
-          shouldAbort: () =>
-              isDownloadCancelled || !_isSameBucketSession(initialBucket, initialBucketGen),
+        final desiredWorkers = filesToDownload.length.clamp(
+          1,
+          _effectiveMaxUploadWorkers,
         );
+        final acquiredSlots =
+            await TransferWorkerPoolLimiter.acquireWorkerSlots(
+              desiredWorkers,
+              shouldAbort: () =>
+                  isDownloadCancelled ||
+                  !_isSameBucketSession(initialBucket, initialBucketGen),
+            );
         if (acquiredSlots > 0) {
           final workerCount = acquiredSlots.clamp(1, desiredWorkers);
           if (acquiredSlots > workerCount) {
-            TransferWorkerPoolLimiter.releaseWorkerSlots(acquiredSlots - workerCount);
+            TransferWorkerPoolLimiter.releaseWorkerSlots(
+              acquiredSlots - workerCount,
+            );
           }
           int nextFileIndex = 0;
           final activeDownloadItem = downloadItem;
@@ -1928,7 +2279,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                 if (i >= filesToDownload.length) break;
                 final obj = filesToDownload[i];
                 final relPath = resolvedRelPathByObjectKey[obj.key]!;
-                final fileName = relPath.substring(relPath.lastIndexOf('/') + 1);
+                final fileName = relPath.substring(
+                  relPath.lastIndexOf('/') + 1,
+                );
                 final targetFilePath = '$targetBaseDirPath/$relPath';
 
                 activeDownloadItem.currentFileName = fileName;
@@ -1972,11 +2325,12 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                   downloadedFiles++;
                 } catch (e) {
                   failedFiles++;
-                  lastError = e.toString();
+                  lastError = e;
                   debugPrint('Failed to download ${obj.key}: $e');
                 }
 
-                activeDownloadItem.completedFiles = downloadedFiles + failedFiles;
+                activeDownloadItem.completedFiles =
+                    downloadedFiles + failedFiles;
                 activeDownloadItem.progress =
                     (activeDownloadItem.completedFiles / filesToDownload.length)
                         .clamp(0.0, 1.0);
@@ -1990,7 +2344,8 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
 
                 final afterMs = DateTime.now().millisecondsSinceEpoch;
                 if (afterMs - lastUiUpdateMs >= 80 ||
-                    activeDownloadItem.completedFiles == filesToDownload.length) {
+                    activeDownloadItem.completedFiles ==
+                        filesToDownload.length) {
                   lastUiUpdateMs = afterMs;
                   if (mounted) _updateExplorerState(() {});
                 }
@@ -2005,7 +2360,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           }
 
           await Future.wait(
-            List<Future<void>>.generate(workerCount, (_) => runDownloadWorker()),
+            List<Future<void>>.generate(
+              workerCount,
+              (_) => runDownloadWorker(),
+            ),
           );
         }
       }
@@ -2029,10 +2387,17 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       downloadItem.currentFileName = null;
       if (failedFiles == 0) {
         downloadItem.status = downloadedFiles > 0
-            ? l10n.filesDownloadedProgress(downloadedFiles, downloadedFiles, 100)
+            ? l10n.filesDownloadedProgress(
+                downloadedFiles,
+                downloadedFiles,
+                100,
+              )
             : l10n.downloadedEmptyFolderStatus;
       } else {
-        downloadItem.status = l10n.downloadedWithFailuresStatus(downloadedFiles, failedFiles);
+        downloadItem.status = l10n.downloadedWithFailuresStatus(
+          downloadedFiles,
+          failedFiles,
+        );
       }
       _updateExplorerState(() {});
       final messenger = ScaffoldMessenger.of(context);
@@ -2044,8 +2409,15 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             key: const Key('snackbar_download_folder_success'),
             content: Text(
               downloadedFiles == 1
-                  ? l10n.downloadedFolderSingleFileSnackbar(folderDirName, targetBaseDirPath)
-                  : l10n.downloadedFolderMultipleFilesSnackbar(folderDirName, downloadedFiles, targetBaseDirPath),
+                  ? l10n.downloadedFolderSingleFileSnackbar(
+                      folderDirName,
+                      targetBaseDirPath,
+                    )
+                  : l10n.downloadedFolderMultipleFilesSnackbar(
+                      folderDirName,
+                      downloadedFiles,
+                      targetBaseDirPath,
+                    ),
             ),
             backgroundColor: Colors.teal,
             duration: const Duration(seconds: 4),
@@ -2053,9 +2425,14 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         );
         AppAccessibility.announce(
           context,
-          l10n.downloadedFolderSuccessAnnouncement(folderDirName, downloadedFiles, targetBaseDirPath),
+          l10n.downloadedFolderSuccessAnnouncement(
+            folderDirName,
+            downloadedFiles,
+            targetBaseDirPath,
+          ),
         );
       } else if (downloadedFiles > 0 && failedFiles > 0) {
+        final formattedErr = S3nomiErrorFormatter.format(lastError, l10n);
         messenger.showSnackBar(
           SnackBar(
             key: const Key('snackbar_download_folder_warning'),
@@ -2064,7 +2441,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                 downloadedFiles,
                 targetBaseDirPath,
                 failedFiles,
-                '$lastError',
+                formattedErr,
               ),
             ),
             backgroundColor: Colors.orange,
@@ -2073,47 +2450,65 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         );
         AppAccessibility.announce(
           context,
-          l10n.downloadedFolderWarningAnnouncement(downloadedFiles, failedFiles, targetBaseDirPath),
+          l10n.downloadedFolderWarningAnnouncement(
+            downloadedFiles,
+            failedFiles,
+            targetBaseDirPath,
+          ),
         );
       } else if (downloadedFiles == 0 && failedFiles > 0) {
+        final formattedErr = S3nomiErrorFormatter.format(lastError, l10n);
         messenger.showSnackBar(
           SnackBar(
             key: const Key('snackbar_download_folder_failed'),
-            content: Text(l10n.failedToDownloadFolderSnackbar(folderDirName, '$lastError')),
+            content: Text(
+              l10n.failedToDownloadFolderSnackbar(folderDirName, formattedErr),
+            ),
             backgroundColor: Colors.red,
             duration: const Duration(seconds: 6),
           ),
         );
         AppAccessibility.announce(
           context,
-          l10n.failedToDownloadFolderAnnouncement(folderDirName, '$lastError'),
+          l10n.failedToDownloadFolderAnnouncement(folderDirName, formattedErr),
         );
       } else {
         // 0 files, 0 errors -> e.g. empty directory
         messenger.showSnackBar(
           SnackBar(
             key: const Key('snackbar_download_folder_success'),
-            content: Text(l10n.downloadedEmptyFolderSnackbar(folderDirName, targetBaseDirPath)),
+            content: Text(
+              l10n.downloadedEmptyFolderSnackbar(
+                folderDirName,
+                targetBaseDirPath,
+              ),
+            ),
             backgroundColor: Colors.teal,
             duration: const Duration(seconds: 4),
           ),
         );
         AppAccessibility.announce(
           context,
-          l10n.downloadedEmptyFolderAnnouncement(folderDirName, targetBaseDirPath),
+          l10n.downloadedEmptyFolderAnnouncement(
+            folderDirName,
+            targetBaseDirPath,
+          ),
         );
       }
 
       final completedDownloadItem = downloadItem;
-      completedDownloadItem.timer = Timer(const Duration(milliseconds: 2500), () {
-        if (mounted) {
-          _updateExplorerState(() {
+      completedDownloadItem.timer = Timer(
+        const Duration(milliseconds: 2500),
+        () {
+          if (mounted) {
+            _updateExplorerState(() {
+              _downloadingFolders.remove(completedDownloadItem);
+            });
+          } else {
             _downloadingFolders.remove(completedDownloadItem);
-          });
-        } else {
-          _downloadingFolders.remove(completedDownloadItem);
-        }
-      });
+          }
+        },
+      );
     } catch (e) {
       if (downloadItem != null && mounted) {
         _updateExplorerState(() {
@@ -2122,16 +2517,20 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       }
       if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
         final l10n = context.l10n;
+        final cleanErr = S3nomiErrorFormatter.format(e, l10n);
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
             key: const Key('snackbar_download_folder_failed'),
-            content: Text(l10n.downloadFolderFailedSnackbar('$e')),
+            content: Text(l10n.downloadFolderFailedSnackbar(cleanErr)),
             backgroundColor: Colors.red,
           ),
         );
-        AppAccessibility.announce(context, l10n.downloadFolderFailedSnackbar('$e'));
+        AppAccessibility.announce(
+          context,
+          l10n.downloadFolderFailedSnackbar(cleanErr),
+        );
       }
     } finally {
       await iosScopedDir?.release();
@@ -2179,10 +2578,14 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             ),
           );
         }
-      } else if (mounted && _isSameBucketSession(targetBucket, initialBucketGen)) {
+      } else if (mounted &&
+          _isSameBucketSession(targetBucket, initialBucketGen)) {
         final l10n = context.l10n;
         _refreshLocalStateFromRust();
-        AppAccessibility.announce(context, l10n.failedToRemoveObjectAnnouncement(objectKey));
+        AppAccessibility.announce(
+          context,
+          l10n.failedToRemoveObjectAnnouncement(objectKey),
+        );
         final messenger = ScaffoldMessenger.maybeOf(context);
         messenger?.clearSnackBars();
         messenger?.showSnackBar(
@@ -2196,14 +2599,18 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
     } catch (e) {
       if (mounted && _isSameBucketSession(targetBucket, initialBucketGen)) {
         final l10n = context.l10n;
+        final cleanErr = S3nomiErrorFormatter.format(e, l10n);
         _refreshLocalStateFromRust();
-        AppAccessibility.announce(context, l10n.failedToRemoveObjectError('$e'));
+        AppAccessibility.announce(
+          context,
+          l10n.failedToRemoveObjectError(cleanErr),
+        );
         final messenger = ScaffoldMessenger.maybeOf(context);
         messenger?.clearSnackBars();
         messenger?.showSnackBar(
           SnackBar(
             key: const Key('snackbar_file_delete_error'),
-            content: Text(l10n.failedToRemoveObjectError('$e')),
+            content: Text(l10n.failedToRemoveObjectError(cleanErr)),
             backgroundColor: Colors.red,
           ),
         );
@@ -2218,14 +2625,18 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
 
   Future<void> _downloadFolderOnAndroidSaf(String folderPrefix) async {
     final cleanPrefix = folderPrefix.replaceAll(RegExp(r'^/+'), '');
-    final normalizedPrefix = cleanPrefix.endsWith('/') ? cleanPrefix : '$cleanPrefix/';
+    final normalizedPrefix = cleanPrefix.endsWith('/')
+        ? cleanPrefix
+        : '$cleanPrefix/';
     final initialBucket = widget.session.currentBucket();
     final initialBucketGen = _bucketSwitchGeneration;
 
     if (_hasOverlappingDownload(normalizedPrefix) ||
         _hasOverlappingDelete(normalizedPrefix) ||
         _hasOverlappingUpload(normalizedPrefix) ||
-        _inFlightObjectDeleteKeys.any((k) => doesKeyFallUnderPrefix(k, normalizedPrefix))) {
+        _inFlightObjectDeleteKeys.any(
+          (k) => doesKeyFallUnderPrefix(k, normalizedPrefix),
+        )) {
       return;
     }
     _inFlightDownloadKeys.add(normalizedPrefix);
@@ -2240,8 +2651,13 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         return;
       }
 
-      final segments = normalizedPrefix.split('/').where((s) => s.trim().isNotEmpty).toList();
-      final folderDirName = segments.isNotEmpty ? segments.last.trim() : 'downloaded_folder';
+      final segments = normalizedPrefix
+          .split('/')
+          .where((s) => s.trim().isNotEmpty)
+          .toList();
+      final folderDirName = segments.isNotEmpty
+          ? segments.last.trim()
+          : 'downloaded_folder';
 
       bool isSafeRelPath(String rel) {
         final norm = rel.replaceAll('\\', '/');
@@ -2249,31 +2665,50 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       }
 
       var allObjects = widget.session.listObjects(bucket: initialBucket);
-      var folderObjects = allObjects.where((o) => o.key.startsWith(normalizedPrefix)).toList();
+      var folderObjects = allObjects
+          .where((o) => o.key.startsWith(normalizedPrefix))
+          .toList();
       var filesToDownload = folderObjects.where((o) {
         final relPath = o.key.substring(normalizedPrefix.length);
-        return relPath.isNotEmpty && !relPath.endsWith('/') && isSafeRelPath(relPath);
+        return relPath.isNotEmpty &&
+            !relPath.endsWith('/') &&
+            isSafeRelPath(relPath);
       }).toList();
 
       if (_syncInProgress || filesToDownload.isEmpty) {
         try {
           await _syncRemotePrefixIntoSession(normalizedPrefix, initialBucket);
         } catch (_) {}
-        if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
+        if (!mounted ||
+            !_isSameBucketSession(initialBucket, initialBucketGen)) {
+          return;
+        }
         allObjects = widget.session.listObjects(bucket: initialBucket);
-        folderObjects = allObjects.where((o) => o.key.startsWith(normalizedPrefix)).toList();
+        folderObjects = allObjects
+            .where((o) => o.key.startsWith(normalizedPrefix))
+            .toList();
         filesToDownload = folderObjects.where((o) {
           final relPath = o.key.substring(normalizedPrefix.length);
-          return relPath.isNotEmpty && !relPath.endsWith('/') && isSafeRelPath(relPath);
+          return relPath.isNotEmpty &&
+              !relPath.endsWith('/') &&
+              isSafeRelPath(relPath);
         }).toList();
       }
 
       final relPaths = filesToDownload
-          .map((o) => o.key.substring(normalizedPrefix.length).replaceAll('\\', '/'))
+          .map(
+            (o) =>
+                o.key.substring(normalizedPrefix.length).replaceAll('\\', '/'),
+          )
           .toList(growable: false);
       final emptySubdirs = folderObjects
-          .map((o) => o.key.substring(normalizedPrefix.length).replaceAll('\\', '/'))
-          .where((rel) => rel.isNotEmpty && rel.endsWith('/') && isSafeRelPath(rel))
+          .map(
+            (o) =>
+                o.key.substring(normalizedPrefix.length).replaceAll('\\', '/'),
+          )
+          .where(
+            (rel) => rel.isNotEmpty && rel.endsWith('/') && isSafeRelPath(rel),
+          )
           .toList(growable: false);
 
       var overwriteExisting = false;
@@ -2283,7 +2718,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           folderDirName: folderDirName,
           relPaths: relPaths,
         );
-        if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
+        if (!mounted ||
+            !_isSameBucketSession(initialBucket, initialBucketGen)) {
+          return;
+        }
         if (conflictCheck.conflicts.isNotEmpty) {
           final previewPath = folderDirName.isNotEmpty
               ? '${pickedTree.displayName}/$folderDirName'
@@ -2296,7 +2734,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             targetBaseDirPath: previewPath,
             returnFocusNode: _lastTriggerFocusNode ?? _explorerFocusNode,
           );
-          if (!mounted || !confirmed || !_isSameBucketSession(initialBucket, initialBucketGen)) {
+          if (!mounted ||
+              !confirmed ||
+              !_isSameBucketSession(initialBucket, initialBucketGen)) {
             return;
           }
           overwriteExisting = true;
@@ -2308,7 +2748,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         folderDirName: folderDirName,
         subdirs: emptySubdirs,
       );
-      if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
+      if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) {
+        return;
+      }
 
       final downloadL10n = context.l10n;
       downloadItem = DownloadingFolderItem(
@@ -2318,7 +2760,11 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         progress: filesToDownload.isEmpty ? 1.0 : 0.0,
         status: filesToDownload.isEmpty
             ? downloadL10n.downloadedEmptyFolderStatus
-            : downloadL10n.filesDownloadedProgress(0, filesToDownload.length, 0),
+            : downloadL10n.filesDownloadedProgress(
+                0,
+                filesToDownload.length,
+                0,
+              ),
         destinationPath: targetBaseDirPath,
       );
 
@@ -2328,7 +2774,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
 
       int downloadedFiles = 0;
       int failedFiles = 0;
-      String? lastError;
+      Object? lastError;
       int lastUiUpdateMs = 0;
       bool isDownloadCancelled = false;
 
@@ -2342,17 +2788,23 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       _activeTransferCancels.add(cancelDownload);
 
       if (filesToDownload.isNotEmpty) {
-        final desiredWorkers =
-            filesToDownload.length.clamp(1, _effectiveMaxUploadWorkers);
-        final acquiredSlots = await TransferWorkerPoolLimiter.acquireWorkerSlots(
-          desiredWorkers,
-          shouldAbort: () =>
-              isDownloadCancelled || !_isSameBucketSession(initialBucket, initialBucketGen),
+        final desiredWorkers = filesToDownload.length.clamp(
+          1,
+          _effectiveMaxUploadWorkers,
         );
+        final acquiredSlots =
+            await TransferWorkerPoolLimiter.acquireWorkerSlots(
+              desiredWorkers,
+              shouldAbort: () =>
+                  isDownloadCancelled ||
+                  !_isSameBucketSession(initialBucket, initialBucketGen),
+            );
         if (acquiredSlots > 0) {
           final workerCount = acquiredSlots.clamp(1, desiredWorkers);
           if (acquiredSlots > workerCount) {
-            TransferWorkerPoolLimiter.releaseWorkerSlots(acquiredSlots - workerCount);
+            TransferWorkerPoolLimiter.releaseWorkerSlots(
+              acquiredSlots - workerCount,
+            );
           }
           int nextFileIndex = 0;
           final activeDownloadItem = downloadItem;
@@ -2364,9 +2816,12 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                 final i = nextFileIndex++;
                 if (i >= filesToDownload.length) break;
                 final obj = filesToDownload[i];
-                final relPath =
-                    obj.key.substring(normalizedPrefix.length).replaceAll('\\', '/');
-                final fileName = relPath.substring(relPath.lastIndexOf('/') + 1);
+                final relPath = obj.key
+                    .substring(normalizedPrefix.length)
+                    .replaceAll('\\', '/');
+                final fileName = relPath.substring(
+                  relPath.lastIndexOf('/') + 1,
+                );
 
                 activeDownloadItem.currentFileName = fileName;
                 final currentCount = downloadedFiles + failedFiles;
@@ -2398,11 +2853,14 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                   downloadedFiles++;
                 } catch (e) {
                   failedFiles++;
-                  lastError = e.toString();
-                  debugPrint('Failed to download ${obj.key} via Android SAF: $e');
+                  lastError = e;
+                  debugPrint(
+                    'Failed to download ${obj.key} via Android SAF: $e',
+                  );
                 }
 
-                activeDownloadItem.completedFiles = downloadedFiles + failedFiles;
+                activeDownloadItem.completedFiles =
+                    downloadedFiles + failedFiles;
                 activeDownloadItem.progress =
                     (activeDownloadItem.completedFiles / filesToDownload.length)
                         .clamp(0.0, 1.0);
@@ -2416,7 +2874,8 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
 
                 final afterMs = DateTime.now().millisecondsSinceEpoch;
                 if (afterMs - lastUiUpdateMs >= 80 ||
-                    activeDownloadItem.completedFiles == filesToDownload.length) {
+                    activeDownloadItem.completedFiles ==
+                        filesToDownload.length) {
                   lastUiUpdateMs = afterMs;
                   if (mounted) _updateExplorerState(() {});
                 }
@@ -2431,7 +2890,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           }
 
           await Future.wait(
-            List<Future<void>>.generate(workerCount, (_) => runSafDownloadWorker()),
+            List<Future<void>>.generate(
+              workerCount,
+              (_) => runSafDownloadWorker(),
+            ),
           );
         }
       }
@@ -2455,10 +2917,17 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       downloadItem.currentFileName = null;
       if (failedFiles == 0) {
         downloadItem.status = downloadedFiles > 0
-            ? l10n.filesDownloadedProgress(downloadedFiles, downloadedFiles, 100)
+            ? l10n.filesDownloadedProgress(
+                downloadedFiles,
+                downloadedFiles,
+                100,
+              )
             : l10n.downloadedEmptyFolderStatus;
       } else {
-        downloadItem.status = l10n.downloadedWithFailuresStatus(downloadedFiles, failedFiles);
+        downloadItem.status = l10n.downloadedWithFailuresStatus(
+          downloadedFiles,
+          failedFiles,
+        );
       }
       _updateExplorerState(() {});
       final messenger = ScaffoldMessenger.of(context);
@@ -2470,7 +2939,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             key: const Key('snackbar_download_folder_success'),
             content: Text(
               downloadedFiles == 1
-                  ? l10n.downloadedFolderSingleFileSnackbar(folderDirName, targetBaseDirPath)
+                  ? l10n.downloadedFolderSingleFileSnackbar(
+                      folderDirName,
+                      targetBaseDirPath,
+                    )
                   : l10n.downloadedFolderMultipleFilesSnackbar(
                       folderDirName,
                       downloadedFiles,
@@ -2490,6 +2962,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           ),
         );
       } else if (downloadedFiles > 0 && failedFiles > 0) {
+        final formattedErr = S3nomiErrorFormatter.format(lastError, l10n);
         messenger.showSnackBar(
           SnackBar(
             key: const Key('snackbar_download_folder_warning'),
@@ -2498,7 +2971,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                 downloadedFiles,
                 targetBaseDirPath,
                 failedFiles,
-                '$lastError',
+                formattedErr,
               ),
             ),
             backgroundColor: Colors.orange,
@@ -2514,43 +2987,57 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           ),
         );
       } else if (downloadedFiles == 0 && failedFiles > 0) {
+        final formattedErr = S3nomiErrorFormatter.format(lastError, l10n);
         messenger.showSnackBar(
           SnackBar(
             key: const Key('snackbar_download_folder_failed'),
-            content: Text(l10n.failedToDownloadFolderSnackbar(folderDirName, '$lastError')),
+            content: Text(
+              l10n.failedToDownloadFolderSnackbar(folderDirName, formattedErr),
+            ),
             backgroundColor: Colors.red,
             duration: const Duration(seconds: 6),
           ),
         );
         AppAccessibility.announce(
           context,
-          l10n.failedToDownloadFolderAnnouncement(folderDirName, '$lastError'),
+          l10n.failedToDownloadFolderAnnouncement(folderDirName, formattedErr),
         );
       } else {
         messenger.showSnackBar(
           SnackBar(
             key: const Key('snackbar_download_folder_success'),
-            content: Text(l10n.downloadedEmptyFolderSnackbar(folderDirName, targetBaseDirPath)),
+            content: Text(
+              l10n.downloadedEmptyFolderSnackbar(
+                folderDirName,
+                targetBaseDirPath,
+              ),
+            ),
             backgroundColor: Colors.teal,
             duration: const Duration(seconds: 4),
           ),
         );
         AppAccessibility.announce(
           context,
-          l10n.downloadedEmptyFolderAnnouncement(folderDirName, targetBaseDirPath),
+          l10n.downloadedEmptyFolderAnnouncement(
+            folderDirName,
+            targetBaseDirPath,
+          ),
         );
       }
 
       final completedDownloadItem = downloadItem;
-      completedDownloadItem.timer = Timer(const Duration(milliseconds: 2500), () {
-        if (mounted) {
-          _updateExplorerState(() {
+      completedDownloadItem.timer = Timer(
+        const Duration(milliseconds: 2500),
+        () {
+          if (mounted) {
+            _updateExplorerState(() {
+              _downloadingFolders.remove(completedDownloadItem);
+            });
+          } else {
             _downloadingFolders.remove(completedDownloadItem);
-          });
-        } else {
-          _downloadingFolders.remove(completedDownloadItem);
-        }
-      });
+          }
+        },
+      );
     } catch (e) {
       if (downloadItem != null && mounted) {
         _updateExplorerState(() {
@@ -2559,16 +3046,20 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       }
       if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
         final l10n = context.l10n;
+        final cleanErr = S3nomiErrorFormatter.format(e, l10n);
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
             key: const Key('snackbar_download_folder_failed'),
-            content: Text(l10n.downloadFolderFailedSnackbar('$e')),
+            content: Text(l10n.downloadFolderFailedSnackbar(cleanErr)),
             backgroundColor: Colors.red,
           ),
         );
-        AppAccessibility.announce(context, l10n.downloadFolderFailedSnackbar('$e'));
+        AppAccessibility.announce(
+          context,
+          l10n.downloadFolderFailedSnackbar(cleanErr),
+        );
       }
     } finally {
       if (cancelDownload != null) {
@@ -2604,8 +3095,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       }
 
       if (!widget.session.hasVaultKey()) {
-        throw StateError(
-          'Vault passphrase is required for zero-knowledge encryption/decryption',
+        throw const S3nomiError(
+          code: S3nomiErrorCode.missingVaultKey,
+          message: 'Vault passphrase is required for zero-knowledge encryption/decryption',
         );
       }
 
@@ -2645,24 +3137,34 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       }
 
       final files = listing.files;
-      final emptyFolderKeys = listing.emptyDirs
-          .map((rel) {
-            final cleanRel = rel.replaceAll('\\', '/').replaceFirst(RegExp(r'^/+'), '');
-            final withSlash = cleanRel.endsWith('/') ? cleanRel : '$cleanRel/';
-            return '$resolvedRootKey$withSlash';
-          })
-          .toSet()
-          .toList()
-        ..sort();
+      final emptyFolderKeys =
+          listing.emptyDirs
+              .map((rel) {
+                final cleanRel = rel
+                    .replaceAll('\\', '/')
+                    .replaceFirst(RegExp(r'^/+'), '');
+                final withSlash = cleanRel.endsWith('/')
+                    ? cleanRel
+                    : '$cleanRel/';
+                return '$resolvedRootKey$withSlash';
+              })
+              .toSet()
+              .toList()
+            ..sort();
 
       if (files.isEmpty) {
-        final foldersToCreate = <String>{resolvedRootKey, ...emptyFolderKeys}.toList()
-          ..sort();
+        final foldersToCreate = <String>{
+          resolvedRootKey,
+          ...emptyFolderKeys,
+        }.toList()..sort();
         int createdFolders = 0;
         int folderErrorCount = 0;
         Object? folderCreateError;
         for (final folderKey in foldersToCreate) {
-          if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) break;
+          if (!mounted ||
+              !_isSameBucketSession(initialBucket, initialBucketGen)) {
+            break;
+          }
           try {
             final created = await widget.session.createFolder(
               folderPath: folderKey,
@@ -2678,8 +3180,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           unawaited(_loadStateFromRust());
           if (createdFolders > 0 && folderErrorCount == 0) {
             final l10n = context.l10n;
-            final targetPrefixLabel =
-                cleanPrefix.isEmpty ? l10n.rootCrumbLabel : cleanPrefix;
+            final targetPrefixLabel = cleanPrefix.isEmpty
+                ? l10n.rootCrumbLabel
+                : cleanPrefix;
             ScaffoldMessenger.of(context)
               ..hideCurrentSnackBar()
               ..showSnackBar(
@@ -2701,7 +3204,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           }
         }
         if (createdFolders == 0 && folderCreateError != null) {
-          throw Exception('Folder upload failed: $folderCreateError');
+          S3nomiErrorFormatter.throwPreservingStructuredError(
+            folderCreateError,
+          );
         }
         return;
       }
@@ -2740,7 +3245,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       if (!widget.session.hasCachedVaultKey() && !isFlutterTestEnvironment()) {
         await widget.session.warmVaultKey();
       }
-      if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) return;
+      if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) {
+        return;
+      }
 
       int uploadedCount = 0;
       int spooledCount = 0;
@@ -2761,25 +3268,31 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       final acquiredSlots = await TransferWorkerPoolLimiter.acquireWorkerSlots(
         desiredWorkers,
         shouldAbort: () =>
-            isCancelled || !_isSameBucketSession(initialBucket, initialBucketGen),
+            isCancelled ||
+            !_isSameBucketSession(initialBucket, initialBucketGen),
       );
 
       if (acquiredSlots > 0) {
         final workerCount = acquiredSlots.clamp(1, desiredWorkers);
         if (acquiredSlots > workerCount) {
-          TransferWorkerPoolLimiter.releaseWorkerSlots(acquiredSlots - workerCount);
+          TransferWorkerPoolLimiter.releaseWorkerSlots(
+            acquiredSlots - workerCount,
+          );
         }
         int nextIdx = 0;
 
         Future<void> runSafUploadWorker() async {
           try {
-            while (!isCancelled && _isSameBucketSession(initialBucket, initialBucketGen)) {
+            while (!isCancelled &&
+                _isSameBucketSession(initialBucket, initialBucketGen)) {
               final i = nextIdx++;
               if (i >= files.length) break;
               final entry = files[i];
               final cleanRel = entry.relPath.replaceAll('\\', '/');
               final fileKey = '$resolvedRootKey$cleanRel';
-              final fileName = cleanRel.substring(cleanRel.lastIndexOf('/') + 1);
+              final fileName = cleanRel.substring(
+                cleanRel.lastIndexOf('/') + 1,
+              );
               final sizeStr = entry.sizeBytes > 0
                   ? ' (${formatBytes(bytes: BigInt.from(entry.sizeBytes))})'
                   : '';
@@ -2835,7 +3348,8 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                       item.completedFiles,
                       item.totalFiles,
                     );
-                    if (item.key != resolvedRootKey && processed >= item.totalFiles) {
+                    if (item.key != resolvedRootKey &&
+                        processed >= item.totalFiles) {
                       _uploadingFolders.remove(item);
                       folderItemMap.remove(pref);
                     }
@@ -2843,7 +3357,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                   slash = fileKey.indexOf('/', slash + 1);
                 }
               } catch (e) {
-                if (isCancelled) break;
+                if (isCancelled || S3nomiErrorFormatter.isCancelled(e)) break;
                 lastError = e;
                 errorCount++;
                 final errL10n = mounted ? context.l10n : uploadL10n;
@@ -2854,12 +3368,16 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                   if (item != null) {
                     item.failedFiles++;
                     item.isErrorStatus = true;
-                    item.status = errL10n.uploadingFolderFileError(fileName, '$e');
+                    item.status = errL10n.uploadingFolderFileError(
+                      fileName,
+                      S3nomiErrorFormatter.format(e, errL10n),
+                    );
                     final processed = item.completedFiles + item.failedFiles;
                     item.progress = item.totalFiles > 0
                         ? (processed / item.totalFiles).clamp(0.0, 1.0)
                         : 1.0;
-                    if (item.key != resolvedRootKey && processed >= item.totalFiles) {
+                    if (item.key != resolvedRootKey &&
+                        processed >= item.totalFiles) {
                       _uploadingFolders.remove(item);
                       folderItemMap.remove(pref);
                     }
@@ -2871,7 +3389,8 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
               final now = DateTime.now().millisecondsSinceEpoch;
               if (now - lastUiUpdateMs >= 80 || i == files.length - 1) {
                 lastUiUpdateMs = now;
-                if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
+                if (mounted &&
+                    _isSameBucketSession(initialBucket, initialBucketGen)) {
                   _refreshLocalStateFromRust();
                 }
               }
@@ -2890,7 +3409,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           mounted &&
           _isSameBucketSession(initialBucket, initialBucketGen)) {
         for (final emptyKey in emptyFolderKeys) {
-          if (isCancelled || !mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) {
+          if (isCancelled ||
+              !mounted ||
+              !_isSameBucketSession(initialBucket, initialBucketGen)) {
             break;
           }
           try {
@@ -2905,12 +3426,14 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         }
       }
 
-      if (isCancelled || !mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) {
+      if (isCancelled ||
+          !mounted ||
+          !_isSameBucketSession(initialBucket, initialBucketGen)) {
         return;
       }
 
       if (uploadedCount == 0 && lastError != null) {
-        throw Exception('Folder upload failed: $lastError');
+        S3nomiErrorFormatter.throwPreservingStructuredError(lastError);
       }
 
       final rootItem = folderItemMap[resolvedRootKey];
@@ -2942,7 +3465,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                   uploadedCount,
                   files.length,
                   errorCount,
-                  '$lastError',
+                  S3nomiErrorFormatter.format(lastError, l10n),
                 ),
                 style: const TextStyle(color: Colors.white),
               ),
@@ -2954,8 +3477,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             ),
           );
         } else if (uploadedCount > 0) {
-          final targetPrefixLabel =
-              cleanPrefix.isEmpty ? l10n.rootCrumbLabel : cleanPrefix;
+          final targetPrefixLabel = cleanPrefix.isEmpty
+              ? l10n.rootCrumbLabel
+              : cleanPrefix;
           messenger.hideCurrentSnackBar();
           messenger.showSnackBar(
             SnackBar(
@@ -2982,11 +3506,14 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       logStderr('Android SAF folder upload error: $e\n$st');
       if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
         final l10n = context.l10n;
+        final cleanErr = S3nomiErrorFormatter.format(e, l10n);
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
-            content: SelectableText(l10n.folderPickerUploadErrorSnackbar('$e')),
+            content: SelectableText(
+              l10n.folderPickerUploadErrorSnackbar(cleanErr),
+            ),
             backgroundColor: Colors.red.shade800,
             duration: const Duration(seconds: 45),
             action: SnackBarAction(
@@ -2996,7 +3523,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             ),
           ),
         );
-        AppAccessibility.announce(context, l10n.folderPickerUploadErrorSnackbar('$e'));
+        AppAccessibility.announce(
+          context,
+          l10n.folderPickerUploadErrorSnackbar(cleanErr),
+        );
       }
     } finally {
       if (cancelSafUpload != null) {
@@ -3020,16 +3550,18 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
 
   Future<void> _downloadFolderOnWeb(String folderPrefix) async {
     final cleanPrefix = folderPrefix.replaceAll(RegExp(r'^/+'), '');
-    final normalizedPrefix =
-        cleanPrefix.endsWith('/') ? cleanPrefix : '$cleanPrefix/';
+    final normalizedPrefix = cleanPrefix.endsWith('/')
+        ? cleanPrefix
+        : '$cleanPrefix/';
     final initialBucket = widget.session.currentBucket();
     final initialBucketGen = _bucketSwitchGeneration;
 
     if (_hasOverlappingDownload(normalizedPrefix) ||
         _hasOverlappingDelete(normalizedPrefix) ||
         _hasOverlappingUpload(normalizedPrefix) ||
-        _inFlightObjectDeleteKeys
-            .any((k) => doesKeyFallUnderPrefix(k, normalizedPrefix))) {
+        _inFlightObjectDeleteKeys.any(
+          (k) => doesKeyFallUnderPrefix(k, normalizedPrefix),
+        )) {
       return;
     }
     _inFlightDownloadKeys.add(normalizedPrefix);
@@ -3042,8 +3574,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           .split('/')
           .where((s) => s.trim().isNotEmpty)
           .toList();
-      final folderDirName =
-          segments.isNotEmpty ? segments.last.trim() : 'downloaded_folder';
+      final folderDirName = segments.isNotEmpty
+          ? segments.last.trim()
+          : 'downloaded_folder';
 
       bool isSafeRelPath(String rel) {
         final norm = rel.replaceAll('\\', '/');
@@ -3051,8 +3584,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       }
 
       var allObjects = widget.session.listObjects(bucket: initialBucket);
-      var folderObjects =
-          allObjects.where((o) => o.key.startsWith(normalizedPrefix)).toList();
+      var folderObjects = allObjects
+          .where((o) => o.key.startsWith(normalizedPrefix))
+          .toList();
       var filesToDownload = folderObjects.where((o) {
         final relPath = o.key.substring(normalizedPrefix.length);
         return relPath.isNotEmpty &&
@@ -3064,7 +3598,8 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         try {
           await _syncRemotePrefixIntoSession(normalizedPrefix, initialBucket);
         } catch (_) {}
-        if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) {
+        if (!mounted ||
+            !_isSameBucketSession(initialBucket, initialBucketGen)) {
           return;
         }
         allObjects = widget.session.listObjects(bucket: initialBucket);
@@ -3083,8 +3618,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           .map(
             (o) => WebFolderFileEntry(
               key: o.key,
-              relPath:
-                  o.key.substring(normalizedPrefix.length).replaceAll('\\', '/'),
+              relPath: o.key
+                  .substring(normalizedPrefix.length)
+                  .replaceAll('\\', '/'),
               expectedSizeBytes: o.fileLength > BigInt.zero
                   ? o.fileLength.toInt()
                   : o.sizeBytes.toInt(),
@@ -3093,10 +3629,13 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           .toList(growable: false);
 
       final emptySubdirs = folderObjects
-          .map((o) =>
-              o.key.substring(normalizedPrefix.length).replaceAll('\\', '/'))
-          .where((rel) =>
-              rel.isNotEmpty && rel.endsWith('/') && isSafeRelPath(rel))
+          .map(
+            (o) =>
+                o.key.substring(normalizedPrefix.length).replaceAll('\\', '/'),
+          )
+          .where(
+            (rel) => rel.isNotEmpty && rel.endsWith('/') && isSafeRelPath(rel),
+          )
           .toList(growable: false);
 
       cancelDownload = () {
@@ -3250,6 +3789,11 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           ),
         );
       } else if (dlCount > 0 && failCount > 0) {
+        final formattedErr = S3nomiErrorFormatter.format(
+          outcome.lastError,
+          l10n,
+          errorCode: outcome.lastErrorCode,
+        );
         messenger.showSnackBar(
           SnackBar(
             key: const Key('snackbar_download_folder_warning'),
@@ -3258,7 +3802,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                 dlCount,
                 targetLabel,
                 failCount,
-                '${outcome.lastError}',
+                formattedErr,
               ),
             ),
             backgroundColor: Colors.orange,
@@ -3274,14 +3818,16 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           ),
         );
       } else if (dlCount == 0 && failCount > 0) {
+        final formattedErr = S3nomiErrorFormatter.format(
+          outcome.lastError,
+          l10n,
+          errorCode: outcome.lastErrorCode,
+        );
         messenger.showSnackBar(
           SnackBar(
             key: const Key('snackbar_download_folder_failed'),
             content: Text(
-              l10n.failedToDownloadFolderSnackbar(
-                folderDirName,
-                '${outcome.lastError}',
-              ),
+              l10n.failedToDownloadFolderSnackbar(folderDirName, formattedErr),
             ),
             backgroundColor: Colors.red,
             duration: const Duration(seconds: 6),
@@ -3289,10 +3835,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         );
         AppAccessibility.announce(
           context,
-          l10n.failedToDownloadFolderAnnouncement(
-            folderDirName,
-            '${outcome.lastError}',
-          ),
+          l10n.failedToDownloadFolderAnnouncement(folderDirName, formattedErr),
         );
       } else {
         messenger.showSnackBar(
@@ -3328,18 +3871,19 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       }
       if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
         final l10n = context.l10n;
+        final cleanErr = S3nomiErrorFormatter.format(e, l10n);
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
             key: const Key('snackbar_download_folder_failed'),
-            content: Text(l10n.downloadFolderFailedSnackbar('$e')),
+            content: Text(l10n.downloadFolderFailedSnackbar(cleanErr)),
             backgroundColor: Colors.red,
           ),
         );
         AppAccessibility.announce(
           context,
-          l10n.downloadFolderFailedSnackbar('$e'),
+          l10n.downloadFolderFailedSnackbar(cleanErr),
         );
       }
     } finally {
@@ -3375,11 +3919,14 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       logStderr('Web folder picker upload error: $e\n$st');
       if (mounted && _isSameBucketSession(initialBucket, initialBucketGen)) {
         final l10n = context.l10n;
+        final cleanErr = S3nomiErrorFormatter.format(e, l10n);
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
-            content: SelectableText(l10n.folderPickerUploadErrorSnackbar('$e')),
+            content: SelectableText(
+              l10n.folderPickerUploadErrorSnackbar(cleanErr),
+            ),
             backgroundColor: Colors.red.shade800,
             duration: const Duration(seconds: 45),
             action: SnackBarAction(
@@ -3391,13 +3938,14 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
         );
         AppAccessibility.announce(
           context,
-          l10n.folderPickerUploadErrorSnackbar('$e'),
+          l10n.folderPickerUploadErrorSnackbar(cleanErr),
         );
       }
     }
   }
 
-  Future<({int uploadedCount, int errorCount})> _uploadWebSliceEntriesRecursive({
+  Future<({int uploadedCount, int errorCount})>
+  _uploadWebSliceEntriesRecursive({
     required WebPickedDirectoryForUpload picked,
     required String bucket,
     required String prefix,
@@ -3414,13 +3962,15 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
     }
 
     if (!widget.session.hasVaultKey()) {
-      throw StateError(
-        'Vault passphrase is required for zero-knowledge encryption/decryption',
+      throw const S3nomiError(
+        code: S3nomiErrorCode.missingVaultKey,
+        message: 'Vault passphrase is required for zero-knowledge encryption/decryption',
       );
     }
 
-    final baseDirName =
-        picked.folderName.trim().isNotEmpty ? picked.folderName.trim() : 'folder';
+    final baseDirName = picked.folderName.trim().isNotEmpty
+        ? picked.folderName.trim()
+        : 'folder';
     final resolvedRootKey = '$cleanPrefix$baseDirName/';
     if (_hasAnyOverlappingFolderTransfer(resolvedRootKey)) {
       return (uploadedCount: 0, errorCount: 0);
@@ -3434,25 +3984,32 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
 
     try {
       final files = picked.files;
-      final emptyFolderKeys = picked.emptyDirs
-          .map((rel) {
-            final cleanRel =
-                rel.replaceAll('\\', '/').replaceFirst(RegExp(r'^/+'), '');
-            final withSlash = cleanRel.endsWith('/') ? cleanRel : '$cleanRel/';
-            return '$resolvedRootKey$withSlash';
-          })
-          .toSet()
-          .toList()
-        ..sort();
+      final emptyFolderKeys =
+          picked.emptyDirs
+              .map((rel) {
+                final cleanRel = rel
+                    .replaceAll('\\', '/')
+                    .replaceFirst(RegExp(r'^/+'), '');
+                final withSlash = cleanRel.endsWith('/')
+                    ? cleanRel
+                    : '$cleanRel/';
+                return '$resolvedRootKey$withSlash';
+              })
+              .toSet()
+              .toList()
+            ..sort();
 
       if (files.isEmpty) {
-        final foldersToCreate =
-            <String>{resolvedRootKey, ...emptyFolderKeys}.toList()..sort();
+        final foldersToCreate = <String>{
+          resolvedRootKey,
+          ...emptyFolderKeys,
+        }.toList()..sort();
         int createdFolders = 0;
         int folderErrorCount = 0;
         Object? folderCreateError;
         for (final folderKey in foldersToCreate) {
-          if (!mounted || !_isSameBucketSession(initialBucket, initialBucketGen)) {
+          if (!mounted ||
+              !_isSameBucketSession(initialBucket, initialBucketGen)) {
             break;
           }
           try {
@@ -3476,8 +4033,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
               createdFolders > 0 &&
               folderErrorCount == 0) {
             final l10n = context.l10n;
-            final targetPrefixLabel =
-                cleanPrefix.isEmpty ? l10n.rootCrumbLabel : cleanPrefix;
+            final targetPrefixLabel = cleanPrefix.isEmpty
+                ? l10n.rootCrumbLabel
+                : cleanPrefix;
             ScaffoldMessenger.of(context)
               ..hideCurrentSnackBar()
               ..showSnackBar(
@@ -3499,7 +4057,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           }
         }
         if (createdFolders == 0 && folderCreateError != null) {
-          throw Exception('Folder upload failed: $folderCreateError');
+          S3nomiErrorFormatter.throwPreservingStructuredError(
+            folderCreateError,
+          );
         }
         return (uploadedCount: createdFolders, errorCount: folderErrorCount);
       }
@@ -3561,7 +4121,8 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       final acquiredSlots = await TransferWorkerPoolLimiter.acquireWorkerSlots(
         desiredWorkers,
         shouldAbort: () =>
-            isCancelled || !_isSameBucketSession(initialBucket, initialBucketGen),
+            isCancelled ||
+            !_isSameBucketSession(initialBucket, initialBucketGen),
       );
 
       if (acquiredSlots > 0) {
@@ -3582,7 +4143,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
               final entry = files[i];
               final cleanRel = entry.relPath.replaceAll('\\', '/');
               final fileKey = '$resolvedRootKey$cleanRel';
-              final fileName = cleanRel.substring(cleanRel.lastIndexOf('/') + 1);
+              final fileName = cleanRel.substring(
+                cleanRel.lastIndexOf('/') + 1,
+              );
               final sizeStr = entry.sizeBytes > 0
                   ? ' (${formatBytes(bytes: BigInt.from(entry.sizeBytes))})'
                   : '';
@@ -3647,7 +4210,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                   slash = fileKey.indexOf('/', slash + 1);
                 }
               } catch (e) {
-                if (isCancelled) break;
+                if (isCancelled || S3nomiErrorFormatter.isCancelled(e)) break;
                 lastError = e;
                 errorCount++;
                 final errL10n = mounted ? context.l10n : uploadL10n;
@@ -3658,8 +4221,10 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                   if (item != null) {
                     item.failedFiles++;
                     item.isErrorStatus = true;
-                    item.status =
-                        errL10n.uploadingFolderFileError(fileName, '$e');
+                    item.status = errL10n.uploadingFolderFileError(
+                      fileName,
+                      S3nomiErrorFormatter.format(e, errL10n),
+                    );
                     final processed = item.completedFiles + item.failedFiles;
                     item.progress = item.totalFiles > 0
                         ? (processed / item.totalFiles).clamp(0.0, 1.0)
@@ -3721,7 +4286,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
       }
 
       if (uploadedCount == 0 && lastError != null) {
-        throw Exception('Folder upload failed: $lastError');
+        S3nomiErrorFormatter.throwPreservingStructuredError(lastError);
       }
 
       final rootItem = folderItemMap[resolvedRootKey];
@@ -3755,7 +4320,7 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
                   uploadedCount,
                   files.length,
                   errorCount,
-                  '$lastError',
+                  S3nomiErrorFormatter.format(lastError, l10n),
                 ),
                 style: const TextStyle(color: Colors.white),
               ),
@@ -3767,8 +4332,9 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
             ),
           );
         } else if (uploadedCount > 0) {
-          final targetPrefixLabel =
-              cleanPrefix.isEmpty ? l10n.rootCrumbLabel : cleanPrefix;
+          final targetPrefixLabel = cleanPrefix.isEmpty
+              ? l10n.rootCrumbLabel
+              : cleanPrefix;
           messenger.hideCurrentSnackBar();
           messenger.showSnackBar(
             SnackBar(

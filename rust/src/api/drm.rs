@@ -1,4 +1,4 @@
-use crate::api::client::{AppColorPreset, S3nomiSession};
+use crate::api::client::{AppColorPreset, S3nomiError, S3nomiErrorCode, S3nomiSession};
 use crate::api::payload::S3nomiPayload;
 use std::fmt::Write as _;
 use zeroize::{Zeroize, Zeroizing};
@@ -121,7 +121,13 @@ fn format_payload_for_drm(bytes: &[u8]) -> Zeroizing<String> {
         }
         let mut ascii_part: String = chunk
             .iter()
-            .map(|&b| if (32..=126).contains(&b) { b as char } else { '.' })
+            .map(|&b| {
+                if (32..=126).contains(&b) {
+                    b as char
+                } else {
+                    '.'
+                }
+            })
             .collect();
         let _ = writeln!(out, "{offset:08x}  {hex_part}  |{ascii_part}|");
         hex_part.zeroize();
@@ -147,7 +153,7 @@ fn render_zeroizing_code_to_frame(
     font_size: f32,
     preset: Option<AppColorPreset>,
     is_dark: Option<bool>,
-) -> Result<DrmViewportFrame, String> {
+) -> Result<DrmViewportFrame, S3nomiError> {
     crate::drm::vault::verify_runtime_integrity()?;
     let now = chrono::Utc::now().timestamp().max(0) as u64;
     let normalized_tenant =
@@ -191,7 +197,7 @@ pub fn render_drm_viewport_from_vault(
     font_size: f32,
     preset: Option<AppColorPreset>,
     is_dark: Option<bool>,
-) -> Result<DrmViewportFrame, String> {
+) -> Result<DrmViewportFrame, S3nomiError> {
     let code_zeroizing = crate::drm::vault::decrypt_vault_file(&file_path)?;
     render_zeroizing_code_to_frame(
         code_zeroizing,
@@ -215,7 +221,7 @@ pub fn render_drm_viewport_from_payload(
     font_size: f32,
     preset: Option<AppColorPreset>,
     is_dark: Option<bool>,
-) -> Result<DrmViewportFrame, String> {
+) -> Result<DrmViewportFrame, S3nomiError> {
     crate::drm::vault::verify_runtime_integrity()?;
     let formatted = format_payload_for_drm(payload.get_data());
     render_zeroizing_code_to_frame(
@@ -242,7 +248,7 @@ pub fn render_drm_viewport_from_s3_object(
     font_size: f32,
     preset: Option<AppColorPreset>,
     is_dark: Option<bool>,
-) -> Result<DrmViewportFrame, String> {
+) -> Result<DrmViewportFrame, S3nomiError> {
     render_drm_viewport_from_s3_object_in_bucket(
         session,
         object_key,
@@ -270,15 +276,16 @@ pub fn render_drm_viewport_from_s3_object_in_bucket(
     preset: Option<AppColorPreset>,
     is_dark: Option<bool>,
     bucket: Option<String>,
-) -> Result<DrmViewportFrame, String> {
+) -> Result<DrmViewportFrame, S3nomiError> {
     crate::drm::vault::verify_runtime_integrity()?;
-    let payload = match session.download_object_to_payload_in_bucket(object_key.clone(), bucket.clone()) {
-        Ok(p) => p,
-        Err(e) if e.contains("Object too large to buffer in memory") => {
-            session.download_object_first_chunk_preview_in_bucket(object_key, bucket)?
-        }
-        Err(e) => return Err(e),
-    };
+    let payload =
+        match session.download_object_to_payload_in_bucket(object_key.clone(), bucket.clone()) {
+            Ok(p) => p,
+            Err(e) if e.code == S3nomiErrorCode::ObjectTooLargeForBuffer => {
+                session.download_object_first_chunk_preview_in_bucket(object_key, bucket)?
+            }
+            Err(e) => return Err(e),
+        };
     let effective_tenant = if tenant_id.trim().is_empty() {
         let cfg = session.get_config();
         let cfg_tenant = cfg.tenant.trim();
@@ -306,7 +313,7 @@ pub fn render_drm_viewport_from_s3_object_in_bucket(
 pub fn verify_forensic_watermark(
     frame: DrmViewportFrame,
     expected_tenant_id: String,
-) -> Result<ForensicVerificationResult, String> {
+) -> Result<ForensicVerificationResult, S3nomiError> {
     let extracted = crate::drm::watermark::extract_forensic_watermark(
         &frame.pixels,
         frame.width,
@@ -326,10 +333,10 @@ pub fn verify_forensic_watermark(
             ),
         })
     } else {
-        Err(format!(
+        Err(S3nomiError::tenant_id_mismatch(format!(
             "Tenant mismatch: extracted '{}', expected '{}'",
             extracted.tenant_id, normalized_expected
-        ))
+        )))
     }
 }
 
@@ -396,9 +403,8 @@ mod tests {
 
     #[test]
     fn test_render_drm_viewport_from_payload_utf8_binary_and_truncation() {
-        let code_payload = S3nomiPayload::new(
-            b"\npub struct SecretKey {\n    bytes: [u8; 32],\n}\n".to_vec(),
-        );
+        let code_payload =
+            S3nomiPayload::new(b"\npub struct SecretKey {\n    bytes: [u8; 32],\n}\n".to_vec());
 
         let tenant = "tenant-custom-99";
         let frame = render_drm_viewport_from_payload(
@@ -518,7 +524,8 @@ mod tests {
 
     #[test]
     fn test_render_drm_viewport_from_s3_object_end_to_end() {
-        let mut enc_payload = S3nomiPayload::new(b"fn zero_knowledge_s3() -> u32 {\n    42\n}".to_vec());
+        let mut enc_payload =
+            S3nomiPayload::new(b"fn zero_knowledge_s3() -> u32 {\n    42\n}".to_vec());
         enc_payload
             .encrypt_envelope("StrongVaultPass!2026", "config-tenant-id")
             .expect("encrypt envelope");

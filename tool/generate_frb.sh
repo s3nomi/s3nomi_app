@@ -869,6 +869,8 @@ try:
     ]
     if u8_arrays:
         barrel_lines.append(f"export '../lib.dart' show {', '.join(u8_arrays)};")
+    if Path("lib/src/rust/errors.dart").exists():
+        barrel_lines.append("export '../errors.dart';")
     for fname in client_dart_files:
         barrel_lines.append(f"export 'client/{fname}';")
     expected_barrel = "\n".join(barrel_lines) + "\n"

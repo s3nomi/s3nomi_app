@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
+
 import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
 import '../rust/api/payload.dart';
@@ -11,6 +13,7 @@ import '../utils/accessibility.dart';
 import '../utils/android_saf_bridge.dart';
 import '../utils/apple_storage_bridge.dart';
 import '../utils/platform_io.dart';
+import '../utils/s3nomi_error_formatter.dart';
 
 class UploadDialog extends StatefulWidget {
   final String bucket;
@@ -38,7 +41,8 @@ class _UploadDialogState extends State<UploadDialog> {
   final _browseButtonFocusNode = FocusNode();
   FocusNode? _previousFocusNode;
   final _contentCtrl = TextEditingController(
-    text: 'This is plaintext company data that must never be sent in the clear.',
+    text:
+        'This is plaintext company data that must never be sent in the clear.',
   );
   final _localFileCtrl = TextEditingController();
 
@@ -60,9 +64,12 @@ class _UploadDialogState extends State<UploadDialog> {
   @override
   void initState() {
     super.initState();
-    _previousFocusNode = widget.returnFocusNode ?? FocusManager.instance.primaryFocus;
+    _previousFocusNode =
+        widget.returnFocusNode ?? FocusManager.instance.primaryFocus;
     final defaultKey = widget.prefix.isNotEmpty
-        ? (widget.prefix.endsWith('/') ? '${widget.prefix}confidential_document.txt' : '${widget.prefix}/confidential_document.txt')
+        ? (widget.prefix.endsWith('/')
+              ? '${widget.prefix}confidential_document.txt'
+              : '${widget.prefix}/confidential_document.txt')
         : 'confidential_document.txt';
     _keyCtrl = TextEditingController(text: defaultKey);
     _recomputePayload();
@@ -133,7 +140,11 @@ class _UploadDialogState extends State<UploadDialog> {
     final maxMb = _maxPayloadStudioBytes ~/ (1024 * 1024);
     final actualMb = (sizeBytes / (1024 * 1024)).ceil();
     final effectiveMb = actualMb <= maxMb ? maxMb + 1 : actualMb;
-    final msg = l10n.payloadStudioFileTooLargeError(fileName, effectiveMb, maxMb);
+    final msg = l10n.payloadStudioFileTooLargeError(
+      fileName,
+      effectiveMb,
+      maxMb,
+    );
     AppAccessibility.announce(context, msg);
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -154,8 +165,8 @@ class _UploadDialogState extends State<UploadDialog> {
     final l10n = context.l10n;
     final fullKey = widget.prefix.isNotEmpty
         ? (widget.prefix.endsWith('/')
-            ? '${widget.prefix}$fileName'
-            : '${widget.prefix}/$fileName')
+              ? '${widget.prefix}$fileName'
+              : '${widget.prefix}/$fileName')
         : fileName;
     final len = payload.len().toInt();
     final entropy = payload.computeEntropy();
@@ -286,7 +297,11 @@ class _UploadDialogState extends State<UploadDialog> {
           ..showSnackBar(
             SnackBar(
               key: const Key('snackbar_encryption_error'),
-              content: Text(l10n.failedGenerateRandomBytesError('$e')),
+              content: Text(
+                l10n.failedGenerateRandomBytesError(
+                  S3nomiErrorFormatter.format(e, l10n),
+                ),
+              ),
               backgroundColor: Colors.red,
             ),
           );
@@ -468,7 +483,11 @@ class _UploadDialogState extends State<UploadDialog> {
           ..showSnackBar(
             SnackBar(
               key: const Key('snackbar_local_file_error'),
-              content: Text(context.l10n.errorReadingFile('$e')),
+              content: Text(
+                context.l10n.errorReadingFile(
+                  S3nomiErrorFormatter.format(e, context.l10n),
+                ),
+              ),
               backgroundColor: Colors.red,
             ),
           );
@@ -478,12 +497,12 @@ class _UploadDialogState extends State<UploadDialog> {
         payload.dispose();
       }
       if (pickedPathForScrub != null && pickedPathForScrub.isNotEmpty) {
-        await AndroidSafBridge.wipeAndClearAndroidPickedFiles(
-          <String?>[pickedPathForScrub],
-        );
-        await AppleStorageBridge.wipeAndClearIOSPickedFiles(
-          <String?>[pickedPathForScrub],
-        );
+        await AndroidSafBridge.wipeAndClearAndroidPickedFiles(<String?>[
+          pickedPathForScrub,
+        ]);
+        await AppleStorageBridge.wipeAndClearIOSPickedFiles(<String?>[
+          pickedPathForScrub,
+        ]);
       }
       if (mounted) {
         if (_isPickingFile) {
@@ -521,7 +540,10 @@ class _UploadDialogState extends State<UploadDialog> {
         }
         return;
       }
-      final parts = filePath.split(RegExp(r'[/\\]')).where((p) => p.isNotEmpty).toList();
+      final parts = filePath
+          .split(RegExp(r'[/\\]'))
+          .where((p) => p.isNotEmpty)
+          .toList();
       final fileName = parts.isNotEmpty ? parts.last : filePath;
 
       final diskLen = localFileLengthSync(filePath);
@@ -561,7 +583,9 @@ class _UploadDialogState extends State<UploadDialog> {
           ..showSnackBar(
             SnackBar(
               key: const Key('snackbar_local_file_error'),
-              content: Text(l10n.errorReadingFile('$e')),
+              content: Text(
+                l10n.errorReadingFile(S3nomiErrorFormatter.format(e, l10n)),
+              ),
               backgroundColor: Colors.red,
             ),
           );
@@ -608,7 +632,11 @@ class _UploadDialogState extends State<UploadDialog> {
           ..showSnackBar(
             SnackBar(
               key: const Key('snackbar_encryption_error'),
-              content: Text(l10n.encryptionErrorSnackbar('$e')),
+              content: Text(
+                l10n.encryptionErrorSnackbar(
+                  S3nomiErrorFormatter.format(e, l10n),
+                ),
+              ),
               backgroundColor: Colors.red,
             ),
           );
@@ -648,16 +676,17 @@ class _UploadDialogState extends State<UploadDialog> {
       final chunkHash = chunk.blake3Digest();
       chunk.dispose();
       chunk = null;
-      final prefix = chunkHash.length > 12 ? chunkHash.substring(0, 12) : chunkHash;
+      final prefix = chunkHash.length > 12
+          ? chunkHash.substring(0, 12)
+          : chunkHash;
       final info = l10n.createdOpaqueChunkInfo(prefix);
       setState(() {
         _sliceInfo = info;
       });
       if (mounted) {
         AppAccessibility.announce(context, info);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(info)),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(info)));
       }
     } catch (e) {
       if (chunk != null && !chunk.isDisposed) {
@@ -665,7 +694,12 @@ class _UploadDialogState extends State<UploadDialog> {
       }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(l10n.chunkSlicingError('$e')), backgroundColor: Colors.red),
+          SnackBar(
+            content: Text(
+              l10n.chunkSlicingError(S3nomiErrorFormatter.format(e, l10n)),
+            ),
+            backgroundColor: Colors.red,
+          ),
         );
       }
     }
@@ -693,17 +727,20 @@ class _UploadDialogState extends State<UploadDialog> {
       validateObjectKey(key: rawKey);
       validateObjectKey(key: key);
       if (key.endsWith('/')) {
-        throw const FormatException(
-          'Object key cannot end with "/" when uploading a file payload',
+        throw const S3nomiError(
+          code: S3nomiErrorCode.invalidObjectKey,
+          message:
+              'Object key cannot end with "/" when uploading a file payload',
         );
       }
       if (key == '.s3nomi-vault-canary.v3') {
-        throw const FormatException(
-          "Reserved system key '.s3nomi-vault-canary.v3' cannot be modified directly",
+        throw const S3nomiError(
+          code: S3nomiErrorCode.invalidObjectKey,
+          message: "Reserved system key '.s3nomi-vault-canary.v3' cannot be modified directly",
         );
       }
     } catch (e) {
-      final cleanErr = '$e'.replaceFirst(RegExp(r'^FormatException:\s*'), '');
+      final cleanErr = S3nomiErrorFormatter.format(e, l10n);
       final messenger = ScaffoldMessenger.of(context);
       messenger.hideCurrentSnackBar();
       messenger.showSnackBar(
@@ -723,7 +760,9 @@ class _UploadDialogState extends State<UploadDialog> {
       messenger.showSnackBar(
         SnackBar(
           key: const Key('snackbar_encryption_error'),
-          content: Text(l10n.encryptionErrorSnackbar(l10n.missingPassphraseError)),
+          content: Text(
+            l10n.encryptionErrorSnackbar(l10n.missingPassphraseError),
+          ),
           backgroundColor: Colors.red,
         ),
       );
@@ -772,7 +811,11 @@ class _UploadDialogState extends State<UploadDialog> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             key: const Key('snackbar_upload_error'),
-            content: Text(context.l10n.uploadPreparationFailedSnackbar('$e')),
+            content: Text(
+              context.l10n.uploadPreparationFailedSnackbar(
+                S3nomiErrorFormatter.format(e, context.l10n),
+              ),
+            ),
             backgroundColor: Colors.red,
           ),
         );
@@ -808,436 +851,497 @@ class _UploadDialogState extends State<UploadDialog> {
           constraints: const BoxConstraints(maxWidth: 650),
           child: Padding(
             padding: const EdgeInsets.all(24.0),
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                      child: Semantics(
-                        header: true,
-                        child: Text(
-                          l10n.uploadObjectToBucketTitle(widget.bucket),
-                          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-                        ),
-                      ),
-                    ),
-                    Semantics(
-                      button: true,
-                      label: l10n.closeUploadDialogSemantic,
-                      child: IconButton(
-                        key: const Key('btn_close_upload_dialog'),
-                        icon: const Icon(Icons.close),
-                        tooltip: l10n.closeDialogTooltip,
-                        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                        onPressed: _closeDialog,
-                      ),
-                    ),
-                  ],
-                ),
-                const Divider(),
-                const SizedBox(height: 12),
-                Semantics(
-                  label: l10n.objectKeyNameSemantic,
-                  textField: true,
-                  child: TextField(
-                    key: const Key('input_object_name'),
-                    controller: _keyCtrl,
-                    focusNode: _keyFocusNode,
-                    enabled: !_isBusy,
-                    textInputAction: TextInputAction.next,
-                    decoration: InputDecoration(
-                      labelText: l10n.objectKeyNameLabel,
-                      helperText: l10n.objectKeyMetadataWarningHelper,
-                      helperMaxLines: 5,
-                      border: const OutlineInputBorder(),
-                      prefixIcon: const Icon(Icons.insert_drive_file_outlined),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Semantics(
-                  label: l10n.payloadDataSemantic,
-                  textField: true,
-                  child: TextField(
-                    key: const Key('input_payload_content'),
-                    controller: _contentCtrl,
-                    enabled: !_isBusy,
-                    readOnly: _isExternalPayloadLoaded,
-                    maxLines: 3,
-                    textInputAction: TextInputAction.done,
-                    onChanged: (_) => _recomputePayload(),
-                    decoration: InputDecoration(
-                      labelText: l10n.payloadDataLabel,
-                      border: const OutlineInputBorder(),
-                      suffixIcon: _isExternalPayloadLoaded
-                          ? IconButton(
-                              key: const Key('btn_clear_external_payload'),
-                              tooltip: l10n.clearExternalPayloadTooltip,
-                              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                              icon: const Icon(Icons.clear),
-                              onPressed: _isBusy ? null : _clearExternalPayload,
-                            )
-                          : null,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-
-                // Local File Loader (native browse picker + manual path input across all platforms)
-                LayoutBuilder(
-                  builder: (loaderCtx, loaderConstraints) {
-                    final scaledFont = MediaQuery.textScalerOf(loaderCtx).scale(14.0);
-                    final stackFieldAboveButtons =
-                        loaderConstraints.maxWidth < 520 || scaledFont > 18.0;
-                    final stackButtonsVertically =
-                        loaderConstraints.maxWidth < 360 || scaledFont > 20.0;
-                    final buttonMinHeight = stackFieldAboveButtons ? 48.0 : 56.0;
-
-                    final pathField = Semantics(
-                      label: l10n.loadLocalFileSemantic,
-                      textField: true,
-                      child: TextField(
-                        key: const Key('input_local_file_path'),
-                        controller: _localFileCtrl,
-                        enabled: !_isBusy,
-                        textInputAction: TextInputAction.done,
-                        onSubmitted: _isBusy ? null : (_) => _loadLocalFile(),
-                        decoration: InputDecoration(
-                          labelText: l10n.localFilePathLabel,
-                          hintText: l10n.localFilePathHint,
-                          border: const OutlineInputBorder(),
-                          prefixIcon: const Icon(Icons.folder_open),
-                        ),
-                      ),
-                    );
-                    final browseButton = Semantics(
-                      button: true,
-                      label: l10n.browseLocalFileSemantic,
-                      child: OutlinedButton(
-                        key: const Key('btn_browse_local_file'),
-                        focusNode: _browseButtonFocusNode,
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: Size(120, buttonMinHeight),
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                        ),
-                        onPressed: _isBusy ? null : _browseLocalFile,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(Icons.folder_open_outlined),
-                            const SizedBox(width: 8),
-                            Flexible(child: Text(l10n.browseFileButton)),
-                          ],
-                        ),
-                      ),
-                    );
-                    final loadButton = Semantics(
-                      button: true,
-                      label: l10n.loadLocalFileActionSemantic,
-                      child: ElevatedButton(
-                        key: const Key('btn_load_local_file'),
-                        style: ElevatedButton.styleFrom(
-                          minimumSize: Size(120, buttonMinHeight),
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                        ),
-                        onPressed: _isBusy ? null : _loadLocalFile,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(Icons.file_open),
-                            const SizedBox(width: 8),
-                            Flexible(child: Text(l10n.loadFileButton)),
-                          ],
-                        ),
-                      ),
-                    );
-
-                    if (stackFieldAboveButtons) {
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          pathField,
-                          const SizedBox(height: 8),
-                          if (stackButtonsVertically) ...[
-                            browseButton,
-                            const SizedBox(height: 8),
-                            loadButton,
-                          ] else
-                            Row(
-                              children: [
-                                Expanded(child: browseButton),
-                                const SizedBox(width: 8),
-                                Expanded(child: loadButton),
-                              ],
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Semantics(
+                          header: true,
+                          child: Text(
+                            l10n.uploadObjectToBucketTitle(widget.bucket),
+                            style: const TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.bold,
                             ),
-                        ],
-                      );
-                    }
-                    return Row(
-                      children: [
-                        Expanded(child: pathField),
-                        const SizedBox(width: 8),
-                        browseButton,
-                        const SizedBox(width: 8),
-                        loadButton,
-                      ],
-                    );
-                  },
-                ),
-                const SizedBox(height: 16),
-
-                // Live Entropy Meter
-                Builder(
-                  builder: (gaugeCtx) {
-                    final isDark = Theme.of(gaugeCtx).brightness == Brightness.dark;
-                    final validFg = isDark ? Colors.greenAccent.shade200 : Colors.green.shade900;
-                    final warnFg = isDark ? Colors.orangeAccent.shade100 : Colors.deepOrange.shade900;
-                    return Semantics(
-                      container: true,
-                      liveRegion: true,
-                      label: l10n.entropyInspectionSemantic(
-                        _entropy.toStringAsFixed(4),
-                        _isEntropyValid
-                            ? l10n.entropyCompliantSemanticSuffix
-                            : l10n.entropyWarningSemanticSuffix,
-                      ),
-                      child: Container(
-                        key: const Key('entropy_gauge'),
-                        padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          color: _isEntropyValid
-                              ? Colors.green.withAlpha(25)
-                              : Colors.orange.withAlpha(25),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: _isEntropyValid ? validFg : warnFg,
                           ),
                         ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Wrap(
-                              alignment: WrapAlignment.spaceBetween,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              runSpacing: 4,
-                              children: [
-                                Text(
-                                  l10n.shannonEntropyInspectionLabel,
-                                  style: const TextStyle(fontWeight: FontWeight.bold),
-                                ),
-                                Text(
-                                  l10n.entropyBitsPerByteValue(_entropy.toStringAsFixed(4)),
-                                  key: const Key('entropy_value_text'),
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    color: _isEntropyValid ? validFg : warnFg,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 8),
-                            Semantics(
-                              label: l10n.entropyProgressMeterSemantic,
-                              value: '${((_entropy / 8.0) * 100).toStringAsFixed(0)}%',
-                              child: LinearProgressIndicator(
-                                key: const Key('entropy_progress_bar'),
-                                value: (_entropy / 8.0).clamp(0.0, 1.0),
-                                backgroundColor: Colors.grey.shade300,
-                                color: _isEntropyValid ? validFg : warnFg,
-                                minHeight: 10,
-                              ),
-                            ),
-                            const SizedBox(height: 12),
-                            if (!_isEntropyValid)
-                              Row(
-                                key: const Key('entropy_warning_badge'),
-                                children: [
-                                  Icon(Icons.warning_amber_rounded, color: warnFg),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      l10n.entropyBelowThresholdWarning,
-                                      style: TextStyle(color: warnFg, fontSize: 12),
-                                    ),
-                                  ),
-                                ],
-                              )
-                            else
-                              Row(
-                                key: const Key('entropy_success_badge'),
-                                children: [
-                                  Icon(Icons.check_circle, color: validFg),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      l10n.entropyCompliantSuccess,
-                                      style: TextStyle(color: validFg, fontSize: 12),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                          ],
+                      ),
+                      Semantics(
+                        button: true,
+                        label: l10n.closeUploadDialogSemantic,
+                        child: IconButton(
+                          key: const Key('btn_close_upload_dialog'),
+                          icon: const Icon(Icons.close),
+                          tooltip: l10n.closeDialogTooltip,
+                          constraints: const BoxConstraints(
+                            minWidth: 48,
+                            minHeight: 48,
+                          ),
+                          onPressed: _closeDialog,
                         ),
                       ),
-                    );
-                  },
-                ),
-                const SizedBox(height: 16),
-
-                // Cryptographic Controls
-                Wrap(
-                  spacing: 12,
-                  runSpacing: 12,
-                  children: [
-                    Semantics(
-                      button: true,
-                      label: l10n.encryptInRustSemantic,
-                      child: ElevatedButton(
-                        key: const Key('btn_encrypt'),
-                        style: ElevatedButton.styleFrom(
-                          minimumSize: const Size(180, 48),
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                        ),
-                        onPressed: _isBusy ? null : _encryptInPlace,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(Icons.enhanced_encryption),
-                            const SizedBox(width: 8),
-                            Flexible(child: Text(l10n.encryptInRustButton)),
-                          ],
-                        ),
-                      ),
-                    ),
-                    Semantics(
-                      button: true,
-                      label: l10n.generateRandomBinarySemantic,
-                      child: OutlinedButton(
-                        key: const Key('btn_generate_random'),
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size(180, 48),
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                        ),
-                        onPressed: _isBusy ? null : _generateRandomPayload,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(Icons.casino_outlined),
-                            const SizedBox(width: 8),
-                            Flexible(child: Text(l10n.generateRandomBinaryButton)),
-                          ],
-                        ),
-                      ),
-                    ),
-                    Semantics(
-                      button: true,
-                      label: l10n.sliceOpaqueChunkSemantic,
-                      child: OutlinedButton(
-                        key: const Key('btn_slice_chunk'),
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size(180, 48),
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                        ),
-                        onPressed: _isBusy ? null : _sliceChunkTest,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(Icons.content_cut),
-                            const SizedBox(width: 8),
-                            Flexible(child: Text(l10n.sliceOpaqueChunkButton)),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                if (_sliceInfo != null) ...[
+                    ],
+                  ),
+                  const Divider(),
                   const SizedBox(height: 12),
                   Semantics(
-                    label: _sliceInfo!,
-                    child: Text(
-                      _sliceInfo!,
-                      key: const Key('text_slice_chunk_info'),
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Theme.of(context).brightness == Brightness.dark
-                            ? Colors.tealAccent.shade200
-                            : Colors.teal.shade800,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 20),
-                if (_blake3Hash != null)
-                  Semantics(
-                    label: l10n.payloadBlake3HashSemantic(_blake3Hash!),
-                    child: Text(
-                      l10n.blake3HashLabel(_blake3Hash!),
-                      key: const Key('text_blake3_hash'),
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontFamily: 'monospace',
-                        color: Theme.of(context).brightness == Brightness.dark
-                            ? Colors.grey.shade300
-                            : Colors.grey.shade800,
-                      ),
-                    ),
-                  ),
-                const SizedBox(height: 16),
-                Wrap(
-                  alignment: WrapAlignment.end,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 12,
-                  runSpacing: 8,
-                  children: [
-                    Semantics(
-                      button: true,
-                      label: l10n.cancelUploadSemantic,
-                      child: TextButton(
-                        key: const Key('btn_cancel_upload'),
-                        style: TextButton.styleFrom(minimumSize: const Size(80, 48)),
-                        onPressed: _closeDialog,
-                        child: Text(l10n.cancelButton),
-                      ),
-                    ),
-                    Semantics(
-                      button: true,
-                      label: _isEntropyValid
-                          ? l10n.commitUploadSemantic
-                          : l10n.cannotUploadEntropyBelowThresholdSemantic,
-                      child: ElevatedButton(
-                        key: const Key('btn_submit_upload'),
-                        onPressed: (_isEntropyValid && !_isBusy) ? _submitUpload : null,
-                        style: ElevatedButton.styleFrom(
-                          minimumSize: const Size(160, 48),
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                          backgroundColor: Colors.blueAccent,
-                          foregroundColor: Colors.white,
+                    label: l10n.objectKeyNameSemantic,
+                    textField: true,
+                    child: TextField(
+                      key: const Key('input_object_name'),
+                      controller: _keyCtrl,
+                      focusNode: _keyFocusNode,
+                      enabled: !_isBusy,
+                      textInputAction: TextInputAction.next,
+                      decoration: InputDecoration(
+                        labelText: l10n.objectKeyNameLabel,
+                        helperText: l10n.objectKeyMetadataWarningHelper,
+                        helperMaxLines: 5,
+                        border: const OutlineInputBorder(),
+                        prefixIcon: const Icon(
+                          Icons.insert_drive_file_outlined,
                         ),
-                        child: Row(
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Semantics(
+                    label: l10n.payloadDataSemantic,
+                    textField: true,
+                    child: TextField(
+                      key: const Key('input_payload_content'),
+                      controller: _contentCtrl,
+                      enabled: !_isBusy,
+                      readOnly: _isExternalPayloadLoaded,
+                      maxLines: 3,
+                      textInputAction: TextInputAction.done,
+                      onChanged: (_) => _recomputePayload(),
+                      decoration: InputDecoration(
+                        labelText: l10n.payloadDataLabel,
+                        border: const OutlineInputBorder(),
+                        suffixIcon: _isExternalPayloadLoaded
+                            ? IconButton(
+                                key: const Key('btn_clear_external_payload'),
+                                tooltip: l10n.clearExternalPayloadTooltip,
+                                constraints: const BoxConstraints(
+                                  minWidth: 48,
+                                  minHeight: 48,
+                                ),
+                                icon: const Icon(Icons.clear),
+                                onPressed: _isBusy
+                                    ? null
+                                    : _clearExternalPayload,
+                              )
+                            : null,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  // Local File Loader (native browse picker + manual path input across all platforms)
+                  LayoutBuilder(
+                    builder: (loaderCtx, loaderConstraints) {
+                      final scaledFont = MediaQuery.textScalerOf(loaderCtx)
+                          .scale(14.0);
+                      final stackFieldAboveButtons =
+                          loaderConstraints.maxWidth < 520 || scaledFont > 18.0;
+                      final stackButtonsVertically =
+                          loaderConstraints.maxWidth < 360 || scaledFont > 20.0;
+                      final buttonMinHeight = stackFieldAboveButtons
+                          ? 48.0
+                          : 56.0;
+
+                      final pathField = Semantics(
+                        label: l10n.loadLocalFileSemantic,
+                        textField: true,
+                        child: TextField(
+                          key: const Key('input_local_file_path'),
+                          controller: _localFileCtrl,
+                          enabled: !_isBusy,
+                          textInputAction: TextInputAction.done,
+                          onSubmitted: _isBusy ? null : (_) => _loadLocalFile(),
+                          decoration: InputDecoration(
+                            labelText: l10n.localFilePathLabel,
+                            hintText: l10n.localFilePathHint,
+                            border: const OutlineInputBorder(),
+                            prefixIcon: const Icon(Icons.folder_open),
+                          ),
+                        ),
+                      );
+                      final browseButton = Semantics(
+                        button: true,
+                        label: l10n.browseLocalFileSemantic,
+                        child: OutlinedButton(
+                          key: const Key('btn_browse_local_file'),
+                          focusNode: _browseButtonFocusNode,
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: Size(120, buttonMinHeight),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                          ),
+                          onPressed: _isBusy ? null : _browseLocalFile,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.folder_open_outlined),
+                              const SizedBox(width: 8),
+                              Flexible(child: Text(l10n.browseFileButton)),
+                            ],
+                          ),
+                        ),
+                      );
+                      final loadButton = Semantics(
+                        button: true,
+                        label: l10n.loadLocalFileActionSemantic,
+                        child: ElevatedButton(
+                          key: const Key('btn_load_local_file'),
+                          style: ElevatedButton.styleFrom(
+                            minimumSize: Size(120, buttonMinHeight),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 10,
+                            ),
+                          ),
+                          onPressed: _isBusy ? null : _loadLocalFile,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.file_open),
+                              const SizedBox(width: 8),
+                              Flexible(child: Text(l10n.loadFileButton)),
+                            ],
+                          ),
+                        ),
+                      );
+
+                      if (stackFieldAboveButtons) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Icon(Icons.cloud_upload),
-                            const SizedBox(width: 8),
-                            Flexible(child: Text(l10n.commitUploadButton)),
+                            pathField,
+                            const SizedBox(height: 8),
+                            if (stackButtonsVertically) ...[
+                              browseButton,
+                              const SizedBox(height: 8),
+                              loadButton,
+                            ] else
+                              Row(
+                                children: [
+                                  Expanded(child: browseButton),
+                                  const SizedBox(width: 8),
+                                  Expanded(child: loadButton),
+                                ],
+                              ),
                           ],
+                        );
+                      }
+                      return Row(
+                        children: [
+                          Expanded(child: pathField),
+                          const SizedBox(width: 8),
+                          browseButton,
+                          const SizedBox(width: 8),
+                          loadButton,
+                        ],
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 16),
+
+                  // Live Entropy Meter
+                  Builder(
+                    builder: (gaugeCtx) {
+                      final isDark =
+                          Theme.of(gaugeCtx).brightness == Brightness.dark;
+                      final validFg = isDark
+                          ? Colors.greenAccent.shade200
+                          : Colors.green.shade900;
+                      final warnFg = isDark
+                          ? Colors.orangeAccent.shade100
+                          : Colors.deepOrange.shade900;
+                      return Semantics(
+                        container: true,
+                        liveRegion: true,
+                        label: l10n.entropyInspectionSemantic(
+                          _entropy.toStringAsFixed(4),
+                          _isEntropyValid
+                              ? l10n.entropyCompliantSemanticSuffix
+                              : l10n.entropyWarningSemanticSuffix,
+                        ),
+                        child: Container(
+                          key: const Key('entropy_gauge'),
+                          padding: const EdgeInsets.all(16),
+                          decoration: BoxDecoration(
+                            color: _isEntropyValid
+                                ? Colors.green.withAlpha(25)
+                                : Colors.orange.withAlpha(25),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: _isEntropyValid ? validFg : warnFg,
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Wrap(
+                                alignment: WrapAlignment.spaceBetween,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                runSpacing: 4,
+                                children: [
+                                  Text(
+                                    l10n.shannonEntropyInspectionLabel,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                  Text(
+                                    l10n.entropyBitsPerByteValue(
+                                      _entropy.toStringAsFixed(4),
+                                    ),
+                                    key: const Key('entropy_value_text'),
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: _isEntropyValid ? validFg : warnFg,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Semantics(
+                                label: l10n.entropyProgressMeterSemantic,
+                                value:
+                                    '${((_entropy / 8.0) * 100).toStringAsFixed(0)}%',
+                                child: LinearProgressIndicator(
+                                  key: const Key('entropy_progress_bar'),
+                                  value: (_entropy / 8.0).clamp(0.0, 1.0),
+                                  backgroundColor: Colors.grey.shade300,
+                                  color: _isEntropyValid ? validFg : warnFg,
+                                  minHeight: 10,
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              if (!_isEntropyValid)
+                                Row(
+                                  key: const Key('entropy_warning_badge'),
+                                  children: [
+                                    Icon(
+                                      Icons.warning_amber_rounded,
+                                      color: warnFg,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        l10n.entropyBelowThresholdWarning,
+                                        style: TextStyle(
+                                          color: warnFg,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                )
+                              else
+                                Row(
+                                  key: const Key('entropy_success_badge'),
+                                  children: [
+                                    Icon(Icons.check_circle, color: validFg),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        l10n.entropyCompliantSuccess,
+                                        style: TextStyle(
+                                          color: validFg,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 16),
+
+                  // Cryptographic Controls
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 12,
+                    children: [
+                      Semantics(
+                        button: true,
+                        label: l10n.encryptInRustSemantic,
+                        child: ElevatedButton(
+                          key: const Key('btn_encrypt'),
+                          style: ElevatedButton.styleFrom(
+                            minimumSize: const Size(180, 48),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 10,
+                            ),
+                          ),
+                          onPressed: _isBusy ? null : _encryptInPlace,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.enhanced_encryption),
+                              const SizedBox(width: 8),
+                              Flexible(child: Text(l10n.encryptInRustButton)),
+                            ],
+                          ),
+                        ),
+                      ),
+                      Semantics(
+                        button: true,
+                        label: l10n.generateRandomBinarySemantic,
+                        child: OutlinedButton(
+                          key: const Key('btn_generate_random'),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(180, 48),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 10,
+                            ),
+                          ),
+                          onPressed: _isBusy ? null : _generateRandomPayload,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.casino_outlined),
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Text(l10n.generateRandomBinaryButton),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      Semantics(
+                        button: true,
+                        label: l10n.sliceOpaqueChunkSemantic,
+                        child: OutlinedButton(
+                          key: const Key('btn_slice_chunk'),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(180, 48),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 10,
+                            ),
+                          ),
+                          onPressed: _isBusy ? null : _sliceChunkTest,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.content_cut),
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Text(l10n.sliceOpaqueChunkButton),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (_sliceInfo != null) ...[
+                    const SizedBox(height: 12),
+                    Semantics(
+                      label: _sliceInfo!,
+                      child: Text(
+                        _sliceInfo!,
+                        key: const Key('text_slice_chunk_info'),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? Colors.tealAccent.shade200
+                              : Colors.teal.shade800,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
                     ),
                   ],
-                ),
-              ],
+                  const SizedBox(height: 20),
+                  if (_blake3Hash != null)
+                    Semantics(
+                      label: l10n.payloadBlake3HashSemantic(_blake3Hash!),
+                      child: Text(
+                        l10n.blake3HashLabel(_blake3Hash!),
+                        key: const Key('text_blake3_hash'),
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontFamily: 'monospace',
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? Colors.grey.shade300
+                              : Colors.grey.shade800,
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 16),
+                  Wrap(
+                    alignment: WrapAlignment.end,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 12,
+                    runSpacing: 8,
+                    children: [
+                      Semantics(
+                        button: true,
+                        label: l10n.cancelUploadSemantic,
+                        child: TextButton(
+                          key: const Key('btn_cancel_upload'),
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(80, 48),
+                          ),
+                          onPressed: _closeDialog,
+                          child: Text(l10n.cancelButton),
+                        ),
+                      ),
+                      Semantics(
+                        button: true,
+                        label: _isEntropyValid
+                            ? l10n.commitUploadSemantic
+                            : l10n.cannotUploadEntropyBelowThresholdSemantic,
+                        child: ElevatedButton(
+                          key: const Key('btn_submit_upload'),
+                          onPressed: (_isEntropyValid && !_isBusy)
+                              ? _submitUpload
+                              : null,
+                          style: ElevatedButton.styleFrom(
+                            minimumSize: const Size(160, 48),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 10,
+                            ),
+                            backgroundColor: Colors.blueAccent,
+                            foregroundColor: Colors.white,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.cloud_upload),
+                              const SizedBox(width: 8),
+                              Flexible(child: Text(l10n.commitUploadButton)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
         ),
       ),
-    ),
-  );
-}
+    );
+  }
 }

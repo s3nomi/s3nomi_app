@@ -78,27 +78,37 @@ impl WatermarkPayload {
         buf
     }
 
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, crate::errors::S3nomiError> {
         if bytes.len() < 4 + 2 + 8 + 8 {
-            return Err("Payload too short for watermark header".to_string());
+            return Err(crate::errors::S3nomiError::internal(
+                "Payload too short for watermark header",
+            ));
         }
         if &bytes[0..4] != WATERMARK_MAGIC {
-            return Err("Invalid watermark magic prefix".to_string());
+            return Err(crate::errors::S3nomiError::internal(
+                "Invalid watermark magic prefix",
+            ));
         }
 
         let tenant_len = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
         let expected_total_len = 4 + 2 + tenant_len + 8 + 8;
         if bytes.len() < expected_total_len {
-            return Err("Truncated watermark payload".to_string());
+            return Err(crate::errors::S3nomiError::internal(
+                "Truncated watermark payload",
+            ));
         }
 
         let tenant_end = 6 + tenant_len;
-        let tenant_id = String::from_utf8(bytes[6..tenant_end].to_vec())
-            .map_err(|e| format!("Invalid UTF-8 in watermark tenant: {}", e))?;
+        let tenant_id = String::from_utf8(bytes[6..tenant_end].to_vec()).map_err(|e| {
+            crate::errors::S3nomiError::internal(format!(
+                "Invalid UTF-8 in watermark tenant: {}",
+                e
+            ))
+        })?;
 
         let ts_bytes: [u8; 8] = bytes[tenant_end..tenant_end + 8]
             .try_into()
-            .map_err(|_| "Failed to slice timestamp".to_string())?;
+            .map_err(|_| crate::errors::S3nomiError::internal("Failed to slice timestamp"))?;
         let timestamp = u64::from_be_bytes(ts_bytes);
 
         let mac_slice = &bytes[tenant_end + 8..tenant_end + 16];
@@ -116,7 +126,9 @@ impl WatermarkPayload {
         }
         expected_mac.zeroize();
         if diff != 0 {
-            return Err("Watermark MAC verification failed (tampered payload)".to_string());
+            return Err(crate::errors::S3nomiError::internal(
+                "Watermark MAC verification failed (tampered payload)",
+            ));
         }
 
         Ok(Self {
@@ -178,15 +190,17 @@ pub fn extract_forensic_watermark(
     pixels: &[u8],
     width: u32,
     height: u32,
-) -> Result<WatermarkPayload, String> {
+) -> Result<WatermarkPayload, crate::errors::S3nomiError> {
     let total_pixels = (width as usize)
         .checked_mul(height as usize)
-        .ok_or_else(|| "Pixel dimensions overflow".to_string())?;
+        .ok_or_else(|| crate::errors::S3nomiError::internal("Pixel dimensions overflow"))?;
     let required_bytes = total_pixels
         .checked_mul(4)
-        .ok_or_else(|| "Pixel byte size overflow".to_string())?;
+        .ok_or_else(|| crate::errors::S3nomiError::internal("Pixel byte size overflow"))?;
     if total_pixels < 256 || pixels.len() < required_bytes {
-        return Err("Pixel buffer too small for watermark extraction".to_string());
+        return Err(crate::errors::S3nomiError::internal(
+            "Pixel buffer too small for watermark extraction",
+        ));
     }
 
     // Read 16-bit payload length prefix
@@ -237,7 +251,9 @@ pub fn extract_forensic_watermark(
         }
     }
 
-    Err("No valid forensic watermark found in pixel stream".to_string())
+    Err(crate::errors::S3nomiError::not_found(
+        "No valid forensic watermark found in pixel stream",
+    ))
 }
 
 #[cfg(test)]
@@ -281,7 +297,8 @@ mod tests {
         assert!(extracted.verified);
 
         // Long tenant ID (> 74 bytes) also extracts cleanly
-        let long_tenant = "tenant-enterprise-department-division-security-clearance-identifier-2026-xyz-999999";
+        let long_tenant =
+            "tenant-enterprise-department-division-security-clearance-identifier-2026-xyz-999999";
         assert!(long_tenant.len() > 74);
         let mut pixels_long = vec![0x18; (width * height * 4) as usize];
         apply_forensic_watermark(&mut pixels_long, width, height, long_tenant, ts);
@@ -339,6 +356,8 @@ mod tests {
         let blank_pixels = vec![0u8; 20 * 20 * 4];
         let err2 = extract_forensic_watermark(&blank_pixels, 20, 20);
         assert!(err2.is_err());
-        assert!(err2.unwrap_err().contains("No valid forensic watermark found"));
+        assert!(err2
+            .unwrap_err()
+            .contains("No valid forensic watermark found"));
     }
 }

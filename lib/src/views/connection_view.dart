@@ -1,10 +1,13 @@
 import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
+
 import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
 import '../utils/app_persistence.dart';
+import '../utils/s3nomi_error_formatter.dart';
 
 class ConnectionView extends StatefulWidget {
   final S3NomiSession session;
@@ -14,10 +17,12 @@ class ConnectionView extends StatefulWidget {
   final bool? enableDevServerOverride;
 
   /// Compile-time check for `--dart-define=S3NOMI_ENABLE_DEV_SERVER=...` (`29.9`).
-  static const bool hasDevServerEnvFlag =
-      bool.hasEnvironment('S3NOMI_ENABLE_DEV_SERVER');
-  static const bool enableDevServerFromEnv =
-      bool.fromEnvironment('S3NOMI_ENABLE_DEV_SERVER');
+  static const bool hasDevServerEnvFlag = bool.hasEnvironment(
+    'S3NOMI_ENABLE_DEV_SERVER',
+  );
+  static const bool enableDevServerFromEnv = bool.fromEnvironment(
+    'S3NOMI_ENABLE_DEV_SERVER',
+  );
 
   @visibleForTesting
   static bool? debugDevServerEnabledOverride;
@@ -104,7 +109,9 @@ class _ConnectionViewState extends State<ConnectionView> {
   late TextEditingController _secretKeyCtrl;
   late TextEditingController _passphraseCtrl;
   late TextEditingController _confirmPassphraseCtrl;
-  final FocusNode _confirmPassphraseFocusNode = FocusNode(debugLabel: 'input_confirm_passphrase');
+  final FocusNode _confirmPassphraseFocusNode = FocusNode(
+    debugLabel: 'input_confirm_passphrase',
+  );
 
   bool _isConnecting = false;
   bool _isStartingServer = false;
@@ -149,7 +156,9 @@ class _ConnectionViewState extends State<ConnectionView> {
       }
     }
     final cfg = widget.session.getConfig();
-    _lastSyncedBucket = cfg.bucket.isNotEmpty ? cfg.bucket : widget.session.currentBucket();
+    _lastSyncedBucket = cfg.bucket.isNotEmpty
+        ? cfg.bucket
+        : widget.session.currentBucket();
     _endpointCtrl = TextEditingController(text: cfg.endpoint);
     _tenantCtrl = TextEditingController(text: cfg.tenant);
     _bucketCtrl = TextEditingController(text: cfg.bucket);
@@ -168,7 +177,10 @@ class _ConnectionViewState extends State<ConnectionView> {
   }
 
   String _currentVaultContextSignature() {
-    final normEndpoint = _endpointCtrl.text.trim().replaceAll(RegExp(r'/+$'), '');
+    final normEndpoint = _endpointCtrl.text.trim().replaceAll(
+      RegExp(r'/+$'),
+      '',
+    );
     return '$normEndpoint\n${_tenantCtrl.text.trim()}\n${_bucketCtrl.text.trim()}\n${_accessKeyCtrl.text.trim()}';
   }
 
@@ -200,7 +212,9 @@ class _ConnectionViewState extends State<ConnectionView> {
     if (widget.session != oldWidget.session ||
         widget.securityRevision != oldWidget.securityRevision) {
       final cfg = widget.session.getConfig();
-      _lastSyncedBucket = cfg.bucket.isNotEmpty ? cfg.bucket : widget.session.currentBucket();
+      _lastSyncedBucket = cfg.bucket.isNotEmpty
+          ? cfg.bucket
+          : widget.session.currentBucket();
       _endpointCtrl.text = cfg.endpoint;
       _tenantCtrl.text = cfg.tenant;
       _bucketCtrl.text = _lastSyncedBucket;
@@ -237,10 +251,14 @@ class _ConnectionViewState extends State<ConnectionView> {
 
   bool _canPreservePrederivedKey() {
     final prevCfg = widget.session.getConfig();
-    if (!widget.session.hasVaultKey() || prevCfg.passphrase.trim().isEmpty == false) {
+    if (!widget.session.hasVaultKey() ||
+        prevCfg.passphrase.trim().isEmpty == false) {
       return false;
     }
-    final curEndpoint = _endpointCtrl.text.trim().replaceAll(RegExp(r'/+$'), '');
+    final curEndpoint = _endpointCtrl.text.trim().replaceAll(
+      RegExp(r'/+$'),
+      '',
+    );
     final prevEndpoint = prevCfg.endpoint.trim().replaceAll(RegExp(r'/+$'), '');
     return curEndpoint == prevEndpoint &&
         _tenantCtrl.text.trim() == prevCfg.tenant.trim() &&
@@ -306,7 +324,9 @@ class _ConnectionViewState extends State<ConnectionView> {
           'Invalid port ${parsedUri.port}: Port must be between 1 and 65535',
         );
       }
-      final port = parsedUri != null && parsedUri.hasPort ? parsedUri.port : 8080;
+      final port = parsedUri != null && parsedUri.hasPort
+          ? parsedUri.port
+          : 8080;
       final tenant = _tenantCtrl.text.trim().isNotEmpty
           ? _tenantCtrl.text.trim()
           : defaultLocalServerTenant();
@@ -322,7 +342,8 @@ class _ConnectionViewState extends State<ConnectionView> {
         if (prevServer.port != port) {
           // Stop the previous port's daemon while preserving its s3nomi.db & spool/ (29.9, 29.68).
           widget.session.stopSpawnedServer();
-        } else if ((prevServer.tenant != tenant || prevServer.bucket != bucket) &&
+        } else if ((prevServer.tenant != tenant ||
+                prevServer.bucket != bucket) &&
             prevServer.pid > 0) {
           stopLocalS3NomiGateway(pid: prevServer.pid);
         }
@@ -371,7 +392,9 @@ class _ConnectionViewState extends State<ConnectionView> {
         widget.session.stopSpawnedServer();
       }
       if (mounted) {
-        final err = context.l10n.startLocalServerFailed(_cleanBridgeError(e));
+        final err = context.l10n.startLocalServerFailed(
+          S3nomiErrorFormatter.format(e, context.l10n),
+        );
         setState(() {
           _isStartingServer = false;
           _isSuccess = false;
@@ -402,7 +425,9 @@ class _ConnectionViewState extends State<ConnectionView> {
               key: const Key('btn_cancel_reset_dev_sandbox'),
               style: TextButton.styleFrom(minimumSize: const Size(88, 48)),
               onPressed: () => Navigator.of(dialogCtx).pop(false),
-              child: Text(MaterialLocalizations.of(dialogCtx).cancelButtonLabel),
+              child: Text(
+                MaterialLocalizations.of(dialogCtx).cancelButtonLabel,
+              ),
             ),
             FilledButton(
               key: const Key('btn_confirm_reset_dev_sandbox'),
@@ -432,7 +457,9 @@ class _ConnectionViewState extends State<ConnectionView> {
   ConnectionConfig _buildConfig({bool persistToSession = true}) {
     final rawPassphrase = _passphraseCtrl.text;
     // Preserve non-whitespace-only passphrases verbatim (NIST SP 800-63B §5.1.1.2 / 29.33).
-    final effectivePassphrase = rawPassphrase.trim().isEmpty ? '' : rawPassphrase;
+    final effectivePassphrase = rawPassphrase.trim().isEmpty
+        ? ''
+        : rawPassphrase;
     final cfg = ConnectionConfig(
       endpoint: _endpointCtrl.text.trim(),
       tenant: _tenantCtrl.text.trim(),
@@ -459,16 +486,6 @@ class _ConnectionViewState extends State<ConnectionView> {
     }
   }
 
-  static String _cleanBridgeError(Object e) {
-    var raw = e.toString().trim();
-    if (raw.startsWith('AnyhowException(') && raw.endsWith(')')) {
-      raw = raw.substring('AnyhowException('.length, raw.length - 1);
-    } else if (raw.startsWith('AnyhowException(')) {
-      raw = raw.substring('AnyhowException('.length);
-    }
-    return raw.trim();
-  }
-
   Future<void> _verifyConnection() async {
     if (_isConnecting || _isStartingServer) return;
     final l10n = context.l10n;
@@ -482,7 +499,9 @@ class _ConnectionViewState extends State<ConnectionView> {
     try {
       validateEndpoint(endpoint: cfg.endpoint);
     } catch (e) {
-      final err = l10n.invalidEndpointConfig(_cleanBridgeError(e));
+      final err = l10n.invalidEndpointConfig(
+        S3nomiErrorFormatter.format(e, l10n),
+      );
       setState(() {
         _isConnecting = false;
         _isSuccess = false;
@@ -511,7 +530,9 @@ class _ConnectionViewState extends State<ConnectionView> {
       try {
         validateTenantName(name: cfg.tenant);
       } catch (e) {
-        final err = l10n.invalidTenantConfig(_cleanBridgeError(e));
+        final err = l10n.invalidTenantConfig(
+          S3nomiErrorFormatter.format(e, l10n),
+        );
         setState(() {
           _isConnecting = false;
           _isSuccess = false;
@@ -528,7 +549,9 @@ class _ConnectionViewState extends State<ConnectionView> {
       try {
         validateBucketName(name: cfg.bucket);
       } catch (e) {
-        final err = l10n.invalidBucketConfig(_cleanBridgeError(e));
+        final err = l10n.invalidBucketConfig(
+          S3nomiErrorFormatter.format(e, l10n),
+        );
         setState(() {
           _isConnecting = false;
           _isSuccess = false;
@@ -596,21 +619,25 @@ class _ConnectionViewState extends State<ConnectionView> {
     }
 
     try {
-      final confirmingNewVault = _awaitingNewVaultConfirmation && !canPreservePrederivedKey;
+      final confirmingNewVault =
+          _awaitingNewVaultConfirmation && !canPreservePrederivedKey;
       if (!canPreservePrederivedKey && !confirmingNewVault) {
         final vaultStatus = await widget.session.probeBucketVaultStatus();
         if (!mounted) return;
         final resolvedTenant = widget.session.getConfig().tenant.trim();
-        if (resolvedTenant.isNotEmpty && _tenantCtrl.text.trim() != resolvedTenant) {
+        if (resolvedTenant.isNotEmpty &&
+            _tenantCtrl.text.trim() != resolvedTenant) {
           _tenantCtrl.text = resolvedTenant;
         }
         if (vaultStatus == BucketVaultStatus.uninitializedEmptyVault) {
           final vaultLabel = cfg.bucket.isNotEmpty
               ? cfg.bucket
               : (widget.session.currentBucket().isNotEmpty
-                  ? widget.session.currentBucket()
-                  : 'default');
-          final prompt = context.l10n.newVaultConfirmPassphrasePrompt(vaultLabel);
+                    ? widget.session.currentBucket()
+                    : 'default');
+          final prompt = context.l10n.newVaultConfirmPassphrasePrompt(
+            vaultLabel,
+          );
           setState(() {
             _awaitingNewVaultConfirmation = true;
             _pendingConfirmationSignature = _currentVaultContextSignature();
@@ -631,7 +658,8 @@ class _ConnectionViewState extends State<ConnectionView> {
       final status = await widget.session.verifyAndConnect();
 
       if (status.isConnected) {
-        if (confirmingNewVault && widget.session.currentBucket().trim().isNotEmpty) {
+        if (confirmingNewVault &&
+            widget.session.currentBucket().trim().isNotEmpty) {
           await widget.session.initializeBucketVaultCanary();
         }
         await AppPersistenceService.instance.persistConnectionSuccess(
@@ -641,11 +669,13 @@ class _ConnectionViewState extends State<ConnectionView> {
         );
         if (mounted) {
           final activeBucket = widget.session.currentBucket();
-          if (activeBucket.isNotEmpty && _bucketCtrl.text.trim() != activeBucket) {
+          if (activeBucket.isNotEmpty &&
+              _bucketCtrl.text.trim() != activeBucket) {
             _bucketCtrl.text = activeBucket;
           }
           final activeTenant = widget.session.getConfig().tenant.trim();
-          if (activeTenant.isNotEmpty && _tenantCtrl.text.trim() != activeTenant) {
+          if (activeTenant.isNotEmpty &&
+              _tenantCtrl.text.trim() != activeTenant) {
             _tenantCtrl.text = activeTenant;
           }
           setState(() {
@@ -668,7 +698,6 @@ class _ConnectionViewState extends State<ConnectionView> {
         }
       }
     } catch (e) {
-      final cleanErr = _cleanBridgeError(e);
       final resolvedTenant = widget.session.getConfig().tenant.trim();
       if (mounted &&
           resolvedTenant.isNotEmpty &&
@@ -676,13 +705,10 @@ class _ConnectionViewState extends State<ConnectionView> {
         _tenantCtrl.text = resolvedTenant;
       }
       if (canPreservePrederivedKey &&
-          (cleanErr.contains('Vault passphrase mismatch') ||
-              cleanErr.contains('Vault tenant mismatch') ||
-              cleanErr.contains('Tenant ID mismatch') ||
-              cleanErr.contains('Tenant ID capitalization mismatch'))) {
-        // 29.34 / 29.39: Stale OS Keychain derived key no longer matches the remote vault
-        // or authenticated gateway tenant; clear the stale cached key immediately so the user
-        // is not trapped on "Vault Key Ready".
+          S3nomiErrorFormatter.isStaleVaultOrTenantMismatch(e)) {
+        // 29.34 / 29.39 / 30.6: Stale OS Keychain derived key no longer matches the remote vault
+        // or authenticated gateway tenant; clear the stale cached key immediately via typed
+        // S3nomiErrorCode matching so the user is not trapped on "Vault Key Ready".
         await AppPersistenceService.instance.lockVault(widget.session);
         if (mounted) {
           setState(() {
@@ -691,6 +717,7 @@ class _ConnectionViewState extends State<ConnectionView> {
         }
       }
       if (mounted) {
+        final cleanErr = S3nomiErrorFormatter.format(e, context.l10n);
         final errMsg = context.l10n.connectionFailedStatus(cleanErr);
         setState(() {
           _isSuccess = false;
@@ -797,7 +824,9 @@ class _ConnectionViewState extends State<ConnectionView> {
               constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
               tooltip: isShown ? hideTooltip : showTooltip,
               icon: Icon(
-                isShown ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+                isShown
+                    ? Icons.visibility_off_outlined
+                    : Icons.visibility_outlined,
               ),
               onPressed: onToggleVisibility,
             ),
@@ -833,7 +862,10 @@ class _ConnectionViewState extends State<ConnectionView> {
                     Text(
                       l10n.connectionHeaderTitle,
                       textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+                      style: const TextStyle(
+                        fontSize: 24,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                     const SizedBox(height: 8),
                     Text(
@@ -867,13 +899,19 @@ class _ConnectionViewState extends State<ConnectionView> {
                 const SizedBox(height: 8),
                 Builder(
                   builder: (warnCtx) {
-                    final isDark = Theme.of(warnCtx).brightness == Brightness.dark;
-                    final warnFg = isDark ? Colors.redAccent.shade100 : Colors.red.shade900;
+                    final isDark =
+                        Theme.of(warnCtx).brightness == Brightness.dark;
+                    final warnFg = isDark
+                        ? Colors.redAccent.shade100
+                        : Colors.red.shade900;
                     return Semantics(
                       liveRegion: true,
                       child: Container(
                         key: const Key('insecure_endpoint_warning'),
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
                         decoration: BoxDecoration(
                           color: Colors.red.withAlpha(25),
                           borderRadius: BorderRadius.circular(6),
@@ -881,12 +919,20 @@ class _ConnectionViewState extends State<ConnectionView> {
                         ),
                         child: Row(
                           children: [
-                            Icon(Icons.gpp_bad_outlined, color: warnFg, size: 20),
+                            Icon(
+                              Icons.gpp_bad_outlined,
+                              color: warnFg,
+                              size: 20,
+                            ),
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
                                 l10n.insecureEndpointWarning,
-                                style: TextStyle(fontSize: 12, color: warnFg, fontWeight: FontWeight.w600),
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: warnFg,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
                             ),
                           ],
@@ -1020,7 +1066,9 @@ class _ConnectionViewState extends State<ConnectionView> {
                 _buildObscurableSecretField(
                   context: context,
                   fieldKey: const Key('input_confirm_passphrase'),
-                  toggleKey: const Key('btn_toggle_confirm_passphrase_visibility'),
+                  toggleKey: const Key(
+                    'btn_toggle_confirm_passphrase_visibility',
+                  ),
                   controller: _confirmPassphraseCtrl,
                   focusNode: _confirmPassphraseFocusNode,
                   isShown: _showConfirmPassphrase,
@@ -1050,24 +1098,37 @@ class _ConnectionViewState extends State<ConnectionView> {
                 const SizedBox(height: 8),
                 Builder(
                   builder: (matchCtx) {
-                    final isDark = Theme.of(matchCtx).brightness == Brightness.dark;
+                    final isDark =
+                        Theme.of(matchCtx).brightness == Brightness.dark;
                     final confirmText = _confirmPassphraseCtrl.text;
                     final primaryText = _passphraseCtrl.text;
                     final bool isPending = confirmText.isEmpty;
-                    final bool isMatch = !isPending && confirmText == primaryText;
+                    final bool isMatch =
+                        !isPending && confirmText == primaryText;
                     final Color badgeColor = isPending
-                        ? (isDark ? Colors.amber.shade200 : Colors.amber.shade900)
+                        ? (isDark
+                              ? Colors.amber.shade200
+                              : Colors.amber.shade900)
                         : (isMatch
-                            ? (isDark ? Colors.greenAccent.shade200 : Colors.green.shade900)
-                            : (isDark ? Colors.redAccent.shade100 : Colors.red.shade900));
+                              ? (isDark
+                                    ? Colors.greenAccent.shade200
+                                    : Colors.green.shade900)
+                              : (isDark
+                                    ? Colors.redAccent.shade100
+                                    : Colors.red.shade900));
                     final String badgeText = isPending
                         ? l10n.confirmPassphrasePendingBadge
-                        : (isMatch ? l10n.passphrasesMatchBadge : l10n.passphrasesMismatchBadge);
+                        : (isMatch
+                              ? l10n.passphrasesMatchBadge
+                              : l10n.passphrasesMismatchBadge);
                     return Align(
                       alignment: Alignment.centerLeft,
                       child: Container(
                         key: const Key('passphrase_confirm_match_badge'),
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
                         decoration: BoxDecoration(
                           color: badgeColor.withAlpha(30),
                           borderRadius: BorderRadius.circular(4),
@@ -1089,39 +1150,55 @@ class _ConnectionViewState extends State<ConnectionView> {
               const SizedBox(height: 8),
               Builder(
                 builder: (context) {
-                  final isDark = Theme.of(context).brightness == Brightness.dark;
-                  final mutedText = isDark ? Colors.grey.shade300 : Colors.grey.shade800;
+                  final isDark =
+                      Theme.of(context).brightness == Brightness.dark;
+                  final mutedText = isDark
+                      ? Colors.grey.shade300
+                      : Colors.grey.shade800;
                   final usingPrederivedKey =
-                      _passphraseCtrl.text.trim().isEmpty && _canPreservePrederivedKey();
+                      _passphraseCtrl.text.trim().isEmpty &&
+                      _canPreservePrederivedKey();
                   Color color;
                   String label;
                   String localizedFeedback;
                   if (usingPrederivedKey) {
-                    color = isDark ? Colors.greenAccent.shade200 : Colors.green.shade900;
+                    color = isDark
+                        ? Colors.greenAccent.shade200
+                        : Colors.green.shade900;
                     label = l10n.passphraseVaultKeyReady;
                     localizedFeedback = l10n.passphraseFeedbackKeychainReady;
                   } else {
-                    final strength = evaluatePassphraseStrength(passphrase: _passphraseCtrl.text);
+                    final strength = evaluatePassphraseStrength(
+                      passphrase: _passphraseCtrl.text,
+                    );
                     switch (strength.rating) {
                       case PassphraseRating.weak:
-                        color = isDark ? Colors.redAccent.shade100 : Colors.red.shade900;
+                        color = isDark
+                            ? Colors.redAccent.shade100
+                            : Colors.red.shade900;
                         label = l10n.passphraseStrengthWeak;
                         localizedFeedback = _passphraseCtrl.text.trim().isEmpty
                             ? l10n.passphraseFeedbackEmpty
                             : l10n.passphraseFeedbackWeak;
                         break;
                       case PassphraseRating.fair:
-                        color = isDark ? Colors.amber.shade200 : Colors.amber.shade900;
+                        color = isDark
+                            ? Colors.amber.shade200
+                            : Colors.amber.shade900;
                         label = l10n.passphraseStrengthFair;
                         localizedFeedback = l10n.passphraseFeedbackFair;
                         break;
                       case PassphraseRating.good:
-                        color = isDark ? Colors.lightBlueAccent.shade100 : Colors.blue.shade900;
+                        color = isDark
+                            ? Colors.lightBlueAccent.shade100
+                            : Colors.blue.shade900;
                         label = l10n.passphraseStrengthGood;
                         localizedFeedback = l10n.passphraseFeedbackGood;
                         break;
                       case PassphraseRating.strong:
-                        color = isDark ? Colors.greenAccent.shade200 : Colors.green.shade900;
+                        color = isDark
+                            ? Colors.greenAccent.shade200
+                            : Colors.green.shade900;
                         label = l10n.passphraseStrengthStrong;
                         localizedFeedback = l10n.passphraseFeedbackStrong;
                         break;
@@ -1137,7 +1214,10 @@ class _ConnectionViewState extends State<ConnectionView> {
                         children: [
                           Container(
                             key: const Key('passphrase_strength_badge'),
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
                             decoration: BoxDecoration(
                               color: color.withAlpha(30),
                               borderRadius: BorderRadius.circular(4),
@@ -1145,7 +1225,11 @@ class _ConnectionViewState extends State<ConnectionView> {
                             ),
                             child: Text(
                               label,
-                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: color),
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: color,
+                              ),
                             ),
                           ),
                           Text(
@@ -1157,7 +1241,11 @@ class _ConnectionViewState extends State<ConnectionView> {
                       const SizedBox(height: 6),
                       Text(
                         l10n.zeroKnowledgeNotice,
-                        style: TextStyle(fontSize: 11, fontStyle: FontStyle.italic, color: mutedText),
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontStyle: FontStyle.italic,
+                          color: mutedText,
+                        ),
                       ),
                     ],
                   );
@@ -1170,14 +1258,19 @@ class _ConnectionViewState extends State<ConnectionView> {
                 label: _isConnecting
                     ? l10n.connectingToGatewaySemantic
                     : (_awaitingNewVaultConfirmation
-                        ? l10n.confirmAndInitializeVaultSemantic
-                        : l10n.connectToGatewaySemantic),
+                          ? l10n.confirmAndInitializeVaultSemantic
+                          : l10n.connectToGatewaySemantic),
                 child: ElevatedButton(
                   style: ElevatedButton.styleFrom(
                     minimumSize: const Size(double.infinity, 48),
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
                   ),
-                  onPressed: (_isConnecting || _isStartingServer) ? null : _verifyConnection,
+                  onPressed: (_isConnecting || _isStartingServer)
+                      ? null
+                      : _verifyConnection,
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -1209,41 +1302,45 @@ class _ConnectionViewState extends State<ConnectionView> {
                 const SizedBox(height: 20),
                 Builder(
                   builder: (statusCtx) {
-                    final isDark = Theme.of(statusCtx).brightness == Brightness.dark;
+                    final isDark =
+                        Theme.of(statusCtx).brightness == Brightness.dark;
                     final statusFg = _isSuccess
-                        ? (isDark ? Colors.greenAccent.shade200 : Colors.green.shade900)
+                        ? (isDark
+                              ? Colors.greenAccent.shade200
+                              : Colors.green.shade900)
                         : (_isConfirmPromptBanner
-                            ? (isDark ? Colors.amber.shade200 : const Color(0xFF78350F))
-                            : (isDark ? Colors.redAccent.shade100 : Colors.red.shade900));
+                              ? (isDark
+                                    ? Colors.amber.shade200
+                                    : const Color(0xFF78350F))
+                              : (isDark
+                                    ? Colors.redAccent.shade100
+                                    : Colors.red.shade900));
                     final statusBg = _isSuccess
                         ? Colors.green.withAlpha(30)
                         : (_isConfirmPromptBanner
-                            ? Colors.amber.withAlpha(30)
-                            : Colors.red.withAlpha(30));
+                              ? Colors.amber.withAlpha(30)
+                              : Colors.red.withAlpha(30));
                     final statusIcon = _isSuccess
                         ? Icons.check_circle
                         : (_isConfirmPromptBanner
-                            ? Icons.verified_user_outlined
-                            : Icons.error_outline);
+                              ? Icons.verified_user_outlined
+                              : Icons.error_outline);
                     return Semantics(
                       liveRegion: true,
-                      label: l10n.gatewayConnectionStatusSemantic(_statusMessage!),
+                      label: l10n.gatewayConnectionStatusSemantic(
+                        _statusMessage!,
+                      ),
                       child: Container(
                         key: const Key('status_banner'),
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
                           color: statusBg,
                           borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: statusFg,
-                          ),
+                          border: Border.all(color: statusFg),
                         ),
                         child: Row(
                           children: [
-                            Icon(
-                              statusIcon,
-                              color: statusFg,
-                            ),
+                            Icon(statusIcon, color: statusFg),
                             const SizedBox(width: 12),
                             Expanded(
                               child: Text(
@@ -1334,7 +1431,10 @@ class _ConnectionViewState extends State<ConnectionView> {
                   backgroundColor: Colors.teal.shade700,
                   foregroundColor: Colors.white,
                   minimumSize: const Size(double.infinity, 48),
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
                 ),
                 onPressed: (_isStartingServer || _isConnecting)
                     ? null
@@ -1375,7 +1475,10 @@ class _ConnectionViewState extends State<ConnectionView> {
                   key: const Key('btn_reset_local_dev_sandbox'),
                   style: OutlinedButton.styleFrom(
                     minimumSize: const Size(double.infinity, 48),
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
                     foregroundColor: theme.colorScheme.error,
                   ),
                   onPressed: (_isStartingServer || _isConnecting)
@@ -1403,12 +1506,17 @@ class _ConnectionViewState extends State<ConnectionView> {
     );
   }
 
-  Widget _buildKeychainPersistenceCard(BuildContext context, AppLocalizations l10n) {
+  Widget _buildKeychainPersistenceCard(
+    BuildContext context,
+    AppLocalizations l10n,
+  ) {
     final theme = Theme.of(context);
-    final keychainSupported = AppPersistenceService.instance.isOsKeychainSupported();
+    final keychainSupported = AppPersistenceService.instance
+        .isOsKeychainSupported();
     final canLockVault =
         widget.session.hasVaultKey() || _passphraseCtrl.text.trim().isNotEmpty;
-    final canForgetCreds = canLockVault ||
+    final canForgetCreds =
+        canLockVault ||
         _accessKeyCtrl.text.trim().isNotEmpty ||
         _secretKeyCtrl.text.trim().isNotEmpty ||
         _rememberCredentials;
@@ -1429,12 +1537,18 @@ class _ConnectionViewState extends State<ConnectionView> {
               header: true,
               child: Row(
                 children: [
-                  Icon(Icons.vpn_key_outlined, size: 18, color: theme.colorScheme.primary),
+                  Icon(
+                    Icons.vpn_key_outlined,
+                    size: 18,
+                    color: theme.colorScheme.primary,
+                  ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       l10n.credentialPersistenceSectionTitle,
-                      style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
                 ],
@@ -1447,7 +1561,10 @@ class _ConnectionViewState extends State<ConnectionView> {
                 contentPadding: EdgeInsets.zero,
                 title: Text(
                   l10n.rememberCredentialsTitle,
-                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
                 subtitle: Text(
                   l10n.rememberCredentialsSubtitle,
@@ -1475,14 +1592,20 @@ class _ConnectionViewState extends State<ConnectionView> {
                 contentPadding: EdgeInsets.zero,
                 title: Text(
                   l10n.rememberVaultKeyTitle,
-                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
                 subtitle: Text(
                   l10n.rememberVaultKeySubtitle,
                   style: const TextStyle(fontSize: 12),
                 ),
                 value: _rememberVaultKey,
-                onChanged: (!_rememberCredentials || _isConnecting || _isStartingServer)
+                onChanged:
+                    (!_rememberCredentials ||
+                        _isConnecting ||
+                        _isStartingServer)
                     ? null
                     : (val) {
                         setState(() {
@@ -1499,9 +1622,14 @@ class _ConnectionViewState extends State<ConnectionView> {
             ] else ...[
               Container(
                 key: const Key('notice_keychain_unavailable'),
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
                 decoration: BoxDecoration(
-                  color: theme.colorScheme.surfaceContainerHighest.withAlpha(80),
+                  color: theme.colorScheme.surfaceContainerHighest.withAlpha(
+                    80,
+                  ),
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Row(
@@ -1540,12 +1668,15 @@ class _ConnectionViewState extends State<ConnectionView> {
                     key: const Key('btn_lock_vault'),
                     style: OutlinedButton.styleFrom(
                       minimumSize: const Size(140, 48),
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
                     ),
                     onPressed:
                         (!canLockVault || _isConnecting || _isStartingServer)
-                            ? null
-                            : _handleLockVault,
+                        ? null
+                        : _handleLockVault,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -1563,13 +1694,16 @@ class _ConnectionViewState extends State<ConnectionView> {
                     key: const Key('btn_forget_credentials'),
                     style: OutlinedButton.styleFrom(
                       minimumSize: const Size(160, 48),
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
                       foregroundColor: theme.colorScheme.error,
                     ),
                     onPressed:
                         (!canForgetCreds || _isConnecting || _isStartingServer)
-                            ? null
-                            : _handleForgetCredentials,
+                        ? null
+                        : _handleForgetCredentials,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [

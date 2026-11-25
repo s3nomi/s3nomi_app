@@ -1,9 +1,12 @@
 import 'dart:async';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+
 import '../rust/api/client.dart';
 import 'platform_io.dart';
+import 's3nomi_error_formatter.dart';
 
 /// 8 MiB chunk size matching `STREAM_CHUNK_PLAIN_LEN` (`1 << 23`).
 const int kAndroidSafStreamChunkBytes = 8 * 1024 * 1024;
@@ -94,7 +97,9 @@ abstract final class AndroidSafBridge {
     } on PlatformException catch (e) {
       debugPrint('AndroidSafBridge.initAndroidDownloadsDirBridge error: $e');
     } catch (e) {
-      debugPrint('AndroidSafBridge.initAndroidDownloadsDirBridge unexpected error: $e');
+      debugPrint(
+        'AndroidSafBridge.initAndroidDownloadsDirBridge unexpected error: $e',
+      );
     }
     return null;
   }
@@ -155,7 +160,10 @@ abstract final class AndroidSafBridge {
       },
     );
     if (res == null) {
-      return const AndroidSafConflictCheck(folderExists: false, conflicts: <String>[]);
+      return const AndroidSafConflictCheck(
+        folderExists: false,
+        conflicts: <String>[],
+      );
     }
     final folderExists = res['folderExists'] == true;
     final rawConflicts = res['conflicts'];
@@ -257,21 +265,22 @@ abstract final class AndroidSafBridge {
         <String, Object?>{'uri': picked.uri},
       );
       if (handleId == null) {
-        throw StateError('Android document provider did not return a write handle');
+        throw StateError(
+          'Android document provider did not return a write handle',
+        );
       }
 
       while (true) {
-        final chunk = await session.readNextStreamingDownloadChunk(download: dl);
+        final chunk = await session.readNextStreamingDownloadChunk(
+          download: dl,
+        );
         if (chunk == null) break;
         final bytes = Uint8List.fromList(chunk);
         chunk.fillRange(0, chunk.length, 0);
         try {
           await channel.invokeMethod<int>(
             'writeDocumentStreamChunk',
-            <String, Object?>{
-              'handleId': handleId,
-              'bytes': bytes,
-            },
+            <String, Object?>{'handleId': handleId, 'bytes': bytes},
           );
         } finally {
           bytes.fillRange(0, bytes.length, 0);
@@ -333,17 +342,16 @@ abstract final class AndroidSafBridge {
       }
 
       while (true) {
-        final chunk = await session.readNextStreamingDownloadChunk(download: dl);
+        final chunk = await session.readNextStreamingDownloadChunk(
+          download: dl,
+        );
         if (chunk == null) break;
         final bytes = Uint8List.fromList(chunk);
         chunk.fillRange(0, chunk.length, 0);
         try {
           await channel.invokeMethod<int>(
             'writeDocumentStreamChunk',
-            <String, Object?>{
-              'handleId': handleId,
-              'bytes': bytes,
-            },
+            <String, Object?>{'handleId': handleId, 'bytes': bytes},
           );
         } finally {
           bytes.fillRange(0, bytes.length, 0);
@@ -402,7 +410,7 @@ abstract final class AndroidSafBridge {
     Uint8List? nextChunk;
     try {
       if (shouldAbort != null && shouldAbort()) {
-        throw StateError('Transfer cancelled');
+        throw const TransferCancelledException();
       }
 
       currentChunk = await channel.invokeMethod<Uint8List>(
@@ -449,7 +457,9 @@ abstract final class AndroidSafBridge {
           );
           finalized = true;
           if (meta == null) {
-            throw StateError('Single-chunk SAF streaming upload returned null metadata');
+            throw StateError(
+              'Single-chunk SAF streaming upload returned null metadata',
+            );
           }
           return meta;
         } finally {
@@ -483,7 +493,9 @@ abstract final class AndroidSafBridge {
           );
           finalized = true;
           if (meta == null) {
-            throw StateError('Exact-chunk SAF streaming upload returned null metadata');
+            throw StateError(
+              'Exact-chunk SAF streaming upload returned null metadata',
+            );
           }
           return meta;
         } finally {
@@ -492,7 +504,9 @@ abstract final class AndroidSafBridge {
       }
 
       final minKnownBytes = currentChunk.length + nextChunk.length;
-      final estTotal = reportedSizeBytes > minKnownBytes ? reportedSizeBytes : minKnownBytes;
+      final estTotal = reportedSizeBytes > minKnownBytes
+          ? reportedSizeBytes
+          : minKnownBytes;
       upload = await session.beginStreamingUpload(
         key: key,
         totalPlaintextBytes: BigInt.from(estTotal),
@@ -504,7 +518,7 @@ abstract final class AndroidSafBridge {
         if (shouldAbort != null && shouldAbort()) {
           await session.abortStreamingUpload(upload: upload);
           finalized = true;
-          throw StateError('Transfer cancelled');
+          throw const TransferCancelledException();
         }
         final isFinal = nextChunk == null || nextChunk.isEmpty;
         final chunkToSend = currentChunk;
@@ -523,7 +537,9 @@ abstract final class AndroidSafBridge {
         if (isFinal) {
           finalized = true;
           if (meta == null) {
-            throw StateError('Final SAF multipart upload chunk returned null metadata');
+            throw StateError(
+              'Final SAF multipart upload chunk returned null metadata',
+            );
           }
           return meta;
         }
@@ -566,7 +582,9 @@ abstract final class AndroidSafBridge {
   ) async {
     if (!isAndroidPlatform) return;
     for (final p in cachedPaths) {
-      if (p != null && p.isNotEmpty && p.replaceAll('\\', '/').contains('/file_picker/')) {
+      if (p != null &&
+          p.isNotEmpty &&
+          p.replaceAll('\\', '/').contains('/file_picker/')) {
         scrubAndDeleteLocalTempFileSync(p);
       }
     }
@@ -580,21 +598,17 @@ abstract final class AndroidSafBridge {
     required String account,
     required String value,
   }) async {
-    await channel.invokeMethod<bool>(
-      'keystoreWrite',
-      <String, Object?>{
-        'account': account,
-        'value': value,
-      },
-    );
+    await channel.invokeMethod<bool>('keystoreWrite', <String, Object?>{
+      'account': account,
+      'value': value,
+    });
   }
 
   /// Reads and decrypts a secret protected by `AndroidKeyStore` (`null` if absent).
   static Future<String?> keystoreRead({required String account}) async {
-    return await channel.invokeMethod<String>(
-      'keystoreRead',
-      <String, Object?>{'account': account},
-    );
+    return await channel.invokeMethod<String>('keystoreRead', <String, Object?>{
+      'account': account,
+    });
   }
 
   /// Removes an encrypted secret entry from Android's keystore-backed store.

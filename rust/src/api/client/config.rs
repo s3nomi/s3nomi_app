@@ -1,6 +1,5 @@
 #![allow(unused_imports)]
-use std::cmp::Ordering;
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use super::*;
 use crate::s3_client::S3HttpClient;
 use crate::s3_utils::{
     committed_or_spooled_datamap, is_committed_datamap as s3_is_committed_datamap,
@@ -14,7 +13,8 @@ use crate::s3_utils::{
     escape_shell_double_quoted, unescape_shell_double_quoted,
     validate_tenant_name as s3_validate_tenant_name,
 };
-use super::*;
+use std::cmp::Ordering;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 #[derive(Clone, Default, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct ConnectionConfig {
@@ -49,9 +49,7 @@ pub(super) fn extract_embedded_ipv4(v6: std::net::Ipv6Addr) -> Option<std::net::
         }
     }
     let segs = v6.segments();
-    if segs[0..6] == [0, 0, 0, 0, 0xffff, 0]
-        || segs[0..6] == [0x0064, 0xff9b, 0, 0, 0, 0]
-    {
+    if segs[0..6] == [0, 0, 0, 0, 0xffff, 0] || segs[0..6] == [0x0064, 0xff9b, 0, 0, 0, 0] {
         return Some(std::net::Ipv4Addr::from(
             ((segs[6] as u32) << 16) | (segs[7] as u32),
         ));
@@ -59,49 +57,51 @@ pub(super) fn extract_embedded_ipv4(v6: std::net::Ipv6Addr) -> Option<std::net::
     None
 }
 
-pub(super) fn validate_endpoint_ipv4(v4: std::net::Ipv4Addr) -> Result<(), String> {
+pub(super) fn validate_endpoint_ipv4(v4: std::net::Ipv4Addr) -> Result<(), S3nomiError> {
     if v4.octets()[0] == 0 {
-        return Err(format!(
+        return Err(S3nomiError::invalid_endpoint(format!(
             "Forbidden: Unspecified IPv4 address ({v4}) is rejected"
-        ));
+        )));
     }
     if v4.is_link_local() {
-        return Err(format!(
+        return Err(S3nomiError::invalid_endpoint(format!(
             "Forbidden: Cloud metadata service or link-local IP ({v4}) is rejected"
-        ));
+        )));
     }
     if v4 == std::net::Ipv4Addr::new(100, 100, 100, 200) {
-        return Err(
-            "Forbidden: Cloud metadata service IP (100.100.100.200) is rejected".to_string(),
-        );
+        return Err(S3nomiError::invalid_endpoint(
+            "Forbidden: Cloud metadata service IP (100.100.100.200) is rejected",
+        ));
     }
     if v4.is_multicast() || v4.is_broadcast() {
-        return Err(format!(
+        return Err(S3nomiError::invalid_endpoint(format!(
             "Forbidden: Multicast or broadcast IPv4 address ({v4}) is rejected"
-        ));
+        )));
     }
     Ok(())
 }
 
-pub(super) fn validate_endpoint_ipv6(v6: std::net::Ipv6Addr) -> Result<(), String> {
+pub(super) fn validate_endpoint_ipv6(v6: std::net::Ipv6Addr) -> Result<(), S3nomiError> {
     if v6.is_unspecified() {
-        return Err("Forbidden: Unspecified IPv6 address (::) is rejected".to_string());
+        return Err(S3nomiError::invalid_endpoint(
+            "Forbidden: Unspecified IPv6 address (::) is rejected",
+        ));
     }
     if v6.is_multicast() {
-        return Err(format!(
+        return Err(S3nomiError::invalid_endpoint(format!(
             "Forbidden: Multicast IPv6 address ({v6}) is rejected"
-        ));
+        )));
     }
     let segs = v6.segments();
     if (segs[0] & 0xffc0) == 0xfe80 {
-        return Err(format!(
+        return Err(S3nomiError::invalid_endpoint(format!(
             "Forbidden: Link-local IPv6 address ({v6}) is rejected"
-        ));
+        )));
     }
     if segs[0] == 0xfd00 && segs[1] == 0x0ec2 {
-        return Err(format!(
+        return Err(S3nomiError::invalid_endpoint(format!(
             "Forbidden: Cloud metadata service IPv6 address ({v6}) is rejected"
-        ));
+        )));
     }
     if let Some(v4) = extract_embedded_ipv4(v6) {
         validate_endpoint_ipv4(v4)?;
@@ -109,17 +109,19 @@ pub(super) fn validate_endpoint_ipv6(v6: std::net::Ipv6Addr) -> Result<(), Strin
     Ok(())
 }
 
-pub(super) fn validate_endpoint_ip(ip: std::net::IpAddr) -> Result<(), String> {
+pub(super) fn validate_endpoint_ip(ip: std::net::IpAddr) -> Result<(), S3nomiError> {
     match ip {
         std::net::IpAddr::V4(v4) => validate_endpoint_ipv4(v4),
         std::net::IpAddr::V6(v6) => validate_endpoint_ipv6(v6),
     }
 }
 
-pub(super) fn validate_endpoint_domain(domain: &str) -> Result<(), String> {
+pub(super) fn validate_endpoint_domain(domain: &str) -> Result<(), S3nomiError> {
     let clean = domain.trim_end_matches('.').to_ascii_lowercase();
     if clean.is_empty() {
-        return Err("Endpoint must include a host name or IP address".to_string());
+        return Err(S3nomiError::invalid_endpoint(
+            "Endpoint must include a host name or IP address",
+        ));
     }
     if matches!(
         clean.as_str(),
@@ -133,26 +135,30 @@ pub(super) fn validate_endpoint_domain(domain: &str) -> Result<(), String> {
         || clean.ends_with(".metadata.goog")
         || clean.contains("169.254.169.254")
     {
-        return Err(format!(
+        return Err(S3nomiError::invalid_endpoint(format!(
             "Forbidden: Cloud metadata service host ({domain}) is rejected"
-        ));
+        )));
     }
     Ok(())
 }
 
-pub(super) fn parse_and_validate_endpoint(endpoint: &str) -> Result<url::Url, String> {
+pub(super) fn parse_and_validate_endpoint(endpoint: &str) -> Result<url::Url, S3nomiError> {
     let trimmed = endpoint.trim();
     if trimmed.is_empty() {
-        return Err("Endpoint cannot be empty".to_string());
+        return Err(S3nomiError::invalid_endpoint("Endpoint cannot be empty"));
     }
     if trimmed.contains('\0') {
-        return Err("Forbidden: Endpoint contains null bytes".to_string());
+        return Err(S3nomiError::invalid_endpoint(
+            "Forbidden: Endpoint contains null bytes",
+        ));
     }
     if trimmed
         .chars()
         .any(|c| c.is_whitespace() || (c as u32) < 0x20 || c == '\x7f')
     {
-        return Err("Endpoint cannot contain whitespace or control characters".to_string());
+        return Err(S3nomiError::invalid_endpoint(
+            "Endpoint cannot contain whitespace or control characters",
+        ));
     }
     let lower = trimmed.to_ascii_lowercase();
     let rest = if let Some(r) = lower.strip_prefix("http://") {
@@ -160,36 +166,51 @@ pub(super) fn parse_and_validate_endpoint(endpoint: &str) -> Result<url::Url, St
     } else if let Some(r) = lower.strip_prefix("https://") {
         r
     } else {
-        return Err("Endpoint must start with http:// or https://".to_string());
+        return Err(S3nomiError::invalid_endpoint(
+            "Endpoint must start with http:// or https://",
+        ));
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     if authority.is_empty() {
-        return Err("Endpoint must include a host name or IP address".to_string());
+        return Err(S3nomiError::invalid_endpoint(
+            "Endpoint must include a host name or IP address",
+        ));
     }
     if authority.contains('\\') {
-        return Err("Forbidden: Endpoint authority cannot contain backslashes".to_string());
+        return Err(S3nomiError::invalid_endpoint(
+            "Forbidden: Endpoint authority cannot contain backslashes",
+        ));
     }
     if authority.contains('@') {
-        return Err("Forbidden: Endpoint URL cannot contain userinfo credentials".to_string());
+        return Err(S3nomiError::invalid_endpoint(
+            "Forbidden: Endpoint URL cannot contain userinfo credentials",
+        ));
     }
-    let parsed = url::Url::parse(trimmed).map_err(|e| format!("Invalid endpoint URL: {e}"))?;
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|e| S3nomiError::invalid_endpoint(format!("Invalid endpoint URL: {e}")))?;
     if parsed.path() != "/" {
-        return Err("Endpoint URL cannot contain a path component".to_string());
+        return Err(S3nomiError::invalid_endpoint(
+            "Endpoint URL cannot contain a path component",
+        ));
     }
     if parsed.query().is_some() || trimmed.contains('?') {
-        return Err("Endpoint URL cannot contain a query string".to_string());
+        return Err(S3nomiError::invalid_endpoint(
+            "Endpoint URL cannot contain a query string",
+        ));
     }
     if parsed.fragment().is_some() || trimmed.contains('#') {
-        return Err("Endpoint URL cannot contain a URL fragment".to_string());
+        return Err(S3nomiError::invalid_endpoint(
+            "Endpoint URL cannot contain a URL fragment",
+        ));
     }
     match parsed.host() {
         Some(url::Host::Ipv4(v4)) => {
             validate_endpoint_ip(std::net::IpAddr::V4(v4))?;
             let raw_host = authority.split(':').next().unwrap_or("");
             if raw_host.parse::<std::net::Ipv4Addr>() != Ok(v4) {
-                return Err(format!(
+                return Err(S3nomiError::invalid_endpoint(format!(
                     "Forbidden: Non-canonical IPv4 address encoding ({raw_host}) is rejected"
-                ));
+                )));
             }
             Ok(parsed)
         }
@@ -201,23 +222,25 @@ pub(super) fn parse_and_validate_endpoint(endpoint: &str) -> Result<url::Url, St
             validate_endpoint_domain(domain)?;
             Ok(parsed)
         }
-        None => Err("Endpoint must include a host name or IP address".to_string()),
+        None => Err(S3nomiError::invalid_endpoint(
+            "Endpoint must include a host name or IP address",
+        )),
     }
 }
 
 pub(crate) const INSECURE_ENDPOINT_ERROR: &str =
     "Gateway endpoint is not secure (HTTPS or loopback required)";
 
-pub(crate) fn ensure_endpoint_secure_transport(endpoint: &str) -> Result<(), String> {
+pub(crate) fn ensure_endpoint_secure_transport(endpoint: &str) -> Result<(), S3nomiError> {
     validate_endpoint(endpoint)?;
     if !is_endpoint_secure(endpoint) {
-        return Err(INSECURE_ENDPOINT_ERROR.to_string());
+        return Err(S3nomiError::insecure_endpoint(INSECURE_ENDPOINT_ERROR));
     }
     Ok(())
 }
 
 #[flutter_rust_bridge::frb(sync)]
-pub fn validate_endpoint(endpoint: &str) -> Result<(), String> {
+pub fn validate_endpoint(endpoint: &str) -> Result<(), S3nomiError> {
     parse_and_validate_endpoint(endpoint).map(|_| ())
 }
 
@@ -238,12 +261,12 @@ pub fn is_endpoint_secure(endpoint: &str) -> bool {
 }
 
 #[flutter_rust_bridge::frb(sync)]
-pub fn validate_bucket_name(name: &str) -> Result<(), String> {
+pub fn validate_bucket_name(name: &str) -> Result<(), S3nomiError> {
     crate::s3_utils::validate_bucket_name(name)
 }
 
 #[flutter_rust_bridge::frb(sync)]
-pub fn validate_tenant_name(name: &str) -> Result<(), String> {
+pub fn validate_tenant_name(name: &str) -> Result<(), S3nomiError> {
     crate::s3_utils::validate_tenant_name(name)
 }
 
@@ -258,7 +281,7 @@ pub fn default_local_server_bucket() -> String {
 }
 
 #[flutter_rust_bridge::frb(sync)]
-pub fn validate_object_key(key: &str) -> Result<(), String> {
+pub fn validate_object_key(key: &str) -> Result<(), S3nomiError> {
     crate::s3_utils::validate_object_key(key)
 }
 
@@ -295,7 +318,9 @@ pub fn evaluate_passphrase_strength(passphrase: &str) -> PassphraseStrengthInfo 
         return PassphraseStrengthInfo {
             rating: PassphraseRating::Weak,
             score: 0,
-            feedback: "Passphrase is empty. Zero-knowledge encryption requires a strong passphrase.".to_string(),
+            feedback:
+                "Passphrase is empty. Zero-knowledge encryption requires a strong passphrase."
+                    .to_string(),
             is_acceptable: false,
         };
     }
@@ -313,7 +338,10 @@ pub fn evaluate_passphrase_strength(passphrase: &str) -> PassphraseStrengthInfo 
     if len >= 12 {
         score += 1;
     }
-    let varieties = [has_lower, has_upper, has_digit, has_symbol].iter().filter(|&&v| v).count();
+    let varieties = [has_lower, has_upper, has_digit, has_symbol]
+        .iter()
+        .filter(|&&v| v)
+        .count();
     if varieties >= 3 {
         score += 1;
     }
@@ -375,7 +403,6 @@ impl ConnectionConfig {
             && !self.passphrase.trim().is_empty()
     }
 }
-
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppDesignSystem {
@@ -535,4 +562,3 @@ pub fn resolve_screen_mode(width_dp: f64) -> AppScreenMode {
         AppScreenMode::CompactMobile
     }
 }
-

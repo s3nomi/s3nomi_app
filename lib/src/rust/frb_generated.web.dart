@@ -19,6 +19,7 @@ import 'api/payload.dart';
 import 'dart:async';
 import 'dart:convert';
 
+import 'errors.dart';
 import 'frb_generated.dart';
 import 'lib.dart';
 
@@ -299,6 +300,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   S3FolderListing dco_decode_s_3_folder_listing(dynamic raw);
+
+  @protected
+  S3nomiError dco_decode_s_3_nomi_error(dynamic raw);
+
+  @protected
+  S3nomiErrorCode dco_decode_s_3_nomi_error_code(dynamic raw);
 
   @protected
   StorageQuotaInfo dco_decode_storage_quota_info(dynamic raw);
@@ -611,6 +618,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   S3FolderListing sse_decode_s_3_folder_listing(SseDeserializer deserializer);
+
+  @protected
+  S3nomiError sse_decode_s_3_nomi_error(SseDeserializer deserializer);
+
+  @protected
+  S3nomiErrorCode sse_decode_s_3_nomi_error_code(SseDeserializer deserializer);
 
   @protected
   StorageQuotaInfo sse_decode_storage_quota_info(SseDeserializer deserializer);
@@ -1000,6 +1013,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_s_3_folder_listing(
     S3FolderListing self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_s_3_nomi_error(S3nomiError self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_s_3_nomi_error_code(
+    S3nomiErrorCode self,
     SseSerializer serializer,
   );
 

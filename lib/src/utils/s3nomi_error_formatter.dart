@@ -1,0 +1,194 @@
+import '../l10n/app_localizations.dart';
+import '../rust/errors.dart';
+
+/// Typed Dart-side cancellation exception replacing stringly-typed
+/// `StateError('Transfer cancelled')` across Web FSA/ZIP and Android SAF streams (`30.6`).
+class TransferCancelledException implements Exception {
+  final String message;
+
+  const TransferCancelledException([this.message = 'Transfer cancelled']);
+
+  @override
+  String toString() => message;
+}
+
+/// Centralized structured error classifier and localized user-facing formatter (`30.6`).
+///
+/// Maps Rust [S3nomiError] / [S3nomiErrorCode] and [TransferCancelledException] to
+/// typed predicates and localized [AppLocalizations] summaries while stripping raw
+/// `AnyhowException(...)` / `Exception: ` wrappers from fallback runtime errors.
+abstract final class S3nomiErrorFormatter {
+  static final RegExp _wireTagPrefixPattern = RegExp(
+    r'^\[s3nomi:([A-Za-z0-9_]+)\]\s*',
+  );
+
+  static ({S3nomiErrorCode? wireCode, String message}) _unwrapDecorations(
+    String input,
+  ) {
+    var raw = input.trim();
+    S3nomiErrorCode? wireCode;
+    var changed = true;
+    while (changed && raw.isNotEmpty) {
+      changed = false;
+      if (raw.startsWith('AnyhowException(')) {
+        if (raw.endsWith(')')) {
+          raw = raw.substring('AnyhowException('.length, raw.length - 1).trim();
+        } else {
+          raw = raw.substring('AnyhowException('.length).trim();
+        }
+        changed = true;
+        continue;
+      }
+      final tagMatch = _wireTagPrefixPattern.firstMatch(raw);
+      if (tagMatch != null) {
+        final parsed = tryParseCodeName(tagMatch.group(1));
+        if (parsed != null) {
+          wireCode ??= parsed;
+          raw = raw.substring(tagMatch.end).trim();
+          changed = true;
+          continue;
+        }
+      }
+      for (final prefix in const [
+        'FormatException:',
+        'Exception:',
+        'Bad state:',
+      ]) {
+        if (raw.startsWith(prefix)) {
+          raw = raw.substring(prefix.length).trim();
+          changed = true;
+          break;
+        }
+      }
+    }
+    return (wireCode: wireCode, message: raw);
+  }
+
+  /// Extracts the structured [S3nomiErrorCode] from [error] when available
+  /// (including `[s3nomi:<code>]` stream errors emitted via FRB `StreamSink.addError`).
+  static S3nomiErrorCode? codeOf(Object? error) {
+    if (error == null) return null;
+    if (error is S3nomiError) return error.code;
+    if (error is S3nomiErrorCode) return error;
+    if (error is TransferCancelledException) return S3nomiErrorCode.cancelled;
+    return _unwrapDecorations(error.toString()).wireCode;
+  }
+
+  /// Re-throws [error] preserving structured [S3nomiError], [Exception], and [Error]
+  /// types instead of flattening them into `Exception('...: $error')` (`30.6`).
+  static Never throwPreservingStructuredError(Object? error) {
+    if (error is S3nomiError) throw error;
+    if (error is Exception) throw error;
+    if (error is Error) throw error;
+    final cleaned = cleanMessage(error);
+    throw Exception(cleaned.isEmpty ? 'Unknown error' : cleaned);
+  }
+
+  /// Parses a serialized [S3nomiErrorCode.name] sent across isolate `SendPort` messages.
+  static S3nomiErrorCode? tryParseCodeName(String? rawName) {
+    if (rawName == null || rawName.isEmpty) return null;
+    for (final candidate in S3nomiErrorCode.values) {
+      if (candidate.name == rawName) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  /// Returns `true` when [error] represents a cooperative transfer cancellation.
+  static bool isCancelled(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.cancelled;
+
+  /// Returns `true` when [error] represents S3 gateway rate limiting (`SlowDown` / `429` / `503`).
+  static bool isRateLimited(Object? error) =>
+      codeOf(error) == S3nomiErrorCode.rateLimited;
+
+  /// Returns `true` when [error] indicates a stale OS Keychain vault key or gateway
+  /// tenant mismatch requiring cached vault key eviction (`29.34`, `29.39`, `30.6`).
+  static bool isStaleVaultOrTenantMismatch(Object? error) {
+    return switch (codeOf(error)) {
+      S3nomiErrorCode.vaultPassphraseMismatch ||
+      S3nomiErrorCode.vaultTenantMismatch ||
+      S3nomiErrorCode.tenantIdMismatch ||
+      S3nomiErrorCode.tenantIdCaseMismatch => true,
+      _ => false,
+    };
+  }
+
+  /// Exhaustive localized summary for every [S3nomiErrorCode] variant (`app_en.arb` / `app_es.arb`).
+  static String localizedSummary(S3nomiErrorCode code, AppLocalizations l10n) {
+    return switch (code) {
+      S3nomiErrorCode.cancelled => l10n.errorCancelled,
+      S3nomiErrorCode.rateLimited => l10n.errorRateLimited,
+      S3nomiErrorCode.notFound => l10n.errorNotFound,
+      S3nomiErrorCode.alreadyExists => l10n.errorAlreadyExists,
+      S3nomiErrorCode.objectTooLargeForBuffer =>
+        l10n.errorObjectTooLargeForBuffer,
+      S3nomiErrorCode.streamInterrupted => l10n.errorStreamInterrupted,
+      S3nomiErrorCode.aeadDecryptionFailed => l10n.errorAeadDecryptionFailed,
+      S3nomiErrorCode.vaultPassphraseMismatch =>
+        l10n.errorVaultPassphraseMismatch,
+      S3nomiErrorCode.vaultTenantMismatch => l10n.errorVaultTenantMismatch,
+      S3nomiErrorCode.tenantIdMismatch => l10n.errorTenantIdMismatch,
+      S3nomiErrorCode.tenantIdCaseMismatch => l10n.errorTenantIdCaseMismatch,
+      S3nomiErrorCode.insecureEndpoint => l10n.errorInsecureEndpoint,
+      S3nomiErrorCode.invalidEndpoint => l10n.errorInvalidEndpoint,
+      S3nomiErrorCode.invalidBucketName => l10n.errorInvalidBucketName,
+      S3nomiErrorCode.invalidObjectKey => l10n.errorInvalidObjectKey,
+      S3nomiErrorCode.invalidTenantName => l10n.errorInvalidTenantName,
+      S3nomiErrorCode.missingVaultKey => l10n.errorMissingVaultKey,
+      S3nomiErrorCode.authFailed => l10n.errorAuthFailed,
+      S3nomiErrorCode.corsHeaderMissing => l10n.errorCorsHeaderMissing,
+      S3nomiErrorCode.filesystemSecurity => l10n.errorFilesystemSecurity,
+      S3nomiErrorCode.localDaemon => l10n.errorLocalDaemon,
+      S3nomiErrorCode.internal => l10n.errorInternal,
+    };
+  }
+
+  /// Unwraps [S3nomiError], [TransferCancelledException], [FormatException], `[s3nomi:<code>]`
+  /// stream tags, and nested `AnyhowException(...)` / `Exception:` / `Bad state:` prefixes
+  /// without corrupting balanced inner parentheses.
+  static String cleanMessage(Object? error) {
+    if (error == null) return '';
+    if (error is S3nomiError) return _unwrapDecorations(error.message).message;
+    if (error is TransferCancelledException) return error.message.trim();
+    if (error is FormatException) {
+      return _unwrapDecorations(error.message).message;
+    }
+    return _unwrapDecorations(error.toString()).message;
+  }
+
+  /// Formats [error] for user-facing snackbars, banners, and screen-reader announcements.
+  ///
+  /// - In English (`en`), preserves detailed [S3nomiError.message] diagnostics verbatim
+  ///   (falling back to [localizedSummary] when empty).
+  /// - In non-English locales (e.g. `es`), leads with the localized [AppLocalizations]
+  ///   summary for [S3nomiErrorCode] while retaining concise diagnostic context when distinct.
+  static String format(
+    Object? error,
+    AppLocalizations l10n, {
+    S3nomiErrorCode? errorCode,
+    bool singleLine = false,
+  }) {
+    final code = codeOf(error) ?? errorCode;
+    var detail = cleanMessage(error);
+    if (singleLine && detail.contains('\n')) {
+      detail = detail.split('\n').first.trim();
+    }
+    if (code == null) {
+      return detail;
+    }
+    final summary = localizedSummary(code, l10n);
+    if (detail.isEmpty) {
+      return summary;
+    }
+    if (l10n.localeName.toLowerCase().startsWith('en')) {
+      return detail;
+    }
+    if (code == S3nomiErrorCode.cancelled ||
+        detail.toLowerCase() == summary.toLowerCase()) {
+      return summary;
+    }
+    return '$summary ($detail)';
+  }
+}

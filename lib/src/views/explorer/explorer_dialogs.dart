@@ -1,9 +1,11 @@
 import 'package:cupertino_ui/cupertino_ui.dart' as cupertino;
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:material_ui/material_ui.dart';
+
 import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
 import '../../utils/accessibility.dart';
+import '../../utils/s3nomi_error_formatter.dart';
 
 /// Shows an adaptive confirmation dialog tailored to Cupertino, Fluent, or Material.
 Future<bool> showAdaptiveConfirmDialog({
@@ -71,7 +73,9 @@ Future<bool> showAdaptiveConfirmDialog({
               key: confirmKey,
               style: isDestructive
                   ? fluent.ButtonStyle(
-                      backgroundColor: WidgetStateProperty.all(Colors.redAccent),
+                      backgroundColor: WidgetStateProperty.all(
+                        Colors.redAccent,
+                      ),
                     )
                   : null,
               onPressed: () => Navigator.of(ctx).pop(true),
@@ -186,7 +190,10 @@ Future<bool> confirmOverwriteFilesDialog({
     cancelKey: const Key('btn_overwrite_cancel'),
     confirmKey: const Key('btn_overwrite_confirm'),
     title: l10n.overwriteExistingFilesTitle,
-    message: l10n.overwriteExistingFilesMessage(conflictCount, targetBaseDirPath),
+    message: l10n.overwriteExistingFilesMessage(
+      conflictCount,
+      targetBaseDirPath,
+    ),
     confirmLabel: l10n.overwriteButton,
     cancelLabel: l10n.cancelButton,
     isDestructive: true,
@@ -222,12 +229,17 @@ Future<void> showExplorerNewFolderDialog({
         validateObjectKey(key: raw);
         validateObjectKey(key: fullPath);
       } catch (e) {
-        final messenger = (dialogCtx.mounted ? ScaffoldMessenger.maybeOf(dialogCtx) : null) ??
+        final messenger =
+            (dialogCtx.mounted ? ScaffoldMessenger.maybeOf(dialogCtx) : null) ??
             (context.mounted ? ScaffoldMessenger.maybeOf(context) : null);
         messenger?.showSnackBar(
           SnackBar(
             key: const Key('snackbar_invalid_folder_name'),
-            content: Text(l10n.invalidFolderNameSnackbar('$e')),
+            content: Text(
+              l10n.invalidFolderNameSnackbar(
+                S3nomiErrorFormatter.format(e, l10n),
+              ),
+            ),
             backgroundColor: Colors.red,
           ),
         );
@@ -261,7 +273,10 @@ Future<void> showExplorerNewFolderDialog({
                         padding: const EdgeInsets.only(left: 6.0),
                         child: Text(
                           currentPrefix,
-                          style: const TextStyle(color: cupertino.CupertinoColors.secondaryLabel, fontSize: 13),
+                          style: const TextStyle(
+                            color: cupertino.CupertinoColors.secondaryLabel,
+                            fontSize: 13,
+                          ),
                         ),
                       )
                     : null,
@@ -305,7 +320,13 @@ Future<void> showExplorerNewFolderDialog({
                 prefix: currentPrefix.isNotEmpty
                     ? Padding(
                         padding: const EdgeInsets.only(left: 8.0),
-                        child: Text(currentPrefix, style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                        child: Text(
+                          currentPrefix,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: Colors.grey,
+                          ),
+                        ),
                       )
                     : null,
               ),

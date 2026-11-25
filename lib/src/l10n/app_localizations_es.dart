@@ -1935,4 +1935,83 @@ class AppLocalizationsEs extends AppLocalizations {
   String localDevSandboxResetSuccessStatus(int port) {
     return 'Entorno local de desarrollo en el puerto $port detenido y purgado.';
   }
+
+  @override
+  String get errorCancelled => 'Transferencia cancelada';
+
+  @override
+  String get errorRateLimited =>
+      'Límite de velocidad alcanzado en la pasarela S3; reintente en breve';
+
+  @override
+  String get errorNotFound => 'No se encontró el bucket u objeto solicitado';
+
+  @override
+  String get errorAlreadyExists => 'El archivo o bucket de destino ya existe';
+
+  @override
+  String get errorObjectTooLargeForBuffer =>
+      'El objeto supera el límite de memoria intermedia; use transferencia por flujo';
+
+  @override
+  String get errorStreamInterrupted =>
+      'El flujo de red se interrumpió antes de completarse';
+
+  @override
+  String get errorAeadDecryptionFailed =>
+      'Falló la autenticación AEAD de conocimiento cero; verifique su frase de contraseña e ID de tenant';
+
+  @override
+  String get errorVaultPassphraseMismatch =>
+      'La frase de contraseña no coincide con esta bóveda cifrada';
+
+  @override
+  String get errorVaultTenantMismatch =>
+      'El ID de tenant de la bóveda no coincide con este bucket cifrado';
+
+  @override
+  String get errorTenantIdMismatch =>
+      'El ID de tenant configurado no coincide con estas credenciales S3';
+
+  @override
+  String get errorTenantIdCaseMismatch =>
+      'Las mayúsculas/minúsculas del ID de tenant no coinciden con estas credenciales S3';
+
+  @override
+  String get errorInsecureEndpoint =>
+      'Endpoint HTTP remoto sin cifrar bloqueado; se requiere HTTPS o loopback';
+
+  @override
+  String get errorInvalidEndpoint => 'URL de endpoint de pasarela S3 no válida';
+
+  @override
+  String get errorInvalidBucketName => 'Nombre de bucket S3 no válido';
+
+  @override
+  String get errorInvalidObjectKey => 'Clave de objeto S3 no válida';
+
+  @override
+  String get errorInvalidTenantName => 'ID de tenant no válido';
+
+  @override
+  String get errorMissingVaultKey =>
+      'Se requiere la frase de contraseña de la bóveda para el cifrado y descifrado de conocimiento cero';
+
+  @override
+  String get errorAuthFailed =>
+      'Falló la autenticación o autorización en la pasarela S3';
+
+  @override
+  String get errorCorsHeaderMissing =>
+      'El proxy inverso no expone las cabeceras CORS requeridas por S3nomi';
+
+  @override
+  String get errorFilesystemSecurity =>
+      'La política de seguridad del sistema de archivos local rechazó la ruta de destino';
+
+  @override
+  String get errorLocalDaemon => 'Falló la operación del demonio local S3nomi';
+
+  @override
+  String get errorInternal => 'Error inesperado en la operación de S3nomi';
 }

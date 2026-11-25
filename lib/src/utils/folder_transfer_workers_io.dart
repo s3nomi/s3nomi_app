@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show ExternalLibrary;
+
 import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
 import '../rust/frb_generated.dart';
+import 's3nomi_error_formatter.dart';
 
 DirectoryScanResult scanDirectoryWorker(DirectoryScanArgs args) {
   var cleanPrefix = args.currentPrefix.replaceAll(r'\', '/');
@@ -56,7 +59,9 @@ DirectoryScanResult scanDirectoryWorker(DirectoryScanArgs args) {
       final relPath = normEntityPath.startsWith(cleanDirPath)
           ? normEntityPath.substring(cleanDirPath.length)
           : entity.path.substring(args.dirPath.length).replaceAll(r'\', '/');
-      final cleanRelPath = relPath.startsWith('/') ? relPath.substring(1) : relPath;
+      final cleanRelPath = relPath.startsWith('/')
+          ? relPath.substring(1)
+          : relPath;
       if (cleanRelPath.isEmpty) continue;
 
       if (entity is File) {
@@ -99,7 +104,9 @@ DirectoryScanResult scanDirectoryWorker(DirectoryScanArgs args) {
   );
 }
 
-Future<void> directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) async {
+Future<void> directoryUploadWorkerEntryPoint(
+  DirectoryUploadWorkerArgs args,
+) async {
   Timer? flushTimer;
   Uint8List? workerKeyBytes;
   S3NomiSession? session;
@@ -118,8 +125,9 @@ Future<void> directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) asy
       incomingKey.fillRange(0, incomingKey.length, 0);
     }
     if (workerKeyBytes == null) {
-      throw StateError(
-        'Vault passphrase is required for zero-knowledge encryption/decryption',
+      throw const S3nomiError(
+        code: S3nomiErrorCode.missingVaultKey,
+        message: 'Vault passphrase is required for zero-knowledge encryption/decryption',
       );
     }
     final config = ConnectionConfig(
@@ -136,8 +144,9 @@ Future<void> directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) asy
     );
     workerKeyBytes.fillRange(0, workerKeyBytes.length, 0);
     if (args.filePaths.isNotEmpty && !session.hasVaultKey()) {
-      throw StateError(
-        'Vault passphrase is required for zero-knowledge encryption/decryption',
+      throw const S3nomiError(
+        code: S3nomiErrorCode.missingVaultKey,
+        message: 'Vault passphrase is required for zero-knowledge encryption/decryption',
       );
     }
     session.selectBucket(name: args.bucket);
@@ -244,9 +253,11 @@ Future<void> directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) asy
         flushSuccesses();
         lastError = e;
         consecutiveErrors++;
-        final errStr = e.toString();
-        if (errStr.contains('SlowDown') || errStr.contains('Rate limit') || errStr.contains('503')) {
-          adaptiveDelayMs = (adaptiveDelayMs == 0 ? 50 : adaptiveDelayMs * 2).clamp(10, 500);
+        final errStr = S3nomiErrorFormatter.cleanMessage(e);
+        final errCode = S3nomiErrorFormatter.codeOf(e);
+        if (S3nomiErrorFormatter.isRateLimited(e)) {
+          adaptiveDelayMs = (adaptiveDelayMs == 0 ? 50 : adaptiveDelayMs * 2)
+              .clamp(10, 500);
         }
 
         args.sendPort.send({
@@ -254,9 +265,10 @@ Future<void> directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) asy
           'key': key,
           'fileName': fileName,
           'error': errStr,
+          'errorCode': errCode?.name,
         });
 
-        if (errStr.contains('Transfer cancelled')) {
+        if (S3nomiErrorFormatter.isCancelled(e)) {
           cancelled = true;
           break;
         }
@@ -279,7 +291,9 @@ Future<void> directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) asy
             folderPath: cleanEmptyKey,
             bucket: args.bucket,
           )) {
-            final matches = session.listObjects().where((o) => o.key == cleanEmptyKey);
+            final matches = session.listObjects().where(
+              (o) => o.key == cleanEmptyKey,
+            );
             if (matches.isNotEmpty) {
               final meta = matches.first;
               createdEmptyFolders.add({
@@ -294,14 +308,15 @@ Future<void> directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) asy
           }
         } catch (e) {
           lastError = e;
-          final errStr = e.toString();
+          final errStr = S3nomiErrorFormatter.cleanMessage(e);
           args.sendPort.send({
             'type': 'file_error',
             'key': cleanEmptyKey,
             'fileName': cleanEmptyKey,
             'error': errStr,
+            'errorCode': S3nomiErrorFormatter.codeOf(e)?.name,
           });
-          if (errStr.contains('Transfer cancelled')) {
+          if (S3nomiErrorFormatter.isCancelled(e)) {
             break;
           }
         }
@@ -313,14 +328,19 @@ Future<void> directoryUploadWorkerEntryPoint(DirectoryUploadWorkerArgs args) asy
       'workerId': args.workerId,
       'uploadedCount': uploadedCount,
       'totalCount': args.filePaths.length,
-      'lastError': lastError?.toString(),
+      'lastError': lastError != null
+          ? S3nomiErrorFormatter.cleanMessage(lastError)
+          : null,
+      'lastErrorCode': S3nomiErrorFormatter.codeOf(lastError)?.name,
       'createdEmptyFolders': createdEmptyFolders,
     });
   } catch (e, st) {
+    debugPrint('Directory upload worker ${args.workerId} fatal error: $e\n$st');
     args.sendPort.send({
       'type': 'fatal_error',
       'workerId': args.workerId,
-      'error': '$e\n$st',
+      'error': S3nomiErrorFormatter.cleanMessage(e),
+      'errorCode': S3nomiErrorFormatter.codeOf(e)?.name,
     });
   } finally {
     flushTimer?.cancel();
@@ -346,12 +366,14 @@ Future<bool> runDirectoryUploadIsolatePool({
     Map<dynamic, dynamic> msg,
     void Function() shutdownAll,
     bool Function() decrementAndCheckDone,
-  ) onMessage,
+  )
+  onMessage,
 }) async {
   final receivePort = ReceivePort();
   final errorPorts = <RawReceivePort>[];
-  final desiredWorkers =
-      filePaths.isEmpty ? 1 : maxUploadWorkers.clamp(1, filePaths.length);
+  final desiredWorkers = filePaths.isEmpty
+      ? 1
+      : maxUploadWorkers.clamp(1, filePaths.length);
   final isolates = <Isolate>[];
   final completedWorkers = <int>{};
   int pendingWorkers = 0;
@@ -444,10 +466,18 @@ Future<bool> runDirectoryUploadIsolatePool({
         try {
           stderr.writeln('Directory upload background isolate $w error: $err');
         } catch (_) {}
+        final dynamic primaryErr = (err is List && err.isNotEmpty)
+            ? err.first
+            : err;
+        final sanitizedErr = S3nomiErrorFormatter.cleanMessage(primaryErr)
+            .split('\n')
+            .first
+            .trim();
         receivePort.sendPort.send({
           'type': 'fatal_error',
           'workerId': w,
-          'error': '$err',
+          'error': sanitizedErr,
+          'errorCode': S3nomiErrorFormatter.codeOf(primaryErr)?.name,
         });
       });
       errorPorts.add(workerErrorPort);
@@ -537,10 +567,12 @@ Future<bool> runDirectoryUploadIsolatePool({
     }
   } catch (spawnErr, st) {
     debugPrint(
-        'Upload isolate spawn failed: $spawnErr\n$st; falling back to direct upload');
+      'Upload isolate spawn failed: $spawnErr\n$st; falling back to direct upload',
+    );
     try {
       stderr.writeln(
-          'Upload isolate spawn failed: $spawnErr\n$st; falling back to direct upload');
+        'Upload isolate spawn failed: $spawnErr\n$st; falling back to direct upload',
+      );
     } catch (_) {}
     shutdownAll();
     isolateRan = false;

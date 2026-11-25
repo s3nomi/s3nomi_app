@@ -1,4 +1,194 @@
 use super::*;
+use crate::errors::{S3nomiError, S3nomiErrorCode};
+
+/// Structured S3 `<Error><Code>...</Code><Message>...</Message></Error>` payload (`30.6`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct S3XmlError {
+    pub code: String,
+    pub message: String,
+}
+
+/// Maps a standard AWS S3 / S3nomi XML `<Error><Code>` token (plus HTTP status fallback)
+/// to its corresponding `S3nomiErrorCode`.
+pub(crate) fn classify_s3_xml_error_code(status: u16, s3_code: &str) -> S3nomiErrorCode {
+    match s3_code.trim() {
+        "NoSuchKey" | "NoSuchBucket" | "NoSuchUpload" | "NotFound" => S3nomiErrorCode::NotFound,
+        "SlowDown"
+        | "ServiceUnavailable"
+        | "Throttling"
+        | "ThrottlingException"
+        | "RequestLimitExceeded" => S3nomiErrorCode::RateLimited,
+        "RequestTimeout" | "RequestTimeoutException" => S3nomiErrorCode::StreamInterrupted,
+        "InvalidAccessKeyId"
+        | "SignatureDoesNotMatch"
+        | "AccessDenied"
+        | "AccountProblem"
+        | "AllAccessDisabled"
+        | "ExpiredToken"
+        | "InvalidToken"
+        | "AuthorizationHeaderMalformed"
+        | "MissingSecurityHeader" => S3nomiErrorCode::AuthFailed,
+        "InvalidBucketName" => S3nomiErrorCode::InvalidBucketName,
+        "KeyTooLongError" | "InvalidKey" => S3nomiErrorCode::InvalidObjectKey,
+        "EntityTooLarge" | "MaxMessageLengthExceeded" => S3nomiErrorCode::ObjectTooLargeForBuffer,
+        "BucketAlreadyExists" | "BucketAlreadyOwnedByYou" => S3nomiErrorCode::AlreadyExists,
+        _ => match status {
+            401 | 403 => S3nomiErrorCode::AuthFailed,
+            404 => S3nomiErrorCode::NotFound,
+            408 => S3nomiErrorCode::StreamInterrupted,
+            429 | 503 => S3nomiErrorCode::RateLimited,
+            _ => S3nomiErrorCode::Internal,
+        },
+    }
+}
+
+/// Parses an S3 XML `<Error>` response body strictly at root depth (`<Error>` -> direct children
+/// `<Code>` and `<Message>`), returning `None` if `xml` is not a well-formed `<Error>` document
+/// with a non-empty `<Code>`.
+pub fn parse_s3_error_xml(xml: &str) -> Option<S3XmlError> {
+    use quick_xml::events::Event;
+    use quick_xml::Reader;
+
+    let trimmed = xml.trim_start_matches('\u{feff}').trim();
+    if !trimmed.starts_with('<') {
+        return None;
+    }
+
+    let mut reader = Reader::from_str(trimmed);
+    reader.config_mut().trim_text(false);
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ErrField {
+        None,
+        Code,
+        Message,
+    }
+
+    let mut root_seen = false;
+    let mut root_closed = false;
+    let mut root_depth = 0usize;
+    let mut active_field = ErrField::None;
+    let mut code = String::new();
+    let mut message = String::new();
+    let mut has_code = false;
+    let mut has_message = false;
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let local = e.local_name();
+                let name = local.as_ref();
+                if root_depth == 0 {
+                    if root_closed || name != "Error" {
+                        return None;
+                    }
+                    root_seen = true;
+                    root_depth = 1;
+                    active_field = ErrField::None;
+                } else if root_depth == 1 {
+                    root_depth = 2;
+                    if name == "Code" && !has_code {
+                        code.clear();
+                        active_field = ErrField::Code;
+                    } else if name == "Message" && !has_message {
+                        message.clear();
+                        active_field = ErrField::Message;
+                    } else {
+                        active_field = ErrField::None;
+                    }
+                } else {
+                    root_depth += 1;
+                    active_field = ErrField::None;
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                let local = e.local_name();
+                let name = local.as_ref();
+                if root_depth == 0 {
+                    return None;
+                } else if root_depth == 1 {
+                    if name == "Code" && !has_code {
+                        code.clear();
+                    } else if name == "Message" && !has_message {
+                        message.clear();
+                    }
+                }
+            }
+            Ok(Event::Text(t)) => {
+                if root_depth == 0 {
+                    if !t.xml10_content().trim().is_empty() {
+                        return None;
+                    }
+                } else if root_depth == 2 {
+                    match active_field {
+                        ErrField::Code => code.push_str(&t.xml10_content()),
+                        ErrField::Message => message.push_str(&t.xml10_content()),
+                        ErrField::None => {}
+                    }
+                }
+            }
+            Ok(Event::CData(c)) => {
+                if root_depth == 0 {
+                    return None;
+                } else if root_depth == 2 {
+                    match active_field {
+                        ErrField::Code => code.push_str(&c),
+                        ErrField::Message => message.push_str(&c),
+                        ErrField::None => {}
+                    }
+                }
+            }
+            Ok(Event::GeneralRef(r)) => {
+                if root_depth == 0 {
+                    return None;
+                } else if root_depth == 2 {
+                    match active_field {
+                        ErrField::Code => append_xml_general_ref(&mut code, &r),
+                        ErrField::Message => append_xml_general_ref(&mut message, &r),
+                        ErrField::None => {}
+                    }
+                }
+            }
+            Ok(Event::End(e)) => {
+                let local = e.local_name();
+                let name = local.as_ref();
+                if root_depth == 1 {
+                    root_depth = 0;
+                    root_closed = true;
+                    active_field = ErrField::None;
+                } else if root_depth == 2 {
+                    if active_field == ErrField::Code && name == "Code" && !code.trim().is_empty() {
+                        has_code = true;
+                    } else if active_field == ErrField::Message
+                        && name == "Message"
+                        && !message.trim().is_empty()
+                    {
+                        has_message = true;
+                    }
+                    root_depth = 1;
+                    active_field = ErrField::None;
+                } else {
+                    root_depth = root_depth.saturating_sub(1);
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => return None,
+            _ => {}
+        }
+    }
+
+    if !root_seen || !root_closed || root_depth != 0 {
+        return None;
+    }
+    let clean_code = code.trim();
+    if clean_code.is_empty() {
+        return None;
+    }
+    Some(S3XmlError {
+        code: clean_code.to_string(),
+        message: message.trim().to_string(),
+    })
+}
 
 fn append_xml_general_ref(buf: &mut String, r: &quick_xml::events::BytesRef<'_>) {
     if let Ok(Some(ch)) = r.resolve_char_ref() {
@@ -12,7 +202,7 @@ fn append_xml_general_ref(buf: &mut String, r: &quick_xml::events::BytesRef<'_>)
     }
 }
 
-pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectPage, String> {
+pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectPage, S3nomiError> {
     use quick_xml::events::Event;
     use quick_xml::Reader;
 
@@ -64,16 +254,15 @@ pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectP
                 let name = local.as_ref();
                 if root_depth == 0 {
                     if root_closed {
-                        return Err(
-                            "Invalid ListObjectsV2 XML: unexpected element after closing </ListBucketResult>"
-                                .to_string(),
-                        );
+                        return Err(S3nomiError::internal(
+                            "Invalid ListObjectsV2 XML: unexpected element after closing </ListBucketResult>",
+                        ));
                     }
                     if name != "ListBucketResult" {
-                        return Err(format!(
+                        return Err(S3nomiError::internal(format!(
                             "Invalid ListObjectsV2 XML: expected <ListBucketResult> root element, found <{}>",
                             name
-                        ));
+                        )));
                     }
                     root_seen = true;
                     root_depth = 1;
@@ -133,16 +322,15 @@ pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectP
                 let name = local.as_ref();
                 if root_depth == 0 {
                     if root_closed {
-                        return Err(
-                            "Invalid ListObjectsV2 XML: unexpected element after closing </ListBucketResult>"
-                                .to_string(),
-                        );
+                        return Err(S3nomiError::internal(
+                            "Invalid ListObjectsV2 XML: unexpected element after closing </ListBucketResult>",
+                        ));
                     }
                     if name != "ListBucketResult" {
-                        return Err(format!(
+                        return Err(S3nomiError::internal(format!(
                             "Invalid ListObjectsV2 XML: expected <ListBucketResult> root element, found <{}/>",
                             name
-                        ));
+                        )));
                     }
                     root_seen = true;
                     root_closed = true;
@@ -165,10 +353,9 @@ pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectP
             Ok(Event::Text(t)) => {
                 if root_depth == 0 {
                     if !t.xml10_content().trim().is_empty() {
-                        return Err(
-                            "Invalid ListObjectsV2 XML: unexpected text outside <ListBucketResult>"
-                                .to_string(),
-                        );
+                        return Err(S3nomiError::internal(
+                            "Invalid ListObjectsV2 XML: unexpected text outside <ListBucketResult>",
+                        ));
                     }
                     continue;
                 }
@@ -192,10 +379,9 @@ pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectP
             }
             Ok(Event::CData(c)) => {
                 if root_depth == 0 {
-                    return Err(
-                        "Invalid ListObjectsV2 XML: unexpected CDATA outside <ListBucketResult>"
-                            .to_string(),
-                    );
+                    return Err(S3nomiError::internal(
+                        "Invalid ListObjectsV2 XML: unexpected CDATA outside <ListBucketResult>",
+                    ));
                 }
                 let target = match active_field {
                     ActiveField::ContentsKey if contents_depth == 2 => Some(&mut cur_key),
@@ -217,10 +403,9 @@ pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectP
             }
             Ok(Event::GeneralRef(r)) => {
                 if root_depth == 0 {
-                    return Err(
-                        "Invalid ListObjectsV2 XML: unexpected entity reference outside <ListBucketResult>"
-                            .to_string(),
-                    );
+                    return Err(S3nomiError::internal(
+                        "Invalid ListObjectsV2 XML: unexpected entity reference outside <ListBucketResult>",
+                    ));
                 }
                 let target = match active_field {
                     ActiveField::ContentsKey if contents_depth == 2 => Some(&mut cur_key),
@@ -289,10 +474,10 @@ pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectP
                             } else if trimmed.eq_ignore_ascii_case("false") || trimmed.is_empty() {
                                 is_truncated = false;
                             } else {
-                                return Err(format!(
+                                return Err(S3nomiError::internal(format!(
                                     "Invalid ListObjectsV2 XML: invalid <IsTruncated> value '{}'",
                                     trimmed
-                                ));
+                                )));
                             }
                         } else if active_field == ActiveField::TopNextContinuationToken
                             && name == "NextContinuationToken"
@@ -309,23 +494,26 @@ pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectP
             }
             Ok(Event::Eof) => break,
             Err(e) => {
-                return Err(format!("Invalid ListObjectsV2 XML: {}", e));
+                return Err(S3nomiError::internal(format!(
+                    "Invalid ListObjectsV2 XML: {}",
+                    e
+                )));
             }
             _ => {}
         }
     }
 
     if !root_seen || !root_closed || root_depth != 0 {
-        return Err(
-            "Invalid ListObjectsV2 XML: missing or unclosed <ListBucketResult> root element"
-                .to_string(),
-        );
+        return Err(S3nomiError::internal(
+            "Invalid ListObjectsV2 XML: missing or unclosed <ListBucketResult> root element",
+        ));
     }
 
     let next_continuation_token = if is_truncated {
         let token = next_token.filter(|t| !t.is_empty()).ok_or_else(|| {
-            "Invalid ListObjectsV2 XML: <IsTruncated>true</IsTruncated> missing <NextContinuationToken>"
-                .to_string()
+            S3nomiError::internal(
+                "Invalid ListObjectsV2 XML: <IsTruncated>true</IsTruncated> missing <NextContinuationToken>",
+            )
         })?;
         Some(token)
     } else {
@@ -338,7 +526,7 @@ pub fn parse_list_objects_page_xml(xml: &str, _bucket: &str) -> Result<S3ObjectP
     })
 }
 
-pub fn parse_list_objects_xml(xml: &str, bucket: &str) -> Result<Vec<S3ObjectRecord>, String> {
+pub fn parse_list_objects_xml(xml: &str, bucket: &str) -> Result<Vec<S3ObjectRecord>, S3nomiError> {
     Ok(parse_list_objects_page_xml(xml, bucket)?.objects)
 }
 
@@ -349,7 +537,7 @@ pub fn parse_next_continuation_token(xml: &str) -> Option<String> {
         .and_then(|page| page.next_continuation_token)
 }
 
-pub fn parse_list_buckets_xml(xml: &str) -> Result<Vec<String>, String> {
+pub fn parse_list_buckets_xml(xml: &str) -> Result<Vec<String>, S3nomiError> {
     Ok(parse_list_buckets_xml_with_owner(xml)?.0)
 }
 
@@ -358,7 +546,7 @@ pub fn parse_list_buckets_xml(xml: &str) -> Result<Vec<String>, String> {
 /// a reverse proxy omits `x-s3nomi-tenant-id` from `Access-Control-Expose-Headers`.
 pub fn parse_list_buckets_xml_with_owner(
     xml: &str,
-) -> Result<(Vec<String>, Option<String>), String> {
+) -> Result<(Vec<String>, Option<String>), S3nomiError> {
     use quick_xml::events::Event;
     use quick_xml::Reader;
 
@@ -392,16 +580,15 @@ pub fn parse_list_buckets_xml_with_owner(
                 let name = local.as_ref();
                 if root_depth == 0 {
                     if root_closed {
-                        return Err(
-                            "Invalid ListBuckets XML: unexpected element after closing </ListAllMyBucketsResult>"
-                                .to_string(),
-                        );
+                        return Err(S3nomiError::internal(
+                            "Invalid ListBuckets XML: unexpected element after closing </ListAllMyBucketsResult>",
+                        ));
                     }
                     if name != "ListAllMyBucketsResult" {
-                        return Err(format!(
+                        return Err(S3nomiError::internal(format!(
                             "Invalid ListBuckets XML: expected <ListAllMyBucketsResult> root element, found <{}>",
                             name
-                        ));
+                        )));
                     }
                     root_seen = true;
                     root_depth = 1;
@@ -445,16 +632,15 @@ pub fn parse_list_buckets_xml_with_owner(
                 let name = local.as_ref();
                 if root_depth == 0 {
                     if root_closed {
-                        return Err(
-                            "Invalid ListBuckets XML: unexpected element after closing </ListAllMyBucketsResult>"
-                                .to_string(),
-                        );
+                        return Err(S3nomiError::internal(
+                            "Invalid ListBuckets XML: unexpected element after closing </ListAllMyBucketsResult>",
+                        ));
                     }
                     if name != "ListAllMyBucketsResult" {
-                        return Err(format!(
+                        return Err(S3nomiError::internal(format!(
                             "Invalid ListBuckets XML: expected <ListAllMyBucketsResult> root element, found <{}/>",
                             name
-                        ));
+                        )));
                     }
                     root_seen = true;
                     root_closed = true;
@@ -467,10 +653,9 @@ pub fn parse_list_buckets_xml_with_owner(
             Ok(Event::Text(t)) => {
                 if root_depth == 0 {
                     if !t.xml10_content().trim().is_empty() {
-                        return Err(
-                            "Invalid ListBuckets XML: unexpected text outside <ListAllMyBucketsResult>"
-                                .to_string(),
-                        );
+                        return Err(S3nomiError::internal(
+                            "Invalid ListBuckets XML: unexpected text outside <ListAllMyBucketsResult>",
+                        ));
                     }
                 } else if in_name && root_depth == 4 {
                     cur_name.push_str(&t.xml10_content());
@@ -480,10 +665,9 @@ pub fn parse_list_buckets_xml_with_owner(
             }
             Ok(Event::CData(c)) => {
                 if root_depth == 0 {
-                    return Err(
-                        "Invalid ListBuckets XML: unexpected CDATA outside <ListAllMyBucketsResult>"
-                            .to_string(),
-                    );
+                    return Err(S3nomiError::internal(
+                        "Invalid ListBuckets XML: unexpected CDATA outside <ListAllMyBucketsResult>",
+                    ));
                 } else if in_name && root_depth == 4 {
                     cur_name.push_str(&c);
                 } else if in_owner_id && root_depth == 3 {
@@ -492,10 +676,9 @@ pub fn parse_list_buckets_xml_with_owner(
             }
             Ok(Event::GeneralRef(r)) => {
                 if root_depth == 0 {
-                    return Err(
-                        "Invalid ListBuckets XML: unexpected entity reference outside <ListAllMyBucketsResult>"
-                            .to_string(),
-                    );
+                    return Err(S3nomiError::internal(
+                        "Invalid ListBuckets XML: unexpected entity reference outside <ListAllMyBucketsResult>",
+                    ));
                 } else if in_name && root_depth == 4 {
                     append_xml_general_ref(&mut cur_name, &r);
                 } else if in_owner_id && root_depth == 3 {
@@ -537,17 +720,19 @@ pub fn parse_list_buckets_xml_with_owner(
             }
             Ok(Event::Eof) => break,
             Err(e) => {
-                return Err(format!("Invalid ListBuckets XML: {}", e));
+                return Err(S3nomiError::internal(format!(
+                    "Invalid ListBuckets XML: {}",
+                    e
+                )));
             }
             _ => {}
         }
     }
 
     if !root_seen || !root_closed || root_depth != 0 {
-        return Err(
-            "Invalid ListBuckets XML: missing or unclosed <ListAllMyBucketsResult> root element"
-                .to_string(),
-        );
+        return Err(S3nomiError::internal(
+            "Invalid ListBuckets XML: missing or unclosed <ListAllMyBucketsResult> root element",
+        ));
     }
 
     Ok((buckets, owner_id))
@@ -589,7 +774,7 @@ pub fn format_complete_multipart_upload_xml(parts: &[(i32, String)]) -> String {
 }
 
 /// Parses `<InitiateMultipartUploadResult>` XML returning the non-empty `<UploadId>`.
-pub fn parse_initiate_multipart_upload_xml(xml: &str) -> Result<String, String> {
+pub fn parse_initiate_multipart_upload_xml(xml: &str) -> Result<String, S3nomiError> {
     use quick_xml::events::Event;
     use quick_xml::Reader;
 
@@ -609,15 +794,14 @@ pub fn parse_initiate_multipart_upload_xml(xml: &str) -> Result<String, String> 
                 let name = local.as_ref();
                 if root_depth == 0 {
                     if root_closed {
-                        return Err(
-                            "Invalid InitiateMultipartUpload XML: unexpected element after closing root"
-                                .to_string(),
-                        );
+                        return Err(S3nomiError::internal(
+                            "Invalid InitiateMultipartUpload XML: unexpected element after closing root",
+                        ));
                     }
                     if name != "InitiateMultipartUploadResult" {
-                        return Err(format!(
+                        return Err(S3nomiError::internal(format!(
                             "Invalid InitiateMultipartUpload XML: expected <InitiateMultipartUploadResult>, found <{name}>"
-                        ));
+                        )));
                     }
                     root_seen = true;
                     root_depth = 1;
@@ -638,9 +822,9 @@ pub fn parse_initiate_multipart_upload_xml(xml: &str) -> Result<String, String> 
                 let local = e.local_name();
                 let name = local.as_ref();
                 if root_depth == 0 {
-                    return Err(format!(
+                    return Err(S3nomiError::internal(format!(
                         "Invalid InitiateMultipartUpload XML: empty root <{name}/> missing <UploadId>"
-                    ));
+                    )));
                 } else if root_depth == 1 && name == "UploadId" {
                     upload_id.clear();
                 }
@@ -648,10 +832,9 @@ pub fn parse_initiate_multipart_upload_xml(xml: &str) -> Result<String, String> 
             Ok(Event::Text(t)) => {
                 if root_depth == 0 {
                     if !t.xml10_content().trim().is_empty() {
-                        return Err(
-                            "Invalid InitiateMultipartUpload XML: unexpected text outside root"
-                                .to_string(),
-                        );
+                        return Err(S3nomiError::internal(
+                            "Invalid InitiateMultipartUpload XML: unexpected text outside root",
+                        ));
                     }
                 } else if in_upload_id && root_depth == 2 {
                     upload_id.push_str(&t.xml10_content());
@@ -659,20 +842,18 @@ pub fn parse_initiate_multipart_upload_xml(xml: &str) -> Result<String, String> 
             }
             Ok(Event::CData(c)) => {
                 if root_depth == 0 {
-                    return Err(
-                        "Invalid InitiateMultipartUpload XML: unexpected CDATA outside root"
-                            .to_string(),
-                    );
+                    return Err(S3nomiError::internal(
+                        "Invalid InitiateMultipartUpload XML: unexpected CDATA outside root",
+                    ));
                 } else if in_upload_id && root_depth == 2 {
                     upload_id.push_str(&c);
                 }
             }
             Ok(Event::GeneralRef(r)) => {
                 if root_depth == 0 {
-                    return Err(
-                        "Invalid InitiateMultipartUpload XML: unexpected entity outside root"
-                            .to_string(),
-                    );
+                    return Err(S3nomiError::internal(
+                        "Invalid InitiateMultipartUpload XML: unexpected entity outside root",
+                    ));
                 } else if in_upload_id && root_depth == 2 {
                     append_xml_general_ref(&mut upload_id, &r);
                 }
@@ -690,31 +871,37 @@ pub fn parse_initiate_multipart_upload_xml(xml: &str) -> Result<String, String> 
                 }
             }
             Ok(Event::Eof) => break,
-            Err(e) => return Err(format!("Invalid InitiateMultipartUpload XML: {e}")),
+            Err(e) => {
+                return Err(S3nomiError::internal(format!(
+                    "Invalid InitiateMultipartUpload XML: {e}"
+                )))
+            }
             _ => {}
         }
     }
 
     if !root_seen || !root_closed || root_depth != 0 {
-        return Err(
-            "Invalid InitiateMultipartUpload XML: missing or unclosed <InitiateMultipartUploadResult>"
-                .to_string(),
-        );
+        return Err(S3nomiError::internal(
+            "Invalid InitiateMultipartUpload XML: missing or unclosed <InitiateMultipartUploadResult>",
+        ));
     }
     let clean = upload_id.trim();
     if clean.is_empty() {
-        return Err("Invalid InitiateMultipartUpload XML: missing <UploadId>".to_string());
+        return Err(S3nomiError::internal(
+            "Invalid InitiateMultipartUpload XML: missing <UploadId>",
+        ));
     }
     Ok(clean.to_string())
 }
 
 /// Parses `<CompleteMultipartUploadResult>` XML returning the normalized `<ETag>`
 /// (and rejecting S3 `<Error>` bodies returned on HTTP 200).
-pub fn parse_complete_multipart_upload_xml(xml: &str) -> Result<String, String> {
+pub fn parse_complete_multipart_upload_xml(xml: &str) -> Result<String, S3nomiError> {
     use quick_xml::events::Event;
     use quick_xml::Reader;
 
-    let mut reader = Reader::from_str(xml);
+    let clean_xml = xml.trim_start_matches('\u{feff}');
+    let mut reader = Reader::from_str(clean_xml);
     reader.config_mut().trim_text(false);
 
     let mut root_seen = false;
@@ -730,21 +917,26 @@ pub fn parse_complete_multipart_upload_xml(xml: &str) -> Result<String, String> 
                 let name = local.as_ref();
                 if root_depth == 0 {
                     if root_closed {
-                        return Err(
-                            "Invalid CompleteMultipartUpload XML: unexpected element after closing root"
-                                .to_string(),
-                        );
+                        return Err(S3nomiError::internal(
+                            "Invalid CompleteMultipartUpload XML: unexpected element after closing root",
+                        ));
                     }
                     if name == "Error" {
-                        return Err(format!(
-                            "S3 CompleteMultipartUpload returned in-body error: {}",
-                            xml.trim()
+                        let code = parse_s3_error_xml(clean_xml)
+                            .map(|err| classify_s3_xml_error_code(200, &err.code))
+                            .unwrap_or(S3nomiErrorCode::Internal);
+                        return Err(S3nomiError::new(
+                            code,
+                            format!(
+                                "S3 CompleteMultipartUpload returned in-body error: {}",
+                                clean_xml.trim()
+                            ),
                         ));
                     }
                     if name != "CompleteMultipartUploadResult" {
-                        return Err(format!(
+                        return Err(S3nomiError::internal(format!(
                             "Invalid CompleteMultipartUpload XML: expected <CompleteMultipartUploadResult>, found <{name}>"
-                        ));
+                        )));
                     }
                     root_seen = true;
                     root_depth = 1;
@@ -766,9 +958,9 @@ pub fn parse_complete_multipart_upload_xml(xml: &str) -> Result<String, String> 
                 let name = local.as_ref();
                 if root_depth == 0 {
                     if name != "CompleteMultipartUploadResult" {
-                        return Err(format!(
+                        return Err(S3nomiError::internal(format!(
                             "Invalid CompleteMultipartUpload XML: expected <CompleteMultipartUploadResult>, found <{name}/>"
-                        ));
+                        )));
                     }
                     root_seen = true;
                     root_closed = true;
@@ -777,10 +969,9 @@ pub fn parse_complete_multipart_upload_xml(xml: &str) -> Result<String, String> 
             Ok(Event::Text(t)) => {
                 if root_depth == 0 {
                     if !t.xml10_content().trim().is_empty() {
-                        return Err(
-                            "Invalid CompleteMultipartUpload XML: unexpected text outside root"
-                                .to_string(),
-                        );
+                        return Err(S3nomiError::internal(
+                            "Invalid CompleteMultipartUpload XML: unexpected text outside root",
+                        ));
                     }
                 } else if in_etag && root_depth == 2 {
                     etag.push_str(&t.xml10_content());
@@ -788,20 +979,18 @@ pub fn parse_complete_multipart_upload_xml(xml: &str) -> Result<String, String> 
             }
             Ok(Event::CData(c)) => {
                 if root_depth == 0 {
-                    return Err(
-                        "Invalid CompleteMultipartUpload XML: unexpected CDATA outside root"
-                            .to_string(),
-                    );
+                    return Err(S3nomiError::internal(
+                        "Invalid CompleteMultipartUpload XML: unexpected CDATA outside root",
+                    ));
                 } else if in_etag && root_depth == 2 {
                     etag.push_str(&c);
                 }
             }
             Ok(Event::GeneralRef(r)) => {
                 if root_depth == 0 {
-                    return Err(
-                        "Invalid CompleteMultipartUpload XML: unexpected entity outside root"
-                            .to_string(),
-                    );
+                    return Err(S3nomiError::internal(
+                        "Invalid CompleteMultipartUpload XML: unexpected entity outside root",
+                    ));
                 } else if in_etag && root_depth == 2 {
                     append_xml_general_ref(&mut etag, &r);
                 }
@@ -819,16 +1008,19 @@ pub fn parse_complete_multipart_upload_xml(xml: &str) -> Result<String, String> 
                 }
             }
             Ok(Event::Eof) => break,
-            Err(e) => return Err(format!("Invalid CompleteMultipartUpload XML: {e}")),
+            Err(e) => {
+                return Err(S3nomiError::internal(format!(
+                    "Invalid CompleteMultipartUpload XML: {e}"
+                )))
+            }
             _ => {}
         }
     }
 
     if !root_seen || !root_closed || root_depth != 0 {
-        return Err(
-            "Invalid CompleteMultipartUpload XML: missing or unclosed <CompleteMultipartUploadResult>"
-                .to_string(),
-        );
+        return Err(S3nomiError::internal(
+            "Invalid CompleteMultipartUpload XML: missing or unclosed <CompleteMultipartUploadResult>",
+        ));
     }
     Ok(normalize_etag(&etag))
 }

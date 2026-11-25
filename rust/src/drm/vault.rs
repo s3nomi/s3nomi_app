@@ -1,3 +1,4 @@
+use crate::errors::S3nomiError;
 use chacha20poly1305::{
     aead::{Aead, KeyInit, Payload},
     ChaCha20Poly1305, Key, Nonce,
@@ -20,7 +21,7 @@ fn vault_master_key() -> Zeroizing<[u8; 32]> {
 }
 
 #[cfg(any(target_os = "linux", test))]
-pub(crate) fn check_proc_status_tracer_pid(status_text: &str) -> Result<(), String> {
+pub(crate) fn check_proc_status_tracer_pid(status_text: &str) -> Result<(), S3nomiError> {
     obfstr::obfstr!(let prefix = "TracerPid:";);
     for line in status_text.lines() {
         let trimmed = line.trim_start();
@@ -28,10 +29,9 @@ pub(crate) fn check_proc_status_tracer_pid(status_text: &str) -> Result<(), Stri
             let pid_str = rest.trim();
             if let Ok(pid) = pid_str.parse::<i64>() {
                 if pid != 0 {
-                    return Err(
-                        "DRM vault access denied: active debugger detected (TracerPid != 0)"
-                            .to_string(),
-                    );
+                    return Err(S3nomiError::auth_failed(
+                        "DRM vault access denied: active debugger detected (TracerPid != 0)",
+                    ));
                 }
             }
             break;
@@ -43,27 +43,25 @@ pub(crate) fn check_proc_status_tracer_pid(status_text: &str) -> Result<(), Stri
 pub(crate) fn check_preload_env_vars(
     ld_preload: Option<&str>,
     dyld_insert: Option<&str>,
-) -> Result<(), String> {
+) -> Result<(), S3nomiError> {
     if let Some(val) = ld_preload {
         if !val.trim().is_empty() {
-            return Err(
-                "DRM vault access denied: dynamic library preload hook (LD_PRELOAD) detected"
-                    .to_string(),
-            );
+            return Err(S3nomiError::auth_failed(
+                "DRM vault access denied: dynamic library preload hook (LD_PRELOAD) detected",
+            ));
         }
     }
     if let Some(val) = dyld_insert {
         if !val.trim().is_empty() {
-            return Err(
-                "DRM vault access denied: dynamic library injection hook (DYLD_INSERT_LIBRARIES) detected"
-                    .to_string(),
-            );
+            return Err(S3nomiError::auth_failed(
+                "DRM vault access denied: dynamic library injection hook (DYLD_INSERT_LIBRARIES) detected",
+            ));
         }
     }
     Ok(())
 }
 
-pub fn verify_runtime_integrity() -> Result<(), String> {
+pub fn verify_runtime_integrity() -> Result<(), S3nomiError> {
     let ld_preload = std::env::var(obfstr::obfstr!("LD_PRELOAD")).ok();
     let dyld_insert = std::env::var(obfstr::obfstr!("DYLD_INSERT_LIBRARIES")).ok();
     check_preload_env_vars(ld_preload.as_deref(), dyld_insert.as_deref())?;
@@ -108,7 +106,7 @@ fn decrypt_vault_entry_bytes(
     path: &str,
     nonce_bytes: &[u8; 12],
     ciphertext: &[u8],
-) -> Result<Zeroizing<Vec<u8>>, String> {
+) -> Result<Zeroizing<Vec<u8>>, S3nomiError> {
     let master_key = vault_master_key();
     let mut hasher = blake3::Hasher::new_keyed(&master_key);
     hasher.update(obfstr::obfbytes!(b"s3nomi-drm-vault-aead-v2:"));
@@ -130,12 +128,17 @@ fn decrypt_vault_entry_bytes(
                 aad: path.as_bytes(),
             },
         )
-        .map_err(|_| format!("Vault integrity verification failed for: {}", path))?;
+        .map_err(|_| {
+            S3nomiError::aead_decryption_failed(format!(
+                "Vault integrity verification failed for: {}",
+                path
+            ))
+        })?;
 
     Ok(Zeroizing::new(decrypted))
 }
 
-pub fn decrypt_vault_file(path: &str) -> Result<Zeroizing<String>, String> {
+pub fn decrypt_vault_file(path: &str) -> Result<Zeroizing<String>, S3nomiError> {
     verify_runtime_integrity()?;
 
     let normalized = crate::s3_utils::normalize_object_key(path.trim());
@@ -155,20 +158,20 @@ pub fn decrypt_vault_file(path: &str) -> Result<Zeroizing<String>, String> {
                 None
             }
         })
-        .ok_or_else(|| format!("File not found in S3nomi DRM vault: {}", path))?;
+        .ok_or_else(|| {
+            S3nomiError::not_found(format!("File not found in S3nomi DRM vault: {}", path))
+        })?;
 
-    let mut decrypted_bytes = decrypt_vault_entry_bytes(entry.path, &entry.nonce, entry.ciphertext)?;
+    let mut decrypted_bytes =
+        decrypt_vault_entry_bytes(entry.path, &entry.nonce, entry.ciphertext)?;
 
     let raw_vec = std::mem::take(&mut *decrypted_bytes);
     match String::from_utf8(raw_vec) {
         Ok(text) => Ok(Zeroizing::new(text)),
         Err(e) => {
-            let err_msg = format!(
-                "Corrupt UTF-8 in decrypted vault file: {}",
-                e.utf8_error()
-            );
+            let err_msg = format!("Corrupt UTF-8 in decrypted vault file: {}", e.utf8_error());
             let _zeroized_bad = Zeroizing::new(e.into_bytes());
-            Err(err_msg)
+            Err(S3nomiError::internal(err_msg))
         }
     }
 }
@@ -282,8 +285,8 @@ mod tests {
         assert_eq!(&*content, &*lib_basename_content);
 
         if !is_standalone_fallback_vault() {
-            let basename_content =
-                decrypt_vault_file("gateway.rs").expect("Failed to decrypt unique basename gateway.rs");
+            let basename_content = decrypt_vault_file("gateway.rs")
+                .expect("Failed to decrypt unique basename gateway.rs");
             assert!(basename_content.contains("use crate::"));
         } else {
             let basename_content = decrypt_vault_file("s3_utils.rs")
@@ -371,10 +374,10 @@ mod tests {
         assert!(verify_runtime_integrity().is_ok());
 
         // TracerPid checks
-        assert!(
-            check_proc_status_tracer_pid("Name:\ts3nomi_app\nState:\tR (running)\nTracerPid:\t0\n")
-                .is_ok()
-        );
+        assert!(check_proc_status_tracer_pid(
+            "Name:\ts3nomi_app\nState:\tR (running)\nTracerPid:\t0\n"
+        )
+        .is_ok());
         assert!(check_proc_status_tracer_pid("Name:\ts3nomi_app\n").is_ok());
 
         let traced_err = check_proc_status_tracer_pid(

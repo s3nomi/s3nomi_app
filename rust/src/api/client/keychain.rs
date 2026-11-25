@@ -1,18 +1,25 @@
+use crate::errors::S3nomiError;
 use zeroize::{Zeroize, Zeroizing};
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 const KEYCHAIN_SERVICE_LABEL: &str = "S3nomi Zero-Knowledge Vault";
 
-pub(crate) fn validate_keychain_account(account: &str) -> Result<String, String> {
+pub(crate) fn validate_keychain_account(account: &str) -> Result<String, S3nomiError> {
     let trimmed = account.trim();
     if trimmed.is_empty() {
-        return Err("Keychain account identifier cannot be empty".to_string());
+        return Err(S3nomiError::internal(
+            "Keychain account identifier cannot be empty",
+        ));
     }
     if trimmed.len() > 256 {
-        return Err("Keychain account identifier exceeds 256 bytes".to_string());
+        return Err(S3nomiError::internal(
+            "Keychain account identifier exceeds 256 bytes",
+        ));
     }
     if trimmed.chars().any(|c| c.is_control()) {
-        return Err("Keychain account identifier cannot contain control characters".to_string());
+        return Err(S3nomiError::internal(
+            "Keychain account identifier cannot contain control characters",
+        ));
     }
     Ok(trimmed.to_string())
 }
@@ -89,8 +96,7 @@ mod linux_secret_service {
     type GHashFunc = unsafe extern "C" fn(*const c_void) -> c_uint;
     type GEqualFunc = unsafe extern "C" fn(*const c_void, *const c_void) -> c_int;
     type GHashTableNewFn = unsafe extern "C" fn(GHashFunc, GEqualFunc) -> *mut c_void;
-    type GHashTableInsertFn =
-        unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> c_int;
+    type GHashTableInsertFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> c_int;
     type GHashTableUnrefFn = unsafe extern "C" fn(*mut c_void);
     type GErrorFreeFn = unsafe extern "C" fn(*mut GError);
 
@@ -130,32 +136,32 @@ mod linux_secret_service {
         secret_password_free: SecretPasswordFreeFn,
     }
 
-    unsafe fn resolve_sym<F: Copy>(handle: *mut c_void, symbol: &CStr) -> Result<F, String> {
+    unsafe fn resolve_sym<F: Copy>(handle: *mut c_void, symbol: &CStr) -> Result<F, S3nomiError> {
         let raw = unsafe { libc::dlsym(handle, symbol.as_ptr()) };
         if raw.is_null() {
-            return Err(format!(
+            return Err(S3nomiError::internal(format!(
                 "Missing symbol '{}' in shared library",
                 symbol.to_string_lossy()
-            ));
+            )));
         }
         Ok(unsafe { std::mem::transmute_copy::<*mut c_void, F>(&raw) })
     }
 
-    pub(crate) fn load_libsecret_api() -> &'static Result<LibSecretApi, String> {
-        static API: OnceLock<Result<LibSecretApi, String>> = OnceLock::new();
+    pub(crate) fn load_libsecret_api() -> &'static Result<LibSecretApi, S3nomiError> {
+        static API: OnceLock<Result<LibSecretApi, S3nomiError>> = OnceLock::new();
         API.get_or_init(|| unsafe {
             let flags = libc::RTLD_LAZY | libc::RTLD_LOCAL;
             let secret_handle = libc::dlopen(c"libsecret-1.so.0".as_ptr(), flags);
             if secret_handle.is_null() {
-                return Err(
-                    "libsecret-1.so.0 is not installed on this Linux system".to_string(),
-                );
+                return Err(S3nomiError::internal(
+                    "libsecret-1.so.0 is not installed on this Linux system",
+                ));
             }
             let glib_handle = libc::dlopen(c"libglib-2.0.so.0".as_ptr(), flags);
             if glib_handle.is_null() {
-                return Err(
-                    "libglib-2.0.so.0 is not installed on this Linux system".to_string(),
-                );
+                return Err(S3nomiError::internal(
+                    "libglib-2.0.so.0 is not installed on this Linux system",
+                ));
             }
             Ok(LibSecretApi {
                 g_str_hash: resolve_sym(glib_handle, c"g_str_hash")?,
@@ -182,8 +188,7 @@ mod linux_secret_service {
     }
 
     pub(crate) fn is_available() -> bool {
-        let has_dbus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS")
-            .is_some_and(|v| !v.is_empty());
+        let has_dbus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some_and(|v| !v.is_empty());
         has_dbus && load_libsecret_api().is_ok()
     }
 
@@ -195,7 +200,9 @@ mod linux_secret_service {
             if (*err).message.is_null() {
                 format!("libsecret error (code {})", (*err).code)
             } else {
-                CStr::from_ptr((*err).message).to_string_lossy().into_owned()
+                CStr::from_ptr((*err).message)
+                    .to_string_lossy()
+                    .into_owned()
             }
         };
         unsafe { (api.g_error_free)(err) };
@@ -224,15 +231,18 @@ mod linux_secret_service {
         account: &str,
         secret: &str,
         collection: &CStr,
-    ) -> Result<(), String> {
+    ) -> Result<(), S3nomiError> {
         let api = load_libsecret_api().as_ref().map_err(Clone::clone)?;
         let clean_account = validate_keychain_account(account)?;
         if secret.as_bytes().contains(&0) {
-            return Err("Secret value cannot contain NUL bytes".to_string());
+            return Err(S3nomiError::internal(
+                "Secret value cannot contain NUL bytes",
+            ));
         }
-        let account_cstr = CString::new(clean_account).map_err(|_| "Invalid account CString")?;
+        let account_cstr = CString::new(clean_account)
+            .map_err(|_| S3nomiError::internal("Invalid account CString"))?;
         let label_cstr = CString::new(format!("{KEYCHAIN_SERVICE_LABEL} ({account})"))
-            .map_err(|_| "Invalid label CString")?;
+            .map_err(|_| S3nomiError::internal("Invalid label CString"))?;
         let mut raw_secret_bytes = secret.as_bytes().to_vec();
         raw_secret_bytes.push(0);
         let secret_buf = Zeroizing::new(raw_secret_bytes);
@@ -251,26 +261,29 @@ mod linux_secret_service {
                 )
             });
             if !gerr.is_null() {
-                return Err(format!(
+                return Err(S3nomiError::internal(format!(
                     "Linux Secret Service store failed: {}",
                     take_gerror_message(api, gerr)
-                ));
+                )));
             }
             if ok == 0 {
-                return Err("Linux Secret Service rejected credential storage".to_string());
+                return Err(S3nomiError::internal(
+                    "Linux Secret Service rejected credential storage",
+                ));
             }
             Ok(())
         }
     }
 
-    pub(crate) fn write_secret(account: &str, secret: &str) -> Result<(), String> {
+    pub(crate) fn write_secret(account: &str, secret: &str) -> Result<(), S3nomiError> {
         write_secret_to_collection(account, secret, c"default")
     }
 
-    pub(crate) fn read_secret(account: &str) -> Result<Option<String>, String> {
+    pub(crate) fn read_secret(account: &str) -> Result<Option<String>, S3nomiError> {
         let api = load_libsecret_api().as_ref().map_err(Clone::clone)?;
         let clean_account = validate_keychain_account(account)?;
-        let account_cstr = CString::new(clean_account).map_err(|_| "Invalid account CString")?;
+        let account_cstr = CString::new(clean_account)
+            .map_err(|_| S3nomiError::internal("Invalid account CString"))?;
 
         unsafe {
             let mut gerr: *mut GError = std::ptr::null_mut();
@@ -283,10 +296,10 @@ mod linux_secret_service {
                 )
             });
             if !gerr.is_null() {
-                return Err(format!(
+                return Err(S3nomiError::internal(format!(
                     "Linux Secret Service lookup failed: {}",
                     take_gerror_message(api, gerr)
-                ));
+                )));
             }
             if pw_ptr.is_null() {
                 return Ok(None);
@@ -297,10 +310,11 @@ mod linux_secret_service {
         }
     }
 
-    pub(crate) fn delete_secret(account: &str) -> Result<bool, String> {
+    pub(crate) fn delete_secret(account: &str) -> Result<bool, S3nomiError> {
         let api = load_libsecret_api().as_ref().map_err(Clone::clone)?;
         let clean_account = validate_keychain_account(account)?;
-        let account_cstr = CString::new(clean_account).map_err(|_| "Invalid account CString")?;
+        let account_cstr = CString::new(clean_account)
+            .map_err(|_| S3nomiError::internal("Invalid account CString"))?;
 
         unsafe {
             let mut gerr: *mut GError = std::ptr::null_mut();
@@ -313,10 +327,10 @@ mod linux_secret_service {
                 )
             });
             if !gerr.is_null() {
-                return Err(format!(
+                return Err(S3nomiError::internal(format!(
                     "Linux Secret Service delete failed: {}",
                     take_gerror_message(api, gerr)
-                ));
+                )));
             }
             Ok(removed != 0)
         }
@@ -371,20 +385,22 @@ mod windows_credential_locker {
         fn GetLastError() -> u32;
     }
 
-    fn encode_target_utf16(account: &str) -> Result<Vec<u16>, String> {
+    fn encode_target_utf16(account: &str) -> Result<Vec<u16>, S3nomiError> {
         let clean = validate_keychain_account(account)?;
         let mut wide: Vec<u16> = format!("com.s3nomi.app:{clean}").encode_utf16().collect();
         wide.push(0);
         Ok(wide)
     }
 
-    pub(crate) fn write_secret(account: &str, secret: &str) -> Result<(), String> {
+    pub(crate) fn write_secret(account: &str, secret: &str) -> Result<(), S3nomiError> {
         let mut target_w = encode_target_utf16(account)?;
         let mut comment_w: Vec<u16> = KEYCHAIN_SERVICE_LABEL.encode_utf16().collect();
         comment_w.push(0);
         let mut blob = Zeroizing::new(secret.as_bytes().to_vec());
         if blob.len() > 2560 {
-            return Err("Secret exceeds Windows Credential Locker 2560-byte limit".to_string());
+            return Err(S3nomiError::internal(
+                "Secret exceeds Windows Credential Locker 2560-byte limit",
+            ));
         }
 
         let cred = CredentialW {
@@ -408,12 +424,14 @@ mod windows_credential_locker {
         let ok = unsafe { CredWriteW(&cred, 0) };
         if ok == 0 {
             let err = unsafe { GetLastError() };
-            return Err(format!("Windows Credential Locker write failed (Win32 error {err})"));
+            return Err(S3nomiError::internal(format!(
+                "Windows Credential Locker write failed (Win32 error {err})"
+            )));
         }
         Ok(())
     }
 
-    pub(crate) fn read_secret(account: &str) -> Result<Option<String>, String> {
+    pub(crate) fn read_secret(account: &str) -> Result<Option<String>, S3nomiError> {
         let target_w = encode_target_utf16(account)?;
         let mut pcred: *mut CredentialW = std::ptr::null_mut();
         let ok = unsafe { CredReadW(target_w.as_ptr(), CRED_TYPE_GENERIC, 0, &mut pcred) };
@@ -422,7 +440,9 @@ mod windows_credential_locker {
             if err == ERROR_NOT_FOUND {
                 return Ok(None);
             }
-            return Err(format!("Windows Credential Locker read failed (Win32 error {err})"));
+            return Err(S3nomiError::internal(format!(
+                "Windows Credential Locker read failed (Win32 error {err})"
+            )));
         }
         if pcred.is_null() {
             return Ok(None);
@@ -439,13 +459,17 @@ mod windows_credential_locker {
             }
             CredFree(pcred as *mut core::ffi::c_void);
             let s = std::str::from_utf8(&copied)
-                .map_err(|e| format!("Invalid UTF-8 in Windows Credential Locker entry: {e}"))?
+                .map_err(|e| {
+                    S3nomiError::internal(format!(
+                        "Invalid UTF-8 in Windows Credential Locker entry: {e}"
+                    ))
+                })?
                 .to_string();
             Ok(Some(s))
         }
     }
 
-    pub(crate) fn delete_secret(account: &str) -> Result<bool, String> {
+    pub(crate) fn delete_secret(account: &str) -> Result<bool, S3nomiError> {
         let target_w = encode_target_utf16(account)?;
         let ok = unsafe { CredDeleteW(target_w.as_ptr(), CRED_TYPE_GENERIC, 0) };
         if ok == 0 {
@@ -453,9 +477,9 @@ mod windows_credential_locker {
             if err == ERROR_NOT_FOUND {
                 return Ok(false);
             }
-            return Err(format!(
+            return Err(S3nomiError::internal(format!(
                 "Windows Credential Locker delete failed (Win32 error {err})"
-            ));
+            )));
         }
         Ok(true)
     }
@@ -481,7 +505,7 @@ pub fn is_desktop_os_keychain_supported() -> bool {
 
 /// Stores `secret` under `account` in the desktop OS keychain (`libsecret` on Linux,
 /// `Credential Locker` on Windows), zeroizing the input `secret` buffer before returning.
-pub fn desktop_keychain_write(account: String, mut secret: String) -> Result<(), String> {
+pub fn desktop_keychain_write(account: String, mut secret: String) -> Result<(), S3nomiError> {
     let clean_account = validate_keychain_account(&account)?;
     let guard = Zeroizing::new(std::mem::take(&mut secret));
     secret.zeroize();
@@ -497,12 +521,14 @@ pub fn desktop_keychain_write(account: String, mut secret: String) -> Result<(),
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = (&clean_account, &guard);
-        Err("Desktop OS keychain backend is only active on Linux and Windows".to_string())
+        Err(S3nomiError::internal(
+            "Desktop OS keychain backend is only active on Linux and Windows",
+        ))
     }
 }
 
 /// Reads the secret stored under `account` from the desktop OS keychain (`None` if absent).
-pub fn desktop_keychain_read(account: String) -> Result<Option<String>, String> {
+pub fn desktop_keychain_read(account: String) -> Result<Option<String>, S3nomiError> {
     let clean_account = validate_keychain_account(&account)?;
 
     #[cfg(target_os = "linux")]
@@ -516,12 +542,14 @@ pub fn desktop_keychain_read(account: String) -> Result<Option<String>, String> 
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = &clean_account;
-        Err("Desktop OS keychain backend is only active on Linux and Windows".to_string())
+        Err(S3nomiError::internal(
+            "Desktop OS keychain backend is only active on Linux and Windows",
+        ))
     }
 }
 
 /// Deletes any secret stored under `account` from the desktop OS keychain.
-pub fn desktop_keychain_delete(account: String) -> Result<bool, String> {
+pub fn desktop_keychain_delete(account: String) -> Result<bool, S3nomiError> {
     let clean_account = validate_keychain_account(&account)?;
 
     #[cfg(target_os = "linux")]
@@ -535,7 +563,9 @@ pub fn desktop_keychain_delete(account: String) -> Result<bool, String> {
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = &clean_account;
-        Err("Desktop OS keychain backend is only active on Linux and Windows".to_string())
+        Err(S3nomiError::internal(
+            "Desktop OS keychain backend is only active on Linux and Windows",
+        ))
     }
 }
 

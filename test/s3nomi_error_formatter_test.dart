@@ -1,0 +1,462 @@
+import 'dart:isolate';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:s3nomi_app/src/l10n/l10n.dart';
+import 'package:s3nomi_app/src/models/folder_transfer_models.dart';
+import 'package:s3nomi_app/src/rust/api/client.dart';
+import 'package:s3nomi_app/src/utils/app_persistence.dart';
+import 'package:s3nomi_app/src/utils/folder_transfer_workers_io.dart';
+import 'package:s3nomi_app/src/utils/s3nomi_error_formatter.dart';
+import 'package:s3nomi_app/src/views/connection_view.dart';
+
+import 'test_helpers/async_pump.dart';
+import 'test_helpers/mock_s3_server.dart';
+import 'test_helpers/test_rust_lib.dart';
+
+void main() {
+  late MockS3Server mockServer;
+
+  setUpAll(() async {
+    await initTestRustLib();
+    mockServer = await MockS3Server.start();
+  });
+
+  tearDownAll(() async {
+    await mockServer.stop();
+  });
+
+  group('S3nomiError FFI & S3nomiErrorFormatter Structured Error Tests (30.6)', () {
+    test('Rust FFI throws structured S3nomiError with exact S3nomiErrorCode and clean toString()', () async {
+      void expectSyncCode(void Function() fn, S3nomiErrorCode expectedCode) {
+        Object? caught;
+        try {
+          fn();
+        } catch (e) {
+          caught = e;
+        }
+        expect(caught, isA<S3nomiError>());
+        final err = caught! as S3nomiError;
+        expect(err.code, equals(expectedCode));
+        expect(err.message, isNotEmpty);
+        expect(err.toString(), equals(err.message));
+        expect(err.toString(), isNot(contains('AnyhowException')));
+      }
+
+      expectSyncCode(
+        () => validateEndpoint(endpoint: 'not-a-valid-url'),
+        S3nomiErrorCode.invalidEndpoint,
+      );
+      expectSyncCode(
+        () => validateBucketName(name: 'bad/bucket'),
+        S3nomiErrorCode.invalidBucketName,
+      );
+      expectSyncCode(
+        () => validateTenantName(name: 'bad/tenant'),
+        S3nomiErrorCode.invalidTenantName,
+      );
+      expectSyncCode(
+        () => validateObjectKey(key: '../escape.txt'),
+        S3nomiErrorCode.invalidObjectKey,
+      );
+
+      final insecureSession = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: 'http://203.0.113.10:8080',
+          tenant: 'tenant-err-test',
+          bucket: 'test-bucket',
+          accessKey: 'ak',
+          secretKey: 'sk',
+          passphrase: 'StrongVaultPassphrase!2026',
+        ),
+      );
+      addTearDown(insecureSession.dispose);
+
+      Object? insecureErr;
+      try {
+        await insecureSession.verifyAndConnect();
+      } catch (e) {
+        insecureErr = e;
+      }
+      expect(insecureErr, isA<S3nomiError>());
+      expect(
+        (insecureErr! as S3nomiError).code,
+        equals(S3nomiErrorCode.insecureEndpoint),
+      );
+
+      final session = S3NomiSession(
+        config: ConnectionConfig(
+          endpoint: mockServer.endpoint,
+          tenant: 'tenant-err-test',
+          bucket: 'test-bucket',
+          accessKey: 'ak',
+          secretKey: 'sk',
+          passphrase: '',
+        ),
+      );
+      addTearDown(session.dispose);
+
+      expectSyncCode(session.deriveVaultKey, S3nomiErrorCode.missingVaultKey);
+
+      Object? canaryRemoveErr;
+      try {
+        await session.removeObject(key: '.s3nomi-vault-canary.v3');
+      } catch (e) {
+        canaryRemoveErr = e;
+      }
+      expect(canaryRemoveErr, isA<S3nomiError>());
+      expect(
+        (canaryRemoveErr! as S3nomiError).code,
+        equals(S3nomiErrorCode.invalidObjectKey),
+      );
+
+      Object? traversalErr;
+      try {
+        await session.downloadObjectToPath(
+          key: 'report.txt',
+          targetPath: '../escape.txt',
+          overwrite: false,
+        );
+      } catch (e) {
+        traversalErr = e;
+      }
+      expect(traversalErr, isA<S3nomiError>());
+      expect(
+        (traversalErr! as S3nomiError).code,
+        equals(S3nomiErrorCode.filesystemSecurity),
+      );
+    });
+
+    test('All 22 S3nomiErrorCode variants localize cleanly in English and Spanish without wrapper leakage', () {
+      final en = AppLocalizationsEn();
+      final es = AppLocalizationsEs();
+
+      final enSummaries = <String>{};
+      final esSummaries = <String>{};
+      for (final code in S3nomiErrorCode.values) {
+        final enMsg = S3nomiErrorFormatter.localizedSummary(code, en);
+        final esMsg = S3nomiErrorFormatter.localizedSummary(code, es);
+        expect(enMsg.trim(), isNotEmpty, reason: 'EN summary empty for $code');
+        expect(esMsg.trim(), isNotEmpty, reason: 'ES summary empty for $code');
+        enSummaries.add(enMsg);
+        esSummaries.add(esMsg);
+
+        final emptyDetailErr = S3nomiError(code: code, message: '');
+        expect(S3nomiErrorFormatter.format(emptyDetailErr, en), equals(enMsg));
+        expect(S3nomiErrorFormatter.format(emptyDetailErr, es), equals(esMsg));
+
+        final withDetailErr = S3nomiError(
+          code: code,
+          message: 'detail for ${code.name}',
+        );
+        final formattedEn = S3nomiErrorFormatter.format(withDetailErr, en);
+        final formattedEs = S3nomiErrorFormatter.format(withDetailErr, es);
+        expect(formattedEn, equals('detail for ${code.name}'));
+        if (code == S3nomiErrorCode.cancelled) {
+          expect(formattedEs, equals(es.errorCancelled));
+        } else {
+          expect(formattedEs, startsWith(esMsg));
+          expect(formattedEs, contains('detail for ${code.name}'));
+        }
+        expect(formattedEs, isNot(contains('AnyhowException')));
+        expect(formattedEs, isNot(contains('S3nomiError')));
+
+        // Round-trip isolate SendPort code serialization
+        expect(S3nomiErrorFormatter.tryParseCodeName(code.name), equals(code));
+      }
+
+      expect(enSummaries.length, equals(S3nomiErrorCode.values.length));
+      expect(esSummaries.length, equals(S3nomiErrorCode.values.length));
+      expect(S3nomiErrorFormatter.tryParseCodeName(null), isNull);
+      expect(S3nomiErrorFormatter.tryParseCodeName('nonExistentCode'), isNull);
+    });
+
+    test('Typed predicates match strictly on S3nomiErrorCode and reject English-substring false positives', () {
+      // Positive matches
+      expect(
+        S3nomiErrorFormatter.isCancelled(
+          const S3nomiError(code: S3nomiErrorCode.cancelled, message: ''),
+        ),
+        isTrue,
+      );
+      expect(
+        S3nomiErrorFormatter.isCancelled(const TransferCancelledException()),
+        isTrue,
+      );
+      expect(
+        S3nomiErrorFormatter.isRateLimited(
+          const S3nomiError(code: S3nomiErrorCode.rateLimited, message: ''),
+        ),
+        isTrue,
+      );
+      for (final mismatchCode in const [
+        S3nomiErrorCode.vaultPassphraseMismatch,
+        S3nomiErrorCode.vaultTenantMismatch,
+        S3nomiErrorCode.tenantIdMismatch,
+        S3nomiErrorCode.tenantIdCaseMismatch,
+      ]) {
+        expect(
+          S3nomiErrorFormatter.isStaleVaultOrTenantMismatch(
+            S3nomiError(code: mismatchCode, message: ''),
+          ),
+          isTrue,
+        );
+      }
+
+      // Negative false-positive guards (decoy English substrings with unrelated error codes!)
+      const decoyCancel = S3nomiError(
+        code: S3nomiErrorCode.internal,
+        message: 'Transfer cancelled text inside an unrelated error',
+      );
+      const decoyRateLimit = S3nomiError(
+        code: S3nomiErrorCode.streamInterrupted,
+        message: 'Connection to 127.0.0.1:15030 SlowDown Rate limit text',
+      );
+      const decoyVaultMismatch = S3nomiError(
+        code: S3nomiErrorCode.streamInterrupted,
+        message: 'Vault passphrase mismatch Vault tenant mismatch Tenant ID mismatch',
+      );
+      expect(S3nomiErrorFormatter.isCancelled(decoyCancel), isFalse);
+      expect(S3nomiErrorFormatter.isRateLimited(decoyRateLimit), isFalse);
+      expect(
+        S3nomiErrorFormatter.isStaleVaultOrTenantMismatch(decoyVaultMismatch),
+        isFalse,
+      );
+      expect(
+        S3nomiErrorFormatter.isStaleVaultOrTenantMismatch(
+          const S3nomiError(code: S3nomiErrorCode.authFailed, message: '403'),
+        ),
+        isFalse,
+      );
+    });
+
+    testWidgets(
+      'Spanish ConnectionView evicts stale OS Keychain vault key via S3nomiErrorCode without English string matching',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 1200);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final prefs = InMemoryPreferencesBackend();
+        final keychain = InMemoryKeychainBackend(isSupported: true);
+        final persistence = AppPersistenceService(
+          prefs: prefs,
+          keychain: keychain,
+          forceWebMode: false,
+        );
+        AppPersistenceService.debugSetInstance(persistence);
+        addTearDown(() => AppPersistenceService.debugSetInstance(null));
+
+        // 1. Initialize `.s3nomi-vault-canary.v3` on MockS3Server with original key 0x11.
+        final baseCfg = mockServer.config(
+          bucket: 'spanish-keychain-vault',
+          passphrase: '',
+        );
+        final initSession = S3NomiSession.withDerivedKey(
+          config: baseCfg,
+          derivedKey: U8Array32(Uint8List.fromList(List<int>.filled(32, 0x11))),
+        );
+        addTearDown(initSession.dispose);
+        await tester.runAsync(
+          () => initSession.initializeBucketVaultCanary(
+            bucket: 'spanish-keychain-vault',
+          ),
+        );
+
+        // 2. Seed a session + OS Keychain with a stale pre-derived key (0x33 != 0x11).
+        final session = S3NomiSession.withDerivedKey(
+          config: baseCfg,
+          derivedKey: U8Array32(Uint8List.fromList(List<int>.filled(32, 0x33))),
+        );
+        addTearDown(session.dispose);
+
+        await tester.runAsync(
+          () => persistence.persistConnectionSuccess(
+            session: session,
+            rememberCredentials: true,
+            rememberVaultKey: true,
+          ),
+        );
+        expect(
+          await tester.runAsync(
+            () => keychain.readSecret(
+              AppPersistenceService.keychainAccountVaultDerivedKey,
+            ),
+          ),
+          isNotNull,
+        );
+        expect(session.hasCachedVaultKey(), isTrue);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('es'),
+            supportedLocales: AppLocalizations.supportedLocales,
+            localizationsDelegates: s3nomiLocalizationsDelegates,
+            home: Scaffold(
+              body: ConnectionView(session: session, onConnected: () {}),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final connectBtn = find.descendant(
+          of: find.byKey(const Key('btn_connect')),
+          matching: find.byType(ElevatedButton),
+        );
+        await tester.ensureVisible(connectBtn);
+        await tester.tap(connectBtn);
+        await tester.pumpAndSettleAsync();
+
+        // Stale OS Keychain vault key must be evicted via S3nomiErrorCode.vaultPassphraseMismatch,
+        // and the Spanish localized summary must be rendered in the status banner!
+        expect(
+          await tester.runAsync(
+            () => keychain.readSecret(
+              AppPersistenceService.keychainAccountVaultDerivedKey,
+            ),
+          ),
+          isNull,
+        );
+        expect(session.hasCachedVaultKey(), isFalse);
+        expect(
+          find.textContaining(
+            AppLocalizationsEs().errorVaultPassphraseMismatch,
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    test('streamGatewayObjects preserves structured S3nomiErrorCode over FRB StreamSink without wire-tag leakage', () async {
+      final source = GatewayListSource(
+        endpoint: 'http://203.0.113.10:8080',
+        accessKey: 'ak',
+        secretKey: 'sk',
+        bucket: 'stream-err-bucket',
+      );
+
+      Object? streamErr;
+      try {
+        await for (final _ in streamGatewayObjects(source: source)) {
+          // Expect immediate stream error on remote cleartext HTTP endpoint.
+        }
+      } catch (e) {
+        streamErr = e;
+      }
+
+      expect(streamErr, isNotNull);
+      expect(
+        S3nomiErrorFormatter.codeOf(streamErr),
+        equals(S3nomiErrorCode.insecureEndpoint),
+      );
+      final cleaned = S3nomiErrorFormatter.cleanMessage(streamErr);
+      expect(cleaned, isNotEmpty);
+      expect(cleaned, isNot(contains('[s3nomi:')));
+      expect(cleaned, isNot(contains('AnyhowException')));
+
+      final es = AppLocalizationsEs();
+      final formattedEs = S3nomiErrorFormatter.format(streamErr, es);
+      expect(formattedEs, startsWith(es.errorInsecureEndpoint));
+      expect(formattedEs, isNot(contains('[s3nomi:')));
+      expect(formattedEs, isNot(contains('AnyhowException')));
+    });
+
+    test('Upload worker fatal_error preserves S3nomiErrorCode and strips raw stack traces, and nested wrappers unwrap cleanly', () async {
+      final port = ReceivePort();
+      addTearDown(port.close);
+
+      await directoryUploadWorkerEntryPoint(
+        DirectoryUploadWorkerArgs(
+          sendPort: port.sendPort,
+          endpoint: mockServer.endpoint,
+          tenant: 'worker-err-tenant',
+          bucket: 'worker-err-bucket',
+          accessKey: 'ak',
+          secretKey: 'sk',
+          derivedKey: null,
+          filePaths: const ['a.txt'],
+          fileKeys: const ['folder/a.txt'],
+          emptyFolderKeys: const [],
+          isFastMode: false,
+          workerId: 0,
+        ),
+      );
+
+      final msg = await port.first as Map<dynamic, dynamic>;
+      expect(msg['type'], equals('fatal_error'));
+      expect(msg['errorCode'], equals(S3nomiErrorCode.missingVaultKey.name));
+      final errText = '${msg['error']}';
+      expect(errText, isNot(contains('\n')));
+      expect(errText, isNot(contains('#0')));
+      expect(errText, isNot(contains('Bad state:')));
+
+      final parsedCode = S3nomiErrorFormatter.tryParseCodeName(
+        msg['errorCode'] as String?,
+      );
+      expect(parsedCode, equals(S3nomiErrorCode.missingVaultKey));
+      final es = AppLocalizationsEs();
+      final localizedFatal = S3nomiErrorFormatter.format(
+        S3nomiError(code: parsedCode!, message: errText),
+        es,
+      );
+      expect(localizedFatal, startsWith(es.errorMissingVaultKey));
+
+      // Nested wrapper unwrapping & balanced inner-parentheses preservation
+      const nestedWrapped =
+          'Exception: Bad state: AnyhowException([s3nomi:rateLimited] Gateway error (HTTP 503): SlowDown (upstream))';
+      expect(
+        S3nomiErrorFormatter.codeOf(nestedWrapped),
+        equals(S3nomiErrorCode.rateLimited),
+      );
+      expect(
+        S3nomiErrorFormatter.cleanMessage(nestedWrapped),
+        equals('Gateway error (HTTP 503): SlowDown (upstream)'),
+      );
+      expect(
+        S3nomiErrorFormatter.format(nestedWrapped, es),
+        equals(
+          '${es.errorRateLimited} (Gateway error (HTTP 503): SlowDown (upstream))',
+        ),
+      );
+
+      // Unknown bracket tags must NOT spoof S3nomiErrorCode or strip user text
+      const bogusTag = '[s3nomi:notARealCode] literal message';
+      expect(S3nomiErrorFormatter.codeOf(bogusTag), isNull);
+      expect(S3nomiErrorFormatter.cleanMessage(bogusTag), equals(bogusTag));
+
+      // throwPreservingStructuredError preserves S3nomiError + S3nomiErrorCode
+      Object? rethrown;
+      try {
+        S3nomiErrorFormatter.throwPreservingStructuredError(
+          const S3nomiError(
+            code: S3nomiErrorCode.authFailed,
+            message: 'AccessDenied',
+          ),
+        );
+      } catch (e) {
+        rethrown = e;
+      }
+      expect(rethrown, isA<S3nomiError>());
+      expect(
+        (rethrown as S3nomiError).code,
+        equals(S3nomiErrorCode.authFailed),
+      );
+
+      // Explicit errorCode override (used by WebFolderDownloadResult.lastErrorCode)
+      expect(
+        S3nomiErrorFormatter.format(
+          'Decryption failure on chunk 0',
+          es,
+          errorCode: S3nomiErrorCode.aeadDecryptionFailed,
+        ),
+        equals(
+          '${es.errorAeadDecryptionFailed} (Decryption failure on chunk 0)',
+        ),
+      );
+    });
+  });
+}

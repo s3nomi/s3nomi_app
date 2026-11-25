@@ -1902,5 +1902,27 @@
         "type": "int"
       }
     }
-  }
+  },
+  "errorCancelled": "Transfer cancelled",
+  "errorRateLimited": "S3 gateway rate limit reached; please retry shortly",
+  "errorNotFound": "Requested bucket or object was not found",
+  "errorAlreadyExists": "Target file or bucket already exists",
+  "errorObjectTooLargeForBuffer": "Object exceeds in-memory buffer limit; use streaming transfer instead",
+  "errorStreamInterrupted": "Network stream was interrupted before completion",
+  "errorAeadDecryptionFailed": "Zero-knowledge AEAD authentication failed; verify your vault passphrase and tenant ID",
+  "errorVaultPassphraseMismatch": "Vault passphrase does not match this encrypted bucket",
+  "errorVaultTenantMismatch": "Vault tenant ID does not match this encrypted bucket",
+  "errorTenantIdMismatch": "Configured Tenant ID does not match these S3 gateway credentials",
+  "errorTenantIdCaseMismatch": "Tenant ID capitalization does not match these S3 gateway credentials",
+  "errorInsecureEndpoint": "Remote cleartext HTTP endpoint blocked; HTTPS or loopback is required",
+  "errorInvalidEndpoint": "Invalid S3 gateway endpoint URL",
+  "errorInvalidBucketName": "Invalid S3 bucket name",
+  "errorInvalidObjectKey": "Invalid S3 object key",
+  "errorInvalidTenantName": "Invalid Tenant ID",
+  "errorMissingVaultKey": "Vault passphrase is required for zero-knowledge encryption and decryption",
+  "errorAuthFailed": "S3 gateway authentication or authorization failed",
+  "errorCorsHeaderMissing": "Required S3nomi CORS response headers are not exposed by the reverse proxy",
+  "errorFilesystemSecurity": "Local filesystem security policy rejected the target path",
+  "errorLocalDaemon": "Local S3nomi daemon operation failed",
+  "errorInternal": "Unexpected S3nomi operation error"
 }

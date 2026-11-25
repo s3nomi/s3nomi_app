@@ -1,23 +1,24 @@
-use std::borrow::Cow;
-use std::collections::BTreeMap;
-use std::time::Duration;
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 #[cfg(not(target_arch = "wasm32"))]
 use reqwest::blocking::{Client as ReqwestClient, Response as HttpResponse};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 type HttpTransportError = reqwest::Error;
-#[cfg(target_arch = "wasm32")]
-use wasm_http::{HttpError as HttpTransportError, ReqwestClient, Response as HttpResponse};
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use sha2::Sha256;
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use crate::errors::{S3nomiError, S3nomiErrorCode};
 pub use crate::s3_utils::{
     bucket_list_path, bucket_manifest_path, hex_encode, is_empty_or_slash_only_key,
     is_vault_canary_key, normalize_bucket_name, normalize_etag, normalize_object_key, object_path,
     resolve_put_response_datamap, sha256_hex, uri_encode, validate_bucket_name,
     validate_object_key, SPOOLED_DATAMAP, VAULT_CANARY_OBJECT_KEY,
 };
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use sha2::Sha256;
+#[cfg(target_arch = "wasm32")]
+use wasm_http::{HttpError as HttpTransportError, ReqwestClient, Response as HttpResponse};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 #[cfg(not(target_arch = "wasm32"))]
 fn sleep_cancellable(dur: Duration, cancel_flag: &std::sync::atomic::AtomicBool) -> bool {
@@ -64,7 +65,8 @@ fn sleep_cancellable(dur: Duration, cancel_flag: &std::sync::atomic::AtomicBool)
             .filter(|a| !a.is_undefined() && !a.is_null())
             .and_then(|atomics| {
                 let wait_val =
-                    js_sys::Reflect::get(&atomics, &wasm_bindgen::JsValue::from_str("wait")).ok()?;
+                    js_sys::Reflect::get(&atomics, &wasm_bindgen::JsValue::from_str("wait"))
+                        .ok()?;
                 if !wait_val.is_function() {
                     return None;
                 }
@@ -91,17 +93,17 @@ fn sleep_cancellable(dur: Duration, cancel_flag: &std::sync::atomic::AtomicBool)
     while !remaining.is_zero() {
         let slice = remaining.min(step);
         let slice_ms = slice.as_millis().max(1) as f64;
-        let slept_via_atomics = if let Some((ref atomics, ref wait_fn, ref i32_arr)) = wait_resources
-        {
-            let args = js_sys::Array::new();
-            args.push(i32_arr.as_ref());
-            args.push(&wasm_bindgen::JsValue::from_f64(0.0));
-            args.push(&wasm_bindgen::JsValue::from_f64(0.0));
-            args.push(&wasm_bindgen::JsValue::from_f64(slice_ms));
-            js_sys::Reflect::apply(wait_fn, atomics, &args).is_ok()
-        } else {
-            false
-        };
+        let slept_via_atomics =
+            if let Some((ref atomics, ref wait_fn, ref i32_arr)) = wait_resources {
+                let args = js_sys::Array::new();
+                args.push(i32_arr.as_ref());
+                args.push(&wasm_bindgen::JsValue::from_f64(0.0));
+                args.push(&wasm_bindgen::JsValue::from_f64(0.0));
+                args.push(&wasm_bindgen::JsValue::from_f64(slice_ms));
+                js_sys::Reflect::apply(wait_fn, atomics, &args).is_ok()
+            } else {
+                false
+            };
 
         if !slept_via_atomics {
             let deadline = js_sys::Date::now() + slice_ms;
@@ -150,9 +152,7 @@ pub fn current_endpoint_cancel_flag(
     fresh
 }
 
-pub fn cancel_endpoint_transfers(
-    endpoint: &str,
-) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+pub fn cancel_endpoint_transfers(endpoint: &str) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
     use std::sync::atomic::{AtomicBool, Ordering};
     let clean = endpoint.trim().trim_end_matches('/').to_string();
     let fresh = std::sync::Arc::new(AtomicBool::new(false));
@@ -300,7 +300,7 @@ pub(crate) fn resolve_206_total_object_size(
     start: u64,
     received_len: u64,
     require_exposed_content_range: bool,
-) -> Result<u64, String> {
+) -> Result<u64, S3nomiError> {
     if let Some(total) = resp_headers
         .get("content-range")
         .and_then(|v| v.to_str().ok())
@@ -315,16 +315,16 @@ pub(crate) fn resolve_206_total_object_size(
             .map(str::trim)
             .unwrap_or("");
         if raw_cr.is_empty() {
-            return Err(format!(
+            return Err(S3nomiError::cors_header_missing(format!(
                 "S3 GET Range received 206 Partial Content without an exposed Content-Range header \
                  (CORS configuration error: configure your S3nomi reverse proxy to include \
                  {S3NOMI_REQUIRED_CORS_EXPOSE_HEADERS} in Access-Control-Expose-Headers)"
-            ));
+            )));
         }
-        return Err(format!(
+        return Err(S3nomiError::internal(format!(
             "S3 GET Range received 206 Partial Content with invalid or unknown-total Content-Range '{raw_cr}' \
              (expected 'bytes start-end/total')"
-        ));
+        )));
     }
     Ok(start.saturating_add(received_len))
 }
@@ -333,10 +333,14 @@ pub(crate) fn resolve_206_total_object_size(
 /// `page_origin` (used on `wasm32` to attach actionable CORS diagnostics to XHR status-0 errors).
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn is_cross_origin_request_url(request_url: &str, page_origin: Option<&str>) -> bool {
-    let Some(origin_str) = page_origin.map(str::trim).filter(|s| !s.is_empty() && *s != "null") else {
+    let Some(origin_str) = page_origin
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "null")
+    else {
         return false;
     };
-    let (Ok(req_u), Ok(page_u)) = (url::Url::parse(request_url), url::Url::parse(origin_str)) else {
+    let (Ok(req_u), Ok(page_u)) = (url::Url::parse(request_url), url::Url::parse(origin_str))
+    else {
         return false;
     };
     req_u.scheme() != page_u.scheme()
@@ -350,27 +354,27 @@ pub(crate) fn is_cross_origin_request_url(request_url: &str, page_origin: Option
 pub(crate) fn validate_xhr_response_url(
     request_url: &str,
     response_url: Option<&str>,
-) -> Result<(), String> {
+) -> Result<(), S3nomiError> {
     let Some(resp_str) = response_url.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(());
     };
     let Ok(resp_u) = url::Url::parse(resp_str) else {
-        return Err(format!(
+        return Err(S3nomiError::invalid_endpoint(format!(
             "Security error: HTTP response returned an invalid final URL ('{resp_str}')"
-        ));
+        )));
     };
     if is_cross_origin_request_url(resp_str, Some(request_url)) {
-        return Err(format!(
+        return Err(S3nomiError::invalid_endpoint(format!(
             "Security error: HTTP redirect to a different origin ('{resp_str}') is forbidden"
-        ));
+        )));
     }
     let origin_endpoint = match (resp_u.host_str(), resp_u.port()) {
         (Some(h), Some(p)) => format!("{}://{}:{}", resp_u.scheme(), h, p),
         (Some(h), None) => format!("{}://{}", resp_u.scheme(), h),
         _ => {
-            return Err(format!(
+            return Err(S3nomiError::invalid_endpoint(format!(
                 "Security error: HTTP response URL missing host ('{resp_str}')"
-            ))
+            )))
         }
     };
     crate::api::client::config::ensure_endpoint_secure_transport(&origin_endpoint)
@@ -528,9 +532,7 @@ impl std::fmt::Debug for S3HttpClient {
             .field("data_transfer_timeout", &self.data_transfer_timeout)
             .field(
                 "cancelled",
-                &self
-                    .cancel_flag
-                    .load(std::sync::atomic::Ordering::Relaxed),
+                &self.cancel_flag.load(std::sync::atomic::Ordering::Relaxed),
             )
             .finish()
     }
@@ -595,9 +597,8 @@ impl S3HttpClient {
     /// floor of `MIN_TRANSFER_THROUGHPUT_BYTES_PER_SEC` (512 KiB/s) so large fast-mode or
     /// sync-mode uploads (100 MiB–1 GiB) never time out prematurely.
     pub fn upload_timeout_for(&self, payload_len: u64, is_sync: bool) -> Duration {
-        let size_allowance = Duration::from_secs(
-            payload_len / MIN_TRANSFER_THROUGHPUT_BYTES_PER_SEC,
-        );
+        let size_allowance =
+            Duration::from_secs(payload_len / MIN_TRANSFER_THROUGHPUT_BYTES_PER_SEC);
         let sync_allowance = if is_sync {
             if self.data_transfer_timeout >= DEFAULT_DATA_TRANSFER_TIMEOUT {
                 DEFAULT_SYNC_COMMIT_EXTRA_TIMEOUT
@@ -617,9 +618,8 @@ impl S3HttpClient {
     /// is provided so uncached Autonomi P2P retrievals and large downloads (up to 1 GiB)
     /// do not abort at 30 seconds.
     pub fn download_timeout_for(&self, expected_size_bytes: u64) -> Duration {
-        let size_allowance = Duration::from_secs(
-            expected_size_bytes / MIN_TRANSFER_THROUGHPUT_BYTES_PER_SEC,
-        );
+        let size_allowance =
+            Duration::from_secs(expected_size_bytes / MIN_TRANSFER_THROUGHPUT_BYTES_PER_SEC);
         self.data_transfer_timeout.saturating_add(size_allowance)
     }
 
@@ -672,8 +672,8 @@ impl S3HttpClient {
         let date_iso = now.format("%Y%m%dT%H%M%SZ").to_string();
         let date_stamp = now.format("%Y%m%d").to_string();
 
-        let is_https = self.endpoint.len() >= 8
-            && self.endpoint[..8].eq_ignore_ascii_case("https://");
+        let is_https =
+            self.endpoint.len() >= 8 && self.endpoint[..8].eq_ignore_ascii_case("https://");
         let is_http = !is_https
             && self.endpoint.len() >= 7
             && self.endpoint[..7].eq_ignore_ascii_case("http://");
@@ -684,10 +684,7 @@ impl S3HttpClient {
         } else {
             self.endpoint.as_str()
         };
-        let raw_host = without_scheme
-            .split(['/', '?', '#'])
-            .next()
-            .unwrap_or("");
+        let raw_host = without_scheme.split(['/', '?', '#']).next().unwrap_or("");
         // Strip default port (:80 for http, :443 for https) and lowercase to match HTTP client Host header normalization.
         let host = if is_http {
             raw_host.strip_suffix(":80").unwrap_or(raw_host)
@@ -707,11 +704,7 @@ impl S3HttpClient {
             headers_map.insert(k.to_lowercase(), v.trim().to_string());
         }
 
-        let signed_headers = headers_map
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(";");
+        let signed_headers = headers_map.keys().cloned().collect::<Vec<_>>().join(";");
 
         let canonical_headers = headers_map
             .iter()
@@ -757,7 +750,10 @@ impl S3HttpClient {
             if k == "host" {
                 continue;
             }
-            if let (Ok(h_name), Ok(h_val)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(v)) {
+            if let (Ok(h_name), Ok(h_val)) = (
+                HeaderName::from_bytes(k.as_bytes()),
+                HeaderValue::from_str(v),
+            ) {
                 req_headers.insert(h_name, h_val);
             }
         }
@@ -805,12 +801,61 @@ impl S3HttpClient {
         headers
     }
 
+    fn classify_s3_http_error(
+        op_prefix: &str,
+        status: reqwest::StatusCode,
+        err_text: &str,
+    ) -> S3nomiError {
+        let status_u16 = status.as_u16();
+        let code = match parse_s3_error_xml(err_text) {
+            Some(xml_err) => classify_s3_xml_error_code(status_u16, &xml_err.code),
+            None => match status_u16 {
+                401 | 403 => S3nomiErrorCode::AuthFailed,
+                404 => S3nomiErrorCode::NotFound,
+                408 => S3nomiErrorCode::StreamInterrupted,
+                429 | 503 => S3nomiErrorCode::RateLimited,
+                _ if err_text.contains("Rate limit") || err_text.contains("Server busy") => {
+                    S3nomiErrorCode::RateLimited
+                }
+                _ => S3nomiErrorCode::Internal,
+            },
+        };
+        S3nomiError::new(
+            code,
+            format!("{op_prefix} returned status {status}: {err_text}"),
+        )
+    }
+
     fn is_slow_down_response(status: u16, err_text: &str) -> bool {
-        status == 503
-            || status == 429
-            || err_text.contains("SlowDown")
-            || err_text.contains("Rate limit")
-            || err_text.contains("Server busy")
+        if status == 503 || status == 429 {
+            return true;
+        }
+        match parse_s3_error_xml(err_text) {
+            Some(xml_err) => {
+                classify_s3_xml_error_code(status, &xml_err.code) == S3nomiErrorCode::RateLimited
+            }
+            None => err_text.contains("Rate limit") || err_text.contains("Server busy"),
+        }
+    }
+
+    fn is_sync_commit_timeout_response(is_sync: bool, status: u16, err_text: &str) -> bool {
+        if !is_sync || (status != 400 && status != 408) {
+            return false;
+        }
+        match parse_s3_error_xml(err_text) {
+            Some(xml_err) => {
+                xml_err.code == "RequestTimeout"
+                    || xml_err.message.contains("Upload spooled but timed out")
+                    || xml_err
+                        .message
+                        .contains("timed out waiting for decentralized Autonomi commit")
+            }
+            None => {
+                err_text.contains("RequestTimeout")
+                    || err_text.contains("Upload spooled but timed out")
+                    || err_text.contains("timed out waiting for decentralized Autonomi commit")
+            }
+        }
     }
 
     fn format_transport_error(op_label: &str, err: &dyn std::error::Error) -> String {
@@ -823,7 +868,7 @@ impl S3HttpClient {
         msg
     }
 
-    fn ensure_secure_transport(&self) -> Result<(), String> {
+    fn ensure_secure_transport(&self) -> Result<(), S3nomiError> {
         crate::api::client::config::ensure_endpoint_secure_transport(&self.endpoint)
     }
 
@@ -833,7 +878,7 @@ impl S3HttpClient {
         max_attempts: u32,
         mut send_attempt: F,
         mut handle_response: H,
-    ) -> Result<T, String>
+    ) -> Result<T, S3nomiError>
     where
         F: FnMut(u32) -> Result<HttpResponse, HttpTransportError>,
         H: FnMut(u32, u32, HttpResponse) -> RetryDecision<T>,
@@ -842,7 +887,7 @@ impl S3HttpClient {
         let mut attempt = 0u32;
         loop {
             if self.is_cancelled() {
-                return Err("Transfer cancelled".to_string());
+                return Err(S3nomiError::cancelled());
             }
             attempt += 1;
 
@@ -858,11 +903,14 @@ impl S3HttpClient {
                                 Duration::from_millis(base_ms + jitter_ms),
                                 &self.cancel_flag,
                             ) {
-                                return Err("Transfer cancelled".to_string());
+                                return Err(S3nomiError::cancelled());
                             }
                             continue;
                         }
-                        return Err(format!("{} exceeded maximum retry attempts", op_label));
+                        return Err(S3nomiError::internal(format!(
+                            "{} exceeded maximum retry attempts",
+                            op_label
+                        )));
                     }
                 },
                 Err(e) => {
@@ -870,14 +918,22 @@ impl S3HttpClient {
                     if !self.is_cancelled() && transient && attempt < max_attempts {
                         let base_ms = 100u64 * (1 << (attempt - 1));
                         if sleep_cancellable(Duration::from_millis(base_ms), &self.cancel_flag) {
-                            return Err("Transfer cancelled".to_string());
+                            return Err(S3nomiError::cancelled());
                         }
                         continue;
                     }
                     if self.is_cancelled() {
-                        return Err("Transfer cancelled".to_string());
+                        return Err(S3nomiError::cancelled());
                     }
-                    return Err(Self::format_transport_error(op_label, &e));
+                    let code = if e.is_connect() || e.is_timeout() {
+                        S3nomiErrorCode::StreamInterrupted
+                    } else {
+                        S3nomiErrorCode::Internal
+                    };
+                    return Err(S3nomiError::new(
+                        code,
+                        Self::format_transport_error(op_label, &e),
+                    ));
                 }
             }
         }
@@ -889,7 +945,7 @@ impl S3HttpClient {
         key: &str,
         payload: impl Into<bytes::Bytes>,
         is_sync: bool,
-    ) -> Result<PutObjectResult, String> {
+    ) -> Result<PutObjectResult, S3nomiError> {
         self.put_object_advanced(bucket, key, payload.into(), is_sync)
     }
 
@@ -899,7 +955,7 @@ impl S3HttpClient {
         key: &str,
         payload_bytes: bytes::Bytes,
         is_sync: bool,
-    ) -> Result<PutObjectResult, String> {
+    ) -> Result<PutObjectResult, S3nomiError> {
         let clean_bucket = normalize_bucket_name(bucket);
         if !clean_bucket.is_empty() {
             validate_bucket_name(clean_bucket)?;
@@ -909,9 +965,7 @@ impl S3HttpClient {
         let path = object_path(bucket, clean_key);
         let url = format!("{}{}", self.endpoint, path);
 
-        let mut extra_headers = vec![
-            ("content-type", "application/octet-stream"),
-        ];
+        let mut extra_headers = vec![("content-type", "application/octet-stream")];
         if is_sync {
             extra_headers.push(("x-s3nomi-sync", "true"));
         }
@@ -989,13 +1043,7 @@ impl S3HttpClient {
                         .unwrap_or(""),
                 );
                 let err_text = resp.text().unwrap_or_default();
-                let is_sync_commit_timeout = is_sync
-                    && (status.as_u16() == 400 || status.as_u16() == 408)
-                    && (err_text.contains("RequestTimeout")
-                        || err_text.contains("Upload spooled but timed out")
-                        || err_text
-                            .contains("timed out waiting for decentralized Autonomi commit"));
-                if is_sync_commit_timeout {
+                if Self::is_sync_commit_timeout_response(is_sync, status.as_u16(), &err_text) {
                     return RetryDecision::Done(PutObjectResult {
                         key: clean_key.to_string(),
                         etag,
@@ -1010,13 +1058,13 @@ impl S3HttpClient {
                     return RetryDecision::Retry;
                 }
 
-                RetryDecision::Fail(format!("S3 PUT returned status {}: {}", status, err_text))
+                RetryDecision::Fail(Self::classify_s3_http_error("S3 PUT", status, &err_text))
             },
         )
     }
 
     /// Initiates an S3 Multipart Upload (`POST /{bucket}/{key}?uploads=`) carrying S3nomi CSE metadata.
-    pub fn create_multipart_upload(&self, bucket: &str, key: &str) -> Result<String, String> {
+    pub fn create_multipart_upload(&self, bucket: &str, key: &str) -> Result<String, S3nomiError> {
         let clean_bucket = normalize_bucket_name(bucket);
         if !clean_bucket.is_empty() {
             validate_bucket_name(clean_bucket)?;
@@ -1035,8 +1083,7 @@ impl S3HttpClient {
             "S3 CreateMultipartUpload",
             4,
             |_| {
-                let headers =
-                    self.sign_request("POST", &path, query, &extra_headers, &[], None);
+                let headers = self.sign_request("POST", &path, query, &extra_headers, &[], None);
                 self.client
                     .post(&url)
                     .headers(headers)
@@ -1052,9 +1099,9 @@ impl S3HttpClient {
                             if attempt < max_attempts {
                                 RetryDecision::Retry
                             } else {
-                                RetryDecision::Fail(format!(
+                                RetryDecision::Fail(S3nomiError::stream_interrupted(format!(
                                     "Failed reading CreateMultipartUpload response: {e}"
-                                ))
+                                )))
                             }
                         }
                     };
@@ -1064,9 +1111,10 @@ impl S3HttpClient {
                 {
                     return RetryDecision::Retry;
                 }
-                RetryDecision::Fail(format!(
-                    "S3 CreateMultipartUpload returned status {}: {}",
-                    status, err_text
+                RetryDecision::Fail(Self::classify_s3_http_error(
+                    "S3 CreateMultipartUpload",
+                    status,
+                    &err_text,
                 ))
             },
         )?;
@@ -1083,14 +1131,14 @@ impl S3HttpClient {
         upload_id: &str,
         part_number: i32,
         part_bytes: bytes::Bytes,
-    ) -> Result<String, String> {
+    ) -> Result<String, S3nomiError> {
         if !(1..=10_000).contains(&part_number) {
-            return Err(format!(
+            return Err(S3nomiError::internal(format!(
                 "Invalid multipart partNumber {part_number} (expected 1..=10000)"
-            ));
+            )));
         }
         if upload_id.trim().is_empty() {
-            return Err("Multipart uploadId cannot be empty".to_string());
+            return Err(S3nomiError::internal("Multipart uploadId cannot be empty"));
         }
         let clean_bucket = normalize_bucket_name(bucket);
         if !clean_bucket.is_empty() {
@@ -1138,11 +1186,11 @@ impl S3HttpClient {
                     );
                     let _ = resp.bytes();
                     if etag.is_empty() {
-                        return RetryDecision::Fail(format!(
+                        return RetryDecision::Fail(S3nomiError::cors_header_missing(format!(
                             "S3 UploadPart succeeded without an ETag header \
                              (on Web, ensure your S3nomi reverse proxy exposes ETag via \
                              Access-Control-Expose-Headers: {S3NOMI_REQUIRED_CORS_EXPOSE_HEADERS})"
-                        ));
+                        )));
                     }
                     return RetryDecision::Done(etag);
                 }
@@ -1151,9 +1199,10 @@ impl S3HttpClient {
                 {
                     return RetryDecision::Retry;
                 }
-                RetryDecision::Fail(format!(
-                    "S3 UploadPart (part {}) returned status {}: {}",
-                    part_number, status, err_text
+                RetryDecision::Fail(Self::classify_s3_http_error(
+                    &format!("S3 UploadPart (part {})", part_number),
+                    status,
+                    &err_text,
                 ))
             },
         )
@@ -1169,12 +1218,14 @@ impl S3HttpClient {
         parts: &[(i32, String)],
         is_sync: bool,
         total_wire_bytes: u64,
-    ) -> Result<PutObjectResult, String> {
+    ) -> Result<PutObjectResult, S3nomiError> {
         if parts.is_empty() {
-            return Err("CompleteMultipartUpload requires at least one uploaded part".to_string());
+            return Err(S3nomiError::internal(
+                "CompleteMultipartUpload requires at least one uploaded part",
+            ));
         }
         if upload_id.trim().is_empty() {
-            return Err("Multipart uploadId cannot be empty".to_string());
+            return Err(S3nomiError::internal("Multipart uploadId cannot be empty"));
         }
         let clean_bucket = normalize_bucket_name(bucket);
         if !clean_bucket.is_empty() {
@@ -1222,9 +1273,9 @@ impl S3HttpClient {
                             if attempt < max_attempts {
                                 return RetryDecision::Retry;
                             }
-                            return RetryDecision::Fail(format!(
+                            return RetryDecision::Fail(S3nomiError::stream_interrupted(format!(
                                 "Failed reading CompleteMultipartUpload XML: {e}"
-                            ));
+                            )));
                         }
                     };
                     let xml_etag = match parse_complete_multipart_upload_xml(&body_str) {
@@ -1276,13 +1327,7 @@ impl S3HttpClient {
                         .unwrap_or(""),
                 );
                 let err_text = resp.text().unwrap_or_default();
-                let is_sync_commit_timeout = is_sync
-                    && (status.as_u16() == 400 || status.as_u16() == 408)
-                    && (err_text.contains("RequestTimeout")
-                        || err_text.contains("Upload spooled but timed out")
-                        || err_text
-                            .contains("timed out waiting for decentralized Autonomi commit"));
-                if is_sync_commit_timeout {
+                if Self::is_sync_commit_timeout_response(is_sync, status.as_u16(), &err_text) {
                     return RetryDecision::Done(PutObjectResult {
                         key: clean_key.to_string(),
                         etag,
@@ -1295,9 +1340,10 @@ impl S3HttpClient {
                 {
                     return RetryDecision::Retry;
                 }
-                RetryDecision::Fail(format!(
-                    "S3 CompleteMultipartUpload returned status {}: {}",
-                    status, err_text
+                RetryDecision::Fail(Self::classify_s3_http_error(
+                    "S3 CompleteMultipartUpload",
+                    status,
+                    &err_text,
                 ))
             },
         )
@@ -1311,7 +1357,7 @@ impl S3HttpClient {
         bucket: &str,
         key: &str,
         upload_id: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), S3nomiError> {
         if upload_id.trim().is_empty() {
             return Ok(());
         }
@@ -1336,18 +1382,29 @@ impl S3HttpClient {
                 .send()
             {
                 Ok(resp) => {
-                    let status = resp.status().as_u16();
-                    let _ = resp.bytes();
+                    let status_code = resp.status();
+                    let status = status_code.as_u16();
+                    let err_text = resp.text().unwrap_or_default();
                     if (200..300).contains(&status) || status == 404 {
                         return Ok(());
                     }
                     if attempt == 2 {
-                        return Err(format!("S3 AbortMultipartUpload returned status {status}"));
+                        let classified = Self::classify_s3_http_error(
+                            "S3 AbortMultipartUpload",
+                            status_code,
+                            &err_text,
+                        );
+                        return Err(S3nomiError::new(
+                            classified.code,
+                            format!("S3 AbortMultipartUpload returned status {status}"),
+                        ));
                     }
                 }
                 Err(e) => {
                     if attempt == 2 {
-                        return Err(format!("S3 AbortMultipartUpload failed: {e}"));
+                        return Err(S3nomiError::internal(format!(
+                            "S3 AbortMultipartUpload failed: {e}"
+                        )));
                     }
                 }
             }
@@ -1364,21 +1421,19 @@ impl S3HttpClient {
         start: u64,
         end_inclusive: u64,
         if_match_etag: Option<&str>,
-    ) -> Result<RangeObjectResult, String> {
+    ) -> Result<RangeObjectResult, S3nomiError> {
         use std::io::Read;
 
         if end_inclusive < start {
-            return Err(format!(
+            return Err(S3nomiError::internal(format!(
                 "Invalid byte range {start}..={end_inclusive}"
-            ));
+            )));
         }
-        let max_slice = end_inclusive
-            .saturating_sub(start)
-            .saturating_add(1);
+        let max_slice = end_inclusive.saturating_sub(start).saturating_add(1);
         if max_slice > MAX_OBJECT_BYTES {
-            return Err(format!(
+            return Err(S3nomiError::object_too_large_for_buffer(format!(
                 "Requested Range slice ({max_slice} bytes) exceeds limit {MAX_OBJECT_BYTES}"
-            ));
+            )));
         }
         let clean_bucket = normalize_bucket_name(bucket);
         if !clean_bucket.is_empty() {
@@ -1420,9 +1475,9 @@ impl S3HttpClient {
                 let status = resp.status();
                 if status.as_u16() == 412 {
                     let err_text = resp.text().unwrap_or_default();
-                    return RetryDecision::Fail(format!(
+                    return RetryDecision::Fail(S3nomiError::internal(format!(
                         "Object '{clean_key}' changed concurrently during streaming download (412 Precondition Failed): {err_text}"
-                    ));
+                    )));
                 }
                 if status.as_u16() == 206 {
                     let resp_headers = resp.headers().clone();
@@ -1441,10 +1496,12 @@ impl S3HttpClient {
                                     if attempt < max_attempts {
                                         return RetryDecision::Retry;
                                     }
-                                    return RetryDecision::Fail(format!(
-                                        "Incomplete 206 Range body: received {} of {} bytes",
-                                        buf.len(),
-                                        expected_len
+                                    return RetryDecision::Fail(S3nomiError::stream_interrupted(
+                                        format!(
+                                            "Incomplete 206 Range body: received {} of {} bytes",
+                                            buf.len(),
+                                            expected_len
+                                        ),
                                     ));
                                 }
                             }
@@ -1467,7 +1524,9 @@ impl S3HttpClient {
                             if attempt < max_attempts {
                                 RetryDecision::Retry
                             } else {
-                                RetryDecision::Fail(format!("Failed reading Range body: {e}"))
+                                RetryDecision::Fail(S3nomiError::stream_interrupted(format!(
+                                    "Failed reading Range body: {e}"
+                                )))
                             }
                         }
                     };
@@ -1490,20 +1549,23 @@ impl S3HttpClient {
                                     if attempt < max_attempts {
                                         return RetryDecision::Retry;
                                     }
-                                    return RetryDecision::Fail(format!(
-                                        "Incomplete 200 GET body: received {} of {} bytes",
-                                        full.len(),
-                                        expected_len
+                                    return RetryDecision::Fail(S3nomiError::stream_interrupted(
+                                        format!(
+                                            "Incomplete 200 GET body: received {} of {} bytes",
+                                            full.len(),
+                                            expected_len
+                                        ),
                                     ));
                                 }
                             }
                             let total_len = full.len() as u64;
                             if start >= total_len {
-                                return RetryDecision::Fail(format!(
+                                return RetryDecision::Fail(S3nomiError::internal(format!(
                                     "Range start {start} exceeds object size {total_len}"
-                                ));
+                                )));
                             }
-                            let slice_end = (end_inclusive.saturating_add(1)).min(total_len) as usize;
+                            let slice_end =
+                                (end_inclusive.saturating_add(1)).min(total_len) as usize;
                             let sliced = full[start as usize..slice_end].to_vec();
                             RetryDecision::Done(RangeObjectResult {
                                 bytes: sliced,
@@ -1515,7 +1577,9 @@ impl S3HttpClient {
                             if attempt < max_attempts {
                                 RetryDecision::Retry
                             } else {
-                                RetryDecision::Fail(format!("Failed reading GET body: {e}"))
+                                RetryDecision::Fail(S3nomiError::stream_interrupted(format!(
+                                    "Failed reading GET body: {e}"
+                                )))
                             }
                         }
                     };
@@ -1526,9 +1590,10 @@ impl S3HttpClient {
                 {
                     return RetryDecision::Retry;
                 }
-                RetryDecision::Fail(format!(
-                    "S3 GET Range returned status {}: {}",
-                    status, err_text
+                RetryDecision::Fail(Self::classify_s3_http_error(
+                    "S3 GET Range",
+                    status,
+                    &err_text,
                 ))
             },
         )
@@ -1545,7 +1610,7 @@ impl S3HttpClient {
         expected_size_bytes: u64,
         master_key: [u8; 32],
         part_file: &mut std::fs::File,
-    ) -> Result<u64, String> {
+    ) -> Result<u64, S3nomiError> {
         use std::io::{Seek, SeekFrom};
 
         let clean_bucket = normalize_bucket_name(bucket);
@@ -1576,9 +1641,9 @@ impl S3HttpClient {
                         .set_len(0)
                         .and_then(|()| part_file.seek(SeekFrom::Start(0)).map(|_| ()))
                     {
-                        return RetryDecision::Fail(format!(
+                        return RetryDecision::Fail(S3nomiError::internal(format!(
                             "Failed resetting download part file: {e}"
-                        ));
+                        )));
                     }
                     let declared = resp.content_length();
                     return match crate::api::payload::decrypt_v3_reader_to_writer(
@@ -1590,15 +1655,14 @@ impl S3HttpClient {
                     ) {
                         Ok(plain_bytes) => RetryDecision::Done(plain_bytes),
                         Err(e) => {
-                            let retryable_io = (e.starts_with("Stream read failure:")
-                                || e.starts_with("Truncated response stream:"))
+                            let retryable_io = e.code == S3nomiErrorCode::StreamInterrupted
                                 && !self.is_cancelled();
                             if retryable_io && attempt < max_attempts {
                                 RetryDecision::Retry
                             } else {
-                                RetryDecision::Fail(format!(
-                                    "Failed to decrypt '{clean_key}': {e}"
-                                ))
+                                RetryDecision::Fail(
+                                    e.with_prefix(format!("Failed to decrypt '{clean_key}'")),
+                                )
                             }
                         }
                     };
@@ -1609,12 +1673,12 @@ impl S3HttpClient {
                 {
                     return RetryDecision::Retry;
                 }
-                RetryDecision::Fail(format!("S3 GET returned status {}: {}", status, err_text))
+                RetryDecision::Fail(Self::classify_s3_http_error("S3 GET", status, &err_text))
             },
         )
     }
 
-    pub fn head_object(&self, bucket: &str, key: &str) -> Result<HeadObjectResult, String> {
+    pub fn head_object(&self, bucket: &str, key: &str) -> Result<HeadObjectResult, S3nomiError> {
         let clean_bucket = normalize_bucket_name(bucket);
         if !clean_bucket.is_empty() {
             validate_bucket_name(clean_bucket)?;
@@ -1674,12 +1738,12 @@ impl S3HttpClient {
                 {
                     return RetryDecision::Retry;
                 }
-                RetryDecision::Fail(format!("S3 HEAD returned status {}: {}", status, err_text))
+                RetryDecision::Fail(Self::classify_s3_http_error("S3 HEAD", status, &err_text))
             },
         )
     }
 
-    pub fn get_object(&self, bucket: &str, key: &str) -> Result<Vec<u8>, String> {
+    pub fn get_object(&self, bucket: &str, key: &str) -> Result<Vec<u8>, S3nomiError> {
         self.get_object_with_size_hint(bucket, key, 0)
     }
 
@@ -1690,7 +1754,7 @@ impl S3HttpClient {
         bucket: &str,
         key: &str,
         max_bytes: u64,
-    ) -> Result<Option<Vec<u8>>, String> {
+    ) -> Result<Option<Vec<u8>>, S3nomiError> {
         use std::io::Read;
         let clean_bucket = normalize_bucket_name(bucket);
         if !clean_bucket.is_empty() {
@@ -1722,28 +1786,36 @@ impl S3HttpClient {
                     let declared = resp.content_length();
                     if let Some(len) = declared {
                         if len > cap {
-                            return RetryDecision::Fail(format!(
-                                "Object '{clean_key}' exceeds maximum expected size ({len} > {cap} bytes)"
+                            return RetryDecision::Fail(S3nomiError::object_too_large_for_buffer(
+                                format!(
+                                    "Object '{clean_key}' exceeds maximum expected size ({len} > {cap} bytes)"
+                                ),
                             ));
                         }
                     }
-                    let mut buf = Vec::with_capacity(declared.unwrap_or(0).min(cap).min(64 << 10) as usize);
+                    let mut buf = Vec::with_capacity(
+                        declared.unwrap_or(0).min(cap).min(64 << 10) as usize,
+                    );
                     return match resp.take(cap + 1).read_to_end(&mut buf) {
                         Ok(_) => {
                             if buf.len() as u64 > cap {
-                                return RetryDecision::Fail(format!(
-                                    "Object '{clean_key}' exceeds maximum expected size ({cap} bytes)"
-                                ));
+                                return RetryDecision::Fail(
+                                    S3nomiError::object_too_large_for_buffer(format!(
+                                        "Object '{clean_key}' exceeds maximum expected size ({cap} bytes)"
+                                    )),
+                                );
                             }
                             if let Some(expected_len) = declared {
                                 if (buf.len() as u64) < expected_len {
                                     if attempt < max_attempts {
                                         return RetryDecision::Retry;
                                     }
-                                    return RetryDecision::Fail(format!(
-                                        "Incomplete response body: received {} of {} bytes",
-                                        buf.len(),
-                                        expected_len
+                                    return RetryDecision::Fail(S3nomiError::stream_interrupted(
+                                        format!(
+                                            "Incomplete response body: received {} of {} bytes",
+                                            buf.len(),
+                                            expected_len
+                                        ),
                                     ));
                                 }
                             }
@@ -1753,21 +1825,25 @@ impl S3HttpClient {
                             if attempt < max_attempts {
                                 RetryDecision::Retry
                             } else {
-                                RetryDecision::Fail(format!("Failed to read response body: {e}"))
+                                RetryDecision::Fail(S3nomiError::stream_interrupted(format!(
+                                    "Failed to read response body: {e}"
+                                )))
                             }
                         }
                     };
                 }
 
                 let err_text = resp.text().unwrap_or_default();
-                if err_text.contains("NoSuchBucket") || err_text.contains("NoSuchKey") {
+                if parse_s3_error_xml(&err_text).is_some_and(|x| {
+                    matches!(x.code.as_str(), "NoSuchBucket" | "NoSuchKey" | "NotFound")
+                }) {
                     return RetryDecision::Done(None);
                 }
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
                     return RetryDecision::Retry;
                 }
-                RetryDecision::Fail(format!("S3 GET returned status {}: {}", status, err_text))
+                RetryDecision::Fail(Self::classify_s3_http_error("S3 GET", status, &err_text))
             },
         )
     }
@@ -1777,7 +1853,7 @@ impl S3HttpClient {
         bucket: &str,
         key: &str,
         expected_size_bytes: u64,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Vec<u8>, S3nomiError> {
         use std::io::Read;
         let clean_bucket = normalize_bucket_name(bucket);
         if !clean_bucket.is_empty() {
@@ -1805,9 +1881,11 @@ impl S3HttpClient {
                     let declared = resp.content_length();
                     if let Some(len) = declared {
                         if len > MAX_OBJECT_BYTES {
-                            return RetryDecision::Fail(format!(
-                                "Object too large to buffer in memory ({} bytes, limit {})",
-                                len, MAX_OBJECT_BYTES
+                            return RetryDecision::Fail(S3nomiError::object_too_large_for_buffer(
+                                format!(
+                                    "Object too large to buffer in memory ({} bytes, limit {})",
+                                    len, MAX_OBJECT_BYTES
+                                ),
                             ));
                         }
                     }
@@ -1817,20 +1895,24 @@ impl S3HttpClient {
                     match resp.take(MAX_OBJECT_BYTES + 1).read_to_end(&mut buf) {
                         Ok(_) => {
                             if buf.len() as u64 > MAX_OBJECT_BYTES {
-                                return RetryDecision::Fail(format!(
-                                    "Object too large to buffer in memory (limit {} bytes)",
-                                    MAX_OBJECT_BYTES
-                                ));
+                                return RetryDecision::Fail(
+                                    S3nomiError::object_too_large_for_buffer(format!(
+                                        "Object too large to buffer in memory (limit {} bytes)",
+                                        MAX_OBJECT_BYTES
+                                    )),
+                                );
                             }
                             if let Some(expected_len) = declared {
                                 if (buf.len() as u64) < expected_len {
                                     if attempt < max_attempts {
                                         return RetryDecision::Retry;
                                     }
-                                    return RetryDecision::Fail(format!(
-                                        "Incomplete response body: received {} of {} bytes",
-                                        buf.len(),
-                                        expected_len
+                                    return RetryDecision::Fail(S3nomiError::stream_interrupted(
+                                        format!(
+                                            "Incomplete response body: received {} of {} bytes",
+                                            buf.len(),
+                                            expected_len
+                                        ),
                                     ));
                                 }
                             }
@@ -1840,10 +1922,10 @@ impl S3HttpClient {
                             if attempt < max_attempts {
                                 return RetryDecision::Retry;
                             }
-                            return RetryDecision::Fail(format!(
+                            return RetryDecision::Fail(S3nomiError::stream_interrupted(format!(
                                 "Failed to read response body: {}",
                                 e
-                            ));
+                            )));
                         }
                     }
                 }
@@ -1853,12 +1935,12 @@ impl S3HttpClient {
                 {
                     return RetryDecision::Retry;
                 }
-                RetryDecision::Fail(format!("S3 GET returned status {}: {}", status, err_text))
+                RetryDecision::Fail(Self::classify_s3_http_error("S3 GET", status, &err_text))
             },
         )
     }
 
-    pub fn delete_object(&self, bucket: &str, key: &str) -> Result<(), String> {
+    pub fn delete_object(&self, bucket: &str, key: &str) -> Result<(), S3nomiError> {
         let clean_bucket = normalize_bucket_name(bucket);
         if !clean_bucket.is_empty() {
             validate_bucket_name(clean_bucket)?;
@@ -1891,15 +1973,16 @@ impl S3HttpClient {
                     return RetryDecision::Retry;
                 }
 
-                RetryDecision::Fail(format!(
-                    "S3 DELETE returned status {}: {}",
-                    status, err_text
-                ))
+                RetryDecision::Fail(Self::classify_s3_http_error("S3 DELETE", status, &err_text))
             },
         )
     }
 
-    pub fn list_objects(&self, bucket: &str, prefix: &str) -> Result<Vec<S3ObjectRecord>, String> {
+    pub fn list_objects(
+        &self,
+        bucket: &str,
+        prefix: &str,
+    ) -> Result<Vec<S3ObjectRecord>, S3nomiError> {
         let mut all_records = Vec::new();
         self.list_objects_paged(bucket, prefix, |page| {
             all_records.extend(page);
@@ -1913,7 +1996,7 @@ impl S3HttpClient {
         bucket: &str,
         continuation_token: Option<&str>,
         max_keys: u32,
-    ) -> Result<S3ObjectPage, String> {
+    ) -> Result<S3ObjectPage, S3nomiError> {
         Ok(self
             .fetch_list_objects_page(bucket, "", continuation_token, max_keys)?
             .unwrap_or_default())
@@ -1925,7 +2008,7 @@ impl S3HttpClient {
         prefix: &str,
         continuation_token: Option<&str>,
         max_keys: u32,
-    ) -> Result<Option<S3ObjectPage>, String> {
+    ) -> Result<Option<S3ObjectPage>, S3nomiError> {
         let clean_bucket = normalize_bucket_name(bucket);
         if !clean_bucket.is_empty() {
             validate_bucket_name(clean_bucket)?;
@@ -1963,15 +2046,17 @@ impl S3HttpClient {
                 let status = resp.status();
                 if !status.is_success() {
                     let err_text = resp.text().unwrap_or_default();
-                    if !has_continuation
-                        && ((status.as_u16() == 404
-                            && (err_text.contains("NoSuchBucket")
-                                || err_text.contains("not found for tenant")))
-                            || err_text.contains("NoSuchBucket")
-                            || (status.as_u16() == 400
-                                && err_text.contains("InvalidBucketName")
-                                && validate_bucket_name(clean_bucket).is_ok()))
-                    {
+                    let parsed_xml = parse_s3_error_xml(&err_text);
+                    let is_lazy_missing_bucket = match parsed_xml.as_ref() {
+                        Some(xml_err) => {
+                            xml_err.code == "NoSuchBucket"
+                                || (status.as_u16() == 400
+                                    && xml_err.code == "InvalidBucketName"
+                                    && validate_bucket_name(clean_bucket).is_ok())
+                        }
+                        None => status.as_u16() == 404 && err_text.contains("not found for tenant"),
+                    };
+                    if !has_continuation && is_lazy_missing_bucket {
                         // s3nomi provisions buckets lazily on first PutObject; an unmaterialized
                         // bucket returns 404 NoSuchBucket on ListObjectsV2 and has no objects.
                         return RetryDecision::Done(None);
@@ -1981,9 +2066,10 @@ impl S3HttpClient {
                     {
                         return RetryDecision::Retry;
                     }
-                    return RetryDecision::Fail(format!(
-                        "S3 ListObjectsV2 returned status {}: {}",
-                        status, err_text
+                    return RetryDecision::Fail(Self::classify_s3_http_error(
+                        "S3 ListObjectsV2",
+                        status,
+                        &err_text,
                     ));
                 }
 
@@ -1995,10 +2081,12 @@ impl S3HttpClient {
                                 if attempt < max_attempts {
                                     return RetryDecision::Retry;
                                 }
-                                return RetryDecision::Fail(format!(
-                                    "Incomplete response body: received {} of {} bytes",
-                                    raw_bytes.len(),
-                                    expected_len
+                                return RetryDecision::Fail(S3nomiError::stream_interrupted(
+                                    format!(
+                                        "Incomplete response body: received {} of {} bytes",
+                                        raw_bytes.len(),
+                                        expected_len
+                                    ),
                                 ));
                             }
                         }
@@ -2009,7 +2097,10 @@ impl S3HttpClient {
                         if attempt < max_attempts {
                             RetryDecision::Retry
                         } else {
-                            RetryDecision::Fail(format!("Failed to parse response: {}", e))
+                            RetryDecision::Fail(S3nomiError::stream_interrupted(format!(
+                                "Failed to parse response: {}",
+                                e
+                            )))
                         }
                     }
                 }
@@ -2026,9 +2117,14 @@ impl S3HttpClient {
     /// Lists objects one ListObjectsV2 page at a time, handing each parsed page to
     /// `on_page` so callers never need to buffer the whole catalog. Returning `Err`
     /// from `on_page` aborts the listing.
-    pub fn list_objects_paged<F>(&self, bucket: &str, prefix: &str, mut on_page: F) -> Result<(), String>
+    pub fn list_objects_paged<F>(
+        &self,
+        bucket: &str,
+        prefix: &str,
+        mut on_page: F,
+    ) -> Result<(), S3nomiError>
     where
-        F: FnMut(Vec<S3ObjectRecord>) -> Result<(), String>,
+        F: FnMut(Vec<S3ObjectRecord>) -> Result<(), S3nomiError>,
     {
         let mut continuation: Option<String> = None;
         let mut seen_tokens: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -2037,9 +2133,11 @@ impl S3HttpClient {
 
         for _ in 0..MAX_PAGES {
             if self.is_cancelled() {
-                return Err("Transfer cancelled".to_string());
+                return Err(S3nomiError::cancelled());
             }
-            let Some(page) = self.fetch_list_objects_page(bucket, prefix, continuation.as_deref(), 0)? else {
+            let Some(page) =
+                self.fetch_list_objects_page(bucket, prefix, continuation.as_deref(), 0)?
+            else {
                 return Ok(());
             };
             on_page(page.objects)?;
@@ -2047,20 +2145,22 @@ impl S3HttpClient {
             match page.next_continuation_token {
                 Some(next) => {
                     if !seen_tokens.insert(next.clone()) {
-                        return Err(format!(
+                        return Err(S3nomiError::internal(format!(
                             "S3 ListObjectsV2 returned duplicate continuation token '{}'",
                             next
-                        ));
+                        )));
                     }
                     continuation = Some(next);
                 }
                 None => return Ok(()),
             }
         }
-        Err("S3 ListObjectsV2 exceeded maximum page count".to_string())
+        Err(S3nomiError::internal(
+            "S3 ListObjectsV2 exceeded maximum page count",
+        ))
     }
 
-    pub fn fetch_metrics(&self, metrics_token: Option<&str>) -> Result<(u16, String), String> {
+    pub fn fetch_metrics(&self, metrics_token: Option<&str>) -> Result<(u16, String), S3nomiError> {
         self.ensure_secure_transport()?;
         let url = format!("{}/metrics", self.endpoint);
         let mut req = self
@@ -2074,17 +2174,19 @@ impl S3HttpClient {
         }
         let resp = req
             .send()
-            .map_err(|e| format!("Metrics request failed: {}", e))?;
+            .map_err(|e| S3nomiError::internal(format!("Metrics request failed: {}", e)))?;
         let status = resp.status().as_u16();
         let body = resp.text().unwrap_or_default();
         Ok((status, body))
     }
 
-    pub fn list_buckets(&self) -> Result<Vec<String>, String> {
+    pub fn list_buckets(&self) -> Result<Vec<String>, S3nomiError> {
         Ok(self.list_buckets_with_quota()?.0)
     }
 
-    pub fn list_buckets_with_quota(&self) -> Result<(Vec<String>, TenantQuotaHeaders), String> {
+    pub fn list_buckets_with_quota(
+        &self,
+    ) -> Result<(Vec<String>, TenantQuotaHeaders), S3nomiError> {
         let path = "/";
         let url = format!("{}{}", self.endpoint, path);
 
@@ -2111,10 +2213,12 @@ impl S3HttpClient {
                                     if attempt < max_attempts {
                                         return RetryDecision::Retry;
                                     }
-                                    return RetryDecision::Fail(format!(
-                                        "Incomplete response body: received {} of {} bytes",
-                                        raw_bytes.len(),
-                                        expected_len
+                                    return RetryDecision::Fail(S3nomiError::stream_interrupted(
+                                        format!(
+                                            "Incomplete response body: received {} of {} bytes",
+                                            raw_bytes.len(),
+                                            expected_len
+                                        ),
                                     ));
                                 }
                             }
@@ -2125,7 +2229,10 @@ impl S3HttpClient {
                             if attempt < max_attempts {
                                 RetryDecision::Retry
                             } else {
-                                RetryDecision::Fail(format!("Failed to parse response: {}", e))
+                                RetryDecision::Fail(S3nomiError::stream_interrupted(format!(
+                                    "Failed to parse response: {}",
+                                    e
+                                )))
                             }
                         }
                     };
@@ -2135,9 +2242,10 @@ impl S3HttpClient {
                 {
                     return RetryDecision::Retry;
                 }
-                RetryDecision::Fail(format!(
-                    "S3 ListBuckets returned status {}: {}",
-                    status, err_text
+                RetryDecision::Fail(Self::classify_s3_http_error(
+                    "S3 ListBuckets",
+                    status,
+                    &err_text,
                 ))
             },
         )?;
@@ -2158,7 +2266,7 @@ impl S3HttpClient {
     /// returning metadata and committed `DataMap` coordinates for all objects in a single request.
     /// Queries `versions=true` so `s3nomi` sets `is_latest: Some(is_first_committed && !shadowed_by_spool)`.
     /// Treats `404 NoSuchBucket` / unmaterialized lazy buckets as `Ok(Vec::new())`.
-    pub fn get_bucket_manifest(&self, bucket: &str) -> Result<Vec<ManifestEntry>, String> {
+    pub fn get_bucket_manifest(&self, bucket: &str) -> Result<Vec<ManifestEntry>, S3nomiError> {
         let clean_bucket = normalize_bucket_name(bucket);
         if clean_bucket.is_empty() {
             return Ok(Vec::new());
@@ -2190,10 +2298,12 @@ impl S3HttpClient {
                                     if attempt < max_attempts {
                                         return RetryDecision::Retry;
                                     }
-                                    return RetryDecision::Fail(format!(
-                                        "Incomplete response body: received {} of {} bytes",
-                                        raw_bytes.len(),
-                                        expected_len
+                                    return RetryDecision::Fail(S3nomiError::stream_interrupted(
+                                        format!(
+                                            "Incomplete response body: received {} of {} bytes",
+                                            raw_bytes.len(),
+                                            expected_len
+                                        ),
                                     ));
                                 }
                             }
@@ -2204,25 +2314,29 @@ impl S3HttpClient {
                             if attempt < max_attempts {
                                 RetryDecision::Retry
                             } else {
-                                RetryDecision::Fail(format!(
+                                RetryDecision::Fail(S3nomiError::stream_interrupted(format!(
                                     "Failed to read manifest response: {}",
                                     e
-                                ))
+                                )))
                             }
                         }
                     };
                 }
                 let err_text = resp.text().unwrap_or_default();
-                if status.as_u16() == 404 && err_text.contains("not found for tenant") {
+                let is_lazy_missing_bucket = status.as_u16() == 404
+                    && (parse_s3_error_xml(&err_text).is_some_and(|x| x.code == "NoSuchBucket")
+                        || err_text.contains("not found for tenant"));
+                if is_lazy_missing_bucket {
                     return RetryDecision::Done(None);
                 }
                 if Self::is_slow_down_response(status.as_u16(), &err_text) && attempt < max_attempts
                 {
                     return RetryDecision::Retry;
                 }
-                RetryDecision::Fail(format!(
-                    "S3 GET manifest returned status {}: {}",
-                    status, err_text
+                RetryDecision::Fail(Self::classify_s3_http_error(
+                    "S3 GET manifest",
+                    status,
+                    &err_text,
                 ))
             },
         )?;
@@ -2231,8 +2345,9 @@ impl S3HttpClient {
             return Ok(Vec::new());
         };
 
-        let entries: Vec<ManifestEntry> = serde_json::from_str(&json_body)
-            .map_err(|e| format!("Failed to parse bucket manifest JSON: {}", e))?;
+        let entries: Vec<ManifestEntry> = serde_json::from_str(&json_body).map_err(|e| {
+            S3nomiError::internal(format!("Failed to parse bucket manifest JSON: {}", e))
+        })?;
 
         let mut sanitized = Vec::with_capacity(entries.len());
         for mut entry in entries {
@@ -2253,7 +2368,7 @@ impl S3HttpClient {
         &self,
         bucket: &str,
         extra_keys: &[String],
-    ) -> Result<usize, String> {
+    ) -> Result<usize, S3nomiError> {
         let mut key_set = std::collections::BTreeSet::new();
         self.list_objects_paged(bucket, "", |page| {
             for rec in page {
@@ -2279,7 +2394,7 @@ impl S3HttpClient {
         {
             for key in &keys {
                 if self.is_cancelled() {
-                    return Err("Transfer cancelled".to_string());
+                    return Err(S3nomiError::cancelled());
                 }
                 self.delete_object(bucket, key)?;
             }
@@ -2293,7 +2408,7 @@ impl S3HttpClient {
             let workers = keys.len().min(MAX_WORKERS);
             let next = AtomicUsize::new(0);
             let abort = AtomicBool::new(false);
-            let first_err: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+            let first_err: std::sync::Mutex<Option<S3nomiError>> = std::sync::Mutex::new(None);
             let keys_ref = &keys;
             let abort_ref = &abort;
             let err_ref = &first_err;
@@ -2306,7 +2421,7 @@ impl S3HttpClient {
                                 abort_ref.store(true, Ordering::Relaxed);
                                 let mut guard = err_ref.lock().unwrap_or_else(|p| p.into_inner());
                                 if guard.is_none() {
-                                    *guard = Some("Transfer cancelled".to_string());
+                                    *guard = Some(S3nomiError::cancelled());
                                 }
                             }
                             break;
@@ -2339,7 +2454,7 @@ impl S3HttpClient {
 enum RetryDecision<T> {
     Done(T),
     Retry,
-    Fail(String),
+    Fail(S3nomiError),
 }
 
 pub mod xml;

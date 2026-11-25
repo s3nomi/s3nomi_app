@@ -1,6 +1,5 @@
 #![allow(unused_imports)]
-use std::cmp::Ordering;
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use super::*;
 use crate::s3_client::S3HttpClient;
 use crate::s3_utils::{
     committed_or_spooled_datamap, is_committed_datamap as s3_is_committed_datamap,
@@ -15,7 +14,8 @@ use crate::s3_utils::{
     escape_shell_double_quoted, unescape_shell_double_quoted,
     validate_tenant_name as s3_validate_tenant_name,
 };
-use super::*;
+use std::cmp::Ordering;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// Owned connection details for streaming a bucket listing without borrowing the session.
 /// Marked `#[frb(opaque)]` so `secret_key` remains strictly in Rust memory and is never
@@ -31,12 +31,7 @@ pub struct GatewayListSource {
 
 impl GatewayListSource {
     #[flutter_rust_bridge::frb(sync)]
-    pub fn new(
-        endpoint: String,
-        access_key: String,
-        secret_key: String,
-        bucket: String,
-    ) -> Self {
+    pub fn new(endpoint: String, access_key: String, secret_key: String, bucket: String) -> Self {
         Self {
             endpoint,
             access_key,
@@ -88,7 +83,7 @@ impl std::fmt::Debug for GatewayListSource {
 pub fn stream_gateway_objects(
     source: &GatewayListSource,
     sink: crate::frb_generated::StreamSink<Vec<ObjectMetadata>>,
-) -> Result<(), String> {
+) -> Result<(), S3nomiError> {
     stream_gateway_objects_with_prefix(source, None, sink)
 }
 
@@ -98,12 +93,14 @@ pub fn stream_gateway_objects_with_prefix(
     source: &GatewayListSource,
     prefix: Option<String>,
     sink: crate::frb_generated::StreamSink<Vec<ObjectMetadata>>,
-) -> Result<(), String> {
+) -> Result<(), S3nomiError> {
     // Report failures through the stream itself. Returning `Err` from a stream
     // function only rejects its (unawaited) Dart Future, which surfaces as an
     // uncaught async error instead of reaching the caller's `await for`.
     if let Err(e) = stream_gateway_objects_inner(source, prefix.as_deref(), &sink) {
-        let _ = sink.add_error(e);
+        let _ = sink.add_error(flutter_rust_bridge::for_generated::anyhow::Error::msg(
+            e.to_stream_wire_string(),
+        ));
     }
     Ok(())
 }
@@ -111,9 +108,9 @@ pub fn stream_gateway_objects_with_prefix(
 pub(super) fn for_each_gateway_object_page<F>(
     source: &GatewayListSource,
     on_page: F,
-) -> Result<(), String>
+) -> Result<(), S3nomiError>
 where
-    F: FnMut(Vec<ObjectMetadata>) -> Result<(), String>,
+    F: FnMut(Vec<ObjectMetadata>) -> Result<(), S3nomiError>,
 {
     for_each_gateway_object_page_with_prefix(source, None, on_page)
 }
@@ -122,9 +119,9 @@ pub(super) fn for_each_gateway_object_page_with_prefix<F>(
     source: &GatewayListSource,
     prefix: Option<&str>,
     mut on_page: F,
-) -> Result<(), String>
+) -> Result<(), S3nomiError>
 where
-    F: FnMut(Vec<ObjectMetadata>) -> Result<(), String>,
+    F: FnMut(Vec<ObjectMetadata>) -> Result<(), S3nomiError>,
 {
     let http_client = S3HttpClient::new(
         source.endpoint.clone(),
@@ -132,10 +129,17 @@ where
         source.secret_key.clone(),
     );
     if !http_client.is_configured() {
-        return Err("Not connected to an S3nomi gateway".to_string());
+        if source.endpoint.trim().is_empty() {
+            return Err(S3nomiError::invalid_endpoint(
+                "Not connected to an S3nomi gateway",
+            ));
+        }
+        return Err(S3nomiError::auth_failed(
+            "Not connected to an S3nomi gateway",
+        ));
     }
     if !is_endpoint_secure(&source.endpoint) {
-        return Err(INSECURE_ENDPOINT_ERROR.to_string());
+        return Err(S3nomiError::insecure_endpoint(INSECURE_ENDPOINT_ERROR));
     }
     let bucket = source.bucket.trim();
     if bucket.is_empty() {
@@ -167,44 +171,48 @@ pub(super) fn stream_gateway_objects_inner(
     source: &GatewayListSource,
     prefix: Option<&str>,
     sink: &crate::frb_generated::StreamSink<Vec<ObjectMetadata>>,
-) -> Result<(), String> {
+) -> Result<(), S3nomiError> {
     for_each_gateway_object_page_with_prefix(source, prefix, |metas| {
-        sink.add(metas).map_err(|e| format!("Stream closed: {}", e))
+        sink.add(metas)
+            .map_err(|e| S3nomiError::stream_interrupted(format!("Stream closed: {}", e)))
     })
 }
 
 #[cfg(all(not(target_arch = "wasm32"), any(windows, test)))]
 #[flutter_rust_bridge::frb(ignore)]
-pub(crate) fn validate_windows_normal_component(part: &str) -> Result<(), String> {
+pub(crate) fn validate_windows_normal_component(part: &str) -> Result<(), S3nomiError> {
     if part.contains(':') {
-        return Err(format!(
+        return Err(S3nomiError::filesystem_security(format!(
             "Path traversal error: NTFS Alternate Data Stream or colon is forbidden in Windows path component '{part}'"
-        ));
+        )));
     }
     if part
         .chars()
         .any(|c| c.is_control() || matches!(c, '<' | '>' | '"' | '|' | '?' | '*'))
     {
-        return Err(format!(
+        return Err(S3nomiError::filesystem_security(format!(
             "Invalid characters in Windows target path component '{part}'"
-        ));
+        )));
     }
     if part.ends_with('.') || part.ends_with(' ') {
-        return Err(format!(
+        return Err(S3nomiError::filesystem_security(format!(
             "Invalid Windows target path component '{part}': trailing dots or spaces are forbidden"
-        ));
+        )));
     }
     let stem = part.split('.').next().unwrap_or("");
     if crate::s3_utils::is_windows_reserved_device_stem(stem) {
-        return Err(format!(
+        return Err(S3nomiError::filesystem_security(format!(
             "Invalid Windows target path component '{part}': reserved DOS device name"
-        ));
+        )));
     }
     Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn verify_no_symlink_components(file_path: &std::path::Path, overwrite: bool) -> Result<(), String> {
+pub(super) fn verify_no_symlink_components(
+    file_path: &std::path::Path,
+    overwrite: bool,
+) -> Result<(), S3nomiError> {
     use std::path::{Component, PathBuf};
 
     let normalized = super::local_server::normalize_platform_system_root_path(file_path);
@@ -213,7 +221,9 @@ pub(super) fn verify_no_symlink_components(file_path: &std::path::Path, overwrit
     let _ = scan_path
         .file_name()
         .filter(|n| !n.is_empty() && *n != "." && *n != "..")
-        .ok_or_else(|| "Target path must specify a valid file name".to_string())?;
+        .ok_or_else(|| {
+            S3nomiError::filesystem_security("Target path must specify a valid file name")
+        })?;
 
     let mut cur = PathBuf::new();
     let mut components = scan_path.components().peekable();
@@ -228,9 +238,9 @@ pub(super) fn verify_no_symlink_components(file_path: &std::path::Path, overwrit
                 }
             }
             Component::ParentDir => {
-                return Err(
-                    "Path traversal error: target path cannot contain '..' segments".to_string(),
-                );
+                return Err(S3nomiError::filesystem_security(
+                    "Path traversal error: target path cannot contain '..' segments",
+                ));
             }
             Component::Normal(part) => {
                 #[cfg(windows)]
@@ -241,37 +251,37 @@ pub(super) fn verify_no_symlink_components(file_path: &std::path::Path, overwrit
                 match std::fs::symlink_metadata(&cur) {
                     Ok(meta) => {
                         if meta.file_type().is_symlink() {
-                            return Err(format!(
+                            return Err(S3nomiError::filesystem_security(format!(
                                 "Path traversal error: refusing to follow symlink at '{}'",
                                 cur.display()
-                            ));
+                            )));
                         }
                         if is_last {
                             if meta.file_type().is_dir() {
-                                return Err(format!(
+                                return Err(S3nomiError::filesystem_security(format!(
                                     "Target path '{}' is a directory",
                                     file_path.display()
-                                ));
+                                )));
                             }
                             if !overwrite {
-                                return Err(format!(
+                                return Err(S3nomiError::already_exists(format!(
                                     "Refusing to overwrite existing file: {}",
                                     file_path.display()
-                                ));
+                                )));
                             }
                         } else if !meta.file_type().is_dir() {
-                            return Err(format!(
+                            return Err(S3nomiError::filesystem_security(format!(
                                 "Failed to create parent directory '{}': path component is not a directory",
                                 cur.display()
-                            ));
+                            )));
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                     Err(e) => {
-                        return Err(format!(
+                        return Err(S3nomiError::internal(format!(
                             "Failed to inspect path component '{}': {e}",
                             cur.display()
-                        ));
+                        )));
                     }
                 }
             }
@@ -284,7 +294,7 @@ pub(super) fn verify_no_symlink_components(file_path: &std::path::Path, overwrit
 pub(super) fn prepare_and_canonicalize_download_target(
     file_path: &std::path::Path,
     overwrite: bool,
-) -> Result<std::path::PathBuf, String> {
+) -> Result<std::path::PathBuf, S3nomiError> {
     use std::path::{Component, Path, PathBuf};
 
     let normalized = super::local_server::normalize_platform_system_root_path(file_path);
@@ -293,7 +303,9 @@ pub(super) fn prepare_and_canonicalize_download_target(
     let file_name = scan_path
         .file_name()
         .filter(|n| !n.is_empty() && *n != "." && *n != "..")
-        .ok_or_else(|| "Target path must specify a valid file name".to_string())?;
+        .ok_or_else(|| {
+            S3nomiError::filesystem_security("Target path must specify a valid file name")
+        })?;
 
     let parent = scan_path.parent().unwrap_or_else(|| Path::new(""));
     let mut cur = PathBuf::new();
@@ -307,9 +319,9 @@ pub(super) fn prepare_and_canonicalize_download_target(
                 }
             }
             Component::ParentDir => {
-                return Err(
-                    "Path traversal error: target path cannot contain '..' segments".to_string(),
-                );
+                return Err(S3nomiError::filesystem_security(
+                    "Path traversal error: target path cannot contain '..' segments",
+                ));
             }
             Component::Normal(part) => {
                 #[cfg(windows)]
@@ -320,44 +332,49 @@ pub(super) fn prepare_and_canonicalize_download_target(
                 match std::fs::symlink_metadata(&cur) {
                     Ok(meta) => {
                         if meta.file_type().is_symlink() {
-                            return Err(format!(
+                            return Err(S3nomiError::filesystem_security(format!(
                                 "Path traversal error: refusing to follow symlink at '{}'",
                                 cur.display()
-                            ));
+                            )));
                         }
                         if !meta.file_type().is_dir() {
-                            return Err(format!(
+                            return Err(S3nomiError::filesystem_security(format!(
                                 "Failed to create parent directory '{}': path component is not a directory",
                                 cur.display()
-                            ));
+                            )));
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                         if let Err(create_err) = std::fs::create_dir(&cur) {
                             if create_err.kind() != std::io::ErrorKind::AlreadyExists {
-                                return Err(format!(
+                                return Err(S3nomiError::internal(format!(
                                     "Failed to create parent directory: {create_err}"
-                                ));
+                                )));
                             }
                         }
                         let meta = std::fs::symlink_metadata(&cur).map_err(|e| {
-                            format!("Failed to verify parent directory '{}': {e}", cur.display())
+                            S3nomiError::internal(format!(
+                                "Failed to verify parent directory '{}': {e}",
+                                cur.display()
+                            ))
                         })?;
                         if meta.file_type().is_symlink() {
-                            return Err(format!(
+                            return Err(S3nomiError::filesystem_security(format!(
                                 "Path traversal error: refusing to follow symlink at '{}'",
                                 cur.display()
-                            ));
+                            )));
                         }
                         if !meta.file_type().is_dir() {
-                            return Err(format!(
+                            return Err(S3nomiError::filesystem_security(format!(
                                 "Failed to create parent directory '{}': path component is not a directory",
                                 cur.display()
-                            ));
+                            )));
                         }
                     }
                     Err(e) => {
-                        return Err(format!("Failed to create parent directory: {e}"));
+                        return Err(S3nomiError::internal(format!(
+                            "Failed to create parent directory: {e}"
+                        )));
                     }
                 }
             }
@@ -371,10 +388,10 @@ pub(super) fn prepare_and_canonicalize_download_target(
     };
 
     let canonical_parent = std::fs::canonicalize(effective_parent).map_err(|e| {
-        format!(
+        S3nomiError::internal(format!(
             "Failed to canonicalize parent directory '{}': {e}",
             effective_parent.display()
-        )
+        ))
     })?;
 
     let resolved_target = canonical_parent.join(file_name);
@@ -385,7 +402,10 @@ pub(super) fn prepare_and_canonicalize_download_target(
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn trigger_wasm_browser_download(payload_bytes: &[u8], target_path: &str) -> Result<(), String> {
+pub(super) fn trigger_wasm_browser_download(
+    payload_bytes: &[u8],
+    target_path: &str,
+) -> Result<(), S3nomiError> {
     use wasm_bindgen::JsCast;
     use wasm_bindgen::JsValue;
 
@@ -400,19 +420,23 @@ pub(super) fn trigger_wasm_browser_download(payload_bytes: &[u8], target_path: &
         .ok()
         .filter(|d| d.is_object() && !d.is_null() && !d.is_undefined())
         .ok_or_else(|| {
-            "Browser DOM document is unavailable in Worker context; use downloadObjectToPayload and triggerBrowserDownload on the main UI thread".to_string()
+            S3nomiError::internal(
+                "Browser DOM document is unavailable in Worker context; use downloadObjectToPayload and triggerBrowserDownload on the main UI thread",
+            )
         })?;
     let create_el_fn = js_sys::Reflect::get(&doc, &JsValue::from_str("createElement"))
         .ok()
         .and_then(|v| v.dyn_into::<js_sys::Function>().ok())
-        .ok_or_else(|| "document.createElement is unavailable".to_string())?;
+        .ok_or_else(|| S3nomiError::internal("document.createElement is unavailable"))?;
 
     let u8_array = js_sys::Uint8Array::new_with_length(payload_bytes.len() as u32);
     u8_array.copy_from(payload_bytes);
 
     // Invoke optional `@visibleForTesting` Chrome download observer hook when installed
     // (`globalThis.__s3nomiTestDownloadHook(targetPath, chunkIndex, chunkBytes, isComplete, totalBytes, blake3Hex)`).
-    if let Ok(hook_val) = js_sys::Reflect::get(&global, &JsValue::from_str("__s3nomiTestDownloadHook")) {
+    if let Ok(hook_val) =
+        js_sys::Reflect::get(&global, &JsValue::from_str("__s3nomiTestDownloadHook"))
+    {
         if let Ok(hook_fn) = hook_val.dyn_into::<js_sys::Function>() {
             let blake3_hex = blake3::hash(payload_bytes).to_hex().to_string();
             let args = js_sys::Array::new();
@@ -437,33 +461,33 @@ pub(super) fn trigger_wasm_browser_download(payload_bytes: &[u8], target_path: &
     );
 
     let blob_ctor = js_sys::Reflect::get(&global, &JsValue::from_str("Blob"))
-        .map_err(|_| "Browser Blob API is unavailable".to_string())?;
+        .map_err(|_| S3nomiError::internal("Browser Blob API is unavailable"))?;
     let blob_ctor_fn = blob_ctor
         .dyn_ref::<js_sys::Function>()
-        .ok_or_else(|| "Browser Blob constructor is unavailable".to_string())?;
+        .ok_or_else(|| S3nomiError::internal("Browser Blob constructor is unavailable"))?;
 
     let blob_args = js_sys::Array::of2(&parts, &blob_opts);
     let blob = js_sys::Reflect::construct(blob_ctor_fn, &blob_args)
-        .map_err(|_| "Failed to construct download Blob".to_string())?;
+        .map_err(|_| S3nomiError::internal("Failed to construct download Blob"))?;
 
     let url_obj = js_sys::Reflect::get(&global, &JsValue::from_str("URL"))
-        .map_err(|_| "Browser URL API is unavailable".to_string())?;
+        .map_err(|_| S3nomiError::internal("Browser URL API is unavailable"))?;
     let create_obj_url = js_sys::Reflect::get(&url_obj, &JsValue::from_str("createObjectURL"))
         .ok()
         .and_then(|v| v.dyn_into::<js_sys::Function>().ok())
-        .ok_or_else(|| "URL.createObjectURL is unavailable".to_string())?;
+        .ok_or_else(|| S3nomiError::internal("URL.createObjectURL is unavailable"))?;
     let revoke_obj_url = js_sys::Reflect::get(&url_obj, &JsValue::from_str("revokeObjectURL"))
         .ok()
         .and_then(|v| v.dyn_into::<js_sys::Function>().ok());
 
     let object_url = create_obj_url
         .call1(&url_obj, &blob)
-        .map_err(|_| "URL.createObjectURL failed".to_string())?;
+        .map_err(|_| S3nomiError::internal("URL.createObjectURL failed"))?;
 
-    let click_result: Result<(), String> = (|| {
+    let click_result: Result<(), S3nomiError> = (|| {
         let anchor = create_el_fn
             .call1(&doc, &JsValue::from_str("a"))
-            .map_err(|_| "Failed to create download anchor element".to_string())?;
+            .map_err(|_| S3nomiError::internal("Failed to create download anchor element"))?;
         let _ = js_sys::Reflect::set(&anchor, &JsValue::from_str("href"), &object_url);
         let _ = js_sys::Reflect::set(
             &anchor,
@@ -487,11 +511,11 @@ pub(super) fn trigger_wasm_browser_download(payload_bytes: &[u8], target_path: &
         let click_fn = js_sys::Reflect::get(&anchor, &JsValue::from_str("click"))
             .ok()
             .and_then(|v| v.dyn_into::<js_sys::Function>().ok())
-            .ok_or_else(|| "Anchor click method is unavailable".to_string())?;
+            .ok_or_else(|| S3nomiError::internal("Anchor click method is unavailable"))?;
         let click_res = click_fn
             .call0(&anchor)
             .map(|_| ())
-            .map_err(|_| "Anchor click invocation failed".to_string());
+            .map_err(|_| S3nomiError::internal("Anchor click invocation failed"));
         if appended {
             if let Some(ref b) = body {
                 if let Some(remove_fn) = js_sys::Reflect::get(b, &JsValue::from_str("removeChild"))
@@ -530,7 +554,6 @@ pub(super) fn trigger_wasm_browser_download(payload_bytes: &[u8], target_path: &
 
     Ok(())
 }
-
 
 struct MultipartAbortGuard<'a> {
     http_client: &'a S3HttpClient,
@@ -652,11 +675,11 @@ impl StreamingDownloadSession {
 
 impl S3nomiSession {
     #[flutter_rust_bridge::frb(ignore)]
-    pub(super) fn reject_reserved_canary_key(clean_key: &str) -> Result<(), String> {
+    pub(super) fn reject_reserved_canary_key(clean_key: &str) -> Result<(), S3nomiError> {
         if is_vault_canary_key(clean_key) {
-            return Err(format!(
+            return Err(S3nomiError::invalid_object_key(format!(
                 "Object key '{VAULT_CANARY_OBJECT_KEY}' is reserved for S3nomi vault key verification"
-            ));
+            )));
         }
         Ok(())
     }
@@ -665,7 +688,7 @@ impl S3nomiSession {
     pub(super) fn ensure_bucket_vault_verified_for_write(
         &self,
         target_bucket: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), S3nomiError> {
         let clean_bucket = crate::s3_utils::normalize_bucket_name(target_bucket);
         if clean_bucket.is_empty() {
             return Ok(());
@@ -689,9 +712,9 @@ impl S3nomiSession {
     }
 
     /// Zero-happy-path-overhead diagnostic enricher (`29.6`, `29.37`): when an object download fails
-    /// ChaCha20-Poly1305 AEAD verification (`Decryption failure`), probes `.s3nomi-vault-canary.v3`
-    /// (if present in `target_bucket`) so wrong-tenant / case-mismatched `tenant_id` errors are
-    /// reported explicitly instead of surfacing an opaque `Decryption failure on chunk 0: aead::Error`.
+    /// ChaCha20-Poly1305 AEAD verification (`S3nomiErrorCode::AeadDecryptionFailed`), probes
+    /// `.s3nomi-vault-canary.v3` (if present in `target_bucket`) so wrong-tenant / case-mismatched
+    /// `tenant_id` errors are reported explicitly instead of surfacing an opaque AEAD tag failure.
     #[flutter_rust_bridge::frb(ignore)]
     fn diagnose_object_decryption_error(
         &self,
@@ -699,9 +722,12 @@ impl S3nomiSession {
         target_bucket: &str,
         clean_key: &str,
         mut derived_key: [u8; 32],
-        aead_err: String,
-    ) -> String {
-        if aead_err.contains("Decryption failure") && !target_bucket.trim().is_empty() {
+        aead_err: S3nomiError,
+        already_prefixed: bool,
+    ) -> S3nomiError {
+        if aead_err.code == S3nomiErrorCode::AeadDecryptionFailed
+            && !target_bucket.trim().is_empty()
+        {
             let effective_tenant = self.read_inner().config.tenant.trim().to_string();
             if let Ok(Some(canary_bytes)) =
                 http_client.get_object_optional(target_bucket, VAULT_CANARY_OBJECT_KEY, 65_536)
@@ -716,19 +742,21 @@ impl S3nomiSession {
                         )
                     {
                         derived_key.zeroize();
-                        if aead_err.starts_with("Failed to decrypt ") {
-                            return format!("{canary_diag} ({aead_err})");
-                        }
-                        return format!("Failed to decrypt '{clean_key}': {canary_diag} ({aead_err})");
+                        let msg = if already_prefixed {
+                            format!("{canary_diag} ({aead_err})")
+                        } else {
+                            format!("Failed to decrypt '{clean_key}': {canary_diag} ({aead_err})")
+                        };
+                        return S3nomiError::new(canary_diag.code, msg);
                     }
                 }
             }
         }
         derived_key.zeroize();
-        if aead_err.starts_with("Failed to decrypt ") {
+        if already_prefixed {
             aead_err
         } else {
-            format!("Failed to decrypt '{clean_key}': {aead_err}")
+            aead_err.with_prefix(format!("Failed to decrypt '{clean_key}'"))
         }
     }
 
@@ -737,7 +765,7 @@ impl S3nomiSession {
         &self,
         key: String,
         payload: &crate::api::payload::S3nomiPayload,
-    ) -> Result<ObjectMetadata, String> {
+    ) -> Result<ObjectMetadata, S3nomiError> {
         self.upload_payload_in_bucket(key, payload, None)
     }
 
@@ -747,7 +775,7 @@ impl S3nomiSession {
         key: String,
         payload: &crate::api::payload::S3nomiPayload,
         bucket: Option<String>,
-    ) -> Result<ObjectMetadata, String> {
+    ) -> Result<ObjectMetadata, S3nomiError> {
         let is_sync = !self.is_fast_mode();
         self.upload_payload_mode_in_bucket(key, payload, is_sync, bucket)
     }
@@ -758,7 +786,7 @@ impl S3nomiSession {
         key: String,
         payload: &crate::api::payload::S3nomiPayload,
         is_sync: bool,
-    ) -> Result<ObjectMetadata, String> {
+    ) -> Result<ObjectMetadata, S3nomiError> {
         self.upload_payload_mode_in_bucket(key, payload, is_sync, None)
     }
 
@@ -769,7 +797,7 @@ impl S3nomiSession {
         payload: &crate::api::payload::S3nomiPayload,
         is_sync: bool,
         bucket: Option<String>,
-    ) -> Result<ObjectMetadata, String> {
+    ) -> Result<ObjectMetadata, S3nomiError> {
         let clean_key = validate_and_normalize_object_key(&key)?;
         Self::reject_reserved_canary_key(&clean_key)?;
         let encrypted_bytes = if clean_key.ends_with('/') {
@@ -782,10 +810,9 @@ impl S3nomiSession {
             {
                 let inner = self.read_inner();
                 if !inner.has_vault_key_configured() {
-                    return Err(
-                        "Vault passphrase is required for zero-knowledge encryption/decryption"
-                            .to_string(),
-                    );
+                    return Err(S3nomiError::missing_vault_key(
+                        "Vault passphrase is required for zero-knowledge encryption/decryption",
+                    ));
                 }
                 let _ = inner.require_http_client()?;
             }
@@ -800,7 +827,7 @@ impl S3nomiSession {
         &self,
         key: String,
         file_path: String,
-    ) -> Result<ObjectMetadata, String> {
+    ) -> Result<ObjectMetadata, S3nomiError> {
         self.upload_file_from_path_in_bucket(key, file_path, None)
     }
 
@@ -810,7 +837,7 @@ impl S3nomiSession {
         key: String,
         file_path: String,
         bucket: Option<String>,
-    ) -> Result<ObjectMetadata, String> {
+    ) -> Result<ObjectMetadata, S3nomiError> {
         let is_sync = !self.is_fast_mode();
         self.upload_file_from_path_mode_in_bucket(key, file_path, is_sync, bucket)
     }
@@ -821,7 +848,7 @@ impl S3nomiSession {
         key: String,
         file_path: String,
         is_sync: bool,
-    ) -> Result<ObjectMetadata, String> {
+    ) -> Result<ObjectMetadata, S3nomiError> {
         self.upload_file_from_path_mode_in_bucket(key, file_path, is_sync, None)
     }
 
@@ -832,7 +859,7 @@ impl S3nomiSession {
         file_path: String,
         is_sync: bool,
         bucket: Option<String>,
-    ) -> Result<ObjectMetadata, String> {
+    ) -> Result<ObjectMetadata, S3nomiError> {
         let clean_key = validate_and_normalize_object_key(&key)?;
         Self::reject_reserved_canary_key(&clean_key)?;
         if clean_key.ends_with('/') {
@@ -844,10 +871,9 @@ impl S3nomiSession {
         {
             let inner = self.read_inner();
             if !inner.has_vault_key_configured() {
-                return Err(
-                    "Vault passphrase is required for zero-knowledge encryption/decryption"
-                        .to_string(),
-                );
+                return Err(S3nomiError::missing_vault_key(
+                    "Vault passphrase is required for zero-knowledge encryption/decryption",
+                ));
             }
             let _ = inner.require_http_client()?;
         }
@@ -862,11 +888,11 @@ impl S3nomiSession {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            use std::io::Read;
             use crate::api::payload::{
-                StreamEncryptorV3, S3nomiPayload, DEFAULT_STREAM_CHUNK_SHIFT,
+                S3nomiPayload, StreamEncryptorV3, DEFAULT_STREAM_CHUNK_SHIFT,
                 ENVELOPE_OVERHEAD_LEN, MAX_STREAM_UPLOAD_BYTES, STREAM_CHUNK_PLAIN_LEN,
             };
+            use std::io::Read;
 
             let (mut file, file_len) =
                 S3nomiPayload::open_verified_regular_file(&file_path, MAX_STREAM_UPLOAD_BYTES)?;
@@ -878,17 +904,24 @@ impl S3nomiSession {
                 (&mut file)
                     .take((STREAM_CHUNK_PLAIN_LEN as u64) + 1)
                     .read_to_end(&mut raw)
-                    .map_err(|e| format!("Failed to read file {file_path}: {e}"))?;
+                    .map_err(|e| {
+                        S3nomiError::internal(format!("Failed to read file {file_path}: {e}"))
+                    })?;
                 if raw.len() <= STREAM_CHUNK_PLAIN_LEN {
                     let payload = S3nomiPayload::new(raw);
                     let encrypted_bytes = payload.into_envelope_bytes_with_key(*derived_key)?;
-                    return self
-                        .upload_payload_internal(clean_key, encrypted_bytes, is_sync, bucket);
+                    return self.upload_payload_internal(
+                        clean_key,
+                        encrypted_bytes,
+                        is_sync,
+                        bucket,
+                    );
                 }
                 // File grew past 8 MiB concurrently: fall through to streaming multipart after rewind
                 use std::io::{Seek, SeekFrom};
-                file.seek(SeekFrom::Start(0))
-                    .map_err(|e| format!("Failed to seek {file_path}: {e}"))?;
+                file.seek(SeekFrom::Start(0)).map_err(|e| {
+                    S3nomiError::internal(format!("Failed to seek {file_path}: {e}"))
+                })?;
             }
 
             let (http_client, target_bucket) = {
@@ -914,7 +947,7 @@ impl S3nomiSession {
 
             loop {
                 if http_client.is_cancelled() {
-                    return Err("Transfer cancelled".to_string());
+                    return Err(S3nomiError::cancelled());
                 }
                 plain_buf.resize(STREAM_CHUNK_PLAIN_LEN, 0);
                 let mut filled = 0usize;
@@ -927,7 +960,11 @@ impl S3nomiSession {
                         Ok(0) => break,
                         Ok(n) => filled += n,
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(e) => return Err(format!("Failed reading {file_path}: {e}")),
+                        Err(e) => {
+                            return Err(S3nomiError::internal(format!(
+                                "Failed reading {file_path}: {e}"
+                            )))
+                        }
                     }
                 }
                 plain_buf.truncate(filled);
@@ -938,7 +975,11 @@ impl S3nomiSession {
                     match file.read(&mut lookahead) {
                         Ok(n) => break n,
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(e) => return Err(format!("Failed reading {file_path}: {e}")),
+                        Err(e) => {
+                            return Err(S3nomiError::internal(format!(
+                                "Failed reading {file_path}: {e}"
+                            )))
+                        }
                     }
                 };
                 let is_final = if peek_n == 0 {
@@ -950,12 +991,12 @@ impl S3nomiSession {
 
                 let part_number = (encryptor.next_chunk_index() as i32)
                     .checked_add(1)
-                    .ok_or_else(|| "Multipart part number overflow".to_string())?;
+                    .ok_or_else(|| S3nomiError::internal("Multipart part number overflow"))?;
                 if part_number > crate::api::payload::MAX_STREAM_PARTS as i32 {
-                    return Err(format!(
+                    return Err(S3nomiError::object_too_large_for_buffer(format!(
                         "File exceeds maximum S3 Multipart Upload limit of {} parts",
                         crate::api::payload::MAX_STREAM_PARTS
-                    ));
+                    )));
                 }
 
                 let enc_frame = encryptor.encrypt_chunk(&plain_buf, is_final)?;
@@ -990,7 +1031,12 @@ impl S3nomiSession {
             )?;
             abort_guard.defuse();
             drop(abort_guard);
-            Ok(self.record_uploaded_object_metadata(target_bucket, clean_key, total_wire_bytes, res))
+            Ok(self.record_uploaded_object_metadata(
+                target_bucket,
+                clean_key,
+                total_wire_bytes,
+                res,
+            ))
         }
     }
 
@@ -1002,7 +1048,7 @@ impl S3nomiSession {
         total_plaintext_bytes: u64,
         is_sync: bool,
         bucket: Option<String>,
-    ) -> Result<StreamingUploadSession, String> {
+    ) -> Result<StreamingUploadSession, S3nomiError> {
         use crate::api::payload::{
             StreamEncryptorV3, DEFAULT_STREAM_CHUNK_SHIFT, MAX_STREAM_UPLOAD_BYTES,
             STREAM_CHUNK_PLAIN_LEN,
@@ -1011,23 +1057,24 @@ impl S3nomiSession {
         let clean_key = validate_and_normalize_object_key(&key)?;
         Self::reject_reserved_canary_key(&clean_key)?;
         if clean_key.ends_with('/') {
-            return Err("Folder markers should be created with createFolder".to_string());
+            return Err(S3nomiError::invalid_object_key(
+                "Folder markers should be created with createFolder",
+            ));
         }
         if total_plaintext_bytes > MAX_STREAM_UPLOAD_BYTES {
-            return Err(format!(
+            return Err(S3nomiError::object_too_large_for_buffer(format!(
                 "File size ({} MB) exceeds maximum supported streaming upload size ({} MB)",
                 total_plaintext_bytes / (1024 * 1024),
                 MAX_STREAM_UPLOAD_BYTES / (1024 * 1024)
-            ));
+            )));
         }
 
         let (http_client, target_bucket) = {
             let inner = self.read_inner();
             if !inner.has_vault_key_configured() {
-                return Err(
-                    "Vault passphrase is required for zero-knowledge encryption/decryption"
-                        .to_string(),
-                );
+                return Err(S3nomiError::missing_vault_key(
+                    "Vault passphrase is required for zero-knowledge encryption/decryption",
+                ));
             }
             let http_client = inner.require_http_client()?;
             let target_bucket = inner.resolve_target_bucket(bucket);
@@ -1068,13 +1115,15 @@ impl S3nomiSession {
         upload: &StreamingUploadSession,
         mut plaintext_chunk: Vec<u8>,
         is_final: bool,
-    ) -> Result<Option<ObjectMetadata>, String> {
+    ) -> Result<Option<ObjectMetadata>, S3nomiError> {
         use zeroize::Zeroize;
 
         let mut guard = upload.inner.lock().unwrap_or_else(|p| p.into_inner());
         if guard.finished_or_aborted {
             plaintext_chunk.zeroize();
-            return Err("Streaming upload session is already finalized or aborted".to_string());
+            return Err(S3nomiError::internal(
+                "Streaming upload session is already finalized or aborted",
+            ));
         }
         if guard.http_client.is_cancelled() {
             plaintext_chunk.zeroize();
@@ -1086,7 +1135,7 @@ impl S3nomiSession {
                 );
             }
             guard.finished_or_aborted = true;
-            return Err("Transfer cancelled".to_string());
+            return Err(S3nomiError::cancelled());
         }
 
         let part_number = (guard.encryptor.next_chunk_index() as i32) + 1;
@@ -1106,7 +1155,9 @@ impl S3nomiSession {
                 return Err(e);
             }
         };
-        guard.total_wire_bytes = guard.total_wire_bytes.saturating_add(enc_frame.len() as u64);
+        guard.total_wire_bytes = guard
+            .total_wire_bytes
+            .saturating_add(enc_frame.len() as u64);
 
         if guard.upload_id.is_none() {
             if !is_final {
@@ -1193,16 +1244,21 @@ impl S3nomiSession {
     }
 
     /// Explicitly aborts an in-flight `StreamingUploadSession` and removes gateway `.part` files.
-    pub fn abort_streaming_upload(&self, upload: &StreamingUploadSession) -> Result<(), String> {
+    pub fn abort_streaming_upload(
+        &self,
+        upload: &StreamingUploadSession,
+    ) -> Result<(), S3nomiError> {
         let mut guard = upload.inner.lock().unwrap_or_else(|p| p.into_inner());
         if guard.finished_or_aborted {
             return Ok(());
         }
         guard.finished_or_aborted = true;
         if let Some(ref uid) = guard.upload_id {
-            guard
-                .http_client
-                .abort_multipart_upload(&guard.target_bucket, &guard.clean_key, uid)?;
+            guard.http_client.abort_multipart_upload(
+                &guard.target_bucket,
+                &guard.clean_key,
+                uid,
+            )?;
         }
         Ok(())
     }
@@ -1213,7 +1269,7 @@ impl S3nomiSession {
         &self,
         key: String,
         bucket: Option<String>,
-    ) -> Result<StreamingDownloadSession, String> {
+    ) -> Result<StreamingDownloadSession, S3nomiError> {
         use crate::api::payload::{
             EnvelopeHeaderV3, StreamDecryptorV3, V3WireLayout, ENVELOPE_HEADER_LEN,
             STREAM_FRAME_WIRE_LEN,
@@ -1221,48 +1277,48 @@ impl S3nomiSession {
 
         let trimmed_key = normalize_object_key(&key);
         if is_empty_or_slash_only_key(trimmed_key) {
-            return Err("Object key cannot be empty".to_string());
+            return Err(S3nomiError::invalid_object_key(
+                "Object key cannot be empty",
+            ));
         }
         Self::reject_reserved_canary_key(trimmed_key)?;
         if trimmed_key.ends_with('/') {
-            return Err("Cannot download a folder marker as a single file".to_string());
+            return Err(S3nomiError::invalid_object_key(
+                "Cannot download a folder marker as a single file",
+            ));
         }
 
         let (http_client, target_bucket) = {
             let inner = self.read_inner();
             let target_bucket = inner.resolve_target_bucket(bucket);
             if inner.http_client.is_configured() && !inner.has_vault_key_configured() {
-                return Err(
-                    "Vault passphrase is required for zero-knowledge encryption/decryption"
-                        .to_string(),
-                );
+                return Err(S3nomiError::missing_vault_key(
+                    "Vault passphrase is required for zero-knowledge encryption/decryption",
+                ));
             }
             let http_client = inner.require_http_client()?;
             if target_bucket.trim().is_empty() {
-                return Err("Target bucket cannot be empty".to_string());
+                return Err(S3nomiError::invalid_bucket_name(
+                    "Target bucket cannot be empty",
+                ));
             }
             (http_client, target_bucket)
         };
         let derived_key = Zeroizing::new(self.derive_vault_key()?);
 
         let chunk0_max_end = ((ENVELOPE_HEADER_LEN + STREAM_FRAME_WIRE_LEN) as u64) - 1;
-        let first_range = http_client.get_object_range(
-            &target_bucket,
-            trimmed_key,
-            0,
-            chunk0_max_end,
-            None,
-        )?;
+        let first_range =
+            http_client.get_object_range(&target_bucket, trimmed_key, 0, chunk0_max_end, None)?;
         if first_range.bytes.len() < ENVELOPE_HEADER_LEN {
-            return Err(format!(
+            return Err(S3nomiError::internal(format!(
                 "Failed to decrypt '{trimmed_key}': Payload too short for ChaCha20-Poly1305 v3 envelope"
-            ));
+            )));
         }
 
         let header = EnvelopeHeaderV3::decode(&first_range.bytes[..ENVELOPE_HEADER_LEN])
-            .map_err(|e| format!("Failed to decrypt '{trimmed_key}': {e}"))?;
+            .map_err(|e| e.with_prefix(format!("Failed to decrypt '{trimmed_key}'")))?;
         let layout = V3WireLayout::compute(header, first_range.total_object_size)
-            .map_err(|e| format!("Failed to decrypt '{trimmed_key}': {e}"))?;
+            .map_err(|e| e.with_prefix(format!("Failed to decrypt '{trimmed_key}'")))?;
         let (_, expected_end0) = layout.chunk_wire_range(0)?;
 
         // If header configured a larger `chunk_shift` (e.g. 24 = 16 MiB) than our initial 8 MiB probe,
@@ -1285,15 +1341,15 @@ impl S3nomiSession {
             raw_chunk0.truncate(expected_end0 as usize);
         }
         if (raw_chunk0.len() as u64) != expected_end0 {
-            return Err(format!(
+            return Err(S3nomiError::stream_interrupted(format!(
                 "Failed to decrypt '{trimmed_key}': truncated chunk 0 ({} of {expected_end0} bytes)",
                 raw_chunk0.len()
-            ));
+            )));
         }
 
         let mut decryptor =
             StreamDecryptorV3::from_header_bytes(*derived_key, &raw_chunk0[..ENVELOPE_HEADER_LEN])
-                .map_err(|e| format!("Failed to decrypt '{trimmed_key}': {e}"))?;
+                .map_err(|e| e.with_prefix(format!("Failed to decrypt '{trimmed_key}'")))?;
         let is_final = layout.total_chunks == 1;
         let mut frame0 = Zeroizing::new(raw_chunk0[ENVELOPE_HEADER_LEN..].to_vec());
         if let Err(e) = decryptor.decrypt_chunk_in_place(&mut frame0, is_final) {
@@ -1303,6 +1359,7 @@ impl S3nomiSession {
                 trimmed_key,
                 *derived_key,
                 e,
+                false,
             ));
         }
 
@@ -1328,17 +1385,16 @@ impl S3nomiSession {
     pub fn read_next_streaming_download_chunk(
         &self,
         download: &StreamingDownloadSession,
-    ) -> Result<Option<Vec<u8>>, String> {
+    ) -> Result<Option<Vec<u8>>, S3nomiError> {
         let mut guard = download.inner.lock().unwrap_or_else(|p| p.into_inner());
         if guard.http_client.is_cancelled() {
-            return Err("Transfer cancelled".to_string());
+            return Err(S3nomiError::cancelled());
         }
         if guard.yielded_chunks >= guard.layout.total_chunks {
             if !guard.decryptor.is_finished() {
-                return Err(
-                    "Decryption failure: stream ended without authenticated final frame"
-                        .to_string(),
-                );
+                return Err(S3nomiError::aead_decryption_failed(
+                    "Decryption failure: stream ended without authenticated final frame",
+                ));
             }
             return Ok(None);
         }
@@ -1367,12 +1423,12 @@ impl S3nomiSession {
         )?;
         let expected_len = (end_excl - start) as usize;
         if range_res.bytes.len() != expected_len {
-            return Err(format!(
+            return Err(S3nomiError::stream_interrupted(format!(
                 "Failed to decrypt '{}': incomplete Range frame {} ({} of {expected_len} bytes)",
                 guard.clean_key,
                 idx,
                 range_res.bytes.len()
-            ));
+            )));
         }
 
         let is_final = idx + 1 == guard.layout.total_chunks;
@@ -1381,7 +1437,7 @@ impl S3nomiSession {
         guard
             .decryptor
             .decrypt_chunk_in_place(&mut frame, is_final)
-            .map_err(|e| format!("Failed to decrypt '{clean_key_copy}': {e}"))?;
+            .map_err(|e| e.with_prefix(format!("Failed to decrypt '{clean_key_copy}'")))?;
         guard.hasher.update(&frame);
         guard.yielded_chunks = idx + 1;
         Ok(Some(std::mem::take(&mut *frame)))
@@ -1392,7 +1448,7 @@ impl S3nomiSession {
         &self,
         key: String,
         raw_bytes: Vec<u8>,
-    ) -> Result<ObjectMetadata, String> {
+    ) -> Result<ObjectMetadata, S3nomiError> {
         self.upload_object_in_bucket(key, raw_bytes, None)
     }
 
@@ -1402,7 +1458,7 @@ impl S3nomiSession {
         key: String,
         raw_bytes: Vec<u8>,
         bucket: Option<String>,
-    ) -> Result<ObjectMetadata, String> {
+    ) -> Result<ObjectMetadata, S3nomiError> {
         let is_sync = !self.is_fast_mode();
         self.upload_object_mode_in_bucket(key, raw_bytes, is_sync, bucket)
     }
@@ -1413,7 +1469,7 @@ impl S3nomiSession {
         key: String,
         raw_bytes: Vec<u8>,
         is_sync: bool,
-    ) -> Result<ObjectMetadata, String> {
+    ) -> Result<ObjectMetadata, S3nomiError> {
         self.upload_object_mode_in_bucket(key, raw_bytes, is_sync, None)
     }
 
@@ -1424,7 +1480,7 @@ impl S3nomiSession {
         raw_bytes: Vec<u8>,
         is_sync: bool,
         bucket: Option<String>,
-    ) -> Result<ObjectMetadata, String> {
+    ) -> Result<ObjectMetadata, S3nomiError> {
         let payload = crate::api::payload::S3nomiPayload::new(raw_bytes);
         let clean_key = validate_and_normalize_object_key(&key)?;
         Self::reject_reserved_canary_key(&clean_key)?;
@@ -1435,10 +1491,9 @@ impl S3nomiSession {
             {
                 let inner = self.read_inner();
                 if !inner.has_vault_key_configured() {
-                    return Err(
-                        "Vault passphrase is required for zero-knowledge encryption/decryption"
-                            .to_string(),
-                    );
+                    return Err(S3nomiError::missing_vault_key(
+                        "Vault passphrase is required for zero-knowledge encryption/decryption",
+                    ));
                 }
                 let _ = inner.require_http_client()?;
             }
@@ -1453,7 +1508,7 @@ impl S3nomiSession {
         &self,
         key: String,
         raw_bytes: Vec<u8>,
-    ) -> Result<ObjectMetadata, String> {
+    ) -> Result<ObjectMetadata, S3nomiError> {
         self.upload_object_sync_in_bucket(key, raw_bytes, None)
     }
 
@@ -1463,13 +1518,13 @@ impl S3nomiSession {
         key: String,
         raw_bytes: Vec<u8>,
         bucket: Option<String>,
-    ) -> Result<ObjectMetadata, String> {
+    ) -> Result<ObjectMetadata, S3nomiError> {
         self.upload_object_mode_in_bucket(key, raw_bytes, true, bucket)
     }
 
     /// Convenience wrapper (not exposed over FFI) running fetch + apply back to back.
     #[flutter_rust_bridge::frb(ignore)]
-    pub fn update_pending_datamaps(&self) -> Result<usize, String> {
+    pub fn update_pending_datamaps(&self) -> Result<usize, S3nomiError> {
         self.update_pending_datamaps_in_bucket(None)
     }
 
@@ -1477,7 +1532,7 @@ impl S3nomiSession {
     pub fn update_pending_datamaps_in_bucket(
         &self,
         bucket: Option<String>,
-    ) -> Result<usize, String> {
+    ) -> Result<usize, S3nomiError> {
         let target_bucket = {
             let inner = self.read_inner();
             inner.resolve_target_bucket(bucket)
@@ -1497,10 +1552,7 @@ impl S3nomiSession {
     }
 
     #[flutter_rust_bridge::frb(name = "fetch_pending_datamaps")]
-    pub fn fetch_pending_datamaps_in_bucket(
-        &self,
-        bucket: Option<String>,
-    ) -> Vec<ObjectMetadata> {
+    pub fn fetch_pending_datamaps_in_bucket(&self, bucket: Option<String>) -> Vec<ObjectMetadata> {
         self.collect_datamap_updates(bucket)
     }
 
@@ -1524,8 +1576,7 @@ impl S3nomiSession {
                 .map(|objs| {
                     objs.iter()
                         .filter(|o| {
-                            !is_vault_canary_key(&o.key)
-                                && !Self::is_committed_datamap(&o.data_map)
+                            !is_vault_canary_key(&o.key) && !Self::is_committed_datamap(&o.data_map)
                         })
                         .cloned()
                         .collect()
@@ -1584,8 +1635,7 @@ impl S3nomiSession {
                         if (entry.is_latest == Some(true) || was_overwritten) && !size_matches {
                             continue;
                         }
-                        if old_dm
-                            .is_some_and(|prev| prev == &normalized || prev == &entry.datamap)
+                        if old_dm.is_some_and(|prev| prev == &normalized || prev == &entry.datamap)
                         {
                             continue;
                         }
@@ -1712,10 +1762,7 @@ impl S3nomiSession {
                         }
                     }
                     Err(e) => {
-                        if !e.contains("404")
-                            && !e.contains("NoSuchKey")
-                            && !e.contains("Not Found")
-                        {
+                        if e.code != S3nomiErrorCode::NotFound {
                             break;
                         }
                     }
@@ -1786,10 +1833,7 @@ impl S3nomiSession {
                                 }
                             }
                             Err(e) => {
-                                if !e.contains("404")
-                                    && !e.contains("NoSuchKey")
-                                    && !e.contains("Not Found")
-                                {
+                                if e.code != S3nomiErrorCode::NotFound {
                                     abort_ref.store(true, Ordering::Relaxed);
                                     break;
                                 }
@@ -1800,7 +1844,9 @@ impl S3nomiSession {
             });
 
             (
-                updates_mutex.into_inner().unwrap_or_else(|e| e.into_inner()),
+                updates_mutex
+                    .into_inner()
+                    .unwrap_or_else(|e| e.into_inner()),
                 uncommitted_mutex
                     .into_inner()
                     .unwrap_or_else(|e| e.into_inner()),
@@ -1970,7 +2016,7 @@ impl S3nomiSession {
         encrypted_bytes: bytes::Bytes,
         is_sync: bool,
         bucket: Option<String>,
-    ) -> Result<ObjectMetadata, String> {
+    ) -> Result<ObjectMetadata, S3nomiError> {
         use crate::api::payload::{
             EnvelopeHeaderV3, V3WireLayout, ENVELOPE_HEADER_LEN, STREAM_FRAME_WIRE_LEN,
         };
@@ -2000,7 +2046,7 @@ impl S3nomiSession {
             let mut parts = Vec::with_capacity(layout.total_chunks as usize);
             for chunk_idx in 0..layout.total_chunks {
                 if http_client.is_cancelled() {
-                    return Err("Transfer cancelled".to_string());
+                    return Err(S3nomiError::cancelled());
                 }
                 let (start, end) = layout.chunk_wire_range(chunk_idx)?;
                 let part_number = (chunk_idx as i32) + 1;
@@ -2032,7 +2078,6 @@ impl S3nomiSession {
         Ok(self.record_uploaded_object_metadata(target_bucket, clean_key, payload_len, res))
     }
 
-
     /// Saves an object to `target_path`, streaming and authenticating 8 MiB v3 frames directly
     /// into a sibling `.part` file (`O_NOFOLLOW`, `0600`), calling `sync_all()`, and committing
     /// atomically on the same filesystem (`hard_link` + `remove_file` when `overwrite == false`,
@@ -2043,7 +2088,7 @@ impl S3nomiSession {
         key: String,
         target_path: String,
         overwrite: bool,
-    ) -> Result<String, String> {
+    ) -> Result<String, S3nomiError> {
         self.download_object_to_path_in_bucket(key, target_path, overwrite, None)
     }
 
@@ -2052,7 +2097,7 @@ impl S3nomiSession {
     fn create_sibling_part_file(
         parent_dir: &std::path::Path,
         display_target: &std::path::Path,
-    ) -> Result<(std::path::PathBuf, std::fs::File), String> {
+    ) -> Result<(std::path::PathBuf, std::fs::File), S3nomiError> {
         let mut rand_bytes = [0u8; 8];
         let _ = getrandom::getrandom(&mut rand_bytes);
         let rand_suffix = u64::from_le_bytes(rand_bytes);
@@ -2080,24 +2125,27 @@ impl S3nomiSession {
             use std::os::windows::fs::OpenOptionsExt;
             opts.custom_flags(0x0020_0000);
         }
-        let temp_file = opts
-            .open(&temp_path)
-            .map_err(|e| format!("Failed to write to {}: {e}", display_target.display()))?;
+        let temp_file = opts.open(&temp_path).map_err(|e| {
+            S3nomiError::internal(format!(
+                "Failed to write to {}: {e}",
+                display_target.display()
+            ))
+        })?;
 
         let fd_meta = temp_file.metadata().map_err(|e| {
             let _ = std::fs::remove_file(&temp_path);
-            format!(
+            S3nomiError::internal(format!(
                 "Failed to inspect temp file for {}: {e}",
                 display_target.display()
-            )
+            ))
         })?;
         if fd_meta.file_type().is_symlink() || !fd_meta.file_type().is_file() {
             drop(temp_file);
             let _ = std::fs::remove_file(&temp_path);
-            return Err(format!(
+            return Err(S3nomiError::filesystem_security(format!(
                 "Path traversal error: temporary file for '{}' is not a regular file",
                 display_target.display()
-            ));
+            )));
         }
         Ok((temp_path, temp_file))
     }
@@ -2141,7 +2189,7 @@ impl S3nomiSession {
         resolved_target: &std::path::Path,
         original_file_path: &std::path::Path,
         remove_part_on_already_exists: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), S3nomiError> {
         use std::io::{Read, Write};
 
         let mut opts = std::fs::OpenOptions::new();
@@ -2163,66 +2211,72 @@ impl S3nomiSession {
                 if remove_part_on_already_exists {
                     let _ = std::fs::remove_file(temp_path);
                 }
-                return Err(format!(
+                return Err(S3nomiError::already_exists(format!(
                     "Refusing to overwrite existing file: {}",
                     original_file_path.display()
-                ));
+                )));
             }
             #[cfg(unix)]
             Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
                 let _ = std::fs::remove_file(temp_path);
-                return Err(format!(
+                return Err(S3nomiError::filesystem_security(format!(
                     "Path traversal error: refusing to follow symlink at '{}': {e}",
                     original_file_path.display()
-                ));
+                )));
             }
             Err(e) => {
                 let _ = std::fs::remove_file(temp_path);
-                return Err(format!(
+                return Err(S3nomiError::internal(format!(
                     "Failed to write to {}: {e}",
                     original_file_path.display()
-                ));
+                )));
             }
         };
 
-        let copy_res: Result<(), String> = (|| {
+        let copy_res: Result<(), S3nomiError> = (|| {
             let fd_meta = dest_file.metadata().map_err(|e| {
-                format!(
+                S3nomiError::internal(format!(
                     "Failed to inspect created target {}: {e}",
                     original_file_path.display()
-                )
+                ))
             })?;
             if fd_meta.file_type().is_symlink() || !fd_meta.file_type().is_file() {
-                return Err(format!(
+                return Err(S3nomiError::filesystem_security(format!(
                     "Path traversal error: target '{}' is not a regular file",
                     original_file_path.display()
-                ));
+                )));
             }
             let mut src_file = std::fs::File::open(temp_path).map_err(|e| {
-                format!(
+                S3nomiError::internal(format!(
                     "Failed to reopen staged download for {}: {e}",
                     original_file_path.display()
-                )
+                ))
             })?;
             let mut buf = vec![0u8; 64 * 1024];
-            let copy_inner: Result<(), String> = (|| {
+            let copy_inner: Result<(), S3nomiError> = (|| {
                 loop {
                     let n = src_file.read(&mut buf).map_err(|e| {
-                        format!(
+                        S3nomiError::internal(format!(
                             "Failed to read staged download for {}: {e}",
                             original_file_path.display()
-                        )
+                        ))
                     })?;
                     if n == 0 {
                         break;
                     }
                     dest_file.write_all(&buf[..n]).map_err(|e| {
-                        format!("Failed to write to {}: {e}", original_file_path.display())
+                        S3nomiError::internal(format!(
+                            "Failed to write to {}: {e}",
+                            original_file_path.display()
+                        ))
                     })?;
                 }
-                dest_file
-                    .sync_all()
-                    .map_err(|e| format!("Failed to sync {}: {e}", original_file_path.display()))
+                dest_file.sync_all().map_err(|e| {
+                    S3nomiError::internal(format!(
+                        "Failed to sync {}: {e}",
+                        original_file_path.display()
+                    ))
+                })
             })();
             buf.zeroize();
             copy_inner
@@ -2247,7 +2301,7 @@ impl S3nomiSession {
         resolved_target: &std::path::Path,
         original_file_path: &std::path::Path,
         remove_part_on_already_exists: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), S3nomiError> {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
             use std::os::unix::ffi::OsStrExt;
@@ -2276,17 +2330,17 @@ impl S3nomiSession {
                     if remove_part_on_already_exists {
                         let _ = std::fs::remove_file(temp_path);
                     }
-                    return Err(format!(
+                    return Err(S3nomiError::already_exists(format!(
                         "Refusing to overwrite existing file: {}",
                         original_file_path.display()
-                    ));
+                    )));
                 }
                 if err.raw_os_error() == Some(libc::ELOOP) {
                     let _ = std::fs::remove_file(temp_path);
-                    return Err(format!(
+                    return Err(S3nomiError::filesystem_security(format!(
                         "Path traversal error: refusing to follow symlink at '{}': {err}",
                         original_file_path.display()
-                    ));
+                    )));
                 }
             }
         }
@@ -2311,17 +2365,17 @@ impl S3nomiSession {
                     if remove_part_on_already_exists {
                         let _ = std::fs::remove_file(temp_path);
                     }
-                    return Err(format!(
+                    return Err(S3nomiError::already_exists(format!(
                         "Refusing to overwrite existing file: {}",
                         original_file_path.display()
-                    ));
+                    )));
                 }
                 if err.raw_os_error() == Some(libc::ELOOP) {
                     let _ = std::fs::remove_file(temp_path);
-                    return Err(format!(
+                    return Err(S3nomiError::filesystem_security(format!(
                         "Path traversal error: refusing to follow symlink at '{}': {err}",
                         original_file_path.display()
-                    ));
+                    )));
                 }
             }
         }
@@ -2347,13 +2401,11 @@ impl S3nomiSession {
         original_file_path: &std::path::Path,
         overwrite: bool,
         remove_part_on_already_exists: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), S3nomiError> {
         if let Err(e) = verify_no_symlink_components(resolved_target, overwrite)
             .and_then(|()| verify_no_symlink_components(original_file_path, overwrite))
         {
-            if remove_part_on_already_exists
-                || !e.starts_with("Refusing to overwrite existing file:")
-            {
+            if remove_part_on_already_exists || e.code != S3nomiErrorCode::AlreadyExists {
                 let _ = std::fs::remove_file(temp_path);
             }
             return Err(e);
@@ -2363,19 +2415,19 @@ impl S3nomiSession {
             match std::fs::symlink_metadata(resolved_target) {
                 Ok(meta) if meta.file_type().is_symlink() => {
                     let _ = std::fs::remove_file(temp_path);
-                    return Err(format!(
+                    return Err(S3nomiError::filesystem_security(format!(
                         "Path traversal error: refusing to follow symlink at '{}'",
                         original_file_path.display()
-                    ));
+                    )));
                 }
                 Ok(_) => {
                     if remove_part_on_already_exists {
                         let _ = std::fs::remove_file(temp_path);
                     }
-                    return Err(format!(
+                    return Err(S3nomiError::already_exists(format!(
                         "Refusing to overwrite existing file: {}",
                         original_file_path.display()
-                    ));
+                    )));
                 }
                 Err(_) => {}
             }
@@ -2389,18 +2441,18 @@ impl S3nomiSession {
                     if remove_part_on_already_exists {
                         let _ = std::fs::remove_file(temp_path);
                     }
-                    return Err(format!(
+                    return Err(S3nomiError::already_exists(format!(
                         "Refusing to overwrite existing file: {}",
                         original_file_path.display()
-                    ));
+                    )));
                 }
                 #[cfg(unix)]
                 Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
                     let _ = std::fs::remove_file(temp_path);
-                    return Err(format!(
+                    return Err(S3nomiError::filesystem_security(format!(
                         "Path traversal error: refusing to follow symlink at '{}': {e}",
                         original_file_path.display()
-                    ));
+                    )));
                 }
                 Err(ref e) if Self::is_hard_link_unsupported_error(e) => {
                     return Self::commit_part_file_without_hard_link(
@@ -2412,10 +2464,10 @@ impl S3nomiSession {
                 }
                 Err(e) => {
                     let _ = std::fs::remove_file(temp_path);
-                    return Err(format!(
+                    return Err(S3nomiError::internal(format!(
                         "Failed to write to {}: {e}",
                         original_file_path.display()
-                    ));
+                    )));
                 }
             }
         }
@@ -2423,17 +2475,17 @@ impl S3nomiSession {
         if let Ok(target_meta) = std::fs::symlink_metadata(resolved_target) {
             if target_meta.file_type().is_symlink() {
                 let _ = std::fs::remove_file(temp_path);
-                return Err(format!(
+                return Err(S3nomiError::filesystem_security(format!(
                     "Path traversal error: refusing to follow symlink at '{}'",
                     original_file_path.display()
-                ));
+                )));
             }
             if target_meta.file_type().is_dir() {
                 let _ = std::fs::remove_file(temp_path);
-                return Err(format!(
+                return Err(S3nomiError::filesystem_security(format!(
                     "Target path '{}' is a directory",
                     original_file_path.display()
-                ));
+                )));
             }
             #[cfg(unix)]
             if target_meta.file_type().is_file() {
@@ -2443,10 +2495,10 @@ impl S3nomiSession {
 
         if let Err(e) = std::fs::rename(temp_path, resolved_target) {
             let _ = std::fs::remove_file(temp_path);
-            return Err(format!(
+            return Err(S3nomiError::internal(format!(
                 "Failed to write to {}: {e}",
                 original_file_path.display()
-            ));
+            )));
         }
         Ok(())
     }
@@ -2458,38 +2510,49 @@ impl S3nomiSession {
         target_path: String,
         overwrite: bool,
         bucket: Option<String>,
-    ) -> Result<String, String> {
+    ) -> Result<String, S3nomiError> {
         let trimmed_key = normalize_object_key(&key);
         if is_empty_or_slash_only_key(trimmed_key) {
-            return Err("Object key cannot be empty".to_string());
+            return Err(S3nomiError::invalid_object_key(
+                "Object key cannot be empty",
+            ));
         }
         Self::reject_reserved_canary_key(trimmed_key)?;
         if trimmed_key.ends_with('/') {
-            return Err("Cannot download a folder marker as a single file".to_string());
+            return Err(S3nomiError::invalid_object_key(
+                "Cannot download a folder marker as a single file",
+            ));
         }
 
         if target_path.trim().is_empty() {
-            return Err("Target path cannot be empty".to_string());
+            return Err(S3nomiError::filesystem_security(
+                "Target path cannot be empty",
+            ));
         }
         let trimmed_target = target_path.as_str();
         if trimmed_target.split(['/', '\\']).any(|seg| seg == "..") {
-            return Err("Path traversal error: target path cannot contain '..' segments".to_string());
+            return Err(S3nomiError::filesystem_security(
+                "Path traversal error: target path cannot contain '..' segments",
+            ));
         }
         if trimmed_target.contains('\0') {
-            return Err("Path traversal error: target path cannot contain null bytes".to_string());
+            return Err(S3nomiError::filesystem_security(
+                "Path traversal error: target path cannot contain null bytes",
+            ));
         }
         if trimmed_target.ends_with(['/', '\\']) {
-            return Err("Target path cannot be a directory".to_string());
+            return Err(S3nomiError::filesystem_security(
+                "Target path cannot be a directory",
+            ));
         }
 
         let (http_client, target_bucket, expected_size) = {
             let inner = self.read_inner();
             let target_bucket = inner.resolve_target_bucket(bucket);
             if inner.http_client.is_configured() && !inner.has_vault_key_configured() {
-                return Err(
-                    "Vault passphrase is required for zero-knowledge encryption/decryption"
-                        .to_string(),
-                );
+                return Err(S3nomiError::missing_vault_key(
+                    "Vault passphrase is required for zero-knowledge encryption/decryption",
+                ));
             }
             let bucket_objs = inner.objects_in_bucket(&target_bucket);
             let obj_meta = bucket_objs.and_then(|objs| objs.iter().find(|o| o.key == trimmed_key));
@@ -2498,12 +2561,14 @@ impl S3nomiSession {
                     let _ = inner.require_http_client()?;
                 }
                 if obj_meta.is_none() {
-                    return Err(format!(
+                    return Err(S3nomiError::not_found(format!(
                         "Object '{trimmed_key}' not found in bucket '{target_bucket}'"
-                    ));
+                    )));
                 }
             } else if target_bucket.trim().is_empty() {
-                return Err("Target bucket cannot be empty".to_string());
+                return Err(S3nomiError::invalid_bucket_name(
+                    "Target bucket cannot be empty",
+                ));
             }
             let expected_size = obj_meta
                 .map(|o| o.size_bytes.max(o.file_length))
@@ -2515,8 +2580,10 @@ impl S3nomiSession {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (http_client, expected_size);
-            let payload = self
-                .download_object_to_payload_in_bucket(trimmed_key.to_string(), Some(target_bucket))?;
+            let payload = self.download_object_to_payload_in_bucket(
+                trimmed_key.to_string(),
+                Some(target_bucket),
+            )?;
             return Self::write_downloaded_payload_to_path(
                 payload.get_data(),
                 trimmed_target,
@@ -2532,31 +2599,31 @@ impl S3nomiSession {
             if !overwrite {
                 match std::fs::symlink_metadata(&resolved_target) {
                     Ok(meta) if meta.file_type().is_symlink() => {
-                        return Err(format!(
+                        return Err(S3nomiError::filesystem_security(format!(
                             "Path traversal error: refusing to follow symlink at '{}'",
                             file_path.display()
-                        ));
+                        )));
                     }
                     Ok(_) => {
-                        return Err(format!(
+                        return Err(S3nomiError::already_exists(format!(
                             "Refusing to overwrite existing file: {}",
                             file_path.display()
-                        ));
+                        )));
                     }
                     Err(_) => {}
                 }
             } else if let Ok(existing_meta) = std::fs::symlink_metadata(&resolved_target) {
                 if existing_meta.file_type().is_symlink() {
-                    return Err(format!(
+                    return Err(S3nomiError::filesystem_security(format!(
                         "Path traversal error: refusing to follow symlink at '{}'",
                         file_path.display()
-                    ));
+                    )));
                 }
                 if existing_meta.file_type().is_dir() {
-                    return Err(format!(
+                    return Err(S3nomiError::filesystem_security(format!(
                         "Target path '{}' is a directory",
                         file_path.display()
-                    ));
+                    )));
                 }
             }
 
@@ -2565,8 +2632,7 @@ impl S3nomiSession {
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or_else(|| std::path::Path::new("."));
-            let (temp_path, mut temp_file) =
-                Self::create_sibling_part_file(parent_dir, file_path)?;
+            let (temp_path, mut temp_file) = Self::create_sibling_part_file(parent_dir, file_path)?;
 
             let stream_res = http_client
                 .stream_v3_object_to_file(
@@ -2577,9 +2643,12 @@ impl S3nomiSession {
                     &mut temp_file,
                 )
                 .and_then(|_| {
-                    temp_file
-                        .sync_all()
-                        .map_err(|e| format!("Failed to sync {}: {e}", file_path.display()))
+                    temp_file.sync_all().map_err(|e| {
+                        S3nomiError::internal(format!(
+                            "Failed to sync {}: {e}",
+                            file_path.display()
+                        ))
+                    })
                 });
             drop(temp_file);
             if let Err(e) = stream_res {
@@ -2590,6 +2659,7 @@ impl S3nomiSession {
                     trimmed_key,
                     *derived_key,
                     e,
+                    true,
                 ));
             }
 
@@ -2609,7 +2679,7 @@ impl S3nomiSession {
         payload_bytes: &[u8],
         trimmed_target: &str,
         overwrite: bool,
-    ) -> Result<String, String> {
+    ) -> Result<String, S3nomiError> {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = overwrite;
@@ -2626,31 +2696,31 @@ impl S3nomiSession {
             if !overwrite {
                 match std::fs::symlink_metadata(&resolved_target) {
                     Ok(meta) if meta.file_type().is_symlink() => {
-                        return Err(format!(
+                        return Err(S3nomiError::filesystem_security(format!(
                             "Path traversal error: refusing to follow symlink at '{}'",
                             file_path.display()
-                        ));
+                        )));
                     }
                     Ok(_) => {
-                        return Err(format!(
+                        return Err(S3nomiError::already_exists(format!(
                             "Refusing to overwrite existing file: {}",
                             file_path.display()
-                        ));
+                        )));
                     }
                     Err(_) => {}
                 }
             } else if let Ok(existing_meta) = std::fs::symlink_metadata(&resolved_target) {
                 if existing_meta.file_type().is_symlink() {
-                    return Err(format!(
+                    return Err(S3nomiError::filesystem_security(format!(
                         "Path traversal error: refusing to follow symlink at '{}'",
                         file_path.display()
-                    ));
+                    )));
                 }
                 if existing_meta.file_type().is_dir() {
-                    return Err(format!(
+                    return Err(S3nomiError::filesystem_security(format!(
                         "Target path '{}' is a directory",
                         file_path.display()
-                    ));
+                    )));
                 }
             }
 
@@ -2658,13 +2728,17 @@ impl S3nomiSession {
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or_else(|| std::path::Path::new("."));
-            let (temp_path, mut temp_file) =
-                Self::create_sibling_part_file(parent_dir, file_path)?;
+            let (temp_path, mut temp_file) = Self::create_sibling_part_file(parent_dir, file_path)?;
 
             let write_res = temp_file
                 .write_all(payload_bytes)
                 .and_then(|()| temp_file.sync_all())
-                .map_err(|e| format!("Failed to write to {}: {e}", file_path.display()));
+                .map_err(|e| {
+                    S3nomiError::internal(format!(
+                        "Failed to write to {}: {e}",
+                        file_path.display()
+                    ))
+                });
             drop(temp_file);
             if let Err(e) = write_res {
                 let _ = std::fs::remove_file(&temp_path);
@@ -2683,7 +2757,10 @@ impl S3nomiSession {
     }
 
     #[flutter_rust_bridge::frb(ignore, name = "_rust_download_object_to_payload")]
-    pub fn download_object_to_payload(&self, key: String) -> Result<crate::api::payload::S3nomiPayload, String> {
+    pub fn download_object_to_payload(
+        &self,
+        key: String,
+    ) -> Result<crate::api::payload::S3nomiPayload, S3nomiError> {
         self.download_object_to_payload_in_bucket(key, None)
     }
 
@@ -2692,19 +2769,22 @@ impl S3nomiSession {
         &self,
         key: String,
         bucket: Option<String>,
-    ) -> Result<crate::api::payload::S3nomiPayload, String> {
+    ) -> Result<crate::api::payload::S3nomiPayload, S3nomiError> {
         use crate::api::payload::{
-            ENVELOPE_HEADER_LEN, ENVELOPE_TAG_LEN, MAX_PAYLOAD_BUFFER_BYTES,
-            STREAM_CHUNK_PLAIN_LEN,
+            ENVELOPE_HEADER_LEN, ENVELOPE_TAG_LEN, MAX_PAYLOAD_BUFFER_BYTES, STREAM_CHUNK_PLAIN_LEN,
         };
 
         let trimmed_key = normalize_object_key(&key);
         if is_empty_or_slash_only_key(trimmed_key) {
-            return Err("Object key cannot be empty".to_string());
+            return Err(S3nomiError::invalid_object_key(
+                "Object key cannot be empty",
+            ));
         }
         Self::reject_reserved_canary_key(trimmed_key)?;
         if trimmed_key.ends_with('/') {
-            return Err("Cannot download a folder marker as a single file".to_string());
+            return Err(S3nomiError::invalid_object_key(
+                "Cannot download a folder marker as a single file",
+            ));
         }
 
         let max_in_memory_wire_bytes = (ENVELOPE_HEADER_LEN
@@ -2716,10 +2796,9 @@ impl S3nomiSession {
             let inner = self.read_inner();
             let target_bucket = inner.resolve_target_bucket(bucket);
             if inner.http_client.is_configured() && !inner.has_vault_key_configured() {
-                return Err(
-                    "Vault passphrase is required for zero-knowledge encryption/decryption"
-                        .to_string(),
-                );
+                return Err(S3nomiError::missing_vault_key(
+                    "Vault passphrase is required for zero-knowledge encryption/decryption",
+                ));
             }
             let bucket_objs = inner.objects_in_bucket(&target_bucket);
             let obj_meta = bucket_objs.and_then(|objs| objs.iter().find(|o| o.key == trimmed_key));
@@ -2728,9 +2807,9 @@ impl S3nomiSession {
                     let _ = inner.require_http_client()?;
                 }
                 if obj_meta.is_none() {
-                    return Err(format!(
+                    return Err(S3nomiError::not_found(format!(
                         "Object '{trimmed_key}' not found in bucket '{target_bucket}'"
-                    ));
+                    )));
                 }
             }
             let expected_size = obj_meta
@@ -2738,26 +2817,28 @@ impl S3nomiSession {
                 .unwrap_or(0);
             let http_client = inner.require_http_client()?;
             if target_bucket.trim().is_empty() {
-                return Err("Target bucket cannot be empty".to_string());
+                return Err(S3nomiError::invalid_bucket_name(
+                    "Target bucket cannot be empty",
+                ));
             }
             (http_client, target_bucket, expected_size)
         };
         if expected_size > max_in_memory_wire_bytes {
-            return Err(format!(
+            return Err(S3nomiError::object_too_large_for_buffer(format!(
                 "Object too large to buffer in memory ({expected_size} bytes, limit {} MB); use streaming download instead",
                 MAX_PAYLOAD_BUFFER_BYTES / (1024 * 1024)
-            ));
+            )));
         }
 
         let derived_key = Zeroizing::new(self.derive_vault_key()?);
         let enc_bytes =
             http_client.get_object_with_size_hint(&target_bucket, trimmed_key, expected_size)?;
         if enc_bytes.len() as u64 > max_in_memory_wire_bytes {
-            return Err(format!(
+            return Err(S3nomiError::object_too_large_for_buffer(format!(
                 "Object too large to buffer in memory ({} bytes, limit {} MB); use streaming download instead",
                 enc_bytes.len(),
                 MAX_PAYLOAD_BUFFER_BYTES / (1024 * 1024)
-            ));
+            )));
         }
 
         let mut payload = crate::api::payload::S3nomiPayload::new(enc_bytes);
@@ -2768,6 +2849,7 @@ impl S3nomiSession {
                 trimmed_key,
                 *derived_key,
                 e,
+                false,
             ));
         }
         Ok(payload)
@@ -2780,7 +2862,7 @@ impl S3nomiSession {
         &self,
         key: String,
         bucket: Option<String>,
-    ) -> Result<crate::api::payload::S3nomiPayload, String> {
+    ) -> Result<crate::api::payload::S3nomiPayload, S3nomiError> {
         use crate::api::payload::{ENVELOPE_HEADER_LEN, STREAM_FRAME_WIRE_LEN};
 
         let trimmed_key = normalize_object_key(&key);
@@ -2789,19 +2871,16 @@ impl S3nomiSession {
             let target_bucket = inner.resolve_target_bucket(bucket);
             let http_client = inner.require_http_client()?;
             if target_bucket.trim().is_empty() {
-                return Err("Target bucket cannot be empty".to_string());
+                return Err(S3nomiError::invalid_bucket_name(
+                    "Target bucket cannot be empty",
+                ));
             }
             (http_client, target_bucket)
         };
         let derived_key = Zeroizing::new(self.derive_vault_key()?);
         let end_inclusive = ((ENVELOPE_HEADER_LEN + STREAM_FRAME_WIRE_LEN) as u64) - 1;
-        let range_res = http_client.get_object_range(
-            &target_bucket,
-            trimmed_key,
-            0,
-            end_inclusive,
-            None,
-        )?;
+        let range_res =
+            http_client.get_object_range(&target_bucket, trimmed_key, 0, end_inclusive, None)?;
         crate::api::payload::S3nomiPayload::decrypt_first_chunk_preview(
             &range_res.bytes,
             range_res.total_object_size,
@@ -2814,12 +2893,13 @@ impl S3nomiSession {
                 trimmed_key,
                 *derived_key,
                 e,
+                false,
             )
         })
     }
 
     #[flutter_rust_bridge::frb(ignore, name = "_rust_download_object_to_downloads_folder")]
-    pub fn download_object_to_downloads_folder(&self, key: String) -> Result<String, String> {
+    pub fn download_object_to_downloads_folder(&self, key: String) -> Result<String, S3nomiError> {
         self.download_object_to_downloads_folder_in_bucket(key, None)
     }
 
@@ -2828,14 +2908,18 @@ impl S3nomiSession {
         &self,
         key: String,
         bucket: Option<String>,
-    ) -> Result<String, String> {
+    ) -> Result<String, S3nomiError> {
         let trimmed_key = normalize_object_key(&key);
         if is_empty_or_slash_only_key(trimmed_key) {
-            return Err("Object key cannot be empty".to_string());
+            return Err(S3nomiError::invalid_object_key(
+                "Object key cannot be empty",
+            ));
         }
         Self::reject_reserved_canary_key(trimmed_key)?;
         if trimmed_key.ends_with('/') {
-            return Err("Cannot download a folder marker as a single file".to_string());
+            return Err(S3nomiError::invalid_object_key(
+                "Cannot download a folder marker as a single file",
+            ));
         }
         let dl_dir = self.get_downloads_dir();
         let sanitized = sanitize_download_filename(trimmed_key);
@@ -2843,7 +2927,8 @@ impl S3nomiSession {
 
         #[cfg(target_arch = "wasm32")]
         {
-            let payload = self.download_object_to_payload_in_bucket(trimmed_key.to_string(), bucket)?;
+            let payload =
+                self.download_object_to_payload_in_bucket(trimmed_key.to_string(), bucket)?;
             let candidate = dir.join(&sanitized);
             return Self::write_downloaded_payload_to_path(
                 payload.get_data(),
@@ -2855,16 +2940,18 @@ impl S3nomiSession {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let base = std::path::Path::new(&sanitized);
-            let stem = base.file_stem().and_then(|s| s.to_str()).unwrap_or(&sanitized);
+            let stem = base
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&sanitized);
             let ext = base.extension().and_then(|e| e.to_str());
             let (http_client, target_bucket, expected_size) = {
                 let inner = self.read_inner();
                 let target_bucket = inner.resolve_target_bucket(bucket);
                 if inner.http_client.is_configured() && !inner.has_vault_key_configured() {
-                    return Err(
-                        "Vault passphrase is required for zero-knowledge encryption/decryption"
-                            .to_string(),
-                    );
+                    return Err(S3nomiError::missing_vault_key(
+                        "Vault passphrase is required for zero-knowledge encryption/decryption",
+                    ));
                 }
                 let bucket_objs = inner.objects_in_bucket(&target_bucket);
                 let obj_meta =
@@ -2874,9 +2961,9 @@ impl S3nomiSession {
                         let _ = inner.require_http_client()?;
                     }
                     if obj_meta.is_none() {
-                        return Err(format!(
+                        return Err(S3nomiError::not_found(format!(
                             "Object '{trimmed_key}' not found in bucket '{target_bucket}'"
-                        ));
+                        )));
                     }
                 }
                 let expected_size = obj_meta
@@ -2884,7 +2971,9 @@ impl S3nomiSession {
                     .unwrap_or(0);
                 let http_client = inner.require_http_client()?;
                 if target_bucket.trim().is_empty() {
-                    return Err("Target bucket cannot be empty".to_string());
+                    return Err(S3nomiError::invalid_bucket_name(
+                        "Target bucket cannot be empty",
+                    ));
                 }
                 (http_client, target_bucket, expected_size)
             };
@@ -2892,8 +2981,7 @@ impl S3nomiSession {
             let derived_key = Zeroizing::new(self.derive_vault_key()?);
             let probe_candidate = dir.join(&sanitized);
             verify_no_symlink_components(&probe_candidate, true)?;
-            let canonical_probe =
-                prepare_and_canonicalize_download_target(&probe_candidate, true)?;
+            let canonical_probe = prepare_and_canonicalize_download_target(&probe_candidate, true)?;
             let canonical_dir = canonical_probe
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
@@ -2913,7 +3001,10 @@ impl S3nomiSession {
                 )
                 .and_then(|_| {
                     temp_file.sync_all().map_err(|e| {
-                        format!("Failed to sync {}: {e}", probe_candidate.display())
+                        S3nomiError::internal(format!(
+                            "Failed to sync {}: {e}",
+                            probe_candidate.display()
+                        ))
                     })
                 });
             drop(temp_file);
@@ -2925,6 +3016,7 @@ impl S3nomiSession {
                     trimmed_key,
                     *derived_key,
                     e,
+                    true,
                 ));
             }
 
@@ -2939,9 +3031,7 @@ impl S3nomiSession {
                     }
                 };
                 let resolved_candidate = canonical_dir.join(&candidate_name);
-                if resolved_candidate.exists()
-                    || resolved_candidate.symlink_metadata().is_ok()
-                {
+                if resolved_candidate.exists() || resolved_candidate.symlink_metadata().is_ok() {
                     n = n.saturating_add(1);
                     continue;
                 }
@@ -2953,7 +3043,7 @@ impl S3nomiSession {
                     false,
                 ) {
                     Ok(()) => return Ok(resolved_candidate.to_string_lossy().to_string()),
-                    Err(e) if e.starts_with("Refusing to overwrite existing file:") => {
+                    Err(e) if e.code == S3nomiErrorCode::AlreadyExists => {
                         n = n.saturating_add(1);
                         continue;
                     }
@@ -2966,9 +3056,8 @@ impl S3nomiSession {
         }
     }
 
-
     #[flutter_rust_bridge::frb(ignore, name = "_rust_create_folder")]
-    pub fn create_folder(&self, folder_path: String) -> Result<bool, String> {
+    pub fn create_folder(&self, folder_path: String) -> Result<bool, S3nomiError> {
         self.create_folder_in_bucket(folder_path, None)
     }
 
@@ -2977,7 +3066,7 @@ impl S3nomiSession {
         &self,
         folder_path: String,
         bucket: Option<String>,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, S3nomiError> {
         let clean = validate_and_normalize_folder_key(&folder_path)?;
         let (http_client, target_bucket) = {
             let inner = self.read_inner();
@@ -3014,7 +3103,7 @@ impl S3nomiSession {
 
     /// Convenience wrapper (not exposed over FFI) running both phases back to back.
     #[flutter_rust_bridge::frb(ignore)]
-    pub fn delete_objects_batch(&self, keys: Vec<String>) -> Result<usize, String> {
+    pub fn delete_objects_batch(&self, keys: Vec<String>) -> Result<usize, S3nomiError> {
         let target_bucket = self.read_inner().current_bucket.clone();
         self.delete_remote_objects_in_bucket(keys.clone(), Some(target_bucket.clone()))?;
         Ok(self.remove_local_objects_in_bucket(keys, Some(target_bucket)))
@@ -3024,7 +3113,7 @@ impl S3nomiSession {
     /// holds a shared read lock while HTTP requests are in flight, keeping other
     /// session reads (theme, listings) responsive.
     #[flutter_rust_bridge::frb(ignore, name = "_rust_delete_remote_objects")]
-    pub fn delete_remote_objects(&self, keys: Vec<String>) -> Result<(), String> {
+    pub fn delete_remote_objects(&self, keys: Vec<String>) -> Result<(), S3nomiError> {
         self.delete_remote_objects_in_bucket(keys, None)
     }
 
@@ -3033,7 +3122,7 @@ impl S3nomiSession {
         &self,
         keys: Vec<String>,
         bucket: Option<String>,
-    ) -> Result<(), String> {
+    ) -> Result<(), S3nomiError> {
         let (http_client, current_bucket) = {
             let inner = self.read_inner();
             (
@@ -3052,7 +3141,7 @@ impl S3nomiSession {
         {
             for k in &keys {
                 if http_client.is_cancelled() {
-                    return Err("Transfer cancelled".to_string());
+                    return Err(S3nomiError::cancelled());
                 }
                 let clean_k = normalize_object_key(k);
                 if !is_empty_or_slash_only_key(clean_k) && !is_vault_canary_key(clean_k) {
@@ -3071,7 +3160,7 @@ impl S3nomiSession {
             let workers = keys.len().min(MAX_WORKERS);
             let next = AtomicUsize::new(0);
             let abort = AtomicBool::new(false);
-            let first_err: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+            let first_err: std::sync::Mutex<Option<S3nomiError>> = std::sync::Mutex::new(None);
             let keys_ref = &keys;
             let client_ref = &http_client;
             let bucket_ref = &current_bucket;
@@ -3085,7 +3174,7 @@ impl S3nomiSession {
                                 abort_ref.store(true, AtomicOrdering::Relaxed);
                                 let mut guard = err_ref.lock().unwrap_or_else(|e| e.into_inner());
                                 if guard.is_none() {
-                                    *guard = Some("Transfer cancelled".to_string());
+                                    *guard = Some(S3nomiError::cancelled());
                                 }
                             }
                             break;
@@ -3099,7 +3188,8 @@ impl S3nomiSession {
                                 {
                                     if let Err(e) = client_ref.delete_object(bucket_ref, clean_k) {
                                         abort_ref.store(true, AtomicOrdering::Relaxed);
-                                        let mut guard = err_ref.lock().unwrap_or_else(|e| e.into_inner());
+                                        let mut guard =
+                                            err_ref.lock().unwrap_or_else(|e| e.into_inner());
                                         if guard.is_none() {
                                             *guard = Some(e);
                                         }
@@ -3184,7 +3274,7 @@ impl S3nomiSession {
 
     /// Convenience wrapper running both folder-delete phases back to back on a worker thread.
     #[flutter_rust_bridge::frb(ignore, name = "_rust_delete_folder")]
-    pub fn delete_folder(&self, folder_prefix: String) -> Result<usize, String> {
+    pub fn delete_folder(&self, folder_prefix: String) -> Result<usize, S3nomiError> {
         self.delete_folder_in_bucket(folder_prefix, None)
     }
 
@@ -3193,7 +3283,7 @@ impl S3nomiSession {
         &self,
         folder_prefix: String,
         bucket: Option<String>,
-    ) -> Result<usize, String> {
+    ) -> Result<usize, S3nomiError> {
         let target_bucket = self.read_inner().resolve_target_bucket(bucket);
         self.delete_folder_remote_in_bucket(folder_prefix.clone(), Some(target_bucket.clone()))?;
         Ok(self.remove_local_folder_in_bucket(folder_prefix, Some(target_bucket)))
@@ -3202,7 +3292,7 @@ impl S3nomiSession {
     /// Network phase of a folder delete. Takes `&self` so flutter_rust_bridge only
     /// holds a shared read lock while HTTP requests are in flight.
     #[flutter_rust_bridge::frb(ignore, name = "_rust_delete_folder_remote")]
-    pub fn delete_folder_remote(&self, folder_prefix: String) -> Result<(), String> {
+    pub fn delete_folder_remote(&self, folder_prefix: String) -> Result<(), S3nomiError> {
         self.delete_folder_remote_in_bucket(folder_prefix, None)
     }
 
@@ -3211,7 +3301,7 @@ impl S3nomiSession {
         &self,
         folder_prefix: String,
         bucket: Option<String>,
-    ) -> Result<(), String> {
+    ) -> Result<(), S3nomiError> {
         let Some(clean) = Self::normalize_folder_prefix(&folder_prefix) else {
             self.read_inner().require_http_client()?;
             return Ok(());
@@ -3322,4 +3412,3 @@ impl S3nomiSession {
         removed_count
     }
 }
-

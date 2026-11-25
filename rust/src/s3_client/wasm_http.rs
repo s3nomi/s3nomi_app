@@ -21,7 +21,10 @@ impl HttpError {
         let lower = msg.to_ascii_lowercase();
         let kind = if lower.contains("timeout") || lower.contains("timed out") {
             HttpErrorKind::Timeout
-        } else if lower.contains("connect") || lower.contains("network") || lower.contains("status 0") {
+        } else if lower.contains("connect")
+            || lower.contains("network")
+            || lower.contains("status 0")
+        {
             HttpErrorKind::Connect
         } else {
             HttpErrorKind::Request
@@ -229,9 +232,7 @@ impl RequestBuilder {
 
         let set_header_fn: js_sys::Function =
             js_sys::Reflect::get(&xhr, &JsValue::from_str("setRequestHeader"))
-                .map_err(|e| {
-                    HttpError::request(format!("XHR.setRequestHeader missing: {:?}", e))
-                })?
+                .map_err(|e| HttpError::request(format!("XHR.setRequestHeader missing: {:?}", e)))?
                 .into();
         for (name, value) in &self.headers {
             let k = name.as_str();
@@ -296,7 +297,10 @@ impl RequestBuilder {
             }
             let err_str = format!("{:?}", e);
             if err_str.to_ascii_lowercase().contains("timeout") {
-                return Err(HttpError::timeout(format!("XHR timeout error: {}", err_str)));
+                return Err(HttpError::timeout(format!(
+                    "XHR timeout error: {}",
+                    err_str
+                )));
             }
             return Err(HttpError::connect(format!(
                 "XHR network error: {}{}",
@@ -332,7 +336,7 @@ impl RequestBuilder {
         if let Err(redirect_err) =
             super::validate_xhr_response_url(&self.url, response_url.as_deref())
         {
-            return Err(HttpError::request(redirect_err));
+            return Err(HttpError::request(redirect_err.message));
         }
 
         let mut resp_headers = HeaderMap::new();

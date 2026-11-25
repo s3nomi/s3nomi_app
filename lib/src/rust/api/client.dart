@@ -2,6 +2,7 @@
 // FRB 2.13's modular `api/client/*.dart` output.
 
 export '../lib.dart' show U8Array12, U8Array32;
+export '../errors.dart';
 export 'client/config.dart';
 export 'client/diagnostics.dart';
 export 'client/keychain.dart';

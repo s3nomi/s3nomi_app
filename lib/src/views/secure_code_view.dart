@@ -1,16 +1,19 @@
 import 'dart:async';
 import 'dart:ui' as ui;
+
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:cupertino_ui/cupertino_ui.dart' as cupertino;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+
 import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
 import '../rust/api/drm.dart';
 import '../rust/api/payload.dart';
 import '../utils/accessibility.dart';
+import '../utils/s3nomi_error_formatter.dart';
 import '../utils/theme_colors.dart';
 
 class SecureCodeView extends StatefulWidget {
@@ -58,10 +61,7 @@ class _SplitPaneState {
   bool isLoading = true;
   String? errorMessage;
 
-  _SplitPaneState({
-    required this.filePath,
-    this.lineOffset = 0,
-  });
+  _SplitPaneState({required this.filePath, this.lineOffset = 0});
 
   void resetQueue() {
     renderSeq++;
@@ -140,7 +140,8 @@ class _SecureCodeViewState extends State<SecureCodeView> {
   void initState() {
     super.initState();
     if (widget.initialFilePath != null || widget.customTitle != null) {
-      _previousFocusNode = AppAccessibility.consumeTriggerFocus() ?? _previousFocusNode;
+      _previousFocusNode =
+          AppAccessibility.consumeTriggerFocus() ?? _previousFocusNode;
     }
     _tenantId = widget.session.getConfig().tenant.trim();
     if (_tenantId.isEmpty) {
@@ -162,8 +163,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     }
   }
 
-  String _s3ScrollOffsetKey(String bucket, String path) =>
-      's3::$bucket::$path';
+  String _s3ScrollOffsetKey(String bucket, String path) => 's3::$bucket::$path';
 
   void _disposeCachedS3Payload() {
     try {
@@ -247,39 +247,54 @@ class _SecureCodeViewState extends State<SecureCodeView> {
   void didUpdateWidget(SecureCodeView oldWidget) {
     super.didUpdateWidget(oldWidget);
     final cfg = widget.session.getConfig();
-    final newTenant = cfg.tenant.trim().isNotEmpty ? cfg.tenant.trim() : 's3nomi-licensed-tenant';
+    final newTenant = cfg.tenant.trim().isNotEmpty
+        ? cfg.tenant.trim()
+        : 's3nomi-licensed-tenant';
     final pathChanged = widget.initialFilePath != oldWidget.initialFilePath;
     final titleChanged = widget.customTitle != oldWidget.customTitle;
     final bucketChanged = widget.initialBucket != oldWidget.initialBucket;
     final sessionChanged = widget.session != oldWidget.session;
     final tenantChanged = newTenant != _tenantId;
-    if (pathChanged || titleChanged || bucketChanged || sessionChanged || tenantChanged) {
+    if (pathChanged ||
+        titleChanged ||
+        bucketChanged ||
+        sessionChanged ||
+        tenantChanged) {
       if ((pathChanged || titleChanged) &&
           (widget.initialFilePath != null || widget.customTitle != null)) {
-        _previousFocusNode = AppAccessibility.consumeTriggerFocus() ?? _previousFocusNode;
+        _previousFocusNode =
+            AppAccessibility.consumeTriggerFocus() ?? _previousFocusNode;
       }
       _tenantId = newTenant;
       final wasS3Preview = _isS3ObjectPreview;
       final prevEffectivePanes = wasS3Preview ? 1 : (1 + _extraPanes.length);
       final oldBucket = _s3PreviewBucket;
-      final oldSessionState =
-          _sessionViewState[oldWidget.session] ??= _DrmSessionViewState();
+      final oldSessionState = _sessionViewState[oldWidget.session] ??=
+          _DrmSessionViewState();
       if (!wasS3Preview) {
-        oldSessionState.rememberedScrollOffsets[_selectedFilePath] = _lineOffset;
+        oldSessionState.rememberedScrollOffsets[_selectedFilePath] =
+            _lineOffset;
         for (final pane in _extraPanes) {
-          oldSessionState.rememberedScrollOffsets[pane.filePath] = pane.lineOffset;
+          oldSessionState.rememberedScrollOffsets[pane.filePath] =
+              pane.lineOffset;
         }
-        oldSessionState.rememberedExtraPanePaths =
-            _extraPanes.map((p) => p.filePath).toList();
+        oldSessionState.rememberedExtraPanePaths = _extraPanes
+            .map((p) => p.filePath)
+            .toList();
         oldSessionState.rememberedPaneWeights = List<double>.from(_paneWeights);
         oldSessionState.rememberedFontSize = _fontSize;
       } else {
-        oldSessionState.rememberedScrollOffsets[
-          _s3ScrollOffsetKey(oldBucket, _selectedFilePath)
-        ] = _lineOffset;
+        oldSessionState.rememberedScrollOffsets[_s3ScrollOffsetKey(
+              oldBucket,
+              _selectedFilePath,
+            )] =
+            _lineOffset;
       }
       if (sessionChanged) {
-        _fontSize = _sessionState.rememberedFontSize.clamp(_minFontSize, _maxFontSize);
+        _fontSize = _sessionState.rememberedFontSize.clamp(
+          _minFontSize,
+          _maxFontSize,
+        );
         for (final pane in _extraPanes) {
           pane.dispose();
         }
@@ -302,24 +317,31 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         }
         _selectedFilePath = nextPath;
         _s3PreviewBucket = nextTargetBucket;
-        _lineOffset = _sessionState.rememberedScrollOffsets[
-              _s3ScrollOffsetKey(_s3PreviewBucket, _selectedFilePath)
-            ] ??
+        _lineOffset =
+            _sessionState.rememberedScrollOffsets[_s3ScrollOffsetKey(
+              _s3PreviewBucket,
+              _selectedFilePath,
+            )] ??
             0;
       } else {
         _disposeCachedS3Payload();
         _s3PreviewBucket = '';
         if (widget.initialFilePath != null) {
-          _selectedFilePath = _resolveVaultFilePath(widget.initialFilePath!, _vaultFiles);
+          _selectedFilePath = _resolveVaultFilePath(
+            widget.initialFilePath!,
+            _vaultFiles,
+          );
           _sessionState.rememberedFilePath = _selectedFilePath;
-          _lineOffset = _sessionState.rememberedScrollOffsets[_selectedFilePath] ?? 0;
+          _lineOffset =
+              _sessionState.rememberedScrollOffsets[_selectedFilePath] ?? 0;
         } else if (_vaultFiles.isNotEmpty) {
           final fallback = (wasS3Preview || sessionChanged)
               ? (_sessionState.rememberedFilePath ?? 'src/gateway.rs')
               : _selectedFilePath;
           _selectedFilePath = _resolveVaultFilePath(fallback, _vaultFiles);
           _sessionState.rememberedFilePath = _selectedFilePath;
-          _lineOffset = _sessionState.rememberedScrollOffsets[_selectedFilePath] ?? 0;
+          _lineOffset =
+              _sessionState.rememberedScrollOffsets[_selectedFilePath] ?? 0;
         }
         if (sessionChanged &&
             widget.initialFilePath == null &&
@@ -330,18 +352,28 @@ class _SecureCodeViewState extends State<SecureCodeView> {
             _extraPanes.add(
               _SplitPaneState(
                 filePath: resolved,
-                lineOffset: _sessionState.rememberedScrollOffsets[resolved] ?? 0,
+                lineOffset:
+                    _sessionState.rememberedScrollOffsets[resolved] ?? 0,
               ),
             );
           }
-          if (_sessionState.rememberedPaneWeights.length == 1 + _extraPanes.length) {
-            _paneWeights = List<double>.from(_sessionState.rememberedPaneWeights);
+          if (_sessionState.rememberedPaneWeights.length ==
+              1 + _extraPanes.length) {
+            _paneWeights = List<double>.from(
+              _sessionState.rememberedPaneWeights,
+            );
           } else {
-            _paneWeights = List<double>.filled(1 + _extraPanes.length, 1.0, growable: true);
+            _paneWeights = List<double>.filled(
+              1 + _extraPanes.length,
+              1.0,
+              growable: true,
+            );
           }
         }
       }
-      final nextEffectivePanes = _isS3ObjectPreview ? 1 : (1 + _extraPanes.length);
+      final nextEffectivePanes = _isS3ObjectPreview
+          ? 1
+          : (1 + _extraPanes.length);
       if (nextEffectivePanes != prevEffectivePanes || sessionChanged) {
         _lastSize = null;
         for (final pane in _extraPanes) {
@@ -354,7 +386,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       for (final pane in _extraPanes) {
         pane.resetQueue();
       }
-      unawaited(_renderCurrentViewport(newOffset: _lineOffset, size: _lastSize));
+      unawaited(
+        _renderCurrentViewport(newOffset: _lineOffset, size: _lastSize),
+      );
       if (!_isS3ObjectPreview) {
         for (var i = 0; i < _extraPanes.length; i++) {
           unawaited(_renderExtraPane(i));
@@ -376,16 +410,19 @@ class _SecureCodeViewState extends State<SecureCodeView> {
 
   void _syncSplitStateToSession() {
     if (_isS3ObjectPreview) return;
-    _sessionState.rememberedExtraPanePaths =
-        _extraPanes.map((p) => p.filePath).toList();
+    _sessionState.rememberedExtraPanePaths = _extraPanes
+        .map((p) => p.filePath)
+        .toList();
     _sessionState.rememberedPaneWeights = List<double>.from(_paneWeights);
   }
 
   int get _zoomPercent => ((_fontSize / _defaultFontSize) * 100).round();
 
   void _adjustZoom(int steps) {
-    final nextFont =
-        (_fontSize + (steps * _zoomStep)).clamp(_minFontSize, _maxFontSize);
+    final nextFont = (_fontSize + (steps * _zoomStep)).clamp(
+      _minFontSize,
+      _maxFontSize,
+    );
     if ((nextFont - _fontSize).abs() < 0.05) return;
     setState(() {
       _fontSize = double.parse(nextFont.toStringAsFixed(1));
@@ -480,9 +517,14 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     setState(() {
       _extraPanes.removeAt(extraIndex);
       if (_paneWeights.length > extraIndex + 1) {
-        _paneWeights = List<double>.from(_paneWeights)..removeAt(extraIndex + 1);
+        _paneWeights = List<double>.from(_paneWeights)
+          ..removeAt(extraIndex + 1);
       } else {
-        _paneWeights = List<double>.filled(1 + _extraPanes.length, 1.0, growable: true);
+        _paneWeights = List<double>.filled(
+          1 + _extraPanes.length,
+          1.0,
+          growable: true,
+        );
       }
       if (_activePaneIndex > _extraPanes.length) {
         _activePaneIndex = _extraPanes.length;
@@ -502,8 +544,14 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     });
   }
 
-  void _onResizeSplitDivider(int dividerIndex, double deltaDx, double totalWidth) {
-    if (totalWidth <= 0 || dividerIndex < 0 || dividerIndex + 1 >= _paneWeights.length) {
+  void _onResizeSplitDivider(
+    int dividerIndex,
+    double deltaDx,
+    double totalWidth,
+  ) {
+    if (totalWidth <= 0 ||
+        dividerIndex < 0 ||
+        dividerIndex + 1 >= _paneWeights.length) {
       return;
     }
     final sumWeights = _paneWeights.fold<double>(0.0, (a, b) => a + b);
@@ -513,7 +561,10 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     final leftOld = _paneWeights[dividerIndex];
     final rightOld = _paneWeights[dividerIndex + 1];
     final combined = leftOld + rightOld;
-    final newLeft = (leftOld + weightDelta).clamp(minWeight, combined - minWeight);
+    final newLeft = (leftOld + weightDelta).clamp(
+      minWeight,
+      combined - minWeight,
+    );
     final newRight = combined - newLeft;
     if ((newLeft - leftOld).abs() < 0.001) return;
     setState(() {
@@ -525,7 +576,11 @@ class _SecureCodeViewState extends State<SecureCodeView> {
 
   void _equalizeSplitWidths() {
     setState(() {
-      _paneWeights = List<double>.filled(1 + _extraPanes.length, 1.0, growable: true);
+      _paneWeights = List<double>.filled(
+        1 + _extraPanes.length,
+        1.0,
+        growable: true,
+      );
       _syncSplitStateToSession();
     });
     if (mounted) {
@@ -545,13 +600,16 @@ class _SecureCodeViewState extends State<SecureCodeView> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (_vaultListLoadError != null) {
-      _errorMessage = context.l10n.failedToLoadVaultFilesError('$_vaultListLoadError');
+      _errorMessage = context.l10n.failedToLoadVaultFilesError(
+        S3nomiErrorFormatter.format(_vaultListLoadError, context.l10n),
+      );
     }
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final preset = widget.session.getColorPreset();
     final isFirstInit = _lastIsDark == null;
-    final changed = (!isFirstInit && _lastIsDark != isDark) ||
-                    (_lastPreset != null && _lastPreset != preset);
+    final changed =
+        (!isFirstInit && _lastIsDark != isDark) ||
+        (_lastPreset != null && _lastPreset != preset);
     _lastIsDark = isDark;
     _lastPreset = preset;
     if (isFirstInit) {
@@ -585,18 +643,26 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     try {
       final files = listVaultFiles();
       _vaultFiles = files;
-      _fontSize = _sessionState.rememberedFontSize.clamp(_minFontSize, _maxFontSize);
+      _fontSize = _sessionState.rememberedFontSize.clamp(
+        _minFontSize,
+        _maxFontSize,
+      );
       final targetBucket = _resolveTargetBucket();
       _isS3ObjectPreview = _detectS3ObjectPreview(
         widget.initialFilePath,
         targetBucket,
       );
       if (_isS3ObjectPreview) {
-        _selectedFilePath = widget.initialFilePath!.replaceAll(RegExp(r'^/+'), '');
+        _selectedFilePath = widget.initialFilePath!.replaceAll(
+          RegExp(r'^/+'),
+          '',
+        );
         _s3PreviewBucket = targetBucket;
-        _lineOffset = _sessionState.rememberedScrollOffsets[
-              _s3ScrollOffsetKey(_s3PreviewBucket, _selectedFilePath)
-            ] ??
+        _lineOffset =
+            _sessionState.rememberedScrollOffsets[_s3ScrollOffsetKey(
+              _s3PreviewBucket,
+              _selectedFilePath,
+            )] ??
             0;
       } else {
         if (widget.initialFilePath != null) {
@@ -608,7 +674,8 @@ class _SecureCodeViewState extends State<SecureCodeView> {
           _selectedFilePath = _resolveVaultFilePath(_selectedFilePath, files);
         }
         _sessionState.rememberedFilePath = _selectedFilePath;
-        _lineOffset = _sessionState.rememberedScrollOffsets[_selectedFilePath] ?? 0;
+        _lineOffset =
+            _sessionState.rememberedScrollOffsets[_selectedFilePath] ?? 0;
 
         if (widget.initialFilePath == null &&
             _sessionState.rememberedExtraPanePaths.isNotEmpty &&
@@ -618,21 +685,29 @@ class _SecureCodeViewState extends State<SecureCodeView> {
             _extraPanes.add(
               _SplitPaneState(
                 filePath: resolved,
-                lineOffset: _sessionState.rememberedScrollOffsets[resolved] ?? 0,
+                lineOffset:
+                    _sessionState.rememberedScrollOffsets[resolved] ?? 0,
               ),
             );
           }
-          if (_sessionState.rememberedPaneWeights.length == 1 + _extraPanes.length) {
-            _paneWeights = List<double>.from(_sessionState.rememberedPaneWeights);
+          if (_sessionState.rememberedPaneWeights.length ==
+              1 + _extraPanes.length) {
+            _paneWeights = List<double>.from(
+              _sessionState.rememberedPaneWeights,
+            );
           } else {
-            _paneWeights = List<double>.filled(1 + _extraPanes.length, 1.0, growable: true);
+            _paneWeights = List<double>.filled(
+              1 + _extraPanes.length,
+              1.0,
+              growable: true,
+            );
           }
         }
       }
     } catch (e) {
       _isLoading = false;
       _vaultListLoadError = e;
-      _errorMessage = '$e';
+      _errorMessage = S3nomiErrorFormatter.cleanMessage(e);
     }
   }
 
@@ -670,11 +745,16 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         }
         final currentOffset = nextOffset ?? _lineOffset;
         if (nextSize != null) _lastSize = nextSize;
-        final width = (nextSize?.width ?? _lastSize?.width ?? 960).toInt().clamp(160, 3840);
-        final height = (nextSize?.height ?? _lastSize?.height ?? 700).toInt().clamp(160, 2160);
+        final width = (nextSize?.width ?? _lastSize?.width ?? 960)
+            .toInt()
+            .clamp(160, 3840);
+        final height = (nextSize?.height ?? _lastSize?.height ?? 700)
+            .toInt()
+            .clamp(160, 2160);
         _lastSize ??= Size(width.toDouble(), height.toDouble());
 
-        final activePreset = nextPreset ?? _lastPreset ?? widget.session.getColorPreset();
+        final activePreset =
+            nextPreset ?? _lastPreset ?? widget.session.getColorPreset();
         final activeIsDark = nextIsDark ?? _lastIsDark ?? true;
 
         DrmViewportFrame frame;
@@ -746,13 +826,18 @@ class _SecureCodeViewState extends State<SecureCodeView> {
 
         final oldImage = _decodedImage;
         final clampedOffset = frame.lineOffset.toInt();
-        final effectiveOffset = _hasPendingRender ? (_pendingOffset ?? clampedOffset) : clampedOffset;
+        final effectiveOffset = _hasPendingRender
+            ? (_pendingOffset ?? clampedOffset)
+            : clampedOffset;
         if (_isS3ObjectPreview) {
-          _sessionState.rememberedScrollOffsets[
-            _s3ScrollOffsetKey(_s3PreviewBucket, _selectedFilePath)
-          ] = effectiveOffset;
+          _sessionState.rememberedScrollOffsets[_s3ScrollOffsetKey(
+                _s3PreviewBucket,
+                _selectedFilePath,
+              )] =
+              effectiveOffset;
         } else {
-          _sessionState.rememberedScrollOffsets[_selectedFilePath] = effectiveOffset;
+          _sessionState.rememberedScrollOffsets[_selectedFilePath] =
+              effectiveOffset;
         }
         setState(() {
           _currentFrame = frame;
@@ -781,7 +866,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       if (mounted && requestId == _renderSeq) {
         setState(() {
           _isLoading = false;
-          _errorMessage = context.l10n.drmRenderingError('$e');
+          _errorMessage = context.l10n.drmRenderingError(
+            S3nomiErrorFormatter.format(e, context.l10n),
+          );
         });
       }
     } finally {
@@ -798,7 +885,11 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     AppColorPreset? preset,
     bool? isDark,
   }) async {
-    if (_isS3ObjectPreview || extraIndex < 0 || extraIndex >= _extraPanes.length) return;
+    if (_isS3ObjectPreview ||
+        extraIndex < 0 ||
+        extraIndex >= _extraPanes.length) {
+      return;
+    }
     final pane = _extraPanes[extraIndex];
     if (size != null) pane.lastSize = size;
 
@@ -820,7 +911,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
 
     try {
       while (true) {
-        if (!mounted || extraIndex >= _extraPanes.length || !identical(_extraPanes[extraIndex], pane)) {
+        if (!mounted ||
+            extraIndex >= _extraPanes.length ||
+            !identical(_extraPanes[extraIndex], pane)) {
           return;
         }
         if (nextSize == null && pane.lastSize == null) {
@@ -842,7 +935,8 @@ class _SecureCodeViewState extends State<SecureCodeView> {
             .clamp(160, 2160);
         pane.lastSize ??= Size(width.toDouble(), height.toDouble());
 
-        final activePreset = nextPreset ?? _lastPreset ?? widget.session.getColorPreset();
+        final activePreset =
+            nextPreset ?? _lastPreset ?? widget.session.getColorPreset();
         final activeIsDark = nextIsDark ?? _lastIsDark ?? true;
 
         final frame = await renderDrmViewportFromVault(
@@ -879,8 +973,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
 
         final oldImage = pane.decodedImage;
         final clampedOffset = frame.lineOffset.toInt();
-        final effectiveOffset =
-            pane.hasPendingRender ? (pane.pendingOffset ?? clampedOffset) : clampedOffset;
+        final effectiveOffset = pane.hasPendingRender
+            ? (pane.pendingOffset ?? clampedOffset)
+            : clampedOffset;
         _sessionState.rememberedScrollOffsets[pane.filePath] = effectiveOffset;
         setState(() {
           pane.currentFrame = frame;
@@ -912,7 +1007,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
           identical(_extraPanes[extraIndex], pane)) {
         setState(() {
           pane.isLoading = false;
-          pane.errorMessage = context.l10n.drmRenderingError('$e');
+          pane.errorMessage = context.l10n.drmRenderingError(
+            S3nomiErrorFormatter.format(e, context.l10n),
+          );
         });
       }
     } finally {
@@ -927,7 +1024,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     final totalLines = _currentFrame!.totalLines.toInt();
     final visibleLines = _currentFrame!.visibleLines.toInt();
     final maxOffset = (totalLines - visibleLines + 1).clamp(0, totalLines);
-    final stepPx = (_currentFrame!.lineHeight > 0 ? _currentFrame!.lineHeight.toDouble() : 22.0);
+    final stepPx = (_currentFrame!.lineHeight > 0
+        ? _currentFrame!.lineHeight.toDouble()
+        : 22.0);
 
     _scrollPixelCarry += delta;
     final lineDelta = (_scrollPixelCarry / stepPx).truncate();
@@ -942,9 +1041,11 @@ class _SecureCodeViewState extends State<SecureCodeView> {
 
     _lineOffset = targetOffset;
     if (_isS3ObjectPreview) {
-      _sessionState.rememberedScrollOffsets[
-        _s3ScrollOffsetKey(_s3PreviewBucket, _selectedFilePath)
-      ] = targetOffset;
+      _sessionState.rememberedScrollOffsets[_s3ScrollOffsetKey(
+            _s3PreviewBucket,
+            _selectedFilePath,
+          )] =
+          targetOffset;
     } else {
       _sessionState.rememberedScrollOffsets[_selectedFilePath] = targetOffset;
     }
@@ -974,15 +1075,19 @@ class _SecureCodeViewState extends State<SecureCodeView> {
 
     pane.lineOffset = targetOffset;
     _sessionState.rememberedScrollOffsets[pane.filePath] = targetOffset;
-    unawaited(_renderExtraPane(extraIndex, newOffset: targetOffset, size: size));
+    unawaited(
+      _renderExtraPane(extraIndex, newOffset: targetOffset, size: size),
+    );
   }
 
   void _onSelectFile(String path) {
     final wasS3Preview = _isS3ObjectPreview;
     if (wasS3Preview) {
-      _sessionState.rememberedScrollOffsets[
-        _s3ScrollOffsetKey(_s3PreviewBucket, _selectedFilePath)
-      ] = _lineOffset;
+      _sessionState.rememberedScrollOffsets[_s3ScrollOffsetKey(
+            _s3PreviewBucket,
+            _selectedFilePath,
+          )] =
+          _lineOffset;
     } else {
       _sessionState.rememberedScrollOffsets[_selectedFilePath] = _lineOffset;
     }
@@ -1011,7 +1116,10 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         unawaited(_renderExtraPane(i));
       }
     }
-    AppAccessibility.announce(context, context.l10n.switchedToVaultedFileAnnouncement(path));
+    AppAccessibility.announce(
+      context,
+      context.l10n.switchedToVaultedFileAnnouncement(path),
+    );
   }
 
   void _onSelectExtraPaneFile(int extraIndex, String path) {
@@ -1028,8 +1136,17 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       _activePaneIndex = extraIndex + 1;
       _syncSplitStateToSession();
     });
-    unawaited(_renderExtraPane(extraIndex, newOffset: restoredOffset, size: pane.lastSize));
-    AppAccessibility.announce(context, context.l10n.switchedToVaultedFileAnnouncement(path));
+    unawaited(
+      _renderExtraPane(
+        extraIndex,
+        newOffset: restoredOffset,
+        size: pane.lastSize,
+      ),
+    );
+    AppAccessibility.announce(
+      context,
+      context.l10n.switchedToVaultedFileAnnouncement(path),
+    );
   }
 
   @override
@@ -1045,9 +1162,13 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     final borderColor = ThemeColors.parseHex(paletteInfo.gutterBorderHex);
     final textColor = isDark ? Colors.white : const Color(0xFF0F172A);
     final subtextColor = isDark ? Colors.white60 : const Color(0xFF475569);
-    final secondaryTextColor = isDark ? Colors.white54 : const Color(0xFF64748B);
+    final secondaryTextColor = isDark
+        ? Colors.white54
+        : const Color(0xFF64748B);
 
-    final activeSystem = widget.session.activeDesignSystem(osName: defaultTargetPlatform.name);
+    final activeSystem = widget.session.activeDesignSystem(
+      osName: defaultTargetPlatform.name,
+    );
     final isCupertino = activeSystem == AppDesignSystem.cupertino;
     final isFluent = activeSystem == AppDesignSystem.fluent;
 
@@ -1171,7 +1292,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       padding: const EdgeInsets.symmetric(horizontal: 8),
       decoration: BoxDecoration(
         color: barBg,
-        border: Border(bottom: BorderSide(color: borderColor.withAlpha(128), width: 0.5)),
+        border: Border(
+          bottom: BorderSide(color: borderColor.withAlpha(128), width: 0.5),
+        ),
       ),
       child: Stack(
         alignment: Alignment.center,
@@ -1190,7 +1313,11 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(cupertino.CupertinoIcons.chevron_left, size: 20, color: textColor),
+                      Icon(
+                        cupertino.CupertinoIcons.chevron_left,
+                        size: 20,
+                        color: textColor,
+                      ),
                       const SizedBox(width: 4),
                       Flexible(
                         child: Text(
@@ -1214,7 +1341,11 @@ class _SecureCodeViewState extends State<SecureCodeView> {
               alignment: Alignment.centerLeft,
               child: Padding(
                 padding: const EdgeInsets.only(left: 8.0),
-                child: Icon(cupertino.CupertinoIcons.shield_fill, size: 20, color: theme.colorScheme.primary),
+                child: Icon(
+                  cupertino.CupertinoIcons.shield_fill,
+                  size: 20,
+                  color: theme.colorScheme.primary,
+                ),
               ),
             ),
           Center(
@@ -1252,7 +1383,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       padding: const EdgeInsets.symmetric(horizontal: 12),
       decoration: BoxDecoration(
         color: barBg,
-        border: Border(bottom: BorderSide(color: borderColor.withAlpha(180), width: 1.0)),
+        border: Border(
+          bottom: BorderSide(color: borderColor.withAlpha(180), width: 1.0),
+        ),
       ),
       child: Row(
         children: [
@@ -1263,17 +1396,28 @@ class _SecureCodeViewState extends State<SecureCodeView> {
               child: Tooltip(
                 message: l10n.backButton,
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
                   child: fluent.IconButton(
                     key: const Key('btn_drm_back'),
-                    icon: Icon(fluent.FluentIcons.back, size: 14, color: textColor),
+                    icon: Icon(
+                      fluent.FluentIcons.back,
+                      size: 14,
+                      color: textColor,
+                    ),
                     onPressed: _handleBack,
                   ),
                 ),
               ),
             )
           else
-            Icon(fluent.FluentIcons.security_group, size: 16, color: theme.colorScheme.primary),
+            Icon(
+              fluent.FluentIcons.security_group,
+              size: 16,
+              color: theme.colorScheme.primary,
+            ),
           const SizedBox(width: 10),
           Flexible(
             child: Semantics(
@@ -1329,11 +1473,15 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         Expanded(
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final viewportSize = Size(constraints.maxWidth, constraints.maxHeight);
+              final viewportSize = Size(
+                constraints.maxWidth,
+                constraints.maxHeight,
+              );
               final isSplitMode = !_isS3ObjectPreview && _extraPanes.isNotEmpty;
 
               if (!isSplitMode) {
-                final sizeChanged = _lastSize != null &&
+                final sizeChanged =
+                    _lastSize != null &&
                     ((viewportSize.width - _lastSize!.width).abs() >= 4 ||
                         (viewportSize.height - _lastSize!.height).abs() >= 4);
                 _lastSize ??= viewportSize;
@@ -1350,7 +1498,8 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                 }
               }
 
-              final activeExtraPane = (!isSplitMode ||
+              final activeExtraPane =
+                  (!isSplitMode ||
                       _activePaneIndex <= 0 ||
                       _activePaneIndex > _extraPanes.length)
                   ? null
@@ -1361,7 +1510,8 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                   activeExtraPane?.currentFrame ?? _currentFrame;
               final activeOffsetForSemantics =
                   activeExtraPane?.lineOffset ?? _lineOffset;
-              final semanticLine = (activeFrameForSemantics != null &&
+              final semanticLine =
+                  (activeFrameForSemantics != null &&
                       activeFrameForSemantics.totalLines > BigInt.zero)
                   ? activeOffsetForSemantics + 1
                   : 0;
@@ -1379,7 +1529,8 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                 child: Focus(
                   focusNode: _focusNode,
                   autofocus: true,
-                  onKeyEvent: (node, event) => _handleKeyEvent(event, viewportSize),
+                  onKeyEvent: (node, event) =>
+                      _handleKeyEvent(event, viewportSize),
                   child: isSplitMode
                       ? _buildSplitViewportRow(
                           totalViewportSize: viewportSize,
@@ -1420,7 +1571,10 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     );
   }
 
-  void _jumpActivePaneToLine({required bool toEnd, required Size fallbackSize}) {
+  void _jumpActivePaneToLine({
+    required bool toEnd,
+    required Size fallbackSize,
+  }) {
     if (!_isS3ObjectPreview &&
         _activePaneIndex > 0 &&
         _activePaneIndex <= _extraPanes.length) {
@@ -1462,9 +1616,11 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       _lineOffset = targetOffset;
       _scrollPixelCarry = 0.0;
       if (_isS3ObjectPreview) {
-        _sessionState.rememberedScrollOffsets[
-          _s3ScrollOffsetKey(_s3PreviewBucket, _selectedFilePath)
-        ] = targetOffset;
+        _sessionState.rememberedScrollOffsets[_s3ScrollOffsetKey(
+              _s3PreviewBucket,
+              _selectedFilePath,
+            )] =
+            targetOffset;
       } else {
         _sessionState.rememberedScrollOffsets[_selectedFilePath] = targetOffset;
       }
@@ -1497,7 +1653,10 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         : _selectedFilePath;
     AppAccessibility.announce(
       context,
-      context.l10n.drmActivePaneSwitchedAnnouncement(nextPaneIndex + 1, paneFile),
+      context.l10n.drmActivePaneSwitchedAnnouncement(
+        nextPaneIndex + 1,
+        paneFile,
+      ),
     );
   }
 
@@ -1505,7 +1664,8 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
-    final isCtrlOrMeta = HardwareKeyboard.instance.isControlPressed ||
+    final isCtrlOrMeta =
+        HardwareKeyboard.instance.isControlPressed ||
         HardwareKeyboard.instance.isMetaPressed;
 
     if (event.logicalKey == LogicalKeyboardKey.minus ||
@@ -1546,9 +1706,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       }
       if (event.logicalKey == LogicalKeyboardKey.arrowRight ||
           event.logicalKey == LogicalKeyboardKey.bracketRight) {
-        _switchActivePaneWithAnnouncement(
-          (_activePaneIndex + 1) % totalPanes,
-        );
+        _switchActivePaneWithAnnouncement((_activePaneIndex + 1) % totalPanes);
         return KeyEventResult.handled;
       }
       if (isCtrlOrMeta &&
@@ -1618,10 +1776,13 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     if (_isLoading && _decodedImage == null) {
       return Center(
         child: isCupertino
-            ? const cupertino.CupertinoActivityIndicator(key: Key('drm_loader'), radius: 14)
+            ? const cupertino.CupertinoActivityIndicator(
+                key: Key('drm_loader'),
+                radius: 14,
+              )
             : (isFluent
-                ? const fluent.ProgressRing(key: Key('drm_loader'))
-                : const CircularProgressIndicator(key: Key('drm_loader'))),
+                  ? const fluent.ProgressRing(key: Key('drm_loader'))
+                  : const CircularProgressIndicator(key: Key('drm_loader'))),
       );
     }
 
@@ -1635,44 +1796,71 @@ class _SecureCodeViewState extends State<SecureCodeView> {
               Icon(
                 isCupertino
                     ? cupertino.CupertinoIcons.exclamationmark_triangle
-                    : (isFluent ? fluent.FluentIcons.error_badge : Icons.error_outline),
+                    : (isFluent
+                          ? fluent.FluentIcons.error_badge
+                          : Icons.error_outline),
                 color: Colors.redAccent,
                 size: 44,
               ),
               const SizedBox(height: 12),
               Text(
                 _vaultListLoadError != null
-                    ? context.l10n.failedToLoadVaultFilesError('$_vaultListLoadError')
+                    ? context.l10n.failedToLoadVaultFilesError(
+                        S3nomiErrorFormatter.format(
+                          _vaultListLoadError,
+                          context.l10n,
+                        ),
+                      )
                     : _errorMessage!,
                 textAlign: TextAlign.center,
                 maxLines: 8,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   color: isDark ? Colors.white70 : Colors.black87,
-                  fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                  fontFamily: isCupertino
+                      ? '.SF Pro Text'
+                      : (isFluent ? 'Segoe UI' : null),
                 ),
               ),
               const SizedBox(height: 16),
               if (isCupertino)
                 ConstrainedBox(
-                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
                   child: cupertino.CupertinoButton.filled(
-                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 10,
+                    ),
                     onPressed: () => _renderCurrentViewport(size: paneSize),
-                    child: Text(context.l10n.retryRenderButton, style: const TextStyle(fontFamily: '.SF Pro Text')),
+                    child: Text(
+                      context.l10n.retryRenderButton,
+                      style: const TextStyle(fontFamily: '.SF Pro Text'),
+                    ),
                   ),
                 )
               else if (isFluent)
                 ConstrainedBox(
-                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
                   child: fluent.FilledButton(
                     onPressed: () => _renderCurrentViewport(size: paneSize),
-                    child: Text(context.l10n.retryRenderButton, style: const TextStyle(fontFamily: 'Segoe UI')),
+                    child: Text(
+                      context.l10n.retryRenderButton,
+                      style: const TextStyle(fontFamily: 'Segoe UI'),
+                    ),
                   ),
                 )
               else
                 ConstrainedBox(
-                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
                   child: ElevatedButton(
                     onPressed: () => _renderCurrentViewport(size: paneSize),
                     child: Text(context.l10n.retryRenderButton),
@@ -1692,7 +1880,8 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       },
       onPointerSignal: (pointerSignal) {
         if (pointerSignal is PointerScrollEvent) {
-          final isCtrlOrMeta = HardwareKeyboard.instance.isControlPressed ||
+          final isCtrlOrMeta =
+              HardwareKeyboard.instance.isControlPressed ||
               HardwareKeyboard.instance.isMetaPressed;
           if (isCtrlOrMeta) {
             if (pointerSignal.scrollDelta.dy > 0) {
@@ -1794,10 +1983,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                     width: 6,
                     color: barBg,
                     child: Center(
-                      child: Container(
-                        width: 1.5,
-                        color: borderColor,
-                      ),
+                      child: Container(width: 1.5, color: borderColor),
                     ),
                   ),
                 ),
@@ -1807,19 +1993,27 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         );
       }
 
-      final flexWeight = (_paneWeights[paneIdx] * 1000).round().clamp(150, 10000);
+      final flexWeight = (_paneWeights[paneIdx] * 1000).round().clamp(
+        150,
+        10000,
+      );
       children.add(
         Expanded(
           flex: flexWeight,
           child: paneIdx == 0
               ? LayoutBuilder(
                   builder: (ctx, paneConstraints) {
-                    final paneSize = Size(paneConstraints.maxWidth, paneConstraints.maxHeight);
-                    final sizeChanged = _lastSize != null &&
+                    final paneSize = Size(
+                      paneConstraints.maxWidth,
+                      paneConstraints.maxHeight,
+                    );
+                    final sizeChanged =
+                        _lastSize != null &&
                         ((paneSize.width - _lastSize!.width).abs() >= 4 ||
                             (paneSize.height - _lastSize!.height).abs() >= 4);
                     _lastSize ??= paneSize;
-                    if (((_currentFrame == null && !_isLoading) || sizeChanged) &&
+                    if (((_currentFrame == null && !_isLoading) ||
+                            sizeChanged) &&
                         _errorMessage == null) {
                       _lastSize = paneSize;
                       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1872,10 +2066,16 @@ class _SecureCodeViewState extends State<SecureCodeView> {
   }) {
     final pane = _extraPanes[extraIndex];
     final paneNumber = extraIndex + 1;
-    final fontName = isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null);
-    final monoFont = isCupertino ? 'Menlo' : (isFluent ? 'Cascadia Code' : 'monospace');
+    final fontName = isCupertino
+        ? '.SF Pro Text'
+        : (isFluent ? 'Segoe UI' : null);
+    final monoFont = isCupertino
+        ? 'Menlo'
+        : (isFluent ? 'Cascadia Code' : 'monospace');
     final isActive = _activePaneIndex == paneNumber;
-    final displayLine = (pane.currentFrame != null && pane.currentFrame!.totalLines > BigInt.zero)
+    final displayLine =
+        (pane.currentFrame != null &&
+            pane.currentFrame!.totalLines > BigInt.zero)
         ? pane.lineOffset + 1
         : 0;
     final totalLinesStr = '${pane.currentFrame?.totalLines ?? 0}';
@@ -1909,19 +2109,29 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                       key: Key('vault_file_dropdown_$paneNumber'),
                       value: _vaultFiles.any((f) => f.path == pane.filePath)
                           ? pane.filePath
-                          : (_vaultFiles.isNotEmpty ? _vaultFiles.first.path : null),
+                          : (_vaultFiles.isNotEmpty
+                                ? _vaultFiles.first.path
+                                : null),
                       isExpanded: true,
                       dropdownColor: barBg,
-                      style: TextStyle(color: textColor, fontSize: 12, fontFamily: fontName),
+                      style: TextStyle(
+                        color: textColor,
+                        fontSize: 12,
+                        fontFamily: fontName,
+                      ),
                       icon: Icon(
                         isCupertino
                             ? cupertino.CupertinoIcons.chevron_down
-                            : (isFluent ? fluent.FluentIcons.chevron_down : Icons.arrow_drop_down),
+                            : (isFluent
+                                  ? fluent.FluentIcons.chevron_down
+                                  : Icons.arrow_drop_down),
                         size: isCupertino || isFluent ? 11 : 18,
                         color: subtextColor,
                       ),
                       onChanged: (val) {
-                        if (val != null) _onSelectExtraPaneFile(extraIndex, val);
+                        if (val != null) {
+                          _onSelectExtraPaneFile(extraIndex, val);
+                        }
                       },
                       items: _vaultFiles.map((f) {
                         return DropdownMenuItem<String>(
@@ -1930,7 +2140,11 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                             f.path,
                             overflow: TextOverflow.ellipsis,
                             maxLines: 1,
-                            style: TextStyle(color: textColor, fontSize: 12, fontFamily: fontName),
+                            style: TextStyle(
+                              color: textColor,
+                              fontSize: 12,
+                              fontFamily: fontName,
+                            ),
                           ),
                         );
                       }).toList(),
@@ -1971,7 +2185,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                       child: Icon(
                         isCupertino
                             ? cupertino.CupertinoIcons.xmark
-                            : (isFluent ? fluent.FluentIcons.chrome_close : Icons.close),
+                            : (isFluent
+                                  ? fluent.FluentIcons.chrome_close
+                                  : Icons.close),
                         size: 13,
                         color: subtextColor,
                       ),
@@ -2012,21 +2228,17 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                           Icon(
                             isCupertino
                                 ? cupertino.CupertinoIcons.doc_text
-                                : (isFluent ? fluent.FluentIcons.code : Icons.description_outlined),
+                                : (isFluent
+                                      ? fluent.FluentIcons.code
+                                      : Icons.description_outlined),
                             size: 14,
                             color: isActive ? primaryColor : subtextColor,
                           ),
                           const SizedBox(width: 6),
                         ],
-                        Expanded(
-                          flex: 3,
-                          child: buildDropdown(),
-                        ),
+                        Expanded(flex: 3, child: buildDropdown()),
                         const SizedBox(width: 6),
-                        Flexible(
-                          flex: 1,
-                          child: lineLabelWidget,
-                        ),
+                        Flexible(flex: 1, child: lineLabelWidget),
                         const SizedBox(width: 4),
                         closeButtonWidget,
                       ],
@@ -2039,13 +2251,18 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         Expanded(
           child: LayoutBuilder(
             builder: (ctx, paneConstraints) {
-              final paneSize = Size(paneConstraints.maxWidth, paneConstraints.maxHeight);
-              final sizeChanged = pane.lastSize != null &&
+              final paneSize = Size(
+                paneConstraints.maxWidth,
+                paneConstraints.maxHeight,
+              );
+              final sizeChanged =
+                  pane.lastSize != null &&
                   ((paneSize.width - pane.lastSize!.width).abs() >= 4 ||
                       (paneSize.height - pane.lastSize!.height).abs() >= 4);
               pane.lastSize ??= paneSize;
 
-              if (((pane.currentFrame == null && !pane.isLoading) || sizeChanged) &&
+              if (((pane.currentFrame == null && !pane.isLoading) ||
+                      sizeChanged) &&
                   pane.errorMessage == null) {
                 pane.lastSize = paneSize;
                 WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -2060,8 +2277,8 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                   child: isCupertino
                       ? const cupertino.CupertinoActivityIndicator(radius: 12)
                       : (isFluent
-                          ? const fluent.ProgressRing()
-                          : const CircularProgressIndicator()),
+                            ? const fluent.ProgressRing()
+                            : const CircularProgressIndicator()),
                 );
               }
 
@@ -2083,26 +2300,39 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                         const SizedBox(height: 12),
                         if (isCupertino)
                           ConstrainedBox(
-                            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                            constraints: const BoxConstraints(
+                              minWidth: 48,
+                              minHeight: 48,
+                            ),
                             child: cupertino.CupertinoButton.filled(
                               key: Key('btn_drm_retry_pane_$paneNumber'),
-                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 8,
+                              ),
                               onPressed: () {
                                 setState(() {
                                   pane.isLoading = true;
                                   pane.errorMessage = null;
                                 });
-                                unawaited(_renderExtraPane(extraIndex, size: paneSize));
+                                unawaited(
+                                  _renderExtraPane(extraIndex, size: paneSize),
+                                );
                               },
                               child: Text(
                                 context.l10n.retryRenderButton,
-                                style: const TextStyle(fontFamily: '.SF Pro Text'),
+                                style: const TextStyle(
+                                  fontFamily: '.SF Pro Text',
+                                ),
                               ),
                             ),
                           )
                         else if (isFluent)
                           ConstrainedBox(
-                            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                            constraints: const BoxConstraints(
+                              minWidth: 48,
+                              minHeight: 48,
+                            ),
                             child: fluent.FilledButton(
                               key: Key('btn_drm_retry_pane_$paneNumber'),
                               onPressed: () {
@@ -2110,7 +2340,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                                   pane.isLoading = true;
                                   pane.errorMessage = null;
                                 });
-                                unawaited(_renderExtraPane(extraIndex, size: paneSize));
+                                unawaited(
+                                  _renderExtraPane(extraIndex, size: paneSize),
+                                );
                               },
                               child: Text(
                                 context.l10n.retryRenderButton,
@@ -2120,7 +2352,10 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                           )
                         else
                           ConstrainedBox(
-                            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                            constraints: const BoxConstraints(
+                              minWidth: 48,
+                              minHeight: 48,
+                            ),
                             child: ElevatedButton(
                               key: Key('btn_drm_retry_pane_$paneNumber'),
                               onPressed: () {
@@ -2128,7 +2363,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                                   pane.isLoading = true;
                                   pane.errorMessage = null;
                                 });
-                                unawaited(_renderExtraPane(extraIndex, size: paneSize));
+                                unawaited(
+                                  _renderExtraPane(extraIndex, size: paneSize),
+                                );
                               },
                               child: Text(context.l10n.retryRenderButton),
                             ),
@@ -2147,7 +2384,8 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                 },
                 onPointerSignal: (pointerSignal) {
                   if (pointerSignal is PointerScrollEvent) {
-                    final isCtrlOrMeta = HardwareKeyboard.instance.isControlPressed ||
+                    final isCtrlOrMeta =
+                        HardwareKeyboard.instance.isControlPressed ||
                         HardwareKeyboard.instance.isMetaPressed;
                     if (isCtrlOrMeta) {
                       if (pointerSignal.scrollDelta.dy > 0) {
@@ -2224,8 +2462,8 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         color: isCupertino
             ? Colors.transparent
             : (isFluent
-                ? (isDark ? const Color(0x15FFFFFF) : const Color(0x0A000000))
-                : (isDark ? Colors.black26 : Colors.black12)),
+                  ? (isDark ? const Color(0x15FFFFFF) : const Color(0x0A000000))
+                  : (isDark ? Colors.black26 : Colors.black12)),
         child: LayoutBuilder(
           builder: (ctx, scrollConstraints) {
             final total = frame.totalLines.toDouble();
@@ -2240,12 +2478,14 @@ class _SecureCodeViewState extends State<SecureCodeView> {
 
             final thumbRadius = isCupertino
                 ? BorderRadius.circular(3.5)
-                : (isFluent ? BorderRadius.circular(2) : BorderRadius.circular(4));
+                : (isFluent
+                      ? BorderRadius.circular(2)
+                      : BorderRadius.circular(4));
             final thumbColor = isCupertino
                 ? (isDark ? Colors.white30 : Colors.black26)
                 : (isFluent
-                    ? (isDark ? Colors.white38 : Colors.black38)
-                    : (isDark ? Colors.white24 : Colors.black26));
+                      ? (isDark ? Colors.white38 : Colors.black38)
+                      : (isDark ? Colors.white24 : Colors.black26));
 
             return Stack(
               children: [
@@ -2285,9 +2525,11 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     final pillBg = isCupertino
         ? (isDark ? const Color(0x1F2C2C2E) : const Color(0x0F000000))
         : (isFluent
-            ? (isDark ? const Color(0x1F2B2B2B) : const Color(0x0A000000))
-            : Colors.transparent);
-    final fontName = isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null);
+              ? (isDark ? const Color(0x1F2B2B2B) : const Color(0x0A000000))
+              : Colors.transparent);
+    final fontName = isCupertino
+        ? '.SF Pro Text'
+        : (isFluent ? 'Segoe UI' : null);
     final selectedValue = _vaultFiles.any((f) => f.path == _selectedFilePath)
         ? _selectedFilePath
         : (_vaultFiles.isNotEmpty ? _vaultFiles.first.path : null);
@@ -2296,15 +2538,21 @@ class _SecureCodeViewState extends State<SecureCodeView> {
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       decoration: BoxDecoration(
         color: barBg,
-        border: Border(bottom: BorderSide(color: isCupertino ? borderColor.withAlpha(128) : borderColor)),
+        border: Border(
+          bottom: BorderSide(
+            color: isCupertino ? borderColor.withAlpha(128) : borderColor,
+          ),
+        ),
       ),
       child: LayoutBuilder(
         builder: (barCtx, barConstraints) {
           final maxBarWidth = barConstraints.maxWidth.isFinite
               ? barConstraints.maxWidth
               : MediaQuery.sizeOf(barCtx).width;
-          final maxFileLabelWidth =
-              (maxBarWidth - 52.0).clamp(24.0, (maxBarWidth * 0.45).clamp(72.0, 260.0));
+          final maxFileLabelWidth = (maxBarWidth - 52.0).clamp(
+            24.0,
+            (maxBarWidth * 0.45).clamp(72.0, 260.0),
+          );
           return Wrap(
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
@@ -2324,7 +2572,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                         Icon(
                           isCupertino
                               ? cupertino.CupertinoIcons.doc_text
-                              : (isFluent ? fluent.FluentIcons.code : Icons.source),
+                              : (isFluent
+                                    ? fluent.FluentIcons.code
+                                    : Icons.source),
                           size: isFluent ? 16 : 18,
                           color: primaryColor,
                         ),
@@ -2347,29 +2597,44 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                   ),
                   Semantics(
                     button: true,
-                    label: context.l10n.vaultFileSelectorSemantic(selectedValue ?? _selectedFilePath),
+                    label: context.l10n.vaultFileSelectorSemantic(
+                      selectedValue ?? _selectedFilePath,
+                    ),
                     child: Container(
                       constraints: BoxConstraints(
                         minWidth: maxBarWidth < 48 ? maxBarWidth : 48,
                         maxWidth: maxBarWidth,
                         minHeight: 48,
                       ),
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 2,
+                      ),
                       decoration: BoxDecoration(
                         color: pillBg,
                         borderRadius: borderRadius,
-                        border: Border.all(color: isCupertino ? borderColor.withAlpha(150) : borderColor),
+                        border: Border.all(
+                          color: isCupertino
+                              ? borderColor.withAlpha(150)
+                              : borderColor,
+                        ),
                       ),
                       child: DropdownButtonHideUnderline(
                         child: DropdownButton<String>(
                           key: const Key('vault_file_dropdown'),
                           value: selectedValue,
                           dropdownColor: barBg,
-                          style: TextStyle(color: textColor, fontSize: 13, fontFamily: fontName),
+                          style: TextStyle(
+                            color: textColor,
+                            fontSize: 13,
+                            fontFamily: fontName,
+                          ),
                           icon: Icon(
                             isCupertino
                                 ? cupertino.CupertinoIcons.chevron_down
-                                : (isFluent ? fluent.FluentIcons.chevron_down : Icons.arrow_drop_down),
+                                : (isFluent
+                                      ? fluent.FluentIcons.chevron_down
+                                      : Icons.arrow_drop_down),
                             size: isCupertino ? 12 : (isFluent ? 12 : 24),
                             color: subtextColor,
                           ),
@@ -2380,12 +2645,18 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                             return DropdownMenuItem<String>(
                               value: f.path,
                               child: ConstrainedBox(
-                                constraints: BoxConstraints(maxWidth: maxFileLabelWidth),
+                                constraints: BoxConstraints(
+                                  maxWidth: maxFileLabelWidth,
+                                ),
                                 child: Text(
                                   f.path,
                                   overflow: TextOverflow.ellipsis,
                                   maxLines: 1,
-                                  style: TextStyle(color: textColor, fontSize: 13, fontFamily: fontName),
+                                  style: TextStyle(
+                                    color: textColor,
+                                    fontSize: 13,
+                                    fontFamily: fontName,
+                                  ),
                                 ),
                               ),
                             );
@@ -2426,7 +2697,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     required bool showSplitControls,
   }) {
     final l10n = context.l10n;
-    final monoFont = isCupertino ? 'Menlo' : (isFluent ? 'Cascadia Code' : 'monospace');
+    final monoFont = isCupertino
+        ? 'Menlo'
+        : (isFluent ? 'Cascadia Code' : 'monospace');
     final canZoomOut = _fontSize > _minFontSize + 0.05;
     final canZoomIn = _fontSize < _maxFontSize - 0.05;
     final totalPanes = 1 + _extraPanes.length;
@@ -2444,7 +2717,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
           decoration: BoxDecoration(
             color: pillBg,
             borderRadius: borderRadius,
-            border: Border.all(color: isCupertino ? borderColor.withAlpha(150) : borderColor),
+            border: Border.all(
+              color: isCupertino ? borderColor.withAlpha(150) : borderColor,
+            ),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -2460,15 +2735,22 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                     borderRadius: BorderRadius.circular(4),
                     onTap: canZoomOut ? () => _adjustZoom(-1) : null,
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                      constraints: const BoxConstraints(
+                        minWidth: 48,
+                        minHeight: 48,
+                      ),
                       child: Center(
                         widthFactor: 1.0,
                         child: Icon(
                           isCupertino
                               ? cupertino.CupertinoIcons.zoom_out
-                              : (isFluent ? fluent.FluentIcons.remove : Icons.zoom_out),
+                              : (isFluent
+                                    ? fluent.FluentIcons.remove
+                                    : Icons.zoom_out),
                           size: 15,
-                          color: canZoomOut ? textColor : subtextColor.withAlpha(100),
+                          color: canZoomOut
+                              ? textColor
+                              : subtextColor.withAlpha(100),
                         ),
                       ),
                     ),
@@ -2485,7 +2767,10 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                     borderRadius: BorderRadius.circular(4),
                     onTap: _resetZoom,
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                      constraints: const BoxConstraints(
+                        minWidth: 48,
+                        minHeight: 48,
+                      ),
                       child: Center(
                         widthFactor: 1.0,
                         child: Padding(
@@ -2517,15 +2802,22 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                     borderRadius: BorderRadius.circular(4),
                     onTap: canZoomIn ? () => _adjustZoom(1) : null,
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                      constraints: const BoxConstraints(
+                        minWidth: 48,
+                        minHeight: 48,
+                      ),
                       child: Center(
                         widthFactor: 1.0,
                         child: Icon(
                           isCupertino
                               ? cupertino.CupertinoIcons.zoom_in
-                              : (isFluent ? fluent.FluentIcons.add : Icons.zoom_in),
+                              : (isFluent
+                                    ? fluent.FluentIcons.add
+                                    : Icons.zoom_in),
                           size: 15,
-                          color: canZoomIn ? textColor : subtextColor.withAlpha(100),
+                          color: canZoomIn
+                              ? textColor
+                              : subtextColor.withAlpha(100),
                         ),
                       ),
                     ),
@@ -2541,7 +2833,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
             decoration: BoxDecoration(
               color: pillBg,
               borderRadius: borderRadius,
-              border: Border.all(color: isCupertino ? borderColor.withAlpha(150) : borderColor),
+              border: Border.all(
+                color: isCupertino ? borderColor.withAlpha(150) : borderColor,
+              ),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -2557,7 +2851,10 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                       borderRadius: BorderRadius.circular(4),
                       onTap: canSplitMore ? _addSplitPane : null,
                       child: ConstrainedBox(
-                        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                        constraints: const BoxConstraints(
+                          minWidth: 48,
+                          minHeight: 48,
+                        ),
                         child: Center(
                           widthFactor: 1.0,
                           child: Icon(
@@ -2565,7 +2862,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                                 ? cupertino.CupertinoIcons.rectangle_split_3x1
                                 : Icons.vertical_split,
                             size: 15,
-                            color: canSplitMore ? primaryColor : subtextColor.withAlpha(100),
+                            color: canSplitMore
+                                ? primaryColor
+                                : subtextColor.withAlpha(100),
                           ),
                         ),
                       ),
@@ -2596,13 +2895,18 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                         borderRadius: BorderRadius.circular(4),
                         onTap: () => _removeSplitPaneAt(_extraPanes.length - 1),
                         child: ConstrainedBox(
-                          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                          constraints: const BoxConstraints(
+                            minWidth: 48,
+                            minHeight: 48,
+                          ),
                           child: Center(
                             widthFactor: 1.0,
                             child: Icon(
                               isCupertino
                                   ? cupertino.CupertinoIcons.xmark_rectangle
-                                  : (isFluent ? fluent.FluentIcons.chrome_close : Icons.close_fullscreen),
+                                  : (isFluent
+                                        ? fluent.FluentIcons.chrome_close
+                                        : Icons.close_fullscreen),
                               size: 14,
                               color: textColor,
                             ),
@@ -2629,36 +2933,49 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     required bool isDark,
   }) {
     if (_currentFrame == null) return const SizedBox.shrink();
-    final activeExtraPane = (!_isS3ObjectPreview &&
+    final activeExtraPane =
+        (!_isS3ObjectPreview &&
             _activePaneIndex > 0 &&
             _activePaneIndex - 1 < _extraPanes.length)
         ? _extraPanes[_activePaneIndex - 1]
         : null;
     final activeExtraFrame = activeExtraPane?.currentFrame;
-    final extraDisplayLine = (activeExtraPane != null &&
+    final extraDisplayLine =
+        (activeExtraPane != null &&
             activeExtraFrame != null &&
             activeExtraFrame.totalLines > BigInt.zero)
         ? activeExtraPane.lineOffset + 1
         : 0;
-    final monoFont = isCupertino ? 'Menlo' : (isFluent ? 'Cascadia Code' : 'monospace');
-    final displayLine = _currentFrame!.totalLines > BigInt.zero ? _lineOffset + 1 : 0;
+    final monoFont = isCupertino
+        ? 'Menlo'
+        : (isFluent ? 'Cascadia Code' : 'monospace');
+    final displayLine = _currentFrame!.totalLines > BigInt.zero
+        ? _lineOffset + 1
+        : 0;
     final borderRadius = isCupertino
         ? BorderRadius.circular(8)
         : (isFluent ? BorderRadius.circular(4) : BorderRadius.circular(6));
     final pillBg = isCupertino
         ? (isDark ? const Color(0x1F2C2C2E) : const Color(0x0F000000))
         : (isFluent
-            ? (isDark ? const Color(0x1F2B2B2B) : const Color(0x0A000000))
-            : Colors.transparent);
+              ? (isDark ? const Color(0x1F2B2B2B) : const Color(0x0A000000))
+              : Colors.transparent);
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       decoration: BoxDecoration(
         color: barBg,
-        border: Border(top: BorderSide(color: isCupertino ? borderColor.withAlpha(150) : borderColor, width: isCupertino ? 0.5 : 1.0)),
+        border: Border(
+          top: BorderSide(
+            color: isCupertino ? borderColor.withAlpha(150) : borderColor,
+            width: isCupertino ? 0.5 : 1.0,
+          ),
+        ),
       ),
       child: Wrap(
-        alignment: _isS3ObjectPreview ? WrapAlignment.spaceBetween : WrapAlignment.end,
+        alignment: _isS3ObjectPreview
+            ? WrapAlignment.spaceBetween
+            : WrapAlignment.end,
         crossAxisAlignment: WrapCrossAlignment.center,
         spacing: 12,
         runSpacing: 4,
@@ -2695,7 +3012,10 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                   ),
                 ),
               Text(
-                context.l10n.drmLinePosition(displayLine, '${_currentFrame!.totalLines}'),
+                context.l10n.drmLinePosition(
+                  displayLine,
+                  '${_currentFrame!.totalLines}',
+                ),
                 style: TextStyle(
                   color: secondaryTextColor,
                   fontSize: isCupertino || isFluent ? 11 : 12,

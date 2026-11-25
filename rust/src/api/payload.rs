@@ -1,6 +1,7 @@
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::errors::S3nomiError;
 use chacha20poly1305::aead::{Aead, AeadInPlace, KeyInit, Payload};
 use chacha20poly1305::ChaCha20Poly1305;
 use flutter_rust_bridge::frb;
@@ -79,15 +80,11 @@ pub struct EnvelopeHeaderV3 {
 
 #[frb(ignore)]
 impl EnvelopeHeaderV3 {
-    pub fn new(
-        chunk_shift: u8,
-        salt: [u8; 16],
-        base_nonce: [u8; 8],
-    ) -> Result<Self, String> {
+    pub fn new(chunk_shift: u8, salt: [u8; 16], base_nonce: [u8; 8]) -> Result<Self, S3nomiError> {
         if !(MIN_STREAM_CHUNK_SHIFT..=MAX_STREAM_CHUNK_SHIFT).contains(&chunk_shift) {
-            return Err(format!(
+            return Err(S3nomiError::internal(format!(
                 "Unsupported v3 chunk_shift {chunk_shift} (expected {MIN_STREAM_CHUNK_SHIFT}..={MAX_STREAM_CHUNK_SHIFT})"
-            ));
+            )));
         }
         Ok(Self {
             kdf_profile: KDF_PROFILE_ARGON2ID_64MIB,
@@ -119,30 +116,34 @@ impl EnvelopeHeaderV3 {
         out
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+    pub fn decode(bytes: &[u8]) -> Result<Self, S3nomiError> {
         if bytes.len() < ENVELOPE_HEADER_LEN {
-            return Err("Payload too short for ChaCha20-Poly1305 v3 envelope".to_string());
+            return Err(S3nomiError::internal(
+                "Payload too short for ChaCha20-Poly1305 v3 envelope",
+            ));
         }
         if bytes[0..4] != ENVELOPE_MAGIC_V3 {
-            return Err(
-                "Invalid or unsupported envelope header (expected S3N\\x03 v3 magic)".to_string(),
-            );
+            return Err(S3nomiError::internal(
+                "Invalid or unsupported envelope header (expected S3N\\x03 v3 magic)",
+            ));
         }
         let kdf_profile = bytes[4];
         if kdf_profile != KDF_PROFILE_ARGON2ID_64MIB {
-            return Err(format!(
+            return Err(S3nomiError::internal(format!(
                 "Unsupported v3 KDF profile 0x{kdf_profile:02x} (expected 0x{:02x})",
                 KDF_PROFILE_ARGON2ID_64MIB
-            ));
+            )));
         }
         let chunk_shift = bytes[5];
         if !(MIN_STREAM_CHUNK_SHIFT..=MAX_STREAM_CHUNK_SHIFT).contains(&chunk_shift) {
-            return Err(format!(
+            return Err(S3nomiError::internal(format!(
                 "Invalid v3 envelope chunk_shift {chunk_shift} (allowed {MIN_STREAM_CHUNK_SHIFT}..={MAX_STREAM_CHUNK_SHIFT})"
-            ));
+            )));
         }
         if bytes[6] != 0 || bytes[7] != 0 {
-            return Err("Unsupported non-zero reserved flags in v3 envelope header".to_string());
+            return Err(S3nomiError::internal(
+                "Unsupported non-zero reserved flags in v3 envelope header",
+            ));
         }
         let mut salt = [0u8; ENVELOPE_SALT_LEN];
         salt.copy_from_slice(&bytes[8..24]);
@@ -169,12 +170,12 @@ pub struct V3WireLayout {
 
 #[frb(ignore)]
 impl V3WireLayout {
-    pub fn compute(header: EnvelopeHeaderV3, total_wire_len: u64) -> Result<Self, String> {
+    pub fn compute(header: EnvelopeHeaderV3, total_wire_len: u64) -> Result<Self, S3nomiError> {
         if total_wire_len < ENVELOPE_OVERHEAD_LEN as u64 {
-            return Err(format!(
+            return Err(S3nomiError::internal(format!(
                 "Truncated v3 object: wire size {total_wire_len} < minimum {} bytes",
                 ENVELOPE_OVERHEAD_LEN
-            ));
+            )));
         }
         let body_len = total_wire_len - (ENVELOPE_HEADER_LEN as u64);
         let full_frame_wire = header.chunk_wire_len() as u64;
@@ -185,23 +186,25 @@ impl V3WireLayout {
             let rem = body_len % full_frame_wire;
             // Every non-first final chunk must carry >= 1 plaintext byte + 16-byte Poly1305 tag (>= 17 bytes).
             if rem != 0 && rem <= ENVELOPE_TAG_LEN as u64 {
-                return Err(format!(
+                return Err(S3nomiError::internal(format!(
                     "Corrupt or truncated v3 stream: trailing frame length {rem} cannot hold ciphertext + 16-byte tag"
-                ));
+                )));
             }
             body_len.div_ceil(full_frame_wire)
         };
 
         if total_chunks_u64 > (0x7FFF_FFFFu64) {
-            return Err("v3 stream exceeds maximum supported chunk count".to_string());
+            return Err(S3nomiError::internal(
+                "v3 stream exceeds maximum supported chunk count",
+            ));
         }
         let total_chunks = total_chunks_u64 as u32;
         let total_tag_bytes = total_chunks_u64
             .checked_mul(ENVELOPE_TAG_LEN as u64)
-            .ok_or_else(|| "v3 stream tag overhead overflow".to_string())?;
-        let total_plaintext_len = body_len
-            .checked_sub(total_tag_bytes)
-            .ok_or_else(|| "Truncated v3 stream: insufficient bytes for Poly1305 tags".to_string())?;
+            .ok_or_else(|| S3nomiError::internal("v3 stream tag overhead overflow"))?;
+        let total_plaintext_len = body_len.checked_sub(total_tag_bytes).ok_or_else(|| {
+            S3nomiError::internal("Truncated v3 stream: insufficient bytes for Poly1305 tags")
+        })?;
 
         Ok(Self {
             header,
@@ -213,12 +216,12 @@ impl V3WireLayout {
 
     /// Returns `(start_offset, end_exclusive)` in the S3 object for `chunk_index` (`0..total_chunks`).
     /// Note that `chunk_index == 0` includes the leading 32-byte `EnvelopeHeaderV3`.
-    pub fn chunk_wire_range(&self, chunk_index: u32) -> Result<(u64, u64), String> {
+    pub fn chunk_wire_range(&self, chunk_index: u32) -> Result<(u64, u64), S3nomiError> {
         if chunk_index >= self.total_chunks {
-            return Err(format!(
+            return Err(S3nomiError::internal(format!(
                 "Chunk index {chunk_index} out of bounds (total_chunks: {})",
                 self.total_chunks
-            ));
+            )));
         }
         let full_frame_wire = self.header.chunk_wire_len() as u64;
         if chunk_index == 0 {
@@ -241,9 +244,11 @@ pub fn derive_stream_chunk_nonce(
     base_nonce: &[u8; 8],
     chunk_index: u32,
     is_final: bool,
-) -> Result<[u8; 12], String> {
+) -> Result<[u8; 12], S3nomiError> {
     if chunk_index > 0x7FFF_FFFF {
-        return Err("STREAM chunk index exceeds 31-bit counter limit".to_string());
+        return Err(S3nomiError::internal(
+            "STREAM chunk index exceeds 31-bit counter limit",
+        ));
     }
     let mut nonce = [0u8; 12];
     nonce[0..8].copy_from_slice(base_nonce);
@@ -282,7 +287,7 @@ pub struct StreamEncryptorV3 {
 
 #[frb(ignore)]
 impl StreamEncryptorV3 {
-    pub fn new(mut master_key: [u8; 32], chunk_shift: u8) -> Result<Self, String> {
+    pub fn new(mut master_key: [u8; 32], chunk_shift: u8) -> Result<Self, S3nomiError> {
         let salt = match S3nomiPayload::generate_salt() {
             Ok(s) => s,
             Err(e) => {
@@ -349,26 +354,32 @@ impl StreamEncryptorV3 {
     /// Encrypts `plaintext_chunk` into its wire representation:
     /// - For `chunk_index == 0`: `[32B header || ciphertext || 16B tag]`
     /// - For `chunk_index >= 1`: `[ciphertext || 16B tag]`
-    pub fn encrypt_chunk(&mut self, plaintext_chunk: &[u8], is_final: bool) -> Result<Vec<u8>, String> {
+    pub fn encrypt_chunk(
+        &mut self,
+        plaintext_chunk: &[u8],
+        is_final: bool,
+    ) -> Result<Vec<u8>, S3nomiError> {
         if self.finished {
-            return Err("STREAM encryptor already finalized".to_string());
+            return Err(S3nomiError::internal("STREAM encryptor already finalized"));
         }
         let max_chunk = self.chunk_plain_len();
         if plaintext_chunk.len() > max_chunk {
-            return Err(format!(
+            return Err(S3nomiError::internal(format!(
                 "Plaintext chunk length {} exceeds configured chunk size {max_chunk}",
                 plaintext_chunk.len()
-            ));
+            )));
         }
         if !is_final && plaintext_chunk.len() != max_chunk {
-            return Err(format!(
+            return Err(S3nomiError::internal(format!(
                 "Non-final STREAM chunk {} must equal full chunk size {max_chunk} (got {})",
                 self.chunk_index,
                 plaintext_chunk.len()
-            ));
+            )));
         }
         if self.chunk_index > 0 && is_final && plaintext_chunk.is_empty() {
-            return Err("Trailing empty final chunk is invalid in multi-chunk v3 stream".to_string());
+            return Err(S3nomiError::internal(
+                "Trailing empty final chunk is invalid in multi-chunk v3 stream",
+            ));
         }
 
         let nonce_bytes =
@@ -382,7 +393,7 @@ impl StreamEncryptorV3 {
         let total_len = prefix_len
             .checked_add(plaintext_chunk.len())
             .and_then(|n| n.checked_add(ENVELOPE_TAG_LEN))
-            .ok_or_else(|| "STREAM frame size overflow".to_string())?;
+            .ok_or_else(|| S3nomiError::internal("STREAM frame size overflow"))?;
 
         let mut out = Vec::with_capacity(total_len);
         if prefix_len > 0 {
@@ -394,13 +405,18 @@ impl StreamEncryptorV3 {
         let nonce = chacha20poly1305::Nonce::from_slice(&nonce_bytes);
         let tag = cipher
             .encrypt_in_place_detached(nonce, &aad, &mut out[prefix_len..])
-            .map_err(|e| format!("Encryption failure on chunk {}: {e}", self.chunk_index))?;
+            .map_err(|e| {
+                S3nomiError::internal(format!(
+                    "Encryption failure on chunk {}: {e}",
+                    self.chunk_index
+                ))
+            })?;
         out.extend_from_slice(tag.as_slice());
 
         self.chunk_index = self
             .chunk_index
             .checked_add(1)
-            .ok_or_else(|| "STREAM chunk index overflow".to_string())?;
+            .ok_or_else(|| S3nomiError::internal("STREAM chunk index overflow"))?;
         if is_final {
             self.finished = true;
         }
@@ -425,7 +441,7 @@ impl StreamDecryptorV3 {
     pub fn from_header_bytes(
         mut master_key: [u8; 32],
         raw_header: &[u8],
-    ) -> Result<Self, String> {
+    ) -> Result<Self, S3nomiError> {
         let header = match EnvelopeHeaderV3::decode(raw_header) {
             Ok(h) => h,
             Err(e) => {
@@ -482,35 +498,36 @@ impl StreamDecryptorV3 {
         &mut self,
         frame_buf: &mut Vec<u8>,
         is_final: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), S3nomiError> {
         if self.finished {
-            return Err("Trailing data after authenticated final v3 STREAM frame".to_string());
+            return Err(S3nomiError::aead_decryption_failed(
+                "Trailing data after authenticated final v3 STREAM frame",
+            ));
         }
         if frame_buf.len() < ENVELOPE_TAG_LEN {
-            return Err(format!(
+            return Err(S3nomiError::aead_decryption_failed(format!(
                 "Decryption failure: chunk {} shorter than 16-byte Poly1305 tag",
                 self.chunk_index
-            ));
+            )));
         }
         let plain_len = frame_buf.len() - ENVELOPE_TAG_LEN;
         let max_chunk = self.chunk_plain_len();
         if plain_len > max_chunk {
-            return Err(format!(
+            return Err(S3nomiError::aead_decryption_failed(format!(
                 "Decryption failure: chunk {} plaintext length {plain_len} exceeds max {max_chunk}",
                 self.chunk_index
-            ));
+            )));
         }
         if !is_final && plain_len != max_chunk {
-            return Err(format!(
+            return Err(S3nomiError::aead_decryption_failed(format!(
                 "Decryption failure: truncated non-final chunk {} ({plain_len} < {max_chunk} bytes)",
                 self.chunk_index
-            ));
+            )));
         }
         if self.chunk_index > 0 && is_final && plain_len == 0 {
-            return Err(
-                "Decryption failure: empty trailing final frame in multi-chunk v3 stream"
-                    .to_string(),
-            );
+            return Err(S3nomiError::aead_decryption_failed(
+                "Decryption failure: empty trailing final frame in multi-chunk v3 stream",
+            ));
         }
 
         let nonce_bytes =
@@ -522,39 +539,47 @@ impl StreamDecryptorV3 {
         let nonce = chacha20poly1305::Nonce::from_slice(&nonce_bytes);
         cipher
             .decrypt_in_place_detached(nonce, &aad, &mut frame_buf[..tag_offset], &tag)
-            .map_err(|e| format!("Decryption failure on chunk {}: {e}", self.chunk_index))?;
+            .map_err(|e| {
+                S3nomiError::aead_decryption_failed(format!(
+                    "Decryption failure on chunk {}: {e}",
+                    self.chunk_index
+                ))
+            })?;
 
         frame_buf[tag_offset..].zeroize();
         frame_buf.truncate(tag_offset);
         self.chunk_index = self
             .chunk_index
             .checked_add(1)
-            .ok_or_else(|| "STREAM chunk index overflow".to_string())?;
+            .ok_or_else(|| S3nomiError::internal("STREAM chunk index overflow"))?;
         if is_final {
             self.finished = true;
         }
         Ok(())
     }
 
-    pub fn finish(self) -> Result<(), String> {
+    pub fn finish(self) -> Result<(), S3nomiError> {
         if !self.finished {
-            return Err(
-                "Decryption failure: truncated stream missing authenticated final frame (is_final == 1)"
-                    .to_string(),
-            );
+            return Err(S3nomiError::aead_decryption_failed(
+                "Decryption failure: truncated stream missing authenticated final frame (is_final == 1)",
+            ));
         }
         Ok(())
     }
 }
 
-fn read_exact_or_eof<R: Read>(reader: &mut R, buf: &mut [u8]) -> Result<usize, String> {
+fn read_exact_or_eof<R: Read>(reader: &mut R, buf: &mut [u8]) -> Result<usize, S3nomiError> {
     let mut total = 0usize;
     while total < buf.len() {
         match reader.read(&mut buf[total..]) {
             Ok(0) => break,
             Ok(n) => total += n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(format!("Stream read failure: {e}")),
+            Err(e) => {
+                return Err(S3nomiError::stream_interrupted(format!(
+                    "Stream read failure: {e}"
+                )))
+            }
         }
     }
     Ok(total)
@@ -570,13 +595,22 @@ pub fn decrypt_v3_reader_to_writer<R: Read, W: Write>(
     master_key: [u8; 32],
     expected_wire_len: Option<u64>,
     cancel_flag: Option<&AtomicBool>,
-) -> Result<u64, String> {
+) -> Result<u64, S3nomiError> {
     let mut header_bytes = [0u8; ENVELOPE_HEADER_LEN];
     let hdr_read = read_exact_or_eof(&mut reader, &mut header_bytes)?;
     if hdr_read < ENVELOPE_HEADER_LEN {
         let mut mk = master_key;
         mk.zeroize();
-        return Err("Payload too short for ChaCha20-Poly1305 v3 envelope".to_string());
+        if let Some(exp_wire) = expected_wire_len
+            .filter(|&exp| exp >= ENVELOPE_HEADER_LEN as u64 && (hdr_read as u64) < exp)
+        {
+            return Err(S3nomiError::stream_interrupted(format!(
+                "Truncated response stream: read {hdr_read} of {exp_wire} expected ciphertext bytes"
+            )));
+        }
+        return Err(S3nomiError::internal(
+            "Payload too short for ChaCha20-Poly1305 v3 envelope",
+        ));
     }
     let mut total_wire_read = hdr_read as u64;
     let mut decryptor = StreamDecryptorV3::from_header_bytes(master_key, &header_bytes)?;
@@ -594,7 +628,7 @@ pub fn decrypt_v3_reader_to_writer<R: Read, W: Write>(
     loop {
         if let Some(flag) = cancel_flag {
             if flag.load(Ordering::Relaxed) {
-                return Err("Transfer cancelled".to_string());
+                return Err(S3nomiError::cancelled());
             }
         }
 
@@ -620,11 +654,20 @@ pub fn decrypt_v3_reader_to_writer<R: Read, W: Write>(
             false
         };
 
+        if is_final {
+            if let Some(exp_wire) = expected_wire_len.filter(|&exp| total_wire_read < exp) {
+                frame_buf.zeroize();
+                return Err(S3nomiError::stream_interrupted(format!(
+                    "Truncated response stream: read {total_wire_read} of {exp_wire} expected ciphertext bytes"
+                )));
+            }
+        }
+
         decryptor.decrypt_chunk_in_place(&mut frame_buf, is_final)?;
         if !frame_buf.is_empty() {
-            writer
-                .write_all(&frame_buf)
-                .map_err(|e| format!("Failed writing decrypted stream chunk: {e}"))?;
+            writer.write_all(&frame_buf).map_err(|e| {
+                S3nomiError::internal(format!("Failed writing decrypted stream chunk: {e}"))
+            })?;
             plain_written = plain_written.saturating_add(frame_buf.len() as u64);
         }
         frame_buf.zeroize();
@@ -637,9 +680,9 @@ pub fn decrypt_v3_reader_to_writer<R: Read, W: Write>(
     decryptor.finish()?;
     if let Some(exp_wire) = expected_wire_len {
         if total_wire_read != exp_wire {
-            return Err(format!(
+            return Err(S3nomiError::stream_interrupted(format!(
                 "Truncated response stream: read {total_wire_read} of {exp_wire} expected ciphertext bytes"
-            ));
+            )));
         }
     }
     Ok(plain_written)
@@ -676,14 +719,14 @@ impl S3nomiPayload {
     /// Creates a new payload from raw bytes after enforcing `MAX_PAYLOAD_BUFFER_BYTES` (`64 MiB`),
     /// zeroizing `data` immediately if the allocation ceiling is exceeded (`29.23`, `29.67`).
     #[frb(sync)]
-    pub fn from_bytes_checked(mut data: Vec<u8>) -> Result<Self, String> {
+    pub fn from_bytes_checked(mut data: Vec<u8>) -> Result<Self, S3nomiError> {
         if data.len() > MAX_PAYLOAD_BUFFER_BYTES {
             let actual_mb = data.len() / (1024 * 1024);
             data.zeroize();
-            return Err(format!(
+            return Err(S3nomiError::object_too_large_for_buffer(format!(
                 "File size ({actual_mb} MB) exceeds maximum permitted allocation of {} MB",
                 MAX_PAYLOAD_BUFFER_BYTES / (1024 * 1024)
-            ));
+            )));
         }
         Ok(Self {
             data: Zeroizing::new(data),
@@ -694,16 +737,16 @@ impl S3nomiPayload {
 
     /// Create a new payload initialized with pseudo-random high-entropy bytes of specified length.
     #[frb(sync)]
-    pub fn random_bytes(len: usize) -> Result<Self, String> {
+    pub fn random_bytes(len: usize) -> Result<Self, S3nomiError> {
         if len > MAX_PAYLOAD_BUFFER_BYTES {
-            return Err(format!(
+            return Err(S3nomiError::object_too_large_for_buffer(format!(
                 "Requested buffer exceeds maximum permitted allocation of {} MB",
                 MAX_PAYLOAD_BUFFER_BYTES / (1024 * 1024)
-            ));
+            )));
         }
         let mut buf = vec![0u8; len];
         getrandom::getrandom(&mut buf)
-            .map_err(|e| format!("Failed to generate random bytes: {e}"))?;
+            .map_err(|e| S3nomiError::internal(format!("Failed to generate random bytes: {e}")))?;
         Ok(Self {
             data: Zeroizing::new(buf),
             encrypted: true,
@@ -764,12 +807,12 @@ impl S3nomiPayload {
     /// Rejects empty or whitespace-only tenant identifiers so key derivation never falls back
     /// to a shared global static salt.
     #[frb(ignore)]
-    pub fn derive_tenant_master_salt(tenant_id: &str) -> Result<[u8; 16], String> {
+    pub fn derive_tenant_master_salt(tenant_id: &str) -> Result<[u8; 16], S3nomiError> {
         let clean = tenant_id.trim();
         if clean.is_empty() {
-            return Err(
-                "Tenant ID is required for domain-separated Argon2id key derivation".to_string(),
-            );
+            return Err(S3nomiError::invalid_tenant_name(
+                "Tenant ID is required for domain-separated Argon2id key derivation",
+            ));
         }
         let mut full = blake3::derive_key("s3nomi-v3-argon2id-tenant-salt", clean.as_bytes());
         let mut salt = [0u8; 16];
@@ -837,19 +880,20 @@ impl S3nomiPayload {
 
     /// Generates a cryptographically secure 128-bit (16-byte) object salt using CSPRNG.
     #[frb(ignore)]
-    pub fn generate_salt() -> Result<[u8; 16], String> {
+    pub fn generate_salt() -> Result<[u8; 16], S3nomiError> {
         let mut salt = [0u8; 16];
         getrandom::getrandom(&mut salt)
-            .map_err(|e| format!("Failed to generate CSPRNG salt: {e}"))?;
+            .map_err(|e| S3nomiError::internal(format!("Failed to generate CSPRNG salt: {e}")))?;
         Ok(salt)
     }
 
     /// Generates a cryptographically secure 64-bit (8-byte) STREAM file base nonce using CSPRNG.
     #[frb(ignore)]
-    pub fn generate_base_nonce() -> Result<[u8; 8], String> {
+    pub fn generate_base_nonce() -> Result<[u8; 8], S3nomiError> {
         let mut base = [0u8; 8];
-        getrandom::getrandom(&mut base)
-            .map_err(|e| format!("Failed to generate CSPRNG base nonce: {e}"))?;
+        getrandom::getrandom(&mut base).map_err(|e| {
+            S3nomiError::internal(format!("Failed to generate CSPRNG base nonce: {e}"))
+        })?;
         Ok(base)
     }
 
@@ -859,8 +903,10 @@ impl S3nomiPayload {
         passphrase: &str,
         tenant_id: &str,
         salt: [u8; 16],
-    ) -> Result<[u8; 32], String> {
-        let master_key = Zeroizing::new(Self::derive_key_from_passphrase_sync(passphrase, tenant_id)?);
+    ) -> Result<[u8; 32], S3nomiError> {
+        let master_key = Zeroizing::new(Self::derive_key_from_passphrase_sync(
+            passphrase, tenant_id,
+        )?);
         Ok(Self::derive_payload_key(&master_key, &salt))
     }
 
@@ -868,11 +914,11 @@ impl S3nomiPayload {
     pub fn derive_key_from_passphrase_sync(
         passphrase: &str,
         tenant_id: &str,
-    ) -> Result<[u8; 32], String> {
+    ) -> Result<[u8; 32], S3nomiError> {
         if passphrase.trim().is_empty() {
-            return Err(
-                "Vault passphrase is required for zero-knowledge encryption/decryption".to_string(),
-            );
+            return Err(S3nomiError::missing_vault_key(
+                "Vault passphrase is required for zero-knowledge encryption/decryption",
+            ));
         }
         let mut tenant_salt = Self::derive_tenant_master_salt(tenant_id)?;
         let out = Self::derive_argon2id_key(passphrase.as_bytes(), &tenant_salt);
@@ -885,16 +931,16 @@ impl S3nomiPayload {
     pub fn derive_key_from_passphrase(
         passphrase: &str,
         tenant_id: &str,
-    ) -> Result<[u8; 32], String> {
+    ) -> Result<[u8; 32], S3nomiError> {
         Self::derive_key_from_passphrase_sync(passphrase, tenant_id)
     }
 
     /// Generates a cryptographically secure 96-bit (12-byte) nonce using CSPRNG.
     #[frb(sync)]
-    pub fn generate_nonce() -> Result<[u8; 12], String> {
+    pub fn generate_nonce() -> Result<[u8; 12], S3nomiError> {
         let mut nonce = [0u8; 12];
         getrandom::getrandom(&mut nonce)
-            .map_err(|e| format!("Failed to generate CSPRNG nonce: {e}"))?;
+            .map_err(|e| S3nomiError::internal(format!("Failed to generate CSPRNG nonce: {e}")))?;
         Ok(nonce)
     }
 
@@ -904,8 +950,10 @@ impl S3nomiPayload {
         &mut self,
         passphrase: &str,
         tenant_id: &str,
-    ) -> Result<[u8; 12], String> {
-        let key = Zeroizing::new(Self::derive_key_from_passphrase_sync(passphrase, tenant_id)?);
+    ) -> Result<[u8; 12], S3nomiError> {
+        let key = Zeroizing::new(Self::derive_key_from_passphrase_sync(
+            passphrase, tenant_id,
+        )?);
         let nonce = Self::generate_nonce()?;
         self.encrypt_chacha20(*key, nonce)?;
         Ok(nonce)
@@ -918,15 +966,21 @@ impl S3nomiPayload {
         passphrase: &str,
         tenant_id: &str,
         nonce: [u8; 12],
-    ) -> Result<(), String> {
-        let key = Zeroizing::new(Self::derive_key_from_passphrase_sync(passphrase, tenant_id)?);
+    ) -> Result<(), S3nomiError> {
+        let key = Zeroizing::new(Self::derive_key_from_passphrase_sync(
+            passphrase, tenant_id,
+        )?);
         self.decrypt_chacha20(*key, nonce)
     }
 
     /// Performs in-place zero-knowledge ChaCha20-Poly1305 encryption on the buffer.
     /// Appends the 16-byte Poly1305 MAC tag to the payload.
     #[frb(sync)]
-    pub fn encrypt_chacha20(&mut self, mut key: [u8; 32], nonce: [u8; 12]) -> Result<(), String> {
+    pub fn encrypt_chacha20(
+        &mut self,
+        mut key: [u8; 32],
+        nonce: [u8; 12],
+    ) -> Result<(), S3nomiError> {
         let cipher = ChaCha20Poly1305::new((&key).into());
         key.zeroize();
         let nonce = chacha20poly1305::Nonce::from_slice(&nonce);
@@ -934,7 +988,7 @@ impl S3nomiPayload {
         self.data.reserve_exact(ENVELOPE_TAG_LEN);
         let tag = cipher
             .encrypt_in_place_detached(nonce, b"", &mut *self.data)
-            .map_err(|e| format!("Encryption failure: {e}"))?;
+            .map_err(|e| S3nomiError::internal(format!("Encryption failure: {e}")))?;
         self.data.extend_from_slice(tag.as_slice());
 
         self.encrypted = true;
@@ -943,10 +997,16 @@ impl S3nomiPayload {
 
     /// Performs in-place ChaCha20-Poly1305 decryption on the buffer.
     #[frb(sync)]
-    pub fn decrypt_chacha20(&mut self, mut key: [u8; 32], nonce: [u8; 12]) -> Result<(), String> {
+    pub fn decrypt_chacha20(
+        &mut self,
+        mut key: [u8; 32],
+        nonce: [u8; 12],
+    ) -> Result<(), S3nomiError> {
         if self.data.len() < ENVELOPE_TAG_LEN {
             key.zeroize();
-            return Err("Decryption failure: ciphertext too short".to_string());
+            return Err(S3nomiError::aead_decryption_failed(
+                "Decryption failure: ciphertext too short",
+            ));
         }
         let cipher = ChaCha20Poly1305::new((&key).into());
         key.zeroize();
@@ -956,7 +1016,7 @@ impl S3nomiPayload {
         let tag = chacha20poly1305::Tag::clone_from_slice(&self.data[tag_offset..]);
         cipher
             .decrypt_in_place_detached(nonce, b"", &mut self.data[..tag_offset], &tag)
-            .map_err(|e| format!("Decryption failure: {e}"))?;
+            .map_err(|e| S3nomiError::aead_decryption_failed(format!("Decryption failure: {e}")))?;
         self.data[tag_offset..].zeroize();
         self.data.truncate(tag_offset);
 
@@ -968,12 +1028,12 @@ impl S3nomiPayload {
     /// Slices a chunk out of the buffer, returning a new opaque S3nomiPayload
     /// without serializing or copying bytes over the Dart bridge.
     #[frb(sync)]
-    pub fn slice_chunk(&self, offset: usize, length: usize) -> Result<S3nomiPayload, String> {
+    pub fn slice_chunk(&self, offset: usize, length: usize) -> Result<S3nomiPayload, S3nomiError> {
         if offset > self.data.len() {
-            return Err(format!(
+            return Err(S3nomiError::internal(format!(
                 "Offset {offset} is out of bounds (len: {})",
                 self.data.len()
-            ));
+            )));
         }
         let end = offset.saturating_add(length).min(self.data.len());
         Ok(S3nomiPayload {
@@ -990,14 +1050,14 @@ impl S3nomiPayload {
     pub fn encrypt_slice_to_envelope_with_key(
         plaintext: &[u8],
         mut key: [u8; 32],
-    ) -> Result<Zeroizing<Vec<u8>>, String> {
+    ) -> Result<Zeroizing<Vec<u8>>, S3nomiError> {
         if plaintext.len() <= STREAM_CHUNK_PLAIN_LEN {
             let total_len = plaintext
                 .len()
                 .checked_add(ENVELOPE_OVERHEAD_LEN)
                 .ok_or_else(|| {
                     key.zeroize();
-                    "Payload size overflow".to_string()
+                    S3nomiError::internal("Payload size overflow")
                 })?;
             let salt = match Self::generate_salt() {
                 Ok(s) => s,
@@ -1039,7 +1099,7 @@ impl S3nomiPayload {
             let nonce_ref = chacha20poly1305::Nonce::from_slice(&nonce_bytes);
             let tag = cipher
                 .encrypt_in_place_detached(nonce_ref, &aad, &mut envelope[ENVELOPE_HEADER_LEN..])
-                .map_err(|e| format!("Encryption failure: {e}"))?;
+                .map_err(|e| S3nomiError::internal(format!("Encryption failure: {e}")))?;
             envelope.extend_from_slice(tag.as_slice());
             return Ok(envelope);
         }
@@ -1050,7 +1110,7 @@ impl S3nomiPayload {
             .and_then(|n| n.checked_add(num_chunks * ENVELOPE_TAG_LEN))
             .ok_or_else(|| {
                 key.zeroize();
-                "Payload size overflow".to_string()
+                S3nomiError::internal("Payload size overflow")
             })?;
         let mut enc = StreamEncryptorV3::new(key, DEFAULT_STREAM_CHUNK_SHIFT)?;
         let mut out = Zeroizing::new(Vec::with_capacity(total_len));
@@ -1068,7 +1128,7 @@ impl S3nomiPayload {
     /// in-place with zero additional heap allocations, binding the 32-byte v3 header + chunk index +
     /// `is_final` flag into Poly1305 AAD.
     #[frb(sync)]
-    pub fn encrypt_envelope_with_key(&mut self, mut key: [u8; 32]) -> Result<(), String> {
+    pub fn encrypt_envelope_with_key(&mut self, mut key: [u8; 32]) -> Result<(), S3nomiError> {
         if self.envelope_encrypted {
             key.zeroize();
             return Ok(());
@@ -1079,7 +1139,7 @@ impl S3nomiPayload {
                 .checked_add(ENVELOPE_OVERHEAD_LEN)
                 .ok_or_else(|| {
                     key.zeroize();
-                    "Payload size overflow".to_string()
+                    S3nomiError::internal("Payload size overflow")
                 })?;
 
             if self.data.capacity() >= total_len {
@@ -1119,7 +1179,7 @@ impl S3nomiPayload {
                 let nonce_ref = chacha20poly1305::Nonce::from_slice(&nonce_bytes);
                 let tag = cipher
                     .encrypt_in_place_detached(nonce_ref, &aad, &mut self.data[..plaintext_len])
-                    .map_err(|e| format!("Encryption failure: {e}"))?;
+                    .map_err(|e| S3nomiError::internal(format!("Encryption failure: {e}")))?;
 
                 self.data.resize(total_len, 0);
                 self.data.copy_within(0..plaintext_len, ENVELOPE_HEADER_LEN);
@@ -1141,7 +1201,10 @@ impl S3nomiPayload {
     /// Produces an envelope-encrypted `bytes::Bytes` buffer from a borrowed `&S3nomiPayload`
     /// in a single pre-sized allocation without cloning `self` first.
     #[frb(ignore)]
-    pub fn to_envelope_bytes_with_key(&self, mut key: [u8; 32]) -> Result<bytes::Bytes, String> {
+    pub fn to_envelope_bytes_with_key(
+        &self,
+        mut key: [u8; 32],
+    ) -> Result<bytes::Bytes, S3nomiError> {
         if self.envelope_encrypted {
             key.zeroize();
             return Ok(bytes::Bytes::copy_from_slice(&self.data));
@@ -1157,7 +1220,7 @@ impl S3nomiPayload {
     pub fn into_envelope_bytes_with_key(
         mut self,
         mut key: [u8; 32],
-    ) -> Result<bytes::Bytes, String> {
+    ) -> Result<bytes::Bytes, S3nomiError> {
         if self.envelope_encrypted {
             key.zeroize();
         } else {
@@ -1171,10 +1234,12 @@ impl S3nomiPayload {
     /// `self.data` on authentication failure; multi-frame v3 buffers verify every frame in order
     /// including `is_final == 1` on the terminal frame.
     #[frb(sync)]
-    pub fn decrypt_envelope_with_key(&mut self, mut key: [u8; 32]) -> Result<(), String> {
+    pub fn decrypt_envelope_with_key(&mut self, mut key: [u8; 32]) -> Result<(), S3nomiError> {
         if self.data.len() < ENVELOPE_OVERHEAD_LEN {
             key.zeroize();
-            return Err("Payload too short for ChaCha20-Poly1305 v3 envelope".to_string());
+            return Err(S3nomiError::internal(
+                "Payload too short for ChaCha20-Poly1305 v3 envelope",
+            ));
         }
         let header = match EnvelopeHeaderV3::decode(&self.data[..ENVELOPE_HEADER_LEN]) {
             Ok(h) => h,
@@ -1215,7 +1280,9 @@ impl S3nomiPayload {
                     &mut self.data[ENVELOPE_HEADER_LEN..tag_offset],
                     &tag,
                 )
-                .map_err(|e| format!("Decryption failure: {e}"))?;
+                .map_err(|e| {
+                    S3nomiError::aead_decryption_failed(format!("Decryption failure: {e}"))
+                })?;
 
             let plaintext_len = tag_offset - ENVELOPE_HEADER_LEN;
             self.data.copy_within(ENVELOPE_HEADER_LEN..tag_offset, 0);
@@ -1259,7 +1326,11 @@ impl S3nomiPayload {
                         aad: &aad,
                     },
                 )
-                .map_err(|e| format!("Decryption failure on chunk {chunk_idx}: {e}"))?;
+                .map_err(|e| {
+                    S3nomiError::aead_decryption_failed(format!(
+                        "Decryption failure on chunk {chunk_idx}: {e}"
+                    ))
+                })?;
             plain_out.extend_from_slice(&decrypted_chunk);
         }
 
@@ -1276,7 +1347,7 @@ impl S3nomiPayload {
         leading_wire_bytes: &[u8],
         total_object_wire_len: u64,
         mut key: [u8; 32],
-    ) -> Result<Self, String> {
+    ) -> Result<Self, S3nomiError> {
         let header = match EnvelopeHeaderV3::decode(leading_wire_bytes) {
             Ok(h) => h,
             Err(e) => {
@@ -1294,15 +1365,16 @@ impl S3nomiPayload {
         let (_, end0) = layout.chunk_wire_range(0)?;
         if (leading_wire_bytes.len() as u64) < end0 {
             key.zeroize();
-            return Err(format!(
+            return Err(S3nomiError::internal(format!(
                 "Preview buffer too short for chunk 0 ({} < {end0} bytes)",
                 leading_wire_bytes.len()
-            ));
+            )));
         }
         let is_final = layout.total_chunks == 1;
         let mut decryptor =
             StreamDecryptorV3::from_header_bytes(key, &leading_wire_bytes[..ENVELOPE_HEADER_LEN])?;
-        let mut frame = Zeroizing::new(leading_wire_bytes[ENVELOPE_HEADER_LEN..end0 as usize].to_vec());
+        let mut frame =
+            Zeroizing::new(leading_wire_bytes[ENVELOPE_HEADER_LEN..end0 as usize].to_vec());
         decryptor.decrypt_chunk_in_place(&mut frame, is_final)?;
         Ok(Self {
             data: frame,
@@ -1313,41 +1385,55 @@ impl S3nomiPayload {
 
     /// Performs v3 ChaCha20-Poly1305 envelope encryption using tenant-salted Argon2id key derivation
     /// (runs asynchronously off the UI thread).
-    pub fn encrypt_envelope(&mut self, passphrase: &str, tenant_id: &str) -> Result<(), String> {
+    pub fn encrypt_envelope(
+        &mut self,
+        passphrase: &str,
+        tenant_id: &str,
+    ) -> Result<(), S3nomiError> {
         if passphrase.trim().is_empty() {
-            return Err(
-                "Vault passphrase is required for zero-knowledge encryption/decryption".to_string(),
-            );
+            return Err(S3nomiError::missing_vault_key(
+                "Vault passphrase is required for zero-knowledge encryption/decryption",
+            ));
         }
         if tenant_id.trim().is_empty() {
-            return Err(
-                "Tenant ID is required for domain-separated Argon2id key derivation".to_string(),
-            );
+            return Err(S3nomiError::invalid_tenant_name(
+                "Tenant ID is required for domain-separated Argon2id key derivation",
+            ));
         }
         if self.envelope_encrypted {
             return Ok(());
         }
-        let key = Zeroizing::new(Self::derive_key_from_passphrase_sync(passphrase, tenant_id)?);
+        let key = Zeroizing::new(Self::derive_key_from_passphrase_sync(
+            passphrase, tenant_id,
+        )?);
         self.encrypt_envelope_with_key(*key)
     }
 
     /// Performs v3 ChaCha20-Poly1305 envelope decryption using tenant-salted Argon2id key derivation
     /// (runs asynchronously off the UI thread).
-    pub fn decrypt_envelope(&mut self, passphrase: &str, tenant_id: &str) -> Result<(), String> {
+    pub fn decrypt_envelope(
+        &mut self,
+        passphrase: &str,
+        tenant_id: &str,
+    ) -> Result<(), S3nomiError> {
         if passphrase.trim().is_empty() {
-            return Err(
-                "Vault passphrase is required for zero-knowledge encryption/decryption".to_string(),
-            );
+            return Err(S3nomiError::missing_vault_key(
+                "Vault passphrase is required for zero-knowledge encryption/decryption",
+            ));
         }
         if tenant_id.trim().is_empty() {
-            return Err(
-                "Tenant ID is required for domain-separated Argon2id key derivation".to_string(),
-            );
+            return Err(S3nomiError::invalid_tenant_name(
+                "Tenant ID is required for domain-separated Argon2id key derivation",
+            ));
         }
         if self.data.len() < ENVELOPE_OVERHEAD_LEN {
-            return Err("Payload too short for ChaCha20-Poly1305 v3 envelope".to_string());
+            return Err(S3nomiError::internal(
+                "Payload too short for ChaCha20-Poly1305 v3 envelope",
+            ));
         }
-        let key = Zeroizing::new(Self::derive_key_from_passphrase_sync(passphrase, tenant_id)?);
+        let key = Zeroizing::new(Self::derive_key_from_passphrase_sync(
+            passphrase, tenant_id,
+        )?);
         self.decrypt_envelope_with_key(*key)
     }
 
@@ -1432,11 +1518,13 @@ impl S3nomiPayload {
         mut master_key: [u8; 32],
         bucket: &str,
         tenant_id: &str,
-    ) -> Result<bytes::Bytes, String> {
+    ) -> Result<bytes::Bytes, S3nomiError> {
         let clean_bucket = crate::s3_utils::normalize_bucket_name(bucket);
         if clean_bucket.is_empty() {
             master_key.zeroize();
-            return Err("Bucket name cannot be empty for vault canary initialization".to_string());
+            return Err(S3nomiError::invalid_bucket_name(
+                "Bucket name cannot be empty for vault canary initialization",
+            ));
         }
 
         let mut last_wire: Option<Vec<u8>> = None;
@@ -1475,7 +1563,7 @@ impl S3nomiPayload {
                 }))
                 .map_err(|e| {
                     master_key.zeroize();
-                    format!("Failed encoding vault canary metadata: {e}")
+                    S3nomiError::internal(format!("Failed encoding vault canary metadata: {e}"))
                 })?,
             );
 
@@ -1512,7 +1600,9 @@ impl S3nomiPayload {
                 Ok(t) => t,
                 Err(e) => {
                     master_key.zeroize();
-                    return Err(format!("Vault canary encryption failure: {e}"));
+                    return Err(S3nomiError::internal(format!(
+                        "Vault canary encryption failure: {e}"
+                    )));
                 }
             };
             wire.extend_from_slice(tag.as_slice());
@@ -1539,23 +1629,23 @@ impl S3nomiPayload {
         mut master_key: [u8; 32],
         expected_bucket: &str,
         expected_tenant: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), S3nomiError> {
         let clean_bucket = crate::s3_utils::normalize_bucket_name(expected_bucket);
         if wire_bytes.len() < ENVELOPE_OVERHEAD_LEN + VAULT_CANARY_TRAILER_LEN
             || wire_bytes[..4] != ENVELOPE_MAGIC_V3
         {
             master_key.zeroize();
-            return Err(format!(
+            return Err(S3nomiError::internal(format!(
                 "Corrupt or unsupported vault canary in bucket '{clean_bucket}'"
-            ));
+            )));
         }
         let header = match EnvelopeHeaderV3::decode(&wire_bytes[..ENVELOPE_HEADER_LEN]) {
             Ok(h) => h,
             Err(_) => {
                 master_key.zeroize();
-                return Err(format!(
+                return Err(S3nomiError::internal(format!(
                     "Corrupt or unsupported vault canary in bucket '{clean_bucket}'"
-                ));
+                )));
             }
         };
 
@@ -1574,46 +1664,46 @@ impl S3nomiPayload {
             let trimmed_expected_tenant = expected_tenant.trim();
             if outer_tenant_tag != [0u8; VAULT_CANARY_TAG_LEN] {
                 if trimmed_expected_tenant.is_empty() {
-                    return Err(format!(
+                    return Err(S3nomiError::vault_tenant_mismatch(format!(
                         "Vault tenant mismatch for bucket '{clean_bucket}': this vault was initialized with a Tenant ID, but Tenant ID is empty and was not provided by the gateway."
-                    ));
+                    )));
                 }
                 let expected_tenant_tag =
                     Self::compute_salted_canary_tenant_tag(&header.salt, trimmed_expected_tenant);
                 if !Self::ct_eq_16(&outer_tenant_tag, &expected_tenant_tag) {
-                    return Err(format!(
+                    return Err(S3nomiError::vault_tenant_mismatch(format!(
                         "Vault tenant mismatch for bucket '{clean_bucket}': this vault was initialized under a different Tenant ID than '{trimmed_expected_tenant}'. Verify exact Tenant ID spelling and capitalization (or leave Tenant ID blank to auto-detect from the gateway)."
-                    ));
+                    )));
                 }
             }
-            return Err(format!(
+            return Err(S3nomiError::vault_passphrase_mismatch(format!(
                 "Vault passphrase mismatch for bucket '{clean_bucket}': failed to unlock existing vault canary. Enter the passphrase used when this vault was created."
-            ));
+            )));
         }
 
         let parsed: serde_json::Value = match serde_json::from_slice(&payload.data) {
             Ok(v) => v,
             Err(_) => {
                 expected_key_tag.zeroize();
-                return Err(format!(
+                return Err(S3nomiError::internal(format!(
                     "Corrupt vault canary payload in bucket '{clean_bucket}'"
-                ));
+                )));
             }
         };
         let magic = parsed.get("magic").and_then(|v| v.as_str()).unwrap_or("");
         let version = parsed.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
         if magic != VAULT_CANARY_MAGIC_V3 || version != 3 {
             expected_key_tag.zeroize();
-            return Err(format!(
+            return Err(S3nomiError::internal(format!(
                 "Unsupported vault canary format in bucket '{clean_bucket}'"
-            ));
+            )));
         }
         let canary_bucket = parsed.get("bucket").and_then(|v| v.as_str()).unwrap_or("");
         if canary_bucket != clean_bucket {
             expected_key_tag.zeroize();
-            return Err(format!(
+            return Err(S3nomiError::internal(format!(
                 "Vault canary integrity error: canary belongs to bucket '{canary_bucket}' rather than '{clean_bucket}'"
-            ));
+            )));
         }
 
         let Some(inner_tenant_tag) = parsed
@@ -1622,9 +1712,9 @@ impl S3nomiPayload {
             .and_then(Self::decode_canary_hex_tag)
         else {
             expected_key_tag.zeroize();
-            return Err(format!(
+            return Err(S3nomiError::internal(format!(
                 "Corrupt or tampered vault canary in bucket '{clean_bucket}'"
-            ));
+            )));
         };
         let Some(inner_key_tag) = parsed
             .get("key_tag")
@@ -1632,9 +1722,9 @@ impl S3nomiPayload {
             .and_then(Self::decode_canary_hex_tag)
         else {
             expected_key_tag.zeroize();
-            return Err(format!(
+            return Err(S3nomiError::internal(format!(
                 "Corrupt or tampered vault canary in bucket '{clean_bucket}'"
-            ));
+            )));
         };
 
         let key_tags_valid = Self::ct_eq_16(&inner_tenant_tag, &outer_tenant_tag)
@@ -1642,9 +1732,9 @@ impl S3nomiPayload {
             && Self::ct_eq_16(&inner_key_tag, &expected_key_tag);
         expected_key_tag.zeroize();
         if !key_tags_valid {
-            return Err(format!(
+            return Err(S3nomiError::internal(format!(
                 "Corrupt or tampered vault canary in bucket '{clean_bucket}'"
-            ));
+            )));
         }
 
         let trimmed_expected_tenant = expected_tenant.trim();
@@ -1652,9 +1742,9 @@ impl S3nomiPayload {
             let expected_tenant_tag =
                 Self::compute_salted_canary_tenant_tag(&header.salt, trimmed_expected_tenant);
             if !Self::ct_eq_16(&outer_tenant_tag, &expected_tenant_tag) {
-                return Err(format!(
+                return Err(S3nomiError::vault_tenant_mismatch(format!(
                     "Vault tenant mismatch for bucket '{clean_bucket}': canary was initialized under a different Tenant ID than '{trimmed_expected_tenant}'."
-                ));
+                )));
             }
         }
         Ok(())
@@ -1670,7 +1760,7 @@ impl S3nomiPayload {
     pub fn open_verified_regular_file(
         file_path: &str,
         max_bytes: u64,
-    ) -> Result<(std::fs::File, u64), String> {
+    ) -> Result<(std::fs::File, u64), S3nomiError> {
         Self::open_verified_regular_file_with_darwin_root(file_path, max_bytes, None)
     }
 
@@ -1680,30 +1770,32 @@ impl S3nomiPayload {
         file_path: &str,
         max_bytes: u64,
         darwin_fs_root: Option<&std::path::Path>,
-    ) -> Result<(std::fs::File, u64), String> {
+    ) -> Result<(std::fs::File, u64), S3nomiError> {
         use std::path::{Component, PathBuf};
 
         if file_path.trim().is_empty() {
-            return Err("File path cannot be empty".to_string());
+            return Err(S3nomiError::filesystem_security(
+                "File path cannot be empty",
+            ));
         }
         let trimmed = file_path;
         if trimmed.split(['/', '\\']).any(|seg| seg == "..") {
-            return Err("Path traversal error: file path cannot contain '..' segments".to_string());
+            return Err(S3nomiError::filesystem_security(
+                "Path traversal error: file path cannot contain '..' segments",
+            ));
         }
         if trimmed.contains('\0') {
-            return Err("Path traversal error: file path cannot contain null bytes".to_string());
+            return Err(S3nomiError::filesystem_security(
+                "Path traversal error: file path cannot contain null bytes",
+            ));
         }
 
         let raw_path = std::path::Path::new(trimmed);
         let normalized = match darwin_fs_root {
-            Some(fs_root) => {
-                crate::api::client::local_server::normalize_darwin_system_root_path(
-                    raw_path, fs_root,
-                )
-            }
-            None => {
-                crate::api::client::local_server::normalize_platform_system_root_path(raw_path)
-            }
+            Some(fs_root) => crate::api::client::local_server::normalize_darwin_system_root_path(
+                raw_path, fs_root,
+            ),
+            None => crate::api::client::local_server::normalize_platform_system_root_path(raw_path),
         };
         let path = normalized.as_path();
 
@@ -1720,32 +1812,36 @@ impl S3nomiPayload {
                     }
                 }
                 Component::ParentDir => {
-                    return Err(
-                        "Path traversal error: file path cannot contain '..' segments".to_string(),
-                    );
+                    return Err(S3nomiError::filesystem_security(
+                        "Path traversal error: file path cannot contain '..' segments",
+                    ));
                 }
                 Component::Normal(part) => {
                     cur.push(part);
                     match std::fs::symlink_metadata(&cur) {
                         Ok(meta) => {
                             if meta.file_type().is_symlink() {
-                                return Err(format!(
+                                return Err(S3nomiError::filesystem_security(format!(
                                     "Path traversal error: refusing to follow symlink at '{}'",
                                     cur.display()
-                                ));
+                                )));
                             }
                             if !is_last && !meta.file_type().is_dir() {
-                                return Err(format!(
+                                return Err(S3nomiError::not_found(format!(
                                     "File does not exist: {trimmed} (parent '{}' is not a directory)",
                                     cur.display()
-                                ));
+                                )));
                             }
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                            return Err(format!("File does not exist: {trimmed}"));
+                            return Err(S3nomiError::not_found(format!(
+                                "File does not exist: {trimmed}"
+                            )));
                         }
                         Err(e) => {
-                            return Err(format!("Failed to read metadata for {trimmed}: {e}"));
+                            return Err(S3nomiError::internal(format!(
+                                "Failed to read metadata for {trimmed}: {e}"
+                            )));
                         }
                     }
                 }
@@ -1755,26 +1851,32 @@ impl S3nomiPayload {
         let metadata = match std::fs::symlink_metadata(path) {
             Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(format!("File does not exist: {trimmed}"));
+                return Err(S3nomiError::not_found(format!(
+                    "File does not exist: {trimmed}"
+                )));
             }
             Err(e) => {
-                return Err(format!("Failed to read metadata for {trimmed}: {e}"));
+                return Err(S3nomiError::internal(format!(
+                    "Failed to read metadata for {trimmed}: {e}"
+                )));
             }
         };
         if metadata.file_type().is_symlink() {
-            return Err(format!(
+            return Err(S3nomiError::filesystem_security(format!(
                 "Path traversal error: refusing to follow symlink at '{trimmed}'"
-            ));
+            )));
         }
         if !metadata.is_file() {
-            return Err(format!("Path is not a regular file: {trimmed}"));
+            return Err(S3nomiError::filesystem_security(format!(
+                "Path is not a regular file: {trimmed}"
+            )));
         }
         if metadata.len() > max_bytes {
-            return Err(format!(
+            return Err(S3nomiError::object_too_large_for_buffer(format!(
                 "File size ({} MB) exceeds maximum permitted allocation of {} MB",
                 metadata.len() / (1024 * 1024),
                 max_bytes / (1024 * 1024)
-            ));
+            )));
         }
 
         let mut opts = std::fs::OpenOptions::new();
@@ -1791,34 +1893,36 @@ impl S3nomiPayload {
         }
         let file = opts
             .open(path)
-            .map_err(|e| format!("Failed to read file {trimmed}: {e}"))?;
+            .map_err(|e| S3nomiError::internal(format!("Failed to read file {trimmed}: {e}")))?;
 
-        let fd_meta = file
-            .metadata()
-            .map_err(|e| format!("Failed to read metadata for {trimmed}: {e}"))?;
+        let fd_meta = file.metadata().map_err(|e| {
+            S3nomiError::internal(format!("Failed to read metadata for {trimmed}: {e}"))
+        })?;
         if fd_meta.file_type().is_symlink() {
-            return Err(format!(
+            return Err(S3nomiError::filesystem_security(format!(
                 "Path traversal error: refusing to follow symlink at '{trimmed}'"
-            ));
+            )));
         }
         if !fd_meta.is_file() {
-            return Err(format!("Path is not a regular file: {trimmed}"));
+            return Err(S3nomiError::filesystem_security(format!(
+                "Path is not a regular file: {trimmed}"
+            )));
         }
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
             if fd_meta.dev() != metadata.dev() || fd_meta.ino() != metadata.ino() {
-                return Err(format!(
+                return Err(S3nomiError::filesystem_security(format!(
                     "File changed concurrently during open (TOCTOU detected): {trimmed}"
-                ));
+                )));
             }
         }
         if fd_meta.len() > max_bytes {
-            return Err(format!(
+            return Err(S3nomiError::object_too_large_for_buffer(format!(
                 "File size ({} MB) exceeds maximum permitted allocation of {} MB",
                 fd_meta.len() / (1024 * 1024),
                 max_bytes / (1024 * 1024)
-            ));
+            )));
         }
         Ok((file, fd_meta.len()))
     }
@@ -1827,21 +1931,27 @@ impl S3nomiPayload {
     /// directly from the filesystem on the Rust side. Larger files (> 64 MiB up to ~80 GiB) stream
     /// via `S3nomiSession::upload_file_from_path`.
     #[frb(sync)]
-    pub fn from_file(file_path: &str) -> Result<Self, String> {
+    pub fn from_file(file_path: &str) -> Result<Self, S3nomiError> {
         if file_path.trim().is_empty() {
-            return Err("File path cannot be empty".to_string());
+            return Err(S3nomiError::filesystem_security(
+                "File path cannot be empty",
+            ));
         }
         if file_path.split(['/', '\\']).any(|seg| seg == "..") {
-            return Err("Path traversal error: file path cannot contain '..' segments".to_string());
+            return Err(S3nomiError::filesystem_security(
+                "Path traversal error: file path cannot contain '..' segments",
+            ));
         }
         if file_path.contains('\0') {
-            return Err("Path traversal error: file path cannot contain null bytes".to_string());
+            return Err(S3nomiError::filesystem_security(
+                "Path traversal error: file path cannot contain null bytes",
+            ));
         }
         #[cfg(target_arch = "wasm32")]
         {
-            return Err(format!(
+            return Err(S3nomiError::filesystem_security(format!(
                 "Direct host filesystem path access is not supported in browser environments ({file_path}); use the browser file picker"
-            ));
+            )));
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1851,21 +1961,22 @@ impl S3nomiPayload {
             let reserve_overhead = if file_len <= STREAM_CHUNK_PLAIN_LEN {
                 ENVELOPE_OVERHEAD_LEN
             } else {
-                ENVELOPE_HEADER_LEN
-                    + file_len.div_ceil(STREAM_CHUNK_PLAIN_LEN) * ENVELOPE_TAG_LEN
+                ENVELOPE_HEADER_LEN + file_len.div_ceil(STREAM_CHUNK_PLAIN_LEN) * ENVELOPE_TAG_LEN
             };
             let mut data = Zeroizing::new(Vec::with_capacity(
                 file_len.saturating_add(reserve_overhead),
             ));
             file.take(max_bytes + 1)
                 .read_to_end(&mut data)
-                .map_err(|e| format!("Failed to read file {file_path}: {e}"))?;
+                .map_err(|e| {
+                    S3nomiError::internal(format!("Failed to read file {file_path}: {e}"))
+                })?;
             if (data.len() as u64) > max_bytes {
-                return Err(format!(
+                return Err(S3nomiError::object_too_large_for_buffer(format!(
                     "File size ({} MB) exceeds maximum permitted allocation of {} MB",
                     data.len() / (1024 * 1024),
                     MAX_PAYLOAD_BUFFER_BYTES / (1024 * 1024)
-                ));
+                )));
             }
             Ok(Self {
                 data,

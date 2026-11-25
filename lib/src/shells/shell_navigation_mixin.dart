@@ -1,10 +1,13 @@
 import 'dart:async';
+
 import 'package:material_ui/material_ui.dart' show ScaffoldMessenger, SnackBar;
 import 'package:flutter/widgets.dart';
+
 import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
 import '../utils/app_persistence.dart';
+import '../utils/s3nomi_error_formatter.dart';
 import '../views/bucket_explorer_view.dart';
 import '../views/connection_view.dart';
 import '../views/durability_inspector_view.dart';
@@ -23,10 +26,16 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
   String? drmTitle;
   String? drmBucket;
 
-  final FocusNode settingsButtonFocusNode = FocusNode(debugLabel: 'open_settings_button');
-  final FocusNode bucketDropdownFocusNode = FocusNode(debugLabel: 'dropdown_bucket');
+  final FocusNode settingsButtonFocusNode = FocusNode(
+    debugLabel: 'open_settings_button',
+  );
+  final FocusNode bucketDropdownFocusNode = FocusNode(
+    debugLabel: 'dropdown_bucket',
+  );
   final FocusNode addBucketFocusNode = FocusNode(debugLabel: 'btn_add_bucket');
-  final FocusNode deleteBucketFocusNode = FocusNode(debugLabel: 'btn_delete_bucket');
+  final FocusNode deleteBucketFocusNode = FocusNode(
+    debugLabel: 'btn_delete_bucket',
+  );
 
   int get activeNavIndex => inspectingItem != null ? 1 : currentIndex;
 
@@ -63,7 +72,8 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
     if (sessionChanged) {
       connectionRevision++;
     }
-    if (sessionChanged || !shellSession.listBuckets().contains(selectedBucket)) {
+    if (sessionChanged ||
+        !shellSession.listBuckets().contains(selectedBucket)) {
       final nextBucket = shellSession.currentBucket();
       if (sessionChanged || nextBucket != selectedBucket) {
         inspectingItem = null;
@@ -210,16 +220,6 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
     );
   }
 
-  static String cleanRustError(Object error) {
-    var raw = error.toString().trim();
-    if (raw.startsWith('AnyhowException(') && raw.endsWith(')')) {
-      raw = raw.substring('AnyhowException('.length, raw.length - 1);
-    } else if (raw.startsWith('AnyhowException(')) {
-      raw = raw.substring('AnyhowException('.length);
-    }
-    return raw.trim();
-  }
-
   /// Validates and submits a new bucket from the shell's Add Bucket dialog.
   Future<void> submitAddBucketDialog({
     required BuildContext homeContext,
@@ -236,7 +236,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
     try {
       validateBucketName(name: candidate);
     } catch (e) {
-      setErrorMessage(cleanRustError(e));
+      setErrorMessage(S3nomiErrorFormatter.format(e, l10n));
       inputFocusNode.requestFocus();
       return;
     }
@@ -259,7 +259,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
     } catch (e) {
       setSubmitting(false);
       if (dialogContext.mounted) {
-        setErrorMessage(cleanRustError(e));
+        setErrorMessage(S3nomiErrorFormatter.format(e, dialogContext.l10n));
         inputFocusNode.requestFocus();
       }
       return;
@@ -308,13 +308,18 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
       if (!mounted) return;
       if (deleted) {
         final nextBucket = shellSession.currentBucket();
-        unawaited(AppPersistenceService.instance.persistActiveBucket(nextBucket));
+        unawaited(
+          AppPersistenceService.instance.persistActiveBucket(nextBucket),
+        );
         setState(() {
           inspectingItem = null;
           _clearActiveDrmPreviewOnBucketChange();
           selectedBucket = nextBucket;
         });
-        AppAccessibility.restoreFocus(deleteBucketFocusNode, addBucketFocusNode);
+        AppAccessibility.restoreFocus(
+          deleteBucketFocusNode,
+          addBucketFocusNode,
+        );
         if (homeContext.mounted) {
           final homeL10n = homeContext.l10n;
           ScaffoldMessenger.of(homeContext)
@@ -337,7 +342,9 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
           ..showSnackBar(
             SnackBar(
               key: const Key('snackbar_bucket_delete_error'),
-              content: Text(homeL10n.bucketDeleteGatewayFailedSnackbar(bucketName)),
+              content: Text(
+                homeL10n.bucketDeleteGatewayFailedSnackbar(bucketName),
+              ),
             ),
           );
         AppAccessibility.announce(
@@ -348,20 +355,26 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
     } catch (e) {
       if (mounted && homeContext.mounted) {
         final homeL10n = homeContext.l10n;
-        final cleanErr = cleanRustError(e);
+        final cleanErr = S3nomiErrorFormatter.format(e, homeL10n);
         ScaffoldMessenger.of(homeContext)
           ..removeCurrentSnackBar()
           ..showSnackBar(
             SnackBar(
               key: const Key('snackbar_bucket_delete_error'),
               content: Text(
-                homeL10n.bucketDeleteFailedWithReasonSnackbar(bucketName, cleanErr),
+                homeL10n.bucketDeleteFailedWithReasonSnackbar(
+                  bucketName,
+                  cleanErr,
+                ),
               ),
             ),
           );
         AppAccessibility.announce(
           homeContext,
-          homeL10n.bucketDeleteFailedWithReasonAnnouncement(bucketName, cleanErr),
+          homeL10n.bucketDeleteFailedWithReasonAnnouncement(
+            bucketName,
+            cleanErr,
+          ),
         );
       }
     }

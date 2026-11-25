@@ -1911,4 +1911,83 @@ class AppLocalizationsEn extends AppLocalizations {
   String localDevSandboxResetSuccessStatus(int port) {
     return 'Local developer sandbox on port $port stopped and reset.';
   }
+
+  @override
+  String get errorCancelled => 'Transfer cancelled';
+
+  @override
+  String get errorRateLimited =>
+      'S3 gateway rate limit reached; please retry shortly';
+
+  @override
+  String get errorNotFound => 'Requested bucket or object was not found';
+
+  @override
+  String get errorAlreadyExists => 'Target file or bucket already exists';
+
+  @override
+  String get errorObjectTooLargeForBuffer =>
+      'Object exceeds in-memory buffer limit; use streaming transfer instead';
+
+  @override
+  String get errorStreamInterrupted =>
+      'Network stream was interrupted before completion';
+
+  @override
+  String get errorAeadDecryptionFailed =>
+      'Zero-knowledge AEAD authentication failed; verify your vault passphrase and tenant ID';
+
+  @override
+  String get errorVaultPassphraseMismatch =>
+      'Vault passphrase does not match this encrypted bucket';
+
+  @override
+  String get errorVaultTenantMismatch =>
+      'Vault tenant ID does not match this encrypted bucket';
+
+  @override
+  String get errorTenantIdMismatch =>
+      'Configured Tenant ID does not match these S3 gateway credentials';
+
+  @override
+  String get errorTenantIdCaseMismatch =>
+      'Tenant ID capitalization does not match these S3 gateway credentials';
+
+  @override
+  String get errorInsecureEndpoint =>
+      'Remote cleartext HTTP endpoint blocked; HTTPS or loopback is required';
+
+  @override
+  String get errorInvalidEndpoint => 'Invalid S3 gateway endpoint URL';
+
+  @override
+  String get errorInvalidBucketName => 'Invalid S3 bucket name';
+
+  @override
+  String get errorInvalidObjectKey => 'Invalid S3 object key';
+
+  @override
+  String get errorInvalidTenantName => 'Invalid Tenant ID';
+
+  @override
+  String get errorMissingVaultKey =>
+      'Vault passphrase is required for zero-knowledge encryption and decryption';
+
+  @override
+  String get errorAuthFailed =>
+      'S3 gateway authentication or authorization failed';
+
+  @override
+  String get errorCorsHeaderMissing =>
+      'Required S3nomi CORS response headers are not exposed by the reverse proxy';
+
+  @override
+  String get errorFilesystemSecurity =>
+      'Local filesystem security policy rejected the target path';
+
+  @override
+  String get errorLocalDaemon => 'Local S3nomi daemon operation failed';
+
+  @override
+  String get errorInternal => 'Unexpected S3nomi operation error';
 }

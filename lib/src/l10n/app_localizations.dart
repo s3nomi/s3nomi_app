@@ -2942,6 +2942,138 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Local developer sandbox on port {port} stopped and reset.'**
   String localDevSandboxResetSuccessStatus(int port);
+
+  /// No description provided for @errorCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Transfer cancelled'**
+  String get errorCancelled;
+
+  /// No description provided for @errorRateLimited.
+  ///
+  /// In en, this message translates to:
+  /// **'S3 gateway rate limit reached; please retry shortly'**
+  String get errorRateLimited;
+
+  /// No description provided for @errorNotFound.
+  ///
+  /// In en, this message translates to:
+  /// **'Requested bucket or object was not found'**
+  String get errorNotFound;
+
+  /// No description provided for @errorAlreadyExists.
+  ///
+  /// In en, this message translates to:
+  /// **'Target file or bucket already exists'**
+  String get errorAlreadyExists;
+
+  /// No description provided for @errorObjectTooLargeForBuffer.
+  ///
+  /// In en, this message translates to:
+  /// **'Object exceeds in-memory buffer limit; use streaming transfer instead'**
+  String get errorObjectTooLargeForBuffer;
+
+  /// No description provided for @errorStreamInterrupted.
+  ///
+  /// In en, this message translates to:
+  /// **'Network stream was interrupted before completion'**
+  String get errorStreamInterrupted;
+
+  /// No description provided for @errorAeadDecryptionFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Zero-knowledge AEAD authentication failed; verify your vault passphrase and tenant ID'**
+  String get errorAeadDecryptionFailed;
+
+  /// No description provided for @errorVaultPassphraseMismatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Vault passphrase does not match this encrypted bucket'**
+  String get errorVaultPassphraseMismatch;
+
+  /// No description provided for @errorVaultTenantMismatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Vault tenant ID does not match this encrypted bucket'**
+  String get errorVaultTenantMismatch;
+
+  /// No description provided for @errorTenantIdMismatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Configured Tenant ID does not match these S3 gateway credentials'**
+  String get errorTenantIdMismatch;
+
+  /// No description provided for @errorTenantIdCaseMismatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Tenant ID capitalization does not match these S3 gateway credentials'**
+  String get errorTenantIdCaseMismatch;
+
+  /// No description provided for @errorInsecureEndpoint.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote cleartext HTTP endpoint blocked; HTTPS or loopback is required'**
+  String get errorInsecureEndpoint;
+
+  /// No description provided for @errorInvalidEndpoint.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid S3 gateway endpoint URL'**
+  String get errorInvalidEndpoint;
+
+  /// No description provided for @errorInvalidBucketName.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid S3 bucket name'**
+  String get errorInvalidBucketName;
+
+  /// No description provided for @errorInvalidObjectKey.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid S3 object key'**
+  String get errorInvalidObjectKey;
+
+  /// No description provided for @errorInvalidTenantName.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid Tenant ID'**
+  String get errorInvalidTenantName;
+
+  /// No description provided for @errorMissingVaultKey.
+  ///
+  /// In en, this message translates to:
+  /// **'Vault passphrase is required for zero-knowledge encryption and decryption'**
+  String get errorMissingVaultKey;
+
+  /// No description provided for @errorAuthFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'S3 gateway authentication or authorization failed'**
+  String get errorAuthFailed;
+
+  /// No description provided for @errorCorsHeaderMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Required S3nomi CORS response headers are not exposed by the reverse proxy'**
+  String get errorCorsHeaderMissing;
+
+  /// No description provided for @errorFilesystemSecurity.
+  ///
+  /// In en, this message translates to:
+  /// **'Local filesystem security policy rejected the target path'**
+  String get errorFilesystemSecurity;
+
+  /// No description provided for @errorLocalDaemon.
+  ///
+  /// In en, this message translates to:
+  /// **'Local S3nomi daemon operation failed'**
+  String get errorLocalDaemon;
+
+  /// No description provided for @errorInternal.
+  ///
+  /// In en, this message translates to:
+  /// **'Unexpected S3nomi operation error'**
+  String get errorInternal;
 }
 
 class _AppLocalizationsDelegate

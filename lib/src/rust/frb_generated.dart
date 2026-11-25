@@ -16,6 +16,7 @@ import 'api/payload.dart';
 import 'dart:async';
 import 'dart:convert';
 
+import 'errors.dart';
 import 'frb_generated.dart';
 import 'frb_generated.io.dart'
     if (dart.library.js_interop) 'frb_generated.web.dart';
@@ -1151,7 +1152,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiPayloadS3NomiPayloadDecryptChacha20ConstMeta,
         argValues: [that, key, nonce],
@@ -1191,7 +1192,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiPayloadS3NomiPayloadDecryptEnvelopeConstMeta,
         argValues: [that, passphrase, tenantId],
@@ -1224,7 +1225,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiPayloadS3NomiPayloadDecryptEnvelopeWithKeyConstMeta,
         argValues: [that, key],
@@ -1267,7 +1268,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiPayloadS3NomiPayloadDecryptWithPassphraseConstMeta,
         argValues: [that, passphrase, tenantId, nonce],
@@ -1303,7 +1304,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_u_8_array_32,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiPayloadS3NomiPayloadDeriveKeyFromPassphraseConstMeta,
@@ -1340,7 +1341,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiPayloadS3NomiPayloadEncryptChacha20ConstMeta,
         argValues: [that, key, nonce],
@@ -1380,7 +1381,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiPayloadS3NomiPayloadEncryptEnvelopeConstMeta,
         argValues: [that, passphrase, tenantId],
@@ -1413,7 +1414,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiPayloadS3NomiPayloadEncryptEnvelopeWithKeyConstMeta,
         argValues: [that, key],
@@ -1454,7 +1455,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_u_8_array_12,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiPayloadS3NomiPayloadEncryptWithPassphraseConstMeta,
         argValues: [that, passphrase, tenantId],
@@ -1484,7 +1485,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         codec: SseCodec(
           decodeSuccessData:
               sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiPayload,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiPayloadS3NomiPayloadFromBytesCheckedConstMeta,
         argValues: [data],
@@ -1513,7 +1514,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         codec: SseCodec(
           decodeSuccessData:
               sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiPayload,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiPayloadS3NomiPayloadFromFileConstMeta,
         argValues: [filePath],
@@ -1538,7 +1539,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_u_8_array_12,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiPayloadS3NomiPayloadGenerateNonceConstMeta,
         argValues: [],
@@ -1731,7 +1732,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         codec: SseCodec(
           decodeSuccessData:
               sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiPayload,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiPayloadS3NomiPayloadRandomBytesConstMeta,
         argValues: [len],
@@ -1767,7 +1768,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         codec: SseCodec(
           decodeSuccessData:
               sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiPayload,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiPayloadS3NomiPayloadSliceChunkConstMeta,
         argValues: [that, offset, length],
@@ -1808,7 +1809,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionAbortStreamingUploadConstMeta,
@@ -1883,7 +1884,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiClientSessionS3NomiSessionAddBucketConstMeta,
         argValues: [that, name],
@@ -2137,7 +2138,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         codec: SseCodec(
           decodeSuccessData:
               sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerStreamingDownloadSession,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionBeginStreamingDownloadConstMeta,
@@ -2185,7 +2186,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         codec: SseCodec(
           decodeSuccessData:
               sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerStreamingUploadSession,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionBeginStreamingUploadConstMeta,
@@ -2260,7 +2261,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionCreateFolderInBucketConstMeta,
@@ -2332,7 +2333,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiClientSessionS3NomiSessionDeleteBucketConstMeta,
         argValues: [that, name],
@@ -2372,7 +2373,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_usize,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionDeleteFolderInBucketConstMeta,
@@ -2415,7 +2416,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionDeleteFolderRemoteInBucketConstMeta,
@@ -2457,7 +2458,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionDeleteRemoteObjectsInBucketConstMeta,
@@ -2490,7 +2491,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_u_8_array_32,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiClientSessionS3NomiSessionDeriveVaultKeyConstMeta,
         argValues: [that],
@@ -2532,7 +2533,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionDownloadObjectToDownloadsFolderInBucketConstMeta,
@@ -2579,7 +2580,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionDownloadObjectToPathInBucketConstMeta,
@@ -2623,7 +2624,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         codec: SseCodec(
           decodeSuccessData:
               sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerS3nomiPayload,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionDownloadObjectToPayloadInBucketConstMeta,
@@ -2661,7 +2662,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionEncryptPayloadEnvelopeConstMeta,
@@ -2733,7 +2734,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_gateway_snapshot,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionFetchGatewayMetadataConstMeta,
@@ -3227,7 +3228,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionImportVaultKeyHexConstMeta,
@@ -3267,7 +3268,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionInitializeBucketVaultCanaryConstMeta,
@@ -3596,7 +3597,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bucket_vault_status,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionProbeBucketVaultStatusConstMeta,
@@ -3640,7 +3641,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_opt_list_prim_u_8_strict,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionReadNextStreamingDownloadChunkConstMeta,
@@ -3756,7 +3757,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionRemoveObjectInBucketConstMeta,
@@ -3961,7 +3962,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionSetDownloadsDirOverrideConstMeta,
@@ -4309,7 +4310,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_object_metadata,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionUploadFileFromPathInBucketConstMeta,
@@ -4356,7 +4357,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_object_metadata,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionUploadFileFromPathModeInBucketConstMeta,
@@ -4401,7 +4402,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_object_metadata,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionUploadObjectInBucketConstMeta,
@@ -4449,7 +4450,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_object_metadata,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionUploadObjectModeInBucketConstMeta,
@@ -4494,7 +4495,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_object_metadata,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionUploadObjectSyncInBucketConstMeta,
@@ -4542,7 +4543,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_object_metadata,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionUploadPayloadInBucketConstMeta,
@@ -4593,7 +4594,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_object_metadata,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionUploadPayloadModeInBucketConstMeta,
@@ -4641,7 +4642,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_opt_box_autoadd_object_metadata,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionUploadStreamingChunkConstMeta,
@@ -4679,7 +4680,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_connection_status,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiClientSessionS3NomiSessionVerifyAndConnectConstMeta,
         argValues: [that],
@@ -4721,7 +4722,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bucket_vault_status,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientSessionS3NomiSessionVerifyBucketVaultConstMeta,
@@ -4759,7 +4760,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_u_8_array_32,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiClientSessionS3NomiSessionWarmVaultKeyConstMeta,
         argValues: [that],
@@ -5260,7 +5261,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiClientKeychainDesktopKeychainDeleteConstMeta,
         argValues: [account],
@@ -5293,7 +5294,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_opt_String,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiClientKeychainDesktopKeychainReadConstMeta,
         argValues: [account],
@@ -5328,7 +5329,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiClientKeychainDesktopKeychainWriteConstMeta,
         argValues: [account, secret],
@@ -6251,7 +6252,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_drm_viewport_frame,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiDrmRenderDrmViewportFromPayloadConstMeta,
         argValues: [
@@ -6323,7 +6324,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_drm_viewport_frame,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiDrmRenderDrmViewportFromS3ObjectInBucketConstMeta,
         argValues: [
@@ -6393,7 +6394,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_drm_viewport_frame,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiDrmRenderDrmViewportFromVaultConstMeta,
         argValues: [
@@ -6543,7 +6544,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientLocalServerSetPlatformDownloadsDirOverrideConstMeta,
@@ -6579,7 +6580,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientLocalServerShutdownAndCleanupLocalServerConstMeta,
@@ -6618,7 +6619,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_local_server_info,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiClientLocalServerStartLocalS3NomiGatewayConstMeta,
         argValues: [port, tenant, bucket],
@@ -6649,7 +6650,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiClientLocalServerStopLocalS3NomiGatewayConstMeta,
         argValues: [pid],
@@ -6683,7 +6684,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_bool,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta:
             kCrateApiClientLocalServerStopLocalServerPreservingDataConstMeta,
@@ -6727,7 +6728,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           },
           codec: SseCodec(
             decodeSuccessData: sse_decode_unit,
-            decodeErrorData: sse_decode_String,
+            decodeErrorData: sse_decode_s_3_nomi_error,
           ),
           constMeta:
               kCrateApiClientTransfersStreamGatewayObjectsWithPrefixConstMeta,
@@ -6761,7 +6762,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiClientConfigValidateBucketNameConstMeta,
         argValues: [name],
@@ -6791,7 +6792,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiClientConfigValidateEndpointConstMeta,
         argValues: [endpoint],
@@ -6821,7 +6822,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiClientConfigValidateObjectKeyConstMeta,
         argValues: [key],
@@ -6848,7 +6849,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiClientConfigValidateTenantNameConstMeta,
         argValues: [name],
@@ -6882,7 +6883,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_forensic_verification_result,
-          decodeErrorData: sse_decode_String,
+          decodeErrorData: sse_decode_s_3_nomi_error,
         ),
         constMeta: kCrateApiDrmVerifyForensicWatermarkConstMeta,
         argValues: [frame, expectedTenantId],
@@ -7519,6 +7520,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       subfolders: dco_decode_list_String(arr[1]),
       files: dco_decode_list_object_metadata(arr[2]),
     );
+  }
+
+  @protected
+  S3nomiError dco_decode_s_3_nomi_error(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return S3nomiError(
+      code: dco_decode_s_3_nomi_error_code(arr[0]),
+      message: dco_decode_String(arr[1]),
+    );
+  }
+
+  @protected
+  S3nomiErrorCode dco_decode_s_3_nomi_error_code(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return S3nomiErrorCode.values[raw as int];
   }
 
   @protected
@@ -8389,6 +8408,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  S3nomiError sse_decode_s_3_nomi_error(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_code = sse_decode_s_3_nomi_error_code(deserializer);
+    var var_message = sse_decode_String(deserializer);
+    return S3nomiError(code: var_code, message: var_message);
+  }
+
+  @protected
+  S3nomiErrorCode sse_decode_s_3_nomi_error_code(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return S3nomiErrorCode.values[inner];
+  }
+
+  @protected
   StorageQuotaInfo sse_decode_storage_quota_info(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_usedBytes = sse_decode_u_64(deserializer);
@@ -9215,6 +9249,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.currentPrefix, serializer);
     sse_encode_list_String(self.subfolders, serializer);
     sse_encode_list_object_metadata(self.files, serializer);
+  }
+
+  @protected
+  void sse_encode_s_3_nomi_error(S3nomiError self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_s_3_nomi_error_code(self.code, serializer);
+    sse_encode_String(self.message, serializer);
+  }
+
+  @protected
+  void sse_encode_s_3_nomi_error_code(
+    S3nomiErrorCode self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
   }
 
   @protected

@@ -1,19 +1,18 @@
 import 'dart:async';
 import 'dart:io';
+
 import 'package:flutter/foundation.dart';
+
 import '../rust/api/client.dart';
 
 /// Streaming-friendly download observer used exclusively by `integration_test/` on Web (`null` in production).
 class WebDownloadObserver {
   final void Function(String fileName, int chunkIndex, Uint8List chunkBytes)?
-      onDownloadChunk;
+  onDownloadChunk;
   final void Function(String fileName, int totalBytes, String blake3Hex)?
-      onDownloadComplete;
+  onDownloadComplete;
 
-  const WebDownloadObserver({
-    this.onDownloadChunk,
-    this.onDownloadComplete,
-  });
+  const WebDownloadObserver({this.onDownloadChunk, this.onDownloadComplete});
 }
 
 class WebFolderFileEntry {
@@ -33,6 +32,7 @@ class WebFolderDownloadResult {
   final int downloadedFiles;
   final int failedFiles;
   final String? lastError;
+  final S3nomiErrorCode? lastErrorCode;
   final bool usedZipArchive;
 
   const WebFolderDownloadResult({
@@ -40,6 +40,7 @@ class WebFolderDownloadResult {
     required this.downloadedFiles,
     required this.failedFiles,
     this.lastError,
+    this.lastErrorCode,
     required this.usedZipArchive,
   });
 }
@@ -74,8 +75,9 @@ class WebPickedDirectoryForUpload {
 void setDebugWebDownloadObserver(WebDownloadObserver? observer) {}
 
 @visibleForTesting
-Future<String?> debugVerifyWebFileSystemAccessMocks(S3NomiSession session) async =>
-    null;
+Future<String?> debugVerifyWebFileSystemAccessMocks(
+  S3NomiSession session,
+) async => null;
 
 int getEffectiveWebTransferWorkers() => 4;
 
@@ -222,12 +224,15 @@ Future<bool> localDirectoryExists(String path) async {
 String localDirectoryLeafName(String path, {String fallback = 'folder'}) {
   if (path.isEmpty) return fallback;
   try {
-    final segs =
-        Directory(path).uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    final segs = Directory(path).uri.pathSegments
+        .where((s) => s.isNotEmpty)
+        .toList();
     return segs.isNotEmpty ? segs.last : fallback;
   } catch (_) {
-    final segs =
-        path.split(RegExp(r'[/\\]')).where((s) => s.isNotEmpty).toList();
+    final segs = path
+        .split(RegExp(r'[/\\]'))
+        .where((s) => s.isNotEmpty)
+        .toList();
     return segs.isNotEmpty ? segs.last : fallback;
   }
 }
@@ -287,12 +292,13 @@ Future<WebFolderDownloadResult?> downloadFolderOnWeb({
   required List<String> emptySubdirs,
   required int maxWorkers,
   required Future<bool> Function(int conflictCount, String targetPreviewPath)
-      confirmOverwrite,
+  confirmOverwrite,
   required void Function(
     String? currentFileName,
     int completedFiles,
     int failedFiles,
-  ) onProgress,
+  )
+  onProgress,
   required bool Function() shouldAbort,
   String? bucket,
 }) {

@@ -1,3 +1,4 @@
+use crate::errors::S3nomiError;
 use sha2::{Digest, Sha256};
 
 /// Canonical datamap sentinel for objects spooled on the S3nomi gateway awaiting
@@ -152,9 +153,7 @@ pub fn sanitize_local_path_segment(segment: &str, fallback: &str) -> String {
     let replaced: String = trimmed
         .chars()
         .map(|c| {
-            if c.is_control()
-                || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-            {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
                 '_'
             } else {
                 c
@@ -235,53 +234,70 @@ pub fn bucket_manifest_path(bucket: &str) -> String {
 }
 
 /// Validates a bucket name against `s3nomi::gateway::S3Gateway::validate_s3_bucket_name`.
-pub fn validate_bucket_name(name: &str) -> Result<(), String> {
+pub fn validate_bucket_name(name: &str) -> Result<(), S3nomiError> {
     let trimmed = name.trim();
     if trimmed.is_empty() || trimmed.len() > 63 {
-        return Err("Bucket name must be between 1 and 63 bytes long".to_string());
+        return Err(S3nomiError::invalid_bucket_name(
+            "Bucket name must be between 1 and 63 bytes long",
+        ));
     }
     if trimmed == "__batch__" || trimmed == "__system__" {
-        return Err(format!("Bucket name '{trimmed}' is reserved by S3nomi"));
+        return Err(S3nomiError::invalid_bucket_name(format!(
+            "Bucket name '{trimmed}' is reserved by S3nomi"
+        )));
     }
     if trimmed == "." || trimmed.contains("..") {
-        return Err("Bucket name cannot be '.' or contain '..'".to_string());
+        return Err(S3nomiError::invalid_bucket_name(
+            "Bucket name cannot be '.' or contain '..'",
+        ));
     }
     if trimmed.contains('\0') || trimmed.contains('/') || trimmed.contains('\\') {
-        return Err("Bucket name cannot contain path separators or null bytes".to_string());
+        return Err(S3nomiError::invalid_bucket_name(
+            "Bucket name cannot contain path separators or null bytes",
+        ));
     }
     if name.chars().any(|c| c.is_control())
         || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
     {
-        return Err("Bucket name cannot contain whitespace or control characters".to_string());
+        return Err(S3nomiError::invalid_bucket_name(
+            "Bucket name cannot contain whitespace or control characters",
+        ));
     }
     Ok(())
 }
 
 /// Validates a tenant identifier against `s3nomi-onboard` / `QuotaActor::onboard_subscriber_sync` rules
 /// and safe CLI/shell identifier constraints.
-pub fn validate_tenant_name(name: &str) -> Result<(), String> {
+pub fn validate_tenant_name(name: &str) -> Result<(), S3nomiError> {
     let trimmed = name.trim();
     if trimmed.is_empty() || trimmed.len() > 63 {
-        return Err("Tenant name must be between 1 and 63 bytes long".to_string());
+        return Err(S3nomiError::invalid_tenant_name(
+            "Tenant name must be between 1 and 63 bytes long",
+        ));
     }
     if trimmed == "__batch__" || trimmed == "__system__" || trimmed == "__autonomi_batch__" {
-        return Err(format!("Tenant name '{trimmed}' is reserved by S3nomi"));
+        return Err(S3nomiError::invalid_tenant_name(format!(
+            "Tenant name '{trimmed}' is reserved by S3nomi"
+        )));
     }
     if trimmed == "." || trimmed.contains("..") {
-        return Err("Tenant name cannot be '.' or contain '..'".to_string());
+        return Err(S3nomiError::invalid_tenant_name(
+            "Tenant name cannot be '.' or contain '..'",
+        ));
     }
     if trimmed.starts_with('-') {
-        return Err("Tenant name cannot start with a hyphen".to_string());
+        return Err(S3nomiError::invalid_tenant_name(
+            "Tenant name cannot start with a hyphen",
+        ));
     }
     if name.chars().any(|c| c.is_control())
         || !trimmed
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
     {
-        return Err(
-            "Tenant name may only contain ASCII alphanumeric characters, hyphens, underscores, or dots"
-                .to_string(),
-        );
+        return Err(S3nomiError::invalid_tenant_name(
+            "Tenant name may only contain ASCII alphanumeric characters, hyphens, underscores, or dots",
+        ));
     }
     Ok(())
 }
@@ -320,45 +336,55 @@ pub fn unescape_shell_double_quoted(val: &str) -> String {
 }
 
 /// Validates an S3 object key against `s3nomi::gateway::validate_and_sanitize_s3_key`.
-pub fn validate_object_key(key: &str) -> Result<(), String> {
+pub fn validate_object_key(key: &str) -> Result<(), S3nomiError> {
     if key.contains('\0') {
-        return Err("Object key cannot contain null bytes".to_string());
+        return Err(S3nomiError::invalid_object_key(
+            "Object key cannot contain null bytes",
+        ));
     }
     if key.chars().any(|c| c.is_ascii_control()) {
-        return Err("Object key cannot contain control characters".to_string());
+        return Err(S3nomiError::invalid_object_key(
+            "Object key cannot contain control characters",
+        ));
     }
     let trimmed = normalize_object_key(key);
     if is_empty_or_slash_only_key(trimmed) {
-        return Err("Object key cannot be empty".to_string());
+        return Err(S3nomiError::invalid_object_key(
+            "Object key cannot be empty",
+        ));
     }
     if trimmed.len() > 1024 {
-        return Err("Object key cannot exceed 1024 bytes".to_string());
+        return Err(S3nomiError::invalid_object_key(
+            "Object key cannot exceed 1024 bytes",
+        ));
     }
     if trimmed.trim_matches('.').is_empty() {
-        return Err("Object key cannot consist solely of dots".to_string());
+        return Err(S3nomiError::invalid_object_key(
+            "Object key cannot consist solely of dots",
+        ));
     }
     if trimmed
         .split(['/', '\\'])
         .any(|seg| seg == "." || seg == "..")
         || trimmed.contains("..")
     {
-        return Err(
-            "Object key cannot contain '.' or '..' path traversal sequences".to_string(),
-        );
+        return Err(S3nomiError::invalid_object_key(
+            "Object key cannot contain '.' or '..' path traversal sequences",
+        ));
     }
     Ok(())
 }
 
 /// Validates `key` and returns the normalized key (trimmed, leading `'/'` removed).
-pub fn validate_and_normalize_object_key(key: &str) -> Result<String, String> {
+pub fn validate_and_normalize_object_key(key: &str) -> Result<String, S3nomiError> {
     validate_object_key(key)?;
     Ok(normalize_object_key(key).to_string())
 }
 
 /// Normalizes `folder_path` to a trailing-slash folder marker key and validates it.
-pub fn validate_and_normalize_folder_key(folder_path: &str) -> Result<String, String> {
+pub fn validate_and_normalize_folder_key(folder_path: &str) -> Result<String, S3nomiError> {
     let clean = normalize_folder_prefix(folder_path)
-        .ok_or_else(|| "Folder path cannot be empty".to_string())?;
+        .ok_or_else(|| S3nomiError::invalid_object_key("Folder path cannot be empty"))?;
     validate_object_key(&clean)?;
     Ok(clean)
 }
@@ -422,9 +448,7 @@ pub fn resolve_put_response_datamap(
 ) -> String {
     match header_datamap {
         Some(dm) => dm.to_string(),
-        None if normalize_object_key(key).ends_with('/') || !is_sync => {
-            SPOOLED_DATAMAP.to_string()
-        }
+        None if normalize_object_key(key).ends_with('/') || !is_sync => SPOOLED_DATAMAP.to_string(),
         None => String::new(),
     }
 }
@@ -468,7 +492,10 @@ mod tests {
     #[test]
     fn test_key_folder_etag_and_filename_normalization() {
         assert_eq!(normalize_bucket_name("  /my-bucket/  "), "my-bucket");
-        assert_eq!(normalize_object_key("///folder/item.txt"), "folder/item.txt");
+        assert_eq!(
+            normalize_object_key("///folder/item.txt"),
+            "folder/item.txt"
+        );
         assert_eq!(
             normalize_object_key("/// folder/item.txt  "),
             " folder/item.txt  "
@@ -525,7 +552,10 @@ mod tests {
         assert_eq!(sanitize_download_filename("docs/con"), "_con");
         assert_eq!(sanitize_download_filename("docs/aux.tar.gz"), "_aux.tar.gz");
         assert_eq!(sanitize_download_filename("docs/lpt9.log"), "_lpt9.log");
-        assert_eq!(sanitize_download_filename("docs/console.txt"), "console.txt");
+        assert_eq!(
+            sanitize_download_filename("docs/console.txt"),
+            "console.txt"
+        );
         assert_eq!(sanitize_download_filename("docs/report. ."), "report");
         assert_eq!(sanitize_download_filename("docs/..."), "downloaded_object");
         assert_eq!(
@@ -570,7 +600,9 @@ mod tests {
         );
         assert_eq!(
             validate_and_normalize_folder_key("   ///   "),
-            Err("Folder path cannot be empty".to_string())
+            Err(S3nomiError::invalid_object_key(
+                "Folder path cannot be empty"
+            ))
         );
         assert!(validate_and_normalize_folder_key("team/../escape").is_err());
 

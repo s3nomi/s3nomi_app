@@ -28,7 +28,9 @@ fn test_aws_sigv4_signing_determinism() {
     assert!(headers.contains_key("x-amz-content-sha256"));
 
     let auth = headers.get("authorization").unwrap().to_str().unwrap();
-    assert!(auth.starts_with("AWS4-HMAC-SHA256 Credential=AKIA_TEST_KEY/20261011/us-east-1/s3/aws4_request"));
+    assert!(auth.starts_with(
+        "AWS4-HMAC-SHA256 Credential=AKIA_TEST_KEY/20261011/us-east-1/s3/aws4_request"
+    ));
     assert!(auth.contains("SignedHeaders="));
     assert!(auth.contains("Signature="));
 }
@@ -90,9 +92,14 @@ fn test_parse_list_objects_and_buckets_xml() {
     // Malformed, truncated, or wrong-root XML must return Err instead of silently succeeding
     let malformed_obj_xml = "<ListBucketResult><Contents><Key>unclosed_content";
     assert!(parse_list_objects_xml(malformed_obj_xml, "b").is_err());
-    assert!(parse_list_objects_xml("<Contents><Key>missing_root.txt</Key><Size>1</Size></Contents>", "b").is_err());
+    assert!(parse_list_objects_xml(
+        "<Contents><Key>missing_root.txt</Key><Size>1</Size></Contents>",
+        "b"
+    )
+    .is_err());
 
-    let empty_key_xml = "<ListBucketResult><Contents><Key></Key><Size>0</Size></Contents></ListBucketResult>";
+    let empty_key_xml =
+        "<ListBucketResult><Contents><Key></Key><Size>0</Size></Contents></ListBucketResult>";
     assert_eq!(parse_list_objects_xml(empty_key_xml, "b").unwrap().len(), 0);
 
     let malformed_b_xml = "<ListAllMyBucketsResult><Buckets><Bucket><Name>unclosed_bucket";
@@ -184,7 +191,8 @@ fn test_quick_xml_namespaces_attributes_cdata_comments_and_nested_scopes() {
         </ns:Buckets>
     </ns:ListAllMyBucketsResult>"#;
 
-    let (buckets, parsed_owner) = parse_list_buckets_xml_with_owner(namespaced_buckets_xml).unwrap();
+    let (buckets, parsed_owner) =
+        parse_list_buckets_xml_with_owner(namespaced_buckets_xml).unwrap();
     assert_eq!(buckets, vec!["alpha_vault", "beta_vault"]);
     assert_eq!(parsed_owner.as_deref(), Some("owner-1"));
 
@@ -224,7 +232,10 @@ fn test_quick_xml_namespaces_attributes_cdata_comments_and_nested_scopes() {
 fn test_s3_client_list_objects_paged_yields_each_page_and_can_abort() {
     let page = |key: &str, token: Option<&str>| {
         let trunc = match token {
-            Some(t) => format!("<IsTruncated>true</IsTruncated><NextContinuationToken>{}</NextContinuationToken>", t),
+            Some(t) => format!(
+                "<IsTruncated>true</IsTruncated><NextContinuationToken>{}</NextContinuationToken>",
+                t
+            ),
             None => "<IsTruncated>false</IsTruncated>".to_string(),
         };
         format!(
@@ -246,7 +257,10 @@ fn test_s3_client_list_objects_paged_yields_each_page_and_can_abort() {
             Ok(())
         })
         .unwrap();
-    assert_eq!(pages, vec![vec!["p1.txt".to_string()], vec!["p2.txt".to_string()]]);
+    assert_eq!(
+        pages,
+        vec![vec!["p1.txt".to_string()], vec!["p2.txt".to_string()]]
+    );
 
     // An Err from the callback aborts before the next page is requested.
     let (ep2, _tx2) = spawn_mock_s3_server(vec![
@@ -258,7 +272,7 @@ fn test_s3_client_list_objects_paged_yields_each_page_and_can_abort() {
     let err = client2
         .list_objects_paged("b1", "", |_| {
             calls += 1;
-            Err("stop".to_string())
+            Err(crate::errors::S3nomiError::internal("stop"))
         })
         .unwrap_err();
     assert_eq!(err, "stop");
@@ -279,7 +293,9 @@ fn test_s3_client_success_responses_with_bodies_are_consumed() {
 
 pub(crate) type MockS3Response = (u16, Vec<(&'static str, &'static str)>, Vec<u8>);
 
-pub(crate) fn spawn_mock_s3_server(responses: Vec<MockS3Response>) -> (String, std::sync::mpsc::Sender<()>) {
+pub(crate) fn spawn_mock_s3_server(
+    responses: Vec<MockS3Response>,
+) -> (String, std::sync::mpsc::Sender<()>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -367,19 +383,39 @@ pub(crate) fn spawn_mock_s3_server(responses: Vec<MockS3Response>) -> (String, s
 fn test_s3_client_is_configured_and_edge_cases() {
     let c1 = S3HttpClient::new("".to_string(), "ak".to_string(), "sk".to_string());
     assert!(!c1.is_configured());
-    let c2 = S3HttpClient::new("http://127.0.0.1".to_string(), "".to_string(), "sk".to_string());
+    let c2 = S3HttpClient::new(
+        "http://127.0.0.1".to_string(),
+        "".to_string(),
+        "sk".to_string(),
+    );
     assert!(!c2.is_configured());
-    let c3 = S3HttpClient::new("http://127.0.0.1".to_string(), "ak".to_string(), "".to_string());
+    let c3 = S3HttpClient::new(
+        "http://127.0.0.1".to_string(),
+        "ak".to_string(),
+        "".to_string(),
+    );
     assert!(!c3.is_configured());
-    let c4 = S3HttpClient::new("http://127.0.0.1".to_string(), "ak".to_string(), "sk".to_string());
+    let c4 = S3HttpClient::new(
+        "http://127.0.0.1".to_string(),
+        "ak".to_string(),
+        "sk".to_string(),
+    );
     assert!(c4.is_configured());
 
     // HTTPS scheme and no-scheme endpoint host stripping
-    let c_https = S3HttpClient::new("https://s3.eu-west-1.amazonaws.com".to_string(), "ak".to_string(), "sk".to_string());
+    let c_https = S3HttpClient::new(
+        "https://s3.eu-west-1.amazonaws.com".to_string(),
+        "ak".to_string(),
+        "sk".to_string(),
+    );
     let h_https = c_https.sign_request("GET", "/test", "", &[], &[], None);
     assert!(h_https.contains_key("authorization"));
 
-    let c_noscheme = S3HttpClient::new("127.0.0.1:9000".to_string(), "ak".to_string(), "sk".to_string());
+    let c_noscheme = S3HttpClient::new(
+        "127.0.0.1:9000".to_string(),
+        "ak".to_string(),
+        "sk".to_string(),
+    );
     let h_noscheme = c_noscheme.sign_request("GET", "/test", "", &[], &[], None);
     assert!(h_noscheme.contains_key("authorization"));
 
@@ -398,22 +434,26 @@ fn test_s3_client_is_configured_and_edge_cases() {
 #[test]
 fn test_s3_client_put_object_variations() {
     let (ep, _tx) = spawn_mock_s3_server(vec![
-        (200, vec![
-            ("etag", "\"etag123\""),
-            ("x-amz-meta-datamap", "autonomi://confirmed-map"),
-            ("x-amz-meta-batch-offset", "1024"),
-            ("x-amz-meta-file-length", "2048"),
-        ], vec![]),
-        (200, vec![
-            ("etag", "\"folderetag\""),
-        ], vec![]),
+        (
+            200,
+            vec![
+                ("etag", "\"etag123\""),
+                ("x-amz-meta-datamap", "autonomi://confirmed-map"),
+                ("x-amz-meta-batch-offset", "1024"),
+                ("x-amz-meta-file-length", "2048"),
+            ],
+            vec![],
+        ),
+        (200, vec![("etag", "\"folderetag\"")], vec![]),
         (403, vec![], b"Access Denied: Unencrypted".to_vec()),
     ]);
 
     let client = S3HttpClient::new(ep, "ak".to_string(), "sk".to_string());
 
     // Standard put with explicit meta headers
-    let res1 = client.put_object("b1", "file.pdf", b"data".to_vec(), false).unwrap();
+    let res1 = client
+        .put_object("b1", "file.pdf", b"data".to_vec(), false)
+        .unwrap();
     assert_eq!(res1.etag, "etag123");
     assert_eq!(res1.data_map, "autonomi://confirmed-map");
     assert_eq!(res1.batch_offset, 1024);
@@ -430,7 +470,11 @@ fn test_s3_client_put_object_variations() {
     assert!(res3.unwrap_err().contains("status 403 Forbidden"));
 
     // Connection failure
-    let bad_client = S3HttpClient::new("http://127.0.0.1:1".to_string(), "ak".to_string(), "sk".to_string());
+    let bad_client = S3HttpClient::new(
+        "http://127.0.0.1:1".to_string(),
+        "ak".to_string(),
+        "sk".to_string(),
+    );
     assert!(bad_client.put_object("b1", "f", vec![], false).is_err());
 }
 
@@ -448,7 +492,8 @@ fn test_s3_client_empty_file_uses_chacha20_header_not_folder_marker() {
             let mut buf = [0u8; 4096];
             let n = stream.read(&mut buf).unwrap_or(0);
             captured.push(String::from_utf8_lossy(&buf[..n]).to_lowercase());
-            let resp = "HTTP/1.1 200 OK\r\nETag: \"e0\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let resp =
+                "HTTP/1.1 200 OK\r\nETag: \"e0\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             let _ = stream.write_all(resp.as_bytes());
         }
         captured
@@ -470,7 +515,11 @@ fn test_s3_client_empty_file_uses_chacha20_header_not_folder_marker() {
 #[test]
 fn test_s3_client_get_object_variations() {
     let (ep, _tx) = spawn_mock_s3_server(vec![
-        (200, vec![("content-type", "application/octet-stream")], b"downloaded_bytes_123".to_vec()),
+        (
+            200,
+            vec![("content-type", "application/octet-stream")],
+            b"downloaded_bytes_123".to_vec(),
+        ),
         (404, vec![], b"NoSuchKey".to_vec()),
     ]);
 
@@ -483,7 +532,11 @@ fn test_s3_client_get_object_variations() {
     assert!(err.is_err());
     assert!(err.unwrap_err().contains("status 404 Not Found"));
 
-    let bad_client = S3HttpClient::new("http://127.0.0.1:1".to_string(), "ak".to_string(), "sk".to_string());
+    let bad_client = S3HttpClient::new(
+        "http://127.0.0.1:1".to_string(),
+        "ak".to_string(),
+        "sk".to_string(),
+    );
     assert!(bad_client.get_object("b1", "f").is_err());
 }
 
@@ -502,7 +555,11 @@ fn test_s3_client_delete_object_variations() {
     assert!(err.is_err());
     assert!(err.unwrap_err().contains("status 500"));
 
-    let bad_client = S3HttpClient::new("http://127.0.0.1:1".to_string(), "ak".to_string(), "sk".to_string());
+    let bad_client = S3HttpClient::new(
+        "http://127.0.0.1:1".to_string(),
+        "ak".to_string(),
+        "sk".to_string(),
+    );
     assert!(bad_client.delete_object("b1", "f").is_err());
 }
 
@@ -523,7 +580,11 @@ fn test_s3_client_list_objects_variations() {
     let err = client.list_objects("b1", "");
     assert!(err.is_err());
 
-    let bad_client = S3HttpClient::new("http://127.0.0.1:1".to_string(), "ak".to_string(), "sk".to_string());
+    let bad_client = S3HttpClient::new(
+        "http://127.0.0.1:1".to_string(),
+        "ak".to_string(),
+        "sk".to_string(),
+    );
     assert!(bad_client.list_objects("b1", "").is_err());
 }
 
@@ -537,14 +598,19 @@ fn test_s3_client_list_objects_paginates() {
     ]);
     let client = S3HttpClient::new(ep, "ak".to_string(), "sk".to_string());
     let list = client.list_objects("b1", "").unwrap();
-    assert_eq!(list.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), vec!["a", "b"]);
+    assert_eq!(
+        list.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(),
+        vec!["a", "b"]
+    );
 
     assert_eq!(
         parse_next_continuation_token("<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>t</NextContinuationToken></ListBucketResult>"),
         Some("t".to_string())
     );
     assert_eq!(
-        parse_next_continuation_token("<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>"),
+        parse_next_continuation_token(
+            "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>"
+        ),
         None
     );
     assert_eq!(parse_next_continuation_token("<ListBucketResult/>"), None);
@@ -552,8 +618,16 @@ fn test_s3_client_list_objects_paginates() {
 
 #[test]
 fn test_sign_request_host_excludes_base_path() {
-    let a = S3HttpClient::new("https://api.gateway.com/s3-api".to_string(), "ak".to_string(), "sk".to_string());
-    let b = S3HttpClient::new("https://api.gateway.com".to_string(), "ak".to_string(), "sk".to_string());
+    let a = S3HttpClient::new(
+        "https://api.gateway.com/s3-api".to_string(),
+        "ak".to_string(),
+        "sk".to_string(),
+    );
+    let b = S3HttpClient::new(
+        "https://api.gateway.com".to_string(),
+        "ak".to_string(),
+        "sk".to_string(),
+    );
     let now = Some(Utc::now());
     let ha = a.sign_request("GET", "/b", "", &[], &[], now);
     let hb = b.sign_request("GET", "/b", "", &[], &[], now);
@@ -569,9 +643,17 @@ fn test_s3_client_bucket_management_variations() {
         (200, vec![], list_xml.as_bytes().to_vec()),
         (500, vec![], b"Bucket Error".to_vec()),
         // 1. list_objects on unmaterialized lazy bucket (404 NoSuchBucket) -> empty Ok
-        (404, vec![], b"<Error><Code>NoSuchBucket</Code></Error>".to_vec()),
+        (
+            404,
+            vec![],
+            b"<Error><Code>NoSuchBucket</Code></Error>".to_vec(),
+        ),
         // 2. delete_all_objects_in_bucket on unmaterialized lazy bucket with no extra keys -> 0 deleted
-        (404, vec![], b"<Error><Code>NoSuchBucket</Code></Error>".to_vec()),
+        (
+            404,
+            vec![],
+            b"<Error><Code>NoSuchBucket</Code></Error>".to_vec(),
+        ),
         // 3. delete_all_objects_in_bucket with remote object + extra local object -> 2 deleted
         (200, vec![], objs_xml.as_bytes().to_vec()),
         (204, vec![], vec![]),
@@ -593,7 +675,10 @@ fn test_s3_client_bucket_management_variations() {
     assert!(lazy_list.is_empty());
 
     // delete_all_objects_in_bucket on unmaterialized bucket
-    assert_eq!(client.delete_all_objects_in_bucket("lazy-b", &[]).unwrap(), 0);
+    assert_eq!(
+        client.delete_all_objects_in_bucket("lazy-b", &[]).unwrap(),
+        0
+    );
 
     // delete_all_objects_in_bucket merges remote + extra keys and deletes all
     let deleted = client
@@ -607,7 +692,11 @@ fn test_s3_client_bucket_management_variations() {
     assert!(del_err.unwrap_err().contains("status 500"));
 
     // network failures
-    let bad = S3HttpClient::new("http://127.0.0.1:1".to_string(), "ak".to_string(), "sk".to_string());
+    let bad = S3HttpClient::new(
+        "http://127.0.0.1:1".to_string(),
+        "ak".to_string(),
+        "sk".to_string(),
+    );
     assert!(bad.list_buckets().is_err());
     assert!(bad.delete_all_objects_in_bucket("b", &[]).is_err());
 }
@@ -615,12 +704,19 @@ fn test_s3_client_bucket_management_variations() {
 #[test]
 fn test_s3_client_head_object_variations() {
     let (ep, _tx) = spawn_mock_s3_server(vec![
-        (200, vec![
-            ("etag", "\"etag-head-1\""),
-            ("x-amz-meta-datamap", "autonomi://{\"chunks\":[\"head123\"]}"),
-            ("x-amz-meta-batch-offset", "4096"),
-            ("x-amz-meta-file-length", "8192"),
-        ], vec![]),
+        (
+            200,
+            vec![
+                ("etag", "\"etag-head-1\""),
+                (
+                    "x-amz-meta-datamap",
+                    "autonomi://{\"chunks\":[\"head123\"]}",
+                ),
+                ("x-amz-meta-batch-offset", "4096"),
+                ("x-amz-meta-file-length", "8192"),
+            ],
+            vec![],
+        ),
         (200, vec![], vec![]),
         (404, vec![], b"NoSuchKey".to_vec()),
     ]);
@@ -649,7 +745,11 @@ fn test_s3_client_head_object_variations() {
     assert!(head_err.unwrap_err().contains("status 404"));
 
     // Unreachable network
-    let bad = S3HttpClient::new("http://127.0.0.1:1".to_string(), "ak".to_string(), "sk".to_string());
+    let bad = S3HttpClient::new(
+        "http://127.0.0.1:1".to_string(),
+        "ak".to_string(),
+        "sk".to_string(),
+    );
     assert!(bad.head_object("bucket1", "any").is_err());
 }
 
@@ -657,7 +757,11 @@ fn test_s3_client_head_object_variations() {
 fn test_s3_client_put_and_delete_retry_slowdown_and_fallbacks() {
     let (ep, _tx) = spawn_mock_s3_server(vec![
         // PUT: SlowDown 503 then 200 OK
-        (503, vec![], b"SlowDown: Please reduce your request rate.".to_vec()),
+        (
+            503,
+            vec![],
+            b"SlowDown: Please reduce your request rate.".to_vec(),
+        ),
         (200, vec![("etag", "\"retry_etag\"")], vec![]),
         // PUT: Sync with no datamap header -> empty data_map
         (200, vec![], vec![]),
@@ -676,15 +780,21 @@ fn test_s3_client_put_and_delete_retry_slowdown_and_fallbacks() {
     let client = S3HttpClient::new(ep, "ak".to_string(), "sk".to_string());
 
     // PUT with retry
-    let put_retry = client.put_object("b1", "retry.dat", b"abc".to_vec(), false).unwrap();
+    let put_retry = client
+        .put_object("b1", "retry.dat", b"abc".to_vec(), false)
+        .unwrap();
     assert_eq!(put_retry.etag, "retry_etag");
 
     // PUT sync without header
-    let put_sync = client.put_object("b1", "sync.dat", b"abc".to_vec(), true).unwrap();
+    let put_sync = client
+        .put_object("b1", "sync.dat", b"abc".to_vec(), true)
+        .unwrap();
     assert_eq!(put_sync.data_map, "");
 
     // PUT async without header
-    let put_async = client.put_object("b1", "async.dat", b"abc".to_vec(), false).unwrap();
+    let put_async = client
+        .put_object("b1", "async.dat", b"abc".to_vec(), false)
+        .unwrap();
     assert_eq!(put_async.data_map, "spooled");
 
     // DELETE object with retry
@@ -720,7 +830,11 @@ fn test_s3_client_list_get_head_retry_on_slowdown() {
         (200, vec![], buckets_xml.as_bytes().to_vec()),
         // delete_all_objects_in_bucket: ListObjectsV2 429 Rate limit then 404 NoSuchBucket
         (429, vec![], b"Rate limit".to_vec()),
-        (404, vec![], b"<Error><Code>NoSuchBucket</Code></Error>".to_vec()),
+        (
+            404,
+            vec![],
+            b"<Error><Code>NoSuchBucket</Code></Error>".to_vec(),
+        ),
         // delete_object: 503 Server busy then 204 No Content
         (503, vec![], b"Server busy".to_vec()),
         (204, vec![], vec![]),
@@ -856,7 +970,9 @@ fn test_s3_client_list_objects_page_and_fetch_metrics() {
     assert!(denied.unwrap_err().contains("403 Forbidden"));
 
     // 4. fetch_metrics with Bearer token sends Authorization header
-    let (status_ok, body_ok) = client.fetch_metrics(Some("  secret-metrics-tok  ")).unwrap();
+    let (status_ok, body_ok) = client
+        .fetch_metrics(Some("  secret-metrics-tok  "))
+        .unwrap();
     assert_eq!(status_ok, 200);
     assert!(body_ok.contains("s3nomi_spool_used_bytes 1024"));
 
@@ -867,7 +983,9 @@ fn test_s3_client_list_objects_page_and_fetch_metrics() {
     let reqs = handle.join().unwrap();
     assert!(reqs[0].starts_with("GET /b1?continuation-token=t1&list-type=2&max-keys=1 HTTP"));
     assert!(reqs[1].starts_with("GET /lazy-b?list-type=2&max-keys=1 HTTP"));
-    assert!(reqs[3].to_ascii_lowercase().contains("authorization: bearer secret-metrics-tok"));
+    assert!(reqs[3]
+        .to_ascii_lowercase()
+        .contains("authorization: bearer secret-metrics-tok"));
     assert!(!reqs[4].to_ascii_lowercase().contains("authorization:"));
 
     // 6. fetch_metrics against closed port returns Err
@@ -878,12 +996,17 @@ fn test_s3_client_list_objects_page_and_fetch_metrics() {
 #[test]
 fn test_s3_client_put_object_sync_timeout_downgrades_to_spooled() {
     let timeout_400_xml = r#"<?xml version="1.0" encoding="UTF-8"?><Error><Code>RequestTimeout</Code><Message>Upload spooled but timed out waiting for decentralized Autonomi commit</Message></Error>"#;
-    let timeout_408_msg = b"Upload spooled but timed out waiting for decentralized Autonomi commit".to_vec();
+    let timeout_408_msg =
+        b"Upload spooled but timed out waiting for decentralized Autonomi commit".to_vec();
     let invalid_req_xml = r#"<?xml version="1.0" encoding="UTF-8"?><Error><Code>InvalidRequest</Code><Message>Invalid S3 key</Message></Error>"#;
 
     let (ep, _tx) = spawn_mock_s3_server(vec![
         // 1. Sync PUT (is_sync = true) receiving 400 RequestTimeout -> downgraded to "spooled"
-        (400, vec![("etag", "\"spooled-etag-1\"")], timeout_400_xml.as_bytes().to_vec()),
+        (
+            400,
+            vec![("etag", "\"spooled-etag-1\"")],
+            timeout_400_xml.as_bytes().to_vec(),
+        ),
         // 2. Sync PUT (is_sync = true) receiving 408 Request Timeout -> downgraded to "spooled"
         (408, vec![], timeout_408_msg),
         // 3. Async PUT (is_sync = false) receiving 400 RequestTimeout -> remains hard error
@@ -966,16 +1089,36 @@ fn test_s3_client_get_bucket_manifest_variations() {
 
     let (ep, _tx) = spawn_mock_s3_server(vec![
         // 1. 200 OK with manifest JSON
-        (200, vec![("content-type", "application/json")], manifest_json.as_bytes().to_vec()),
+        (
+            200,
+            vec![("content-type", "application/json")],
+            manifest_json.as_bytes().to_vec(),
+        ),
         // 2. 404 Not Found ("Bucket 'lazy-b' not found for tenant") -> Ok(vec![])
-        (404, vec![], b"Bucket 'lazy-b' not found for tenant".to_vec()),
+        (
+            404,
+            vec![],
+            b"Bucket 'lazy-b' not found for tenant".to_vec(),
+        ),
         // 3. 503 SlowDown then 200 OK with empty manifest
-        (503, vec![], b"SlowDown: Rate limit exceeded for tenant".to_vec()),
-        (200, vec![("content-type", "application/json")], b"[]".to_vec()),
+        (
+            503,
+            vec![],
+            b"SlowDown: Rate limit exceeded for tenant".to_vec(),
+        ),
+        (
+            200,
+            vec![("content-type", "application/json")],
+            b"[]".to_vec(),
+        ),
         // 4. 403 Forbidden -> Err
         (403, vec![], b"AccessDenied".to_vec()),
         // 5. 200 OK with malformed JSON -> Err
-        (200, vec![("content-type", "application/json")], b"not-valid-json".to_vec()),
+        (
+            200,
+            vec![("content-type", "application/json")],
+            b"not-valid-json".to_vec(),
+        ),
     ]);
 
     let client = S3HttpClient::new(ep, "ak".to_string(), "sk".to_string());
@@ -1017,10 +1160,16 @@ fn test_s3_client_get_bucket_manifest_variations() {
     // 5. Malformed JSON -> Err
     let bad_json = client.get_bucket_manifest("bad-json-b");
     assert!(bad_json.is_err());
-    assert!(bad_json.unwrap_err().contains("Failed to parse bucket manifest JSON"));
+    assert!(bad_json
+        .unwrap_err()
+        .contains("Failed to parse bucket manifest JSON"));
 
     // 6. Unreachable port -> Err
-    let bad_client = S3HttpClient::new("http://127.0.0.1:1".to_string(), "ak".to_string(), "sk".to_string());
+    let bad_client = S3HttpClient::new(
+        "http://127.0.0.1:1".to_string(),
+        "ak".to_string(),
+        "sk".to_string(),
+    );
     assert!(bad_client.get_bucket_manifest("b1").is_err());
 }
 
@@ -1038,11 +1187,7 @@ fn test_s3_client_put_object_advanced_bytes_zero_copy_and_retry() {
             ],
             vec![],
         ),
-        (
-            200,
-            vec![("etag", "\"etag-folder-bytes\"")],
-            vec![],
-        ),
+        (200, vec![("etag", "\"etag-folder-bytes\"")], vec![]),
     ]);
 
     let client = S3HttpClient::new(ep, "ak".to_string(), "sk".to_string());
@@ -1176,13 +1321,23 @@ fn test_s3_client_timeout_scaling_and_control_vs_data_plane_isolation() {
 
     // 1. Fast-mode PUT (is_sync = false) succeeds despite exceeding control_plane_timeout (160ms > 60ms)
     let fast_put = client
-        .put_object_advanced("b1", "fast_large.bin", bytes::Bytes::from_static(b"payload"), false)
+        .put_object_advanced(
+            "b1",
+            "fast_large.bin",
+            bytes::Bytes::from_static(b"payload"),
+            false,
+        )
         .expect("fast-mode PUT must use data_transfer_timeout, not control_plane_timeout");
     assert_eq!(fast_put.etag, "etag-slow-put");
 
     // 2. Sync-mode PUT (is_sync = true) succeeds
     let sync_put = client
-        .put_object_advanced("b1", "sync_large.bin", bytes::Bytes::from_static(b"payload"), true)
+        .put_object_advanced(
+            "b1",
+            "sync_large.bin",
+            bytes::Bytes::from_static(b"payload"),
+            true,
+        )
         .expect("sync-mode PUT must succeed within scaled data_transfer_timeout");
     assert_eq!(sync_put.etag, "etag-slow-put");
 
@@ -1371,7 +1526,9 @@ fn test_sign_request_has_no_backdoor_header_for_wrong_secret_key() {
         .unwrap()
         .to_str()
         .unwrap();
-    assert!(!auth_wrong.contains("SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-s3nomi-bad-sig"));
+    assert!(
+        !auth_wrong.contains("SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-s3nomi-bad-sig")
+    );
     assert_ne!(auth_wrong, auth_right);
 }
 
@@ -1399,8 +1556,14 @@ fn test_sign_request_strips_default_ports_and_cancel_aborts_transport_retries() 
     let h_http_def = http_default.sign_request("GET", "/b/k", "", &[], &[], Some(fixed_dt));
     let h_http_imp = http_implicit.sign_request("GET", "/b/k", "", &[], &[], Some(fixed_dt));
     let h_http_cus = http_custom.sign_request("GET", "/b/k", "", &[], &[], Some(fixed_dt));
-    assert_eq!(h_http_def.get("authorization"), h_http_imp.get("authorization"));
-    assert_ne!(h_http_def.get("authorization"), h_http_cus.get("authorization"));
+    assert_eq!(
+        h_http_def.get("authorization"),
+        h_http_imp.get("authorization")
+    );
+    assert_ne!(
+        h_http_def.get("authorization"),
+        h_http_cus.get("authorization")
+    );
 
     let https_default = S3HttpClient::new(
         "https://s3.example.com:443".to_string(),
@@ -1414,7 +1577,10 @@ fn test_sign_request_strips_default_ports_and_cancel_aborts_transport_retries() 
     );
     let h_https_def = https_default.sign_request("GET", "/b/k", "", &[], &[], Some(fixed_dt));
     let h_https_imp = https_implicit.sign_request("GET", "/b/k", "", &[], &[], Some(fixed_dt));
-    assert_eq!(h_https_def.get("authorization"), h_https_imp.get("authorization"));
+    assert_eq!(
+        h_https_def.get("authorization"),
+        h_https_imp.get("authorization")
+    );
 
     // Cancelled client must abort all S3 operations immediately on transport error
     let dead_client = S3HttpClient::new(
@@ -1462,11 +1628,9 @@ fn test_xml_parsers_reject_truncation_wrong_roots_and_duplicate_continuation_tok
             .unwrap_err()
             .contains("expected <ListBucketResult>")
     );
-    assert!(
-        parse_list_objects_page_xml("<Error/>", "b")
-            .unwrap_err()
-            .contains("expected <ListBucketResult>")
-    );
+    assert!(parse_list_objects_page_xml("<Error/>", "b")
+        .unwrap_err()
+        .contains("expected <ListBucketResult>"));
     assert!(
         parse_list_objects_page_xml("<html><body>502 Bad Gateway</body></html>", "b")
             .unwrap_err()
@@ -1482,38 +1646,33 @@ fn test_xml_parsers_reject_truncation_wrong_roots_and_duplicate_continuation_tok
             .unwrap_err()
             .contains("unexpected CDATA outside <ListBucketResult>")
     );
-    assert!(
-        parse_list_objects_page_xml("&amp;<ListBucketResult/>", "b")
-            .unwrap_err()
-            .contains("unexpected entity reference outside <ListBucketResult>")
-    );
+    assert!(parse_list_objects_page_xml("&amp;<ListBucketResult/>", "b")
+        .unwrap_err()
+        .contains("unexpected entity reference outside <ListBucketResult>"));
     assert!(
         parse_list_objects_page_xml("<ListBucketResult/><Extra/>", "b")
             .unwrap_err()
             .contains("unexpected element after closing")
     );
-    assert!(
-        parse_list_objects_page_xml("<ListBucketResult></ListBucketResult><Extra></Extra>", "b")
-            .unwrap_err()
-            .contains("unexpected element after closing")
-    );
+    assert!(parse_list_objects_page_xml(
+        "<ListBucketResult></ListBucketResult><Extra></Extra>",
+        "b"
+    )
+    .unwrap_err()
+    .contains("unexpected element after closing"));
 
     // 2. Truncated mid-stream XML or mismatched tags
-    assert!(
-        parse_list_objects_page_xml(
-            "<ListBucketResult><Contents><Key>a.bin</Key><Size>10</Size></Contents>",
-            "b"
-        )
-        .unwrap_err()
-        .contains("missing or unclosed <ListBucketResult>")
-    );
-    assert!(
-        parse_list_objects_page_xml(
-            "<ListBucketResult><Contents><Key>a.bin</Size></Contents></ListBucketResult>",
-            "b"
-        )
-        .is_err()
-    );
+    assert!(parse_list_objects_page_xml(
+        "<ListBucketResult><Contents><Key>a.bin</Key><Size>10</Size></Contents>",
+        "b"
+    )
+    .unwrap_err()
+    .contains("missing or unclosed <ListBucketResult>"));
+    assert!(parse_list_objects_page_xml(
+        "<ListBucketResult><Contents><Key>a.bin</Size></Contents></ListBucketResult>",
+        "b"
+    )
+    .is_err());
 
     // 3. <IsTruncated>true</IsTruncated> without a non-empty <NextContinuationToken>
     assert!(
@@ -1540,14 +1699,12 @@ fn test_xml_parsers_reject_truncation_wrong_roots_and_duplicate_continuation_tok
         .unwrap_err()
         .contains("missing <NextContinuationToken>")
     );
-    assert!(
-        parse_list_objects_page_xml(
-            "<ListBucketResult><IsTruncated>invalid-bool</IsTruncated></ListBucketResult>",
-            "b"
-        )
-        .unwrap_err()
-        .contains("invalid <IsTruncated> value")
-    );
+    assert!(parse_list_objects_page_xml(
+        "<ListBucketResult><IsTruncated>invalid-bool</IsTruncated></ListBucketResult>",
+        "b"
+    )
+    .unwrap_err()
+    .contains("invalid <IsTruncated> value"));
 
     // Self-closing <IsTruncated/> and <Key/>/<Size/>/<ETag/>/<LastModified/> inside <Contents>
     let self_closing_children = r#"<ListBucketResult>
@@ -1570,46 +1727,40 @@ fn test_xml_parsers_reject_truncation_wrong_roots_and_duplicate_continuation_tok
             .unwrap_err()
             .contains("expected <ListAllMyBucketsResult>")
     );
-    assert!(
-        parse_list_buckets_xml("<Error/>")
-            .unwrap_err()
-            .contains("expected <ListAllMyBucketsResult>")
-    );
-    assert!(
-        parse_list_buckets_xml("text <ListAllMyBucketsResult/>")
-            .unwrap_err()
-            .contains("unexpected text outside <ListAllMyBucketsResult>")
-    );
+    assert!(parse_list_buckets_xml("<Error/>")
+        .unwrap_err()
+        .contains("expected <ListAllMyBucketsResult>"));
+    assert!(parse_list_buckets_xml("text <ListAllMyBucketsResult/>")
+        .unwrap_err()
+        .contains("unexpected text outside <ListAllMyBucketsResult>"));
     assert!(
         parse_list_buckets_xml("<![CDATA[x]]><ListAllMyBucketsResult/>")
             .unwrap_err()
             .contains("unexpected CDATA outside <ListAllMyBucketsResult>")
     );
-    assert!(
-        parse_list_buckets_xml("&amp;<ListAllMyBucketsResult/>")
-            .unwrap_err()
-            .contains("unexpected entity reference outside <ListAllMyBucketsResult>")
-    );
-    assert!(
-        parse_list_buckets_xml("<ListAllMyBucketsResult/><Extra/>")
-            .unwrap_err()
-            .contains("unexpected element after closing")
-    );
+    assert!(parse_list_buckets_xml("&amp;<ListAllMyBucketsResult/>")
+        .unwrap_err()
+        .contains("unexpected entity reference outside <ListAllMyBucketsResult>"));
+    assert!(parse_list_buckets_xml("<ListAllMyBucketsResult/><Extra/>")
+        .unwrap_err()
+        .contains("unexpected element after closing"));
     assert!(
         parse_list_buckets_xml("<ListAllMyBucketsResult></ListAllMyBucketsResult><Extra/>")
             .unwrap_err()
             .contains("unexpected element after closing")
     );
-    assert!(
-        parse_list_buckets_xml("<ListAllMyBucketsResult><Buckets><Bucket><Name>b1</Name></Bucket>")
-            .unwrap_err()
-            .contains("missing or unclosed <ListAllMyBucketsResult>")
-    );
+    assert!(parse_list_buckets_xml(
+        "<ListAllMyBucketsResult><Buckets><Bucket><Name>b1</Name></Bucket>"
+    )
+    .unwrap_err()
+    .contains("missing or unclosed <ListAllMyBucketsResult>"));
     assert!(
         parse_list_buckets_xml("<ListAllMyBucketsResult><Buckets><Bucket><Name>b1</Bucket></Buckets></ListAllMyBucketsResult>")
             .is_err()
     );
-    assert!(parse_list_buckets_xml("<ListAllMyBucketsResult/>").unwrap().is_empty());
+    assert!(parse_list_buckets_xml("<ListAllMyBucketsResult/>")
+        .unwrap()
+        .is_empty());
 
     let buckets_ancestry_xml = r#"<ListAllMyBucketsResult>
         <Bucket><Name>direct_child_without_buckets_container</Name></Bucket>
@@ -1628,10 +1779,7 @@ fn test_xml_parsers_reject_truncation_wrong_roots_and_duplicate_continuation_tok
     // 5. list_objects_paged must return Err on duplicate/cyclic NextContinuationToken
     let cyc_page1 = b"<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>dup-tok</NextContinuationToken><Contents><Key>p1.bin</Key><Size>1</Size></Contents></ListBucketResult>".to_vec();
     let cyc_page2 = b"<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>dup-tok</NextContinuationToken><Contents><Key>p2.bin</Key><Size>2</Size></Contents></ListBucketResult>".to_vec();
-    let (ep, _tx) = spawn_mock_s3_server(vec![
-        (200, vec![], cyc_page1),
-        (200, vec![], cyc_page2),
-    ]);
+    let (ep, _tx) = spawn_mock_s3_server(vec![(200, vec![], cyc_page1), (200, vec![], cyc_page2)]);
     let client = S3HttpClient::new(ep, "ak".to_string(), "sk".to_string());
     let dup_err = client.list_objects("b1", "").unwrap_err();
     assert!(
@@ -1781,22 +1929,10 @@ fn test_sigv4_host_header_lowercasing_matches_normalized_url() {
     let fixed_now = DateTime::parse_from_rfc3339("2026-11-14T18:00:00Z")
         .unwrap()
         .with_timezone(&Utc);
-    let headers_mixed = client_mixed.sign_request(
-        "GET",
-        "/bucket-1",
-        "list-type=2",
-        &[],
-        b"",
-        Some(fixed_now),
-    );
-    let headers_lower = client_lower.sign_request(
-        "GET",
-        "/bucket-1",
-        "list-type=2",
-        &[],
-        b"",
-        Some(fixed_now),
-    );
+    let headers_mixed =
+        client_mixed.sign_request("GET", "/bucket-1", "list-type=2", &[], b"", Some(fixed_now));
+    let headers_lower =
+        client_lower.sign_request("GET", "/bucket-1", "list-type=2", &[], b"", Some(fixed_now));
     assert_eq!(
         headers_mixed.get(reqwest::header::AUTHORIZATION),
         headers_lower.get(reqwest::header::AUTHORIZATION),
@@ -1866,7 +2002,9 @@ fn test_manifest_and_list_objects_page_404_disambiguation_and_reserved_bucket_re
     // 6. Reserved and invalid bucket names must be rejected before sending any HTTP request
     for bad_bucket in ["__batch__", "_s3nomi", "..", "bad/bucket"] {
         assert!(client.get_bucket_manifest(bad_bucket).is_err());
-        assert!(client.put_object(bad_bucket, "k", b"v".as_slice(), false).is_err());
+        assert!(client
+            .put_object(bad_bucket, "k", b"v".as_slice(), false)
+            .is_err());
         assert!(client.head_object(bad_bucket, "k").is_err());
         assert!(client.get_object(bad_bucket, "k").is_err());
         assert!(client.delete_object(bad_bucket, "k").is_err());
@@ -1888,7 +2026,10 @@ fn test_multipart_xml_parsers_content_range_and_http_range_if_match() {
         "upload-id-xyz-987"
     );
     assert!(parse_initiate_multipart_upload_xml("<InitiateMultipartUploadResult/>").is_err());
-    assert!(parse_initiate_multipart_upload_xml("<WrongRoot><UploadId>x</UploadId></WrongRoot>").is_err());
+    assert!(
+        parse_initiate_multipart_upload_xml("<WrongRoot><UploadId>x</UploadId></WrongRoot>")
+            .is_err()
+    );
 
     // 2. CompleteMultipartUpload XML formatter & parser (including HTTP 200 <Error> rejection)
     let req_xml = format_complete_multipart_upload_xml(&[
@@ -1909,7 +2050,10 @@ fn test_multipart_xml_parsers_content_range_and_http_range_if_match() {
     assert!(err_msg.contains("InternalError"), "got: {err_msg}");
 
     // 3. Content-Range total size parser
-    assert_eq!(parse_content_range_total("bytes 0-8388655/25165904"), Some(25_165_904));
+    assert_eq!(
+        parse_content_range_total("bytes 0-8388655/25165904"),
+        Some(25_165_904)
+    );
     assert_eq!(parse_content_range_total("bytes 0-47/*"), None);
     assert_eq!(parse_content_range_total("invalid"), None);
 
@@ -1944,7 +2088,9 @@ fn test_multipart_xml_parsers_content_range_and_http_range_if_match() {
     });
 
     let client = S3HttpClient::new(format!("http://127.0.0.1:{port}"), "ak".into(), "sk".into());
-    let r0 = client.get_object_range("b1", "obj.bin", 0, 3, None).unwrap();
+    let r0 = client
+        .get_object_range("b1", "obj.bin", 0, 3, None)
+        .unwrap();
     assert_eq!(r0.bytes, b"ABCD");
     assert_eq!(r0.total_object_size, 10);
     assert_eq!(r0.etag, "v1-etag");
@@ -1952,9 +2098,14 @@ fn test_multipart_xml_parsers_content_range_and_http_range_if_match() {
     let r412 = client
         .get_object_range("b1", "obj.bin", 4, 9, Some("v1-etag"))
         .unwrap_err();
-    assert!(r412.contains("412") || r412.contains("modified"), "got: {r412}");
+    assert!(
+        r412.contains("412") || r412.contains("modified"),
+        "got: {r412}"
+    );
 
-    let r200 = client.get_object_range("b1", "obj.bin", 2, 5, None).unwrap();
+    let r200 = client
+        .get_object_range("b1", "obj.bin", 2, 5, None)
+        .unwrap();
     assert_eq!(r200.bytes, b"2345");
     assert_eq!(r200.total_object_size, 10);
     assert_eq!(r200.etag, "v2-etag");
@@ -2015,7 +2166,13 @@ fn test_wasm_cors_expose_headers_diagnostics_and_cross_origin_detection() {
     });
     let client = S3HttpClient::new(format!("http://127.0.0.1:{port}"), "ak".into(), "sk".into());
     let etag_err = client
-        .upload_part("b1", "large.bin", "upload-1", 1, bytes::Bytes::from_static(b"part"))
+        .upload_part(
+            "b1",
+            "large.bin",
+            "upload-1",
+            1,
+            bytes::Bytes::from_static(b"part"),
+        )
         .unwrap_err();
     assert!(
         etag_err.contains("S3 UploadPart succeeded without an ETag header")
@@ -2055,11 +2212,7 @@ fn test_wasm_cors_expose_headers_diagnostics_and_cross_origin_detection() {
         Some("\"etag-alpha\""),
         false,
     );
-    let wasm_auth = wasm_hdrs
-        .get("authorization")
-        .unwrap()
-        .to_str()
-        .unwrap();
+    let wasm_auth = wasm_hdrs.get("authorization").unwrap().to_str().unwrap();
     assert!(
         wasm_auth.contains("SignedHeaders=host;x-amz-content-sha256;x-amz-date,"),
         "wasm32 SignedHeaders must exclude transport range/if-match: {wasm_auth}"
@@ -2073,11 +2226,7 @@ fn test_wasm_cors_expose_headers_diagnostics_and_cross_origin_detection() {
         Some("\"etag-alpha\""),
         true,
     );
-    let native_auth = native_hdrs
-        .get("authorization")
-        .unwrap()
-        .to_str()
-        .unwrap();
+    let native_auth = native_hdrs.get("authorization").unwrap().to_str().unwrap();
     assert!(
         native_auth.contains("SignedHeaders=host;if-match;range;x-amz-content-sha256;x-amz-date,"),
         "native SignedHeaders must sign if-match and range: {native_auth}"
@@ -2114,7 +2263,10 @@ fn test_s3_client_blocks_cleartext_remote_http_and_forbids_3xx_redirects_29_48()
     let target_loc = format!("http://127.0.0.1:{target_port}/redirected-target");
     let redir_handle = std::thread::spawn(move || {
         // Serve 2 redirect responses: one for ListBuckets (307 -> target_loc) and one for /metrics (302 -> SSRF IP)
-        for loc in [target_loc.as_str(), "http://169.254.169.254/latest/meta-data/"] {
+        for loc in [
+            target_loc.as_str(),
+            "http://169.254.169.254/latest/meta-data/",
+        ] {
             if let Ok((mut stream, _)) = redir_listener.accept() {
                 let mut buf = [0u8; 2048];
                 let _ = stream.read(&mut buf);
@@ -2127,7 +2279,11 @@ fn test_s3_client_blocks_cleartext_remote_http_and_forbids_3xx_redirects_29_48()
         }
     });
 
-    let redir_cli = S3HttpClient::new(format!("http://127.0.0.1:{redir_port}"), "ak".into(), "sk".into());
+    let redir_cli = S3HttpClient::new(
+        format!("http://127.0.0.1:{redir_port}"),
+        "ak".into(),
+        "sk".into(),
+    );
     let lb_err = redir_cli
         .list_buckets_with_quota()
         .expect_err("307 redirect on ListBuckets must not be followed");
@@ -2184,12 +2340,405 @@ fn test_s3_client_blocks_cleartext_remote_http_and_forbids_3xx_redirects_29_48()
     )
     .is_err());
     // Malformed responseURL must fail
-    assert!(validate_xhr_response_url(
-        "https://vault.example.com/b/k",
-        Some("not a valid url")
-    )
-    .is_err());
+    assert!(
+        validate_xhr_response_url("https://vault.example.com/b/k", Some("not a valid url"))
+            .is_err()
+    );
 }
 
+#[test]
+fn test_parse_s3_error_xml_structured_codes_and_root_depth_guards() {
+    use crate::errors::S3nomiErrorCode;
+    use crate::s3_client::xml::{classify_s3_xml_error_code, parse_s3_error_xml};
 
+    // 1. Standard S3 `<Error><Code>` responses across domain classifications
+    let no_such_key = parse_s3_error_xml(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<Error>
+  <Code>NoSuchKey</Code>
+  <Message>The specified key does not exist.</Message>
+  <Key>docs/report.pdf</Key>
+  <RequestId>req-123</RequestId>
+</Error>"#,
+    )
+    .expect("valid S3 Error XML");
+    assert_eq!(no_such_key.code, "NoSuchKey");
+    assert_eq!(no_such_key.message, "The specified key does not exist.");
+    assert_eq!(
+        classify_s3_xml_error_code(404, &no_such_key.code),
+        S3nomiErrorCode::NotFound
+    );
 
+    // 2. CDATA & XML entity unescaping + nested `<Details><Code>` non-clobbering guard
+    let nested = parse_s3_error_xml(
+        r#"<Error>
+  <Code><![CDATA[SlowDown]]></Code>
+  <Details><Code>NestedIgnoredCode</Code><Message>NestedIgnoredMsg</Message></Details>
+  <Message>Please reduce your request rate &amp; retry.</Message>
+</Error>"#,
+    )
+    .expect("CDATA Error XML");
+    assert_eq!(nested.code, "SlowDown");
+    assert_eq!(nested.message, "Please reduce your request rate & retry.");
+    assert_eq!(
+        classify_s3_xml_error_code(503, &nested.code),
+        S3nomiErrorCode::RateLimited
+    );
+
+    // 3. Exhaustive S3 error code mapping checks
+    assert_eq!(
+        classify_s3_xml_error_code(404, "NoSuchBucket"),
+        S3nomiErrorCode::NotFound
+    );
+    assert_eq!(
+        classify_s3_xml_error_code(403, "InvalidAccessKeyId"),
+        S3nomiErrorCode::AuthFailed
+    );
+    assert_eq!(
+        classify_s3_xml_error_code(403, "SignatureDoesNotMatch"),
+        S3nomiErrorCode::AuthFailed
+    );
+    assert_eq!(
+        classify_s3_xml_error_code(403, "AccessDenied"),
+        S3nomiErrorCode::AuthFailed
+    );
+    assert_eq!(
+        classify_s3_xml_error_code(400, "InvalidBucketName"),
+        S3nomiErrorCode::InvalidBucketName
+    );
+    assert_eq!(
+        classify_s3_xml_error_code(400, "EntityTooLarge"),
+        S3nomiErrorCode::ObjectTooLargeForBuffer
+    );
+    assert_eq!(
+        classify_s3_xml_error_code(409, "BucketAlreadyExists"),
+        S3nomiErrorCode::AlreadyExists
+    );
+    assert_eq!(
+        classify_s3_xml_error_code(408, "RequestTimeout"),
+        S3nomiErrorCode::StreamInterrupted
+    );
+    assert_eq!(
+        classify_s3_xml_error_code(400, "RequestTimeout"),
+        S3nomiErrorCode::StreamInterrupted
+    );
+    assert_eq!(
+        classify_s3_xml_error_code(408, ""),
+        S3nomiErrorCode::StreamInterrupted
+    );
+
+    // 4. UTF-8 BOM (`\u{feff}`) + XML namespace-prefixed `<s3:Error>` & `<CompleteMultipartUploadResult>`
+    let bom_ns_err = parse_s3_error_xml(
+        "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <s3:Error xmlns:s3=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
+           <s3:Code> NoSuchKey </s3:Code>\
+           <s3:Message>Key missing with BOM &amp; prefix</s3:Message>\
+         </s3:Error>",
+    )
+    .expect("BOM + namespace-prefixed S3 Error XML must parse");
+    assert_eq!(bom_ns_err.code, "NoSuchKey");
+    assert_eq!(bom_ns_err.message, "Key missing with BOM & prefix");
+
+    let bom_mpu_etag = crate::s3_client::xml::parse_complete_multipart_upload_xml(
+        "\u{feff}<s3:CompleteMultipartUploadResult xmlns:s3=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
+           <s3:ETag>\"etag-bom-123\"</s3:ETag>\
+         </s3:CompleteMultipartUploadResult>",
+    )
+    .expect("BOM + namespace CompleteMultipartUploadResult must parse");
+    assert_eq!(bom_mpu_etag, "etag-bom-123");
+
+    let bom_mpu_err = crate::s3_client::xml::parse_complete_multipart_upload_xml(
+        "\u{feff}<s3:Error xmlns:s3=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
+           <s3:Code>SlowDown</s3:Code>\
+           <s3:Message>Reduce your request rate</s3:Message>\
+         </s3:Error>",
+    )
+    .expect_err("HTTP 200 in-body Error XML with BOM must fail");
+    assert_eq!(bom_mpu_err.code, S3nomiErrorCode::RateLimited);
+
+    // 5. Negative cases: non-Error XML, empty Code, malformed XML must return None
+    assert!(parse_s3_error_xml("<ListBucketResult><Name>b1</Name></ListBucketResult>").is_none());
+    assert!(parse_s3_error_xml("<Error><Message>missing code</Message></Error>").is_none());
+    assert!(parse_s3_error_xml("Gateway timeout upstream HTML 404").is_none());
+    assert!(parse_s3_error_xml("<Error><Code>NoSuchKey").is_none());
+}
+
+#[test]
+fn test_request_timeout_does_not_trigger_slow_down_retry_on_fast_mode_upload() {
+    use crate::errors::S3nomiErrorCode;
+
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+    let srv = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut req_buf = [0u8; 2048];
+            let _ = stream.read(&mut req_buf);
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            let body = br#"<Error><Code>RequestTimeout</Code><Message>Your socket connection to the server was not read from or written to within the timeout period.</Message></Error>"#;
+            let hdr = format!(
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(hdr.as_bytes());
+            let _ = stream.write_all(body);
+            let _ = stream.flush();
+        }
+    });
+
+    let client = S3HttpClient::new(
+        format!("http://127.0.0.1:{port}"),
+        "ak".to_string(),
+        "sk".to_string(),
+    );
+    let err = client
+        .put_object_advanced(
+            "b1",
+            "fast.bin",
+            bytes::Bytes::from_static(b"payload"),
+            false,
+        )
+        .expect_err("400 RequestTimeout on fast-mode upload must fail immediately");
+    srv.join().unwrap();
+    assert_eq!(err.code, S3nomiErrorCode::StreamInterrupted);
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "400 RequestTimeout must NOT be misclassified as RateLimited/SlowDown"
+    );
+}
+
+#[test]
+fn test_v3_stream_truncation_retries_as_stream_interrupted_while_tampering_fails_fast() {
+    use crate::api::payload::{decrypt_v3_reader_to_writer, StreamEncryptorV3};
+    use crate::errors::S3nomiErrorCode;
+    use std::io::{Cursor, Read, Seek, SeekFrom, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let master_key = [0x42u8; 32];
+    let plaintext = b"Zero-knowledge v3 streaming truncation vs AEAD tamper test data!";
+    let mut enc = StreamEncryptorV3::new(master_key, 23).expect("encryptor init");
+    let cipher = enc
+        .encrypt_chunk(plaintext, true)
+        .expect("encrypt v3 chunk");
+    let full_wire_len = cipher.len() as u64;
+    assert_eq!(full_wire_len, (32 + plaintext.len() + 16) as u64);
+
+    // 1. Direct clean-EOF truncation (< 32B header) with declared expected_wire_len -> StreamInterrupted
+    let mut sink = Vec::new();
+    let hdr_trunc_err = decrypt_v3_reader_to_writer(
+        Cursor::new(&cipher[..16]),
+        &mut sink,
+        master_key,
+        Some(full_wire_len),
+        None,
+    )
+    .expect_err("truncated header must fail");
+    assert_eq!(hdr_trunc_err.code, S3nomiErrorCode::StreamInterrupted);
+
+    // Without expected_wire_len (genuinely tiny unencrypted/invalid object), < 32B -> Internal
+    let short_plain_err = decrypt_v3_reader_to_writer(
+        Cursor::new(&cipher[..16]),
+        &mut sink,
+        master_key,
+        None,
+        None,
+    )
+    .expect_err("short non-v3 payload must fail");
+    assert_eq!(short_plain_err.code, S3nomiErrorCode::Internal);
+
+    // 2. Direct clean-EOF mid-chunk truncation (48B < full_wire_len) -> StreamInterrupted (NOT AeadDecryptionFailed)
+    sink.clear();
+    let mid_trunc_err = decrypt_v3_reader_to_writer(
+        Cursor::new(&cipher[..48]),
+        &mut sink,
+        master_key,
+        Some(full_wire_len),
+        None,
+    )
+    .expect_err("truncated mid-frame stream must fail");
+    assert_eq!(mid_trunc_err.code, S3nomiErrorCode::StreamInterrupted);
+
+    // 3. Full-length tampered ciphertext -> AeadDecryptionFailed
+    let mut tampered = cipher.clone();
+    tampered[40] ^= 0xFF;
+    sink.clear();
+    let tamper_err = decrypt_v3_reader_to_writer(
+        Cursor::new(&tampered[..]),
+        &mut sink,
+        master_key,
+        Some(full_wire_len),
+        None,
+    )
+    .expect_err("tampered ciphertext must fail Poly1305");
+    assert_eq!(tamper_err.code, S3nomiErrorCode::AeadDecryptionFailed);
+
+    // 4. End-to-end HTTP `stream_v3_object_to_file`: retries truncated HTTP 200 streams (16B & 48B)
+    //    and succeeds on the 3rd attempt with exact decrypted plaintext.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+    let cipher_srv = cipher.clone();
+    let srv = std::thread::spawn(move || {
+        for attempt in 0..3usize {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut req_buf = [0u8; 2048];
+            let _ = stream.read(&mut req_buf);
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            let slice: &[u8] = match attempt {
+                0 => &cipher_srv[..16],
+                1 => &cipher_srv[..48],
+                _ => &cipher_srv[..],
+            };
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                cipher_srv.len()
+            );
+            let _ = stream.write_all(hdr.as_bytes());
+            let _ = stream.write_all(slice);
+            let _ = stream.flush();
+        }
+    });
+
+    let client = S3HttpClient::new(
+        format!("http://127.0.0.1:{port}"),
+        "ak".to_string(),
+        "sk".to_string(),
+    );
+    let tmp_path = std::env::temp_dir().join(format!(
+        "s3nomi_trunc_retry_test_{}_{}.part",
+        std::process::id(),
+        port
+    ));
+    let mut part_file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .read(true)
+        .write(true)
+        .open(&tmp_path)
+        .unwrap();
+    let written = client
+        .stream_v3_object_to_file("b1", "doc.bin", full_wire_len, master_key, &mut part_file)
+        .expect("truncated HTTP 200 streams must retry and recover on 3rd attempt");
+    srv.join().unwrap();
+    assert_eq!(written, plaintext.len() as u64);
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
+    part_file.seek(SeekFrom::Start(0)).unwrap();
+    let mut recovered = Vec::new();
+    part_file.read_to_end(&mut recovered).unwrap();
+    let _ = std::fs::remove_file(&tmp_path);
+    assert_eq!(recovered, plaintext);
+
+    // 5. End-to-end HTTP `stream_v3_object_to_file` on tampered full-length payload fails fast (1 attempt)
+    let tamper_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let tamper_port = tamper_listener.local_addr().unwrap().port();
+    let tamper_hits = Arc::new(AtomicUsize::new(0));
+    let tamper_hits_srv = Arc::clone(&tamper_hits);
+    let tamper_srv = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = tamper_listener.accept() {
+            let mut req_buf = [0u8; 2048];
+            let _ = stream.read(&mut req_buf);
+            tamper_hits_srv.fetch_add(1, Ordering::SeqCst);
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                tampered.len()
+            );
+            let _ = stream.write_all(hdr.as_bytes());
+            let _ = stream.write_all(&tampered);
+            let _ = stream.flush();
+        }
+    });
+    let tamper_client = S3HttpClient::new(
+        format!("http://127.0.0.1:{tamper_port}"),
+        "ak".to_string(),
+        "sk".to_string(),
+    );
+    let mut tamper_file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .read(true)
+        .write(true)
+        .open(&tmp_path)
+        .unwrap();
+    let http_tamper_err = tamper_client
+        .stream_v3_object_to_file("b1", "doc.bin", full_wire_len, master_key, &mut tamper_file)
+        .expect_err("tampered HTTP 200 payload must fail AEAD immediately");
+    let _ = std::fs::remove_file(&tmp_path);
+    tamper_srv.join().unwrap();
+    assert_eq!(http_tamper_err.code, S3nomiErrorCode::AeadDecryptionFailed);
+    assert_eq!(
+        tamper_hits.load(Ordering::SeqCst),
+        1,
+        "AEAD authentication failure must NOT retry"
+    );
+}
+
+#[test]
+fn test_s3_http_error_classification_eliminates_404_substring_false_positives() {
+    use crate::errors::S3nomiErrorCode;
+
+    // 1. Port `:14040` connection refused error contains substring "404" (`14040`),
+    //    and MUST NOT be misclassified as `S3nomiErrorCode::NotFound`!
+    let dead_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let free_port = dead_listener.local_addr().unwrap().port();
+    drop(dead_listener);
+    // Test direct connection failure on an unreachable loopback port + explicit `:14040` URL if free:
+    let probe_ep = match std::net::TcpListener::bind("127.0.0.1:14040") {
+        Ok(l) => {
+            drop(l);
+            "http://127.0.0.1:14040".to_string()
+        }
+        Err(_) => format!("http://127.0.0.1:{free_port}"),
+    };
+    let mut dead_client = S3HttpClient::new(probe_ep.clone(), "ak".to_string(), "sk".to_string());
+    dead_client.control_plane_timeout = Duration::from_millis(80);
+    let conn_err = dead_client
+        .head_object("b1", "obj-404-name.bin")
+        .unwrap_err();
+    assert_ne!(
+        conn_err.code,
+        S3nomiErrorCode::NotFound,
+        "Connection error containing '404' in port/key ({conn_err}) must never classify as NotFound"
+    );
+    assert_eq!(conn_err.code, S3nomiErrorCode::StreamInterrupted);
+
+    // 2. HTTP 500 error whose message body contains "404" (e.g., "received 404 of 1024 bytes")
+    //    must classify as `Internal`, NEVER `NotFound`!
+    let mock_500 = (
+        500,
+        vec![("Content-Type", "application/xml")],
+        br#"<Error><Code>InternalError</Code><Message>Upstream stream truncated: received 404 of 1024 bytes</Message></Error>"#.to_vec(),
+    );
+    let (ep_500, _tx_500) = spawn_mock_s3_server(vec![
+        mock_500.clone(),
+        mock_500.clone(),
+        mock_500.clone(),
+        mock_500,
+    ]);
+    let client_500 = S3HttpClient::new(ep_500, "ak".to_string(), "sk".to_string());
+    let err_500 = client_500
+        .get_object_range("b1", "k1", 0, 1023, None)
+        .unwrap_err();
+    assert!(err_500.contains("404"));
+    assert_eq!(err_500.code, S3nomiErrorCode::Internal);
+    assert_ne!(err_500.code, S3nomiErrorCode::NotFound);
+
+    // 3. Genuine HTTP 404 `<Error><Code>NoSuchKey</Code>` classifies as `NotFound`.
+    let (ep_404, _tx_404) = spawn_mock_s3_server(vec![(
+        404,
+        vec![("Content-Type", "application/xml")],
+        br#"<Error><Code>NoSuchKey</Code><Message>Key missing</Message></Error>"#.to_vec(),
+    )]);
+    let client_404 = S3HttpClient::new(ep_404, "ak".to_string(), "sk".to_string());
+    let err_404 = client_404.head_object("b1", "missing.bin").unwrap_err();
+    assert_eq!(err_404.code, S3nomiErrorCode::NotFound);
+}

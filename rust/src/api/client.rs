@@ -1,5 +1,6 @@
 pub mod config;
 pub mod diagnostics;
+pub mod errors;
 pub mod keychain;
 pub mod local_server;
 pub mod metrics;
@@ -11,6 +12,7 @@ mod tests;
 
 pub use config::*;
 pub use diagnostics::*;
+pub use errors::*;
 pub use keychain::*;
 pub use local_server::*;
 pub use metrics::*;
