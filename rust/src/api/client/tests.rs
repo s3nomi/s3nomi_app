@@ -13,6 +13,7 @@ use crate::s3_utils::{
     escape_shell_double_quoted, unescape_shell_double_quoted,
     validate_tenant_name as s3_validate_tenant_name,
 };
+use crate::session_core::{extract_tenant_metric_bytes, extract_tenant_quota_bytes};
 use std::cmp::Ordering;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -7614,23 +7615,20 @@ fn test_add_objects_batch_upserts_in_linear_time_and_tracks_quota_pending_and_sy
     // and cleared `dir/intra_commit.bin`
     {
         let inner = session.read_inner();
+        let overwritten = inner.catalog.overwritten_datamaps();
         assert_eq!(
-            inner
-                .overwritten_datamaps
+            overwritten
                 .get(&("batch-bucket".into(), "dir/existing.bin".into()))
                 .map(String::as_str),
             Some("autonomi://{\"chunks\":[\"old_committed\"]}")
         );
         assert_eq!(
-            inner
-                .overwritten_datamaps
+            overwritten
                 .get(&("batch-bucket".into(), "dir/intra_flip.bin".into()))
                 .map(String::as_str),
             Some("autonomi://{\"chunks\":[\"flip_v1\"]}")
         );
-        assert!(!inner
-            .overwritten_datamaps
-            .contains_key(&("batch-bucket".into(), "dir/intra_commit.bin".into())));
+        assert!(!overwritten.contains_key(&("batch-bucket".into(), "dir/intra_commit.bin".into())));
     }
 
     // 4. Cross-bucket batch insertion into `other-bucket`
@@ -9045,13 +9043,13 @@ fn test_apply_gateway_snapshot_switches_empty_bucket_before_seeding_and_rejects_
     assert_eq!(session.current_bucket(), "auto-bucket");
     assert_eq!(session.list_objects().len(), 1);
     assert!(
-        !session.read_inner().bucket_objects.contains_key(""),
+        !session.read_inner().catalog.has_inactive_bucket_entry(""),
         "switch_active_bucket must never create an orphan empty-keyed entry in bucket_objects"
     );
     assert!(session
         .read_inner()
-        .unverified_listed_pending
-        .contains(&("auto-bucket".to_string(), "spooled_init.bin".to_string())));
+        .catalog
+        .is_unverified_listed_pending("auto-bucket", "spooled_init.bin"));
 
     // Deleting "auto-bucket" must promote its unverified pending key and decrement both quota and pending_uploads
     assert!(session.delete_bucket("auto-bucket".into()).unwrap());
@@ -9086,12 +9084,12 @@ fn test_apply_gateway_snapshot_switches_empty_bucket_before_seeding_and_rejects_
     );
     assert!(!session
         .read_inner()
-        .bucket_objects
-        .contains_key("auto-bucket"));
+        .catalog
+        .has_inactive_bucket_entry("auto-bucket"));
     assert!(!session
         .read_inner()
-        .bucket_objects
-        .contains_key("__batch__"));
+        .catalog
+        .has_inactive_bucket_entry("__batch__"));
     assert_eq!(session.get_quota_info().used_bytes, 0);
     assert_eq!(session.get_quota_info().pending_uploads, 0);
 }
@@ -9447,27 +9445,29 @@ fn test_promote_unverified_pending_keys_and_apply_page_and_pre_metrics_deferred_
         objects_listed: false,
         ..GatewaySnapshot::default()
     });
-    assert!(
-            session.read_inner().unverified_pre_metrics_bytes.is_empty(),
-            "objects_listed: false must not populate unverified_pre_metrics_bytes before begin_object_sync"
-        );
-    assert_eq!(session.read_inner().pending_pre_metrics_bytes.len(), 1);
+    assert_eq!(
+        session.read_inner().catalog.unverified_pre_metrics_len(),
+        0,
+        "objects_listed: false must not populate unverified_pre_metrics_bytes before begin_object_sync"
+    );
+    assert_eq!(session.read_inner().catalog.pending_pre_metrics_len(), 1);
 
     // Starting a streamed sync materializes unverified_pre_metrics_bytes, and aborting via
     // finish_object_sync(false) preserves remaining entries for the retry sync.
     session.begin_object_sync();
-    assert!(session.read_inner().pending_pre_metrics_bytes.is_empty());
-    assert_eq!(session.read_inner().unverified_pre_metrics_bytes.len(), 1);
+    assert_eq!(session.read_inner().catalog.pending_pre_metrics_len(), 0);
+    assert_eq!(session.read_inner().catalog.unverified_pre_metrics_len(), 1);
     session.finish_object_sync(false);
     assert_eq!(
-            session.read_inner().unverified_pre_metrics_bytes.len(),
-            1,
-            "finish_object_sync(false) must preserve unverified_pre_metrics_bytes for unvisited objects"
-        );
+        session.read_inner().catalog.unverified_pre_metrics_len(),
+        1,
+        "finish_object_sync(false) must preserve unverified_pre_metrics_bytes for unvisited objects"
+    );
     session.begin_object_sync();
     session.finish_object_sync(true);
-    assert!(
-        session.read_inner().unverified_pre_metrics_bytes.is_empty(),
+    assert_eq!(
+        session.read_inner().catalog.unverified_pre_metrics_len(),
+        0,
         "finish_object_sync(true) must clear unverified_pre_metrics_bytes"
     );
 
@@ -10737,7 +10737,7 @@ fn test_per_bucket_vault_canary_verification_pre_canary_upgrade_bucket_switch_an
         },
         key_alpha,
     );
-    s_alpha.write_inner().is_worker_session = false;
+    s_alpha.write_inner().vault_auth.set_worker_session(false);
     assert_eq!(
         s_alpha.probe_bucket_vault_status().unwrap(),
         BucketVaultStatus::UninitializedEmptyVault
@@ -10780,7 +10780,7 @@ fn test_per_bucket_vault_canary_verification_pre_canary_upgrade_bucket_switch_an
         },
         key_beta,
     );
-    s_wrong.write_inner().is_worker_session = false;
+    s_wrong.write_inner().vault_auth.set_worker_session(false);
     let probe_err = s_wrong.probe_bucket_vault_status().unwrap_err();
     assert!(probe_err.contains("Vault passphrase mismatch"));
     let conn_err = s_wrong.verify_and_connect().unwrap_err();
@@ -10800,7 +10800,7 @@ fn test_per_bucket_vault_canary_verification_pre_canary_upgrade_bucket_switch_an
         },
         key_beta,
     );
-    s_beta.write_inner().is_worker_session = false;
+    s_beta.write_inner().vault_auth.set_worker_session(false);
     assert!(s_beta.verify_and_connect().unwrap().is_connected);
     assert_eq!(
         s_beta.probe_bucket_vault_status().unwrap(),
@@ -10828,7 +10828,10 @@ fn test_per_bucket_vault_canary_verification_pre_canary_upgrade_bucket_switch_an
         },
         key_alpha,
     );
-    s_legacy_wrong.write_inner().is_worker_session = false;
+    s_legacy_wrong
+        .write_inner()
+        .vault_auth
+        .set_worker_session(false);
     let leg_err = s_legacy_wrong.verify_and_connect().unwrap_err();
     assert!(leg_err.contains("failed to decrypt existing encrypted object 'existing_record.bin'"));
     assert!(!store.lock().unwrap()["legacy-vault"].contains_key(VAULT_CANARY_OBJECT_KEY));
@@ -10844,7 +10847,10 @@ fn test_per_bucket_vault_canary_verification_pre_canary_upgrade_bucket_switch_an
         },
         legacy_key,
     );
-    s_legacy_ok.write_inner().is_worker_session = false;
+    s_legacy_ok
+        .write_inner()
+        .vault_auth
+        .set_worker_session(false);
     assert!(s_legacy_ok.verify_and_connect().unwrap().is_connected);
     assert!(
         store.lock().unwrap()["legacy-vault"].contains_key(VAULT_CANARY_OBJECT_KEY),
@@ -11163,7 +11169,10 @@ fn test_29_6_gateway_tenant_verification_canary_salted_tags_and_download_diagnos
         },
         key_upper,
     );
-    s_case_wrong.write_inner().is_worker_session = false;
+    s_case_wrong
+        .write_inner()
+        .vault_auth
+        .set_worker_session(false);
     let probe_case_err = s_case_wrong.probe_bucket_vault_status().unwrap_err();
     assert!(probe_case_err.contains("Tenant ID capitalization mismatch"));
     assert!(probe_case_err.contains("'MyTenant'"));
@@ -11220,7 +11229,10 @@ fn test_29_6_gateway_tenant_verification_canary_salted_tags_and_download_diagnos
         },
         key_lower,
     );
-    s_blank_ok.write_inner().is_worker_session = false;
+    s_blank_ok
+        .write_inner()
+        .vault_auth
+        .set_worker_session(false);
     let ok_status = s_blank_ok.verify_and_connect().unwrap();
     assert!(ok_status.is_connected);
     assert_eq!(s_blank_ok.get_config().tenant, "mytenant");
@@ -11249,7 +11261,10 @@ fn test_29_6_gateway_tenant_verification_canary_salted_tags_and_download_diagnos
         },
         key_upper,
     );
-    s_proxy_wrong_case.write_inner().is_worker_session = false;
+    s_proxy_wrong_case
+        .write_inner()
+        .vault_auth
+        .set_worker_session(false);
     let proxy_conn_err = s_proxy_wrong_case.verify_and_connect().unwrap_err();
     assert!(
         proxy_conn_err.contains("Vault tenant mismatch"),
@@ -11490,7 +11505,10 @@ fn test_insecure_endpoint_blocked_across_connect_probe_session_and_uploads_29_8(
         passphrase: "UnitVaultPassphrase!2026".into(),
     });
     assert!(active_loopback.is_gateway_session_active());
-    active_loopback.write_inner().config.bucket = "../invalid".into();
+    active_loopback
+        .write_inner()
+        .vault_auth
+        .set_config_bucket("../invalid".into());
     assert!(active_loopback.probe_bucket_vault_status().is_err());
     assert!(
         !active_loopback.is_gateway_session_active(),
@@ -12006,15 +12024,21 @@ fn test_s3nomi_error_codes_and_probe_vault_non_404_regression() {
         S3nomiErrorCode::InvalidTenantName
     );
     assert_eq!(
-        S3nomiSessionInner::resolve_and_verify_gateway_tenant("Acme", Some("acme"))
-            .unwrap_err()
-            .code,
+        crate::session_core::VaultAuthState::resolve_and_verify_gateway_tenant(
+            "Acme",
+            Some("acme")
+        )
+        .unwrap_err()
+        .code,
         S3nomiErrorCode::TenantIdCaseMismatch
     );
     assert_eq!(
-        S3nomiSessionInner::resolve_and_verify_gateway_tenant("alpha", Some("beta"))
-            .unwrap_err()
-            .code,
+        crate::session_core::VaultAuthState::resolve_and_verify_gateway_tenant(
+            "alpha",
+            Some("beta")
+        )
+        .unwrap_err()
+        .code,
         S3nomiErrorCode::TenantIdMismatch
     );
 

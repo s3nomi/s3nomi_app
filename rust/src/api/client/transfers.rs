@@ -1,5 +1,7 @@
-#![allow(unused_imports)]
-use super::*;
+use super::config::{is_endpoint_secure, validate_bucket_name, INSECURE_ENDPOINT_ERROR};
+use super::metrics::ObjectMetadata;
+use super::session::S3nomiSession;
+use crate::errors::{S3nomiError, S3nomiErrorCode};
 use crate::s3_client::S3HttpClient;
 use crate::s3_utils::{
     committed_or_spooled_datamap, is_committed_datamap as s3_is_committed_datamap,
@@ -7,14 +9,8 @@ use crate::s3_utils::{
     normalize_folder_prefix as s3_normalize_folder_prefix, normalize_listing_prefix,
     normalize_manifest_datamap as s3_normalize_manifest_datamap, normalize_object_key,
     reject_reserved_canary_key, sanitize_download_filename, validate_and_normalize_folder_key,
-    validate_and_normalize_object_key, SPOOLED_DATAMAP, VAULT_CANARY_OBJECT_KEY,
+    validate_and_normalize_object_key, VAULT_CANARY_OBJECT_KEY,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use crate::s3_utils::{
-    escape_shell_double_quoted, unescape_shell_double_quoted,
-    validate_tenant_name as s3_validate_tenant_name,
-};
-use std::cmp::Ordering;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// Owned connection details for streaming a bucket listing without borrowing the session.
@@ -178,6 +174,7 @@ pub(super) fn stream_gateway_objects_inner(
     })
 }
 
+#[cfg(test)]
 pub(crate) use crate::fs_security::validate_windows_normal_component;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -478,18 +475,10 @@ impl S3nomiSession {
         if clean_bucket.is_empty() {
             return Ok(());
         }
-        let should_verify = {
-            let inner = self.read_inner();
-            if !inner.vault_canary_guard_enabled || inner.is_worker_session {
-                return Ok(());
-            }
-            if let Some(ref key) = inner.derived_key {
-                let kh = S3nomiSessionInner::compute_key_commitment(key);
-                !inner.is_bucket_vault_verified(clean_bucket, &kh)
-            } else {
-                true
-            }
-        };
+        let should_verify = self
+            .read_inner()
+            .vault_auth
+            .should_verify_bucket_vault_for_write(clean_bucket);
         if should_verify {
             let _ = self.verify_bucket_vault(Some(clean_bucket.to_string()), true)?;
         }
@@ -516,7 +505,13 @@ impl S3nomiSession {
         if aead_err.code == S3nomiErrorCode::AeadDecryptionFailed
             && !target_bucket.trim().is_empty()
         {
-            let effective_tenant = self.read_inner().config.tenant.trim().to_string();
+            let effective_tenant = self
+                .read_inner()
+                .vault_auth
+                .config()
+                .tenant
+                .trim()
+                .to_string();
             if let Ok(Some(canary_bytes)) =
                 http_client.get_object_optional(target_bucket, VAULT_CANARY_OBJECT_KEY, 65_536)
             {
@@ -585,20 +580,20 @@ impl S3nomiSession {
         let clean_key = validate_and_normalize_object_key(&key)?;
         reject_reserved_canary_key(&clean_key)?;
         let encrypted_bytes = if clean_key.ends_with('/') {
-            let _ = self.read_inner().require_http_client()?;
+            let _ = self.read_inner().vault_auth.require_http_client()?;
             bytes::Bytes::new()
         } else if payload.is_envelope_encrypted() {
-            let _ = self.read_inner().require_http_client()?;
+            let _ = self.read_inner().vault_auth.require_http_client()?;
             bytes::Bytes::copy_from_slice(payload.get_data())
         } else {
             {
                 let inner = self.read_inner();
-                if !inner.has_vault_key_configured() {
+                if !inner.vault_auth.has_vault_key_configured() {
                     return Err(S3nomiError::missing_vault_key(
                         "Vault passphrase is required for zero-knowledge encryption/decryption",
                     ));
                 }
-                let _ = inner.require_http_client()?;
+                let _ = inner.vault_auth.require_http_client()?;
             }
             let derived_key = Zeroizing::new(self.derive_vault_key()?);
             payload.to_envelope_bytes_with_key(*derived_key)?
@@ -647,19 +642,19 @@ impl S3nomiSession {
         let clean_key = validate_and_normalize_object_key(&key)?;
         reject_reserved_canary_key(&clean_key)?;
         if clean_key.ends_with('/') {
-            let _ = self.read_inner().require_http_client()?;
+            let _ = self.read_inner().vault_auth.require_http_client()?;
             let _ = crate::api::payload::S3nomiPayload::from_file(&file_path)?;
             return self.upload_payload_internal(clean_key, bytes::Bytes::new(), is_sync, bucket);
         }
 
         {
             let inner = self.read_inner();
-            if !inner.has_vault_key_configured() {
+            if !inner.vault_auth.has_vault_key_configured() {
                 return Err(S3nomiError::missing_vault_key(
                     "Vault passphrase is required for zero-knowledge encryption/decryption",
                 ));
             }
-            let _ = inner.require_http_client()?;
+            let _ = inner.vault_auth.require_http_client()?;
         }
 
         #[cfg(target_arch = "wasm32")]
@@ -713,8 +708,8 @@ impl S3nomiSession {
 
             let (http_client, target_bucket) = {
                 let inner = self.read_inner();
-                let http_client = inner.require_http_client()?;
-                let target_bucket = inner.resolve_target_bucket(bucket);
+                let http_client = inner.vault_auth.require_http_client()?;
+                let target_bucket = inner.catalog.resolve_target_bucket(bucket);
                 if !target_bucket.is_empty() {
                     validate_bucket_name(&target_bucket)?;
                 }
@@ -857,13 +852,13 @@ impl S3nomiSession {
 
         let (http_client, target_bucket) = {
             let inner = self.read_inner();
-            if !inner.has_vault_key_configured() {
+            if !inner.vault_auth.has_vault_key_configured() {
                 return Err(S3nomiError::missing_vault_key(
                     "Vault passphrase is required for zero-knowledge encryption/decryption",
                 ));
             }
-            let http_client = inner.require_http_client()?;
-            let target_bucket = inner.resolve_target_bucket(bucket);
+            let http_client = inner.vault_auth.require_http_client()?;
+            let target_bucket = inner.catalog.resolve_target_bucket(bucket);
             if !target_bucket.is_empty() {
                 validate_bucket_name(&target_bucket)?;
             }
@@ -1076,13 +1071,15 @@ impl S3nomiSession {
 
         let (http_client, target_bucket) = {
             let inner = self.read_inner();
-            let target_bucket = inner.resolve_target_bucket(bucket);
-            if inner.http_client.is_configured() && !inner.has_vault_key_configured() {
+            let target_bucket = inner.catalog.resolve_target_bucket(bucket);
+            if inner.vault_auth.is_http_client_configured()
+                && !inner.vault_auth.has_vault_key_configured()
+            {
                 return Err(S3nomiError::missing_vault_key(
                     "Vault passphrase is required for zero-knowledge encryption/decryption",
                 ));
             }
-            let http_client = inner.require_http_client()?;
+            let http_client = inner.vault_auth.require_http_client()?;
             if target_bucket.trim().is_empty() {
                 return Err(S3nomiError::invalid_bucket_name(
                     "Target bucket cannot be empty",
@@ -1272,17 +1269,17 @@ impl S3nomiSession {
             let clean_key = validate_and_normalize_object_key(&key)?;
             reject_reserved_canary_key(&clean_key)?;
             let encrypted_bytes = if clean_key.ends_with('/') {
-                let _ = self.read_inner().require_http_client()?;
+                let _ = self.read_inner().vault_auth.require_http_client()?;
                 bytes::Bytes::new()
             } else {
                 {
                     let inner = self.read_inner();
-                    if !inner.has_vault_key_configured() {
+                    if !inner.vault_auth.has_vault_key_configured() {
                         return Err(S3nomiError::missing_vault_key(
                             "Vault passphrase is required for zero-knowledge encryption/decryption",
                         ));
                     }
-                    let _ = inner.require_http_client()?;
+                    let _ = inner.vault_auth.require_http_client()?;
                 }
                 let derived_key = Zeroizing::new(self.derive_vault_key()?);
                 if raw.len() <= crate::crypto_v3::STREAM_CHUNK_PLAIN_LEN {
@@ -1330,7 +1327,7 @@ impl S3nomiSession {
     ) -> Result<usize, S3nomiError> {
         let target_bucket = {
             let inner = self.read_inner();
-            inner.resolve_target_bucket(bucket)
+            inner.catalog.resolve_target_bucket(bucket)
         };
         if target_bucket.trim().is_empty() {
             return Ok(0);
@@ -1365,24 +1362,16 @@ impl S3nomiSession {
     pub(super) fn collect_datamap_updates(&self, bucket: Option<String>) -> Vec<ObjectMetadata> {
         let (http_client, endpoint, target_bucket, pending, overwritten_datamaps) = {
             let inner = self.read_inner();
-            let target_bucket = inner.resolve_target_bucket(bucket);
-            let pending: Vec<ObjectMetadata> = inner
-                .objects_in_bucket(&target_bucket)
-                .map(|objs| {
-                    objs.iter()
-                        .filter(|o| {
-                            !is_vault_canary_key(&o.key) && !Self::is_committed_datamap(&o.data_map)
-                        })
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default();
+            let target_bucket = inner.catalog.resolve_target_bucket(bucket);
+            let pending = inner
+                .catalog
+                .pending_datamap_objects_in_bucket(&target_bucket);
             (
-                inner.clone_http_client(),
-                inner.config.endpoint.clone(),
+                inner.vault_auth.clone_http_client(),
+                inner.vault_auth.config().endpoint.clone(),
                 target_bucket,
                 pending,
-                inner.overwritten_datamaps.clone(),
+                inner.catalog.overwritten_datamaps().clone(),
             )
         };
 
@@ -1448,20 +1437,13 @@ impl S3nomiSession {
                 }
             }
             {
-                let mut inner = self.write_inner();
-                for obj in &pending {
-                    if !resolved_keys.contains(&obj.key) {
-                        inner
-                            .unverified_listed_pending
-                            .remove(&(target_bucket.clone(), obj.key.clone()));
-                    }
-                }
-                if let Some(p) = inner.pending_uploads {
-                    let counted = inner.local_counted_pending_uploads();
-                    if counted > p {
-                        inner.pending_uploads = Some(counted);
-                    }
-                }
+                let still_uncommitted: Vec<&str> = pending
+                    .iter()
+                    .filter(|obj| !resolved_keys.contains(&obj.key))
+                    .map(|obj| obj.key.as_str())
+                    .collect();
+                self.write_inner()
+                    .mark_verified_uncommitted_keys(&target_bucket, still_uncommitted);
             }
             return updates;
         }
@@ -1477,18 +1459,8 @@ impl S3nomiSession {
             &overwritten_datamaps,
         );
         if !verified_uncommitted.is_empty() {
-            let mut inner = self.write_inner();
-            for key in verified_uncommitted {
-                inner
-                    .unverified_listed_pending
-                    .remove(&(target_bucket.clone(), key));
-            }
-            if let Some(p) = inner.pending_uploads {
-                let counted = inner.local_counted_pending_uploads();
-                if counted > p {
-                    inner.pending_uploads = Some(counted);
-                }
-            }
+            self.write_inner()
+                .mark_verified_uncommitted_keys(&target_bucket, verified_uncommitted);
         }
         updates
     }
@@ -1593,75 +1565,8 @@ impl S3nomiSession {
         bucket: Option<String>,
     ) -> usize {
         let mut inner = self.write_inner();
-        let target_bucket = inner.resolve_target_bucket(bucket);
-        if target_bucket.trim().is_empty() {
-            return 0;
-        }
-        let before_pending = inner.local_counted_pending_uploads();
-        let mut updated_count = 0;
-        let mut cleared_overwritten: Vec<String> = Vec::new();
-        let stale_datamaps = inner.overwritten_datamaps.clone();
-        if let Some(target_objects) = inner.existing_objects_in_bucket_mut(&target_bucket) {
-            for upd in updates {
-                let clean_key = normalize_object_key(&upd.key).to_string();
-                let candidate_dm = if Self::is_committed_datamap(&upd.data_map) {
-                    Self::normalize_manifest_datamap(&upd.data_map)
-                } else {
-                    upd.data_map.clone()
-                };
-                if stale_datamaps
-                    .get(&(target_bucket.clone(), clean_key.clone()))
-                    .is_some_and(|old_dm| old_dm == &candidate_dm || old_dm == &upd.data_map)
-                {
-                    continue;
-                }
-                if let Some(obj) = target_objects.iter_mut().find(|o| o.key == clean_key) {
-                    if (upd.size_bytes > 0 && obj.size_bytes != upd.size_bytes)
-                        || (upd.last_modified_epoch_ms > 0
-                            && obj.last_modified_epoch_ms > upd.last_modified_epoch_ms)
-                    {
-                        continue;
-                    }
-                    obj.data_map = candidate_dm;
-                    if upd.batch_offset > 0 {
-                        obj.batch_offset = upd.batch_offset;
-                    }
-                    if upd.file_length > 0 {
-                        obj.file_length = upd.file_length;
-                    }
-                    let now_committed = Self::is_committed_datamap(&obj.data_map);
-                    if now_committed {
-                        cleared_overwritten.push(clean_key);
-                    }
-                    updated_count += 1;
-                }
-            }
-        }
-        let mut resolved_unverified_count = 0u64;
-        for clean_key in cleared_overwritten {
-            inner
-                .overwritten_datamaps
-                .remove(&(target_bucket.clone(), clean_key.clone()));
-            if inner
-                .unverified_listed_pending
-                .remove(&(target_bucket.clone(), clean_key))
-            {
-                resolved_unverified_count += 1;
-            }
-        }
-        let after_pending = inner.local_counted_pending_uploads();
-        inner.adjust_local_pending_delta(before_pending, after_pending);
-        inner.reconcile_resolved_unverified_pending(
-            before_pending,
-            after_pending,
-            resolved_unverified_count,
-        );
-        if let Some(p) = inner.pending_uploads {
-            if after_pending > p {
-                inner.pending_uploads = Some(after_pending);
-            }
-        }
-        updated_count
+        let target_bucket = inner.catalog.resolve_target_bucket(bucket);
+        inner.apply_datamap_updates(&target_bucket, updates)
     }
 
     pub(super) fn record_uploaded_object_metadata(
@@ -1684,54 +1589,8 @@ impl S3nomiSession {
             file_length,
         };
 
-        let mut inner = self.write_inner();
-        if !inner.deleted_buckets.contains(&target_bucket) {
-            inner.promote_unverified_pending_keys(
-                &target_bucket,
-                std::iter::once(meta.key.as_str()),
-            );
-            let before_local = inner.local_multi_bucket_used_bytes();
-            let before_pending = inner.local_counted_pending_uploads();
-            let prev_committed_dm =
-                if let Some(target_objects) = inner.objects_in_bucket_mut(&target_bucket) {
-                    let prev_committed_dm = target_objects
-                        .iter()
-                        .find(|o| o.key == meta.key && Self::is_committed_datamap(&o.data_map))
-                        .map(|o| o.data_map.clone());
-                    target_objects.retain(|o| o.key != meta.key);
-                    target_objects.push(meta.clone());
-                    prev_committed_dm
-                } else {
-                    None
-                };
-            if Self::is_committed_datamap(&meta.data_map) {
-                inner
-                    .overwritten_datamaps
-                    .remove(&(target_bucket.clone(), meta.key.clone()));
-            } else if let Some(old_dm) = prev_committed_dm {
-                inner
-                    .overwritten_datamaps
-                    .insert((target_bucket.clone(), meta.key.clone()), old_dm);
-            }
-            inner
-                .unverified_listed_pending
-                .remove(&(target_bucket.clone(), meta.key.clone()));
-            inner
-                .unverified_pre_metrics_bytes
-                .remove(&(target_bucket.clone(), meta.key.clone()));
-            inner
-                .pending_pre_metrics_bytes
-                .remove(&(target_bucket.clone(), meta.key.clone()));
-            if inner.sync_bucket == target_bucket {
-                if let Some(seen) = inner.sync_seen_keys.as_mut() {
-                    seen.insert(meta.key.clone());
-                }
-            }
-            let after_local = inner.local_multi_bucket_used_bytes();
-            let after_pending = inner.local_counted_pending_uploads();
-            inner.adjust_local_quota_delta(before_local, after_local);
-            inner.adjust_local_pending_delta(before_pending, after_pending);
-        }
+        self.write_inner()
+            .upsert_objects(&target_bucket, vec![meta.clone()]);
         meta
     }
 
@@ -1749,8 +1608,8 @@ impl S3nomiSession {
         let payload_len = encrypted_bytes.len() as u64;
         let (http_client, target_bucket) = {
             let inner = self.read_inner();
-            let http_client = inner.require_http_client()?;
-            let target_bucket = inner.resolve_target_bucket(bucket);
+            let http_client = inner.vault_auth.require_http_client()?;
+            let target_bucket = inner.catalog.resolve_target_bucket(bucket);
             if !target_bucket.is_empty() {
                 validate_bucket_name(&target_bucket)?;
             }
@@ -1862,17 +1721,19 @@ impl S3nomiSession {
 
         let (http_client, target_bucket, expected_size) = {
             let inner = self.read_inner();
-            let target_bucket = inner.resolve_target_bucket(bucket);
-            if inner.http_client.is_configured() && !inner.has_vault_key_configured() {
+            let target_bucket = inner.catalog.resolve_target_bucket(bucket);
+            if inner.vault_auth.is_http_client_configured()
+                && !inner.vault_auth.has_vault_key_configured()
+            {
                 return Err(S3nomiError::missing_vault_key(
                     "Vault passphrase is required for zero-knowledge encryption/decryption",
                 ));
             }
-            let bucket_objs = inner.objects_in_bucket(&target_bucket);
+            let bucket_objs = inner.catalog.objects_in_bucket(&target_bucket);
             let obj_meta = bucket_objs.and_then(|objs| objs.iter().find(|o| o.key == trimmed_key));
-            if !inner.http_client.is_configured() {
+            if !inner.vault_auth.is_http_client_configured() {
                 if bucket_objs.map(|objs| objs.is_empty()).unwrap_or(true) {
-                    let _ = inner.require_http_client()?;
+                    let _ = inner.vault_auth.require_http_client()?;
                 }
                 if obj_meta.is_none() {
                     return Err(S3nomiError::not_found(format!(
@@ -1887,7 +1748,7 @@ impl S3nomiSession {
             let expected_size = obj_meta
                 .map(|o| o.size_bytes.max(o.file_length))
                 .unwrap_or(0);
-            let http_client = inner.require_http_client()?;
+            let http_client = inner.vault_auth.require_http_client()?;
             (http_client, target_bucket, expected_size)
         };
 
@@ -2026,17 +1887,19 @@ impl S3nomiSession {
 
         let (http_client, target_bucket, expected_size) = {
             let inner = self.read_inner();
-            let target_bucket = inner.resolve_target_bucket(bucket);
-            if inner.http_client.is_configured() && !inner.has_vault_key_configured() {
+            let target_bucket = inner.catalog.resolve_target_bucket(bucket);
+            if inner.vault_auth.is_http_client_configured()
+                && !inner.vault_auth.has_vault_key_configured()
+            {
                 return Err(S3nomiError::missing_vault_key(
                     "Vault passphrase is required for zero-knowledge encryption/decryption",
                 ));
             }
-            let bucket_objs = inner.objects_in_bucket(&target_bucket);
+            let bucket_objs = inner.catalog.objects_in_bucket(&target_bucket);
             let obj_meta = bucket_objs.and_then(|objs| objs.iter().find(|o| o.key == trimmed_key));
-            if !inner.http_client.is_configured() {
+            if !inner.vault_auth.is_http_client_configured() {
                 if bucket_objs.map(|objs| objs.is_empty()).unwrap_or(true) {
-                    let _ = inner.require_http_client()?;
+                    let _ = inner.vault_auth.require_http_client()?;
                 }
                 if obj_meta.is_none() {
                     return Err(S3nomiError::not_found(format!(
@@ -2047,7 +1910,7 @@ impl S3nomiSession {
             let expected_size = obj_meta
                 .map(|o| o.size_bytes.max(o.file_length))
                 .unwrap_or(0);
-            let http_client = inner.require_http_client()?;
+            let http_client = inner.vault_auth.require_http_client()?;
             if target_bucket.trim().is_empty() {
                 return Err(S3nomiError::invalid_bucket_name(
                     "Target bucket cannot be empty",
@@ -2100,8 +1963,8 @@ impl S3nomiSession {
         let trimmed_key = normalize_object_key(&key);
         let (http_client, target_bucket) = {
             let inner = self.read_inner();
-            let target_bucket = inner.resolve_target_bucket(bucket);
-            let http_client = inner.require_http_client()?;
+            let target_bucket = inner.catalog.resolve_target_bucket(bucket);
+            let http_client = inner.vault_auth.require_http_client()?;
             if target_bucket.trim().is_empty() {
                 return Err(S3nomiError::invalid_bucket_name(
                     "Target bucket cannot be empty",
@@ -2179,18 +2042,20 @@ impl S3nomiSession {
             let ext = base.extension().and_then(|e| e.to_str());
             let (http_client, target_bucket, expected_size) = {
                 let inner = self.read_inner();
-                let target_bucket = inner.resolve_target_bucket(bucket);
-                if inner.http_client.is_configured() && !inner.has_vault_key_configured() {
+                let target_bucket = inner.catalog.resolve_target_bucket(bucket);
+                if inner.vault_auth.is_http_client_configured()
+                    && !inner.vault_auth.has_vault_key_configured()
+                {
                     return Err(S3nomiError::missing_vault_key(
                         "Vault passphrase is required for zero-knowledge encryption/decryption",
                     ));
                 }
-                let bucket_objs = inner.objects_in_bucket(&target_bucket);
+                let bucket_objs = inner.catalog.objects_in_bucket(&target_bucket);
                 let obj_meta =
                     bucket_objs.and_then(|objs| objs.iter().find(|o| o.key == trimmed_key));
-                if !inner.http_client.is_configured() {
+                if !inner.vault_auth.is_http_client_configured() {
                     if bucket_objs.map(|objs| objs.is_empty()).unwrap_or(true) {
-                        let _ = inner.require_http_client()?;
+                        let _ = inner.vault_auth.require_http_client()?;
                     }
                     if obj_meta.is_none() {
                         return Err(S3nomiError::not_found(format!(
@@ -2201,7 +2066,7 @@ impl S3nomiSession {
                 let expected_size = obj_meta
                     .map(|o| o.size_bytes.max(o.file_length))
                     .unwrap_or(0);
-                let http_client = inner.require_http_client()?;
+                let http_client = inner.vault_auth.require_http_client()?;
                 if target_bucket.trim().is_empty() {
                     return Err(S3nomiError::invalid_bucket_name(
                         "Target bucket cannot be empty",
@@ -2287,12 +2152,13 @@ impl S3nomiSession {
         let clean = validate_and_normalize_folder_key(&folder_path)?;
         let (http_client, target_bucket) = {
             let inner = self.read_inner();
-            let http_client = inner.require_http_client()?;
-            let target_bucket = inner.resolve_target_bucket(bucket);
+            let http_client = inner.vault_auth.require_http_client()?;
+            let target_bucket = inner.catalog.resolve_target_bucket(bucket);
             if !target_bucket.is_empty() {
                 validate_bucket_name(&target_bucket)?;
             }
             if inner
+                .catalog
                 .objects_in_bucket(&target_bucket)
                 .map(|objs| objs.iter().any(|o| o.key == clean))
                 .unwrap_or(false)
@@ -2321,7 +2187,7 @@ impl S3nomiSession {
     /// Convenience wrapper (not exposed over FFI) running both phases back to back.
     #[flutter_rust_bridge::frb(ignore)]
     pub fn delete_objects_batch(&self, keys: Vec<String>) -> Result<usize, S3nomiError> {
-        let target_bucket = self.read_inner().current_bucket.clone();
+        let target_bucket = self.read_inner().catalog.current_bucket().to_string();
         self.delete_remote_objects_in_bucket(keys.clone(), Some(target_bucket.clone()))?;
         Ok(self.remove_local_objects_in_bucket(keys, Some(target_bucket)))
     }
@@ -2343,8 +2209,8 @@ impl S3nomiSession {
         let (http_client, current_bucket) = {
             let inner = self.read_inner();
             (
-                inner.require_http_client()?,
-                inner.resolve_target_bucket(bucket),
+                inner.vault_auth.require_http_client()?,
+                inner.catalog.resolve_target_bucket(bucket),
             )
         };
         if keys.is_empty() {
@@ -2387,43 +2253,8 @@ impl S3nomiSession {
             .filter(|k| !is_empty_or_slash_only_key(k))
             .collect();
         let mut inner = self.write_inner();
-        let target_bucket = inner.resolve_target_bucket(bucket);
-        inner.promote_unverified_pending_keys(&target_bucket, key_set.iter().map(String::as_str));
-        let before_local = inner.local_multi_bucket_used_bytes();
-        let before_pending = inner.local_counted_pending_uploads();
-        let removed_count = if inner.current_bucket == target_bucket {
-            let initial_len = inner.objects.len();
-            inner.objects.retain(|o| !key_set.contains(&o.key));
-            initial_len - inner.objects.len()
-        } else if let Some(objs) = inner.bucket_objects.get_mut(&target_bucket) {
-            let initial_len = objs.len();
-            objs.retain(|o| !key_set.contains(&o.key));
-            initial_len - objs.len()
-        } else {
-            0
-        };
-        inner
-            .overwritten_datamaps
-            .retain(|(b, k), _| b != &target_bucket || !key_set.contains(k));
-        inner
-            .unverified_listed_pending
-            .retain(|(b, k)| b != &target_bucket || !key_set.contains(k));
-        inner
-            .unverified_pre_metrics_bytes
-            .retain(|(b, k), _| b != &target_bucket || !key_set.contains(k));
-        inner
-            .pending_pre_metrics_bytes
-            .retain(|(b, k), _| b != &target_bucket || !key_set.contains(k));
-        if inner.sync_bucket == target_bucket {
-            if let Some(seen) = inner.sync_seen_keys.as_mut() {
-                seen.retain(|k| !key_set.contains(k));
-            }
-        }
-        let after_local = inner.local_multi_bucket_used_bytes();
-        let after_pending = inner.local_counted_pending_uploads();
-        inner.adjust_local_quota_delta(before_local, after_local);
-        inner.adjust_local_pending_delta(before_pending, after_pending);
-        removed_count
+        let target_bucket = inner.catalog.resolve_target_bucket(bucket);
+        inner.remove_keys(&target_bucket, &key_set)
     }
 
     #[flutter_rust_bridge::frb(ignore)]
@@ -2443,7 +2274,7 @@ impl S3nomiSession {
         folder_prefix: String,
         bucket: Option<String>,
     ) -> Result<usize, S3nomiError> {
-        let target_bucket = self.read_inner().resolve_target_bucket(bucket);
+        let target_bucket = self.read_inner().catalog.resolve_target_bucket(bucket);
         self.delete_folder_remote_in_bucket(folder_prefix.clone(), Some(target_bucket.clone()))?;
         Ok(self.remove_local_folder_in_bucket(folder_prefix, Some(target_bucket)))
     }
@@ -2462,18 +2293,19 @@ impl S3nomiSession {
         bucket: Option<String>,
     ) -> Result<(), S3nomiError> {
         let Some(clean) = Self::normalize_folder_prefix(&folder_prefix) else {
-            self.read_inner().require_http_client()?;
+            self.read_inner().vault_auth.require_http_client()?;
             return Ok(());
         };
 
         let (http_client, target_bucket, local_keys) = {
             let inner = self.read_inner();
-            let http_client = inner.require_http_client()?;
-            let target_bucket = inner.resolve_target_bucket(bucket);
+            let http_client = inner.vault_auth.require_http_client()?;
+            let target_bucket = inner.catalog.resolve_target_bucket(bucket);
             if !target_bucket.is_empty() {
                 validate_bucket_name(&target_bucket)?;
             }
             let local_keys: Vec<String> = inner
+                .catalog
                 .objects_in_bucket(&target_bucket)
                 .map(|objs| {
                     objs.iter()
@@ -2523,51 +2355,7 @@ impl S3nomiSession {
             return 0;
         };
         let mut inner = self.write_inner();
-        let target_bucket = inner.resolve_target_bucket(bucket);
-        let matching_unverified: Vec<String> = inner
-            .unverified_listed_pending
-            .iter()
-            .filter(|(b, k)| b == &target_bucket && k.starts_with(&clean))
-            .map(|(_, k)| k.clone())
-            .collect();
-        inner.promote_unverified_pending_keys(
-            &target_bucket,
-            matching_unverified.iter().map(String::as_str),
-        );
-        let before_local = inner.local_multi_bucket_used_bytes();
-        let before_pending = inner.local_counted_pending_uploads();
-        let removed_count = if inner.current_bucket == target_bucket {
-            let initial_len = inner.objects.len();
-            inner.objects.retain(|o| !o.key.starts_with(&clean));
-            initial_len - inner.objects.len()
-        } else if let Some(objs) = inner.bucket_objects.get_mut(&target_bucket) {
-            let initial_len = objs.len();
-            objs.retain(|o| !o.key.starts_with(&clean));
-            initial_len - objs.len()
-        } else {
-            0
-        };
-        inner
-            .overwritten_datamaps
-            .retain(|(b, k), _| b != &target_bucket || !k.starts_with(&clean));
-        inner
-            .unverified_listed_pending
-            .retain(|(b, k)| b != &target_bucket || !k.starts_with(&clean));
-        inner
-            .unverified_pre_metrics_bytes
-            .retain(|(b, k), _| b != &target_bucket || !k.starts_with(&clean));
-        inner
-            .pending_pre_metrics_bytes
-            .retain(|(b, k), _| b != &target_bucket || !k.starts_with(&clean));
-        if inner.sync_bucket == target_bucket {
-            if let Some(seen) = inner.sync_seen_keys.as_mut() {
-                seen.retain(|k| !k.starts_with(&clean));
-            }
-        }
-        let after_local = inner.local_multi_bucket_used_bytes();
-        let after_pending = inner.local_counted_pending_uploads();
-        inner.adjust_local_quota_delta(before_local, after_local);
-        inner.adjust_local_pending_delta(before_pending, after_pending);
-        removed_count
+        let target_bucket = inner.catalog.resolve_target_bucket(bucket);
+        inner.remove_prefix(&target_bucket, &clean)
     }
 }

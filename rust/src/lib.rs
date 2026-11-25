@@ -6,3 +6,4 @@ mod frb_generated;
 pub mod fs_security;
 pub mod s3_client;
 pub mod s3_utils;
+pub mod session_core;

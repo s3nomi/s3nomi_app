@@ -1,19 +1,11 @@
-#![allow(unused_imports)]
-use super::*;
-use crate::s3_client::S3HttpClient;
-use crate::s3_utils::{
-    committed_or_spooled_datamap, is_committed_datamap as s3_is_committed_datamap,
-    is_empty_or_slash_only_key, normalize_folder_prefix as s3_normalize_folder_prefix,
-    normalize_listing_prefix, normalize_manifest_datamap as s3_normalize_manifest_datamap,
-    normalize_object_key, sanitize_download_filename, validate_and_normalize_folder_key,
-    validate_and_normalize_object_key, SPOOLED_DATAMAP,
-};
+use crate::errors::S3nomiError;
 #[cfg(not(target_arch = "wasm32"))]
+use crate::s3_utils::unescape_shell_double_quoted;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 use crate::s3_utils::{
-    escape_shell_double_quoted, unescape_shell_double_quoted,
+    escape_shell_double_quoted, validate_bucket_name,
     validate_tenant_name as s3_validate_tenant_name,
 };
-use std::cmp::Ordering;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 fn platform_downloads_dir_override_store() -> &'static std::sync::RwLock<Option<String>> {
@@ -22,11 +14,9 @@ fn platform_downloads_dir_override_store() -> &'static std::sync::RwLock<Option<
     OVERRIDE.get_or_init(|| std::sync::RwLock::new(None))
 }
 
-pub(crate) use crate::fs_security::validate_downloads_dir_path;
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use crate::fs_security::{
-    normalize_darwin_system_root_path, normalize_platform_system_root_path,
-};
+pub(crate) use crate::fs_security::normalize_darwin_system_root_path;
+pub(crate) use crate::fs_security::validate_downloads_dir_path;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[flutter_rust_bridge::frb(ignore)]

@@ -1,0 +1,807 @@
+use crate::api::client::config::{
+    BucketVaultStatus, ConnectionConfig, PassphraseRating, PassphraseStrengthInfo,
+};
+use crate::crypto_v3::{
+    build_vault_canary_v3, open_first_chunk_v3_preview, verify_vault_canary_v3,
+    ENVELOPE_HEADER_LEN, ENVELOPE_MAGIC_V3, ENVELOPE_OVERHEAD_LEN, STREAM_FRAME_WIRE_LEN,
+};
+use crate::errors::{S3nomiError, S3nomiErrorCode};
+use crate::s3_client::{S3HttpClient, TenantQuotaHeaders};
+use crate::s3_utils::{
+    ensure_endpoint_secure_transport, is_endpoint_secure, is_vault_canary_key,
+    normalize_bucket_name, validate_bucket_name, validate_tenant_name, INSECURE_ENDPOINT_ERROR,
+    VAULT_CANARY_OBJECT_KEY,
+};
+use std::collections::HashSet;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+pub enum KeyDerivationPrep {
+    Cached([u8; 32]),
+    NeedDerive {
+        passphrase: Zeroizing<String>,
+        tenant: String,
+    },
+}
+
+pub struct ConfigChangeDiff {
+    pub context_changed: bool,
+    pub secret_key_changed: bool,
+    pub next_derived_key: Option<Zeroizing<[u8; 32]>>,
+}
+
+pub struct GatewayPreflightInput {
+    pub endpoint: String,
+    pub configured_bucket: String,
+    pub configured_tenant: String,
+    pub http_client: S3HttpClient,
+    pub metrics_token: Option<Zeroizing<String>>,
+    pub has_vault_key: bool,
+}
+
+pub struct GatewayPreflightOutput {
+    pub http_client: S3HttpClient,
+    pub configured_bucket: String,
+    pub remote_buckets: Vec<String>,
+    pub quota_hdrs: TenantQuotaHeaders,
+    pub effective_tenant: String,
+    pub metrics_token: Option<Zeroizing<String>>,
+}
+
+pub struct BucketVaultVerifyFailure {
+    pub error: S3nomiError,
+    pub invalidate_bucket_cache: bool,
+}
+
+/// Encapsulates S3/vault credentials, cached 256-bit Argon2id master key, `S3HttpClient`
+/// cancellation lifecycle, gateway tenant pre-flight, and per-bucket `.s3nomi-vault-canary.v3`
+/// verification cache (`30.11`).
+pub struct VaultAuthState {
+    config: ConnectionConfig,
+    derived_key: Option<Zeroizing<[u8; 32]>>,
+    http_client: S3HttpClient,
+    metrics_token: Option<Zeroizing<String>>,
+    is_worker_session: bool,
+    explicitly_cancelled: bool,
+    gateway_session_active: bool,
+    vault_canary_guard_enabled: bool,
+    /// `(normalized_endpoint, trimmed_tenant, blake3_hash(derived_key))` binding for `verified_vault_buckets`.
+    verified_vault_context: Option<(String, String, [u8; 32])>,
+    verified_vault_buckets: HashSet<String>,
+}
+
+impl Zeroize for VaultAuthState {
+    fn zeroize(&mut self) {
+        self.config.zeroize();
+        if let Some(key) = self.derived_key.as_mut() {
+            key.zeroize();
+        }
+        self.derived_key = None;
+        self.http_client.zeroize();
+        if let Some(tok) = self.metrics_token.as_mut() {
+            tok.zeroize();
+        }
+        self.metrics_token = None;
+        self.clear_verified_vault_cache();
+        self.vault_canary_guard_enabled = false;
+        self.gateway_session_active = false;
+    }
+}
+
+impl Drop for VaultAuthState {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for VaultAuthState {}
+
+impl VaultAuthState {
+    pub fn new(config: ConnectionConfig) -> Self {
+        let initially_ready = is_endpoint_secure(&config.endpoint)
+            && !config.access_key.trim().is_empty()
+            && !config.secret_key.trim().is_empty()
+            && !config.passphrase.trim().is_empty();
+        let http_client = S3HttpClient::new(
+            config.endpoint.clone(),
+            config.access_key.clone(),
+            config.secret_key.clone(),
+        );
+        Self {
+            config,
+            derived_key: None,
+            http_client,
+            metrics_token: None,
+            is_worker_session: false,
+            explicitly_cancelled: false,
+            gateway_session_active: initially_ready,
+            vault_canary_guard_enabled: false,
+            verified_vault_context: None,
+            verified_vault_buckets: HashSet::new(),
+        }
+    }
+
+    pub fn compute_key_commitment(derived_key: &[u8; 32]) -> [u8; 32] {
+        *blake3::hash(derived_key).as_bytes()
+    }
+
+    pub fn config(&self) -> &ConnectionConfig {
+        &self.config
+    }
+
+    pub fn set_config_bucket(&mut self, bucket: String) {
+        self.config.bucket = bucket;
+    }
+
+    pub fn normalized_endpoint_key(&self) -> String {
+        self.config
+            .endpoint
+            .trim()
+            .trim_end_matches('/')
+            .to_string()
+    }
+
+    pub const fn is_worker_session(&self) -> bool {
+        self.is_worker_session
+    }
+
+    pub fn mark_as_worker_session(&mut self) {
+        self.is_worker_session = true;
+        self.gateway_session_active = self.is_ready_for_gateway_session();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_worker_session(&mut self, is_worker: bool) {
+        self.is_worker_session = is_worker;
+    }
+
+    fn is_ready_for_gateway_session(&self) -> bool {
+        is_endpoint_secure(&self.config.endpoint)
+            && self.http_client.is_configured()
+            && self.has_vault_key_configured()
+    }
+
+    pub fn is_gateway_session_active(&self) -> bool {
+        self.gateway_session_active && self.is_ready_for_gateway_session()
+    }
+
+    pub fn set_gateway_session_active(&mut self, active: bool) {
+        self.gateway_session_active = active && self.is_ready_for_gateway_session();
+    }
+
+    pub fn has_vault_key_configured(&self) -> bool {
+        self.has_cached_vault_key() || !self.config.passphrase.trim().is_empty()
+    }
+
+    pub fn has_cached_vault_key(&self) -> bool {
+        self.derived_key
+            .as_ref()
+            .is_some_and(|k| k.iter().any(|&b| b != 0))
+    }
+
+    pub fn export_cached_vault_key_hex(&self) -> Option<String> {
+        self.derived_key
+            .as_ref()
+            .filter(|k| k.iter().any(|&b| b != 0))
+            .map(|k| hex::encode(**k))
+    }
+
+    pub fn set_derived_key(&mut self, mut derived_key: [u8; 32]) {
+        self.config.passphrase.zeroize();
+        self.config.passphrase.clear();
+        if derived_key.iter().any(|&b| b != 0) {
+            let new_hash = Self::compute_key_commitment(&derived_key);
+            if self
+                .verified_vault_context
+                .as_ref()
+                .is_some_and(|(_, _, kh)| kh != &new_hash)
+            {
+                self.clear_verified_vault_cache();
+            }
+            self.derived_key = Some(Zeroizing::new(derived_key));
+        } else {
+            self.clear_verified_vault_cache();
+            if let Some(mut old) = self.derived_key.take() {
+                old.zeroize();
+            }
+            self.gateway_session_active = false;
+        }
+        derived_key.zeroize();
+    }
+
+    pub fn prepare_key_derivation(&self) -> Result<KeyDerivationPrep, S3nomiError> {
+        if let Some(key) = self
+            .derived_key
+            .as_ref()
+            .filter(|k| k.iter().any(|&b| b != 0))
+        {
+            return Ok(KeyDerivationPrep::Cached(**key));
+        }
+        if self.config.passphrase.trim().is_empty() {
+            return Err(S3nomiError::missing_vault_key(
+                "Vault passphrase is required for zero-knowledge encryption/decryption",
+            ));
+        }
+        if self.config.tenant.trim().is_empty() {
+            return Err(S3nomiError::invalid_tenant_name(
+                "Tenant ID is required for domain-separated Argon2id key derivation",
+            ));
+        }
+        Ok(KeyDerivationPrep::NeedDerive {
+            passphrase: Zeroizing::new(self.config.passphrase.clone()),
+            tenant: self.config.tenant.trim().to_string(),
+        })
+    }
+
+    pub fn commit_derived_key_after_kdf(
+        &mut self,
+        passphrase: &str,
+        tenant: &str,
+        derived: Zeroizing<[u8; 32]>,
+    ) -> Result<[u8; 32], S3nomiError> {
+        if let Some(existing) = self
+            .derived_key
+            .as_ref()
+            .filter(|k| k.iter().any(|&b| b != 0))
+        {
+            if self.config.tenant.trim() == tenant {
+                return Ok(**existing);
+            }
+        }
+        if self.config.passphrase.as_str() == passphrase && self.config.tenant.trim() == tenant {
+            self.derived_key = Some(derived.clone());
+        } else if self.config.passphrase.trim().is_empty() {
+            return Err(S3nomiError::missing_vault_key(
+                "Vault passphrase is required for zero-knowledge encryption/decryption",
+            ));
+        } else if self.config.tenant.trim().is_empty() {
+            return Err(S3nomiError::invalid_tenant_name(
+                "Tenant ID is required for domain-separated Argon2id key derivation",
+            ));
+        }
+        Ok(*derived)
+    }
+
+    pub fn set_metrics_token(&mut self, mut token: Option<String>) {
+        let cleaned = token
+            .as_ref()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .map(Zeroizing::new);
+        if let Some(t) = token.as_mut() {
+            t.zeroize();
+        }
+        if let Some(mut prev) = self.metrics_token.take() {
+            prev.zeroize();
+        }
+        self.metrics_token = cleaned;
+    }
+
+    pub fn metrics_token(&self) -> Option<String> {
+        self.metrics_token.as_ref().map(|t| (**t).clone())
+    }
+
+    pub fn effective_metrics_token(&self) -> Option<Zeroizing<String>> {
+        if let Some(tok) = self
+            .metrics_token
+            .as_deref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            return Some(Zeroizing::new(tok.to_string()));
+        }
+        std::env::var("S3NOMI_METRICS_TOKEN")
+            .ok()
+            .map(|mut s| {
+                let trimmed = s.trim().to_string();
+                s.zeroize();
+                trimmed
+            })
+            .filter(|s| !s.is_empty())
+            .map(Zeroizing::new)
+    }
+
+    pub const fn is_vault_canary_guard_enabled(&self) -> bool {
+        self.vault_canary_guard_enabled
+    }
+
+    pub fn enable_vault_canary_guard(&mut self) {
+        self.vault_canary_guard_enabled = true;
+    }
+
+    pub fn clear_verified_vault_cache(&mut self) {
+        if let Some((mut ep, mut ten, mut kh)) = self.verified_vault_context.take() {
+            ep.zeroize();
+            ten.zeroize();
+            kh.zeroize();
+        }
+        for mut b in self.verified_vault_buckets.drain() {
+            b.zeroize();
+        }
+    }
+
+    pub fn remove_verified_vault_bucket(&mut self, bucket: &str) {
+        self.verified_vault_buckets.remove(bucket);
+    }
+
+    pub fn invalidate_bucket_verification(&mut self, clean_bucket: &str, is_active_bucket: bool) {
+        self.verified_vault_buckets.remove(clean_bucket);
+        if is_active_bucket {
+            self.gateway_session_active = false;
+        }
+    }
+
+    pub fn is_bucket_vault_verified(&self, bucket: &str, key_hash: &[u8; 32]) -> bool {
+        let clean_bucket = normalize_bucket_name(bucket);
+        if clean_bucket.is_empty() {
+            return false;
+        }
+        let Some((ref ep, ref ten, ref kh)) = self.verified_vault_context else {
+            return false;
+        };
+        ep == &self.normalized_endpoint_key()
+            && ten == self.config.tenant.trim()
+            && kh == key_hash
+            && self.verified_vault_buckets.contains(clean_bucket)
+    }
+
+    pub fn should_verify_bucket_vault_for_write(&self, clean_bucket: &str) -> bool {
+        if !self.vault_canary_guard_enabled || self.is_worker_session {
+            return false;
+        }
+        if let Some(ref key) = self.derived_key {
+            let kh = Self::compute_key_commitment(key);
+            !self.is_bucket_vault_verified(clean_bucket, &kh)
+        } else {
+            true
+        }
+    }
+
+    pub fn record_bucket_vault_verified(&mut self, bucket: &str, tenant: &str, key_hash: [u8; 32]) {
+        let clean_bucket = normalize_bucket_name(bucket);
+        if clean_bucket.is_empty() {
+            return;
+        }
+        let ep = self.normalized_endpoint_key();
+        let clean_tenant = tenant.trim().to_string();
+        let matches_ctx = self
+            .verified_vault_context
+            .as_ref()
+            .is_some_and(|(e, t, k)| e == &ep && t == &clean_tenant && k == &key_hash);
+        if !matches_ctx {
+            self.clear_verified_vault_cache();
+            self.verified_vault_context = Some((ep, clean_tenant, key_hash));
+        }
+        self.verified_vault_buckets.insert(clean_bucket.to_string());
+    }
+
+    pub fn apply_resolved_gateway_tenant(&mut self, resolved_tenant: &str) {
+        let clean = resolved_tenant.trim();
+        if clean.is_empty() {
+            return;
+        }
+        if self.config.tenant != clean {
+            if self
+                .verified_vault_context
+                .as_ref()
+                .is_some_and(|(_, ten, _)| ten != clean)
+            {
+                self.clear_verified_vault_cache();
+            }
+            self.config.tenant = clean.to_string();
+        }
+    }
+
+    pub fn resolve_and_verify_gateway_tenant(
+        configured_tenant: &str,
+        gateway_tenant: Option<&str>,
+    ) -> Result<String, S3nomiError> {
+        let user_tid = configured_tenant.trim();
+        if !user_tid.is_empty() {
+            validate_tenant_name(user_tid)?;
+        }
+        if let Some(srv_tid) = gateway_tenant.map(str::trim).filter(|s| !s.is_empty()) {
+            if user_tid.is_empty() || user_tid == srv_tid {
+                return Ok(srv_tid.to_string());
+            }
+            if user_tid.eq_ignore_ascii_case(srv_tid) {
+                return Err(S3nomiError::new(
+                    S3nomiErrorCode::TenantIdCaseMismatch,
+                    format!(
+                        "Tenant ID capitalization mismatch: entered '{user_tid}', but these S3 credentials belong to gateway tenant '{srv_tid}'. Enter '{srv_tid}' with exact capitalization or leave Tenant ID blank to auto-detect."
+                    ),
+                ));
+            }
+            return Err(S3nomiError::new(
+                S3nomiErrorCode::TenantIdMismatch,
+                format!(
+                    "Tenant ID mismatch: entered '{user_tid}', but these S3 credentials belong to gateway tenant '{srv_tid}'. Enter '{srv_tid}' or leave Tenant ID blank to auto-detect."
+                ),
+            ));
+        }
+        Ok(user_tid.to_string())
+    }
+
+    pub fn is_http_client_configured(&self) -> bool {
+        self.http_client.is_configured()
+    }
+
+    pub fn clone_http_client(&self) -> S3HttpClient {
+        let mut client = self.http_client.clone();
+        if !self.is_worker_session && !self.explicitly_cancelled && client.is_cancelled() {
+            client.cancel_flag = crate::s3_client::current_endpoint_cancel_flag(&client.endpoint);
+        }
+        client
+    }
+
+    pub fn require_http_client(&self) -> Result<S3HttpClient, S3nomiError> {
+        if !self.http_client.is_configured() {
+            if self.config.endpoint.trim().is_empty() {
+                return Err(S3nomiError::invalid_endpoint(
+                    "Not connected to an S3nomi gateway",
+                ));
+            }
+            return Err(S3nomiError::auth_failed(
+                "Not connected to an S3nomi gateway",
+            ));
+        }
+        if !is_endpoint_secure(&self.config.endpoint) {
+            return Err(S3nomiError::insecure_endpoint(INSECURE_ENDPOINT_ERROR));
+        }
+        Ok(self.clone_http_client())
+    }
+
+    pub fn cancel_active_transfers(&mut self) {
+        self.explicitly_cancelled = false;
+        let _ = self.http_client.cancel_and_reset();
+    }
+
+    pub fn set_transfer_cancelled(&mut self, cancelled: bool) {
+        if !self.is_worker_session && !self.explicitly_cancelled && self.http_client.is_cancelled()
+        {
+            self.http_client.cancel_flag =
+                crate::s3_client::current_endpoint_cancel_flag(&self.http_client.endpoint);
+        }
+        self.explicitly_cancelled = cancelled;
+        self.http_client.set_cancelled(cancelled);
+    }
+
+    pub fn lock_vault(&mut self) {
+        self.explicitly_cancelled = false;
+        let _ = self.http_client.cancel_and_reset();
+        self.config.passphrase.zeroize();
+        self.config.passphrase.clear();
+        if let Some(mut key) = self.derived_key.take() {
+            key.zeroize();
+        }
+        self.clear_verified_vault_cache();
+        self.vault_canary_guard_enabled = false;
+        self.gateway_session_active = false;
+    }
+
+    pub fn forget_credentials(&mut self) {
+        self.explicitly_cancelled = false;
+        let _ = self.http_client.cancel_and_reset();
+        self.config.access_key.zeroize();
+        self.config.access_key.clear();
+        self.config.secret_key.zeroize();
+        self.config.secret_key.clear();
+        self.config.passphrase.zeroize();
+        self.config.passphrase.clear();
+        if let Some(mut key) = self.derived_key.take() {
+            key.zeroize();
+        }
+        if let Some(mut tok) = self.metrics_token.take() {
+            tok.zeroize();
+        }
+        self.http_client.zeroize();
+        self.http_client =
+            S3HttpClient::new(self.config.endpoint.clone(), String::new(), String::new());
+        self.clear_verified_vault_cache();
+        self.vault_canary_guard_enabled = false;
+        self.gateway_session_active = false;
+    }
+
+    pub fn classify_config_change(&self, next: &ConnectionConfig) -> ConfigChangeDiff {
+        let endpoint_changed = next.endpoint.trim().trim_end_matches('/')
+            != self.config.endpoint.trim().trim_end_matches('/');
+        let tenant_changed = next.tenant.trim() != self.config.tenant.trim();
+        let access_key_changed = next.access_key.trim() != self.config.access_key.trim();
+        let secret_key_changed = next.secret_key.trim() != self.config.secret_key.trim();
+        let context_changed = endpoint_changed || tenant_changed || access_key_changed;
+        let creds_or_tenant_changed = context_changed || secret_key_changed;
+        let new_pass_trimmed = next.passphrase.trim();
+        let next_derived_key = if !new_pass_trimmed.is_empty() {
+            if next.passphrase == self.config.passphrase
+                && !tenant_changed
+                && self.derived_key.is_some()
+            {
+                self.derived_key.clone()
+            } else {
+                None
+            }
+        } else if !creds_or_tenant_changed && self.config.passphrase.trim().is_empty() {
+            self.derived_key.clone()
+        } else {
+            None
+        };
+        ConfigChangeDiff {
+            context_changed,
+            secret_key_changed,
+            next_derived_key,
+        }
+    }
+
+    pub fn apply_updated_config(&mut self, config: ConnectionConfig, diff: ConfigChangeDiff) {
+        let http_client = S3HttpClient::new(
+            config.endpoint.clone(),
+            config.access_key.clone(),
+            config.secret_key.clone(),
+        );
+        if diff.context_changed || diff.secret_key_changed || diff.next_derived_key.is_none() {
+            self.clear_verified_vault_cache();
+        }
+        if diff.context_changed || diff.secret_key_changed {
+            self.vault_canary_guard_enabled = false;
+        }
+        if let Some(mut prev_key) = self.derived_key.take() {
+            prev_key.zeroize();
+        }
+        self.derived_key = diff.next_derived_key;
+        self.http_client.zeroize();
+        self.http_client = http_client;
+        self.explicitly_cancelled = false;
+        self.config.zeroize();
+        self.config = config;
+        if diff.context_changed || diff.secret_key_changed || !self.is_ready_for_gateway_session() {
+            self.gateway_session_active = self.is_ready_for_gateway_session()
+                && !diff.context_changed
+                && !diff.secret_key_changed;
+        }
+    }
+
+    pub fn snapshot_gateway_preflight(&self) -> GatewayPreflightInput {
+        GatewayPreflightInput {
+            endpoint: self.config.endpoint.clone(),
+            configured_bucket: self.config.bucket.trim().to_string(),
+            configured_tenant: self.config.tenant.clone(),
+            http_client: self.clone_http_client(),
+            metrics_token: self.effective_metrics_token(),
+            has_vault_key: self.has_vault_key_configured(),
+        }
+    }
+
+    /// Shared gateway pre-flight (`30.11`): validates transport security, tenant & bucket syntax,
+    /// S3 credentials, and vault key presence, then executes `ListBuckets` (`GET /`) and verifies
+    /// the gateway-reported `tenant_id` against `configured_tenant`.
+    pub fn resolve_and_verify_gateway_preflight(
+        input: GatewayPreflightInput,
+    ) -> Result<GatewayPreflightOutput, S3nomiError> {
+        ensure_endpoint_secure_transport(&input.endpoint)?;
+        if !input.configured_tenant.trim().is_empty() {
+            validate_tenant_name(input.configured_tenant.trim())?;
+        }
+        if !input.configured_bucket.is_empty() {
+            validate_bucket_name(&input.configured_bucket)?;
+        }
+        if !input.http_client.is_configured() {
+            return Err(S3nomiError::auth_failed(
+                "AWS Access Key ID and Secret Access Key are required to authenticate with S3nomi",
+            ));
+        }
+        if !input.has_vault_key {
+            return Err(S3nomiError::missing_vault_key(
+                "Vault passphrase is required for zero-knowledge encryption/decryption",
+            ));
+        }
+
+        let (remote_buckets, quota_hdrs) = input.http_client.list_buckets_with_quota()?;
+        let effective_tenant = Self::resolve_and_verify_gateway_tenant(
+            &input.configured_tenant,
+            quota_hdrs.tenant_id.as_deref(),
+        )?;
+
+        Ok(GatewayPreflightOutput {
+            http_client: input.http_client,
+            configured_bucket: input.configured_bucket,
+            remote_buckets,
+            quota_hdrs,
+            effective_tenant,
+            metrics_token: input.metrics_token,
+        })
+    }
+}
+
+/// Lock-free network phase for per-bucket `.s3nomi-vault-canary.v3` verification and optional
+/// empty-bucket initialization (`29.5`, `30.11`).
+pub fn probe_or_init_bucket_vault_remote(
+    http_client: &S3HttpClient,
+    clean_bucket: &str,
+    effective_tenant: &str,
+    mut derived_key: [u8; 32],
+    create_canary_if_empty: bool,
+) -> Result<BucketVaultStatus, BucketVaultVerifyFailure> {
+    let key_guard = Zeroizing::new(derived_key);
+    derived_key.zeroize();
+
+    // 1. Inspect the bucket's leading objects (`max-keys=16`):
+    //    - Rejects cross-tenant `403 AccessDenied`
+    //    - Accepts unmaterialized lazy buckets (`404 NoSuchBucket` -> empty page)
+    //    - Detects `.s3nomi-vault-canary.v3` or pre-canary encrypted v3 objects in 1 round-trip
+    let page = http_client
+        .list_objects_page(clean_bucket, None, 16)
+        .map_err(|error| BucketVaultVerifyFailure {
+            error,
+            invalidate_bucket_cache: false,
+        })?;
+    let listed_has_canary = page.objects.iter().any(|o| is_vault_canary_key(&o.key));
+
+    if listed_has_canary || !page.objects.is_empty() {
+        let canary_opt = http_client
+            .get_object_optional(clean_bucket, VAULT_CANARY_OBJECT_KEY, 65_536)
+            .map_err(|error| BucketVaultVerifyFailure {
+                error,
+                invalidate_bucket_cache: false,
+            })?;
+        if let Some(canary_bytes) = canary_opt {
+            if !canary_bytes.is_empty() {
+                if let Err(error) = verify_vault_canary_v3(
+                    &canary_bytes,
+                    *key_guard,
+                    clean_bucket,
+                    effective_tenant,
+                ) {
+                    return Err(BucketVaultVerifyFailure {
+                        error,
+                        invalidate_bucket_cache: true,
+                    });
+                }
+                return Ok(BucketVaultStatus::VerifiedExistingVault);
+            }
+        }
+
+        // 2. Pre-canary non-empty bucket fallback (`29.5` Root Cause #2):
+        //    Verify Chunk 0 AEAD authentication against an existing encrypted v3 object in the bucket.
+        if let Some(sample) = page.objects.iter().find(|o| {
+            !is_vault_canary_key(&o.key)
+                && !o.key.ends_with('/')
+                && o.size_bytes >= (ENVELOPE_OVERHEAD_LEN as u64)
+        }) {
+            let chunk0_end = ((ENVELOPE_HEADER_LEN + STREAM_FRAME_WIRE_LEN) as u64) - 1;
+            match http_client.get_object_range(clean_bucket, &sample.key, 0, chunk0_end, None) {
+                Ok(range)
+                    if range.bytes.len() >= ENVELOPE_OVERHEAD_LEN
+                        && range.bytes[..4] == ENVELOPE_MAGIC_V3 =>
+                {
+                    if open_first_chunk_v3_preview(
+                        &range.bytes,
+                        range.total_object_size,
+                        *key_guard,
+                    )
+                    .is_err()
+                    {
+                        return Err(BucketVaultVerifyFailure {
+                            error: S3nomiError::vault_passphrase_mismatch(format!(
+                                "Vault passphrase mismatch for bucket '{clean_bucket}': failed to decrypt existing encrypted object '{}'. Enter the passphrase used when this vault was created.",
+                                sample.key
+                            )),
+                            invalidate_bucket_cache: true,
+                        });
+                    }
+                    if create_canary_if_empty {
+                        let canary_wire =
+                            build_vault_canary_v3(*key_guard, clean_bucket, effective_tenant)
+                                .map_err(|error| BucketVaultVerifyFailure {
+                                    error,
+                                    invalidate_bucket_cache: false,
+                                })?;
+                        let _ = http_client
+                            .put_object_advanced(
+                                clean_bucket,
+                                VAULT_CANARY_OBJECT_KEY,
+                                canary_wire,
+                                false,
+                            )
+                            .map_err(|error| BucketVaultVerifyFailure {
+                                error,
+                                invalidate_bucket_cache: false,
+                            })?;
+                    }
+                    return Ok(BucketVaultStatus::VerifiedExistingVault);
+                }
+                Ok(_) => {}
+                Err(e) if e.code == S3nomiErrorCode::NotFound => {}
+                Err(error) => {
+                    return Err(BucketVaultVerifyFailure {
+                        error,
+                        invalidate_bucket_cache: false,
+                    })
+                }
+            }
+        }
+    }
+
+    // 3. Bucket is empty / uninitialized: write `.s3nomi-vault-canary.v3` when requested.
+    if create_canary_if_empty {
+        let canary_wire = build_vault_canary_v3(*key_guard, clean_bucket, effective_tenant)
+            .map_err(|error| BucketVaultVerifyFailure {
+                error,
+                invalidate_bucket_cache: false,
+            })?;
+        let _ = http_client
+            .put_object_advanced(clean_bucket, VAULT_CANARY_OBJECT_KEY, canary_wire, false)
+            .map_err(|error| BucketVaultVerifyFailure {
+                error,
+                invalidate_bucket_cache: false,
+            })?;
+        return Ok(BucketVaultStatus::VerifiedExistingVault);
+    }
+
+    Ok(BucketVaultStatus::UninitializedEmptyVault)
+}
+
+pub fn evaluate_passphrase_strength_info(passphrase: &str) -> PassphraseStrengthInfo {
+    if passphrase.trim().is_empty() {
+        return PassphraseStrengthInfo {
+            rating: PassphraseRating::Weak,
+            score: 0,
+            feedback:
+                "Passphrase is empty. Zero-knowledge encryption requires a strong passphrase."
+                    .to_string(),
+            is_acceptable: false,
+        };
+    }
+    let len = passphrase.len();
+
+    let has_lower = passphrase.chars().any(|c| c.is_ascii_lowercase());
+    let has_upper = passphrase.chars().any(|c| c.is_ascii_uppercase());
+    let has_digit = passphrase.chars().any(|c| c.is_ascii_digit());
+    let has_symbol = passphrase.chars().any(|c| !c.is_ascii_alphanumeric());
+
+    let mut score = 0u8;
+    if len >= 8 {
+        score += 1;
+    }
+    if len >= 12 {
+        score += 1;
+    }
+    let varieties = [has_lower, has_upper, has_digit, has_symbol]
+        .iter()
+        .filter(|&&v| v)
+        .count();
+    if varieties >= 3 {
+        score += 1;
+    }
+    if varieties == 4 && len >= 14 {
+        score += 1;
+    }
+
+    let (rating, feedback, is_acceptable) = match score {
+        0 | 1 => (
+            PassphraseRating::Weak,
+            "Weak: Passphrase should be at least 12 characters with mixed letters, numbers, and symbols.".to_string(),
+            false,
+        ),
+        2 => (
+            PassphraseRating::Fair,
+            "Fair: Moderate protection. Recommended: 12+ characters with symbols.".to_string(),
+            true,
+        ),
+        3 => (
+            PassphraseRating::Good,
+            "Good: Strong zero-knowledge protection for your vault.".to_string(),
+            true,
+        ),
+        _ => (
+            PassphraseRating::Strong,
+            "Strong: Excellent high-entropy cryptographic passphrase.".to_string(),
+            true,
+        ),
+    };
+
+    PassphraseStrengthInfo {
+        rating,
+        score,
+        feedback,
+        is_acceptable,
+    }
+}
