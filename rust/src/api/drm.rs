@@ -344,8 +344,12 @@ pub fn verify_forensic_watermark(
 mod tests {
     use super::*;
     use crate::api::client::ConnectionConfig;
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use crate::test_support::mock_s3::TestS3Server;
+
+    static SAMPLE_DRM_TEST_KEY: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(|| {
+        S3nomiPayload::derive_key_from_passphrase("StrongVaultPass!2026", "config-tenant-id")
+            .expect("derive sample DRM test key")
+    });
 
     #[test]
     fn test_list_vault_files() {
@@ -527,38 +531,29 @@ mod tests {
         let mut enc_payload =
             S3nomiPayload::new(b"fn zero_knowledge_s3() -> u32 {\n    42\n}".to_vec());
         enc_payload
-            .encrypt_envelope("StrongVaultPass!2026", "config-tenant-id")
+            .encrypt_envelope_with_key(*SAMPLE_DRM_TEST_KEY)
             .expect("encrypt envelope");
         let body_bytes = enc_payload.into_bytes();
 
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock S3");
-        let port = listener.local_addr().unwrap().port();
-        let body_for_server = body_bytes.clone();
+        let srv = TestS3Server::start();
+        srv.put_object(
+            "drm-bucket",
+            "src/secret_mod.rs",
+            body_bytes,
+            "autonomi://dm",
+        );
 
-        let handle = std::thread::spawn(move || {
-            for _ in 0..3 {
-                if let Ok((mut stream, _)) = listener.accept() {
-                    let mut req_buf = [0u8; 2048];
-                    let _ = stream.read(&mut req_buf);
-                    let resp_header = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body_for_server.len()
-                    );
-                    let _ = stream.write_all(resp_header.as_bytes());
-                    let _ = stream.write_all(&body_for_server);
-                    let _ = stream.flush();
-                }
-            }
-        });
-
-        let session = S3nomiSession::new(ConnectionConfig {
-            endpoint: format!("http://127.0.0.1:{port}"),
-            tenant: "  config-tenant-id  ".to_string(),
-            bucket: "drm-bucket".to_string(),
-            access_key: "ak".to_string(),
-            secret_key: "sk".to_string(),
-            passphrase: "StrongVaultPass!2026".to_string(),
-        });
+        let session = S3nomiSession::with_derived_key(
+            ConnectionConfig {
+                endpoint: srv.endpoint(),
+                tenant: "  config-tenant-id  ".to_string(),
+                bucket: "drm-bucket".to_string(),
+                access_key: "ak".to_string(),
+                secret_key: "sk".to_string(),
+                passphrase: "StrongVaultPass!2026".to_string(),
+            },
+            *SAMPLE_DRM_TEST_KEY,
+        );
         session.add_object(crate::api::client::ObjectMetadata {
             key: "src/secret_mod.rs".to_string(),
             size_bytes: 40,
@@ -604,7 +599,7 @@ mod tests {
         let derived_key = session.derive_vault_key().expect("derive vault key");
         let anon_session = S3nomiSession::with_derived_key(
             ConnectionConfig {
-                endpoint: format!("http://127.0.0.1:{port}"),
+                endpoint: srv.endpoint(),
                 tenant: "   ".to_string(),
                 bucket: "drm-bucket".to_string(),
                 access_key: "ak".to_string(),
@@ -648,8 +643,6 @@ mod tests {
             None,
         );
         assert!(missing_err.is_err());
-
-        let _ = handle.join();
     }
 
     #[test]
@@ -828,40 +821,24 @@ mod tests {
         let mut enc_payload =
             S3nomiPayload::new(b"fn cross_bucket_drm() -> usize {\n    777\n}".to_vec());
         enc_payload
-            .encrypt_envelope("StrongVaultPass!2026", "tenant-alpha")
+            .encrypt_envelope_with_key(*SAMPLE_DRM_TEST_KEY)
             .expect("encrypt envelope");
         let body_bytes = enc_payload.into_bytes();
 
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock S3");
-        let port = listener.local_addr().unwrap().port();
+        let srv = TestS3Server::start();
+        srv.put_object("bucket-origin", "src/lib.rs", body_bytes, "spooled");
 
-        let handle = std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                let mut req_buf = [0u8; 2048];
-                let n = stream.read(&mut req_buf).unwrap_or(0);
-                let req = String::from_utf8_lossy(&req_buf[..n]);
-                assert!(
-                    req.starts_with("GET /bucket-origin/src/lib.rs "),
-                    "Expected GET request for bucket-origin, got: {req}"
-                );
-                let resp_header = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body_bytes.len()
-                );
-                let _ = stream.write_all(resp_header.as_bytes());
-                let _ = stream.write_all(&body_bytes);
-                let _ = stream.flush();
-            }
-        });
-
-        let session = S3nomiSession::new(ConnectionConfig {
-            endpoint: format!("http://127.0.0.1:{port}"),
-            tenant: "tenant-alpha".to_string(),
-            bucket: "bucket-origin".to_string(),
-            access_key: "ak".to_string(),
-            secret_key: "sk".to_string(),
-            passphrase: "StrongVaultPass!2026".to_string(),
-        });
+        let session = S3nomiSession::with_derived_key(
+            ConnectionConfig {
+                endpoint: srv.endpoint(),
+                tenant: "tenant-alpha".to_string(),
+                bucket: "bucket-origin".to_string(),
+                access_key: "ak".to_string(),
+                secret_key: "sk".to_string(),
+                passphrase: "StrongVaultPass!2026".to_string(),
+            },
+            *SAMPLE_DRM_TEST_KEY,
+        );
         // Add an object in bucket-other and switch active bucket to it before rendering
         session.add_object_in_bucket(
             crate::api::client::ObjectMetadata {
@@ -893,6 +870,11 @@ mod tests {
         assert_eq!(frame.total_lines, 3);
         assert!(frame.watermark_detected);
 
-        let _ = handle.join();
+        let reqs = srv.recorded_requests();
+        assert!(
+            reqs.iter()
+                .any(|r| r.method == "GET" && r.path == "/bucket-origin/src/lib.rs"),
+            "Expected GET request for /bucket-origin/src/lib.rs, got: {reqs:?}"
+        );
     }
 }

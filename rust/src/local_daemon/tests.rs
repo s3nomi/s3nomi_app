@@ -134,7 +134,7 @@ fn test_daemon_env_config_binary_discovery_is_hermetic_without_process_env() {
 #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
 #[test]
 fn test_staged_launcher_validates_rejects_symlinks_retries_onboard_and_reaps_early_exit() {
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::os::unix::fs::symlink;
 
     let sandbox = unique_test_dir("staged_launcher");
     let env = DaemonEnvConfig::hermetic(sandbox.clone()).with_health_retries(3);
@@ -178,9 +178,7 @@ fn test_staged_launcher_validates_rejects_symlinks_retries_onboard_and_reaps_ear
     assert!(occupied_err.message.contains("already in use"));
     drop(occupied_listener);
 
-    let probe_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let free_port = probe_listener.local_addr().unwrap().port();
-    drop(probe_listener);
+    let free_port = crate::test_support::mock_s3::allocate_ephemeral_port();
 
     let req = validate_launch_request(free_port, "new-tenant", "shared-bucket", &env).unwrap();
     std::fs::create_dir_all(req.db_path.join("sub")).unwrap();
@@ -193,12 +191,10 @@ fn test_staged_launcher_validates_rejects_symlinks_retries_onboard_and_reaps_ear
         "#!/bin/sh\nif [ -f \"{}\" ]; then\n  echo \"BucketOwnedByAnotherTenant\" >&2\n  exit 1\nfi\necho 'Access Key ID: AKIA_RETRY_OK'\necho 'Secret Key: SK_RETRY_OK'\n",
         stale_marker.display()
     );
-    std::fs::write(&mock_onboard, onboard_script.as_bytes()).unwrap();
-    std::fs::set_permissions(&mock_onboard, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_support::write_exec_script(&mock_onboard, &onboard_script);
 
     let mock_s3nomi_fail = sandbox.join("mock_s3nomi_fail.sh");
-    std::fs::write(&mock_s3nomi_fail, b"#!/bin/sh\nexit 42\n").unwrap();
-    std::fs::set_permissions(&mock_s3nomi_fail, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_support::write_exec_script(&mock_s3nomi_fail, "#!/bin/sh\nexit 42\n");
 
     let launch_env = env
         .clone()

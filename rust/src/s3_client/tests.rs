@@ -295,88 +295,9 @@ pub(crate) type MockS3Response = (u16, Vec<(&'static str, &'static str)>, Vec<u8
 
 pub(crate) fn spawn_mock_s3_server(
     responses: Vec<MockS3Response>,
-) -> (String, std::sync::mpsc::Sender<()>) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let (tx, rx) = std::sync::mpsc::channel();
-
-    std::thread::spawn(move || {
-        use std::io::{Read, Write};
-        let mut queue = std::collections::VecDeque::from(responses);
-        while !queue.is_empty() {
-            if rx.try_recv().is_ok() {
-                break;
-            }
-            if let Ok((mut stream, _)) = listener.accept() {
-                let mut req_buf = [0u8; 2048];
-                let n = stream.read(&mut req_buf).unwrap_or(0);
-                let req_str = String::from_utf8_lossy(&req_buf[..n]);
-                if req_str.starts_with("GET /metrics ") {
-                    let next_is_metrics = queue
-                        .front()
-                        .map(|(_, _, b)| {
-                            let s = String::from_utf8_lossy(b);
-                            s.contains("s3nomi_") || s.starts_with("# ")
-                        })
-                        .unwrap_or(false);
-                    if !next_is_metrics {
-                        let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                        let _ = stream.write_all(resp.as_bytes());
-                        let _ = stream.flush();
-                        continue;
-                    }
-                }
-                if req_str.starts_with("GET /_s3nomi/manifest/") {
-                    let next_is_head_or_xml = queue
-                        .front()
-                        .map(|(st, _, b)| {
-                            (*st == 200 && b.is_empty())
-                                || b.starts_with(b"<List")
-                                || b.starts_with(b"<?xml")
-                        })
-                        .unwrap_or(true);
-                    if next_is_head_or_xml {
-                        let resp = "HTTP/1.1 501 Not Implemented\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                        let _ = stream.write_all(resp.as_bytes());
-                        let _ = stream.flush();
-                        continue;
-                    }
-                }
-                let Some((status, headers, body)) = queue.pop_front() else {
-                    break;
-                };
-                let status_text = match status {
-                    200 => "200 OK",
-                    204 => "204 No Content",
-                    400 => "400 Bad Request",
-                    401 => "401 Unauthorized",
-                    403 => "403 Forbidden",
-                    404 => "404 Not Found",
-                    408 => "408 Request Timeout",
-                    409 => "409 Conflict",
-                    429 => "429 Too Many Requests",
-                    501 => "501 Not Implemented",
-                    503 => "503 Service Unavailable",
-                    _ => "500 Internal Server Error",
-                };
-                let mut header_str = String::new();
-                for (k, v) in headers {
-                    header_str.push_str(&format!("{}: {}\r\n", k, v));
-                }
-                let resp = format!(
-                    "HTTP/1.1 {}\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n",
-                    status_text,
-                    body.len(),
-                    header_str
-                );
-                let _ = stream.write_all(resp.as_bytes());
-                let _ = stream.write_all(&body);
-                let _ = stream.flush();
-            }
-        }
-    });
-
-    (format!("http://127.0.0.1:{}", port), tx)
+) -> (String, crate::test_support::mock_s3::TestS3Server) {
+    let srv = crate::test_support::mock_s3::TestS3Server::from_queued_tuples(responses);
+    (srv.endpoint(), srv)
 }
 
 #[test]
@@ -480,36 +401,25 @@ fn test_s3_client_put_object_variations() {
 
 #[test]
 fn test_s3_client_empty_file_uses_chacha20_header_not_folder_marker() {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
+    let srv = crate::test_support::mock_s3::TestS3Server::start_permissive();
 
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = std::thread::spawn(move || {
-        let mut captured = Vec::new();
-        for _ in 0..2 {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 4096];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            captured.push(String::from_utf8_lossy(&buf[..n]).to_lowercase());
-            let resp =
-                "HTTP/1.1 200 OK\r\nETag: \"e0\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-            let _ = stream.write_all(resp.as_bytes());
-        }
-        captured
-    });
-
-    let client = S3HttpClient::new(format!("http://{addr}"), "ak".into(), "sk".into());
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
     let file_res = client.put_object("b1", "empty.txt", vec![], false).unwrap();
     assert_eq!(file_res.data_map, "spooled");
 
     let folder_res = client.put_object("b1", "subdir/", vec![], false).unwrap();
     assert_eq!(folder_res.data_map, "spooled");
 
-    let reqs = handle.join().unwrap();
-    assert!(reqs[0].contains("x-amz-meta-x-amz-key: chacha20-poly1305"));
-    assert!(!reqs[0].contains("folder-marker"));
-    assert!(reqs[1].contains("x-amz-meta-x-amz-key: folder-marker"));
+    let reqs = srv.recorded_requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(
+        reqs[0].header("x-amz-meta-x-amz-key"),
+        Some("chacha20-poly1305")
+    );
+    assert_eq!(
+        reqs[1].header("x-amz-meta-x-amz-key"),
+        Some("folder-marker")
+    );
 }
 
 #[test]
@@ -918,40 +828,20 @@ fn test_s3_client_new_trims_whitespace_and_xml_strips_leading_slashes() {
 
 #[test]
 fn test_s3_client_list_objects_page_and_fetch_metrics() {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};
 
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = std::thread::spawn(move || {
-        let mut captured = Vec::new();
-        for step in 0..5 {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 4096];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]).to_string();
-            captured.push(req.clone());
-            let (status, body) = match step {
-                0 => (
-                    "200 OK",
-                    "<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>t2</NextContinuationToken><Contents><Key>k1.bin</Key><Size>8</Size></Contents></ListBucketResult>",
-                ),
-                1 => ("404 Not Found", "<Error><Code>NoSuchBucket</Code></Error>"),
-                2 => ("403 Forbidden", "<Error><Code>AccessDenied</Code></Error>"),
-                3 => ("200 OK", "s3nomi_spool_used_bytes 1024\ns3nomi_spool_max_bytes 4096\n"),
-                _ => ("401 Unauthorized", "# Unauthorized\n"),
-            };
-            let resp = format!(
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = stream.write_all(resp.as_bytes());
-            let _ = stream.flush();
-        }
-        captured
-    });
+    let srv = TestS3Server::from_responses([
+        MockHttpResponse::status(200).with_xml(
+            "<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>t2</NextContinuationToken><Contents><Key>k1.bin</Key><Size>8</Size></Contents></ListBucketResult>",
+        ),
+        MockHttpResponse::status(404).with_xml("<Error><Code>NoSuchBucket</Code></Error>"),
+        MockHttpResponse::status(403).with_xml("<Error><Code>AccessDenied</Code></Error>"),
+        MockHttpResponse::status(200)
+            .with_text("s3nomi_spool_used_bytes 1024\ns3nomi_spool_max_bytes 4096\n"),
+        MockHttpResponse::status(401).with_text("# Unauthorized\n"),
+    ]);
 
-    let client = S3HttpClient::new(format!("http://{addr}"), "ak".into(), "sk".into());
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
 
     // 1. list_objects_page with max_keys=1 and continuation token returns parsed page
     let page = client.list_objects_page("b1", Some("t1"), 1).unwrap();
@@ -980,13 +870,19 @@ fn test_s3_client_list_objects_page_and_fetch_metrics() {
     let (status_unauth, _) = client.fetch_metrics(None).unwrap();
     assert_eq!(status_unauth, 401);
 
-    let reqs = handle.join().unwrap();
-    assert!(reqs[0].starts_with("GET /b1?continuation-token=t1&list-type=2&max-keys=1 HTTP"));
-    assert!(reqs[1].starts_with("GET /lazy-b?list-type=2&max-keys=1 HTTP"));
-    assert!(reqs[3]
-        .to_ascii_lowercase()
-        .contains("authorization: bearer secret-metrics-tok"));
-    assert!(!reqs[4].to_ascii_lowercase().contains("authorization:"));
+    let reqs = srv.recorded_requests();
+    assert_eq!(reqs.len(), 5);
+    assert!(reqs[0]
+        .request_line()
+        .starts_with("GET /b1?continuation-token=t1&list-type=2&max-keys=1 HTTP"));
+    assert!(reqs[1]
+        .request_line()
+        .starts_with("GET /lazy-b?list-type=2&max-keys=1 HTTP"));
+    assert_eq!(
+        reqs[3].header("authorization"),
+        Some("Bearer secret-metrics-tok")
+    );
+    assert!(reqs[4].header("authorization").is_none());
 
     // 6. fetch_metrics against closed port returns Err
     let bad_client = S3HttpClient::new("http://127.0.0.1:1".into(), "ak".into(), "sk".into());
@@ -1220,8 +1116,7 @@ fn test_s3_client_put_object_advanced_bytes_zero_copy_and_retry() {
 
 #[test]
 fn test_s3_client_timeout_scaling_and_control_vs_data_plane_isolation() {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use crate::test_support::mock_s3::{HookAction, MockHttpResponse, TestS3Server};
 
     let default_client = S3HttpClient::new(
         "http://127.0.0.1:8080".to_string(),
@@ -1280,37 +1175,20 @@ fn test_s3_client_timeout_scaling_and_control_vs_data_plane_isolation() {
     // Live socket verification: a server that delays 160ms per response must
     // time out control-plane calls (60ms timeout) while succeeding on fast-mode
     // PUT, sync-mode PUT, and GET downloads (600ms data-transfer timeout).
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server_handle = std::thread::spawn(move || {
-        for _ in 0..7 {
-            let Ok((mut stream, _)) = listener.accept() else {
-                break;
-            };
-            let mut buf = [0u8; 4096];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]);
-            std::thread::sleep(Duration::from_millis(160));
-            if req.starts_with("PUT ") {
-                let resp = "HTTP/1.1 200 OK\r\nETag: \"etag-slow-put\"\r\nx-amz-meta-datamap: autonomi://{\"chunks\":[\"slow\"]}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                let _ = stream.write_all(resp.as_bytes());
-            } else if req.starts_with("GET /b1/large.bin ") {
-                let body = b"slow-p2p-downloaded-payload";
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = stream.write_all(resp.as_bytes());
-                let _ = stream.write_all(body);
-            } else {
-                let resp = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                let _ = stream.write_all(resp.as_bytes());
-            }
-            let _ = stream.flush();
-        }
+    let srv = TestS3Server::with_hook(|req, _| {
+        let resp = if req.method == "PUT" {
+            MockHttpResponse::status(200)
+                .with_header("ETag", "\"etag-slow-put\"")
+                .with_header("x-amz-meta-datamap", "autonomi://{\"chunks\":[\"slow\"]}")
+        } else if req.method == "GET" && req.path == "/b1/large.bin" {
+            MockHttpResponse::status(200).with_body(b"slow-p2p-downloaded-payload".to_vec())
+        } else {
+            MockHttpResponse::status(200)
+        };
+        HookAction::Respond(resp.with_delay(Duration::from_millis(160)))
     });
 
-    let client = S3HttpClient::new(format!("http://{addr}"), "ak".into(), "sk".into())
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into())
         .with_timeouts(Duration::from_millis(60), Duration::from_millis(600));
     assert_eq!(client.control_plane_timeout, Duration::from_millis(60));
     assert_eq!(client.data_transfer_timeout, Duration::from_millis(600));
@@ -1352,46 +1230,28 @@ fn test_s3_client_timeout_scaling_and_control_vs_data_plane_isolation() {
         .head_object("b1", "large.bin")
         .expect_err("control-plane HEAD should enforce 60ms control_plane_timeout");
     assert!(head_err.contains("S3 HEAD failed"));
-
-    let _ = server_handle.join();
 }
 
 #[test]
 fn test_s3_client_get_object_retries_and_rejects_truncated_body() {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};
 
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
     let full_body = vec![0x42u8; 64];
-    let full_body_clone = full_body.clone();
+    let trunc = || {
+        MockHttpResponse::status(200)
+            .with_declared_content_length(64)
+            .with_body(full_body[..16].to_vec())
+    };
+    let srv = TestS3Server::from_responses([
+        trunc(),
+        MockHttpResponse::status(200).with_body(full_body.clone()),
+        trunc(),
+        trunc(),
+        trunc(),
+        trunc(),
+    ]);
 
-    let server_handle = std::thread::spawn(move || {
-        for step in 0..6 {
-            let Ok((mut stream, _)) = listener.accept() else {
-                break;
-            };
-            let mut buf = [0u8; 2048];
-            let _ = stream.read(&mut buf);
-            if step == 1 {
-                // Step 1 (second attempt of first get_object): full 64-byte body
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    full_body_clone.len()
-                );
-                let _ = stream.write_all(resp.as_bytes());
-                let _ = stream.write_all(&full_body_clone);
-            } else {
-                // Steps 0 and 2..=5: advertise Content-Length: 64, send only 16 bytes, close socket
-                let resp = "HTTP/1.1 200 OK\r\nContent-Length: 64\r\nConnection: close\r\n\r\n";
-                let _ = stream.write_all(resp.as_bytes());
-                let _ = stream.write_all(&full_body_clone[..16]);
-            }
-            let _ = stream.flush();
-        }
-    });
-
-    let client = S3HttpClient::new(format!("http://{addr}"), "ak".into(), "sk".into());
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
 
     // First call: attempt 1 receives truncated 16/64 bytes, retries on attempt 2 and receives all 64 bytes
     let recovered = client
@@ -1407,42 +1267,25 @@ fn test_s3_client_get_object_retries_and_rejects_truncated_body() {
         err.contains("Incomplete response body") || err.contains("Failed to read response body"),
         "Unexpected error message: {err}"
     );
-
-    let _ = server_handle.join();
 }
 
 #[test]
 fn test_s3_client_cancel_flag_aborts_retry_loops_and_batch_delete() {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use crate::test_support::mock_s3::{HookAction, MockHttpResponse, TestS3Server};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
 
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let req_count = Arc::new(AtomicUsize::new(0));
-    let req_count_server = req_count.clone();
-
-    let endpoint = format!("http://{addr}");
-    let mut client = S3HttpClient::new(endpoint.clone(), "ak".into(), "sk".into());
-    let cancel_flag = client.cancel_flag.clone();
-
-    let server_handle = std::thread::spawn(move || {
-        let Ok((mut stream, _)) = listener.accept() else {
-            return;
-        };
-        let mut buf = [0u8; 1024];
-        let _ = stream.read(&mut buf);
-        let c = req_count_server.fetch_add(1, Ordering::SeqCst) + 1;
-        if c == 1 {
-            // Flip cancel_flag while client enters 503 SlowDown backoff
-            cancel_flag.store(true, Ordering::Relaxed);
+    let cancel_slot: Arc<Mutex<Option<Arc<AtomicBool>>>> = Arc::new(Mutex::new(None));
+    let cancel_slot_srv = Arc::clone(&cancel_slot);
+    let srv = TestS3Server::with_hook(move |_, _| {
+        if let Some(flag) = cancel_slot_srv.lock().unwrap().as_ref() {
+            flag.store(true, Ordering::Relaxed);
         }
-        let _ = stream.write_all(
-            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 8\r\nConnection: close\r\n\r\nSlowDown",
-        );
-        let _ = stream.flush();
+        HookAction::Respond(MockHttpResponse::status(503).with_text("SlowDown"))
     });
+
+    let mut client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
+    *cancel_slot.lock().unwrap() = Some(client.cancel_flag.clone());
 
     let err = client
         .put_object("b1", "cancel_test.bin", b"hello".to_vec(), false)
@@ -1452,7 +1295,7 @@ fn test_s3_client_cancel_flag_aborts_retry_loops_and_batch_delete() {
         "Expected Transfer cancelled error, got: {err}"
     );
     assert_eq!(
-        req_count.load(Ordering::SeqCst),
+        srv.request_count(),
         1,
         "Client must abort during first retry sleep without issuing remaining 5 retries"
     );
@@ -1476,8 +1319,6 @@ fn test_s3_client_cancel_flag_aborts_retry_loops_and_batch_delete() {
     client.cancel_and_reset();
     assert!(stale_clone.is_cancelled());
     assert!(!client.is_cancelled());
-
-    let _ = server_handle.join();
 }
 
 #[test]
@@ -1841,42 +1682,27 @@ fn test_manifest_entry_deserializes_negative_i64_and_null_and_u64_fields() {
 
 #[test]
 fn test_s3_client_wire_content_length_checked_against_raw_bytes_before_utf8_decoding() {
-    use std::io::{Read, Write};
+    use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};
+
     // 20 bytes of non-UTF-8 0xFF expand to 60 bytes of U+FFFD under String::from_utf8_lossy.
     // If Content-Length declares 40 wire bytes, wire byte validation must still catch truncation
     // (20 < 40) and retry/fail rather than accepting lossy UTF-8 expansion (60 >= 40).
     let valid_manifest = br#"[{"key":"ok.bin","size":-1,"etag":"\"e1\"","datamap":"spooled","batch_offset":-1,"file_length":12}]"#;
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        for step in 0..6 {
-            if let Ok((mut stream, _)) = listener.accept() {
-                let mut buf = [0u8; 1024];
-                let _ = stream.read(&mut buf);
-                if step == 1 {
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        valid_manifest.len()
-                    );
-                    let _ = stream.write_all(resp.as_bytes());
-                    let _ = stream.write_all(valid_manifest);
-                } else {
-                    let mut resp =
-                        b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\nConnection: close\r\n\r\n"
-                            .to_vec();
-                    resp.extend_from_slice(&[0xFFu8; 20]);
-                    let _ = stream.write_all(&resp);
-                }
-                let _ = stream.flush();
-            }
-        }
-    });
+    let trunc = || {
+        MockHttpResponse::status(200)
+            .with_declared_content_length(40)
+            .with_body(vec![0xFFu8; 20])
+    };
+    let srv = TestS3Server::from_responses([
+        trunc(),
+        MockHttpResponse::status(200).with_body(valid_manifest.to_vec()),
+        trunc(),
+        trunc(),
+        trunc(),
+        trunc(),
+    ]);
 
-    let client = S3HttpClient::new(
-        format!("http://127.0.0.1:{}", port),
-        "ak".to_string(),
-        "sk".to_string(),
-    );
+    let client = S3HttpClient::new(srv.endpoint(), "ak".to_string(), "sk".to_string());
     // First call: attempt 1 is truncated (20 of 40 wire bytes), retries on attempt 2 and succeeds
     let recovered = client
         .get_bucket_manifest("b1")
@@ -2058,36 +1884,32 @@ fn test_multipart_xml_parsers_content_range_and_http_range_if_match() {
     assert_eq!(parse_content_range_total("invalid"), None);
 
     // 4. S3HttpClient::get_object_range (206 Partial Content, 412 If-Match mismatch, 200 OK fallback)
-    use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let srv = std::thread::spawn(move || {
-        for step in 0..3 {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 2048];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
-            match step {
-                0 => {
-                    assert!(req.contains("range: bytes=0-3\r\n"), "req: {req}");
-                    let resp = "HTTP/1.1 206 Partial Content\r\nETag: \"v1-etag\"\r\nContent-Range: bytes 0-3/10\r\nContent-Length: 4\r\nConnection: close\r\n\r\nABCD";
-                    let _ = stream.write_all(resp.as_bytes());
-                }
-                1 => {
-                    assert!(req.contains("if-match: \"v1-etag\"\r\n"), "req: {req}");
-                    let resp = "HTTP/1.1 412 Precondition Failed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                    let _ = stream.write_all(resp.as_bytes());
-                }
-                _ => {
-                    let resp = "HTTP/1.1 200 OK\r\nETag: \"v2-etag\"\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123456789";
-                    let _ = stream.write_all(resp.as_bytes());
-                }
+    use crate::test_support::mock_s3::{HookAction, MockHttpResponse, TestS3Server};
+    let step = std::sync::atomic::AtomicUsize::new(0);
+    let srv = TestS3Server::with_hook(move |req, _| {
+        match step.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => {
+                assert_eq!(req.header("range"), Some("bytes=0-3"), "req: {req:?}");
+                HookAction::Respond(
+                    MockHttpResponse::status(206)
+                        .with_header("ETag", "\"v1-etag\"")
+                        .with_header("Content-Range", "bytes 0-3/10")
+                        .with_body(b"ABCD".to_vec()),
+                )
             }
-            let _ = stream.flush();
+            1 => {
+                assert_eq!(req.header("if-match"), Some("\"v1-etag\""), "req: {req:?}");
+                HookAction::Respond(MockHttpResponse::status(412))
+            }
+            _ => HookAction::Respond(
+                MockHttpResponse::status(200)
+                    .with_header("ETag", "\"v2-etag\"")
+                    .with_body(b"0123456789".to_vec()),
+            ),
         }
     });
 
-    let client = S3HttpClient::new(format!("http://127.0.0.1:{port}"), "ak".into(), "sk".into());
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
     let r0 = client
         .get_object_range("b1", "obj.bin", 0, 3, None)
         .unwrap();
@@ -2109,7 +1931,6 @@ fn test_multipart_xml_parsers_content_range_and_http_range_if_match() {
     assert_eq!(r200.bytes, b"2345");
     assert_eq!(r200.total_object_size, 10);
     assert_eq!(r200.etag, "v2-etag");
-    srv.join().unwrap();
 }
 
 #[test]
@@ -2153,18 +1974,10 @@ fn test_wasm_cors_expose_headers_diagnostics_and_cross_origin_detection() {
     );
 
     // 4. UploadPart missing ETag surfaces explicit Access-Control-Expose-Headers diagnostic
-    use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let srv = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut buf = [0u8; 2048];
-        let _ = stream.read(&mut buf);
-        let resp = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        let _ = stream.write_all(resp.as_bytes());
-        let _ = stream.flush();
-    });
-    let client = S3HttpClient::new(format!("http://127.0.0.1:{port}"), "ak".into(), "sk".into());
+    let srv = crate::test_support::mock_s3::TestS3Server::from_responses([
+        crate::test_support::mock_s3::MockHttpResponse::status(200),
+    ]);
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
     let etag_err = client
         .upload_part(
             "b1",
@@ -2179,7 +1992,6 @@ fn test_wasm_cors_expose_headers_diagnostics_and_cross_origin_detection() {
             && etag_err.contains("Access-Control-Expose-Headers"),
         "unexpected UploadPart error: {etag_err}"
     );
-    srv.join().unwrap();
 
     // 5. Cross-origin detection for wasm_http status-0 diagnostics
     assert!(!is_cross_origin_request_url(
@@ -2235,10 +2047,7 @@ fn test_wasm_cors_expose_headers_diagnostics_and_cross_origin_detection() {
 
 #[test]
 fn test_s3_client_blocks_cleartext_remote_http_and_forbids_3xx_redirects_29_48() {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};
 
     // 1. Defense-in-depth: direct S3HttpClient network calls reject remote cleartext HTTP & SSRF
     for bad_ep in ["http://192.0.2.99:9120", "http://169.254.169.254"] {
@@ -2253,37 +2062,15 @@ fn test_s3_client_blocks_cleartext_remote_http_and_forbids_3xx_redirects_29_48()
     }
 
     // 2. Native reqwest client disables automatic 3xx redirect following (`Policy::none()`)
-    let target_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let target_port = target_listener.local_addr().unwrap().port();
-    let _ = target_listener.set_nonblocking(true);
-    let target_hits = Arc::new(AtomicUsize::new(0));
+    let target_srv = TestS3Server::start();
+    let target_loc = format!("{}/redirected-target", target_srv.endpoint());
+    let redir_srv = TestS3Server::from_responses([
+        MockHttpResponse::status(307).with_header("Location", target_loc),
+        MockHttpResponse::status(307)
+            .with_header("Location", "http://169.254.169.254/latest/meta-data/"),
+    ]);
 
-    let redir_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let redir_port = redir_listener.local_addr().unwrap().port();
-    let target_loc = format!("http://127.0.0.1:{target_port}/redirected-target");
-    let redir_handle = std::thread::spawn(move || {
-        // Serve 2 redirect responses: one for ListBuckets (307 -> target_loc) and one for /metrics (302 -> SSRF IP)
-        for loc in [
-            target_loc.as_str(),
-            "http://169.254.169.254/latest/meta-data/",
-        ] {
-            if let Ok((mut stream, _)) = redir_listener.accept() {
-                let mut buf = [0u8; 2048];
-                let _ = stream.read(&mut buf);
-                let resp = format!(
-                    "HTTP/1.1 307 Temporary Redirect\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                );
-                let _ = stream.write_all(resp.as_bytes());
-                let _ = stream.flush();
-            }
-        }
-    });
-
-    let redir_cli = S3HttpClient::new(
-        format!("http://127.0.0.1:{redir_port}"),
-        "ak".into(),
-        "sk".into(),
-    );
+    let redir_cli = S3HttpClient::new(redir_srv.endpoint(), "ak".into(), "sk".into());
     let lb_err = redir_cli
         .list_buckets_with_quota()
         .expect_err("307 redirect on ListBuckets must not be followed");
@@ -2296,12 +2083,8 @@ fn test_s3_client_blocks_cleartext_remote_http_and_forbids_3xx_redirects_29_48()
         .expect("fetch_metrics returns raw 307 status without following SSRF redirect");
     assert_eq!(metrics_status, 307);
 
-    redir_handle.join().unwrap();
-    if target_listener.accept().is_ok() {
-        target_hits.fetch_add(1, Ordering::SeqCst);
-    }
     assert_eq!(
-        target_hits.load(Ordering::SeqCst),
+        target_srv.raw_accepted_connections(),
         0,
         "S3HttpClient must never follow 3xx Location redirects"
     );
@@ -2466,37 +2249,15 @@ fn test_parse_s3_error_xml_structured_codes_and_root_depth_guards() {
 #[test]
 fn test_request_timeout_does_not_trigger_slow_down_retry_on_fast_mode_upload() {
     use crate::errors::S3nomiErrorCode;
+    use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};
 
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    let srv = TestS3Server::from_responses([MockHttpResponse::s3_error(
+        400,
+        "RequestTimeout",
+        "Your socket connection to the server was not read from or written to within the timeout period.",
+    )]);
 
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let hits = Arc::new(AtomicUsize::new(0));
-    let hits_srv = Arc::clone(&hits);
-    let srv = std::thread::spawn(move || {
-        if let Ok((mut stream, _)) = listener.accept() {
-            let mut req_buf = [0u8; 2048];
-            let _ = stream.read(&mut req_buf);
-            hits_srv.fetch_add(1, Ordering::SeqCst);
-            let body = br#"<Error><Code>RequestTimeout</Code><Message>Your socket connection to the server was not read from or written to within the timeout period.</Message></Error>"#;
-            let hdr = format!(
-                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            let _ = stream.write_all(hdr.as_bytes());
-            let _ = stream.write_all(body);
-            let _ = stream.flush();
-        }
-    });
-
-    let client = S3HttpClient::new(
-        format!("http://127.0.0.1:{port}"),
-        "ak".to_string(),
-        "sk".to_string(),
-    );
+    let client = S3HttpClient::new(srv.endpoint(), "ak".to_string(), "sk".to_string());
     let err = client
         .put_object_advanced(
             "b1",
@@ -2505,10 +2266,9 @@ fn test_request_timeout_does_not_trigger_slow_down_retry_on_fast_mode_upload() {
             false,
         )
         .expect_err("400 RequestTimeout on fast-mode upload must fail immediately");
-    srv.join().unwrap();
     assert_eq!(err.code, S3nomiErrorCode::StreamInterrupted);
     assert_eq!(
-        hits.load(Ordering::SeqCst),
+        srv.request_count(),
         1,
         "400 RequestTimeout must NOT be misclassified as RateLimited/SlowDown"
     );
@@ -2518,10 +2278,8 @@ fn test_request_timeout_does_not_trigger_slow_down_retry_on_fast_mode_upload() {
 fn test_v3_stream_truncation_retries_as_stream_interrupted_while_tampering_fails_fast() {
     use crate::crypto_v3::{decrypt_v3_reader_to_writer, StreamEncryptorV3};
     use crate::errors::S3nomiErrorCode;
-    use std::io::{Cursor, Read, Seek, SeekFrom, Write};
-    use std::net::TcpListener;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};
+    use std::io::{Cursor, Read, Seek, SeekFrom};
 
     let master_key = [0x42u8; 32];
     let plaintext = b"Zero-knowledge v3 streaming truncation vs AEAD tamper test data!";
@@ -2583,42 +2341,19 @@ fn test_v3_stream_truncation_retries_as_stream_interrupted_while_tampering_fails
 
     // 4. End-to-end HTTP `stream_v3_object_to_file`: retries truncated HTTP 200 streams (16B & 48B)
     //    and succeeds on the 3rd attempt with exact decrypted plaintext.
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let hits = Arc::new(AtomicUsize::new(0));
-    let hits_srv = Arc::clone(&hits);
-    let cipher_srv = cipher.clone();
-    let srv = std::thread::spawn(move || {
-        for attempt in 0..3usize {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut req_buf = [0u8; 2048];
-            let _ = stream.read(&mut req_buf);
-            hits_srv.fetch_add(1, Ordering::SeqCst);
-            let slice: &[u8] = match attempt {
-                0 => &cipher_srv[..16],
-                1 => &cipher_srv[..48],
-                _ => &cipher_srv[..],
-            };
-            let hdr = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                cipher_srv.len()
-            );
-            let _ = stream.write_all(hdr.as_bytes());
-            let _ = stream.write_all(slice);
-            let _ = stream.flush();
-        }
-    });
+    let srv = TestS3Server::from_responses([
+        MockHttpResponse::status(200)
+            .with_declared_content_length(cipher.len() as u64)
+            .with_body(cipher[..16].to_vec()),
+        MockHttpResponse::status(200)
+            .with_declared_content_length(cipher.len() as u64)
+            .with_body(cipher[..48].to_vec()),
+        MockHttpResponse::status(200).with_body(cipher.clone()),
+    ]);
 
-    let client = S3HttpClient::new(
-        format!("http://127.0.0.1:{port}"),
-        "ak".to_string(),
-        "sk".to_string(),
-    );
-    let tmp_path = std::env::temp_dir().join(format!(
-        "s3nomi_trunc_retry_test_{}_{}.part",
-        std::process::id(),
-        port
-    ));
+    let client = S3HttpClient::new(srv.endpoint(), "ak".to_string(), "sk".to_string());
+    let temp_dir = crate::test_support::TempTestDir::new("trunc_retry_test");
+    let tmp_path = temp_dir.join("trunc_retry.part");
     let mut part_file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(true)
@@ -2629,39 +2364,18 @@ fn test_v3_stream_truncation_retries_as_stream_interrupted_while_tampering_fails
     let written = client
         .stream_v3_object_to_file("b1", "doc.bin", full_wire_len, master_key, &mut part_file)
         .expect("truncated HTTP 200 streams must retry and recover on 3rd attempt");
-    srv.join().unwrap();
     assert_eq!(written, plaintext.len() as u64);
-    assert_eq!(hits.load(Ordering::SeqCst), 3);
+    assert_eq!(srv.request_count(), 3);
     part_file.seek(SeekFrom::Start(0)).unwrap();
     let mut recovered = Vec::new();
     part_file.read_to_end(&mut recovered).unwrap();
-    let _ = std::fs::remove_file(&tmp_path);
     assert_eq!(recovered, plaintext);
 
     // 5. End-to-end HTTP `stream_v3_object_to_file` on tampered full-length payload fails fast (1 attempt)
-    let tamper_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let tamper_port = tamper_listener.local_addr().unwrap().port();
-    let tamper_hits = Arc::new(AtomicUsize::new(0));
-    let tamper_hits_srv = Arc::clone(&tamper_hits);
-    let tamper_srv = std::thread::spawn(move || {
-        if let Ok((mut stream, _)) = tamper_listener.accept() {
-            let mut req_buf = [0u8; 2048];
-            let _ = stream.read(&mut req_buf);
-            tamper_hits_srv.fetch_add(1, Ordering::SeqCst);
-            let hdr = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                tampered.len()
-            );
-            let _ = stream.write_all(hdr.as_bytes());
-            let _ = stream.write_all(&tampered);
-            let _ = stream.flush();
-        }
-    });
-    let tamper_client = S3HttpClient::new(
-        format!("http://127.0.0.1:{tamper_port}"),
-        "ak".to_string(),
-        "sk".to_string(),
-    );
+    let tamper_srv =
+        TestS3Server::from_responses([MockHttpResponse::status(200).with_body(tampered)]);
+    let tamper_client =
+        S3HttpClient::new(tamper_srv.endpoint(), "ak".to_string(), "sk".to_string());
     let mut tamper_file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(true)
@@ -2672,11 +2386,9 @@ fn test_v3_stream_truncation_retries_as_stream_interrupted_while_tampering_fails
     let http_tamper_err = tamper_client
         .stream_v3_object_to_file("b1", "doc.bin", full_wire_len, master_key, &mut tamper_file)
         .expect_err("tampered HTTP 200 payload must fail AEAD immediately");
-    let _ = std::fs::remove_file(&tmp_path);
-    tamper_srv.join().unwrap();
     assert_eq!(http_tamper_err.code, S3nomiErrorCode::AeadDecryptionFailed);
     assert_eq!(
-        tamper_hits.load(Ordering::SeqCst),
+        tamper_srv.request_count(),
         1,
         "AEAD authentication failure must NOT retry"
     );
@@ -2688,18 +2400,8 @@ fn test_s3_http_error_classification_eliminates_404_substring_false_positives() 
 
     // 1. Port `:14040` connection refused error contains substring "404" (`14040`),
     //    and MUST NOT be misclassified as `S3nomiErrorCode::NotFound`!
-    let dead_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let free_port = dead_listener.local_addr().unwrap().port();
-    drop(dead_listener);
-    // Test direct connection failure on an unreachable loopback port + explicit `:14040` URL if free:
-    let probe_ep = match std::net::TcpListener::bind("127.0.0.1:14040") {
-        Ok(l) => {
-            drop(l);
-            "http://127.0.0.1:14040".to_string()
-        }
-        Err(_) => format!("http://127.0.0.1:{free_port}"),
-    };
-    let mut dead_client = S3HttpClient::new(probe_ep.clone(), "ak".to_string(), "sk".to_string());
+    let probe_ep = crate::test_support::mock_s3::dead_loopback_endpoint_preferring(14040);
+    let mut dead_client = S3HttpClient::new(probe_ep, "ak".to_string(), "sk".to_string());
     dead_client.control_plane_timeout = Duration::from_millis(80);
     let conn_err = dead_client
         .head_object("b1", "obj-404-name.bin")
@@ -2747,9 +2449,8 @@ fn test_s3_http_error_classification_eliminates_404_substring_false_positives() 
 fn test_30_10_work_queue_commit_headers_bounded_range_and_xml_walker_invariants() {
     use crate::errors::{S3nomiError, S3nomiErrorCode};
     use crate::s3_client::types::parse_s3nomi_commit_headers;
+    use crate::test_support::mock_s3::{MockHttpResponse, TestS3Server};
     use reqwest::header::{HeaderMap, HeaderValue};
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Mutex;
 
@@ -2874,39 +2575,22 @@ fn test_30_10_work_queue_commit_headers_bounded_range_and_xml_walker_invariants(
     .is_none());
 
     // 3. `get_object_range` oversized 206 (> max_slice) and oversized 200 (> MAX_OBJECT_BYTES) fail fast
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let hits = std::sync::Arc::new(AtomicUsize::new(0));
-    let hits_srv = std::sync::Arc::clone(&hits);
-    let srv = std::thread::spawn(move || {
-        for step in 0..2 {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut req = [0u8; 1024];
-            let _ = stream.read(&mut req);
-            hits_srv.fetch_add(1, Ordering::SeqCst);
-            if step == 0 {
-                // Requested 4 bytes (0..=3), server sends 6 bytes on 206 without Content-Length
-                let resp = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-5/10\r\nConnection: close\r\n\r\nABCDEF";
-                let _ = stream.write_all(resp.as_bytes());
-            } else {
-                // Server ignores Range and declares Content-Length > MAX_OBJECT_BYTES on 200 OK
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    MAX_OBJECT_BYTES + 1
-                );
-                let _ = stream.write_all(resp.as_bytes());
-            }
-            let _ = stream.flush();
-        }
-    });
-    let client = S3HttpClient::new(format!("http://127.0.0.1:{port}"), "ak".into(), "sk".into());
+    let srv = TestS3Server::from_responses([
+        // Requested 4 bytes (0..=3), server sends 6 bytes on 206 without Content-Length
+        MockHttpResponse::status(206)
+            .without_content_length()
+            .with_header("Content-Range", "bytes 0-5/10")
+            .with_body(b"ABCDEF".to_vec()),
+        // Server ignores Range and declares Content-Length > MAX_OBJECT_BYTES on 200 OK
+        MockHttpResponse::status(200).with_declared_content_length(MAX_OBJECT_BYTES + 1),
+    ]);
+    let client = S3HttpClient::new(srv.endpoint(), "ak".into(), "sk".into());
     let over_206 = client.get_object_range("b1", "k1", 0, 3, None).unwrap_err();
     assert_eq!(over_206.code, S3nomiErrorCode::ObjectTooLargeForBuffer);
     let over_200 = client.get_object_range("b1", "k1", 0, 3, None).unwrap_err();
     assert_eq!(over_200.code, S3nomiErrorCode::ObjectTooLargeForBuffer);
-    srv.join().unwrap();
     assert_eq!(
-        hits.load(Ordering::SeqCst),
+        srv.request_count(),
         2,
         "ObjectTooLargeForBuffer must fail permanently without retry"
     );
@@ -2925,47 +2609,25 @@ fn test_30_10_work_queue_commit_headers_bounded_range_and_xml_walker_invariants(
     assert!(empty_err_root.contains("in-body error"));
 
     // 5. Control-plane & `/metrics` `MAX_CONTROL_PLANE_BODY_BYTES` fail-fast + `/metrics` truncation rejection
-    let cp_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let cp_port = cp_listener.local_addr().unwrap().port();
-    let cp_hits = std::sync::Arc::new(AtomicUsize::new(0));
-    let cp_hits_srv = std::sync::Arc::clone(&cp_hits);
-    let cp_srv = std::thread::spawn(move || {
-        for step in 0..3 {
-            let (mut stream, _) = cp_listener.accept().unwrap();
-            let mut req = [0u8; 1024];
-            let _ = stream.read(&mut req);
-            cp_hits_srv.fetch_add(1, Ordering::SeqCst);
-            match step {
-                0 | 1 => {
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        MAX_CONTROL_PLANE_BODY_BYTES + 1
-                    );
-                    let _ = stream.write_all(resp.as_bytes());
-                }
-                _ => {
-                    // Truncated `/metrics` wire stream: declares 128 bytes, closes after 24 bytes
-                    let resp = "HTTP/1.1 200 OK\r\nContent-Length: 128\r\nConnection: close\r\n\r\ns3nomi_spool_used_bytes ";
-                    let _ = stream.write_all(resp.as_bytes());
-                }
-            }
-            let _ = stream.flush();
-        }
-    });
-    let cp_client = S3HttpClient::new(
-        format!("http://127.0.0.1:{cp_port}"),
-        "ak".into(),
-        "sk".into(),
-    );
+    let cp_srv = TestS3Server::from_responses([
+        MockHttpResponse::status(200)
+            .with_declared_content_length(MAX_CONTROL_PLANE_BODY_BYTES + 1),
+        MockHttpResponse::status(200)
+            .with_declared_content_length(MAX_CONTROL_PLANE_BODY_BYTES + 1),
+        // Truncated `/metrics` wire stream: declares 128 bytes, closes after 24 bytes
+        MockHttpResponse::status(200)
+            .with_declared_content_length(128)
+            .with_body(b"s3nomi_spool_used_bytes ".to_vec()),
+    ]);
+    let cp_client = S3HttpClient::new(cp_srv.endpoint(), "ak".into(), "sk".into());
     let over_lb = cp_client.list_buckets_with_quota().unwrap_err();
     assert_eq!(over_lb.code, S3nomiErrorCode::ObjectTooLargeForBuffer);
     let over_metrics = cp_client.fetch_metrics(None).unwrap_err();
     assert_eq!(over_metrics.code, S3nomiErrorCode::ObjectTooLargeForBuffer);
     let trunc_metrics = cp_client.fetch_metrics(None).unwrap_err();
     assert_eq!(trunc_metrics.code, S3nomiErrorCode::StreamInterrupted);
-    cp_srv.join().unwrap();
     assert_eq!(
-        cp_hits.load(Ordering::SeqCst),
+        cp_srv.request_count(),
         3,
         "MAX_CONTROL_PLANE_BODY_BYTES overflow and single-shot /metrics truncation must not retry"
     );

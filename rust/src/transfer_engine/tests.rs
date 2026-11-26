@@ -10,7 +10,7 @@ use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
 const TEST_KEY: [u8; 32] = [0x5Au8; 32];
@@ -40,231 +40,71 @@ fn configured_vault_and_catalog(
 
 #[cfg(not(target_arch = "wasm32"))]
 struct MiniTransferServer {
-    endpoint: String,
-    stop: Arc<AtomicBool>,
-    objects: Arc<Mutex<HashMap<String, Vec<u8>>>>,
-    deleted_keys: Arc<Mutex<Vec<String>>>,
-    aborted_uploads: Arc<Mutex<Vec<String>>>,
+    inner: crate::test_support::mock_s3::TestS3Server,
     truncate_range_after_first: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl MiniTransferServer {
     fn start(listed_keys: Vec<&'static str>) -> Self {
-        use std::io::{BufRead, BufReader, Read, Write};
-        use std::net::TcpListener;
+        use crate::test_support::mock_s3::{
+            HookAction, MockHttpResponse, MockS3Store, TestS3Server,
+        };
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        listener
-            .set_nonblocking(true)
-            .expect("set_nonblocking on test listener");
+        let mut store = MockS3Store {
+            permissive_unmaterialized_buckets: true,
+            sync_datamap_uri: "autonomi://mp_dm_1234567890".to_string(),
+            ..MockS3Store::default()
+        };
+        for key in listed_keys {
+            store.put_object("b1", key, vec![0u8; 10], "spooled");
+        }
 
-        type PartStore = HashMap<(String, i32), Vec<u8>>;
-        let stop = Arc::new(AtomicBool::new(false));
-        let objects: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
-        let parts: Arc<Mutex<PartStore>> = Arc::new(Mutex::new(HashMap::new()));
-        let deleted_keys: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-        let aborted_uploads: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let truncate_range = Arc::new(AtomicBool::new(false));
-
-        let stop_bg = Arc::clone(&stop);
-        let objects_bg = Arc::clone(&objects);
-        let deleted_bg = Arc::clone(&deleted_keys);
-        let aborted_bg = Arc::clone(&aborted_uploads);
         let trunc_bg = Arc::clone(&truncate_range);
-
-        let handle = std::thread::spawn(move || {
-            while !stop_bg.load(Ordering::Acquire) {
-                let Ok((mut stream, _)) = listener.accept() else {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                    continue;
-                };
-                let _ = stream.set_nonblocking(false);
-                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
-                let Ok(clone) = stream.try_clone() else {
-                    continue;
-                };
-                let mut reader = BufReader::new(clone);
-                let mut req_line = String::new();
-                if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
-                    continue;
-                }
-                let mut parts_iter = req_line.split_whitespace();
-                let method = parts_iter.next().unwrap_or("").to_string();
-                let target = parts_iter.next().unwrap_or("").to_string();
-
-                let mut content_len = 0usize;
-                let mut range_hdr: Option<String> = None;
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
-                        break;
-                    }
-                    if let Some((k, v)) = line.split_once(':') {
-                        if k.trim().eq_ignore_ascii_case("content-length") {
-                            content_len = v.trim().parse().unwrap_or(0);
-                        } else if k.trim().eq_ignore_ascii_case("range") {
-                            range_hdr = Some(v.trim().to_string());
-                        }
-                    }
-                }
-                let mut body = vec![0u8; content_len];
-                if content_len > 0 {
-                    let _ = reader.read_exact(&mut body);
-                }
-
-                let (path_only, query) = target
-                    .split_once('?')
-                    .map(|(p, q)| (p, Some(q)))
-                    .unwrap_or((target.as_str(), None));
-                let trimmed_path = path_only.trim_start_matches('/');
-                let (_bucket, obj_key) = trimmed_path.split_once('/').unwrap_or((trimmed_path, ""));
-
-                if method == "GET" && query.is_some_and(|q| q.contains("list-type=2")) {
-                    let mut xml = String::from(
-                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult><IsTruncated>false</IsTruncated>",
-                    );
-                    for k in &listed_keys {
-                        xml.push_str(&format!(
-                            "<Contents><Key>{k}</Key><Size>10</Size><ETag>\"e1\"</ETag></Contents>"
-                        ));
-                    }
-                    xml.push_str("</ListBucketResult>");
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        xml.len(),
-                        xml
-                    );
-                    let _ = stream.write_all(resp.as_bytes());
-                } else if method == "POST" && matches!(query, Some("uploads" | "uploads=")) {
-                    let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><InitiateMultipartUploadResult><UploadId>uid-test-1</UploadId></InitiateMultipartUploadResult>";
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        xml.len(),
-                        xml
-                    );
-                    let _ = stream.write_all(resp.as_bytes());
-                } else if method == "PUT"
-                    && query.is_some_and(|q| q.contains("partNumber=") && q.contains("uploadId="))
-                {
-                    let q = query.unwrap();
-                    let mut pn = 1i32;
-                    let mut uid = String::new();
-                    for kv in q.split('&') {
-                        if let Some(v) = kv.strip_prefix("partNumber=") {
-                            pn = v.parse().unwrap_or(1);
-                        } else if let Some(v) = kv.strip_prefix("uploadId=") {
-                            uid = v.to_string();
-                        }
-                    }
-                    parts.lock().unwrap().insert((uid, pn), body);
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nETag: \"part-{pn}\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    );
-                    let _ = stream.write_all(resp.as_bytes());
-                } else if method == "POST" && query.is_some_and(|q| q.starts_with("uploadId=")) {
-                    let uid = query
-                        .unwrap()
-                        .strip_prefix("uploadId=")
-                        .unwrap_or("")
-                        .to_string();
-                    let mut assembled = Vec::new();
-                    let mut pmap = parts.lock().unwrap();
-                    let mut idx = 1i32;
-                    while let Some(chunk) = pmap.remove(&(uid.clone(), idx)) {
-                        assembled.extend_from_slice(&chunk);
-                        idx += 1;
-                    }
-                    objects_bg
-                        .lock()
-                        .unwrap()
-                        .insert(obj_key.to_string(), assembled);
-                    let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><CompleteMultipartUploadResult><ETag>\"mp-etag\"</ETag></CompleteMultipartUploadResult>";
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nx-amz-meta-datamap: autonomi://mp_dm_1234567890\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        xml.len(),
-                        xml
-                    );
-                    let _ = stream.write_all(resp.as_bytes());
-                } else if method == "DELETE" && query.is_some_and(|q| q.starts_with("uploadId=")) {
-                    let uid = query
-                        .unwrap()
-                        .strip_prefix("uploadId=")
-                        .unwrap_or("")
-                        .to_string();
-                    aborted_bg.lock().unwrap().push(uid);
-                    let _ = stream
-                        .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                } else if method == "DELETE" {
-                    deleted_bg.lock().unwrap().push(obj_key.to_string());
-                    let _ = stream
-                        .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                } else if method == "PUT" {
-                    objects_bg.lock().unwrap().insert(obj_key.to_string(), body);
-                    let _ = stream.write_all(
-                        b"HTTP/1.1 200 OK\r\nETag: \"put-etag\"\r\nx-amz-meta-datamap: spooled\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                    );
-                } else if method == "GET" {
-                    let store = objects_bg.lock().unwrap();
-                    if let Some(data) = store.get(obj_key) {
-                        if let Some(r) =
-                            range_hdr.and_then(|s| s.strip_prefix("bytes=").map(str::to_string))
-                        {
-                            let (s_str, e_str) = r.split_once('-').unwrap_or(("0", "0"));
-                            let start: usize = s_str.parse().unwrap_or(0);
-                            let end_incl: usize = e_str
-                                .parse::<usize>()
-                                .unwrap_or(data.len().saturating_sub(1))
-                                .min(data.len().saturating_sub(1));
-                            let mut slice = data[start..=end_incl].to_vec();
-                            if start > 0 && trunc_bg.load(Ordering::Acquire) {
+        let inner = TestS3Server::start_with_store_and_hook(
+            store,
+            Some(Arc::new(move |req, store| {
+                if trunc_bg.load(Ordering::Acquire) && req.method == "GET" {
+                    if let Some(spec) = req.header("range").and_then(|r| r.strip_prefix("bytes=")) {
+                        let (s_str, e_str) = spec.split_once('-').unwrap_or(("0", "0"));
+                        let start = s_str.parse::<usize>().unwrap_or(0);
+                        if start > 0 {
+                            let trimmed = req.path.trim_start_matches('/');
+                            let (bucket, obj_key) =
+                                trimmed.split_once('/').unwrap_or((trimmed, ""));
+                            if let Some(obj) = store.get_object(bucket, obj_key) {
+                                let end_incl = e_str
+                                    .parse::<usize>()
+                                    .unwrap_or(obj.bytes.len().saturating_sub(1))
+                                    .min(obj.bytes.len().saturating_sub(1));
+                                let mut slice = obj.bytes[start..=end_incl].to_vec();
                                 slice.truncate(slice.len() / 2);
+                                return HookAction::Respond(
+                                    MockHttpResponse::status(206)
+                                        .with_header("ETag", format!("\"{}\"", obj.etag))
+                                        .with_header(
+                                            "Content-Range",
+                                            format!("bytes {start}-{end_incl}/{}", obj.bytes.len()),
+                                        )
+                                        .with_body(slice),
+                                );
                             }
-                            let hdr = format!(
-                                "HTTP/1.1 206 Partial Content\r\nETag: \"obj-etag\"\r\nContent-Range: bytes {start}-{end_incl}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                                data.len(),
-                                slice.len()
-                            );
-                            let _ = stream.write_all(hdr.as_bytes());
-                            let _ = stream.write_all(&slice);
-                        } else {
-                            let hdr = format!(
-                                "HTTP/1.1 200 OK\r\nETag: \"obj-etag\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                                data.len()
-                            );
-                            let _ = stream.write_all(hdr.as_bytes());
-                            let _ = stream.write_all(data);
                         }
-                    } else {
-                        let _ = stream.write_all(
-                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                        );
                     }
                 }
-            }
-        });
+                HookAction::Delegate
+            })),
+        );
 
         Self {
-            endpoint: format!("http://127.0.0.1:{port}"),
-            stop,
-            objects,
-            deleted_keys,
-            aborted_uploads,
+            inner,
             truncate_range_after_first: truncate_range,
-            handle: Some(handle),
         }
     }
-}
 
-#[cfg(not(target_arch = "wasm32"))]
-impl Drop for MiniTransferServer {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
+    fn endpoint(&self) -> String {
+        self.inner.endpoint()
     }
 }
 
@@ -509,21 +349,12 @@ fn test_single_transfer_validates_target_before_kdf_rewinds_grown_file_and_commi
 
     let srv = MiniTransferServer::start(vec![]);
     let http_client = S3HttpClient::new(
-        srv.endpoint.clone(),
+        srv.endpoint(),
         "AKIA_TEST".to_string(),
         "SK_TEST".to_string(),
     );
 
-    let sandbox = std::env::temp_dir().join(format!(
-        "s3nomi_te_single_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-    ));
-    let _ = std::fs::remove_dir_all(&sandbox);
-    std::fs::create_dir_all(&sandbox).unwrap();
+    let sandbox = crate::test_support::TempTestDir::new("te_single");
 
     // 1. `execute_download_to_path` MUST reject existing files (`overwrite == false`) BEFORE
     //    invoking `derive_key` (avoiding 64 MiB Argon2id DoS and preserving error precedence).
@@ -587,10 +418,8 @@ fn test_single_transfer_validates_target_before_kdf_rewinds_grown_file_and_commi
     let plaintext = b"verified-downloads-payload-v3".to_vec();
     let sealed = seal_raw_object_bytes(zeroize::Zeroizing::new(plaintext.clone()), TEST_KEY)
         .expect("seal_raw_object_bytes");
-    srv.objects
-        .lock()
-        .unwrap()
-        .insert("nested/report.txt".to_string(), sealed.to_vec());
+    srv.inner
+        .put_object("b1", "nested/report.txt", sealed.to_vec(), "spooled");
 
     let dl_dir = sandbox.join("downloads");
     std::fs::create_dir_all(&dl_dir).unwrap();
@@ -618,8 +447,6 @@ fn test_single_transfer_validates_target_before_kdf_rewinds_grown_file_and_commi
         std::fs::read(dl_dir.join("report.txt")).unwrap(),
         b"original"
     );
-
-    let _ = std::fs::remove_dir_all(&sandbox);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -631,7 +458,7 @@ fn test_streaming_upload_download_roundtrip_abort_and_folder_ops_canary_preserva
         ".s3nomi-vault-canary.v3",
     ]);
     let http_client = S3HttpClient::new(
-        srv.endpoint.clone(),
+        srv.endpoint(),
         "AKIA_TEST".to_string(),
         "SK_TEST".to_string(),
     );
@@ -700,10 +527,7 @@ fn test_streaming_upload_download_roundtrip_abort_and_folder_ops_canary_preserva
     )
     .unwrap();
     aborted_up.abort().unwrap();
-    assert_eq!(
-        srv.aborted_uploads.lock().unwrap().as_slice(),
-        &["uid-test-1".to_string()]
-    );
+    assert_eq!(srv.inner.aborted_upload_ids(), vec!["mpu-2".to_string()]);
 
     // 2. `folder_ops`: `collect_folder_keys_for_remote_delete` merges local + remote prefix keys,
     //    and `delete_remote_objects_batch` preserves `.s3nomi-vault-canary.v3`.
@@ -733,9 +557,16 @@ fn test_streaming_upload_download_roundtrip_abort_and_folder_ops_canary_preserva
         ],
     )
     .unwrap();
+    let deleted_paths: Vec<String> = srv
+        .inner
+        .recorded_requests()
+        .into_iter()
+        .filter(|r| r.method == "DELETE" && r.query.is_empty())
+        .map(|r| r.path)
+        .collect();
     assert_eq!(
-        srv.deleted_keys.lock().unwrap().as_slice(),
-        &["docs/a.txt".to_string()],
+        deleted_paths,
+        vec!["/b1/docs/a.txt".to_string()],
         "delete_remote_objects_batch must never delete .s3nomi-vault-canary.v3"
     );
 }

@@ -8,4 +8,6 @@ pub mod local_daemon;
 pub mod s3_client;
 pub mod s3_utils;
 pub mod session_core;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod transfer_engine;

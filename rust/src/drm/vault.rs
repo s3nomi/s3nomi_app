@@ -226,6 +226,8 @@ mod tests {
                         || f.path.ends_with("_tests.rs")
                         || f.path.starts_with("tests/")
                         || f.path.starts_with("benches/")
+                        || f.path.starts_with("src/test_support/")
+                        || f.path.contains("/tests/")
                 }),
                 "Standalone fallback vault must exclude test and benchmark files so test edits do not retrigger build.rs"
             );

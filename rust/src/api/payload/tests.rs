@@ -4,6 +4,15 @@ use chacha20poly1305::aead::Aead;
 use chacha20poly1305::aead::Payload;
 use s3nomi_inspection::detect_unencrypted_format_slice;
 
+/// Cached genuine 64 MiB Argon2id-derived master key for non-KDF AEAD/inspection tests (`30.13`).
+/// Dedicated KDF parameter, salt-isolation, and passphrase tests still invoke real Argon2id directly.
+static SAMPLE_PAYLOAD_TEST_KEY: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(|| {
+    S3nomiPayload::derive_key_from_passphrase("SamplePayloadTestKey!2026", "tenant-payload-sample")
+        .expect("derive sample payload test key")
+});
+
+const WRONG_PAYLOAD_TEST_KEY: [u8; 32] = [0xA7u8; 32];
+
 #[test]
 fn test_plaintext_entropy_rejection() {
     // Uniform plaintext has 0.0 entropy - S3nomi will reject this
@@ -404,8 +413,8 @@ fn test_from_file_and_get_data_branches() {
 
     // 4. Nonexistent file or directory path
     assert!(S3nomiPayload::from_file("/tmp/nonexistent_file_s3nomi_test_xyz123.bin").is_err());
-    let temp_dir = std::env::temp_dir();
-    let dir_err = S3nomiPayload::from_file(&temp_dir.to_string_lossy());
+    let temp_dir = crate::test_support::TempTestDir::new("payload_from_file");
+    let dir_err = S3nomiPayload::from_file(&temp_dir.path_str());
     assert!(dir_err.is_err());
     assert!(dir_err.unwrap_err().contains("not a regular file"));
 
@@ -424,7 +433,6 @@ fn test_from_file_and_get_data_branches() {
     #[cfg(unix)]
     {
         let link_file = temp_dir.join("s3nomi_zero_copy_symlink_file.txt");
-        let _ = std::fs::remove_file(&link_file);
         std::os::unix::fs::symlink(&test_file, &link_file).expect("create file symlink");
         let link_err = S3nomiPayload::from_file(&link_file.to_string_lossy())
             .expect_err("symlinked file must be rejected");
@@ -432,15 +440,12 @@ fn test_from_file_and_get_data_branches() {
             link_err.contains("refusing to follow symlink"),
             "Unexpected symlink error: {link_err}"
         );
-        let _ = std::fs::remove_file(&link_file);
 
         let real_dir = temp_dir.join("s3nomi_real_dir_for_symlink_test");
-        let _ = std::fs::remove_dir_all(&real_dir);
         std::fs::create_dir_all(&real_dir).expect("create real_dir");
         let nested_file = real_dir.join("nested.bin");
         std::fs::write(&nested_file, content).expect("write nested_file");
         let link_dir = temp_dir.join("s3nomi_symlink_dir_test");
-        let _ = std::fs::remove_file(&link_dir);
         std::os::unix::fs::symlink(&real_dir, &link_dir).expect("create dir symlink");
         let via_dir_link = link_dir.join("nested.bin");
         let dir_link_err = S3nomiPayload::from_file(&via_dir_link.to_string_lossy())
@@ -449,17 +454,12 @@ fn test_from_file_and_get_data_branches() {
             dir_link_err.contains("refusing to follow symlink"),
             "Unexpected dir symlink error: {dir_link_err}"
         );
-        let _ = std::fs::remove_file(&link_dir);
-        let _ = std::fs::remove_dir_all(&real_dir);
     }
-
-    let _ = std::fs::remove_file(&test_file);
 }
 
 #[test]
 fn test_small_encrypted_envelopes_vs_unencrypted_ascii_plaintexts() {
-    let pass = "VaultPassphrase!2026";
-    let master_key = S3nomiPayload::derive_key_from_passphrase(pass, "tenant-small").unwrap();
+    let master_key = *SAMPLE_PAYLOAD_TEST_KEY;
 
     // 1. 1..=35 byte plaintexts encrypted via encrypt_envelope_with_key / encrypt_envelope
     //    (49..=83 bytes with 32-byte v3 header + 16-byte tag) must compute
@@ -583,8 +583,7 @@ fn test_magic_headers_size_scaled_thresholds_and_skip_header_boundary() {
 
     // 3. Unencrypted magic headers followed by high-entropy bytes must be rejected until encrypted
     let high_entropy_tail: Vec<u8> = (0..1024usize).map(|i| (i & 0xFF) as u8).collect();
-    let magic_key =
-        S3nomiPayload::derive_key_from_passphrase("MagicEncryptPass!2026", "tenant-magic").unwrap();
+    let magic_key = *SAMPLE_PAYLOAD_TEST_KEY;
     let magic_prefixes: &[&[u8]] = &[
         b"%PDF-1.7\n",
         b"\xEF\xBB\xBF\n%PDF-1.7\n",
@@ -624,8 +623,7 @@ fn test_magic_headers_size_scaled_thresholds_and_skip_header_boundary() {
 
 #[test]
 fn test_encrypt_and_decrypt_envelope_with_prederived_key() {
-    let key = S3nomiPayload::derive_key_from_passphrase("WorkerIsolateVaultKey!2026", "tenant-w")
-        .unwrap();
+    let key = *SAMPLE_PAYLOAD_TEST_KEY;
     let plaintext =
         b"Secret file uploaded by worker isolate using pre-derived 32-byte key".to_vec();
     let mut payload = S3nomiPayload::new(plaintext.clone());
@@ -644,8 +642,7 @@ fn test_encrypt_and_decrypt_envelope_with_prederived_key() {
     assert_eq!(payload.data, encrypted_snapshot);
 
     // Wrong key fails authentication and preserves 32-byte v3 header + ciphertext
-    let wrong_key =
-        S3nomiPayload::derive_key_from_passphrase("WrongVaultKey!2026", "tenant-w").unwrap();
+    let wrong_key = WRONG_PAYLOAD_TEST_KEY;
     assert!(payload.decrypt_envelope_with_key(wrong_key).is_err());
     assert_eq!(payload.data, encrypted_snapshot);
 
@@ -664,8 +661,7 @@ fn test_encrypt_and_decrypt_envelope_with_prederived_key() {
 
 #[test]
 fn test_single_allocation_in_place_envelope_and_zero_copy_bytes_pipeline() {
-    let key =
-        S3nomiPayload::derive_key_from_passphrase("ZeroCopyPipelineKey!2026", "tenant-zc").unwrap();
+    let key = *SAMPLE_PAYLOAD_TEST_KEY;
     let plaintext: Vec<u8> = (0..8192usize)
         .map(|i| ((i.wrapping_mul(37).wrapping_add(13)) & 0xFF) as u8)
         .collect();
@@ -673,8 +669,8 @@ fn test_single_allocation_in_place_envelope_and_zero_copy_bytes_pipeline() {
     // 1. S3nomiPayload::from_file pre-allocates file_len + ENVELOPE_OVERHEAD_LEN (44) bytes.
     //    In-place envelope encryption + into_envelope_bytes_with_key preserves the exact
     //    heap buffer pointer from disk read all the way into `bytes::Bytes`.
-    let temp_file =
-        std::env::temp_dir().join(format!("s3nomi_zero_copy_alloc_{}.bin", std::process::id()));
+    let temp_dir = crate::test_support::TempTestDir::new("zero_copy_alloc");
+    let temp_file = temp_dir.join("zero_copy_alloc.bin");
     std::fs::write(&temp_file, &plaintext).expect("write temp file");
 
     let file_payload =
@@ -715,7 +711,6 @@ fn test_single_allocation_in_place_envelope_and_zero_copy_bytes_pipeline() {
         .into_envelope_bytes_with_key(key)
         .expect("into_envelope_bytes_with_key on already-encrypted payload");
     assert_eq!(bytes_out2.as_ptr(), ptr2);
-    let _ = std::fs::remove_file(&temp_file);
 
     // 3. `seal_v3_slice` and `to_envelope_bytes_with_key` allocate a single
     //    pre-sized Vec<u8> of exact capacity `plaintext.len() + 48` without cloning S3nomiPayload.
@@ -739,8 +734,7 @@ fn test_single_allocation_in_place_envelope_and_zero_copy_bytes_pipeline() {
     let mut verify_borrowed = S3nomiPayload::new(borrowed_bytes.to_vec());
     let decrypt_ptr = verify_borrowed.get_data().as_ptr();
     // Wrong key fails authentication in-place without reallocating or mutating the buffer
-    let wrong_key =
-        S3nomiPayload::derive_key_from_passphrase("WrongKey!2026", "tenant-zc").unwrap();
+    let wrong_key = WRONG_PAYLOAD_TEST_KEY;
     assert!(verify_borrowed
         .decrypt_envelope_with_key(wrong_key)
         .is_err());
@@ -1300,15 +1294,7 @@ fn test_open_verified_regular_file_darwin_ssv_root_symlinks_and_deep_symlink_rej
     use std::io::Read;
     use std::os::unix::fs::symlink;
 
-    let sandbox = std::env::temp_dir().join(format!(
-        "s3nomi_29_65_darwin_ssv_read_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    let _ = std::fs::remove_dir_all(&sandbox);
+    let sandbox = crate::test_support::TempTestDir::new("darwin_ssv_read");
     std::fs::create_dir_all(sandbox.join(
         "private/var/mobile/Containers/Data/Application/UUID-1/tmp/flutter_file_picker/pick-1",
     ))
@@ -1333,7 +1319,7 @@ fn test_open_verified_regular_file_darwin_ssv_root_symlinks_and_deep_symlink_rej
         crate::fs_security::open_verified_regular_file_read_with_darwin_root(
             &ios_ssv_path.to_string_lossy(),
             MAX_PAYLOAD_BUFFER_BYTES as u64,
-            Some(&sandbox),
+            Some(sandbox.path()),
         )
         .expect("verified Darwin SSV /var -> private/var root symlink must be accepted");
     assert_eq!(ios_len, ios_bytes.len() as u64);
@@ -1348,7 +1334,7 @@ fn test_open_verified_regular_file_darwin_ssv_root_symlinks_and_deep_symlink_rej
     let (_, mac_len) = crate::fs_security::open_verified_regular_file_read_with_darwin_root(
         &mac_ssv_path.to_string_lossy(),
         MAX_PAYLOAD_BUFFER_BYTES as u64,
-        Some(&sandbox),
+        Some(sandbox.path()),
     )
     .expect("verified Darwin SSV /tmp -> private/tmp root symlink must be accepted");
     assert_eq!(mac_len, b"macOS promised drop".len() as u64);
@@ -1368,7 +1354,7 @@ fn test_open_verified_regular_file_darwin_ssv_root_symlinks_and_deep_symlink_rej
             .join("var/mobile/linked_escape_dir/passwd.txt")
             .to_string_lossy(),
         MAX_PAYLOAD_BUFFER_BYTES as u64,
-        Some(&sandbox),
+        Some(sandbox.path()),
     )
     .expect_err("deeper directory symlink under /var must be rejected");
     assert!(deep_dir_err.contains("symlink"), "got: {deep_dir_err}");
@@ -1376,7 +1362,7 @@ fn test_open_verified_regular_file_darwin_ssv_root_symlinks_and_deep_symlink_rej
     let leaf_link_err = crate::fs_security::open_verified_regular_file_read_with_darwin_root(
         &sandbox.join("var/mobile/linked_file.txt").to_string_lossy(),
         MAX_PAYLOAD_BUFFER_BYTES as u64,
-        Some(&sandbox),
+        Some(sandbox.path()),
     )
     .expect_err("leaf file symlink under /var must be rejected");
     assert!(leaf_link_err.contains("symlink"), "got: {leaf_link_err}");
@@ -1386,15 +1372,13 @@ fn test_open_verified_regular_file_darwin_ssv_root_symlinks_and_deep_symlink_rej
     let tampered_root_err = crate::fs_security::open_verified_regular_file_read_with_darwin_root(
         &sandbox.join("etc/passwd.txt").to_string_lossy(),
         MAX_PAYLOAD_BUFFER_BYTES as u64,
-        Some(&sandbox),
+        Some(sandbox.path()),
     )
     .expect_err("tampered top-level symlink not pointing to private/<seg> must be rejected");
     assert!(
         tampered_root_err.contains("symlink"),
         "got: {tampered_root_err}"
     );
-
-    let _ = std::fs::remove_dir_all(&sandbox);
 }
 
 #[test]
