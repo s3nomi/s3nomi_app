@@ -1,6 +1,7 @@
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:cupertino_ui/cupertino_ui.dart' as cupertino;
 import 'package:material_ui/material_ui.dart';
+
 import '../../l10n/l10n.dart';
 import '../../constants/widget_keys.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
@@ -45,7 +46,10 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
         : Theme.of(context).colorScheme.primary;
     final segments = <MapEntry<String, String>>[];
     if (currentPrefix.isNotEmpty) {
-      final parts = currentPrefix.split('/').where((p) => p.isNotEmpty).toList();
+      final parts = currentPrefix
+          .split('/')
+          .where((p) => p.isNotEmpty)
+          .toList();
       String accumulated = '';
       for (final p in parts) {
         accumulated += '$p/';
@@ -63,19 +67,26 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
             ),
           )
         : (isFluent
-            ? BoxDecoration(
-                color: isDark ? const Color(0xFF2B2B2B) : const Color(0xFFF3F3F3),
-                borderRadius: BorderRadius.circular(4),
-                border: Border.all(
-                  color: isDark ? const Color(0x26FFFFFF) : const Color(0x1A000000),
-                  width: 1.0,
-                ),
-              )
-            : BoxDecoration(
-                color: Theme.of(context).colorScheme.surfaceContainerHighest.withAlpha(50),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
-              ));
+              ? BoxDecoration(
+                  color: isDark
+                      ? const Color(0xFF2B2B2B)
+                      : const Color(0xFFF3F3F3),
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(
+                    color: isDark
+                        ? const Color(0x26FFFFFF)
+                        : const Color(0x1A000000),
+                    width: 1.0,
+                  ),
+                )
+              : BoxDecoration(
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest
+                      .withAlpha(50),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: Theme.of(context).colorScheme.outlineVariant,
+                  ),
+                ));
 
     Widget upButton;
     if (isCupertino) {
@@ -113,22 +124,39 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
         onPressed: onNavigateUp,
       );
     }
-    upButton = Focus(
-      skipTraversal: true,
-      child: upButton,
-    );
+    upButton = Focus(skipTraversal: true, child: upButton);
 
     final rootIcon = isCupertino
-        ? Icon(cupertino.CupertinoIcons.archivebox, size: 18, color: activeCrumbColor)
+        ? Icon(
+            cupertino.CupertinoIcons.archivebox,
+            size: 18,
+            color: activeCrumbColor,
+          )
         : (isFluent
-            ? const Icon(fluent.FluentIcons.package, size: 16, color: Colors.blueAccent)
-            : const Icon(Icons.inventory_2_outlined, size: 18, color: Colors.blueAccent));
+              ? const Icon(
+                  fluent.FluentIcons.package,
+                  size: 16,
+                  color: Colors.blueAccent,
+                )
+              : const Icon(
+                  Icons.inventory_2_outlined,
+                  size: 18,
+                  color: Colors.blueAccent,
+                ));
 
     final chevronIcon = isCupertino
-        ? const Icon(cupertino.CupertinoIcons.chevron_right, size: 14, color: cupertino.CupertinoColors.systemGrey)
+        ? const Icon(
+            cupertino.CupertinoIcons.chevron_right,
+            size: 14,
+            color: cupertino.CupertinoColors.systemGrey,
+          )
         : (isFluent
-            ? const Icon(fluent.FluentIcons.chevron_right, size: 12, color: Colors.grey)
-            : const Icon(Icons.chevron_right, size: 16, color: Colors.grey));
+              ? const Icon(
+                  fluent.FluentIcons.chevron_right,
+                  size: 12,
+                  color: Colors.grey,
+                )
+              : const Icon(Icons.chevron_right, size: 16, color: Colors.grey));
 
     Widget newFolderButton;
     if (isCupertino) {
@@ -214,10 +242,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
         ),
       );
     }
-    newFolderButton = Focus(
-      skipTraversal: true,
-      child: newFolderButton,
-    );
+    newFolderButton = Focus(skipTraversal: true, child: newFolderButton);
 
     final seenSegmentNames = <String>{'root'};
 
@@ -246,28 +271,42 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
                       Semantics(
                         button: true,
                         selected: currentPrefix.isEmpty,
-                        label: selectedBucket.isNotEmpty ? selectedBucket : l10n.rootCrumbLabel,
+                        label: selectedBucket.isNotEmpty
+                            ? selectedBucket
+                            : l10n.rootCrumbLabel,
                         child: InkWell(
                           key: AppKeys.crumbRoot,
                           onTap: () => onNavigateToPrefix(''),
                           borderRadius: BorderRadius.circular(4),
                           child: ConstrainedBox(
-                            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                            constraints: const BoxConstraints(
+                              minWidth: 48,
+                              minHeight: 48,
+                            ),
                             child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 4,
+                              ),
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   rootIcon,
                                   const SizedBox(width: 4),
                                   Text(
-                                    selectedBucket.isNotEmpty ? selectedBucket : l10n.rootCrumbLabel,
+                                    selectedBucket.isNotEmpty
+                                        ? selectedBucket
+                                        : l10n.rootCrumbLabel,
                                     style: TextStyle(
                                       fontFamily: fontFamily,
-                                      fontWeight: currentPrefix.isEmpty ? FontWeight.bold : FontWeight.normal,
+                                      fontWeight: currentPrefix.isEmpty
+                                          ? FontWeight.bold
+                                          : FontWeight.normal,
                                       color: currentPrefix.isEmpty
                                           ? activeCrumbColor
-                                          : Theme.of(context).colorScheme.onSurface,
+                                          : Theme.of(context)
+                                                .colorScheme
+                                                .onSurface,
                                     ),
                                   ),
                                 ],
@@ -283,22 +322,36 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
                           selected: seg.value == currentPrefix,
                           label: seg.key,
                           child: InkWell(
-                            key: AppKeys.breadcrumbSegment(seenSegmentNames.add(seg.key) ? seg.key : seg.value),
+                            key: AppKeys.breadcrumbSegment(
+                              seenSegmentNames.add(seg.key)
+                                  ? seg.key
+                                  : seg.value,
+                            ),
                             onTap: () => onNavigateToPrefix(seg.value),
                             borderRadius: BorderRadius.circular(4),
                             child: ConstrainedBox(
-                              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                              constraints: const BoxConstraints(
+                                minWidth: 48,
+                                minHeight: 48,
+                              ),
                               child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 4,
+                                ),
                                 child: Center(
                                   child: Text(
                                     seg.key,
                                     style: TextStyle(
                                       fontFamily: fontFamily,
-                                      fontWeight: seg.value == currentPrefix ? FontWeight.bold : FontWeight.normal,
+                                      fontWeight: seg.value == currentPrefix
+                                          ? FontWeight.bold
+                                          : FontWeight.normal,
                                       color: seg.value == currentPrefix
                                           ? activeCrumbColor
-                                          : Theme.of(context).colorScheme.onSurface,
+                                          : Theme.of(context)
+                                                .colorScheme
+                                                .onSurface,
                                     ),
                                   ),
                                 ),

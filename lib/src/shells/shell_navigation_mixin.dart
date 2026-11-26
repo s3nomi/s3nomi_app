@@ -12,6 +12,7 @@ import '../utils/s3nomi_error_formatter.dart';
 import '../views/bucket_explorer_view.dart';
 import '../views/connection_view.dart';
 import '../views/durability_inspector_view.dart';
+import '../views/explorer/explorer_dialogs.dart';
 import '../views/secure_code_view.dart';
 import '../widgets/adaptive/adaptive_text_input_dialog.dart';
 

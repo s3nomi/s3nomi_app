@@ -11,6 +11,7 @@ import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/utils/s3nomi_ffi_validators.dart';
 import 'package:s3nomi_app/src/utils/theme_colors.dart';
+import 'package:s3nomi_app/src/models/folder_transfer_models.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/durability_inspector_view.dart';
 

@@ -1,0 +1,553 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../../rust/api/client.dart';
+import '../../utils/s3nomi_error_formatter.dart';
+import '../../utils/s3nomi_ffi_validators.dart';
+
+typedef ExplorerListingPruneCallback = void Function(
+  List<String> subfolders,
+  List<ObjectMetadata> files,
+);
+
+typedef ExplorerSyncErrorFormatter = String Function(Object error);
+
+typedef ExplorerSyncErrorCallback = void Function(
+  String formattedError, {
+  required bool changed,
+  required bool showSnackBar,
+});
+
+/// Owns the bucket/prefix catalog, Fast Mode toggle state, paginated gateway
+/// synchronization, and periodic Autonomi datamap polling for Storage Explorer.
+///
+/// Consolidates the session/bucket switch and widget-disposal teardown paths
+/// into [resetForSessionOrBucketChange] and [dispose].
+class ExplorerCatalogController extends ChangeNotifier {
+  S3NomiSession _session;
+  String? _explicitSelectedBucket;
+  final ExplorerListingPruneCallback? _onListingUpdated;
+  final VoidCallback? _onBucketsChanged;
+
+  List<String> _buckets = const <String>[];
+  String _selectedBucket = '';
+  String _currentPrefix = '';
+  List<String> _subfolders = const <String>[];
+  List<ObjectMetadata> _files = const <ObjectMetadata>[];
+  bool _fastMode = true;
+
+  Timer? _datamapPollingTimer;
+  int _bucketSwitchGeneration = 0;
+  int _syncGeneration = 0;
+  bool _syncInProgress = false;
+  bool _hasCompletedInitialSync = false;
+  String? _gatewaySyncError;
+  bool _isDisposed = false;
+
+  ExplorerCatalogController({
+    required this._session,
+    String? explicitSelectedBucket,
+    this._onListingUpdated,
+    this._onBucketsChanged,
+  }) : _explicitSelectedBucket = explicitSelectedBucket {
+    if (!_session.isDisposed) {
+      if (explicitSelectedBucket != null &&
+          explicitSelectedBucket.isNotEmpty &&
+          _session.currentBucket() != explicitSelectedBucket) {
+        _session.selectBucket(name: explicitSelectedBucket);
+      }
+      _fastMode = _session.isFastMode();
+      refreshLocalStateFromRust(notify: false);
+    }
+  }
+
+  S3NomiSession get session => _session;
+  String? get explicitSelectedBucket => _explicitSelectedBucket;
+  List<String> get buckets => _buckets;
+  String get selectedBucket => _selectedBucket;
+  String get currentPrefix => _currentPrefix;
+  List<String> get subfolders => _subfolders;
+  List<ObjectMetadata> get files => _files;
+  bool get fastMode => _fastMode;
+  int get bucketSwitchGeneration => _bucketSwitchGeneration;
+  int get syncGeneration => _syncGeneration;
+  bool get syncInProgress => _syncInProgress;
+  bool get hasCompletedInitialSync => _hasCompletedInitialSync;
+  String? get gatewaySyncError => _gatewaySyncError;
+  bool get isDisposed => _isDisposed;
+
+  /// Pure helper checking whether [folderKey] (`"a/b/"`) is an immediate child
+  /// folder under [prefix] (`"a/"` or `""`).
+  static bool isDirectChildFolder(String folderKey, String prefix) {
+    final cleanKey = s3NormalizeFolderPrefix(folderKey);
+    final cleanPrefix = s3NormalizeFolderPrefix(prefix);
+    if (cleanKey.isEmpty || cleanKey == cleanPrefix) return false;
+    if (!cleanKey.startsWith(cleanPrefix)) return false;
+    final rel = cleanKey.substring(cleanPrefix.length);
+    final firstSlash = rel.indexOf('/');
+    return firstSlash != -1 && firstSlash == rel.length - 1;
+  }
+
+  /// Pure helper checking whether [fileKey] (`"a/file.txt"`) is an immediate
+  /// child file under [prefix] (`"a/"` or `""`).
+  static bool isDirectChildFile(String fileKey, String prefix) {
+    final cleanFileKey = fileKey.replaceFirst(RegExp(r'^/+'), '');
+    if (cleanFileKey.isEmpty || cleanFileKey.endsWith('/')) return false;
+    final cleanPrefix = s3NormalizeFolderPrefix(prefix);
+    if (!cleanFileKey.startsWith(cleanPrefix)) return false;
+    final rel = cleanFileKey.substring(cleanPrefix.length);
+    return rel.isNotEmpty && !rel.contains('/');
+  }
+
+  /// Pure helper computing the parent S3 folder prefix (`"a/b/"` -> `"a/"`,
+  /// `"a/"` -> `""`).
+  static String parentPrefixOf(String prefix) {
+    if (prefix.isEmpty) return '';
+    final stripped = prefix.endsWith('/')
+        ? prefix.substring(0, prefix.length - 1)
+        : prefix;
+    final lastSlash = stripped.lastIndexOf('/');
+    return lastSlash >= 0 ? stripped.substring(0, lastSlash + 1) : '';
+  }
+
+  /// Whether [bucket] and [generation] still match the active session/bucket.
+  bool isSameBucketGeneration(String bucket, int generation) =>
+      !_isDisposed &&
+      _bucketSwitchGeneration == generation &&
+      !_session.isDisposed &&
+      _session.currentBucket() == bucket;
+
+  /// Starts periodic background polling for pending Autonomi datamaps.
+  void startDatamapPolling({
+    Duration interval = const Duration(minutes: 1),
+    required bool Function() isViewActive,
+    ValueChanged<int>? onDatamapsConfirmed,
+  }) {
+    _datamapPollingTimer?.cancel();
+    if (_isDisposed) return;
+    _datamapPollingTimer = Timer.periodic(interval, (_) {
+      if (!_isDisposed && isViewActive()) {
+        unawaited(
+          pollDatamapsFromGateway(onDatamapsConfirmed: onDatamapsConfirmed),
+        );
+      }
+    });
+  }
+
+  /// Polls `/_s3nomi/manifest/{bucket}` (or `HEAD` fallbacks) for pending
+  /// Autonomi datamaps on the current bucket.
+  Future<int> pollDatamapsFromGateway({
+    ValueChanged<int>? onDatamapsConfirmed,
+  }) async {
+    if (_isDisposed || _session.isDisposed) return 0;
+    try {
+      final capturedSession = _session;
+      final generation = _syncGeneration;
+      final initialBucket = capturedSession.currentBucket();
+      final pending = await capturedSession.fetchPendingDatamaps(
+        bucket: initialBucket,
+      );
+      if (_isDisposed ||
+          !identical(capturedSession, _session) ||
+          capturedSession.isDisposed ||
+          generation != _syncGeneration ||
+          capturedSession.currentBucket() != initialBucket) {
+        return 0;
+      }
+      final updated = (capturedSession.applyDatamapUpdates(
+        updates: pending,
+        bucket: initialBucket,
+      )).toInt();
+      if (updated > 0 && !_isDisposed) {
+        refreshLocalStateFromRust();
+        onDatamapsConfirmed?.call(updated);
+      }
+      return updated;
+    } catch (e) {
+      debugPrint('Datamap polling error: $e');
+      return 0;
+    }
+  }
+
+  /// Updates [_explicitSelectedBucket] and synchronizes `fastMode` when parent
+  /// widget properties rebuild without switching session or bucket.
+  void syncWidgetConfiguration({String? explicitSelectedBucket}) {
+    if (_isDisposed) return;
+    _explicitSelectedBucket = explicitSelectedBucket;
+    if (!_session.isDisposed) {
+      final latestFastMode = _session.isFastMode();
+      if (_fastMode != latestFastMode) {
+        _fastMode = latestFastMode;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// Updates Fast Mode in both controller state and the underlying Rust session.
+  void setFastMode(bool enabled) {
+    if (_isDisposed) return;
+    _fastMode = enabled;
+    if (!_session.isDisposed) {
+      _session.setFastMode(enabled: enabled);
+    }
+    notifyListeners();
+  }
+
+  /// Dismisses any active gateway sync error banner.
+  void dismissGatewaySyncError() {
+    if (_isDisposed || _gatewaySyncError == null) return;
+    _gatewaySyncError = null;
+    notifyListeners();
+  }
+
+  /// Updates [currentPrefix] and immediately reloads cached folders/files from Rust.
+  void navigateToPrefix(String prefix) {
+    if (_isDisposed) return;
+    _currentPrefix = prefix;
+    refreshLocalStateFromRust();
+  }
+
+  /// Navigates one level up to the parent prefix and returns the new prefix
+  /// (or `null` when already at bucket root).
+  String? navigateUp() {
+    if (_isDisposed || _currentPrefix.isEmpty) return null;
+    final parent = parentPrefixOf(_currentPrefix);
+    _currentPrefix = parent;
+    refreshLocalStateFromRust();
+    return parent;
+  }
+
+  /// Mutates [currentPrefix] directly (e.g. when deleting an ancestor prefix
+  /// right before calling [loadStateFromRust]).
+  void setCurrentPrefixRaw(String prefix) {
+    if (_isDisposed) return;
+    if (_currentPrefix != prefix) {
+      _currentPrefix = prefix;
+      notifyListeners();
+    }
+  }
+
+  /// Synchronously refreshes [buckets], [selectedBucket], [subfolders], and
+  /// [files] from the in-memory Rust session catalog.
+  void refreshFromSession({bool notify = true}) {
+    _refreshFromSessionComparing(prevBuckets: _buckets, notify: notify);
+  }
+
+  void _refreshFromSessionComparing({
+    required List<String> prevBuckets,
+    required bool notify,
+  }) {
+    if (_isDisposed || _session.isDisposed) return;
+    final buckets = List<String>.unmodifiable(_session.listBuckets());
+    final selected = _explicitSelectedBucket ?? _session.currentBucket();
+    final listing = _session.listFoldersAndFiles(prefix: _currentPrefix);
+
+    _buckets = buckets;
+    _selectedBucket = selected.isNotEmpty
+        ? selected
+        : (_buckets.isNotEmpty ? _buckets.first : '');
+    _subfolders = List<String>.unmodifiable(listing.subfolders);
+    _files = List<ObjectMetadata>.unmodifiable(listing.files);
+    _onListingUpdated?.call(_subfolders, _files);
+
+    if (notify && !_isDisposed) {
+      notifyListeners();
+    }
+    if (!listEquals(prevBuckets, _buckets)) {
+      _onBucketsChanged?.call();
+    }
+  }
+
+  /// Safe wrapper around [refreshFromSession] catching unexpected FFI errors.
+  void refreshLocalStateFromRust({bool notify = true}) {
+    try {
+      refreshFromSession(notify: notify);
+    } catch (e) {
+      debugPrint('Error loading local state from Rust: $e');
+    }
+  }
+
+  /// Loads cached catalog state and optionally runs a full paginated gateway
+  /// sync (`fetchGatewayMetadata` -> `verifyBucketVault` -> `streamGatewayObjects`
+  /// -> `fetchPendingDatamaps`).
+  Future<void> loadStateFromRust({
+    bool syncGateway = true,
+    bool showSyncErrorSnackBar = false,
+    ExplorerSyncErrorFormatter? formatSyncError,
+    ExplorerSyncErrorCallback? onSyncError,
+  }) async {
+    if (_isDisposed || _session.isDisposed) return;
+    try {
+      refreshFromSession();
+      if (!syncGateway) return;
+
+      final capturedSession = _session;
+      final probeSource = capturedSession.objectStreamSource();
+      final bool isGatewayConfigured;
+      try {
+        isGatewayConfigured = probeSource.isConfigured();
+      } finally {
+        probeSource.dispose();
+      }
+      if (!isGatewayConfigured) {
+        return;
+      }
+
+      final generation = ++_syncGeneration;
+      if (!capturedSession.isDisposed) {
+        capturedSession.finishObjectSync(complete: false);
+      }
+      _syncInProgress = true;
+      try {
+        final meta = await capturedSession.fetchGatewayMetadata();
+        if (_isDisposed ||
+            !identical(capturedSession, _session) ||
+            capturedSession.isDisposed ||
+            generation != _syncGeneration) {
+          return;
+        }
+        capturedSession.applyGatewaySnapshot(snapshot: meta);
+        final syncBucket = capturedSession.currentBucket();
+        if (syncBucket.trim().isNotEmpty &&
+            capturedSession.isVaultCanaryEnforcementActive()) {
+          await capturedSession.verifyBucketVault(
+            bucket: syncBucket,
+            createCanaryIfEmpty: false,
+          );
+          if (_isDisposed ||
+              !identical(capturedSession, _session) ||
+              capturedSession.isDisposed ||
+              generation != _syncGeneration ||
+              capturedSession.currentBucket() != syncBucket) {
+            return;
+          }
+        }
+        capturedSession.beginObjectSync();
+        var complete = false;
+        final streamSource = capturedSession.objectStreamSource();
+        try {
+          await for (final page in streamGatewayObjects(source: streamSource)) {
+            if (_isDisposed ||
+                !identical(capturedSession, _session) ||
+                capturedSession.isDisposed ||
+                generation != _syncGeneration ||
+                capturedSession.currentBucket() != syncBucket) {
+              break;
+            }
+            capturedSession.applyObjectPage(page: page);
+            if (!_isDisposed && identical(capturedSession, _session)) {
+              refreshFromSession();
+            }
+          }
+          complete =
+              !_isDisposed &&
+              identical(capturedSession, _session) &&
+              !capturedSession.isDisposed &&
+              generation == _syncGeneration &&
+              capturedSession.currentBucket() == syncBucket;
+        } finally {
+          streamSource.dispose();
+          if (generation == _syncGeneration) {
+            _syncInProgress = false;
+            if (!capturedSession.isDisposed) {
+              capturedSession.finishObjectSync(complete: complete);
+            }
+            if (!_isDisposed && identical(capturedSession, _session)) {
+              refreshFromSession();
+            }
+          }
+        }
+
+        if (complete &&
+            !_isDisposed &&
+            identical(capturedSession, _session) &&
+            !capturedSession.isDisposed &&
+            generation == _syncGeneration &&
+            capturedSession.currentBucket() == syncBucket) {
+          _hasCompletedInitialSync = true;
+          if (_gatewaySyncError != null) {
+            _gatewaySyncError = null;
+            notifyListeners();
+          }
+          final pending = await capturedSession.fetchPendingDatamaps(
+            bucket: syncBucket,
+          );
+          if (!_isDisposed &&
+              identical(capturedSession, _session) &&
+              !capturedSession.isDisposed &&
+              generation == _syncGeneration &&
+              capturedSession.currentBucket() == syncBucket) {
+            capturedSession.applyDatamapUpdates(
+              updates: pending,
+              bucket: syncBucket,
+            );
+          }
+        }
+      } catch (e) {
+        debugPrint('Gateway sync error: $e');
+        if (!_isDisposed &&
+            identical(capturedSession, _session) &&
+            generation == _syncGeneration) {
+          final cleanErr = formatSyncError != null
+              ? formatSyncError(e)
+              : S3nomiErrorFormatter.cleanMessage(e);
+          final changed = _gatewaySyncError != cleanErr;
+          _gatewaySyncError = cleanErr;
+          notifyListeners();
+          onSyncError?.call(
+            cleanErr,
+            changed: changed,
+            showSnackBar: showSyncErrorSnackBar,
+          );
+        }
+      } finally {
+        if (generation == _syncGeneration) {
+          _syncInProgress = false;
+        }
+      }
+
+      if (!_isDisposed && identical(capturedSession, _session)) {
+        refreshFromSession();
+      }
+    } catch (e) {
+      debugPrint('Error loading state from Rust: $e');
+    }
+  }
+
+  /// Streams any unpaged remote objects under [normalizedPrefix] in
+  /// [expectedBucket] into the local session catalog (used before folder
+  /// download/delete when a background sync is still in progress or partial).
+  Future<void> syncRemotePrefixIntoSession(
+    String normalizedPrefix,
+    String expectedBucket, {
+    bool Function()? shouldContinue,
+  }) async {
+    if (_isDisposed || _session.isDisposed) return;
+    final capturedSession = _session;
+    final baseSource = capturedSession.objectStreamSource();
+    final GatewayListSource source;
+    try {
+      source = baseSource.withBucket(bucket: expectedBucket);
+    } finally {
+      baseSource.dispose();
+    }
+    try {
+      final isGatewayConfigured =
+          source.bucket().trim().isNotEmpty && source.isConfigured();
+      if (!isGatewayConfigured) return;
+
+      await for (final page in streamGatewayObjects(
+        source: source,
+        prefix: normalizedPrefix,
+      )) {
+        if (_isDisposed ||
+            !identical(capturedSession, _session) ||
+            capturedSession.isDisposed ||
+            (shouldContinue != null && !shouldContinue()) ||
+            capturedSession.currentBucket() != expectedBucket) {
+          return;
+        }
+        final existingKeys = capturedSession
+            .listObjects(bucket: expectedBucket)
+            .map((o) => o.key)
+            .toSet();
+        final missing = page
+            .where(
+              (item) =>
+                  (item.key.startsWith(normalizedPrefix) ||
+                      item.key == normalizedPrefix) &&
+                  !existingKeys.contains(item.key),
+            )
+            .toList();
+        if (missing.isNotEmpty) {
+          capturedSession.addObjectsBatch(
+            items: missing,
+            bucket: expectedBucket,
+          );
+        }
+      }
+    } finally {
+      source.dispose();
+    }
+  }
+
+  void _abortSessionSyncAndTransfers(S3NomiSession targetSession) {
+    if (!targetSession.isDisposed) {
+      targetSession.cancelActiveTransfers();
+      targetSession.finishObjectSync(complete: false);
+    }
+  }
+
+  /// Unified teardown + rebind path when either [newSession] or the active
+  /// bucket changes in `StorageExplorerView.didUpdateWidget`.
+  void resetForSessionOrBucketChange({
+    required S3NomiSession previousSession,
+    required S3NomiSession newSession,
+    required String? explicitSelectedBucket,
+    required String nextBucket,
+    VoidCallback? onAbortViewTransfers,
+  }) {
+    if (_isDisposed) return;
+    final sessionChanged = !identical(previousSession, newSession);
+    _bucketSwitchGeneration++;
+    onAbortViewTransfers?.call();
+    _abortSessionSyncAndTransfers(previousSession);
+    if (sessionChanged) {
+      _abortSessionSyncAndTransfers(newSession);
+    }
+
+    _session = newSession;
+    _explicitSelectedBucket = explicitSelectedBucket;
+    _currentPrefix = '';
+    _syncGeneration++;
+    _syncInProgress = false;
+    _hasCompletedInitialSync = false;
+    _gatewaySyncError = null;
+
+    // Capture previous bucket list BEFORE clearing catalog state so
+    // `_onBucketsChanged` fires iff the bucket list genuinely changed (including
+    // transitions from non-empty -> empty live sessions, without firing
+    // spuriously on same-session bucket switches).
+    final prevBuckets = _buckets;
+    _buckets = const <String>[];
+    _selectedBucket = nextBucket;
+    _subfolders = const <String>[];
+    _files = const <ObjectMetadata>[];
+    _fastMode = true;
+
+    if (!newSession.isDisposed) {
+      try {
+        if (nextBucket.isNotEmpty && newSession.currentBucket() != nextBucket) {
+          newSession.selectBucket(name: nextBucket);
+        }
+        _fastMode = newSession.isFastMode();
+        _refreshFromSessionComparing(prevBuckets: prevBuckets, notify: false);
+      } catch (e) {
+        debugPrint('Error refreshing state during bucket/session reset: $e');
+        _onListingUpdated?.call(_subfolders, _files);
+        if (!listEquals(prevBuckets, _buckets)) {
+          _onBucketsChanged?.call();
+        }
+      }
+    } else {
+      _onListingUpdated?.call(_subfolders, _files);
+      if (!listEquals(prevBuckets, _buckets)) {
+        _onBucketsChanged?.call();
+      }
+    }
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    if (_isDisposed) return;
+    _isDisposed = true;
+    _syncGeneration++;
+    _syncInProgress = false;
+    _datamapPollingTimer?.cancel();
+    _datamapPollingTimer = null;
+    _abortSessionSyncAndTransfers(_session);
+    super.dispose();
+  }
+}

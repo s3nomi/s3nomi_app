@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
+
 // ignore: depend_on_referenced_packages
 import 'package:cross_file/cross_file.dart';
 // ignore: depend_on_referenced_packages
@@ -13,11 +14,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
+import 'package:s3nomi_app/src/models/folder_transfer_models.dart';
+import 'package:s3nomi_app/src/utils/folder_transfer_workers.dart';
 import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
+import 'package:s3nomi_app/src/views/explorer/explorer_dialogs.dart';
 import 'package:s3nomi_app/src/views/upload_dialog.dart';
+
 import 'test_helpers/async_pump.dart';
 import 'test_helpers/mock_s3_server.dart';
 import 'test_helpers/test_rust_lib.dart';
+
 import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 void main() {
@@ -64,14 +70,17 @@ void main() {
     });
 
     test('Isolate.spawn with DirectoryUploadWorkerArgs executes cleanly with primitive messages', () async {
-      final tempDir = Directory.systemTemp.createTempSync('upload_worker_test_');
+      final tempDir = Directory.systemTemp.createTempSync(
+        'upload_worker_test_',
+      );
       addTearDown(() {
         if (tempDir.existsSync()) {
           tempDir.deleteSync(recursive: true);
         }
       });
 
-      final testFile = File('${tempDir.path}/item.txt')..writeAsStringSync('Worker payload');
+      final testFile = File('${tempDir.path}/item.txt')
+        ..writeAsStringSync('Worker payload');
 
       final receivePort = ReceivePort();
       final errorPort = ReceivePort();
@@ -128,14 +137,17 @@ void main() {
     });
 
     test('Worker isolate does not abort after 3 consecutive errors and finishes remaining files', () async {
-      final tempDir = Directory.systemTemp.createTempSync('upload_worker_resilience_');
+      final tempDir = Directory.systemTemp.createTempSync(
+        'upload_worker_resilience_',
+      );
       addTearDown(() {
         if (tempDir.existsSync()) {
           tempDir.deleteSync(recursive: true);
         }
       });
 
-      final validFile = File('${tempDir.path}/valid.txt')..writeAsStringSync('Valid file content');
+      final validFile = File('${tempDir.path}/valid.txt')
+        ..writeAsStringSync('Valid file content');
 
       final receivePort = ReceivePort();
       final errorPort = ReceivePort();
@@ -189,7 +201,9 @@ void main() {
 
       isolate.kill(priority: Isolate.immediate);
 
-      final fileErrors = messages.where((m) => m['type'] == 'file_error').toList();
+      final fileErrors = messages
+          .where((m) => m['type'] == 'file_error')
+          .toList();
       expect(fileErrors.length, equals(3));
 
       final successes = messages.where((m) => m['type'] == 'success').toList();
@@ -203,7 +217,9 @@ void main() {
     });
 
     test('Worker isolate batches rapid uploads, throttles starting events, and returns empty folder markers', () async {
-      final tempDir = Directory.systemTemp.createTempSync('upload_worker_batch_');
+      final tempDir = Directory.systemTemp.createTempSync(
+        'upload_worker_batch_',
+      );
       addTearDown(() {
         if (tempDir.existsSync()) {
           tempDir.deleteSync(recursive: true);
@@ -213,7 +229,8 @@ void main() {
       final paths = <String>[];
       final keys = <String>[];
       for (int i = 0; i < 10; i++) {
-        final f = File('${tempDir.path}/f_$i.txt')..writeAsStringSync('Content $i');
+        final f = File('${tempDir.path}/f_$i.txt')
+          ..writeAsStringSync('Content $i');
         paths.add(f.path);
         keys.add('batch_folder/f_$i.txt');
       }
@@ -260,7 +277,9 @@ void main() {
 
       isolate.kill(priority: Isolate.immediate);
 
-      final startingMsgs = messages.where((m) => m['type'] == 'starting').toList();
+      final startingMsgs = messages
+          .where((m) => m['type'] == 'starting')
+          .toList();
       expect(startingMsgs.length, lessThan(10));
 
       int totalReportedSuccesses = 0;
@@ -277,402 +296,481 @@ void main() {
       expect(doneMsg['uploadedCount'], equals(10));
       final createdEmpty = doneMsg['createdEmptyFolders'] as List;
       expect(createdEmpty.length, equals(1));
-      expect((createdEmpty.first as Map)['key'], equals('batch_folder/empty_sub/'));
-    });
-
-    testWidgets('UploadDialog encrypts exact UTF-8 bytes without 4KB NUL-padding or truncation and prevents double encryption', (tester) async {
-      ObjectMetadata? uploadedItem;
-      const defaultText = 'This is plaintext company data that must never be sent in the clear.';
-      final session = S3NomiSession(
-        config: mockServer.config(passphrase: 'DialogTestPass!2026'),
-      );
-      addTearDown(session.dispose);
-
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: UploadDialog(
-              bucket: 'test-bucket',
-              session: session,
-              onUploaded: (item) => uploadedItem = item,
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      // Tap Encrypt in Rust twice; second tap must be a no-op (no double encryption)
-      final encryptBtn = find.byKey(AppKeys.btnEncrypt);
-      await tester.ensureVisible(encryptBtn);
-      await tester.tap(encryptBtn);
-      await tester.pumpAndSettle();
-
-      await tester.tap(encryptBtn);
-      await tester.pumpAndSettle();
-
-      final submitBtn = find.byKey(AppKeys.btnSubmitUpload);
-      await tester.ensureVisible(submitBtn);
-      await tester.tap(submitBtn);
-      await tester.pumpAndSettleAsync();
-
-      expect(uploadedItem, isNotNull);
-      // Exact 68-byte UTF-8 payload + 32-byte v3 header + 16-byte Poly1305 tag = 116 bytes (no 4096-byte NUL padding)
-      expect(uploadedItem!.sizeBytes.toInt(), equals(defaultText.length + 48));
-
-      // Verify > 4096 byte text input is not truncated at 4096 bytes
-      ObjectMetadata? largeUploadedItem;
-      final largeText = 'A' * 6000;
-      await tester.pumpWidget(
-        MaterialApp(
-          key: const ValueKey('large_app'),
-          home: Scaffold(
-            body: UploadDialog(
-              key: const ValueKey('large_dialog'),
-              bucket: 'test-bucket',
-              session: session,
-              onUploaded: (item) => largeUploadedItem = item,
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      await tester.enterText(find.byKey(AppKeys.inputPayloadContent), largeText);
-      await tester.pumpAndSettle();
-
-      await tester.ensureVisible(encryptBtn);
-      await tester.tap(encryptBtn);
-      await tester.pumpAndSettle();
-
-      await tester.ensureVisible(submitBtn);
-      await tester.tap(submitBtn);
-      await tester.pumpAndSettleAsync();
-
-      expect(largeUploadedItem, isNotNull);
-      expect(largeUploadedItem!.sizeBytes.toInt(), equals(6000 + 48));
-
-      // Verify 70..500B unencrypted ASCII text (with 20+ distinct chars) is NOT falsely marked compliant,
-      // and 1..35B plaintext (e.g. 15B -> 59B encrypted envelope) becomes compliant after Encrypt in Rust.
-      ObjectMetadata? smallUploadedItem;
-      const smallText = 'tiny_secret_123'; // 15 bytes -> 59-byte encrypted envelope
-      const diverseAscii =
-          'The quick brown fox jumps over 13 lazy dogs! Confidential S3nomi record #2026-ALPHA-99.';
-      await tester.pumpWidget(
-        MaterialApp(
-          key: const ValueKey('small_app'),
-          home: Scaffold(
-            body: UploadDialog(
-              key: const ValueKey('small_dialog'),
-              bucket: 'test-bucket',
-              session: session,
-              onUploaded: (item) => smallUploadedItem = item,
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      await tester.enterText(find.byKey(AppKeys.inputPayloadContent), diverseAscii);
-      await tester.pumpAndSettle();
-      expect(find.byKey(AppKeys.entropyWarningBadge), findsOneWidget);
-      expect(find.byKey(AppKeys.entropySuccessBadge), findsNothing);
       expect(
-        tester.widget<ElevatedButton>(find.byKey(AppKeys.btnSubmitUpload)).onPressed,
-        isNull,
-      );
-
-      await tester.enterText(find.byKey(AppKeys.inputPayloadContent), smallText);
-      await tester.pumpAndSettle();
-      expect(find.byKey(AppKeys.entropyWarningBadge), findsOneWidget);
-      expect(
-        tester.widget<ElevatedButton>(find.byKey(AppKeys.btnSubmitUpload)).onPressed,
-        isNull,
-      );
-
-      await tester.ensureVisible(encryptBtn);
-      await tester.tap(encryptBtn);
-      await tester.pumpAndSettle();
-      expect(find.byKey(AppKeys.entropySuccessBadge), findsOneWidget);
-      expect(
-        tester.widget<ElevatedButton>(find.byKey(AppKeys.btnSubmitUpload)).onPressed,
-        isNotNull,
-      );
-
-      await tester.ensureVisible(submitBtn);
-      await tester.tap(submitBtn);
-      await tester.pumpAndSettleAsync();
-      expect(smallUploadedItem, isNotNull);
-      expect(smallUploadedItem!.sizeBytes.toInt(), equals(smallText.length + 48));
-    });
-
-    testWidgets('UploadDialog local file loader, random 4KB generator, read-only protection, and validation paths', (tester) async {
-      final tempDir = Directory.systemTemp.createTempSync('s3nomi_upload_dialog_test_');
-      addTearDown(() {
-        if (tempDir.existsSync()) {
-          tempDir.deleteSync(recursive: true);
-        }
-      });
-
-      final localFile = File('${tempDir.path}/local_secret.txt');
-      const fileContent = 'Exact local file content without padding or placeholder overwrite!';
-      localFile.writeAsStringSync(fileContent);
-
-      final session = S3NomiSession(
-        config: mockServer.config(passphrase: 'DialogTestPass!2026'),
-      );
-      addTearDown(session.dispose);
-      session.setFastMode(enabled: false);
-      ObjectMetadata? uploadedItem;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: UploadDialog(
-              bucket: 'test-bucket',
-              prefix: 'team/reports',
-              session: session,
-              onUploaded: (item) => uploadedItem = item,
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      // Default key honors non-empty subfolder prefix
-      expect(find.text('team/reports/confidential_document.txt'), findsOneWidget);
-
-      // 1. Missing local file shows error snackbar
-      await tester.enterText(
-        find.byKey(AppKeys.inputLocalFilePath),
-        '${tempDir.path}/missing_file.bin',
-      );
-      await tester.tap(find.byKey(AppKeys.btnLoadLocalFile));
-      await tester.pump();
-      expect(find.byKey(AppKeys.snackbarLocalFileError), findsOneWidget);
-      ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).hideCurrentSnackBar();
-      await tester.pumpAndSettle();
-
-      // 2. Load valid local file via zero-copy handle
-      await tester.enterText(
-        find.byKey(AppKeys.inputLocalFilePath),
-        localFile.path,
-      );
-      await tester.tap(find.byKey(AppKeys.btnLoadLocalFile));
-      await tester.pump();
-      expect(find.byKey(AppKeys.snackbarLocalFileLoaded), findsOneWidget);
-      ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
-      await tester.pumpAndSettle();
-
-      // Object key updated with prefix + filename, and content field is read-only to prevent overwrite
-      expect(find.text('team/reports/local_secret.txt'), findsOneWidget);
-      final contentField = tester.widget<TextField>(find.byKey(AppKeys.inputPayloadContent));
-      expect(contentField.readOnly, isTrue);
-      expect(find.byKey(AppKeys.btnClearExternalPayload), findsOneWidget);
-
-      // Attempting to enter text while readOnly must not overwrite the loaded file
-      await tester.enterText(find.byKey(AppKeys.inputPayloadContent), 'accidental edit');
-      await tester.pumpAndSettle();
-
-      // Encrypt and test invalid object key validation before committing
-      final encryptBtn = find.byKey(AppKeys.btnEncrypt);
-      await tester.ensureVisible(encryptBtn);
-      await tester.tap(encryptBtn);
-      await tester.pumpAndSettle();
-
-      await tester.enterText(find.byKey(AppKeys.inputObjectName), '../bad_key.txt');
-      final submitBtn = find.byKey(AppKeys.btnSubmitUpload);
-      await tester.ensureVisible(submitBtn);
-      await tester.tap(submitBtn);
-      await tester.pumpAndSettle();
-      expect(find.byKey(AppKeys.snackbarInvalidObjectKey), findsOneWidget);
-      ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
-      await tester.pumpAndSettle();
-
-      // Restore valid key and commit upload
-      await tester.enterText(find.byKey(AppKeys.inputObjectName), 'team/reports/local_secret.txt');
-      await tester.ensureVisible(submitBtn);
-      await tester.tap(submitBtn);
-      await tester.pumpAndSettleAsync();
-
-      expect(uploadedItem, isNotNull);
-      expect(uploadedItem!.key, equals('team/reports/local_secret.txt'));
-      expect(uploadedItem!.sizeBytes.toInt(), equals(fileContent.length + 48));
-
-      // 3. Generate 4KB Binary aligns displayed BLAKE3 hash & size with committed envelope state
-      ObjectMetadata? randomUploadedItem;
-      await tester.pumpWidget(
-        MaterialApp(
-          key: const ValueKey('random_app'),
-          home: Scaffold(
-            body: UploadDialog(
-              key: const ValueKey('random_dialog'),
-              bucket: 'test-bucket',
-              session: session,
-              onUploaded: (item) => randomUploadedItem = item,
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      final genBtn = find.byKey(AppKeys.btnGenerateRandom);
-      await tester.ensureVisible(genBtn);
-      await tester.tap(genBtn);
-      await tester.pumpAndSettle();
-
-      final hashTextWidget = tester.widget<Text>(find.byKey(AppKeys.textBlake3Hash));
-      final displayedHash = hashTextWidget.data!.replaceFirst('BLAKE3 Hash: ', '').trim();
-      expect(displayedHash.length, greaterThanOrEqualTo(24));
-
-      // Clear external payload button switches back to editable text mode
-      final clearBtn = find.byKey(AppKeys.btnClearExternalPayload);
-      await tester.ensureVisible(clearBtn);
-      await tester.tap(clearBtn);
-      await tester.pumpAndSettle();
-      expect(
-        tester.widget<TextField>(find.byKey(AppKeys.inputPayloadContent)).readOnly,
-        isFalse,
-      );
-
-      // Re-generate 4KB binary and commit directly without clicking Encrypt in Rust
-      await tester.ensureVisible(genBtn);
-      await tester.tap(genBtn);
-      await tester.pumpAndSettle();
-      final secondDisplayedHash = tester
-          .widget<Text>(find.byKey(AppKeys.textBlake3Hash))
-          .data!
-          .replaceFirst('BLAKE3 Hash: ', '')
-          .trim();
-
-      await tester.ensureVisible(submitBtn);
-      await tester.tap(submitBtn);
-      await tester.pumpAndSettleAsync();
-
-      expect(randomUploadedItem, isNotNull);
-      expect(randomUploadedItem!.sizeBytes.toInt(), equals(4096 + 48));
-      expect(secondDisplayedHash.length, greaterThanOrEqualTo(24));
-      expect(
-        randomUploadedItem!.dataMap,
-        startsWith('autonomi://'),
-      );
-      expect(
-        randomUploadedItem!.dataMap,
-        isNot(startsWith('autonomi://datamap/')),
+        (createdEmpty.first as Map)['key'],
+        equals('batch_folder/empty_sub/'),
       );
     });
 
-    testWidgets('UploadDialog commits payload through S3NomiSession to gateway and surfaces gateway upload errors', (tester) async {
-      var failPut = true;
-      final storedBytes = <String, Uint8List>{};
-      late HttpServer server;
-      await tester.runAsync(() async {
-        server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-        server.listen((HttpRequest req) async {
-          final key = req.uri.pathSegments.skip(1).join('/');
-          if (req.method == 'PUT') {
-            final builder = BytesBuilder(copy: false);
-            await for (final chunk in req) {
-              builder.add(chunk);
-            }
-            if (failPut) {
-              req.response.statusCode = 403;
-              req.response.write('<Error><Code>AccessDenied</Code><Message>Bucket quota exceeded</Message></Error>');
-              await req.response.close();
-              return;
-            }
-            final body = builder.takeBytes();
-            storedBytes[key] = body;
-            req.response.statusCode = 200;
-            req.response.headers.set('etag', '"etag-$key"');
-            req.response.headers.set('x-amz-meta-datamap', 'autonomi://{"key":"$key"}');
-            req.response.headers.set('x-amz-meta-batch-offset', '128');
-            req.response.headers.set('x-amz-meta-file-length', '${body.length}');
-            await req.response.close();
-          } else if (req.method == 'GET') {
-            final body = storedBytes[key];
-            if (body == null) {
-              req.response.statusCode = 404;
-              await req.response.close();
-              return;
-            }
-            req.response.statusCode = 200;
-            req.response.contentLength = body.length;
-            req.response.add(body);
-            await req.response.close();
-          } else {
-            req.response.statusCode = 200;
-            await req.response.close();
+    testWidgets(
+      'UploadDialog encrypts exact UTF-8 bytes without 4KB NUL-padding or truncation and prevents double encryption',
+      (tester) async {
+        ObjectMetadata? uploadedItem;
+        const defaultText =
+            'This is plaintext company data that must never be sent in the clear.';
+        final session = S3NomiSession(
+          config: mockServer.config(passphrase: 'DialogTestPass!2026'),
+        );
+        addTearDown(session.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: UploadDialog(
+                bucket: 'test-bucket',
+                session: session,
+                onUploaded: (item) => uploadedItem = item,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Tap Encrypt in Rust twice; second tap must be a no-op (no double encryption)
+        final encryptBtn = find.byKey(AppKeys.btnEncrypt);
+        await tester.ensureVisible(encryptBtn);
+        await tester.tap(encryptBtn);
+        await tester.pumpAndSettle();
+
+        await tester.tap(encryptBtn);
+        await tester.pumpAndSettle();
+
+        final submitBtn = find.byKey(AppKeys.btnSubmitUpload);
+        await tester.ensureVisible(submitBtn);
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettleAsync();
+
+        expect(uploadedItem, isNotNull);
+        // Exact 68-byte UTF-8 payload + 32-byte v3 header + 16-byte Poly1305 tag = 116 bytes (no 4096-byte NUL padding)
+        expect(
+          uploadedItem!.sizeBytes.toInt(),
+          equals(defaultText.length + 48),
+        );
+
+        // Verify > 4096 byte text input is not truncated at 4096 bytes
+        ObjectMetadata? largeUploadedItem;
+        final largeText = 'A' * 6000;
+        await tester.pumpWidget(
+          MaterialApp(
+            key: const ValueKey('large_app'),
+            home: Scaffold(
+              body: UploadDialog(
+                key: const ValueKey('large_dialog'),
+                bucket: 'test-bucket',
+                session: session,
+                onUploaded: (item) => largeUploadedItem = item,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(AppKeys.inputPayloadContent),
+          largeText,
+        );
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(encryptBtn);
+        await tester.tap(encryptBtn);
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(submitBtn);
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettleAsync();
+
+        expect(largeUploadedItem, isNotNull);
+        expect(largeUploadedItem!.sizeBytes.toInt(), equals(6000 + 48));
+
+        // Verify 70..500B unencrypted ASCII text (with 20+ distinct chars) is NOT falsely marked compliant,
+        // and 1..35B plaintext (e.g. 15B -> 59B encrypted envelope) becomes compliant after Encrypt in Rust.
+        ObjectMetadata? smallUploadedItem;
+        const smallText =
+            'tiny_secret_123'; // 15 bytes -> 59-byte encrypted envelope
+        const diverseAscii =
+            'The quick brown fox jumps over 13 lazy dogs! Confidential S3nomi record #2026-ALPHA-99.';
+        await tester.pumpWidget(
+          MaterialApp(
+            key: const ValueKey('small_app'),
+            home: Scaffold(
+              body: UploadDialog(
+                key: const ValueKey('small_dialog'),
+                bucket: 'test-bucket',
+                session: session,
+                onUploaded: (item) => smallUploadedItem = item,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(AppKeys.inputPayloadContent),
+          diverseAscii,
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(AppKeys.entropyWarningBadge), findsOneWidget);
+        expect(find.byKey(AppKeys.entropySuccessBadge), findsNothing);
+        expect(
+          tester
+              .widget<ElevatedButton>(find.byKey(AppKeys.btnSubmitUpload))
+              .onPressed,
+          isNull,
+        );
+
+        await tester.enterText(
+          find.byKey(AppKeys.inputPayloadContent),
+          smallText,
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(AppKeys.entropyWarningBadge), findsOneWidget);
+        expect(
+          tester
+              .widget<ElevatedButton>(find.byKey(AppKeys.btnSubmitUpload))
+              .onPressed,
+          isNull,
+        );
+
+        await tester.ensureVisible(encryptBtn);
+        await tester.tap(encryptBtn);
+        await tester.pumpAndSettle();
+        expect(find.byKey(AppKeys.entropySuccessBadge), findsOneWidget);
+        expect(
+          tester
+              .widget<ElevatedButton>(find.byKey(AppKeys.btnSubmitUpload))
+              .onPressed,
+          isNotNull,
+        );
+
+        await tester.ensureVisible(submitBtn);
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettleAsync();
+        expect(smallUploadedItem, isNotNull);
+        expect(
+          smallUploadedItem!.sizeBytes.toInt(),
+          equals(smallText.length + 48),
+        );
+      },
+    );
+
+    testWidgets(
+      'UploadDialog local file loader, random 4KB generator, read-only protection, and validation paths',
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync(
+          's3nomi_upload_dialog_test_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
           }
         });
-      });
-      addTearDown(() async {
-        await tester.runAsync(() => server.close(force: true));
-      });
 
-      final session = S3NomiSession(
-        config: ConnectionConfig(
-          endpoint: 'http://127.0.0.1:${server.port}',
-          tenant: 'test-tenant',
-          bucket: 'test-bucket',
-          accessKey: 'AKIA_UPLOAD_DIALOG',
-          secretKey: 'SECRET_UPLOAD_DIALOG',
-          passphrase: 'DialogSessionPassphrase!2026',
-        ),
-      );
-      addTearDown(session.dispose);
+        final localFile = File('${tempDir.path}/local_secret.txt');
+        const fileContent =
+            'Exact local file content without padding or placeholder overwrite!';
+        localFile.writeAsStringSync(fileContent);
 
-      ObjectMetadata? uploadedItem;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: UploadDialog(
-              bucket: 'test-bucket',
-              session: session,
-              onUploaded: (item) => uploadedItem = item,
+        final session = S3NomiSession(
+          config: mockServer.config(passphrase: 'DialogTestPass!2026'),
+        );
+        addTearDown(session.dispose);
+        session.setFastMode(enabled: false);
+        ObjectMetadata? uploadedItem;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: UploadDialog(
+                bucket: 'test-bucket',
+                prefix: 'team/reports',
+                session: session,
+                onUploaded: (item) => uploadedItem = item,
+              ),
             ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      final encryptBtn = find.byKey(AppKeys.btnEncrypt);
-      await tester.ensureVisible(encryptBtn);
-      await tester.tap(encryptBtn);
-      await tester.pumpAndSettle();
+        // Default key honors non-empty subfolder prefix
+        expect(
+          find.text('team/reports/confidential_document.txt'),
+          findsOneWidget,
+        );
 
-      final submitBtn = find.byKey(AppKeys.btnSubmitUpload);
-      await tester.ensureVisible(submitBtn);
-      await tester.tap(submitBtn);
-      await tester.pumpAndSettleAsync();
+        // 1. Missing local file shows error snackbar
+        await tester.enterText(
+          find.byKey(AppKeys.inputLocalFilePath),
+          '${tempDir.path}/missing_file.bin',
+        );
+        await tester.tap(find.byKey(AppKeys.btnLoadLocalFile));
+        await tester.pump();
+        expect(find.byKey(AppKeys.snackbarLocalFileError), findsOneWidget);
+        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog)))
+            .hideCurrentSnackBar();
+        await tester.pumpAndSettle();
 
-      // 1. Gateway 403 error surfaces snackbar_upload_error and does not invoke onUploaded
-      expect(uploadedItem, isNull);
-      expect(find.byKey(AppKeys.snackbarUploadError), findsOneWidget);
-      expect(session.listObjects(), isEmpty);
-      ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
-      await tester.pumpAndSettle();
+        // 2. Load valid local file via zero-copy handle
+        await tester.enterText(
+          find.byKey(AppKeys.inputLocalFilePath),
+          localFile.path,
+        );
+        await tester.tap(find.byKey(AppKeys.btnLoadLocalFile));
+        await tester.pump();
+        expect(find.byKey(AppKeys.snackbarLocalFileLoaded), findsOneWidget);
+        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog)))
+            .clearSnackBars();
+        await tester.pumpAndSettle();
 
-      // 2. Retry succeeds against gateway and records genuine autonomi:// datamap in session
-      failPut = false;
-      await tester.ensureVisible(submitBtn);
-      await tester.tap(submitBtn);
-      await tester.pumpAndSettleAsync();
+        // Object key updated with prefix + filename, and content field is read-only to prevent overwrite
+        expect(find.text('team/reports/local_secret.txt'), findsOneWidget);
+        final contentField = tester.widget<TextField>(
+          find.byKey(AppKeys.inputPayloadContent),
+        );
+        expect(contentField.readOnly, isTrue);
+        expect(find.byKey(AppKeys.btnClearExternalPayload), findsOneWidget);
 
-      expect(uploadedItem, isNotNull);
-      expect(uploadedItem!.key, equals('confidential_document.txt'));
-      expect(uploadedItem!.dataMap, equals('autonomi://{"key":"confidential_document.txt"}'));
-      expect(uploadedItem!.batchOffset, equals(BigInt.from(128)));
-      expect(session.listObjects().length, equals(1));
-      expect(session.listObjects().first.dataMap, equals('autonomi://{"key":"confidential_document.txt"}'));
+        // Attempting to enter text while readOnly must not overwrite the loaded file
+        await tester.enterText(
+          find.byKey(AppKeys.inputPayloadContent),
+          'accidental edit',
+        );
+        await tester.pumpAndSettle();
 
-      final downloaded = await tester.runAsync(
-        () => session.downloadObjectToPayload(key: 'confidential_document.txt'),
-      );
-      addTearDown(() => downloaded?.dispose());
-      expect(
-        String.fromCharCodes(downloaded!.intoBytes()),
-        equals('This is plaintext company data that must never be sent in the clear.'),
-      );
-    });
+        // Encrypt and test invalid object key validation before committing
+        final encryptBtn = find.byKey(AppKeys.btnEncrypt);
+        await tester.ensureVisible(encryptBtn);
+        await tester.tap(encryptBtn);
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(AppKeys.inputObjectName),
+          '../bad_key.txt',
+        );
+        final submitBtn = find.byKey(AppKeys.btnSubmitUpload);
+        await tester.ensureVisible(submitBtn);
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettle();
+        expect(find.byKey(AppKeys.snackbarInvalidObjectKey), findsOneWidget);
+        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog)))
+            .clearSnackBars();
+        await tester.pumpAndSettle();
+
+        // Restore valid key and commit upload
+        await tester.enterText(
+          find.byKey(AppKeys.inputObjectName),
+          'team/reports/local_secret.txt',
+        );
+        await tester.ensureVisible(submitBtn);
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettleAsync();
+
+        expect(uploadedItem, isNotNull);
+        expect(uploadedItem!.key, equals('team/reports/local_secret.txt'));
+        expect(
+          uploadedItem!.sizeBytes.toInt(),
+          equals(fileContent.length + 48),
+        );
+
+        // 3. Generate 4KB Binary aligns displayed BLAKE3 hash & size with committed envelope state
+        ObjectMetadata? randomUploadedItem;
+        await tester.pumpWidget(
+          MaterialApp(
+            key: const ValueKey('random_app'),
+            home: Scaffold(
+              body: UploadDialog(
+                key: const ValueKey('random_dialog'),
+                bucket: 'test-bucket',
+                session: session,
+                onUploaded: (item) => randomUploadedItem = item,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final genBtn = find.byKey(AppKeys.btnGenerateRandom);
+        await tester.ensureVisible(genBtn);
+        await tester.tap(genBtn);
+        await tester.pumpAndSettle();
+
+        final hashTextWidget = tester.widget<Text>(
+          find.byKey(AppKeys.textBlake3Hash),
+        );
+        final displayedHash = hashTextWidget.data!
+            .replaceFirst('BLAKE3 Hash: ', '')
+            .trim();
+        expect(displayedHash.length, greaterThanOrEqualTo(24));
+
+        // Clear external payload button switches back to editable text mode
+        final clearBtn = find.byKey(AppKeys.btnClearExternalPayload);
+        await tester.ensureVisible(clearBtn);
+        await tester.tap(clearBtn);
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<TextField>(find.byKey(AppKeys.inputPayloadContent))
+              .readOnly,
+          isFalse,
+        );
+
+        // Re-generate 4KB binary and commit directly without clicking Encrypt in Rust
+        await tester.ensureVisible(genBtn);
+        await tester.tap(genBtn);
+        await tester.pumpAndSettle();
+        final secondDisplayedHash = tester
+            .widget<Text>(find.byKey(AppKeys.textBlake3Hash))
+            .data!
+            .replaceFirst('BLAKE3 Hash: ', '')
+            .trim();
+
+        await tester.ensureVisible(submitBtn);
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettleAsync();
+
+        expect(randomUploadedItem, isNotNull);
+        expect(randomUploadedItem!.sizeBytes.toInt(), equals(4096 + 48));
+        expect(secondDisplayedHash.length, greaterThanOrEqualTo(24));
+        expect(randomUploadedItem!.dataMap, startsWith('autonomi://'));
+        expect(
+          randomUploadedItem!.dataMap,
+          isNot(startsWith('autonomi://datamap/')),
+        );
+      },
+    );
+
+    testWidgets(
+      'UploadDialog commits payload through S3NomiSession to gateway and surfaces gateway upload errors',
+      (tester) async {
+        var failPut = true;
+        final storedBytes = <String, Uint8List>{};
+        late HttpServer server;
+        await tester.runAsync(() async {
+          server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          server.listen((HttpRequest req) async {
+            final key = req.uri.pathSegments.skip(1).join('/');
+            if (req.method == 'PUT') {
+              final builder = BytesBuilder(copy: false);
+              await for (final chunk in req) {
+                builder.add(chunk);
+              }
+              if (failPut) {
+                req.response.statusCode = 403;
+                req.response.write(
+                  '<Error><Code>AccessDenied</Code><Message>Bucket quota exceeded</Message></Error>',
+                );
+                await req.response.close();
+                return;
+              }
+              final body = builder.takeBytes();
+              storedBytes[key] = body;
+              req.response.statusCode = 200;
+              req.response.headers.set('etag', '"etag-$key"');
+              req.response.headers.set(
+                'x-amz-meta-datamap',
+                'autonomi://{"key":"$key"}',
+              );
+              req.response.headers.set('x-amz-meta-batch-offset', '128');
+              req.response.headers.set(
+                'x-amz-meta-file-length',
+                '${body.length}',
+              );
+              await req.response.close();
+            } else if (req.method == 'GET') {
+              final body = storedBytes[key];
+              if (body == null) {
+                req.response.statusCode = 404;
+                await req.response.close();
+                return;
+              }
+              req.response.statusCode = 200;
+              req.response.contentLength = body.length;
+              req.response.add(body);
+              await req.response.close();
+            } else {
+              req.response.statusCode = 200;
+              await req.response.close();
+            }
+          });
+        });
+        addTearDown(() async {
+          await tester.runAsync(() => server.close(force: true));
+        });
+
+        final session = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: 'http://127.0.0.1:${server.port}',
+            tenant: 'test-tenant',
+            bucket: 'test-bucket',
+            accessKey: 'AKIA_UPLOAD_DIALOG',
+            secretKey: 'SECRET_UPLOAD_DIALOG',
+            passphrase: 'DialogSessionPassphrase!2026',
+          ),
+        );
+        addTearDown(session.dispose);
+
+        ObjectMetadata? uploadedItem;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: UploadDialog(
+                bucket: 'test-bucket',
+                session: session,
+                onUploaded: (item) => uploadedItem = item,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final encryptBtn = find.byKey(AppKeys.btnEncrypt);
+        await tester.ensureVisible(encryptBtn);
+        await tester.tap(encryptBtn);
+        await tester.pumpAndSettle();
+
+        final submitBtn = find.byKey(AppKeys.btnSubmitUpload);
+        await tester.ensureVisible(submitBtn);
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettleAsync();
+
+        // 1. Gateway 403 error surfaces snackbar_upload_error and does not invoke onUploaded
+        expect(uploadedItem, isNull);
+        expect(find.byKey(AppKeys.snackbarUploadError), findsOneWidget);
+        expect(session.listObjects(), isEmpty);
+        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog)))
+            .clearSnackBars();
+        await tester.pumpAndSettle();
+
+        // 2. Retry succeeds against gateway and records genuine autonomi:// datamap in session
+        failPut = false;
+        await tester.ensureVisible(submitBtn);
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettleAsync();
+
+        expect(uploadedItem, isNotNull);
+        expect(uploadedItem!.key, equals('confidential_document.txt'));
+        expect(
+          uploadedItem!.dataMap,
+          equals('autonomi://{"key":"confidential_document.txt"}'),
+        );
+        expect(uploadedItem!.batchOffset, equals(BigInt.from(128)));
+        expect(session.listObjects().length, equals(1));
+        expect(
+          session.listObjects().first.dataMap,
+          equals('autonomi://{"key":"confidential_document.txt"}'),
+        );
+
+        final downloaded = await tester.runAsync(
+          () =>
+              session.downloadObjectToPayload(key: 'confidential_document.txt'),
+        );
+        addTearDown(() => downloaded?.dispose());
+        expect(
+          String.fromCharCodes(downloaded!.intoBytes()),
+          equals(
+            'This is plaintext company data that must never be sent in the clear.',
+          ),
+        );
+      },
+    );
 
     test('S3NomiSession.addObject deduplicates re-uploaded keys and updates quota accurately', () {
       final session = S3NomiSession(config: mockServer.config());
@@ -705,7 +803,9 @@ void main() {
     });
 
     test('S3NomiSession.addObjectsBatch upserts batches in a single FFI call and tracks quota and pending counts', () {
-      final session = S3NomiSession(config: mockServer.config(bucket: 'batch-Bucket'));
+      final session = S3NomiSession(
+        config: mockServer.config(bucket: 'batch-Bucket'),
+      );
       addTearDown(session.dispose);
       session.applyGatewaySnapshot(
         snapshot: GatewaySnapshot(
@@ -785,98 +885,115 @@ void main() {
       expect(session.listObjects().single.key, equals('sec/x.bin'));
     });
 
-    testWidgets('showExplorerNewFolderDialog strips leading/trailing slashes and ignores slash-only input', (tester) async {
-      String? confirmedFolder;
+    testWidgets(
+      'showExplorerNewFolderDialog strips leading/trailing slashes and ignores slash-only input',
+      (tester) async {
+        String? confirmedFolder;
 
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: Builder(
-              builder: (ctx) => ElevatedButton(
-                key: const Key('btn_open_new_folder'),
-                onPressed: () => showExplorerNewFolderDialog(
-                  context: ctx,
-                  isCupertino: false,
-                  isFluent: false,
-                  currentPrefix: 'parent/',
-                  onFolderConfirmed: (path) => confirmedFolder = path,
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) => ElevatedButton(
+                  key: const Key('btn_open_new_folder'),
+                  onPressed: () => showExplorerNewFolderDialog(
+                    context: ctx,
+                    isCupertino: false,
+                    isFluent: false,
+                    currentPrefix: 'parent/',
+                    onFolderConfirmed: (path) => confirmedFolder = path,
+                  ),
+                  child: const Text('New Folder'),
                 ),
-                child: const Text('New Folder'),
               ),
             ),
           ),
-        ),
-      );
+        );
 
-      await tester.tap(find.byKey(const Key('btn_open_new_folder')));
-      await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('btn_open_new_folder')));
+        await tester.pumpAndSettle();
 
-      // Entering only slashes should be ignored and keep dialog open
-      await tester.enterText(find.byKey(AppKeys.inputNewFolderName), '///');
-      await tester.tap(find.byKey(AppKeys.btnConfirmCreateFolder));
-      await tester.pumpAndSettle();
-      expect(confirmedFolder, isNull);
+        // Entering only slashes should be ignored and keep dialog open
+        await tester.enterText(find.byKey(AppKeys.inputNewFolderName), '///');
+        await tester.tap(find.byKey(AppKeys.btnConfirmCreateFolder));
+        await tester.pumpAndSettle();
+        expect(confirmedFolder, isNull);
 
-      // Entering '/docs/' normalizes to 'parent/docs/'
-      await tester.enterText(find.byKey(AppKeys.inputNewFolderName), '  /docs/  ');
-      await tester.tap(find.byKey(AppKeys.btnConfirmCreateFolder));
-      await tester.pumpAndSettle();
-      expect(confirmedFolder, equals('parent/docs/'));
-    });
+        // Entering '/docs/' normalizes to 'parent/docs/'
+        await tester.enterText(
+          find.byKey(AppKeys.inputNewFolderName),
+          '  /docs/  ',
+        );
+        await tester.tap(find.byKey(AppKeys.btnConfirmCreateFolder));
+        await tester.pumpAndSettle();
+        expect(confirmedFolder, equals('parent/docs/'));
+      },
+    );
 
-    testWidgets('UploadDialog rejects encryption and random generation when vault passphrase is empty', (tester) async {
-      final session = S3NomiSession(
-        config: mockServer.config(passphrase: '   '),
-      );
-      addTearDown(session.dispose);
-      ObjectMetadata? uploadedItem;
+    testWidgets(
+      'UploadDialog rejects encryption and random generation when vault passphrase is empty',
+      (tester) async {
+        final session = S3NomiSession(
+          config: mockServer.config(passphrase: '   '),
+        );
+        addTearDown(session.dispose);
+        ObjectMetadata? uploadedItem;
 
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: UploadDialog(
-              bucket: 'test-bucket',
-              session: session,
-              onUploaded: (item) => uploadedItem = item,
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: UploadDialog(
+                bucket: 'test-bucket',
+                session: session,
+                onUploaded: (item) => uploadedItem = item,
+              ),
             ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      // 1. Tapping Encrypt in Rust without a passphrase surfaces snackbar_encryption_error
-      final encryptBtn = find.byKey(AppKeys.btnEncrypt);
-      await tester.ensureVisible(encryptBtn);
-      await tester.tap(encryptBtn);
-      await tester.pumpAndSettle();
+        // 1. Tapping Encrypt in Rust without a passphrase surfaces snackbar_encryption_error
+        final encryptBtn = find.byKey(AppKeys.btnEncrypt);
+        await tester.ensureVisible(encryptBtn);
+        await tester.tap(encryptBtn);
+        await tester.pumpAndSettle();
 
-      expect(find.byKey(AppKeys.snackbarEncryptionError), findsOneWidget);
-      expect(
-        find.textContaining('Vault passphrase is required for zero-knowledge encryption/decryption'),
-        findsOneWidget,
-      );
-      expect(find.byKey(AppKeys.entropyWarningBadge), findsOneWidget);
-      expect(
-        tester.widget<ElevatedButton>(find.byKey(AppKeys.btnSubmitUpload)).onPressed,
-        isNull,
-      );
+        expect(find.byKey(AppKeys.snackbarEncryptionError), findsOneWidget);
+        expect(
+          find.textContaining(
+            'Vault passphrase is required for zero-knowledge encryption/decryption',
+          ),
+          findsOneWidget,
+        );
+        expect(find.byKey(AppKeys.entropyWarningBadge), findsOneWidget);
+        expect(
+          tester
+              .widget<ElevatedButton>(find.byKey(AppKeys.btnSubmitUpload))
+              .onPressed,
+          isNull,
+        );
 
-      // 2. Tapping Generate 4KB Binary without a passphrase also surfaces snackbar_encryption_error
-      final genBtn = find.byKey(AppKeys.btnGenerateRandom);
-      await tester.ensureVisible(genBtn);
-      await tester.tap(genBtn);
-      await tester.pumpAndSettle();
+        // 2. Tapping Generate 4KB Binary without a passphrase also surfaces snackbar_encryption_error
+        final genBtn = find.byKey(AppKeys.btnGenerateRandom);
+        await tester.ensureVisible(genBtn);
+        await tester.tap(genBtn);
+        await tester.pumpAndSettle();
 
-      expect(find.byKey(AppKeys.snackbarEncryptionError), findsOneWidget);
-      expect(
-        find.textContaining('Vault passphrase is required for zero-knowledge encryption/decryption'),
-        findsOneWidget,
-      );
-      expect(uploadedItem, isNull);
-    });
+        expect(find.byKey(AppKeys.snackbarEncryptionError), findsOneWidget);
+        expect(
+          find.textContaining(
+            'Vault passphrase is required for zero-knowledge encryption/decryption',
+          ),
+          findsOneWidget,
+        );
+        expect(uploadedItem, isNull);
+      },
+    );
 
     test('DirectoryUploadWorkerArgs carries only pre-derived 32-byte key with zero cleartext passphrase field', () async {
-      final tempDir = Directory.systemTemp.createTempSync('s3nomi_derived_key_worker_');
+      final tempDir = Directory.systemTemp.createTempSync(
+        's3nomi_derived_key_worker_',
+      );
       addTearDown(() {
         if (tempDir.existsSync()) {
           tempDir.deleteSync(recursive: true);
@@ -884,7 +1001,8 @@ void main() {
       });
 
       final file = File('${tempDir.path}/confidential.txt');
-      const plaintext = 'Zero-knowledge worker isolate upload using pre-derived 32-byte vault key!';
+      const plaintext =
+          'Zero-knowledge worker isolate upload using pre-derived 32-byte vault key!';
       file.writeAsStringSync(plaintext);
 
       final parentSession = S3NomiSession(
@@ -892,7 +1010,9 @@ void main() {
       );
       addTearDown(parentSession.dispose);
       expect(parentSession.hasVaultKey(), isTrue);
-      final derivedVaultKey = Uint8List.fromList(parentSession.deriveVaultKey());
+      final derivedVaultKey = Uint8List.fromList(
+        parentSession.deriveVaultKey(),
+      );
       expect(derivedVaultKey.length, equals(32));
 
       final receivePort = ReceivePort();
@@ -920,9 +1040,11 @@ void main() {
       expect(workerArgs.derivedKey!.length, equals(32));
       expect(workerArgs.derivedKey, equals(derivedVaultKey));
 
-      final modelsSource = File('lib/src/models/folder_transfer_models.dart').readAsStringSync();
+      final modelsSource = File('lib/src/models/folder_transfer_models.dart')
+          .readAsStringSync();
       expect(modelsSource, isNot(contains('final String passphrase')));
-      final dialogSource = File('lib/src/views/upload_dialog.dart').readAsStringSync();
+      final dialogSource = File('lib/src/views/upload_dialog.dart')
+          .readAsStringSync();
       expect(dialogSource, isNot(contains('final String? passphrase')));
 
       final isolate = await Isolate.spawn(
@@ -947,7 +1069,9 @@ void main() {
     });
 
     test('runDirectoryUploadIsolatePool with 4 concurrent workers encrypts all slices with the vault key and round-trip decrypts every file', () async {
-      final tempDir = Directory.systemTemp.createTempSync('s3nomi_4worker_roundtrip_');
+      final tempDir = Directory.systemTemp.createTempSync(
+        's3nomi_4worker_roundtrip_',
+      );
       addTearDown(() {
         if (tempDir.existsSync()) {
           tempDir.deleteSync(recursive: true);
@@ -959,7 +1083,8 @@ void main() {
       final expectedPlaintexts = <String, String>{};
       for (int i = 0; i < 8; i++) {
         final f = File('${tempDir.path}/shard_$i.txt');
-        final content = 'Worker shard #$i confidential payload content (worker=${i % 4})!';
+        final content =
+            'Worker shard #$i confidential payload content (worker=${i % 4})!';
         f.writeAsStringSync(content);
         final key = 'multi_worker_vault/shard_$i.txt';
         filePaths.add(f.path);
@@ -971,7 +1096,9 @@ void main() {
         config: mockServer.config(passphrase: 'FourWorkerPoolMasterKey!2026'),
       );
       addTearDown(parentSession.dispose);
-      final derivedVaultKey = Uint8List.fromList(parentSession.deriveVaultKey());
+      final derivedVaultKey = Uint8List.fromList(
+        parentSession.deriveVaultKey(),
+      );
       expect(derivedVaultKey.any((b) => b != 0), isTrue);
 
       int totalSuccesses = 0;
@@ -1022,12 +1149,15 @@ void main() {
       addTearDown(wrongSession.dispose);
 
       for (final entry in expectedPlaintexts.entries) {
-        final payload = await parentSession.downloadObjectToPayload(key: entry.key);
+        final payload = await parentSession.downloadObjectToPayload(
+          key: entry.key,
+        );
         try {
           expect(
             String.fromCharCodes(payload.intoBytes()),
             equals(entry.value),
-            reason: 'File ${entry.key} must round-trip decrypt with the real vault key',
+            reason:
+                'File ${entry.key} must round-trip decrypt with the real vault key',
           );
         } finally {
           payload.dispose();
@@ -1036,7 +1166,8 @@ void main() {
         await expectLater(
           wrongSession.downloadObjectToPayload(key: entry.key),
           throwsA(anything),
-          reason: 'File ${entry.key} must fail authentication with a wrong passphrase',
+          reason:
+              'File ${entry.key} must fail authentication with a wrong passphrase',
         );
       }
 
@@ -1055,7 +1186,9 @@ void main() {
     });
 
     test('In-process worker fallback preserves derivedVaultKey until async entry point completes and zeroizes it afterward', () async {
-      final tempDir = Directory.systemTemp.createTempSync('s3nomi_inprocess_fallback_');
+      final tempDir = Directory.systemTemp.createTempSync(
+        's3nomi_inprocess_fallback_',
+      );
       addTearDown(() {
         if (tempDir.existsSync()) {
           tempDir.deleteSync(recursive: true);
@@ -1070,7 +1203,9 @@ void main() {
         config: mockServer.config(passphrase: 'FallbackWorkerKey!2026'),
       );
       addTearDown(parentSession.dispose);
-      final fallbackKeyCopy = Uint8List.fromList(parentSession.deriveVaultKey());
+      final fallbackKeyCopy = Uint8List.fromList(
+        parentSession.deriveVaultKey(),
+      );
       final receivePort = ReceivePort();
       addTearDown(receivePort.close);
 
@@ -1122,110 +1257,129 @@ void main() {
       }
     });
 
-    testWidgets('UploadDialog preserves valid leading/trailing spaces in local file paths and StorageExplorerView refreshes fastMode on session swap', (tester) async {
-      final tempDir = Directory.systemTemp.createTempSync('s3nomi_spaced_local_path_');
-      addTearDown(() {
-        if (tempDir.existsSync()) {
-          tempDir.deleteSync(recursive: true);
-        }
-      });
+    testWidgets(
+      'UploadDialog preserves valid leading/trailing spaces in local file paths and StorageExplorerView refreshes fastMode on session swap',
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync(
+          's3nomi_spaced_local_path_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
 
-      final spacedFile = File('${tempDir.path}/ spaced_local.txt ');
-      const spacedContent = 'Local file with valid leading and trailing spaces in filename!';
-      spacedFile.writeAsStringSync(spacedContent);
+        final spacedFile = File('${tempDir.path}/ spaced_local.txt ');
+        const spacedContent =
+            'Local file with valid leading and trailing spaces in filename!';
+        spacedFile.writeAsStringSync(spacedContent);
 
-      final sessionA = S3NomiSession(
-        config: mockServer.config(passphrase: 'SpacedLocalPass!2026'),
-      );
-      addTearDown(sessionA.dispose);
-      sessionA.setFastMode(enabled: true);
+        final sessionA = S3NomiSession(
+          config: mockServer.config(passphrase: 'SpacedLocalPass!2026'),
+        );
+        addTearDown(sessionA.dispose);
+        sessionA.setFastMode(enabled: true);
 
-      ObjectMetadata? uploadedSpaced;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: UploadDialog(
-              bucket: 'test-bucket',
-              prefix: 'spaced_dir',
-              session: sessionA,
-              onUploaded: (item) => uploadedSpaced = item,
+        ObjectMetadata? uploadedSpaced;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: UploadDialog(
+                bucket: 'test-bucket',
+                prefix: 'spaced_dir',
+                session: sessionA,
+                onUploaded: (item) => uploadedSpaced = item,
+              ),
             ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      await tester.enterText(
-        find.byKey(AppKeys.inputLocalFilePath),
-        spacedFile.path,
-      );
-      await tester.tap(find.byKey(AppKeys.btnLoadLocalFile));
-      await tester.pump();
-      expect(find.byKey(AppKeys.snackbarLocalFileLoaded), findsOneWidget);
-      ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
-      await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(AppKeys.inputLocalFilePath),
+          spacedFile.path,
+        );
+        await tester.tap(find.byKey(AppKeys.btnLoadLocalFile));
+        await tester.pump();
+        expect(find.byKey(AppKeys.snackbarLocalFileLoaded), findsOneWidget);
+        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog)))
+            .clearSnackBars();
+        await tester.pumpAndSettle();
 
-      expect(find.text('spaced_dir/ spaced_local.txt '), findsOneWidget);
-      final encryptBtn = find.byKey(AppKeys.btnEncrypt);
-      await tester.ensureVisible(encryptBtn);
-      await tester.tap(encryptBtn);
-      await tester.pumpAndSettle();
+        expect(find.text('spaced_dir/ spaced_local.txt '), findsOneWidget);
+        final encryptBtn = find.byKey(AppKeys.btnEncrypt);
+        await tester.ensureVisible(encryptBtn);
+        await tester.tap(encryptBtn);
+        await tester.pumpAndSettle();
 
-      final submitBtn = find.byKey(AppKeys.btnSubmitUpload);
-      await tester.ensureVisible(submitBtn);
-      await tester.tap(submitBtn);
-      await tester.pumpAndSettleAsync();
+        final submitBtn = find.byKey(AppKeys.btnSubmitUpload);
+        await tester.ensureVisible(submitBtn);
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettleAsync();
 
-      expect(uploadedSpaced, isNotNull);
-      expect(uploadedSpaced!.key, equals('spaced_dir/ spaced_local.txt '));
-      expect(uploadedSpaced!.sizeBytes.toInt(), equals(spacedContent.length + 48));
+        expect(uploadedSpaced, isNotNull);
+        expect(uploadedSpaced!.key, equals('spaced_dir/ spaced_local.txt '));
+        expect(
+          uploadedSpaced!.sizeBytes.toInt(),
+          equals(spacedContent.length + 48),
+        );
 
-      // Verify StorageExplorerView.didUpdateWidget detects session swap even when bucket name matches
-      final sessionB = S3NomiSession(
-        config: mockServer.config(passphrase: 'SecondSessionPass!2026', reset: false),
-      );
-      addTearDown(sessionB.dispose);
-      sessionB.setFastMode(enabled: false);
+        // Verify StorageExplorerView.didUpdateWidget detects session swap even when bucket name matches
+        final sessionB = S3NomiSession(
+          config: mockServer.config(
+            passphrase: 'SecondSessionPass!2026',
+            reset: false,
+          ),
+        );
+        addTearDown(sessionB.dispose);
+        sessionB.setFastMode(enabled: false);
 
-      await tester.pumpWidget(
-        MaterialApp(
-          key: const ValueKey('explorer_session_swap_app'),
-          home: Scaffold(
-            body: StorageExplorerView(
-              session: sessionA,
-              onInspectDurability: (_) {},
+        await tester.pumpWidget(
+          MaterialApp(
+            key: const ValueKey('explorer_session_swap_app'),
+            home: Scaffold(
+              body: StorageExplorerView(
+                session: sessionA,
+                onInspectDurability: (_) {},
+              ),
             ),
           ),
-        ),
-      );
-      await tester.pumpAndSettleAsync();
-      expect(
-        tester.widget<FilterChip>(find.byKey(AppKeys.btnToggleFastMode)).selected,
-        isTrue,
-      );
+        );
+        await tester.pumpAndSettleAsync();
+        expect(
+          tester
+              .widget<FilterChip>(find.byKey(AppKeys.btnToggleFastMode))
+              .selected,
+          isTrue,
+        );
 
-      await tester.pumpWidget(
-        MaterialApp(
-          key: const ValueKey('explorer_session_swap_app'),
-          home: Scaffold(
-            body: StorageExplorerView(
-              session: sessionB,
-              onInspectDurability: (_) {},
+        await tester.pumpWidget(
+          MaterialApp(
+            key: const ValueKey('explorer_session_swap_app'),
+            home: Scaffold(
+              body: StorageExplorerView(
+                session: sessionB,
+                onInspectDurability: (_) {},
+              ),
             ),
           ),
-        ),
-      );
-      await tester.pumpAndSettleAsync();
-      expect(
-        tester.widget<FilterChip>(find.byKey(AppKeys.btnToggleFastMode)).selected,
-        isFalse,
-      );
-    });
+        );
+        await tester.pumpAndSettleAsync();
+        expect(
+          tester
+              .widget<FilterChip>(find.byKey(AppKeys.btnToggleFastMode))
+              .selected,
+          isFalse,
+        );
+      },
+    );
 
     testWidgets(
       'UploadDialog one-click Commit Upload encrypts unencrypted high-entropy loaded file on first click, rejects trailing-slash/canary keys, and scales cleanly at 2.0x (29.7, 29.42, 29.43, 29.45)',
       (tester) async {
-        final tempDir = Directory.systemTemp.createTempSync('s3nomi_29_7_regression_');
+        final tempDir = Directory.systemTemp.createTempSync(
+          's3nomi_29_7_regression_',
+        );
         addTearDown(() {
           if (tempDir.existsSync()) {
             tempDir.deleteSync(recursive: true);
@@ -1240,7 +1394,9 @@ void main() {
         rawHighEntropyBytes[1] = 0xAD;
         rawHighEntropyBytes[2] = 0xBE;
         rawHighEntropyBytes[3] = 0xEF;
-        final highEntropyFile = File('${tempDir.path}/unencrypted_high_entropy.bin');
+        final highEntropyFile = File(
+          '${tempDir.path}/unencrypted_high_entropy.bin',
+        );
         highEntropyFile.writeAsBytesSync(rawHighEntropyBytes, flush: true);
 
         final session = S3NomiSession(
@@ -1274,7 +1430,8 @@ void main() {
         await tester.tap(find.byKey(AppKeys.btnLoadLocalFile));
         await tester.pump();
         expect(find.byKey(AppKeys.snackbarLocalFileLoaded), findsOneWidget);
-        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
+        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog)))
+            .clearSnackBars();
         await tester.pumpAndSettle();
 
         // Entropy is already compliant before clicking Encrypt in Rust, so Commit Upload is enabled
@@ -1288,8 +1445,15 @@ void main() {
 
         // 29.43: Trailing-slash key (`vault/bin/`) and reserved `.s3nomi-vault-canary.v3` must be
         // rejected BEFORE encrypting `_payload` in place or silently uploading a 0-byte folder marker.
-        for (final badFileKey in const ['vault/bin/', '.s3nomi-vault-canary.v3', '/.s3nomi-vault-canary.v3']) {
-          await tester.enterText(find.byKey(AppKeys.inputObjectName), badFileKey);
+        for (final badFileKey in const [
+          'vault/bin/',
+          '.s3nomi-vault-canary.v3',
+          '/.s3nomi-vault-canary.v3',
+        ]) {
+          await tester.enterText(
+            find.byKey(AppKeys.inputObjectName),
+            badFileKey,
+          );
           await tester.ensureVisible(submitBtn);
           await tester.tap(submitBtn);
           await tester.pumpAndSettle();
@@ -1297,7 +1461,8 @@ void main() {
           expect(
             find.byKey(AppKeys.snackbarInvalidObjectKey),
             findsOneWidget,
-            reason: 'Expected "$badFileKey" to be rejected as invalid file object key in UploadDialog',
+            reason:
+                'Expected "$badFileKey" to be rejected as invalid file object key in UploadDialog',
           );
           expect(uploadedItems, isEmpty);
           // `_payload` must remain unmutated (unencrypted) when key validation fails
@@ -1305,7 +1470,8 @@ void main() {
             tester.widget<Text>(find.byKey(AppKeys.textBlake3Hash)).data,
             equals(preEncryptHash),
           );
-          ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
+          ScaffoldMessenger.of(tester.element(find.byType(UploadDialog)))
+              .clearSnackBars();
           await tester.pumpAndSettle();
         }
 
@@ -1324,8 +1490,14 @@ void main() {
           equals(1),
           reason: 'Single click on btn_submit_upload must await in-place encryption and complete upload',
         );
-        expect(uploadedItems.single.key, equals('vault/bin/unencrypted_high_entropy.bin'));
-        expect(uploadedItems.single.sizeBytes.toInt(), equals(rawHighEntropyBytes.length + 48));
+        expect(
+          uploadedItems.single.key,
+          equals('vault/bin/unencrypted_high_entropy.bin'),
+        );
+        expect(
+          uploadedItems.single.sizeBytes.toInt(),
+          equals(rawHighEntropyBytes.length + 48),
+        );
 
         // Round-trip download & decrypt must yield the exact original 4096 bytes
         final roundTripPayload = await tester.runAsync(
@@ -1385,9 +1557,8 @@ void main() {
               localizationsDelegates: s3nomiLocalizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
               builder: (ctx, child) => MediaQuery(
-                data: MediaQuery.of(ctx).copyWith(
-                  textScaler: const TextScaler.linear(2.0),
-                ),
+                data: MediaQuery.of(ctx)
+                    .copyWith(textScaler: const TextScaler.linear(2.0)),
                 child: child!,
               ),
               home: Scaffold(
@@ -1403,7 +1574,8 @@ void main() {
           expect(
             tester.takeException(),
             isNull,
-            reason: 'UploadDialog must not overflow at 375dp width under 2.0x text scale (${locale.languageCode})',
+            reason:
+                'UploadDialog must not overflow at 375dp width under 2.0x text scale (${locale.languageCode})',
           );
         }
       },
@@ -1412,7 +1584,9 @@ void main() {
     testWidgets(
       'StorageExplorerView folder picker upload executes a single gateway sync on completion instead of duplicate back-to-back syncs (29.44)',
       (tester) async {
-        final tempDir = Directory.systemTemp.createTempSync('s3nomi_29_44_single_sync_');
+        final tempDir = Directory.systemTemp.createTempSync(
+          's3nomi_29_44_single_sync_',
+        );
         addTearDown(() {
           if (tempDir.existsSync()) {
             tempDir.deleteSync(recursive: true);
@@ -1447,11 +1621,14 @@ void main() {
             if (req.method == 'GET' && path == '/metrics') {
               req.response
                 ..statusCode = 200
-                ..write('s3nomi_spool_max_bytes 10737418240\ns3nomi_spool_used_bytes 0\n');
+                ..write(
+                  's3nomi_spool_max_bytes 10737418240\ns3nomi_spool_used_bytes 0\n',
+                );
               await req.response.close();
               return;
             }
-            if (req.method == 'GET' && path == '/_s3nomi/manifest/sync-bucket') {
+            if (req.method == 'GET' &&
+                path == '/_s3nomi/manifest/sync-bucket') {
               req.response
                 ..statusCode = 200
                 ..headers.contentType = ContentType.json
@@ -1545,7 +1722,9 @@ void main() {
     testWidgets(
       'UploadDialog Browse File button handles cancel, pre-read 64 MiB cap, pathless stream files, keyboard Enter, and mid-pick unmount cleanly (29.23, 29.67)',
       (tester) async {
-        final tempDir = Directory.systemTemp.createTempSync('s3nomi_29_23_browse_');
+        final tempDir = Directory.systemTemp.createTempSync(
+          's3nomi_29_23_browse_',
+        );
         final prevPicker = FilePickerPlatform.instance;
         final fakePicker = _StubFilePickerPlatform();
         FilePickerPlatform.instance = fakePicker;
@@ -1597,63 +1776,82 @@ void main() {
         expect(maxCap, equals(64 * 1024 * 1024));
         int forbiddenReads = 0;
         fakePicker.onPickFile = () async => _StubPlatformFile(
-              name: 'huge_dataset.parquet',
-              uri: Uri.parse('content://provider/huge_dataset.parquet'),
-              syncLength: maxCap + 1,
-              onReadTriggered: () => forbiddenReads++,
-            );
+          name: 'huge_dataset.parquet',
+          uri: Uri.parse('content://provider/huge_dataset.parquet'),
+          syncLength: maxCap + 1,
+          onReadTriggered: () => forbiddenReads++,
+        );
         await tester.tap(browseBtn);
         await tester.pumpAndSettle();
-        expect(forbiddenReads, equals(0), reason: '64 MiB cap must reject before reading bytes');
+        expect(
+          forbiddenReads,
+          equals(0),
+          reason: '64 MiB cap must reject before reading bytes',
+        );
         expect(find.byKey(AppKeys.snackbarLocalFileError), findsOneWidget);
         expect(find.textContaining('64 MB'), findsOneWidget);
-        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
+        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog)))
+            .clearSnackBars();
         await tester.pumpAndSettle();
 
         // 3. Pathless stream with unknown `length()` (`null`) that streams > 64 MiB must stop at `maxCap + 1`
         int emittedChunks = 0;
         fakePicker.onPickFile = () async => _StubPlatformFile(
-              name: 'unbounded_stream.bin',
-              uri: Uri.parse('content://provider/unbounded_stream.bin'),
-              syncLength: null,
-              asyncLength: null,
-              streamFactory: () async* {
-                final oneMib = Uint8List(1024 * 1024);
-                for (int i = 0; i < 80; i++) {
-                  emittedChunks++;
-                  yield oneMib;
-                }
-              },
-            );
+          name: 'unbounded_stream.bin',
+          uri: Uri.parse('content://provider/unbounded_stream.bin'),
+          syncLength: null,
+          asyncLength: null,
+          streamFactory: () async* {
+            final oneMib = Uint8List(1024 * 1024);
+            for (int i = 0; i < 80; i++) {
+              emittedChunks++;
+              yield oneMib;
+            }
+          },
+        );
         await tester.tap(browseBtn);
         await tester.pumpAndSettle();
-        expect(emittedChunks, equals(65), reason: 'Bounded stream reader must stop immediately once > 64 MiB is observed');
+        expect(
+          emittedChunks,
+          equals(65),
+          reason: 'Bounded stream reader must stop immediately once > 64 MiB is observed',
+        );
         expect(find.byKey(AppKeys.snackbarLocalFileError), findsOneWidget);
-        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
+        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog)))
+            .clearSnackBars();
         await tester.pumpAndSettle();
 
         // 4. Native filesystem file picked via Browse File + Enter (`onSubmitted`) reload
         final nativePickedBytes = Uint8List.fromList(
-          utf8.encode('Native picked Payload Studio contents — verified roundtrip!'),
+          utf8.encode(
+            'Native picked Payload Studio contents — verified roundtrip!',
+          ),
         );
         final nativePickedFile = File('${tempDir.path}/native_picked.txt')
           ..writeAsBytesSync(nativePickedBytes, flush: true);
         fakePicker.onPickFile = () async => _StubPlatformFile(
-              name: 'native_picked.txt',
-              uri: Uri.file(nativePickedFile.path),
-              syncLength: nativePickedBytes.length,
-            );
+          name: 'native_picked.txt',
+          uri: Uri.file(nativePickedFile.path),
+          syncLength: nativePickedBytes.length,
+        );
         await tester.tap(browseBtn);
         await tester.pump();
         expect(find.byKey(AppKeys.snackbarLocalFileLoaded), findsOneWidget);
-        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
+        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog)))
+            .clearSnackBars();
         await tester.pumpAndSettle();
         expect(
-          tester.widget<TextField>(find.byKey(AppKeys.inputLocalFilePath)).controller!.text,
+          tester
+              .widget<TextField>(find.byKey(AppKeys.inputLocalFilePath))
+              .controller!
+              .text,
           equals(nativePickedFile.path),
         );
         expect(
-          tester.widget<TextField>(find.byKey(AppKeys.inputObjectName)).controller!.text,
+          tester
+              .widget<TextField>(find.byKey(AppKeys.inputObjectName))
+              .controller!
+              .text,
           equals('studio/picks/native_picked.txt'),
         );
 
@@ -1663,7 +1861,8 @@ void main() {
         await tester.testTextInput.receiveAction(TextInputAction.done);
         await tester.pump();
         expect(find.byKey(AppKeys.snackbarLocalFileLoaded), findsOneWidget);
-        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
+        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog)))
+            .clearSnackBars();
         await tester.pumpAndSettle();
 
         // 5. Pathless stream-only `PlatformFile` (`path == null`, e.g. virtual cloud provider) loads, encrypts, and uploads
@@ -1671,26 +1870,33 @@ void main() {
           utf8.encode('Stream-only picked Payload Studio secret bytes!'),
         );
         fakePicker.onPickFile = () async => _StubPlatformFile(
-              name: 'cloud_secret.txt',
-              uri: Uri.parse('content://cloud.provider/doc/99'),
-              syncLength: streamPickedBytes.length,
-              streamFactory: () => Stream<Uint8List>.fromIterable(<Uint8List>[
-                Uint8List.sublistView(streamPickedBytes, 0, 15),
-                Uint8List.sublistView(streamPickedBytes, 15),
-              ]),
-            );
+          name: 'cloud_secret.txt',
+          uri: Uri.parse('content://cloud.provider/doc/99'),
+          syncLength: streamPickedBytes.length,
+          streamFactory: () => Stream<Uint8List>.fromIterable(<Uint8List>[
+            Uint8List.sublistView(streamPickedBytes, 0, 15),
+            Uint8List.sublistView(streamPickedBytes, 15),
+          ]),
+        );
         await tester.tap(browseBtn);
         await tester.pump();
         expect(find.byKey(AppKeys.snackbarLocalFileLoaded), findsOneWidget);
-        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog))).clearSnackBars();
+        ScaffoldMessenger.of(tester.element(find.byType(UploadDialog)))
+            .clearSnackBars();
         await tester.pumpAndSettle();
 
         expect(
-          tester.widget<TextField>(find.byKey(AppKeys.inputLocalFilePath)).controller!.text,
+          tester
+              .widget<TextField>(find.byKey(AppKeys.inputLocalFilePath))
+              .controller!
+              .text,
           equals('cloud_secret.txt'),
         );
         expect(
-          tester.widget<TextField>(find.byKey(AppKeys.inputObjectName)).controller!.text,
+          tester
+              .widget<TextField>(find.byKey(AppKeys.inputObjectName))
+              .controller!
+              .text,
           equals('studio/picks/cloud_secret.txt'),
         );
 
@@ -1829,4 +2035,3 @@ final class _StubPlatformFile extends PlatformFile {
     throw StateError('Unexpected stream read on _StubPlatformFile($name)');
   }
 }
-
