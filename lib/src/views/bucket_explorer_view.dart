@@ -25,6 +25,8 @@ import 'explorer/transfer_folder_tiles.dart';
 import 'secure_code_view.dart';
 import 'upload_dialog.dart';
 import '../constants/widget_keys.dart';
+import '../widgets/adaptive/adaptive_action_menu.dart';
+import '../widgets/adaptive/adaptive_context.dart';
 
 export '../models/folder_transfer_models.dart';
 export '../utils/folder_transfer_workers.dart';
@@ -140,7 +142,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       _objectOptionsFocusNodes.length;
 
   AppDesignSystem get _activeDesignSystem =>
-      widget.session.activeDesignSystem(osName: defaultTargetPlatform.name);
+      AdaptiveShellStyle.resolveDesignSystem(context, session: widget.session);
+  AdaptiveShellStyle get _adaptiveStyle =>
+      AdaptiveShellStyle.of(context, session: widget.session);
   bool get _isCupertino => _activeDesignSystem == AppDesignSystem.cupertino;
   bool get _isFluent => _activeDesignSystem == AppDesignSystem.fluent;
   int get _effectiveMaxUploadWorkers =>
@@ -1615,22 +1619,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
                                         if (_gatewaySyncError != null)
                                           Builder(
                                             builder: (errBannerCtx) {
-                                              final isDark = _isCupertino
-                                                  ? cupertino.CupertinoTheme.of(
-                                                          errBannerCtx,
-                                                        ).brightness ==
-                                                        Brightness.dark
-                                                  : (_isFluent
-                                                        ? fluent.FluentTheme.maybeOf(
-                                                                errBannerCtx,
-                                                              )?.brightness ==
-                                                              Brightness.dark
-                                                        : Theme.of(errBannerCtx)
-                                                                  .brightness ==
-                                                              Brightness.dark);
-                                              final errFg = isDark
-                                                  ? Colors.redAccent.shade100
-                                                  : Colors.red.shade900;
+                                              final errFg = errBannerCtx
+                                                  .adaptiveStyleFor(
+                                                    session: widget.session,
+                                                  )
+                                                  .errorForeground;
                                               return Semantics(
                                                 liveRegion: true,
                                                 label: l10n

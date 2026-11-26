@@ -2,18 +2,21 @@ import 'package:cupertino_ui/cupertino_ui.dart' as cupertino;
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:material_ui/material_ui.dart';
 
+import '../../constants/widget_keys.dart';
 import '../../l10n/l10n.dart';
 import '../../rust/api/client.dart';
 import '../../utils/accessibility.dart';
 import '../../utils/s3nomi_error_formatter.dart';
 import '../../utils/s3nomi_ffi_validators.dart';
-import '../../constants/widget_keys.dart';
+import '../../widgets/adaptive/adaptive_context.dart';
+import '../../widgets/adaptive/adaptive_text_input_dialog.dart';
 
 /// Shows an adaptive confirmation dialog tailored to Cupertino, Fluent, or Material.
 Future<bool> showAdaptiveConfirmDialog({
   required BuildContext context,
-  required bool isCupertino,
-  required bool isFluent,
+  bool? isCupertino,
+  bool? isFluent,
+  S3NomiSession? session,
   required Key dialogKey,
   required Key cancelKey,
   required Key confirmKey,
@@ -23,67 +26,123 @@ Future<bool> showAdaptiveConfirmDialog({
   String? cancelLabel,
   bool isDestructive = true,
   FocusNode? returnFocusNode,
+  FocusNode? fallbackFocusNode,
 }) async {
+  final style = AdaptiveShellStyle.of(
+    context,
+    session: session,
+    isCupertino: isCupertino,
+    isFluent: isFluent,
+  );
   final l10n = context.l10n;
   final previousFocus = returnFocusNode ?? FocusManager.instance.primaryFocus;
   final resolvedConfirmLabel = confirmLabel ?? l10n.deleteButton;
   final resolvedCancelLabel = cancelLabel ?? l10n.cancelButton;
+  bool didClose = false;
+
+  void popConfirmOnce(BuildContext dialogCtx, bool result) {
+    if (didClose) return;
+    didClose = true;
+    if (dialogCtx.mounted && (ModalRoute.of(dialogCtx)?.isCurrent ?? false)) {
+      Navigator.of(dialogCtx).pop(result);
+    }
+  }
+
+  Widget wrapConfirmPopScope(Widget child) {
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) {
+          didClose = true;
+        }
+      },
+      child: child,
+    );
+  }
 
   try {
-    if (isCupertino) {
+    if (style.isCupertino) {
       final res = await cupertino.showCupertinoDialog<bool>(
         context: context,
-        builder: (ctx) => cupertino.CupertinoAlertDialog(
-          key: dialogKey,
-          title: Text(title),
-          content: Padding(
-            padding: const EdgeInsets.only(top: 8.0),
-            child: Text(message),
+        builder: (ctx) => wrapConfirmPopScope(
+          cupertino.CupertinoAlertDialog(
+            key: dialogKey,
+            title: Semantics(header: true, child: Text(title)),
+            content: Padding(
+              padding: const EdgeInsets.only(top: 8.0),
+              child: Text(message),
+            ),
+            actions: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                child: cupertino.CupertinoDialogAction(
+                  key: cancelKey,
+                  onPressed: () => popConfirmOnce(ctx, false),
+                  child: Text(resolvedCancelLabel),
+                ),
+              ),
+              ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                child: cupertino.CupertinoDialogAction(
+                  key: confirmKey,
+                  isDestructiveAction: isDestructive,
+                  isDefaultAction: !isDestructive,
+                  onPressed: () => popConfirmOnce(ctx, true),
+                  child: Text(resolvedConfirmLabel),
+                ),
+              ),
+            ],
           ),
-          actions: [
-            cupertino.CupertinoDialogAction(
-              key: cancelKey,
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: Text(resolvedCancelLabel),
-            ),
-            cupertino.CupertinoDialogAction(
-              key: confirmKey,
-              isDestructiveAction: isDestructive,
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: Text(resolvedConfirmLabel),
-            ),
-          ],
         ),
       );
       return res ?? false;
     }
 
-    if (isFluent) {
+    if (style.isFluent && AdaptiveShellStyle.canPresentFluentModal(context)) {
       final res = await fluent.showDialog<bool>(
         context: context,
-        builder: (ctx) => fluent.ContentDialog(
-          key: dialogKey,
-          title: Text(title),
-          content: Text(message),
-          actions: [
-            fluent.Button(
-              key: cancelKey,
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: Text(resolvedCancelLabel),
+        builder: (ctx) => wrapConfirmPopScope(
+          fluent.ContentDialog(
+            key: dialogKey,
+            title: Semantics(
+              header: true,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 120),
+                child: SingleChildScrollView(child: Text(title)),
+              ),
             ),
-            fluent.FilledButton(
-              key: confirmKey,
-              style: isDestructive
-                  ? fluent.ButtonStyle(
-                      backgroundColor: WidgetStateProperty.all(
-                        Colors.redAccent,
-                      ),
-                    )
-                  : null,
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: Text(resolvedConfirmLabel),
-            ),
-          ],
+            content: SingleChildScrollView(child: Text(message)),
+            actions: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                child: fluent.Button(
+                  key: cancelKey,
+                  onPressed: () => popConfirmOnce(ctx, false),
+                  child: Text(resolvedCancelLabel, textAlign: TextAlign.center),
+                ),
+              ),
+              ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                child: fluent.FilledButton(
+                  key: confirmKey,
+                  style: isDestructive
+                      ? fluent.ButtonStyle(
+                          backgroundColor: WidgetStateProperty.all(
+                            AdaptiveShellStyle.destructiveButtonBackground,
+                          ),
+                        )
+                      : null,
+                  onPressed: () => popConfirmOnce(ctx, true),
+                  child: Text(
+                    resolvedConfirmLabel,
+                    textAlign: TextAlign.center,
+                    style: isDestructive
+                        ? const TextStyle(color: Colors.white)
+                        : null,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       );
       return res ?? false;
@@ -91,43 +150,50 @@ Future<bool> showAdaptiveConfirmDialog({
 
     final res = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        key: dialogKey,
-        title: Text(title),
-        content: Text(message),
-        actions: [
-          TextButton(
-            key: cancelKey,
-            style: TextButton.styleFrom(minimumSize: const Size(64, 48)),
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: Text(resolvedCancelLabel),
-          ),
-          ElevatedButton(
-            key: confirmKey,
-            style: isDestructive
-                ? ElevatedButton.styleFrom(
-                    minimumSize: const Size(88, 48),
-                    backgroundColor: Colors.redAccent,
-                    foregroundColor: Colors.white,
-                  )
-                : ElevatedButton.styleFrom(minimumSize: const Size(88, 48)),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: Text(resolvedConfirmLabel),
-          ),
-        ],
+      builder: (ctx) => wrapConfirmPopScope(
+        AlertDialog(
+          key: dialogKey,
+          scrollable: true,
+          title: Semantics(header: true, child: Text(title)),
+          content: Text(message),
+          actions: [
+            TextButton(
+              key: cancelKey,
+              style: TextButton.styleFrom(minimumSize: const Size(64, 48)),
+              onPressed: () => popConfirmOnce(ctx, false),
+              child: Text(resolvedCancelLabel, textAlign: TextAlign.center),
+            ),
+            ElevatedButton(
+              key: confirmKey,
+              style: isDestructive
+                  ? ElevatedButton.styleFrom(
+                      minimumSize: const Size(88, 48),
+                      backgroundColor:
+                          AdaptiveShellStyle.destructiveButtonBackground,
+                      foregroundColor: Colors.white,
+                    )
+                  : ElevatedButton.styleFrom(minimumSize: const Size(88, 48)),
+              onPressed: () => popConfirmOnce(ctx, true),
+              child: Text(resolvedConfirmLabel, textAlign: TextAlign.center),
+            ),
+          ],
+        ),
       ),
     );
     return res ?? false;
   } finally {
-    AppAccessibility.restoreFocus(returnFocusNode, previousFocus);
+    AppAccessibility.restoreFocus(
+      returnFocusNode,
+      fallbackFocusNode ?? previousFocus,
+    );
   }
 }
 
 /// Confirmation dialog for folder deletion across all shells.
 Future<bool> confirmDeleteFolderDialog({
   required BuildContext context,
-  required bool isCupertino,
-  required bool isFluent,
+  bool? isCupertino,
+  bool? isFluent,
   required String folder,
   FocusNode? returnFocusNode,
 }) {
@@ -153,8 +219,8 @@ Future<bool> confirmDeleteFolderDialog({
 /// Confirmation dialog for file deletion across all shells.
 Future<bool> confirmDeleteFileDialog({
   required BuildContext context,
-  required bool isCupertino,
-  required bool isFluent,
+  bool? isCupertino,
+  bool? isFluent,
   required String fileKey,
   FocusNode? returnFocusNode,
 }) {
@@ -178,8 +244,8 @@ Future<bool> confirmDeleteFileDialog({
 /// Confirmation dialog for overwriting existing local files during folder download.
 Future<bool> confirmOverwriteFilesDialog({
   required BuildContext context,
-  required bool isCupertino,
-  required bool isFluent,
+  bool? isCupertino,
+  bool? isFluent,
   required int conflictCount,
   required String targetBaseDirPath,
   FocusNode? returnFocusNode,
@@ -207,24 +273,36 @@ Future<bool> confirmOverwriteFilesDialog({
 /// Displays an adaptive dialog to create a new S3 folder segment.
 Future<void> showExplorerNewFolderDialog({
   required BuildContext context,
-  required bool isCupertino,
-  required bool isFluent,
+  bool? isCupertino,
+  bool? isFluent,
   required String currentPrefix,
   required void Function(String fullPath) onFolderConfirmed,
   FocusNode? returnFocusNode,
-}) async {
+}) {
   final l10n = context.l10n;
-  final previousFocus = returnFocusNode ?? FocusManager.instance.primaryFocus;
-  final resources = DialogResourceTracker();
-  final nameCtrl = resources.controller;
-  final inputFocusNode = resources.focusNode;
-
-  void submit(BuildContext dialogCtx) {
-    final rawInput = nameCtrl.text;
-    final raw = rawInput
-        .replaceAll(RegExp(r'^[ /]+|[ /]+$'), '')
-        .replaceAll(RegExp(r'/+'), '/');
-    if (raw.isNotEmpty) {
+  return showAdaptiveTextInputDialog(
+    context: context,
+    isCupertino: isCupertino,
+    isFluent: isFluent,
+    inputKey: AppKeys.inputNewFolderName,
+    cancelButtonKey: AppKeys.btnCancelNewFolder,
+    confirmButtonKey: AppKeys.btnConfirmCreateFolder,
+    title: l10n.createNewS3FolderTitle,
+    inputSemanticLabel: l10n.folderNameInputSemantic,
+    materialLabelText: l10n.folderNameLabel,
+    materialHintText: l10n.folderNameHint,
+    placeholderText: l10n.folderNamePlaceholder,
+    prefixText: currentPrefix.isNotEmpty ? currentPrefix : null,
+    cancelLabel: l10n.cancelButton,
+    confirmLabel: l10n.createFolderButton,
+    returnFocusNode: returnFocusNode,
+    onSubmit: (dialogCtx, rawInput, _) {
+      final raw = rawInput
+          .replaceAll(RegExp(r'^[ /]+|[ /]+$'), '')
+          .replaceAll(RegExp(r'/+'), '/');
+      if (raw.isEmpty) {
+        return null;
+      }
       final folderSegment = '$raw/';
       final fullPath = '$currentPrefix$folderSegment';
       try {
@@ -232,6 +310,7 @@ Future<void> showExplorerNewFolderDialog({
         validateObjectKey(key: raw);
         validateObjectKey(key: fullPath);
       } catch (e) {
+        final errL10n = dialogCtx.mounted ? dialogCtx.l10n : l10n;
         final messenger =
             (dialogCtx.mounted ? ScaffoldMessenger.maybeOf(dialogCtx) : null) ??
             (context.mounted ? ScaffoldMessenger.maybeOf(context) : null);
@@ -239,165 +318,17 @@ Future<void> showExplorerNewFolderDialog({
           SnackBar(
             key: AppKeys.snackbarInvalidFolderName,
             content: Text(
-              l10n.invalidFolderNameSnackbar(
-                S3nomiErrorFormatter.format(e, l10n),
+              errL10n.invalidFolderNameSnackbar(
+                S3nomiErrorFormatter.format(e, errL10n),
               ),
+              style: const TextStyle(color: Colors.white),
             ),
-            backgroundColor: Colors.red,
+            backgroundColor: AdaptiveShellStyle.destructiveButtonBackground,
           ),
         );
-        inputFocusNode.requestFocus();
-        return;
+        return null;
       }
-      Navigator.of(dialogCtx).pop();
-      onFolderConfirmed(fullPath);
-    }
-  }
-
-  try {
-    if (isCupertino) {
-      await cupertino.showCupertinoDialog<void>(
-        context: context,
-        builder: (ctx) => DialogResourceScope(
-          tracker: resources,
-          child: cupertino.CupertinoAlertDialog(
-            title: Text(l10n.createNewS3FolderTitle),
-            content: Padding(
-              padding: const EdgeInsets.only(top: 12.0),
-              child: cupertino.CupertinoTextField(
-                key: AppKeys.inputNewFolderName,
-                controller: nameCtrl,
-                focusNode: inputFocusNode,
-                autofocus: true,
-                onSubmitted: (_) => submit(ctx),
-                placeholder: l10n.folderNamePlaceholder,
-                prefix: currentPrefix.isNotEmpty
-                    ? Padding(
-                        padding: const EdgeInsets.only(left: 6.0),
-                        child: Text(
-                          currentPrefix,
-                          style: const TextStyle(
-                            color: cupertino.CupertinoColors.secondaryLabel,
-                            fontSize: 13,
-                          ),
-                        ),
-                      )
-                    : null,
-              ),
-            ),
-            actions: [
-              cupertino.CupertinoDialogAction(
-                key: AppKeys.btnCancelNewFolder,
-                onPressed: () => Navigator.of(ctx).pop(),
-                child: Text(l10n.cancelButton),
-              ),
-              cupertino.CupertinoDialogAction(
-                key: AppKeys.btnConfirmCreateFolder,
-                isDefaultAction: true,
-                onPressed: () => submit(ctx),
-                child: Text(l10n.createFolderButton),
-              ),
-            ],
-          ),
-        ),
-      );
-      return;
-    }
-
-    if (isFluent) {
-      await fluent.showDialog<void>(
-        context: context,
-        builder: (ctx) => DialogResourceScope(
-          tracker: resources,
-          child: fluent.ContentDialog(
-            title: Text(l10n.createNewS3FolderTitle),
-            content: Padding(
-              padding: const EdgeInsets.only(top: 12.0),
-              child: fluent.TextBox(
-                key: AppKeys.inputNewFolderName,
-                controller: nameCtrl,
-                focusNode: inputFocusNode,
-                autofocus: true,
-                onSubmitted: (_) => submit(ctx),
-                placeholder: l10n.folderNamePlaceholder,
-                prefix: currentPrefix.isNotEmpty
-                    ? Padding(
-                        padding: const EdgeInsets.only(left: 8.0),
-                        child: Text(
-                          currentPrefix,
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: Colors.grey,
-                          ),
-                        ),
-                      )
-                    : null,
-              ),
-            ),
-            actions: [
-              fluent.Button(
-                key: AppKeys.btnCancelNewFolder,
-                onPressed: () => Navigator.of(ctx).pop(),
-                child: Text(l10n.cancelButton),
-              ),
-              fluent.FilledButton(
-                key: AppKeys.btnConfirmCreateFolder,
-                onPressed: () => submit(ctx),
-                child: Text(l10n.createFolderButton),
-              ),
-            ],
-          ),
-        ),
-      );
-      return;
-    }
-
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => DialogResourceScope(
-        tracker: resources,
-        child: AlertDialog(
-          title: Semantics(
-            header: true,
-            child: Text(l10n.createNewS3FolderTitle),
-          ),
-          content: Semantics(
-            label: l10n.folderNameInputSemantic,
-            textField: true,
-            child: TextField(
-              key: AppKeys.inputNewFolderName,
-              controller: nameCtrl,
-              focusNode: inputFocusNode,
-              autofocus: true,
-              textInputAction: TextInputAction.done,
-              onSubmitted: (_) => submit(ctx),
-              decoration: InputDecoration(
-                labelText: l10n.folderNameLabel,
-                hintText: l10n.folderNameHint,
-                prefixText: currentPrefix.isNotEmpty ? currentPrefix : null,
-                border: const OutlineInputBorder(),
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              key: AppKeys.btnCancelNewFolder,
-              style: TextButton.styleFrom(minimumSize: const Size(64, 48)),
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: Text(l10n.cancelButton),
-            ),
-            ElevatedButton(
-              key: AppKeys.btnConfirmCreateFolder,
-              style: ElevatedButton.styleFrom(minimumSize: const Size(120, 48)),
-              onPressed: () => submit(ctx),
-              child: Text(l10n.createFolderButton),
-            ),
-          ],
-        ),
-      ),
-    );
-  } finally {
-    resources.disposeIfNeverMounted();
-    AppAccessibility.restoreFocus(returnFocusNode, previousFocus);
-  }
+      return () => onFolderConfirmed(fullPath);
+    },
+  );
 }

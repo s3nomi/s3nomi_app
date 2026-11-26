@@ -441,84 +441,6 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
     }
   }
 
-  IconData _getFileIcon(String key) {
-    final lower = key.toLowerCase();
-    if (lower.endsWith('.txt') ||
-        lower.endsWith('.md') ||
-        lower.endsWith('.doc')) {
-      return Icons.description_outlined;
-    } else if (lower.endsWith('.png') ||
-        lower.endsWith('.jpg') ||
-        lower.endsWith('.svg')) {
-      return Icons.image_outlined;
-    } else if (lower.endsWith('.json') ||
-        lower.endsWith('.yaml') ||
-        lower.endsWith('.xml') ||
-        lower.endsWith('.rs') ||
-        lower.endsWith('.dart') ||
-        lower.endsWith('.js')) {
-      return Icons.data_object_outlined;
-    } else if (lower.endsWith('.zip') ||
-        lower.endsWith('.tar') ||
-        lower.endsWith('.gz')) {
-      return Icons.folder_zip_outlined;
-    } else {
-      return Icons.lock;
-    }
-  }
-
-  IconData _getCupertinoFileIcon(String key) {
-    final lower = key.toLowerCase();
-    if (lower.endsWith('.txt') ||
-        lower.endsWith('.md') ||
-        lower.endsWith('.doc')) {
-      return cupertino.CupertinoIcons.doc_text;
-    } else if (lower.endsWith('.png') ||
-        lower.endsWith('.jpg') ||
-        lower.endsWith('.svg')) {
-      return cupertino.CupertinoIcons.photo;
-    } else if (lower.endsWith('.json') ||
-        lower.endsWith('.yaml') ||
-        lower.endsWith('.xml') ||
-        lower.endsWith('.rs') ||
-        lower.endsWith('.dart') ||
-        lower.endsWith('.js')) {
-      return cupertino.CupertinoIcons.chevron_left_slash_chevron_right;
-    } else if (lower.endsWith('.zip') ||
-        lower.endsWith('.tar') ||
-        lower.endsWith('.gz')) {
-      return cupertino.CupertinoIcons.archivebox;
-    } else {
-      return cupertino.CupertinoIcons.lock_fill;
-    }
-  }
-
-  IconData _getFluentFileIcon(String key) {
-    final lower = key.toLowerCase();
-    if (lower.endsWith('.txt') ||
-        lower.endsWith('.md') ||
-        lower.endsWith('.doc')) {
-      return fluent.FluentIcons.page;
-    } else if (lower.endsWith('.png') ||
-        lower.endsWith('.jpg') ||
-        lower.endsWith('.svg')) {
-      return fluent.FluentIcons.photo2;
-    } else if (lower.endsWith('.json') ||
-        lower.endsWith('.yaml') ||
-        lower.endsWith('.xml') ||
-        lower.endsWith('.rs') ||
-        lower.endsWith('.dart') ||
-        lower.endsWith('.js')) {
-      return fluent.FluentIcons.code;
-    } else if (lower.endsWith('.zip') ||
-        lower.endsWith('.tar') ||
-        lower.endsWith('.gz')) {
-      return fluent.FluentIcons.archive;
-    } else {
-      return fluent.FluentIcons.lock;
-    }
-  }
-
   Widget _buildBreadcrumbs() {
     return ExplorerBreadcrumbBar(
       currentPrefix: _currentPrefix,
@@ -754,18 +676,14 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
               style: TextStyle(
                 fontWeight: FontWeight.bold,
                 fontSize: 15,
-                fontFamily: _isCupertino
-                    ? '.SF Pro Text'
-                    : (_isFluent ? 'Segoe UI' : null),
+                fontFamily: _adaptiveStyle.fontFamily,
               ),
             ),
             subtitle: Text(
               l10n.folderTileSubtitle(folder),
               style: TextStyle(
                 fontSize: 12,
-                fontFamily: _isCupertino
-                    ? '.SF Pro Text'
-                    : (_isFluent ? 'Segoe UI' : null),
+                fontFamily: _adaptiveStyle.fontFamily,
               ),
             ),
             onTap: () => _navigateIntoFolder(folder),
@@ -798,32 +716,10 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
     final objectScopeNode = _getObjectScopeFocusNode(item.key);
     final objectTileNode = _getObjectTileFocusNode(item.key);
     final objectOptionsNode = _getObjectOptionsFocusNode(item.key);
-    final isDark =
-        Theme.of(context).brightness == Brightness.dark ||
-        (_isCupertino &&
-            cupertino.CupertinoTheme.of(context).brightness ==
-                Brightness.dark) ||
-        (_isFluent &&
-            fluent.FluentTheme.maybeOf(context)?.brightness ==
-                fluent.Brightness.dark);
-    final spooledFg = isDark ? Colors.amber.shade300 : const Color(0xFF78350F);
-    final spooledBorder = isDark
-        ? Colors.amber.shade400
-        : Colors.amber.shade700;
-
-    final fileIcon = _isCupertino
-        ? Icon(
-            _getCupertinoFileIcon(item.key),
-            color: cupertino.CupertinoColors.activeBlue,
-            size: 26,
-          )
-        : (_isFluent
-              ? Icon(
-                  _getFluentFileIcon(item.key),
-                  color: Colors.blueAccent,
-                  size: 24,
-                )
-              : Icon(_getFileIcon(item.key), color: Colors.blueAccent));
+    final style = _adaptiveStyle;
+    final spooledFg = style.spooledBadgeForeground;
+    final spooledBorder = style.spooledBadgeBorder;
+    final fileIcon = style.buildFileLeadingIcon(item.key);
 
     final datamapCheckIcon = _isCupertino
         ? const Icon(
@@ -987,9 +883,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
               displayName,
               style: TextStyle(
                 fontWeight: FontWeight.w600,
-                fontFamily: _isCupertino
-                    ? '.SF Pro Text'
-                    : (_isFluent ? 'Segoe UI' : null),
+                fontFamily: style.fontFamily,
               ),
             ),
             subtitle: Column(
@@ -999,11 +893,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
                   l10n.objectTileSubtitle(kbSize, item.key),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: _isCupertino
-                        ? '.SF Pro Text'
-                        : (_isFluent ? 'Segoe UI' : null),
-                  ),
+                  style: TextStyle(fontFamily: style.fontFamily),
                 ),
                 const SizedBox(height: 3),
                 if (item.dataMap == 'spooled' || item.dataMap.isEmpty)
@@ -1092,12 +982,10 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
     }
 
     if (_isCupertino) {
-      final isDark =
-          Theme.of(context).brightness == Brightness.dark ||
-          cupertino.CupertinoTheme.of(context).brightness == Brightness.dark;
+      final style = _adaptiveStyle;
       final cupFastFg = _fastMode
-          ? (isDark ? Colors.amber.shade200 : const Color(0xFF78350F))
-          : (isDark ? Colors.tealAccent.shade200 : Colors.teal.shade900);
+          ? style.warningForeground
+          : (style.isDark ? Colors.tealAccent.shade200 : Colors.teal.shade900);
       return Tooltip(
         message: tooltipMsg,
         child: Semantics(
@@ -1135,7 +1023,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
                         color: cupFastFg,
-                        fontFamily: '.SF Pro Text',
+                        fontFamily: AdaptiveShellStyle.cupertinoFontFamily,
                       ),
                     ),
                   ),
@@ -1175,7 +1063,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
                       style: const TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
-                        fontFamily: 'Segoe UI',
+                        fontFamily: AdaptiveShellStyle.fluentFontFamily,
                       ),
                     ),
                   ],
@@ -1322,7 +1210,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
                 style: const TextStyle(
                   fontWeight: FontWeight.w600,
                   color: cupertino.CupertinoColors.white,
-                  fontFamily: '.SF Pro Text',
+                  fontFamily: AdaptiveShellStyle.cupertinoFontFamily,
                 ),
               ),
             ],
@@ -1350,7 +1238,7 @@ extension _ExplorerItemTilesAndMenus on _StorageExplorerViewState {
                 style: const TextStyle(
                   fontWeight: FontWeight.w600,
                   color: Colors.white,
-                  fontFamily: 'Segoe UI',
+                  fontFamily: AdaptiveShellStyle.fluentFontFamily,
                 ),
               ),
             ],

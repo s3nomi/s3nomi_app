@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../l10n/l10n.dart';
 import '../../models/folder_transfer_models.dart';
 import '../../utils/s3nomi_ffi_validators.dart';
+import '../../widgets/adaptive/adaptive_context.dart';
 import '../../widgets/pulsing_progress_bar.dart';
 import '../../constants/widget_keys.dart';
 
@@ -25,6 +26,10 @@ class ScanningFolderTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
+    final fontFamily = AdaptiveShellStyle.fontFamilyFor(
+      isCupertino: isCupertino,
+      isFluent: isFluent,
+    );
     final folderIcon = isCupertino
         ? const Icon(
             cupertino.CupertinoIcons.folder_open,
@@ -104,9 +109,7 @@ class ScanningFolderTile extends StatelessWidget {
                           style: TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 14,
-                            fontFamily: isCupertino
-                                ? '.SF Pro Text'
-                                : (isFluent ? 'Segoe UI' : null),
+                            fontFamily: fontFamily,
                           ),
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -115,9 +118,7 @@ class ScanningFolderTile extends StatelessWidget {
                           l10n.scanningDirectorySubtitle,
                           style: TextStyle(
                             fontSize: 11,
-                            fontFamily: isCupertino
-                                ? '.SF Pro Text'
-                                : (isFluent ? 'Segoe UI' : null),
+                            fontFamily: fontFamily,
                             color: theme.colorScheme.onSurfaceVariant,
                           ),
                         ),
@@ -143,9 +144,7 @@ class ScanningFolderTile extends StatelessWidget {
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.bold,
-                            fontFamily: isCupertino
-                                ? '.SF Pro Text'
-                                : (isFluent ? 'Segoe UI' : null),
+                            fontFamily: fontFamily,
                             color: theme.colorScheme.primary,
                           ),
                         ),
@@ -207,6 +206,10 @@ class UploadingFolderTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final fontFamily = AdaptiveShellStyle.fontFamilyFor(
+      isCupertino: isCupertino,
+      isFluent: isFluent,
+    );
     final displayName = _resolveTransferFolderDisplayName(
       item.key,
       currentPrefix,
@@ -310,9 +313,7 @@ class UploadingFolderTile extends StatelessWidget {
                                 style: TextStyle(
                                   fontWeight: FontWeight.bold,
                                   fontSize: 15,
-                                  fontFamily: isCupertino
-                                      ? '.SF Pro Text'
-                                      : (isFluent ? 'Segoe UI' : null),
+                                  fontFamily: fontFamily,
                                 ),
                               ),
                             ),
@@ -326,9 +327,7 @@ class UploadingFolderTile extends StatelessWidget {
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
-                            fontFamily: isCupertino
-                                ? '.SF Pro Text'
-                                : (isFluent ? 'Segoe UI' : null),
+                            fontFamily: fontFamily,
                             color: Theme.of(context).colorScheme.primary,
                           ),
                         ),
@@ -359,9 +358,7 @@ class UploadingFolderTile extends StatelessWidget {
                               l10n.uploadingFileLabel(item.currentFileName!),
                               style: TextStyle(
                                 fontSize: 11,
-                                fontFamily: isCupertino
-                                    ? '.SF Pro Text'
-                                    : (isFluent ? 'Segoe UI' : null),
+                                fontFamily: fontFamily,
                                 color: Theme.of(context)
                                     .colorScheme
                                     .onSurfaceVariant,
@@ -391,9 +388,7 @@ class UploadingFolderTile extends StatelessWidget {
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.bold,
-                            fontFamily: isCupertino
-                                ? '.SF Pro Text'
-                                : (isFluent ? 'Segoe UI' : null),
+                            fontFamily: fontFamily,
                             color: Theme.of(context).colorScheme.primary,
                           ),
                         ),
@@ -437,12 +432,12 @@ class DownloadingFolderTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final isDark = isCupertino
-        ? cupertino.CupertinoTheme.of(context).brightness == Brightness.dark
-        : (isFluent
-              ? fluent.FluentTheme.maybeOf(context)?.brightness ==
-                    Brightness.dark
-              : Theme.of(context).brightness == Brightness.dark);
+    final style = context.adaptiveStyleFor(
+      isCupertino: isCupertino,
+      isFluent: isFluent,
+    );
+    final isDark = style.isDark;
+    final fontFamily = style.fontFamily;
     final tealFg = isDark ? Colors.tealAccent.shade200 : Colors.teal.shade800;
     final displayName = _resolveTransferFolderDisplayName(
       item.key,
@@ -540,9 +535,7 @@ class DownloadingFolderTile extends StatelessWidget {
                                 style: TextStyle(
                                   fontWeight: FontWeight.bold,
                                   fontSize: 15,
-                                  fontFamily: isCupertino
-                                      ? '.SF Pro Text'
-                                      : (isFluent ? 'Segoe UI' : null),
+                                  fontFamily: fontFamily,
                                 ),
                               ),
                             ),
@@ -556,9 +549,7 @@ class DownloadingFolderTile extends StatelessWidget {
                                     color: Theme.of(context)
                                         .colorScheme
                                         .onSurfaceVariant,
-                                    fontFamily: isCupertino
-                                        ? '.SF Pro Text'
-                                        : (isFluent ? 'Segoe UI' : null),
+                                    fontFamily: fontFamily,
                                   ),
                                   overflow: TextOverflow.ellipsis,
                                 ),
@@ -573,9 +564,7 @@ class DownloadingFolderTile extends StatelessWidget {
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
                             color: tealFg,
-                            fontFamily: isCupertino
-                                ? '.SF Pro Text'
-                                : (isFluent ? 'Segoe UI' : null),
+                            fontFamily: fontFamily,
                           ),
                         ),
                         if (item.currentFileName != null &&
@@ -586,9 +575,7 @@ class DownloadingFolderTile extends StatelessWidget {
                               l10n.downloadingFileLabel(item.currentFileName!),
                               style: TextStyle(
                                 fontSize: 11,
-                                fontFamily: isCupertino
-                                    ? '.SF Pro Text'
-                                    : (isFluent ? 'Segoe UI' : null),
+                                fontFamily: fontFamily,
                                 color: Theme.of(context)
                                     .colorScheme
                                     .onSurfaceVariant,
@@ -623,9 +610,7 @@ class DownloadingFolderTile extends StatelessWidget {
                             fontSize: 11,
                             fontWeight: FontWeight.bold,
                             color: tealFg,
-                            fontFamily: isCupertino
-                                ? '.SF Pro Text'
-                                : (isFluent ? 'Segoe UI' : null),
+                            fontFamily: fontFamily,
                           ),
                         ),
                       ],
@@ -670,12 +655,12 @@ class DeletingFolderTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final isDark = isCupertino
-        ? cupertino.CupertinoTheme.of(context).brightness == Brightness.dark
-        : (isFluent
-              ? fluent.FluentTheme.maybeOf(context)?.brightness ==
-                    Brightness.dark
-              : Theme.of(context).brightness == Brightness.dark);
+    final style = context.adaptiveStyleFor(
+      isCupertino: isCupertino,
+      isFluent: isFluent,
+    );
+    final isDark = style.isDark;
+    final fontFamily = style.fontFamily;
     final redFg = isDark ? Colors.redAccent.shade100 : Colors.red.shade800;
     final displayName = _resolveTransferFolderDisplayName(
       item.key,
@@ -742,9 +727,7 @@ class DeletingFolderTile extends StatelessWidget {
                         style: TextStyle(
                           fontWeight: FontWeight.bold,
                           fontSize: 15,
-                          fontFamily: isCupertino
-                              ? '.SF Pro Text'
-                              : (isFluent ? 'Segoe UI' : null),
+                          fontFamily: fontFamily,
                         ),
                       ),
                       const SizedBox(height: 2),
@@ -754,9 +737,7 @@ class DeletingFolderTile extends StatelessWidget {
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
                           color: redFg,
-                          fontFamily: isCupertino
-                              ? '.SF Pro Text'
-                              : (isFluent ? 'Segoe UI' : null),
+                          fontFamily: fontFamily,
                         ),
                       ),
                       if (item.currentFileName != null &&
@@ -767,9 +748,7 @@ class DeletingFolderTile extends StatelessWidget {
                             l10n.deletingFileLabel(item.currentFileName!),
                             style: TextStyle(
                               fontSize: 11,
-                              fontFamily: isCupertino
-                                  ? '.SF Pro Text'
-                                  : (isFluent ? 'Segoe UI' : null),
+                              fontFamily: fontFamily,
                               color: Theme.of(context)
                                   .colorScheme
                                   .onSurfaceVariant,
@@ -799,9 +778,7 @@ class DeletingFolderTile extends StatelessWidget {
                           fontSize: 11,
                           fontWeight: FontWeight.bold,
                           color: redFg,
-                          fontFamily: isCupertino
-                              ? '.SF Pro Text'
-                              : (isFluent ? 'Segoe UI' : null),
+                          fontFamily: fontFamily,
                         ),
                       ),
                     ],

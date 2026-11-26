@@ -11,6 +11,7 @@ import '../utils/app_persistence.dart';
 import '../utils/diagnostic_logger.dart';
 import '../utils/theme_colors.dart';
 import '../constants/widget_keys.dart';
+import '../widgets/adaptive/adaptive_context.dart';
 
 class SettingsView extends StatefulWidget {
   final S3NomiSession session;
@@ -1198,8 +1199,13 @@ class _SettingsViewState extends State<SettingsView> {
     final tenantName = widget.session.getConfig().tenant.isNotEmpty
         ? widget.session.getConfig().tenant
         : l10n.defaultTenantName;
-    final isCupertino = active == AppDesignSystem.cupertino;
-    final isFluent = active == AppDesignSystem.fluent;
+    final style = AdaptiveShellStyle.of(
+      context,
+      isCupertino: active == AppDesignSystem.cupertino,
+      isFluent: active == AppDesignSystem.fluent,
+    );
+    final isCupertino = style.isCupertino;
+    final isFluent = style.isFluent;
     final hasMonthlyQuota = quota.monthlyTotalBytes > BigInt.zero;
     final hasPendingUploads = quota.pendingUploads > BigInt.zero;
     final monthlySemantics = hasMonthlyQuota
@@ -1218,7 +1224,7 @@ class _SettingsViewState extends State<SettingsView> {
     );
 
     if (isCupertino) {
-      final isDark = theme.brightness == Brightness.dark;
+      final isDark = style.isDark;
       final secondaryColor =
           cupertino.CupertinoColors.secondaryLabel.resolveFrom(context);
       return Semantics(
@@ -1247,7 +1253,10 @@ class _SettingsViewState extends State<SettingsView> {
                 children: [
                   Text(
                     l10n.tenantStorageQuotaTitle(tenantName),
-                    style: const TextStyle(fontWeight: FontWeight.w600, fontFamily: '.SF Pro Text'),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontFamily: AdaptiveShellStyle.cupertinoFontFamily,
+                    ),
                   ),
                   const SizedBox(width: 12),
                   Text(
@@ -1256,7 +1265,7 @@ class _SettingsViewState extends State<SettingsView> {
                     style: TextStyle(
                       color: secondaryColor,
                       fontSize: 12,
-                      fontFamily: '.SF Pro Text',
+                      fontFamily: AdaptiveShellStyle.cupertinoFontFamily,
                     ),
                   ),
                 ],
@@ -1290,7 +1299,7 @@ class _SettingsViewState extends State<SettingsView> {
                         style: TextStyle(
                           color: secondaryColor,
                           fontSize: 11,
-                          fontFamily: '.SF Pro Text',
+                          fontFamily: AdaptiveShellStyle.cupertinoFontFamily,
                         ),
                       ),
                     if (hasPendingUploads)
@@ -1300,7 +1309,7 @@ class _SettingsViewState extends State<SettingsView> {
                         style: TextStyle(
                           color: secondaryColor,
                           fontSize: 11,
-                          fontFamily: '.SF Pro Text',
+                          fontFamily: AdaptiveShellStyle.cupertinoFontFamily,
                         ),
                       ),
                   ],
@@ -1311,9 +1320,7 @@ class _SettingsViewState extends State<SettingsView> {
         ),
       );
     } else if (isFluent) {
-      final mutedFg = theme.brightness == Brightness.dark
-          ? Colors.grey.shade300
-          : Colors.grey.shade800;
+      final mutedFg = style.mutedTextColor;
       return Semantics(
         container: true,
         label: fullSemanticsLabel,
@@ -1330,13 +1337,20 @@ class _SettingsViewState extends State<SettingsView> {
                 children: [
                   Text(
                     l10n.tenantStorageQuotaTitle(tenantName),
-                    style: const TextStyle(fontWeight: FontWeight.w600, fontFamily: 'Segoe UI'),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontFamily: AdaptiveShellStyle.fluentFontFamily,
+                    ),
                   ),
                   const SizedBox(width: 12),
                   Text(
                     '${quota.usedDisplay} / ${quota.totalDisplay}',
                     key: AppKeys.textQuotaStats,
-                    style: TextStyle(color: mutedFg, fontSize: 12, fontFamily: 'Segoe UI'),
+                    style: TextStyle(
+                      color: mutedFg,
+                      fontSize: 12,
+                      fontFamily: AdaptiveShellStyle.fluentFontFamily,
+                    ),
                   ),
                 ],
               ),
@@ -1361,7 +1375,7 @@ class _SettingsViewState extends State<SettingsView> {
                         style: TextStyle(
                           color: mutedFg,
                           fontSize: 11,
-                          fontFamily: 'Segoe UI',
+                          fontFamily: AdaptiveShellStyle.fluentFontFamily,
                         ),
                       ),
                     if (hasPendingUploads)
@@ -1371,7 +1385,7 @@ class _SettingsViewState extends State<SettingsView> {
                         style: TextStyle(
                           color: mutedFg,
                           fontSize: 11,
-                          fontFamily: 'Segoe UI',
+                          fontFamily: AdaptiveShellStyle.fluentFontFamily,
                         ),
                       ),
                   ],
@@ -1382,9 +1396,7 @@ class _SettingsViewState extends State<SettingsView> {
         ),
       );
     } else {
-      final mutedFg = theme.brightness == Brightness.dark
-          ? Colors.grey.shade300
-          : Colors.grey.shade800;
+      final mutedFg = style.mutedTextColor;
       return Semantics(
         container: true,
         label: fullSemanticsLabel,

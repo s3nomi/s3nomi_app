@@ -3,7 +3,6 @@ import 'dart:ui' as ui;
 
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:cupertino_ui/cupertino_ui.dart' as cupertino;
-import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -16,6 +15,7 @@ import '../utils/accessibility.dart';
 import '../utils/s3nomi_error_formatter.dart';
 import '../utils/theme_colors.dart';
 import '../constants/widget_keys.dart';
+import '../widgets/adaptive/adaptive_context.dart';
 
 class SecureCodeView extends StatefulWidget {
   final S3NomiSession session;
@@ -605,7 +605,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         S3nomiErrorFormatter.format(_vaultListLoadError, context.l10n),
       );
     }
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isDark = context.adaptiveStyleFor(session: widget.session).isDark;
     final preset = widget.session.getColorPreset();
     final isFirstInit = _lastIsDark == null;
     final changed =
@@ -1154,7 +1154,8 @@ class _SecureCodeViewState extends State<SecureCodeView> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final style = context.adaptiveStyleFor(session: widget.session);
+    final isDark = style.isDark;
     final preset = widget.session.getColorPreset();
     final paletteInfo = getDrmPaletteInfo(preset: preset, isDark: isDark);
 
@@ -1167,11 +1168,8 @@ class _SecureCodeViewState extends State<SecureCodeView> {
         ? Colors.white54
         : const Color(0xFF64748B);
 
-    final activeSystem = widget.session.activeDesignSystem(
-      osName: defaultTargetPlatform.name,
-    );
-    final isCupertino = activeSystem == AppDesignSystem.cupertino;
-    final isFluent = activeSystem == AppDesignSystem.fluent;
+    final isCupertino = style.isCupertino;
+    final isFluent = style.isFluent;
 
     if (isCupertino) {
       return Scaffold(
@@ -1328,7 +1326,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                           style: TextStyle(
                             color: textColor,
                             fontSize: 15,
-                            fontFamily: '.SF Pro Text',
+                            fontFamily: AdaptiveShellStyle.cupertinoFontFamily,
                           ),
                         ),
                       ),
@@ -1361,7 +1359,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                 style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w600,
-                  fontFamily: '.SF Pro Text',
+                  fontFamily: AdaptiveShellStyle.cupertinoFontFamily,
                   color: textColor,
                 ),
               ),
@@ -1432,7 +1430,7 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                 style: TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w600,
-                  fontFamily: 'Segoe UI',
+                  fontFamily: AdaptiveShellStyle.fluentFontFamily,
                   color: textColor,
                 ),
               ),
@@ -1818,9 +1816,10 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   color: isDark ? Colors.white70 : Colors.black87,
-                  fontFamily: isCupertino
-                      ? '.SF Pro Text'
-                      : (isFluent ? 'Segoe UI' : null),
+                  fontFamily: AdaptiveShellStyle.fontFamilyFor(
+                    isCupertino: isCupertino,
+                    isFluent: isFluent,
+                  ),
                 ),
               ),
               const SizedBox(height: 16),
@@ -1838,7 +1837,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                     onPressed: () => _renderCurrentViewport(size: paneSize),
                     child: Text(
                       context.l10n.retryRenderButton,
-                      style: const TextStyle(fontFamily: '.SF Pro Text'),
+                      style: const TextStyle(
+                        fontFamily: AdaptiveShellStyle.cupertinoFontFamily,
+                      ),
                     ),
                   ),
                 )
@@ -1852,7 +1853,9 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                     onPressed: () => _renderCurrentViewport(size: paneSize),
                     child: Text(
                       context.l10n.retryRenderButton,
-                      style: const TextStyle(fontFamily: 'Segoe UI'),
+                      style: const TextStyle(
+                        fontFamily: AdaptiveShellStyle.fluentFontFamily,
+                      ),
                     ),
                   ),
                 )
@@ -2067,12 +2070,14 @@ class _SecureCodeViewState extends State<SecureCodeView> {
   }) {
     final pane = _extraPanes[extraIndex];
     final paneNumber = extraIndex + 1;
-    final fontName = isCupertino
-        ? '.SF Pro Text'
-        : (isFluent ? 'Segoe UI' : null);
-    final monoFont = isCupertino
-        ? 'Menlo'
-        : (isFluent ? 'Cascadia Code' : 'monospace');
+    final fontName = AdaptiveShellStyle.fontFamilyFor(
+      isCupertino: isCupertino,
+      isFluent: isFluent,
+    );
+    final monoFont = AdaptiveShellStyle.monoFontFamilyFor(
+      isCupertino: isCupertino,
+      isFluent: isFluent,
+    );
     final isActive = _activePaneIndex == paneNumber;
     final displayLine =
         (pane.currentFrame != null &&
@@ -2323,7 +2328,8 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                               child: Text(
                                 context.l10n.retryRenderButton,
                                 style: const TextStyle(
-                                  fontFamily: '.SF Pro Text',
+                                  fontFamily:
+                                      AdaptiveShellStyle.cupertinoFontFamily,
                                 ),
                               ),
                             ),
@@ -2347,7 +2353,10 @@ class _SecureCodeViewState extends State<SecureCodeView> {
                               },
                               child: Text(
                                 context.l10n.retryRenderButton,
-                                style: const TextStyle(fontFamily: 'Segoe UI'),
+                                style: const TextStyle(
+                                  fontFamily:
+                                      AdaptiveShellStyle.fluentFontFamily,
+                                ),
                               ),
                             ),
                           )
@@ -2520,17 +2529,15 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     required bool isFluent,
     required bool isDark,
   }) {
-    final borderRadius = isCupertino
-        ? BorderRadius.circular(8)
-        : (isFluent ? BorderRadius.circular(4) : BorderRadius.circular(6));
-    final pillBg = isCupertino
-        ? (isDark ? const Color(0x1F2C2C2E) : const Color(0x0F000000))
-        : (isFluent
-              ? (isDark ? const Color(0x1F2B2B2B) : const Color(0x0A000000))
-              : Colors.transparent);
-    final fontName = isCupertino
-        ? '.SF Pro Text'
-        : (isFluent ? 'Segoe UI' : null);
+    final barStyle = AdaptiveShellStyle(
+      designSystem: isCupertino
+          ? AppDesignSystem.cupertino
+          : (isFluent ? AppDesignSystem.fluent : AppDesignSystem.material),
+      isDark: isDark,
+    );
+    final borderRadius = barStyle.pillBorderRadius;
+    final pillBg = barStyle.subtlePillBackground;
+    final fontName = barStyle.fontFamily;
     final selectedValue = _vaultFiles.any((f) => f.path == _selectedFilePath)
         ? _selectedFilePath
         : (_vaultFiles.isNotEmpty ? _vaultFiles.first.path : null);
@@ -2698,9 +2705,10 @@ class _SecureCodeViewState extends State<SecureCodeView> {
     required bool showSplitControls,
   }) {
     final l10n = context.l10n;
-    final monoFont = isCupertino
-        ? 'Menlo'
-        : (isFluent ? 'Cascadia Code' : 'monospace');
+    final monoFont = AdaptiveShellStyle.monoFontFamilyFor(
+      isCupertino: isCupertino,
+      isFluent: isFluent,
+    );
     final canZoomOut = _fontSize > _minFontSize + 0.05;
     final canZoomIn = _fontSize < _maxFontSize - 0.05;
     final totalPanes = 1 + _extraPanes.length;
@@ -2947,20 +2955,18 @@ class _SecureCodeViewState extends State<SecureCodeView> {
             activeExtraFrame.totalLines > BigInt.zero)
         ? activeExtraPane.lineOffset + 1
         : 0;
-    final monoFont = isCupertino
-        ? 'Menlo'
-        : (isFluent ? 'Cascadia Code' : 'monospace');
+    final secStyle = AdaptiveShellStyle(
+      designSystem: isCupertino
+          ? AppDesignSystem.cupertino
+          : (isFluent ? AppDesignSystem.fluent : AppDesignSystem.material),
+      isDark: isDark,
+    );
+    final monoFont = secStyle.monoFontFamily;
     final displayLine = _currentFrame!.totalLines > BigInt.zero
         ? _lineOffset + 1
         : 0;
-    final borderRadius = isCupertino
-        ? BorderRadius.circular(8)
-        : (isFluent ? BorderRadius.circular(4) : BorderRadius.circular(6));
-    final pillBg = isCupertino
-        ? (isDark ? const Color(0x1F2C2C2E) : const Color(0x0F000000))
-        : (isFluent
-              ? (isDark ? const Color(0x1F2B2B2B) : const Color(0x0A000000))
-              : Colors.transparent);
+    final borderRadius = secStyle.pillBorderRadius;
+    final pillBg = secStyle.subtlePillBackground;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),

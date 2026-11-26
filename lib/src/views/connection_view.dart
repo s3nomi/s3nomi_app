@@ -9,6 +9,8 @@ import '../utils/accessibility.dart';
 import '../utils/app_persistence.dart';
 import '../utils/s3nomi_error_formatter.dart';
 import '../constants/widget_keys.dart';
+import '../widgets/adaptive/adaptive_context.dart';
+import 'explorer/explorer_dialogs.dart';
 
 class ConnectionView extends StatefulWidget {
   final S3NomiSession session;
@@ -112,6 +114,12 @@ class _ConnectionViewState extends State<ConnectionView> {
   late TextEditingController _confirmPassphraseCtrl;
   final FocusNode _confirmPassphraseFocusNode = FocusNode(
     debugLabel: 'input_confirm_passphrase',
+  );
+  final FocusNode _startLocalServerFocusNode = FocusNode(
+    debugLabel: 'btn_start_local_server',
+  );
+  final FocusNode _resetLocalDevSandboxFocusNode = FocusNode(
+    debugLabel: 'btn_reset_local_dev_sandbox',
   );
 
   bool _isConnecting = false;
@@ -284,6 +292,8 @@ class _ConnectionViewState extends State<ConnectionView> {
     _passphraseCtrl.dispose();
     _confirmPassphraseCtrl.dispose();
     _confirmPassphraseFocusNode.dispose();
+    _startLocalServerFocusNode.dispose();
+    _resetLocalDevSandboxFocusNode.dispose();
     super.dispose();
   }
 
@@ -412,39 +422,23 @@ class _ConnectionViewState extends State<ConnectionView> {
     if (tracked == null) return;
     final l10n = context.l10n;
     final port = tracked.port;
-    final confirmed = await showDialog<bool>(
+    final style = context.adaptiveStyleFor(session: widget.session);
+    final confirmed = await showAdaptiveConfirmDialog(
       context: context,
-      builder: (dialogCtx) {
-        final dialogL10n = dialogCtx.l10n;
-        final errColor = Theme.of(dialogCtx).colorScheme.error;
-        return AlertDialog(
-          key: AppKeys.dialogResetLocalDevSandbox,
-          title: Text(dialogL10n.resetLocalDevSandboxDialogTitle),
-          content: Text(dialogL10n.resetLocalDevSandboxDialogBody(port)),
-          actions: [
-            TextButton(
-              key: AppKeys.btnCancelResetDevSandbox,
-              style: TextButton.styleFrom(minimumSize: const Size(88, 48)),
-              onPressed: () => Navigator.of(dialogCtx).pop(false),
-              child: Text(
-                MaterialLocalizations.of(dialogCtx).cancelButtonLabel,
-              ),
-            ),
-            FilledButton(
-              key: AppKeys.btnConfirmResetDevSandbox,
-              style: FilledButton.styleFrom(
-                backgroundColor: errColor,
-                foregroundColor: Colors.white,
-                minimumSize: const Size(120, 48),
-              ),
-              onPressed: () => Navigator.of(dialogCtx).pop(true),
-              child: Text(dialogL10n.resetLocalDevSandboxConfirmButton),
-            ),
-          ],
-        );
-      },
+      isCupertino: style.isCupertino,
+      isFluent: style.isFluent,
+      dialogKey: AppKeys.dialogResetLocalDevSandbox,
+      cancelKey: AppKeys.btnCancelResetDevSandbox,
+      confirmKey: AppKeys.btnConfirmResetDevSandbox,
+      title: l10n.resetLocalDevSandboxDialogTitle,
+      message: l10n.resetLocalDevSandboxDialogBody(port),
+      confirmLabel: l10n.resetLocalDevSandboxConfirmButton,
+      cancelLabel: l10n.cancelButton,
+      isDestructive: true,
+      returnFocusNode: _resetLocalDevSandboxFocusNode,
+      fallbackFocusNode: _startLocalServerFocusNode,
     );
-    if (confirmed != true || !mounted) return;
+    if (!confirmed || !mounted) return;
     widget.session.shutdownAndCleanupServer();
     final msg = l10n.localDevSandboxResetSuccessStatus(port);
     setState(() {
@@ -452,6 +446,7 @@ class _ConnectionViewState extends State<ConnectionView> {
       _isConfirmPromptBanner = false;
       _statusMessage = msg;
     });
+    AppAccessibility.restoreFocus(_startLocalServerFocusNode);
     AppAccessibility.announce(context, msg);
   }
 
@@ -1426,6 +1421,7 @@ class _ConnectionViewState extends State<ConnectionView> {
                   ? l10n.startingLocalServerSemantic
                   : l10n.startLocalServerSemantic,
               child: FilledButton(
+                focusNode: _startLocalServerFocusNode,
                 style: FilledButton.styleFrom(
                   backgroundColor: Colors.teal.shade700,
                   foregroundColor: Colors.white,
@@ -1472,6 +1468,7 @@ class _ConnectionViewState extends State<ConnectionView> {
                 label: l10n.resetLocalDevSandboxSemantic,
                 child: OutlinedButton(
                   key: AppKeys.btnResetLocalDevSandbox,
+                  focusNode: _resetLocalDevSandboxFocusNode,
                   style: OutlinedButton.styleFrom(
                     minimumSize: const Size(double.infinity, 48),
                     padding: const EdgeInsets.symmetric(

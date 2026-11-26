@@ -253,6 +253,12 @@ void main() {
 
       await tester.tap(find.byKey(AppKeys.vaultFileDropdown));
       await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('src/main.rs'),
+        300.0,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.text('src/main.rs').last);
       await tester.pump(const Duration(milliseconds: 250));
       await tester.pumpAndSettle();

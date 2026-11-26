@@ -3,6 +3,7 @@ import 'package:cupertino_ui/cupertino_ui.dart' as cupertino;
 import 'package:material_ui/material_ui.dart';
 import '../../l10n/l10n.dart';
 import '../../constants/widget_keys.dart';
+import '../../widgets/adaptive/adaptive_context.dart';
 
 /// Renders the breadcrumb navigation bar and "New Folder" action
 /// tailored to Cupertino, Fluent, and Material shells.
@@ -33,11 +34,12 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final isDark = isCupertino
-        ? cupertino.CupertinoTheme.of(context).brightness == Brightness.dark
-        : (isFluent
-            ? fluent.FluentTheme.maybeOf(context)?.brightness == Brightness.dark
-            : Theme.of(context).brightness == Brightness.dark);
+    final style = context.adaptiveStyleFor(
+      isCupertino: isCupertino,
+      isFluent: isFluent,
+    );
+    final isDark = style.isDark;
+    final fontFamily = style.fontFamily;
     final activeCrumbColor = isCupertino
         ? cupertino.CupertinoTheme.of(context).primaryColor
         : Theme.of(context).colorScheme.primary;
@@ -155,7 +157,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontFamily: '.SF Pro Text',
+                    fontFamily: AdaptiveShellStyle.cupertinoFontFamily,
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
                     color: isDark ? Colors.white : Colors.black87,
@@ -180,7 +182,17 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
               children: [
                 const Icon(fluent.FluentIcons.new_folder, size: 14),
                 const SizedBox(width: 6),
-                Text(l10n.newFolderButton, style: const TextStyle(fontFamily: 'Segoe UI', fontSize: 13)),
+                Flexible(
+                  child: Text(
+                    l10n.newFolderButton,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontFamily: AdaptiveShellStyle.fluentFontFamily,
+                      fontSize: 13,
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
@@ -251,7 +263,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
                                   Text(
                                     selectedBucket.isNotEmpty ? selectedBucket : l10n.rootCrumbLabel,
                                     style: TextStyle(
-                                      fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                                      fontFamily: fontFamily,
                                       fontWeight: currentPrefix.isEmpty ? FontWeight.bold : FontWeight.normal,
                                       color: currentPrefix.isEmpty
                                           ? activeCrumbColor
@@ -282,7 +294,7 @@ class ExplorerBreadcrumbBar extends StatelessWidget {
                                   child: Text(
                                     seg.key,
                                     style: TextStyle(
-                                      fontFamily: isCupertino ? '.SF Pro Text' : (isFluent ? 'Segoe UI' : null),
+                                      fontFamily: fontFamily,
                                       fontWeight: seg.value == currentPrefix ? FontWeight.bold : FontWeight.normal,
                                       color: seg.value == currentPrefix
                                           ? activeCrumbColor

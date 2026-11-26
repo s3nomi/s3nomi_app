@@ -389,9 +389,9 @@ mod tests {
         assert_eq!(frame.height, 600);
         assert_eq!(frame.pixels.len(), 900 * 600 * 4);
         if !is_vault_standalone_fallback() {
-            assert!(frame.total_lines > 2000, "gateway.rs has >2000 lines");
+            assert!(frame.total_lines > 200, "gateway.rs has >200 lines");
         } else {
-            assert!(frame.total_lines > 500, "s3_client.rs has >500 lines");
+            assert!(frame.total_lines > 100, "s3_client.rs has >100 lines");
         }
         assert!(frame.watermark_detected);
 

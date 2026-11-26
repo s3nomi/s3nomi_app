@@ -1631,268 +1631,55 @@ extension _ExplorerTransferOrchestrator on _StorageExplorerViewState {
           ? _selectedBucket
           : '$_selectedBucket/$_currentPrefix',
     );
-    bool openingSubDialog = false;
-
-    if (_isCupertino) {
-      unawaited(
-        cupertino
-            .showCupertinoModalPopup(
-              context: context,
-              builder: (ctx) => cupertino.CupertinoActionSheet(
-                key: AppKeys.sheetUploadPicker,
-                title: Text(
-                  title,
-                  style: const TextStyle(
-                    fontFamily: '.SF Pro Text',
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                message: Text(l10n.uploadPickerMessage),
-                actions: [
-                  cupertino.CupertinoActionSheetAction(
-                    key: AppKeys.btnPickFiles,
-                    onPressed: () {
-                      Navigator.of(ctx).pop();
-                      unawaited(_pickFiles());
-                    },
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Icon(
-                          cupertino.CupertinoIcons.doc,
-                          size: 20,
-                          color: cupertino.CupertinoColors.activeBlue,
-                        ),
-                        const SizedBox(width: 8),
-                        Flexible(
-                          child: Text(
-                            l10n.uploadFilesOptionTitle,
-                            textAlign: TextAlign.center,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  cupertino.CupertinoActionSheetAction(
-                    key: AppKeys.btnPickFolder,
-                    onPressed: () {
-                      Navigator.of(ctx).pop();
-                      unawaited(_pickFolder());
-                    },
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Icon(
-                          cupertino.CupertinoIcons.folder,
-                          size: 20,
-                          color: cupertino.CupertinoColors.systemYellow,
-                        ),
-                        const SizedBox(width: 8),
-                        Flexible(
-                          child: Text(
-                            l10n.uploadFolderOptionTitle,
-                            textAlign: TextAlign.center,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  cupertino.CupertinoActionSheetAction(
-                    key: AppKeys.btnOpenCustomPayload,
-                    onPressed: () {
-                      openingSubDialog = true;
-                      Navigator.of(ctx).pop();
-                      _showUploadDialog();
-                    },
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Icon(
-                          cupertino.CupertinoIcons.shield,
-                          size: 20,
-                          color: cupertino.CupertinoColors.systemTeal,
-                        ),
-                        const SizedBox(width: 8),
-                        Flexible(
-                          child: Text(
-                            l10n.payloadStudioOptionTitle,
-                            textAlign: TextAlign.center,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-                cancelButton: cupertino.CupertinoActionSheetAction(
-                  isDestructiveAction: true,
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  child: Text(l10n.cancelButton),
-                ),
-              ),
-            )
-            .whenComplete(() {
-              if (!openingSubDialog && mounted) {
-                AppAccessibility.restoreFocus(
-                  _fabUploadFocusNode,
-                  _explorerFocusNode,
-                );
-              }
-            }),
-      );
-      return;
-    }
-
-    if (_isFluent) {
-      unawaited(
-        fluent
-            .showDialog(
-              context: context,
-              builder: (ctx) => fluent.ContentDialog(
-                key: AppKeys.sheetUploadPicker,
-                title: Text(
-                  title,
-                  style: const TextStyle(
-                    fontFamily: 'Segoe UI',
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                content: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    fluent.ListTile(
-                      key: AppKeys.btnPickFiles,
-                      leading: const Icon(
-                        fluent.FluentIcons.page,
-                        color: Colors.blueAccent,
-                      ),
-                      title: Text(l10n.uploadFilesOptionTitle),
-                      subtitle: Text(l10n.uploadFilesOptionSubtitle),
-                      onPressed: () {
-                        Navigator.of(ctx).pop();
-                        unawaited(_pickFiles());
-                      },
-                    ),
-                    fluent.ListTile(
-                      key: AppKeys.btnPickFolder,
-                      leading: const Icon(
-                        fluent.FluentIcons.folder,
-                        color: Colors.amber,
-                      ),
-                      title: Text(l10n.uploadFolderOptionTitle),
-                      subtitle: Text(l10n.uploadFolderOptionSubtitle),
-                      onPressed: () {
-                        Navigator.of(ctx).pop();
-                        unawaited(_pickFolder());
-                      },
-                    ),
-                    fluent.ListTile(
-                      key: AppKeys.btnOpenCustomPayload,
-                      leading: const Icon(
-                        fluent.FluentIcons.security_group,
-                        color: Colors.teal,
-                      ),
-                      title: Text(l10n.payloadStudioOptionTitle),
-                      subtitle: Text(l10n.payloadStudioOptionSubtitle),
-                      onPressed: () {
-                        openingSubDialog = true;
-                        Navigator.of(ctx).pop();
-                        _showUploadDialog();
-                      },
-                    ),
-                  ],
-                ),
-                actions: [
-                  fluent.Button(
-                    onPressed: () => Navigator.of(ctx).pop(),
-                    child: Text(l10n.cancelButton),
-                  ),
-                ],
-              ),
-            )
-            .whenComplete(() {
-              if (!openingSubDialog && mounted) {
-                AppAccessibility.restoreFocus(
-                  _fabUploadFocusNode,
-                  _explorerFocusNode,
-                );
-              }
-            }),
-      );
-      return;
-    }
-
     unawaited(
-      showModalBottomSheet(
+      showAdaptiveActionMenu(
         context: context,
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-        ),
-        builder: (ctx) => SafeArea(
-          child: Wrap(
-            key: AppKeys.sheetUploadPicker,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-                child: Text(
-                  title,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 16,
-                  ),
-                ),
-              ),
-              const Divider(),
-              ListTile(
-                key: AppKeys.btnPickFiles,
-                leading: const Icon(
-                  Icons.upload_file,
-                  color: Colors.blueAccent,
-                ),
-                title: Text(l10n.uploadFilesOptionTitle),
-                subtitle: Text(l10n.uploadFilesOptionSubtitle),
-                onTap: () {
-                  Navigator.of(ctx).pop();
-                  unawaited(_pickFiles());
-                },
-              ),
-              ListTile(
-                key: AppKeys.btnPickFolder,
-                leading: const Icon(
-                  Icons.drive_folder_upload,
-                  color: Colors.amber,
-                ),
-                title: Text(l10n.uploadFolderOptionTitle),
-                subtitle: Text(l10n.uploadFolderOptionSubtitle),
-                onTap: () {
-                  Navigator.of(ctx).pop();
-                  unawaited(_pickFolder());
-                },
-              ),
-              ListTile(
-                key: AppKeys.btnOpenCustomPayload,
-                leading: const Icon(Icons.security, color: Colors.teal),
-                title: Text(l10n.payloadStudioOptionTitle),
-                subtitle: Text(l10n.payloadStudioOptionSubtitle),
-                onTap: () {
-                  openingSubDialog = true;
-                  Navigator.of(ctx).pop();
-                  _showUploadDialog();
-                },
-              ),
-            ],
+        isCupertino: _isCupertino,
+        isFluent: _isFluent,
+        menuKey: AppKeys.sheetUploadPicker,
+        title: title,
+        message: l10n.uploadPickerMessage,
+        cancelLabel: l10n.cancelButton,
+        returnFocusNode: _fabUploadFocusNode,
+        fallbackFocusNode: _explorerFocusNode,
+        canRestoreFocus: () => mounted,
+        items: [
+          AdaptiveActionMenuItem(
+            key: AppKeys.btnPickFiles,
+            title: l10n.uploadFilesOptionTitle,
+            subtitle: l10n.uploadFilesOptionSubtitle,
+            materialIcon: Icons.upload_file,
+            cupertinoIcon: cupertino.CupertinoIcons.doc,
+            fluentIcon: fluent.FluentIcons.page,
+            iconColor: Colors.blueAccent,
+            cupertinoIconColor: cupertino.CupertinoColors.activeBlue,
+            onSelected: () => unawaited(_pickFiles()),
           ),
-        ),
-      ).whenComplete(() {
-        if (!openingSubDialog && mounted) {
-          AppAccessibility.restoreFocus(
-            _fabUploadFocusNode,
-            _explorerFocusNode,
-          );
-        }
-      }),
+          AdaptiveActionMenuItem(
+            key: AppKeys.btnPickFolder,
+            title: l10n.uploadFolderOptionTitle,
+            subtitle: l10n.uploadFolderOptionSubtitle,
+            materialIcon: Icons.drive_folder_upload,
+            cupertinoIcon: cupertino.CupertinoIcons.folder,
+            fluentIcon: fluent.FluentIcons.folder,
+            iconColor: Colors.amber,
+            cupertinoIconColor: cupertino.CupertinoColors.systemYellow,
+            onSelected: () => unawaited(_pickFolder()),
+          ),
+          AdaptiveActionMenuItem(
+            key: AppKeys.btnOpenCustomPayload,
+            title: l10n.payloadStudioOptionTitle,
+            subtitle: l10n.payloadStudioOptionSubtitle,
+            materialIcon: Icons.security,
+            cupertinoIcon: cupertino.CupertinoIcons.shield,
+            fluentIcon: fluent.FluentIcons.security_group,
+            iconColor: Colors.teal,
+            cupertinoIconColor: cupertino.CupertinoColors.systemTeal,
+            opensSubModal: true,
+            onSelected: _showUploadDialog,
+          ),
+        ],
+      ),
     );
   }
 

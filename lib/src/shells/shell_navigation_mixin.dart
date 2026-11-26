@@ -1,8 +1,9 @@
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart' show ScaffoldMessenger, SnackBar;
 import 'package:flutter/widgets.dart';
+import 'package:material_ui/material_ui.dart' show ScaffoldMessenger, SnackBar;
 
+import '../constants/widget_keys.dart';
 import '../l10n/l10n.dart';
 import '../rust/api/client.dart';
 import '../utils/accessibility.dart';
@@ -12,7 +13,7 @@ import '../views/bucket_explorer_view.dart';
 import '../views/connection_view.dart';
 import '../views/durability_inspector_view.dart';
 import '../views/secure_code_view.dart';
-import '../constants/widget_keys.dart';
+import '../widgets/adaptive/adaptive_text_input_dialog.dart';
 
 /// Shared state, navigation controller, IndexedStack view wiring, and bucket
 /// lifecycle orchestration for [MaterialShell], [CupertinoShell], and [FluentShell].
@@ -26,6 +27,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
   String? drmFilePath;
   String? drmTitle;
   String? drmBucket;
+  bool _isDeletingBucket = false;
 
   final FocusNode settingsButtonFocusNode = FocusNode(
     debugLabel: 'open_settings_button',
@@ -221,89 +223,114 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
     );
   }
 
-  /// Validates and submits a new bucket from the shell's Add Bucket dialog.
-  Future<void> submitAddBucketDialog({
-    required BuildContext homeContext,
-    required BuildContext dialogContext,
-    required TextEditingController controller,
-    required FocusNode inputFocusNode,
-    required void Function(String? error) setErrorMessage,
-    required bool Function() isSubmitting,
-    required void Function(bool value) setSubmitting,
-  }) async {
-    if (isSubmitting()) return;
-    final l10n = dialogContext.l10n;
-    final candidate = controller.text.trim();
-    try {
-      validateBucketName(name: candidate);
-    } catch (e) {
-      setErrorMessage(S3nomiErrorFormatter.format(e, l10n));
-      inputFocusNode.requestFocus();
-      return;
-    }
-    if (shellSession.listBuckets().contains(candidate)) {
-      setErrorMessage(l10n.bucketAlreadyExistsError(candidate));
-      inputFocusNode.requestFocus();
-      return;
-    }
-    setSubmitting(true);
-    try {
-      final added = await shellSession.addBucket(name: candidate);
-      if (!added) {
-        setSubmitting(false);
-        if (dialogContext.mounted) {
-          setErrorMessage(l10n.bucketAlreadyExistsError(candidate));
-          inputFocusNode.requestFocus();
+  /// Displays the adaptive Add Storage Bucket dialog across Material, Cupertino, and Fluent.
+  Future<void> showShellAddBucketDialog(
+    BuildContext homeContext, {
+    required AppDesignSystem designSystem,
+  }) {
+    final l10n = homeContext.l10n;
+    return showAdaptiveTextInputDialog(
+      context: homeContext,
+      isCupertino: designSystem == AppDesignSystem.cupertino,
+      isFluent: designSystem == AppDesignSystem.fluent,
+      dialogKey: AppKeys.dialogAddBucket,
+      inputKey: AppKeys.inputNewBucketName,
+      errorTextKey: AppKeys.textAddBucketError,
+      cancelButtonKey: AppKeys.btnCancelAddBucket,
+      confirmButtonKey: AppKeys.btnConfirmAddBucket,
+      title: l10n.addStorageBucketTitle,
+      description: l10n.lazyBucketProvisioningHint,
+      inputSemanticLabel: l10n.bucketNameLabel,
+      materialLabelText: l10n.bucketNameLabel,
+      placeholderText: l10n.bucketNameHint,
+      cancelLabel: l10n.cancelUpper,
+      confirmLabel: l10n.addUpper,
+      returnFocusNode: addBucketFocusNode,
+      onSubmit: (dialogContext, rawValue, setErrorMessage) async {
+        final dialogL10n = dialogContext.l10n;
+        final candidate = rawValue.trim();
+        try {
+          validateBucketName(name: candidate);
+        } catch (e) {
+          setErrorMessage(S3nomiErrorFormatter.format(e, dialogL10n));
+          return null;
         }
-        return;
-      }
-    } catch (e) {
-      setSubmitting(false);
-      if (dialogContext.mounted) {
-        setErrorMessage(S3nomiErrorFormatter.format(e, dialogContext.l10n));
-        inputFocusNode.requestFocus();
-      }
-      return;
-    }
-    if (dialogContext.mounted) {
-      Navigator.of(dialogContext).pop();
-    }
-    if (!mounted) return;
-    final nextSelected = shellSession.currentBucket();
-    unawaited(AppPersistenceService.instance.persistActiveBucket(nextSelected));
-    setState(() {
-      inspectingItem = null;
-      _clearActiveDrmPreviewOnBucketChange();
-      selectedBucket = nextSelected;
-    });
-    if (homeContext.mounted) {
-      final homeL10n = homeContext.l10n;
-      ScaffoldMessenger.of(homeContext)
-        ..removeCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            key: AppKeys.snackbarBucketAdded,
-            content: Text(homeL10n.bucketAddedSnackbar(candidate)),
-          ),
-        );
-      AppAccessibility.announce(
-        homeContext,
-        homeL10n.bucketAddedAnnouncement(candidate),
-      );
-    }
+        if (shellSession.listBuckets().contains(candidate)) {
+          setErrorMessage(dialogL10n.bucketAlreadyExistsError(candidate));
+          return null;
+        }
+        try {
+          final added = await shellSession.addBucket(name: candidate);
+          if (!added) {
+            if (dialogContext.mounted) {
+              setErrorMessage(
+                dialogContext.l10n.bucketAlreadyExistsError(candidate),
+              );
+            }
+            return null;
+          }
+        } catch (e) {
+          if (dialogContext.mounted) {
+            setErrorMessage(S3nomiErrorFormatter.format(e, dialogContext.l10n));
+          }
+          return null;
+        }
+        return () {
+          if (!mounted) return;
+          final nextSelected = shellSession.currentBucket();
+          unawaited(
+            AppPersistenceService.instance.persistActiveBucket(nextSelected),
+          );
+          setState(() {
+            inspectingItem = null;
+            _clearActiveDrmPreviewOnBucketChange();
+            selectedBucket = nextSelected;
+          });
+          if (homeContext.mounted) {
+            final homeL10n = homeContext.l10n;
+            ScaffoldMessenger.of(homeContext)
+              ..removeCurrentSnackBar()
+              ..showSnackBar(
+                SnackBar(
+                  key: AppKeys.snackbarBucketAdded,
+                  content: Text(homeL10n.bucketAddedSnackbar(candidate)),
+                ),
+              );
+            AppAccessibility.announce(
+              homeContext,
+              homeL10n.bucketAddedAnnouncement(candidate),
+            );
+          }
+        };
+      },
+    );
   }
 
-  /// Executes bucket deletion after confirmation in the shell's Delete Bucket dialog.
-  Future<void> confirmDeleteBucketDialog({
-    required BuildContext homeContext,
-    required BuildContext dialogContext,
-    required String bucketName,
-    required bool Function() isSubmitting,
-    required void Function(bool value) setSubmitting,
+  /// Displays the adaptive Delete Bucket confirmation dialog and executes bucket deletion.
+  Future<void> showShellDeleteBucketDialog(
+    BuildContext homeContext,
+    String bucketName, {
+    required AppDesignSystem designSystem,
   }) async {
-    if (isSubmitting()) return;
-    setSubmitting(true);
-    Navigator.of(dialogContext).pop();
+    if (_isDeletingBucket) return;
+    final l10n = homeContext.l10n;
+    final confirmed = await showAdaptiveConfirmDialog(
+      context: homeContext,
+      isCupertino: designSystem == AppDesignSystem.cupertino,
+      isFluent: designSystem == AppDesignSystem.fluent,
+      dialogKey: AppKeys.dialogDeleteBucket,
+      cancelKey: AppKeys.btnCancelDeleteBucket,
+      confirmKey: AppKeys.btnConfirmDeleteBucket,
+      title: l10n.deleteBucketTitle(bucketName),
+      message: l10n.deleteBucketConfirmMessage(bucketName),
+      confirmLabel: l10n.deleteUpper,
+      cancelLabel: l10n.cancelUpper,
+      isDestructive: true,
+      returnFocusNode: deleteBucketFocusNode,
+      fallbackFocusNode: addBucketFocusNode,
+    );
+    if (!confirmed || !mounted || _isDeletingBucket) return;
+    _isDeletingBucket = true;
     try {
       final deleted = await shellSession.deleteBucket(name: bucketName);
       if (!mounted) return;
@@ -378,6 +405,8 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
           ),
         );
       }
+    } finally {
+      _isDeletingBucket = false;
     }
   }
 }
