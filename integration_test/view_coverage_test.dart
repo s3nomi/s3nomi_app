@@ -10,7 +10,6 @@ import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/utils/platform_io.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
-import 'package:s3nomi_app/src/views/secure_code_view.dart';
 
 import 'test_helpers/s3nomi_fixture.dart';
 
@@ -304,35 +303,6 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
 
-        // 5b. Live S3 Object DRM Code Preview: open object in SecureCodeView, zoom, split pane, and return
-        await tester.tap(optionsBtn);
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(AppKeys.menuItemPreviewFile));
-        for (int i = 0; i < 30; i++) {
-          await tester.pump(const Duration(milliseconds: 150));
-          if (find.byKey(AppKeys.drmDumbCanvas).evaluate().isNotEmpty) {
-            break;
-          }
-        }
-        await tester.pumpAndSettle();
-        expect(find.byType(SecureCodeView), findsOneWidget);
-        expect(find.byKey(AppKeys.drmDumbCanvas), findsOneWidget);
-        if (find.byKey(AppKeys.btnDrmZoomIn).evaluate().isNotEmpty) {
-          await tester.tap(find.byKey(AppKeys.btnDrmZoomIn));
-          await tester.pumpAndSettle();
-          await tester.tap(find.byKey(AppKeys.btnDrmZoomReset));
-          await tester.pumpAndSettle();
-        }
-        if (find.byKey(AppKeys.btnDrmSplitAdd).evaluate().isNotEmpty) {
-          await tester.tap(find.byKey(AppKeys.btnDrmSplitAdd));
-          await tester.pumpAndSettle();
-          await tester.tap(find.byKey(AppKeys.btnDrmSplitRemove));
-          await tester.pumpAndSettle();
-        }
-        await tester.tap(find.byKey(AppKeys.btnDrmBack));
-        await tester.pumpAndSettle();
-        expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
-
         // 6. Multi-Bucket Isolation, Switching & Bucket Deletion via Shell UI (including underscored s3nomi bucket names)
         final addBucketBtn = find.byKey(AppKeys.btnAddBucket);
         expect(addBucketBtn, findsOneWidget);
@@ -395,11 +365,7 @@ void main() {
         expect(session.currentBucket(), equals(targetBucket));
         expect(find.text('confidential_document.txt'), findsOneWidget);
 
-        // 7. Navigation Bar: verify switching between all destinations
-        await tester.tap(find.byKey(AppKeys.navCodeVault));
-        await tester.pumpAndSettle();
-        expect(find.byType(SecureCodeView), findsOneWidget);
-
+        // 7. Navigation Bar: verify switching between destinations
         await tester.tap(find.byKey(AppKeys.navConnection));
         await tester.pumpAndSettle();
         expect(find.byKey(AppKeys.viewConnection), findsOneWidget);
@@ -445,9 +411,9 @@ void main() {
         expect(find.byKey(AppKeys.cupertinoShell), findsOneWidget);
 
         // Actively exercise Cupertino Shell navigation
-        await tester.tap(find.byKey(AppKeys.navCodeVault));
+        await tester.tap(find.byKey(AppKeys.navConnection));
         await tester.pumpAndSettle();
-        expect(find.byType(SecureCodeView), findsOneWidget);
+        expect(find.byKey(AppKeys.viewConnection), findsOneWidget);
 
         await tester.tap(find.byKey(AppKeys.navExplorer));
         await tester.pumpAndSettle();

@@ -1305,7 +1305,7 @@ void main() {
     );
 
     testWidgets(
-      'Shell bucket switch resets active S3 DRM preview back to Explorer, cleanRustError preserves parentheses, and UploadDialog clears stale slice info',
+      'Shell bucket switch resets active Durability Inspector back to Explorer, cleanRustError preserves parentheses, and UploadDialog clears stale slice info',
       (tester) async {
         tester.view.physicalSize = const Size(1280, 900);
         tester.view.devicePixelRatio = 1.0;
@@ -1322,12 +1322,12 @@ void main() {
           equals('Gateway error (HTTP 502): Bad Gateway (upstream)'),
         );
 
-        // 2. Shell bucket switch while viewing S3 DRM preview resets drmFilePath/drmBucket and returns to Explorer
+        // 2. Shell bucket switch while viewing Durability Inspector resets inspectingItem and returns to Explorer
         final session = S3NomiSession(
-          config: mockServer.config(bucket: 'drm-bucket-a'),
+          config: mockServer.config(bucket: 'nav-bucket-a'),
         );
-        await tester.runAsync(() => session.addBucket(name: 'drm-bucket-b'));
-        session.selectBucket(name: 'drm-bucket-a');
+        await tester.runAsync(() => session.addBucket(name: 'nav-bucket-b'));
+        session.selectBucket(name: 'nav-bucket-a');
         mockServer.seedObject(
           session,
           ObjectMetadata(
@@ -1338,7 +1338,7 @@ void main() {
             batchOffset: BigInt.zero,
             fileLength: BigInt.from(64),
           ),
-          bucket: 'drm-bucket-b',
+          bucket: 'nav-bucket-b',
         );
         mockServer.seedObject(
           session,
@@ -1350,7 +1350,7 @@ void main() {
             batchOffset: BigInt.zero,
             fileLength: BigInt.from(128),
           ),
-          bucket: 'drm-bucket-a',
+          bucket: 'nav-bucket-a',
         );
 
         await tester.pumpWidget(S3nomiApp(session: session));
@@ -1359,29 +1359,29 @@ void main() {
         await tester.tap(find.byKey(AppKeys.navExplorer));
         await tester.pumpAndSettleAsync();
 
-        // Open secret_notes.txt in DRM Code Vault (index 2) via options menu
+        // Open secret_notes.txt in Durability Inspector via options menu
         await tester.tap(find.byKey(AppKeys.fileOptions(0)));
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.byKey(AppKeys.menuItemPreviewFile));
+        await tester.tap(find.byKey(AppKeys.menuItemInspectFile));
         await tester.pumpAndSettleAsync();
-        expect(find.byKey(AppKeys.btnDrmBack), findsOneWidget);
+        expect(find.byKey(AppKeys.viewDurabilityInspector), findsOneWidget);
 
-        // Switch bucket from the shell's top bar dropdown to drm-bucket-b
+        // Switch bucket from the shell's top bar dropdown to nav-bucket-b
         await tester.tap(find.byKey(AppKeys.dropdownBucket));
         await tester.pumpAndSettleAsync();
-        await tester.tap(find.text('drm-bucket-b').last);
+        await tester.tap(find.text('nav-bucket-b').last);
         await tester.pumpAndSettleAsync();
 
-        // Active view must return to StorageExplorerView (index 1) and clear S3 DRM preview
+        // Active view must return to StorageExplorerView (index 1) and clear inspectingItem
         expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
-        expect(find.byKey(AppKeys.btnDrmBack), findsNothing);
+        expect(find.byKey(AppKeys.viewDurabilityInspector), findsNothing);
 
         // 3. UploadDialog clears _sliceInfo when payload changes
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
               body: UploadDialog(
-                bucket: 'drm-bucket-b',
+                bucket: 'nav-bucket-b',
                 session: session,
                 onUploaded: (_) {},
               ),

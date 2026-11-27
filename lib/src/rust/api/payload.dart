@@ -7,6 +7,7 @@ import '../errors.dart';
 import '../frb_generated.dart';
 import '../lib.dart';
 
+import 'package:collection/collection.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `inspection_slice`
@@ -129,4 +130,16 @@ abstract class S3NomiPayload implements RustOpaqueInterface {
   /// Slices a chunk out of the buffer, returning a new opaque S3nomiPayload
   /// without serializing or copying bytes over the Dart bridge.
   S3NomiPayload sliceChunk({required BigInt offset, required BigInt length});
+}
+
+class U8Array12 extends NonGrowableListView<int> {
+  static const arraySize = 12;
+
+  @internal
+  Uint8List get inner => _inner;
+  final Uint8List _inner;
+
+  U8Array12(this._inner) : assert(_inner.length == arraySize), super(_inner);
+
+  U8Array12.init() : this(Uint8List(arraySize));
 }

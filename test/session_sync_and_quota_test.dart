@@ -7,7 +7,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:s3nomi_app/src/constants/widget_keys.dart';
 import 'package:s3nomi_app/src/l10n/l10n.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
-import 'package:s3nomi_app/src/rust/api/drm.dart';
 import 'package:s3nomi_app/src/rust/api/payload.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
 
@@ -277,17 +276,6 @@ void main() {
       );
       expect(deletedCount, equals(BigInt.from(2)));
       expect(session.listObjects(), isEmpty);
-
-      final hexRegex = RegExp(r'^#[0-9a-f]{6}$');
-      for (final preset in AppColorPreset.values) {
-        for (final dark in [true, false]) {
-          final info = getDrmPaletteInfo(preset: preset, isDark: dark);
-          expect(hexRegex.hasMatch(info.bgHex), isTrue);
-          expect(hexRegex.hasMatch(info.gutterBgHex), isTrue);
-          expect(hexRegex.hasMatch(info.gutterBorderHex), isTrue);
-          expect(hexRegex.hasMatch(info.gutterTextHex), isTrue);
-        }
-      }
     });
 
     test('s3nomi server alignment: verifyAndConnect auth/metrics-token, lazy bucket lifecycle, bucket/key validation, and multi-tenant metrics', () async {
@@ -986,7 +974,7 @@ void main() {
       expect(File(savedBetaPath).readAsBytesSync(), equals(betaBytes));
     });
 
-    test('fetchPendingDatamaps, applyDatamapUpdates, listObjects, and renderDrmViewportFromS3Object accept explicit bucket and survive active bucket switch', () async {
+    test('fetchPendingDatamaps, applyDatamapUpdates, listObjects, and downloadObjectToPayload accept explicit bucket and survive active bucket switch', () async {
       const passphrase = 'BucketScopeTestPass!2026';
       final session = S3NomiSession(
         config: mockServer.config(
@@ -1066,18 +1054,15 @@ void main() {
       );
       expect(betaObjects.single.dataMap, equals('spooled'));
 
-      final drmFrame = await renderDrmViewportFromS3Object(
-        session: session,
-        objectKey: 'pending.rs',
-        tenantId: 'tenant-scope',
-        lineOffset: BigInt.zero,
-        viewportWidth: 640,
-        viewportHeight: 360,
-        fontSize: 14.0,
+      final alphaDownloaded = await session.downloadObjectToPayload(
+        key: 'pending.rs',
         bucket: 'bucket-alpha',
       );
-      expect(drmFrame.totalLines, equals(BigInt.one));
-      expect(drmFrame.watermarkDetected, isTrue);
+      addTearDown(alphaDownloaded.dispose);
+      expect(
+        utf8.decode(alphaDownloaded.intoBytes()),
+        equals('fn alpha_only() {}\n'),
+      );
     });
 
     testWidgets(

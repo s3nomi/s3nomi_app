@@ -25,7 +25,7 @@
 ## 2. Regulatory & Compliance Scope Notice (No Standalone HIPAA / SOC 2 Certification)
 
 1. **Not a Certified Medical, Compliance, or Custodial Service:** `s3nomi_app` is standalone open-source client software. Using `s3nomi_app` does **not** by itself render an organization "HIPAA Safe Harbor Exempt", HIPAA compliant, or SOC 2 Type I/II certified, nor does downloading or running this software establish a HIPAA Business Associate Agreement (BAA) with the authors or contributors.
-2. **Operator Responsibility:** Regulated enterprises, healthcare Covered Entities, and Business Associates are solely responsible for implementing required administrative, physical, and audit safeguards, executing appropriate agreements with their chosen gateway operator, keeping ePHI/PII out of unencrypted S3 object keys and bucket names, and verifying accessibility accommodations (including the documented `SecureCodeView` `ExcludeSemantics` DRM exception in [`ACCESSIBILITY.md`](ACCESSIBILITY.md)).
+2. **Operator Responsibility:** Regulated enterprises, healthcare Covered Entities, and Business Associates are solely responsible for implementing required administrative, physical, and audit safeguards, executing appropriate agreements with their chosen gateway operator, keeping ePHI/PII out of unencrypted S3 object keys and bucket names, and verifying organizational accessibility accommodations (see [`ACCESSIBILITY.md`](ACCESSIBILITY.md)).
 
 ---
 
@@ -44,7 +44,7 @@
 TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW:
 
 1. **No Warranty:** THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, REGULATORY COMPLIANCE, TITLE, ACCURACY, AND NON-INFRINGEMENT.
-2. **No Guarantee of Availability or Anti-Exfiltration:** THE DEVELOPERS DO NOT WARRANT THAT THE SOFTWARE, CLIENT-SIDE DRM CONTROLS, OR CONNECTIONS TO S3NOMI GATEWAYS OR AUTONOMI PEER-TO-PEER NODES WILL BE UNINTERRUPTED, TIMELY, UNBREAKABLE, OR ERROR-FREE, NOR THAT STORED DATA WILL REMAIN AVAILABLE IN PERPETUITY.
+2. **No Guarantee of Availability:** THE DEVELOPERS DO NOT WARRANT THAT THE SOFTWARE OR CONNECTIONS TO S3NOMI GATEWAYS OR AUTONOMI PEER-TO-PEER NODES WILL BE UNINTERRUPTED, TIMELY, OR ERROR-FREE, NOR THAT STORED DATA WILL REMAIN AVAILABLE IN PERPETUITY.
 3. **Limitation of Liability:** IN NO EVENT SHALL THE AUTHORS, CONTRIBUTORS, OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, REGULATORY FINES, LOSS OF DATA, REVENUE, PROFITS, OR GOODWILL, ARISING OUT OF OR IN CONNECTION WITH THE SOFTWARE, ITS USE, OR INABILITY TO USE, REGARDLESS OF THE THEORY OF LIABILITY (CONTRACT, TORT, NEGLIGENCE, STRICT LIABILITY, OR OTHERWISE).
 
 ---

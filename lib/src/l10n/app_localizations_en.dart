@@ -58,9 +58,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get navStorageExplorer => 'Storage Explorer';
 
   @override
-  String get navCodeVault => 'Code Vault';
-
-  @override
   String navigatedToAnnouncement(String destination) {
     return 'Navigated to $destination';
   }
@@ -814,35 +811,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get commitUploadButton => 'Commit Upload to S3nomi';
 
   @override
-  String failedToLoadVaultFilesError(String error) {
-    return 'Failed to load vault files: $error';
-  }
-
-  @override
-  String drmRenderingError(String error) {
-    return 'DRM Rendering Error: $error';
-  }
-
-  @override
-  String switchedToVaultedFileAnnouncement(String path) {
-    return 'Switched to vaulted file $path';
-  }
-
-  @override
-  String get backButton => 'Back';
-
-  @override
-  String get retryRenderButton => 'Retry Render';
-
-  @override
-  String get sourceVaultLabel => 'Source Vault:';
-
-  @override
-  String drmLinePosition(int currentLine, String totalLines) {
-    return 'Line $currentLine of $totalLines';
-  }
-
-  @override
   String get upToParentFolderTooltip => 'Up to parent folder';
 
   @override
@@ -1012,11 +980,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String drmSecurePreviewTitle(String key) {
-    return 'DRM Secure Preview: $key';
-  }
-
-  @override
   String get folderAlreadyExistsSnackbar =>
       'Folder already exists or is syncing.';
 
@@ -1152,9 +1115,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get downloadFileMenu => 'Download File';
-
-  @override
-  String get secureDrmPreviewMenu => 'Secure DRM Preview';
 
   @override
   String get inspectCoordinatesMenu => 'Inspect Coordinates';
@@ -1444,29 +1404,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get drmOpenSplitPaneTooltip => 'Open Split View Pane';
-
-  @override
-  String get drmCloseSplitPaneTooltip => 'Close Split View Pane';
-
-  @override
-  String drmSplitPaneLabel(int index) {
-    return 'Split #$index';
-  }
-
-  @override
-  String get drmClosePaneTooltip => 'Close Split Pane';
-
-  @override
-  String get drmZoomOutTooltip => 'Zoom out';
-
-  @override
-  String get drmZoomInTooltip => 'Zoom in';
-
-  @override
-  String get drmZoomResetTooltip => 'Reset zoom';
-
-  @override
   String get passphraseFeedbackEmpty =>
       'Passphrase is empty. Zero-knowledge encryption requires a strong passphrase.';
 
@@ -1533,11 +1470,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String vaultFileSelectorSemantic(String file) {
-    return 'Select vaulted file: $file';
-  }
-
-  @override
   String get synchronizingWithAutonomiStatus =>
       'Synchronizing with Autonomi...';
 
@@ -1552,20 +1484,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String downloadedWithFailuresStatus(int downloaded, int failed) {
     return '$downloaded downloaded, $failed failed';
-  }
-
-  @override
-  String drmCompactLinePosition(int currentLine, String totalLines) {
-    return 'L$currentLine/$totalLines';
-  }
-
-  @override
-  String drmSplitPaneLineTelemetry(
-    String paneLabel,
-    int currentLine,
-    String totalLines,
-  ) {
-    return '$paneLabel: L$currentLine/$totalLines';
   }
 
   @override
@@ -1720,49 +1638,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get confirmAndInitializeVaultSemantic =>
       'Confirm passphrase and initialize zero-knowledge vault';
-
-  @override
-  String drmViewportSemanticSummary(
-    String filePath,
-    int currentLine,
-    String totalLines,
-  ) {
-    return 'DRM-protected pixel viewport for $filePath, line $currentLine of $totalLines. Verbatim source text is intentionally excluded from screen readers by anti-exfiltration policy; use arrow, Page Up, Page Down, Home, and End keys to scroll.';
-  }
-
-  @override
-  String drmZoomChangedAnnouncement(int percent) {
-    return 'Code viewport zoom $percent%';
-  }
-
-  @override
-  String drmSplitPaneOpenedAnnouncement(int paneCount, String filePath) {
-    return 'Opened split pane $paneCount viewing $filePath';
-  }
-
-  @override
-  String drmSplitPaneClosedAnnouncement(int paneCount) {
-    return 'Closed split pane ($paneCount active)';
-  }
-
-  @override
-  String get drmSplitWidthsEqualizedAnnouncement =>
-      'Equalized split pane widths';
-
-  @override
-  String drmActivePaneSwitchedAnnouncement(int paneNumber, String filePath) {
-    return 'Active pane $paneNumber: $filePath';
-  }
-
-  @override
-  String drmJumpedToLineAnnouncement(int currentLine, String totalLines) {
-    return 'Line $currentLine of $totalLines';
-  }
-
-  @override
-  String drmSplitDividerSemantic(int leftPane, int rightPane) {
-    return 'Resize split panes $leftPane and $rightPane (double-tap to equalize)';
-  }
 
   @override
   String get diagnosticsSectionTitle => 'Local Diagnostics (Zero-Telemetry)';

@@ -29,7 +29,6 @@ import 'explorer/explorer_drop_handler.dart';
 import 'explorer/explorer_focus_registry.dart';
 import 'explorer/explorer_item_tiles_and_menus.dart';
 import 'explorer/transfer_folder_tiles.dart';
-import 'secure_code_view.dart';
 import 'upload_dialog.dart';
 
 typedef BucketExplorerView = StorageExplorerView;
@@ -49,13 +48,6 @@ class ExplorerRefreshIntent extends Intent {
 class StorageExplorerView extends StatefulWidget {
   final S3NomiSession session;
   final Function(ObjectMetadata item) onInspectDurability;
-  final Function({
-    SecureCodeTarget? target,
-    String? filePath,
-    String? title,
-    String? bucket,
-  })?
-  onOpenCodeVault;
   final Future<String?> Function()? onPickDirectory;
   final DirectoryUploadPoolRunner? directoryUploadPoolRunner;
   final String? selectedBucket;
@@ -66,7 +58,6 @@ class StorageExplorerView extends StatefulWidget {
     super.key,
     required this.session,
     required this.onInspectDurability,
-    this.onOpenCodeVault,
     this.onPickDirectory,
     this.directoryUploadPoolRunner,
     this.selectedBucket,
@@ -427,67 +418,6 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     }
   }
 
-  void _openSecureCodeVault({
-    SecureCodeTarget? target,
-    String? filePath,
-    String? title,
-    String? bucket,
-  }) {
-    ScaffoldMessenger.maybeOf(context)?.clearSnackBars();
-    final targetBucket =
-        bucket ??
-        (_catalog.selectedBucket.isNotEmpty
-            ? _catalog.selectedBucket
-            : (widget.session.isDisposed
-                  ? ''
-                  : widget.session.currentBucket()));
-    if (widget.onOpenCodeVault != null) {
-      widget.onOpenCodeVault!(
-        target: target,
-        filePath: filePath,
-        title: title,
-        bucket: targetBucket,
-      );
-      return;
-    }
-    unawaited(
-      Navigator.of(context)
-          .push(
-            MaterialPageRoute(
-              builder: (ctx) => SecureCodeView(
-                session: widget.session,
-                target: target,
-                initialFilePath: filePath,
-                customTitle: title,
-                initialBucket: targetBucket,
-                onBack: () => Navigator.of(ctx).pop(),
-              ),
-            ),
-          )
-          .whenComplete(() {
-            if (mounted) {
-              _focusRegistry.restorePendingTriggerFocus(
-                session: widget.session,
-                isActive: widget.isActive,
-                activeBucket: _catalog.selectedBucket,
-              );
-            }
-          }),
-    );
-  }
-
-  void _previewObjectSecureDrm(ObjectMetadata item) {
-    final targetBucket = _catalog.selectedBucket.isNotEmpty
-        ? _catalog.selectedBucket
-        : (widget.session.isDisposed ? '' : widget.session.currentBucket());
-    _openSecureCodeVault(
-      target: S3ObjectTarget(bucket: targetBucket, key: item.key),
-      filePath: item.key,
-      title: context.l10n.drmSecurePreviewTitle(item.key),
-      bucket: targetBucket,
-    );
-  }
-
   void _showNewFolderDialog() {
     _focusRegistry.lastTriggerFocusNode = _focusRegistry.newFolderFocusNode;
     unawaited(
@@ -773,14 +703,6 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         if (mounted) {
           AppAccessibility.restoreFocus(returnFocusNode, _explorerFocusNode);
         }
-      case ExplorerFileMenuAction.preview:
-        AppAccessibility.recordTriggerFocus(returnFocusNode);
-        ExplorerFocusRegistry.recordPendingObjectRestore(
-          widget.session,
-          item.key,
-          bucket: _catalog.selectedBucket,
-        );
-        _previewObjectSecureDrm(item);
       case ExplorerFileMenuAction.inspect:
         AppAccessibility.recordTriggerFocus(returnFocusNode);
         ExplorerFocusRegistry.recordPendingObjectRestore(

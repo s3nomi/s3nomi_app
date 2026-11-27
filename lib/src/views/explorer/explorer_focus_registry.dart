@@ -54,7 +54,7 @@ class ExplorerFocusRegistry {
 
   /// Records an object key (optionally scoped to [bucket]) whose row should
   /// regain focus when returning to Storage Explorer for [session] (e.g. after
-  /// Durability Inspector or DRM preview closes).
+  /// Durability Inspector closes).
   static void recordPendingObjectRestore(
     S3NomiSession session,
     String key, {

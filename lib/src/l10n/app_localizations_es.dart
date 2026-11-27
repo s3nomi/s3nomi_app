@@ -60,9 +60,6 @@ class AppLocalizationsEs extends AppLocalizations {
   String get navStorageExplorer => 'Explorador de almacenamiento';
 
   @override
-  String get navCodeVault => 'Bóveda de código';
-
-  @override
   String navigatedToAnnouncement(String destination) {
     return 'Navegado a $destination';
   }
@@ -828,35 +825,6 @@ class AppLocalizationsEs extends AppLocalizations {
   String get commitUploadButton => 'Confirmar Subida a S3nomi';
 
   @override
-  String failedToLoadVaultFilesError(String error) {
-    return 'Error al cargar archivos de la bóveda: $error';
-  }
-
-  @override
-  String drmRenderingError(String error) {
-    return 'Error de renderizado DRM: $error';
-  }
-
-  @override
-  String switchedToVaultedFileAnnouncement(String path) {
-    return 'Cambiado al archivo de bóveda $path';
-  }
-
-  @override
-  String get backButton => 'Atrás';
-
-  @override
-  String get retryRenderButton => 'Reintentar Renderizado';
-
-  @override
-  String get sourceVaultLabel => 'Bóveda de Código:';
-
-  @override
-  String drmLinePosition(int currentLine, String totalLines) {
-    return 'Línea $currentLine de $totalLines';
-  }
-
-  @override
   String get upToParentFolderTooltip => 'Subir a la carpeta superior';
 
   @override
@@ -1027,11 +995,6 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
-  String drmSecurePreviewTitle(String key) {
-    return 'Vista Previa Segura DRM: $key';
-  }
-
-  @override
   String get folderAlreadyExistsSnackbar =>
       'La carpeta ya existe o se está sincronizando.';
 
@@ -1168,9 +1131,6 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get downloadFileMenu => 'Descargar Archivo';
-
-  @override
-  String get secureDrmPreviewMenu => 'Vista Previa Segura DRM';
 
   @override
   String get inspectCoordinatesMenu => 'Inspeccionar Coordenadas';
@@ -1463,29 +1423,6 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
-  String get drmOpenSplitPaneTooltip => 'Abrir panel de vista dividida';
-
-  @override
-  String get drmCloseSplitPaneTooltip => 'Cerrar panel de vista dividida';
-
-  @override
-  String drmSplitPaneLabel(int index) {
-    return 'División #$index';
-  }
-
-  @override
-  String get drmClosePaneTooltip => 'Cerrar panel dividido';
-
-  @override
-  String get drmZoomOutTooltip => 'Alejar';
-
-  @override
-  String get drmZoomInTooltip => 'Acercar';
-
-  @override
-  String get drmZoomResetTooltip => 'Restablecer zoom';
-
-  @override
   String get passphraseFeedbackEmpty =>
       'La frase de contraseña está vacía. El cifrado de conocimiento cero requiere una frase fuerte.';
 
@@ -1551,11 +1488,6 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
-  String vaultFileSelectorSemantic(String file) {
-    return 'Seleccionar archivo en bóveda: $file';
-  }
-
-  @override
   String get synchronizingWithAutonomiStatus => 'Sincronizando con Autonomi...';
 
   @override
@@ -1569,20 +1501,6 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String downloadedWithFailuresStatus(int downloaded, int failed) {
     return '$downloaded descargados, $failed fallidos';
-  }
-
-  @override
-  String drmCompactLinePosition(int currentLine, String totalLines) {
-    return 'L$currentLine/$totalLines';
-  }
-
-  @override
-  String drmSplitPaneLineTelemetry(
-    String paneLabel,
-    int currentLine,
-    String totalLines,
-  ) {
-    return '$paneLabel: L$currentLine/$totalLines';
   }
 
   @override
@@ -1744,49 +1662,6 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get confirmAndInitializeVaultSemantic =>
       'Confirmar frase de contraseña e inicializar bóveda de conocimiento cero';
-
-  @override
-  String drmViewportSemanticSummary(
-    String filePath,
-    int currentLine,
-    String totalLines,
-  ) {
-    return 'Visor de píxeles protegido por DRM para $filePath, línea $currentLine de $totalLines. El texto fuente literal se excluye intencionalmente de los lectores de pantalla por política antiexfiltración; use las teclas de flecha, Re Pág, Av Pág, Inicio y Fin para desplazarse.';
-  }
-
-  @override
-  String drmZoomChangedAnnouncement(int percent) {
-    return 'Zoom del visor de código al $percent%';
-  }
-
-  @override
-  String drmSplitPaneOpenedAnnouncement(int paneCount, String filePath) {
-    return 'Panel dividido $paneCount abierto mostrando $filePath';
-  }
-
-  @override
-  String drmSplitPaneClosedAnnouncement(int paneCount) {
-    return 'Panel dividido cerrado ($paneCount activos)';
-  }
-
-  @override
-  String get drmSplitWidthsEqualizedAnnouncement =>
-      'Anchos de paneles divididos igualados';
-
-  @override
-  String drmActivePaneSwitchedAnnouncement(int paneNumber, String filePath) {
-    return 'Panel activo $paneNumber: $filePath';
-  }
-
-  @override
-  String drmJumpedToLineAnnouncement(int currentLine, String totalLines) {
-    return 'Línea $currentLine de $totalLines';
-  }
-
-  @override
-  String drmSplitDividerSemantic(int leftPane, int rightPane) {
-    return 'Redimensionar paneles divididos $leftPane y $rightPane (doble toque para igualar)';
-  }
 
   @override
   String get diagnosticsSectionTitle => 'Diagnóstico Local (Cero Telemetría)';

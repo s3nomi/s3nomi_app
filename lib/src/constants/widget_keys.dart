@@ -22,7 +22,6 @@ abstract final class AppKeys {
   static const Key appbarSnakeIcon = Key('appbar_snake_icon');
   static const Key navConnection = Key('nav_connection');
   static const Key navExplorer = Key('nav_explorer');
-  static const Key navCodeVault = Key('nav_code_vault');
   static const Key openSettingsButton = Key('open_settings_button');
   static const Key dropdownBucket = Key('dropdown_bucket');
   static const Key btnAddBucket = Key('btn_add_bucket');
@@ -98,7 +97,6 @@ abstract final class AppKeys {
   static const Key menuItemDownloadFolder = Key('menu_item_download_folder');
   static const Key menuItemDeleteFolder = Key('menu_item_delete_folder');
   static const Key menuItemDownloadFile = Key('menu_item_download_file');
-  static const Key menuItemPreviewFile = Key('menu_item_preview_file');
   static const Key menuItemInspectFile = Key('menu_item_inspect_file');
   static const Key menuItemDeleteFile = Key('menu_item_delete_file');
 
@@ -195,35 +193,6 @@ abstract final class AppKeys {
   static const Key textCoordLength = Key('text_coord_length');
   static const Key bannerSwarmVerified = Key('banner_swarm_verified');
   static const Key bannerSwarmPending = Key('banner_swarm_pending');
-
-  // ── DRM Code Vault Viewer ──────────────────────────────────────────────────
-  static const Key drmViewportSemantics = Key('drm_viewport_semantics');
-  static const Key drmDumbCanvas = Key('drm_dumb_canvas');
-  static const Key drmLoader = Key('drm_loader');
-  static const Key btnDrmBack = Key('btn_drm_back');
-  static const Key vaultFileDropdown = Key('vault_file_dropdown');
-  static const Key btnDrmZoomOut = Key('btn_drm_zoom_out');
-  static const Key btnDrmZoomReset = Key('btn_drm_zoom_reset');
-  static const Key drmZoomPercentageLabel = Key('drm_zoom_percentage_label');
-  static const Key btnDrmZoomIn = Key('btn_drm_zoom_in');
-  static const Key btnDrmSplitAdd = Key('btn_drm_split_add');
-  static const Key drmSplitCountLabel = Key('drm_split_count_label');
-  static const Key btnDrmSplitRemove = Key('btn_drm_split_remove');
-  static const Key drmSecurityBarActivePaneLine = Key(
-    'drm_security_bar_active_pane_line',
-  );
-
-  static Key drmSplitDivider(int i) => Key('drm_split_divider_$i');
-  static Key drmPaneVaultFileDropdown(int paneNumber) =>
-      Key('vault_file_dropdown_$paneNumber');
-  static Key drmPaneLineLabel(int paneNumber) =>
-      Key('drm_pane_line_label_$paneNumber');
-  static Key drmClosePane(int paneNumber) =>
-      Key('btn_drm_close_pane_$paneNumber');
-  static Key drmRetryPane(int paneNumber) =>
-      Key('btn_drm_retry_pane_$paneNumber');
-  static Key drmPaneDumbCanvas(int paneNumber) =>
-      Key('drm_dumb_canvas_$paneNumber');
 
   // ── Snackbars ──────────────────────────────────────────────────────────────
   static const Key snackbarBucketAdded = Key('snackbar_bucket_added');

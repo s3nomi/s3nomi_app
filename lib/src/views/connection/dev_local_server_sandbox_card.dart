@@ -88,6 +88,8 @@ class DevLocalServerSandboxCard extends StatelessWidget {
                   backgroundColor: Colors.teal.shade700,
                   foregroundColor: Colors.white,
                   minimumSize: const Size(double.infinity, 48),
+                  visualDensity: VisualDensity.standard,
+                  tapTargetSize: MaterialTapTargetSize.padded,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 16,
                     vertical: 12,
@@ -139,6 +141,8 @@ class DevLocalServerSandboxCard extends StatelessWidget {
                       focusNode: resetButtonFocusNode,
                       style: OutlinedButton.styleFrom(
                         minimumSize: const Size(double.infinity, 48),
+                        visualDensity: VisualDensity.standard,
+                        tapTargetSize: MaterialTapTargetSize.padded,
                         padding: const EdgeInsets.symmetric(
                           horizontal: 14,
                           vertical: 10,

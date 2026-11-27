@@ -7,7 +7,7 @@ Thank you for contributing to **`s3nomi_app`**! Before opening a pull request, r
 ## 1. Core Architectural & Code Hygiene Mandates
 
 1. **Thin FRB Facade & Pure-Rust Domain Core:**
-   - Keep `rust/src/api/*` as thin `#[flutter_rust_bridge::frb]` wrappers and place domain logic in `rust/src/{crypto_v3,fs_security,s3_client,session_core,transfer_engine,local_daemon,drm}/` (plus `rust/s3nomi_inspection/`).
+   - Keep `rust/src/api/*` as thin `#[flutter_rust_bridge::frb]` wrappers and place domain logic in `rust/src/{crypto_v3,fs_security,s3_client,session_core,transfer_engine,local_daemon}/` (plus `rust/s3nomi_inspection/`).
    - **Never** hand-edit generated files (`rust/src/frb_generated.rs`, `lib/src/rust/**`, or `lib/src/l10n/app_localizations*.dart`). Regenerate them via `./tool/dev.sh codegen` (and `./tool/dev.sh wasm` whenever `rust/src/api/*` changes).
 2. **Decoupled UI Package Imports (Enforced by CI):**
    - Hand-written Dart files in `lib/`, `test/`, `integration_test/`, and `test_driver/` must import `package:material_ui/material_ui.dart` and `package:cupertino_ui/cupertino_ui.dart` (plus `package:fluent_ui/fluent_ui.dart` where needed) — **never** `package:flutter/material.dart` or `package:flutter/cupertino.dart` (enforced by [`test/repo_hygiene_test.dart`](test/repo_hygiene_test.dart)).
@@ -20,7 +20,7 @@ Thank you for contributing to **`s3nomi_app`**! Before opening a pull request, r
    - Enforce `https://` for all non-loopback endpoints, SSRF/IMDS/redirect blocking (`Policy::none()`), and `rust/src/fs_security.rs` `O_NOFOLLOW` + `(dev, ino)` + sibling `.s3nomi.part` (`AtomicPartFile`) guards.
 5. **Tri-Shell Parity & WCAG 2.1 AAA Accessibility:**
    - Maintain parity across `MaterialShell`, `CupertinoShell`, and `FluentShell` (`lib/src/shells/*` and `lib/src/widgets/adaptive/*`).
-   - Every interactive control must meet or exceed **$48 \times 48\text{ dp}$**, expose descriptive `Semantics` + `AppAccessibility.announce` vocalizations, maintain WCAG AA/AAA contrast ($\ge 7.0:1$ on semantic status/text tokens via `AdaptiveShellStyle`, `ThemeColors`, and `DrmCodePalette`), and render with **zero `RenderFlex` overflows** at $2.0\times$ text magnification down to `375 dp` width (`SecureCodeView` preserves `ExcludeSemantics(excluding: true)` on its `RawImage` canvas alongside `AppKeys.drmViewportSemantics`).
+   - Every interactive control must meet or exceed **$48 \times 48\text{ dp}$**, expose descriptive `Semantics` + `AppAccessibility.announce` vocalizations, maintain WCAG AA/AAA contrast ($\ge 7.0:1$ on semantic status/text tokens via `AdaptiveShellStyle` and `ThemeColors`), and render with **zero `RenderFlex` overflows** at $2.0\times$ text magnification down to `375 dp` width.
 
 ---
 
@@ -29,7 +29,7 @@ Thank you for contributing to **`s3nomi_app`**! Before opening a pull request, r
 Use [`./tool/dev.sh`](tool/dev.sh) for fast cone-scoped checks during development and full pre-PR verification:
 
 ```bash
-# 1. Rust workspace unit tests (242 tests across rust_lib_s3nomi_app & s3nomi_inspection) + clippy -D warnings
+# 1. Rust workspace unit tests (217 tests across rust_lib_s3nomi_app & s3nomi_inspection) + clippy -D warnings
 ./tool/dev.sh rust
 
 # Optional: Rust line/branch coverage audit (nightly llvm-cov)

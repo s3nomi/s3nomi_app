@@ -46,6 +46,20 @@ REQUIRED_CORE_WASM_EXPORTS = {
     "wasm_start_callback",
 }
 
+MAX_WASM_BINARY_BYTES = 3_670_016  # 3.5 MiB strict WASM binary size ceiling (29.10d)
+
+FORBIDDEN_WASM_SERVER_AND_DRM_STRINGS = (
+    b"src/admin_client.rs",
+    b"src/bin/onboard.rs",
+    b"src/bin/storm.rs",
+    b"src/bin/recover.rs",
+    b"benches/payload_inspection.rs",
+    b"tests/security_redteam_test.rs",
+    b"s3nomi-drm-vault-aead",
+    b"vault_ciphertexts.bin",
+    b"crateApiDrm",
+)
+
 SNAPSHOT_TARGETS = {
     "codegen": [
         "rust/src/frb_generated.rs",
@@ -422,6 +436,25 @@ def verify_web_pkg(
     if not hash_match:
         raise RuntimeError(f"Could not parse `rustContentHash` from {frb_dart_path}")
     expected_hash = int(hash_match.group(1))
+
+    wasm_raw_bytes = wasm_path.read_bytes()
+    if len(wasm_raw_bytes) > MAX_WASM_BINARY_BYTES:
+        raise RuntimeError(
+            f"{wasm_path} is {len(wasm_raw_bytes)} bytes, exceeding the 3.5 MiB "
+            f"({MAX_WASM_BINARY_BYTES} bytes) WASM size budget (29.10d)"
+        )
+    js_raw_bytes = js_src.encode("utf-8")
+    for forbidden in FORBIDDEN_WASM_SERVER_AND_DRM_STRINGS:
+        if forbidden in wasm_raw_bytes:
+            raise RuntimeError(
+                f"{wasm_path} contains forbidden server IP or retired DRM marker "
+                f"{forbidden.decode('utf-8', errors='replace')!r} (29.10d)"
+            )
+        if forbidden in js_raw_bytes:
+            raise RuntimeError(
+                f"{js_path} contains forbidden server IP or retired DRM marker "
+                f"{forbidden.decode('utf-8', errors='replace')!r} (29.10d)"
+            )
 
     wasm_hash, wasm_exports, func_imports, memory_imports = inspect_wasm_binary(wasm_path)
     if wasm_hash != expected_hash:
@@ -977,6 +1010,21 @@ def run_self_tests(repo_root: Path) -> None:
                 assert "Stale WASM binary" in str(exc)
             (root / "lib/src/rust/frb_generated.dart").write_text(
                 f"class RustLib {{\n  int get rustContentHash => {test_hash};\n}}\n",
+                encoding="utf-8",
+            )
+
+            # Negative 2a-ip: forbidden proprietary server path or DRM marker in WASM/JS fails closed (29.10d).
+            (root / "web/pkg/rust_lib_s3nomi_app.js").write_text(
+                make_valid_js(all_js_exports, default_imports) + "\n// leaked src/bin/onboard.rs\n",
+                encoding="utf-8",
+            )
+            try:
+                verify_web_pkg(root)
+                raise AssertionError("Expected RuntimeError on forbidden server IP path in JS")
+            except RuntimeError as exc:
+                assert "forbidden server IP or retired DRM marker" in str(exc)
+            (root / "web/pkg/rust_lib_s3nomi_app.js").write_text(
+                make_valid_js(all_js_exports, default_imports),
                 encoding="utf-8",
             )
 
@@ -1591,7 +1639,6 @@ cmd_ci() {
   frb_sha_before="$(run_py_helper "sha256" "${REPO_ROOT}/rust/src/frb_generated.rs")"
   (
     cd "${REPO_ROOT}/rust"
-    unset S3NOMI_ALLOW_FALLBACK_VAULT
     S3NOMI_DIR=/nonexistent/s3nomi cargo check \
       --workspace \
       --all-targets \

@@ -1,8 +1,8 @@
 # Technical Standards, Security Controls & Regulatory Alignment Report
 
 **Product:** S3nomi Client Application (`s3nomi_app`)  
-**Scope:** Cryptography, DRM Anti-Exfiltration Scope, S3 Protocol Conformance, Privacy & Healthcare Safeguards, Accessibility (VPAT), and Export Control  
-**Report Version:** 3.0 (November 2026)  
+**Scope:** Cryptography, S3 Protocol Conformance, Privacy & Healthcare Safeguards, Accessibility (VPAT), and Export Control  
+**Report Version:** 3.1 (November 2026)  
 **Classification:** Public Engineering & Compliance Reference  
 
 > [!IMPORTANT]
@@ -18,27 +18,14 @@
 | :--- | :--- | :--- |
 | **RFC 8439 + v3 STREAM AEAD** | ChaCha20-Poly1305 Authenticated Encryption (`S3N\x03`) | Implemented via the `chacha20poly1305` crate in chunked **v3 STREAM** framing (`8 MiB` = `8,388,608`-byte plaintext segments; `chunk_shift = 23`). Prepends an authenticated 32-byte `EnvelopeHeaderV3` (`b"S3N\x03" \|\| kdf_profile (0x01) \|\| chunk_shift (23) \|\| [0,0] \|\| 16B salt \|\| 8B base_nonce`; `48B` single-frame overhead) and binds 37-byte AAD (`header_32B \|\| chunk_index_BE_4B \|\| [is_final]`) into every 128-bit Poly1305 tag to prevent header tampering, chunk reordering, truncation, and trailing-frame injection. |
 | **RFC 8937 / STREAM Nonces** | Unique Nonce Construction in AEAD | Generates a fresh 128-bit (16B) CSPRNG object salt and 64-bit (8B) CSPRNG base nonce per encrypted object (`getrandom`), deriving deterministic per-chunk 96-bit nonces `base_nonce_8B \|\| ((chunk_index << 1) \| is_final)_BE_4B` under a unique per-object subkey. Static nonce reuse and legacy unversioned v1/v2 envelopes are rejected. |
-| **Argon2id (RFC 9106) & BLAKE3 KDF/MAC** | Per-Tenant Password KDF, Keyed Subkey PRF & Canary Verification | Implements **Argon2id v0x13** (`m = 65,536 KiB` / `64 MiB`, `t = 3`, `p = 1` identically across Native and Web/WASM) salted with a domain-separated 16-byte per-tenant salt (`blake3::derive_key("s3nomi-v3-argon2id-tenant-salt", tenant_id.trim())[..16]`; blank `tenant_id` rejected) to derive 256-bit vault master keys off the UI thread. Derives per-object 256-bit AEAD subkeys via **BLAKE3** (`blake3::Hasher::new_keyed`) over `b"s3nomi-v3-envelope-subkey:" \|\| 0x01 \|\| chunk_shift \|\| salt_16B`, verifies per-bucket `.s3nomi-vault-canary.v3` sentinels (`tenant_tag` + `key_tag`), and keys DRM vault files (`b"s3nomi-drm-vault-aead-v2:"`) and `S3WM` watermark MACs. |
+| **Argon2id (RFC 9106) & BLAKE3 KDF/MAC** | Per-Tenant Password KDF, Keyed Subkey PRF & Canary Verification | Implements **Argon2id v0x13** (`m = 65,536 KiB` / `64 MiB`, `t = 3`, `p = 1` identically across Native and Web/WASM) salted with a domain-separated 16-byte per-tenant salt (`blake3::derive_key("s3nomi-v3-argon2id-tenant-salt", tenant_id.trim())[..16]`; blank `tenant_id` rejected) to derive 256-bit vault master keys off the UI thread. Derives per-object 256-bit AEAD subkeys via **BLAKE3** (`blake3::Hasher::new_keyed`) over `b"s3nomi-v3-envelope-subkey:" \|\| 0x01 \|\| chunk_shift \|\| salt_16B` and verifies per-bucket `.s3nomi-vault-canary.v3` sentinels (`tenant_tag` + `key_tag`). |
 | **Memory Zeroization** | Cryptographic Key & Buffer Scrubbing | In-memory master keys, subkeys, streaming frame buffers, `ConnectionConfig`, and `S3nomiPayload` (`Zeroizing<Vec<u8>>`) implement `zeroize::Zeroize` / `ZeroizeOnDrop`, paired with runtime `lock_vault()` and `forget_credentials()` zeroization controls. *(Note: software-enforced memory zeroization; `s3nomi_app` is not a FIPS 140-3 CMVP-validated cryptographic module).* |
 | **Shannon Entropy & MIME Inspection** | Plaintext Payload Leakage & Spoofing Prevention | Compiles server-identical structural magic-byte/container parsers and size-scaled Shannon entropy ($H = -\sum_{i=0}^{255} p_i \log_2(p_i) \ge 7.9$ bits/byte for $\ge 8\text{ KiB}$ over the leading `256 KiB` window; `s3nomi_inspection`) prior to network transmission. |
 | **Bounded Streaming & Opaque FFI** | Memory Isolation & OOM Prevention | Uses `RustAutoOpaque` (`#[frb(opaque)]`) for `S3nomiPayload` (`<= 64 MiB` studio cap) and `S3nomiSession`. Files up to `~80 GiB` (`10,000` parts) stream in bounded `8 MiB` v3 frames directly between disk/browser slices (`Blob.slice` / `FileSystemWritableFileStream` / `Range` + `If-Match`) and S3 sockets, with Web shared WASM linear memory capped at `256 MiB` (`4096` pages). |
 
 ---
 
-## 2. Digital Rights Management (DRM) & Anti-Exfiltration Scope
-
-`s3nomi_app` includes a pixel-streaming code and binary preview engine (`SecureCodeView`) designed as a **client-side defense-in-depth deterrent** against casual UI scraping, clipboard exfiltration, and unattributed screenshot leaks.
-
-| Capability | Threat Vector Mitigated | Implementation & Residual Client-Side Boundary |
-| :--- | :--- | :--- |
-| **Zero Text Node Canvas (`ExcludeSemantics`)** | DOM / Accessibility Tree Text Scraping & Automated UI Dumpers | Renders syntax-highlighted UTF-8 code and hex dumps via a pure-Rust monospace glyph rasterizer (`rust/src/drm/rasterizer.rs` using `LiberationMono-Regular.ttf`, `skrifa`, and `ab_glyph_rasterizer`). Flutter receives only RGBA8888 pixel frames (`ui.Image`) inside `RawImage` wrapped in `ExcludeSemantics(excluding: true)`. No Dart `Text` widgets or accessibility text nodes contain source code. *(Accessibility trade-off documented in Section 5 and [`ACCESSIBILITY.md`](ACCESSIBILITY.md#21-documented-security-exception--securecodeview-drm-anti-exfiltration-canvas-excludesemantics)).* |
-| **Forensic Watermarking (`S3WM`)** | Unattributed Lossless Screenshot Leakage | Embeds a steganographic `S3WM` payload (`tenant_id` + Unix timestamp + 64-bit keyed BLAKE3 MAC) across blue-channel LSBs (`rust/src/drm/watermark.rs`, $< 0.4\%$ blue-channel step / $\le 0.065\%$ WCAG relative-luminance delta). **Limitation:** Because watermark signing currently runs inside the untrusted client binary using a 4-share XOR key ([`TODO.md`](TODO.md) Item 29.10), watermarks deter casual leaks but do not provide non-repudiable cryptographic proof against an adversary who reverse-engineers the client binary or crops/re-encodes images lossily. |
-| **Compile-Time Encrypted Vault & Anti-Debug Checks** | Casual Static Strings Inspection (`strings` / `.rodata` scans) | Encrypts embedded vault files at build time (`rust/build.rs`) with ChaCha20-Poly1305 (`AAD = path.as_bytes()`) and a 4-share XOR split key, guarded by `LD_PRELOAD` / `DYLD_INSERT_LIBRARIES` and Linux `TracerPid` checks (`rust/src/drm/vault.rs`) and `Zeroizing<String>` ephemeral decryption. **Limitation:** Client-side obfuscation on user-controlled hardware/browsers cannot prevent determined reverse engineering, debugger bypasses on non-Linux/WASM targets, or `WebAssembly.Memory` inspection ([`TODO.md`](TODO.md) Items 28.3 & 29.10). |
-| **Dart Heap Plaintext Avoidance** | Accidental Dart GC String Retention During Previews | S3 object previews (`render_drm_viewport_from_payload` / `render_drm_viewport_from_s3_object_in_bucket`, exposed to Dart as `renderDrmViewportFromS3Object` in `rust/src/api/drm.rs` and using 8 MiB `Range` Chunk-0 preview for objects `> 64 MiB`) format and rasterize inside Rust `Zeroizing<String>` buffers without marshalling source text into Dart `String` objects. |
-
----
-
-## 3. Cloud Storage, Transport Security & S3 Protocol Conformance
+## 2. Cloud Storage, Transport Security & S3 Protocol Conformance
 
 | Specification | Requirement | Implementation in `s3nomi_app` |
 | :--- | :--- | :--- |
@@ -50,7 +37,7 @@
 
 ---
 
-## 4. Healthcare & Enterprise Privacy Frameworks (HIPAA, SOC 2, GDPR, CCPA)
+## 3. Healthcare & Enterprise Privacy Frameworks (HIPAA, SOC 2, GDPR, CCPA)
 
 | Framework | Mandate / Section | Technical Safeguard Support & Operational Scope in `s3nomi_app` |
 | :--- | :--- | :--- |
@@ -61,18 +48,18 @@
 
 ---
 
-## 5. Digital Accessibility Standards (VPAT Summary)
+## 4. Digital Accessibility Standards (VPAT Summary)
 
-`s3nomi_app` is engineered to satisfy **WCAG 2.1 Level AA** and targeted **Level AAA** criteria across Material 3, Cupertino, and Fluent UI, with **one documented security exception** for the anti-exfiltration DRM pixel canvas (`SecureCodeView`).
+`s3nomi_app` is engineered to satisfy **WCAG 2.1 Level AA** and targeted **Level AAA** criteria across Material 3, Cupertino, and Fluent UI with **zero screen-reader exclusions across any view**.
 
-| Standard | Scope | Conformance Status & Documented Security Exception |
+| Standard | Scope | Conformance Status |
 | :--- | :--- | :--- |
-| **WCAG 2.1 Level AA & Selected AAA** | Cross-Platform Web, Desktop & Mobile UI | **Supports with Documented DRM Security Exception (`SecureCodeView`).**<br>• **Contrast (1.4.3 AA / 1.4.6 AAA):** 6 color presets (`OceanBlue`, `ForestEmerald`, `NordicSlate`, `SunsetAmber`, `RoyalPurple`, `HighContrastMono`) verified at $\ge 7.0:1$ (up to $21.0:1$) primary text/status/syntax contrast across Light and Dark modes (`>= 4.5:1` AA on light accent button fills).<br>• **Resize Text (1.4.4 AA):** Fluid `Wrap`/`Flexible`/`LayoutBuilder` layouts verified under $2.0\times$ (200%) text magnification.<br>• **Target Size (2.5.5 AAA):** Primary interactive buttons and controls meet $\ge 48\times 48\text{ dp}$ (`minimumSize`).<br>• **Status Messages (4.1.3 AA):** Dynamic transitions emit live-region updates (`liveRegion: true`) and `AppAccessibility.announce` vocalizations.<br>• **Documented Exception (1.1.1 / 4.1.2 — `SecureCodeView`):** `SecureCodeView` (`lib/src/views/secure_code/secure_code_view.dart` and `lib/src/views/secure_code/drm_pane_viewport.dart`, re-exported via `lib/src/views/secure_code_view.dart`) intentionally wraps its rasterized code/hex `RawImage` canvas (`drm_dumb_canvas`) in `ExcludeSemantics(excluding: true)` to block accessibility-tree source-code scraping; surrounding viewport status semantics (`drm_viewport_semantics`), file selectors, zoom/split controls, and keyboard navigation remain accessible, and authorized S3 objects can be downloaded/decrypted locally for full screen-reader reading. *(See [`ACCESSIBILITY.md`](ACCESSIBILITY.md)).* |
-| **U.S. Section 508** | Rehabilitation Act of 1973 (Revised 508) | **Partially Supports (Supports All Standard Views; `SecureCodeView` DRM Canvas Exception).** Full keyboard operability and screen-reader semantics across Connection, Storage Explorer, Payload Studio, Durability Inspector, Settings, and `SecureCodeView` chrome; verbatim code text inside `drm_dumb_canvas` is excluded by anti-exfiltration design. |
-| **EU EN 301 549** | Chapter 9 (Web) & Chapter 11 (Software) | **Partially Supports (Supports All Standard Views; `SecureCodeView` DRM Canvas Exception).** Conforms across standard workflows subject to the documented `ExcludeSemantics` security exception on the DRM pixel canvas. |
+| **WCAG 2.1 Level AA & Selected AAA** | Cross-Platform Web, Desktop & Mobile UI | **Supports (Full Conformance Across All Views).**<br>• **Contrast (1.4.3 AA / 1.4.6 AAA):** 6 color presets (`OceanBlue`, `ForestEmerald`, `NordicSlate`, `SunsetAmber`, `RoyalPurple`, `HighContrastMono`) verified at $\ge 7.0:1$ (up to $21.0:1$) primary text/status contrast across Light and Dark modes (`>= 4.5:1` AA on light accent button fills).<br>• **Resize Text (1.4.4 AA):** Fluid `Wrap`/`Flexible`/`LayoutBuilder` layouts verified under $2.0\times$ (200%) text magnification.<br>• **Target Size (2.5.5 AAA):** Primary interactive buttons and controls meet $\ge 48\times 48\text{ dp}$ (`minimumSize`).<br>• **Status Messages (4.1.3 AA) & Full Semantics (1.1.1 / 4.1.2):** Every control and view exposes complete screen-reader labels, roles, live-region updates (`liveRegion: true`), and `AppAccessibility.announce` vocalizations. *(See [`ACCESSIBILITY.md`](ACCESSIBILITY.md)).* |
+| **U.S. Section 508** | Rehabilitation Act of 1973 (Revised 508) | **Supports.** Full keyboard operability, focus restoration, and screen-reader semantics across Connection & Vault, Storage Explorer, Payload Studio, Durability Inspector, and Settings. |
+| **EU EN 301 549** | Chapter 9 (Web) & Chapter 11 (Software) | **Supports.** Conforms across all Web, desktop, and mobile workflows with zero semantic exclusions. |
 
 ---
 
-## 6. Export Administration Regulations (EAR)
+## 5. Export Administration Regulations (EAR)
 
 - **U.S. Classification:** Open-source cryptographic software implementing standard symmetric/hash primitives (ChaCha20-Poly1305, Argon2id, BLAKE3, HMAC-SHA256; ECCN `5D002` / publicly available open-source encryption software notification scope under 15 C.F.R. § 742.15(b) / § 740.13(e) where applicable; `ITSAppUsesNonExemptEncryption = false` declared in Darwin `Info.plist` for standard OS/open-source exemptions—deployers distributing commercial binaries on App Store Connect remain responsible for verifying jurisdictional export filings).

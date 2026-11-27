@@ -13,7 +13,6 @@ import '../views/bucket_explorer_view.dart';
 import '../views/connection_view.dart';
 import '../views/durability_inspector_view.dart';
 import '../views/explorer/explorer_dialogs.dart';
-import '../views/secure_code_view.dart';
 import '../widgets/adaptive/adaptive_text_input_dialog.dart';
 
 /// Shared state, navigation controller, IndexedStack view wiring, and bucket
@@ -25,10 +24,6 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
   String selectedBucket = '';
   int connectionRevision = 0;
   ObjectMetadata? inspectingItem;
-  SecureCodeTarget? drmTarget;
-  String? drmFilePath;
-  String? drmTitle;
-  String? drmBucket;
   bool _isDeletingBucket = false;
 
   final FocusNode settingsButtonFocusNode = FocusNode(
@@ -50,10 +45,6 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
     if (!mounted) return;
     setState(() {
       inspectingItem = null;
-      drmTarget = null;
-      drmFilePath = null;
-      drmTitle = null;
-      drmBucket = null;
       selectedBucket = shellSession.currentBucket();
       connectionRevision++;
       currentIndex = 0;
@@ -83,7 +74,6 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
       final nextBucket = shellSession.currentBucket();
       if (sessionChanged || nextBucket != selectedBucket) {
         inspectingItem = null;
-        _clearActiveDrmPreviewOnBucketChange();
       }
       selectedBucket = nextBucket;
     }
@@ -103,38 +93,15 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
     final l10n = context.l10n;
     setState(() {
       inspectingItem = null;
-      drmTarget = null;
-      drmFilePath = null;
-      drmTitle = null;
-      drmBucket = null;
       selectedBucket = shellSession.currentBucket();
       currentIndex = index;
     });
-    final names = [
-      l10n.navConnectionVault,
-      l10n.navStorageExplorer,
-      l10n.navCodeVault,
-    ];
+    final names = [l10n.navConnectionVault, l10n.navStorageExplorer];
     if (index < names.length && mounted) {
       AppAccessibility.announce(
         context,
         l10n.navigatedToAnnouncement(names[index]),
       );
-    }
-  }
-
-  void _clearActiveDrmPreviewOnBucketChange() {
-    if (drmTarget != null ||
-        drmBucket != null ||
-        drmFilePath != null ||
-        drmTitle != null) {
-      drmTarget = null;
-      drmFilePath = null;
-      drmTitle = null;
-      drmBucket = null;
-      if (currentIndex == 2) {
-        currentIndex = 1;
-      }
     }
   }
 
@@ -145,7 +112,6 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
     unawaited(AppPersistenceService.instance.persistActiveBucket(active));
     setState(() {
       inspectingItem = null;
-      _clearActiveDrmPreviewOnBucketChange();
       selectedBucket = active;
     });
     AppAccessibility.announce(
@@ -156,7 +122,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
 
   Widget buildShellIndexedStack() {
     return IndexedStack(
-      index: inspectingItem != null ? 3 : currentIndex,
+      index: inspectingItem != null ? 2 : currentIndex,
       children: [
         ConnectionView(
           session: shellSession,
@@ -165,7 +131,6 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
           onConnected: () {
             setState(() {
               inspectingItem = null;
-              _clearActiveDrmPreviewOnBucketChange();
               selectedBucket = shellSession.currentBucket();
               connectionRevision++;
               currentIndex = 1;
@@ -183,7 +148,6 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
                 final nextBucket = shellSession.currentBucket();
                 if (nextBucket != selectedBucket) {
                   inspectingItem = null;
-                  _clearActiveDrmPreviewOnBucketChange();
                 }
                 selectedBucket = nextBucket;
               });
@@ -192,38 +156,6 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
           onInspectDurability: (item) {
             setState(() {
               inspectingItem = item;
-            });
-          },
-          onOpenCodeVault:
-              ({
-                SecureCodeTarget? target,
-                String? filePath,
-                String? title,
-                String? bucket,
-              }) {
-                setState(() {
-                  drmTarget = target;
-                  drmFilePath = filePath;
-                  drmTitle = title;
-                  drmBucket = bucket ?? shellSession.currentBucket();
-                  inspectingItem = null;
-                  currentIndex = 2;
-                });
-              },
-        ),
-        SecureCodeView(
-          session: shellSession,
-          target: drmTarget,
-          initialFilePath: drmFilePath,
-          customTitle: drmTitle,
-          initialBucket: drmBucket,
-          onBack: () {
-            setState(() {
-              drmTarget = null;
-              drmFilePath = null;
-              drmTitle = null;
-              drmBucket = null;
-              currentIndex = 1;
             });
           },
         ),
@@ -300,7 +232,6 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
           );
           setState(() {
             inspectingItem = null;
-            _clearActiveDrmPreviewOnBucketChange();
             selectedBucket = nextSelected;
           });
           if (homeContext.mounted) {
@@ -358,7 +289,6 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
         );
         setState(() {
           inspectingItem = null;
-          _clearActiveDrmPreviewOnBucketChange();
           selectedBucket = nextBucket;
         });
         AppAccessibility.restoreFocus(

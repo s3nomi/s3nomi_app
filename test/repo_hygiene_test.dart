@@ -1324,17 +1324,16 @@ List<String> collectBrokenMarkdownDocPaths({
 
 void main() {
   group('Build, FRB Codegen, SDK/Import Rules & CI/CD Hygiene', () {
-    test('Hermetic rust/build.rs, tool/generate_frb.sh, opaque GatewayListSource, WASM exports, and dart_test.yaml satisfy repo contracts', () async {
-      final buildRs = File('rust/build.rs').readAsStringSync();
-      expect(buildRs, isNot(contains('src/frb_generated.rs')));
-      expect(buildRs, isNot(contains('.frb_generated.rs.tmp')));
-      expect(buildRs, isNot(contains('SseEncode')));
-      expect(buildRs, isNot(contains('IntoDart')));
+    test('Hermetic rust/s3nomi_inspection/build.rs, absence of rust/build.rs, tool/generate_frb.sh, opaque GatewayListSource, WASM exports, and dart_test.yaml satisfy repo contracts', () async {
       expect(
-        buildRs,
-        isNot(contains('S3NOMI_ALLOW_FALLBACK_VAULT=1 to override')),
-        reason: 'rust/build.rs must fall back hermetically instead of panicking when ../../s3nomi is absent',
+        File('rust/build.rs').existsSync(),
+        isFalse,
+        reason: 'rust/build.rs was removed with the client-side DRM vault (28.3, 29.10)',
       );
+      final inspectionBuildRs = File('rust/s3nomi_inspection/build.rs')
+          .readAsStringSync();
+      expect(inspectionBuildRs, isNot(contains('frb_generated.rs')));
+      expect(inspectionBuildRs, contains('fallback_dir.join("inspection.rs")'));
 
       final genScript = File('tool/generate_frb.sh');
       expect(genScript.existsSync(), isTrue);
@@ -2612,17 +2611,32 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       expect(keystoreHandlerSrc, contains('plain.fill(0)'));
     });
 
-    test('Legacy template shims, SQLite docs, removed FFI/offline-sandbox APIs, and unencrypted vault keys are absent', () {
+    test('Legacy template shims, SQLite docs, removed FFI/offline-sandbox APIs, and retired client-side DRM vault artifacts are absent', () {
       expect(File('rust/src/api/simple.rs').existsSync(), isFalse);
       expect(File('lib/src/rust/api/simple.dart').existsSync(), isFalse);
       expect(File('lib/src/models/app_state.dart').existsSync(), isFalse);
 
-      for (final docPath in [
+      // Client-side DRM Code Vault & font rasterizer removed on main (28.3 & 29.10)
+      for (final removedPath in <String>[
         'rust/build.rs',
-        'AGENT.md',
-        'README.md',
-        'SETUP.md',
+        'rust/assets',
+        'rust/src/drm',
+        'rust/src/api/drm.rs',
+        'lib/src/rust/api/drm.dart',
+        'lib/src/views/secure_code_view.dart',
+        'lib/src/views/secure_code',
+        'test/drm_engine_ffi_test.dart',
+        'test/secure_code_widget_test.dart',
+        'test/secure_code_modular_engine_test.dart',
       ]) {
+        expect(
+          FileSystemEntity.typeSync(removedPath, followLinks: false),
+          equals(FileSystemEntityType.notFound),
+          reason: '$removedPath must remain removed from main (28.3 / 29.10)',
+        );
+      }
+
+      for (final docPath in ['AGENT.md', 'README.md', 'SETUP.md']) {
         final content = File(docPath).readAsStringSync();
         expect(
           content.toLowerCase(),
@@ -2634,36 +2648,11 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
         expect(content, isNot(contains('init_db.sh')), reason: docPath);
       }
 
-      // Public FFI surface contracts (no raw String DRM code input or legacy backdoors)
-      final drmFfiSource = File('lib/src/rust/api/drm.dart').readAsStringSync();
-      expect(drmFfiSource, isNot(contains('renderDrmViewportFromCode')));
-      expect(drmFfiSource, contains('renderDrmViewportFromPayload'));
-      expect(drmFfiSource, contains('renderDrmViewportFromS3Object'));
-
-      final secureCodeDir = Directory('lib/src/views/secure_code');
-      expect(secureCodeDir.existsSync(), isTrue);
-      final secureCodeFiles = secureCodeDir
-          .listSync(recursive: true, followLinks: false)
-          .whereType<File>()
-          .where((f) => f.path.endsWith('.dart'))
-          .toList();
-      expect(secureCodeFiles.length, greaterThanOrEqualTo(4));
-      for (final file in <File>[
-        File('lib/src/views/secure_code_view.dart'),
-        ...secureCodeFiles,
-      ]) {
-        final secureSrc = file.readAsStringSync();
-        expect(
-          secureSrc,
-          isNot(contains('renderDrmViewportFromCode')),
-          reason: '${file.path} must not call renderDrmViewportFromCode',
-        );
-        expect(
-          secureSrc,
-          isNot(contains('initialCode')),
-          reason: '${file.path} must not accept plaintext initialCode',
-        );
-      }
+      final frbGeneratedDart = File('lib/src/rust/frb_generated.dart')
+          .readAsStringSync();
+      expect(frbGeneratedDart, isNot(contains('api/drm.dart')));
+      expect(frbGeneratedDart, isNot(contains('crateApiDrm')));
+      expect(frbGeneratedDart, isNot(contains('VaultFileInfo')));
 
       final clientFfiSource = File('lib/src/rust/api/client.dart')
           .readAsStringSync();
@@ -2674,6 +2663,10 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       final widgetKeysSource = File('lib/src/constants/widget_keys.dart')
           .readAsStringSync();
       expect(widgetKeysSource, isNot(contains('btn_offline_demo')));
+      expect(widgetKeysSource, isNot(contains('navCodeVault')));
+      expect(widgetKeysSource, isNot(contains('menuItemPreviewFile')));
+      expect(widgetKeysSource, isNot(contains('drmDumbCanvas')));
+      expect(widgetKeysSource, isNot(contains('drmViewportSemantics')));
 
       final connectionDir = Directory('lib/src/views/connection');
       expect(connectionDir.existsSync(), isTrue);
@@ -2731,33 +2724,50 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
         );
       }
 
-      // Compile-time split-XOR vault shares & runtime integrity entry points in Rust
-      final buildRsSource = File('rust/build.rs').readAsStringSync();
-      expect(
-        buildRsSource,
-        isNot(contains('S3NOMI_DRM_PROTECTED_VAULT_KEY__')),
-      );
-      expect(buildRsSource, isNot(contains('s3nomi-drm-vault-aead-v1:')));
-      expect(buildRsSource, contains('vault_key_share_1'));
-      expect(buildRsSource, contains('vault_key_share_2'));
-      expect(buildRsSource, contains('vault_key_share_3'));
-      expect(buildRsSource, contains('vault_key_share_4'));
-      expect(buildRsSource, contains('pub nonce: [u8; 12]'));
-      expect(buildRsSource, contains('#[inline(never)]'));
-      expect(buildRsSource, contains('std::hint::black_box'));
+      // Enforce IP-free WASM size budget (< 3.5 MiB) & absence of proprietary server paths / DRM crates (29.10d)
+      final cargoTomlSrc = File('rust/Cargo.toml').readAsStringSync();
+      expect(cargoTomlSrc, isNot(contains('skrifa')));
+      expect(cargoTomlSrc, isNot(contains('ab_glyph_rasterizer')));
+      expect(cargoTomlSrc, isNot(contains('obfstr')));
+      expect(cargoTomlSrc, isNot(contains('[build-dependencies]')));
 
-      final vaultRsSource = File('rust/src/drm/vault.rs').readAsStringSync();
+      final wasmBytes = File('web/pkg/rust_lib_s3nomi_app_bg.wasm')
+          .readAsBytesSync();
       expect(
-        vaultRsSource,
-        isNot(contains('S3NOMI_DRM_PROTECTED_VAULT_KEY__')),
+        wasmBytes.length,
+        lessThanOrEqualTo(3670016),
+        reason: 'web/pkg/rust_lib_s3nomi_app_bg.wasm must stay within the 3.5 MiB IP-free size budget (29.10d)',
       );
-      expect(vaultRsSource, isNot(contains('s3nomi-drm-vault-aead-v1:')));
-      expect(vaultRsSource, contains('verify_runtime_integrity'));
-      expect(vaultRsSource, contains('check_proc_status_tracer_pid'));
-      expect(vaultRsSource, contains('check_preload_env_vars'));
+      final wasmLatin1 = String.fromCharCodes(wasmBytes);
+      final wasmJsSrc = File('web/pkg/rust_lib_s3nomi_app.js')
+          .readAsStringSync();
+      for (final forbiddenMarker in const <String>[
+        'src/admin_client.rs',
+        'src/bin/onboard.rs',
+        'src/bin/storm.rs',
+        'src/bin/recover.rs',
+        'benches/payload_inspection.rs',
+        'tests/security_redteam_test.rs',
+        's3nomi-drm-vault-aead',
+        'vault_ciphertexts.bin',
+        'crateApiDrm',
+      ]) {
+        expect(
+          wasmLatin1,
+          isNot(contains(forbiddenMarker)),
+          reason:
+              'WASM binary must not embed proprietary server path or DRM marker $forbiddenMarker',
+        );
+        expect(
+          wasmJsSrc,
+          isNot(contains(forbiddenMarker)),
+          reason:
+              'WASM JS glue must not reference proprietary server path or DRM marker $forbiddenMarker',
+        );
+      }
     });
 
-    test('SECURITY.md, PRIVACY.md, COMPLIANCE.md, THREAT_MODEL.md, DISCLAIMER.md, ACCESSIBILITY.md, README.md, and AGENT.md enforce v3 crypto, cleartext metadata disclosure, qualified HIPAA/SOC2/DRM scope, and ExcludeSemantics documentation', () {
+    test('SECURITY.md, PRIVACY.md, COMPLIANCE.md, THREAT_MODEL.md, DISCLAIMER.md, ACCESSIBILITY.md, README.md, and AGENT.md enforce v3 crypto, cleartext metadata disclosure, qualified HIPAA/SOC2 scope, and full exception-free WCAG accessibility', () {
       final securityDoc = File('SECURITY.md').readAsStringSync();
       final privacyDoc = File('PRIVACY.md').readAsStringSync();
       final complianceDoc = File('COMPLIANCE.md').readAsStringSync();
@@ -2866,13 +2876,13 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
         contains('No Standalone HIPAA / SOC 2 Certification'),
       );
 
-      expect(complianceDoc, contains('ExcludeSemantics(excluding: true)'));
-      expect(
-        complianceDoc,
-        contains('Supports with Documented DRM Security Exception'),
-      );
-      expect(accessDoc, contains('ExcludeSemantics(excluding: true)'));
-      expect(accessDoc, contains('drm_viewport_semantics'));
+      expect(complianceDoc, isNot(contains('ExcludeSemantics')));
+      expect(complianceDoc, isNot(contains('Partially Supports')));
+      expect(complianceDoc, isNot(contains('SecureCodeView')));
+      expect(accessDoc, isNot(contains('ExcludeSemantics')));
+      expect(accessDoc, isNot(contains('Supports with Exception')));
+      expect(accessDoc, isNot(contains('drm_viewport_semantics')));
+      expect(accessDoc, isNot(contains('SecureCodeView')));
       expect(accessDoc, isNot(contains('fixedSize: Size.fromHeight(48)')));
       expect(privacyDoc, contains('AppPersistenceService'));
       expect(privacyDoc, contains('CA92.1'));
@@ -2924,7 +2934,7 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
 See [`AGENT.md`](AGENT.md#2-authoritative-module-map), [spec](<SPECIFICATION.md> "Spec (v3)"), [setup](SETUP.md 'Setup Guide'),
 and [multi-line
 wrapped label][contributing-ref], [readme-multiline-ref], plus ![icon](web/favicon.png) and <a href="README.md">HTML link</a> <img src="web/favicon.png" alt="icon"> <!-- [ignored](fake_in_comment.md) <a href="fake_in_comment.md"> -->.
-Inline paths: `lib/main.dart`, `lib/src/l10n/app_{en,es}.arb`, `rust/src/{api/{mod,drm},drm/mod}.rs`,
+Inline paths: `lib/main.dart`, `lib/src/l10n/app_{en,es}.arb`, `rust/src/{api/{mod,payload},crypto_v3/mod}.rs`,
 `rust/src/crypto_v3/header.rs:6-31`, `integration_test/*.dart`, `lib/src/rust/**`, `test/<suite>_test.dart`,
 `tool/\${SCRIPT}.sh`, `lib/src/\${SUBDIR}/{l10n,app_localizations}.dart`,
 `rust_builder/cargokit/LICENSE`, ```flutter test test/repo_hygiene_test.dart```, `<img src="nonexistent_in_code.png">`,
@@ -2971,7 +2981,7 @@ Broken shell-var brace member: `lib/src/\${SUBDIR}/{l10n,missing_l10n}.dart`
 Broken CommonMark backtick desync: ``foo ``` bar`` [after_ticks](NONEXISTENT_AFTER_TICKS.md)
 Broken clickable glob link: [glob_link](integration_test/*.dart)
 Broken backtick in rust_builder: `rust_builder/cargokit/missing_script.sh`
-Broken nested brace member: `rust/src/{api/{mod,missing_mod},drm/mod}.rs`
+Broken nested brace member: `rust/src/{api/{mod,missing_mod},crypto_v3/mod}.rs`
 Broken wildcard prefix/suffix: `lib/src/l10n/app_nonexistent_*.dart`
 Broken recursive glob: `rust/src/**/completely_fake.rs`
 Broken placeholder pattern: `test/<suite>_bad_suffix.dart`

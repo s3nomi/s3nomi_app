@@ -3,10 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:s3nomi_app/main.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
-import 'package:s3nomi_app/src/rust/api/drm.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
-import 'package:s3nomi_app/src/views/secure_code_view.dart';
 
 import 'test_helpers/mock_s3_server.dart';
 
@@ -16,13 +14,9 @@ void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
   late MockS3Server mockServer;
-  late String secondaryVaultFile;
 
   setUpAll(() async {
     await RustLib.init();
-    secondaryVaultFile = isVaultStandaloneFallback()
-        ? 'src/lib.rs'
-        : 'src/main.rs';
     mockServer = await MockS3Server.start(
       initialPersistentBuckets: const <String>{'shell-bucket'},
     );
@@ -191,21 +185,6 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
 
-        // 6. Material Secure Code View (DRM) — S3 Object Preview
-        await tester.tap(fileOptionsBtn);
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(AppKeys.menuItemPreviewFile));
-        await tester.pump(const Duration(milliseconds: 300));
-        await tester.pumpAndSettle();
-
-        expect(find.byKey(AppKeys.btnDrmBack), findsOneWidget);
-        expect(find.byKey(AppKeys.vaultFileDropdown), findsNothing);
-        expect(find.byKey(AppKeys.drmDumbCanvas), findsOneWidget);
-        expect(find.textContaining('DRM Secure Preview:'), findsOneWidget);
-        await tester.tap(find.byKey(AppKeys.btnDrmBack));
-        await tester.pumpAndSettle();
-        expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
-
         // 7. Material New Folder Dialog: Create folder 'material_docs'
         final newFolderBtn = find.byKey(AppKeys.btnNewFolder);
         await tester.ensureVisible(newFolderBtn);
@@ -278,41 +257,7 @@ void main() {
         dismissSnackBars(tester);
         await tester.pumpAndSettle();
 
-        // 10. Material Navigation Rail (Code Vault file switching & viewport scrolling)
-        await tester.tap(find.byKey(AppKeys.navCodeVault));
-        await tester.pump(const Duration(milliseconds: 300));
-        await tester.pumpAndSettle();
-        expect(find.byType(SecureCodeView), findsOneWidget);
-        expect(find.byKey(AppKeys.vaultFileDropdown), findsOneWidget);
-        expect(find.byKey(AppKeys.drmDumbCanvas), findsOneWidget);
-
-        await tester.drag(
-          find.byKey(AppKeys.drmDumbCanvas),
-          const Offset(0, -120),
-        );
-        await tester.pump(const Duration(milliseconds: 200));
-        await tester.pumpAndSettle();
-
-        await tester.tap(find.byKey(AppKeys.vaultFileDropdown));
-        await tester.pumpAndSettle();
-        await tester.scrollUntilVisible(
-          find.text(secondaryVaultFile),
-          300.0,
-          scrollable: find.byType(Scrollable).last,
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(find.text(secondaryVaultFile).last);
-        await tester.pump(const Duration(milliseconds: 250));
-        await tester.pumpAndSettle();
-        expect(
-          tester
-              .widget<DropdownButton<String>>(
-                find.byKey(AppKeys.vaultFileDropdown),
-              )
-              .value,
-          equals(secondaryVaultFile),
-        );
-
+        // 10. Material Navigation Rail (Connection & Explorer destination switching)
         await tester.tap(find.byKey(AppKeys.navConnection));
         await tester.pumpAndSettle();
         expect(find.byKey(AppKeys.viewConnection), findsOneWidget);
@@ -455,27 +400,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
 
-        // 7. Cupertino Secure Code View (DRM) — S3 Object Preview
-        await tester.tap(cupertinoFileOptions);
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(AppKeys.menuItemPreviewFile));
-        await tester.pump(const Duration(milliseconds: 300));
-        await tester.pumpAndSettle();
-
-        expect(find.byKey(AppKeys.btnDrmBack), findsOneWidget);
-        expect(find.byKey(AppKeys.vaultFileDropdown), findsNothing);
-        expect(find.byKey(AppKeys.drmDumbCanvas), findsOneWidget);
-        await tester.tap(find.byKey(AppKeys.btnDrmBack));
-        await tester.pumpAndSettle();
-        expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
-
         // 8. Cupertino Navigation Sidebar
-        await tester.tap(find.byKey(AppKeys.navCodeVault));
-        await tester.pump(const Duration(milliseconds: 300));
-        await tester.pumpAndSettle();
-        expect(find.byType(SecureCodeView), findsOneWidget);
-        expect(find.byKey(AppKeys.vaultFileDropdown), findsOneWidget);
-
         await tester.tap(find.byKey(AppKeys.navConnection));
         await tester.pumpAndSettle();
         expect(find.byKey(AppKeys.viewConnection), findsOneWidget);
@@ -621,20 +546,7 @@ void main() {
         dismissSnackBars(tester);
         await tester.pumpAndSettle();
 
-        // 6. Fluent Navigation Pane: Code Vault & Connection
-        await tester.tap(find.byKey(AppKeys.navCodeVault));
-        await tester.pump(const Duration(milliseconds: 300));
-        await tester.pumpAndSettle();
-        expect(find.byType(SecureCodeView), findsOneWidget);
-        expect(find.byKey(AppKeys.vaultFileDropdown), findsOneWidget);
-        expect(find.byKey(AppKeys.drmDumbCanvas), findsOneWidget);
-
-        // Back button in Fluent Secure Code View
-        expect(find.byKey(AppKeys.btnDrmBack), findsOneWidget);
-        await tester.tap(find.byKey(AppKeys.btnDrmBack));
-        await tester.pumpAndSettle();
-        expect(find.byKey(AppKeys.viewBucketExplorer), findsOneWidget);
-
+        // 6. Fluent Navigation Pane: Connection & Explorer
         await tester.tap(find.byKey(AppKeys.navConnection));
         await tester.pumpAndSettle();
         expect(find.byKey(AppKeys.viewConnection), findsOneWidget);

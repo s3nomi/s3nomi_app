@@ -906,42 +906,6 @@ final Map<String, _HelperContract> _parameterizedHelperContracts = {
     sampleA: () => AppKeys.diagnosticLogEntry(0),
     sampleB: () => AppKeys.diagnosticLogEntry(1),
   ),
-  'drmSplitDivider': _HelperContract(
-    prefix: 'drm_split_divider_',
-    pattern: r'^drm_split_divider_\d+$',
-    sampleA: () => AppKeys.drmSplitDivider(0),
-    sampleB: () => AppKeys.drmSplitDivider(1),
-  ),
-  'drmPaneVaultFileDropdown': _HelperContract(
-    prefix: 'vault_file_dropdown_',
-    pattern: r'^vault_file_dropdown_\d+$',
-    sampleA: () => AppKeys.drmPaneVaultFileDropdown(1),
-    sampleB: () => AppKeys.drmPaneVaultFileDropdown(2),
-  ),
-  'drmPaneLineLabel': _HelperContract(
-    prefix: 'drm_pane_line_label_',
-    pattern: r'^drm_pane_line_label_\d+$',
-    sampleA: () => AppKeys.drmPaneLineLabel(1),
-    sampleB: () => AppKeys.drmPaneLineLabel(2),
-  ),
-  'drmClosePane': _HelperContract(
-    prefix: 'btn_drm_close_pane_',
-    pattern: r'^btn_drm_close_pane_\d+$',
-    sampleA: () => AppKeys.drmClosePane(1),
-    sampleB: () => AppKeys.drmClosePane(2),
-  ),
-  'drmRetryPane': _HelperContract(
-    prefix: 'btn_drm_retry_pane_',
-    pattern: r'^btn_drm_retry_pane_\d+$',
-    sampleA: () => AppKeys.drmRetryPane(1),
-    sampleB: () => AppKeys.drmRetryPane(2),
-  ),
-  'drmPaneDumbCanvas': _HelperContract(
-    prefix: 'drm_dumb_canvas_',
-    pattern: r'^drm_dumb_canvas_\d+$',
-    sampleA: () => AppKeys.drmPaneDumbCanvas(1),
-    sampleB: () => AppKeys.drmPaneDumbCanvas(2),
-  ),
 };
 
 /// Strips `#!` shebang, `//` comments, and **nested** `/* /* ... */ */` comments
@@ -1318,13 +1282,13 @@ void typeAnnotationsOnly(Key? a, ValueKey<String> b) {}
       );
     });
 
-    test('AppKeys exhaustively satisfies canonical declaration rules, 28/28 helper contracts, prefix disjointness, and documented key contracts', () {
+    test('AppKeys exhaustively satisfies canonical declaration rules, parameterized helper contracts, prefix disjointness, and documented key contracts', () {
       final widgetKeysFile = File('lib/src/constants/widget_keys.dart');
       expect(widgetKeysFile.existsSync(), isTrue);
       final src = widgetKeysFile.readAsStringSync();
 
       final staticFields = _parseAndVerifyAppKeysSource(src);
-      expect(staticFields.length, greaterThanOrEqualTo(177));
+      expect(staticFields.length, greaterThanOrEqualTo(162));
       final staticValueSet = staticFields.values.toSet();
 
       final seenPrefixes = <String, String>{};
@@ -1384,11 +1348,6 @@ void typeAnnotationsOnly(Key? a, ValueKey<String> b) {}
         );
       }
 
-      expect(
-        AppKeys.drmViewportSemantics,
-        equals(const Key('drm_viewport_semantics')),
-      );
-      expect(AppKeys.drmDumbCanvas, equals(const Key('drm_dumb_canvas')));
       expect(
         AppKeys.viewStorageExplorer,
         equals(const Key('view_storage_explorer')),

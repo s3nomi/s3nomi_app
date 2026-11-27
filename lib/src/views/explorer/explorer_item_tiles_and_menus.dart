@@ -12,7 +12,7 @@ import '../../widgets/adaptive/adaptive_context.dart';
 enum ExplorerFolderMenuAction { open, download, delete }
 
 /// Actions available from the object row context / options popup menu.
-enum ExplorerFileMenuAction { download, preview, inspect, delete }
+enum ExplorerFileMenuAction { download, inspect, delete }
 
 RelativeRect _resolvePopupMenuPosition(
   BuildContext context,
@@ -156,23 +156,6 @@ Future<ExplorerFileMenuAction?> showExplorerFileContextMenu({
                 size: 20,
                 color: Colors.blueAccent,
               ));
-  final previewFileIcon = isCupertino
-      ? const Icon(
-          cupertino.CupertinoIcons.shield,
-          size: 20,
-          color: Colors.indigoAccent,
-        )
-      : (isFluent
-            ? const Icon(
-                fluent.FluentIcons.shield,
-                size: 18,
-                color: Colors.indigoAccent,
-              )
-            : const Icon(
-                Icons.shield_outlined,
-                size: 20,
-                color: Colors.indigoAccent,
-              ));
   final inspectFileIcon = isCupertino
       ? const Icon(
           cupertino.CupertinoIcons.graph_square,
@@ -221,17 +204,6 @@ Future<ExplorerFileMenuAction?> showExplorerFileContextMenu({
             downloadFileIcon,
             const SizedBox(width: 12),
             Expanded(child: Text(l10n.downloadFileMenu)),
-          ],
-        ),
-      ),
-      PopupMenuItem<ExplorerFileMenuAction>(
-        key: AppKeys.menuItemPreviewFile,
-        value: ExplorerFileMenuAction.preview,
-        child: Row(
-          children: [
-            previewFileIcon,
-            const SizedBox(width: 12),
-            Expanded(child: Text(l10n.secureDrmPreviewMenu)),
           ],
         ),
       ),

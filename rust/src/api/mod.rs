@@ -1,5 +1,4 @@
 pub mod client;
-pub mod drm;
 pub mod payload;
 
 /// Resolves the bounded Web Worker pool size for `wasm32` targets so mobile browsers

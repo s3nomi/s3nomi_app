@@ -97,8 +97,8 @@ parent_dir/
 │   └── target/release/   # Compiled 's3nomi' and 'onboard' binaries
 └── s3nomi_app/           # Flutter + Rust Zero-Knowledge Client Application (this repo)
     ├── lib/              # Adaptive UI shells, views, transfer coordinators & bridges
-    ├── rust/             # Pure-Rust workspace ('.' + 's3nomi_inspection'), DRM & FFI
-    ├── test/             # 34 focused unit/widget/hygiene suites + test/support/ S3MockEngine
+    ├── rust/             # Pure-Rust workspace ('.' + 's3nomi_inspection') & FFI
+    ├── test/             # 31 focused unit/widget/hygiene suites + test/support/ S3MockEngine
     ├── integration_test/ # 8 desktop & Chrome integration driver suites
     ├── tool/             # dev.sh, generate_frb.sh, build_web_wasm.sh, drive_chrome.sh
     └── scripts/          # Standalone s3nomi --devnet sandbox runner (test_server.sh)
@@ -108,9 +108,9 @@ parent_dir/
 
 1. **Standalone Mode (`../s3nomi` Absent — 100% Hermetic):**
    - `cargo build`, `./tool/dev.sh rust`, `./tool/dev.sh quick`, `./tool/dev.sh ci`, `flutter build {linux,macos,windows,apk,ios,web}`, and all `MockS3Server`-backed driver suites work **out of the box** without `../s3nomi` or `anvil`.
-   - [`rust/s3nomi_inspection/build.rs`](rust/s3nomi_inspection/build.rs) compiles the byte-synced [`rust/s3nomi_inspection/fallback/`](rust/s3nomi_inspection/fallback/inspection.rs) tree, and [`rust/build.rs`](rust/build.rs) deterministically encrypts non-test crate sources into `$OUT_DIR/vault_ciphertexts.bin` without requiring any environment flags.
+   - [`rust/s3nomi_inspection/build.rs`](rust/s3nomi_inspection/build.rs) compiles the byte-synced [`rust/s3nomi_inspection/fallback/`](rust/s3nomi_inspection/fallback/inspection.rs) tree without requiring any environment flags, and client/WASM binaries never embed upstream server sources.
 2. **Sibling Integration Mode (`../s3nomi` or `$S3NOMI_DIR` Present):**
-   - **Compile-Time DRM Vault (`rust/build.rs`):** Encrypts and embeds all 159 upstream `s3nomi` source, test, benchmark, and manifest files into `VAULT_FILES` using ChaCha20-Poly1305 AEAD (`b"s3nomi-drm-vault-aead-v2:"`) and a 4-share XOR split key (verified by [`rust/src/drm/vault.rs`](rust/src/drm/vault.rs), [`test/drm_engine_ffi_test.dart`](test/drm_engine_ffi_test.dart), and [`test/secure_code_widget_test.dart`](test/secure_code_widget_test.dart)).
+   - **Shared Inspection Sync (`tool/sync_inspection_fallback.sh`):** Synchronizes `rust/s3nomi_inspection/fallback/` with upstream `../s3nomi/src/gateway/inspection.rs` and `../s3nomi/patches/mimetype/src` (verified by `test_fallback_sources_match_s3nomi_gateway_inspection`).
    - **Live `--devnet` Daemons (`onboard` & `s3nomi`):** Used by [`scripts/test_server.sh`](scripts/test_server.sh), [`test/support/s3nomi_fixture.dart`](test/support/s3nomi_fixture.dart) (`@Tags(['live-daemon'])` [`test/s3nomi_backend_test.dart`](test/s3nomi_backend_test.dart)), [`integration_test/view_coverage_test.dart`](integration_test/view_coverage_test.dart), and the desktop Dev Sandbox launcher (`rust/src/local_daemon/` behind `rust/src/api/client/local_server.rs`).
 
 ---
@@ -199,10 +199,10 @@ curl -s "http://127.0.0.1:9120/metrics" | grep "s3nomi_spool_max_bytes"
 ## 9. Verification & Test Suites (`./tool/dev.sh`)
 
 ```bash
-# 1. Rust workspace unit tests (242 tests across rust_lib_s3nomi_app & s3nomi_inspection) + clippy
+# 1. Rust workspace unit tests (217 tests across rust_lib_s3nomi_app & s3nomi_inspection) + clippy
 ./tool/dev.sh rust
 
-# 2. Fast parallel Dart, widget & hygiene tests (228+ tests, building --profile dev-ffi once)
+# 2. Fast parallel Dart, widget & hygiene tests (200+ tests, building --profile dev-ffi once)
 ./tool/dev.sh quick
 
 # 3. Single cone inner-loop check (<15s)

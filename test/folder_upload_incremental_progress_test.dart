@@ -19,7 +19,6 @@ import 'package:s3nomi_app/src/views/bucket_explorer_view.dart';
 import 'package:s3nomi_app/src/views/explorer/explorer_breadcrumbs.dart';
 import 'package:s3nomi_app/src/views/explorer/transfer_folder_tiles.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
-import 'package:s3nomi_app/src/views/secure_code_view.dart';
 import 'package:s3nomi_app/src/views/settings_view.dart';
 
 import 'test_helpers/mock_s3_server.dart';
@@ -711,92 +710,6 @@ void main() {
           findsOneWidget,
         );
         expect(find.text('archive/'), findsNWidgets(3));
-
-        // Verify SecureCodeView Ctrl+4 focuses the 4th split pane (index 3)
-        final session = S3NomiSession(
-          config: mockServer.config(passphrase: 'FolderProgressPass!2026'),
-        );
-        addTearDown(session.dispose);
-        tester.view.physicalSize = const Size(1600, 900);
-        tester.view.devicePixelRatio = 1.0;
-        addTearDown(() {
-          tester.view.resetPhysicalSize();
-          tester.view.resetDevicePixelRatio();
-        });
-
-        await tester.pumpWidget(
-          MaterialApp(
-            localizationsDelegates: s3nomiLocalizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            home: Scaffold(body: SecureCodeView(session: session)),
-          ),
-        );
-        await tester.runAsync(() async {
-          await Future<void>.delayed(const Duration(milliseconds: 200));
-        });
-        await tester.pumpAndSettleAsync();
-
-        // Add 3 extra split panes so totalPanes == 4
-        for (int i = 0; i < 3; i++) {
-          await tester.tap(find.byKey(AppKeys.btnDrmSplitAdd));
-          await tester.pump();
-          await tester.runAsync(() async {
-            await Future<void>.delayed(const Duration(milliseconds: 200));
-          });
-          await tester.pumpAndSettleAsync();
-        }
-        expect(find.text('4x'), findsOneWidget);
-        expect(find.byKey(AppKeys.drmPaneDumbCanvas(3)), findsOneWidget);
-
-        // Focus Pane 1 first with Ctrl+1, then focus Pane 4 with Ctrl+4
-        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-        await tester.sendKeyDownEvent(LogicalKeyboardKey.digit1);
-        await tester.sendKeyUpEvent(LogicalKeyboardKey.digit1);
-        await tester.pump();
-        expect(find.byKey(AppKeys.drmSecurityBarActivePaneLine), findsNothing);
-
-        await tester.sendKeyDownEvent(LogicalKeyboardKey.digit4);
-        await tester.sendKeyUpEvent(LogicalKeyboardKey.digit4);
-        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
-        await tester.pump();
-
-        expect(
-          find.byKey(AppKeys.drmSecurityBarActivePaneLine),
-          findsOneWidget,
-        );
-        expect(find.textContaining('Split #4: L1/'), findsOneWidget);
-
-        // Switching to a fresh sessionB clears extra split panes, and switching back to session restores them
-        final sessionB = S3NomiSession(
-          config: mockServer.config(passphrase: 'FolderProgressPass!2026'),
-        );
-        addTearDown(sessionB.dispose);
-
-        await tester.pumpWidget(
-          MaterialApp(
-            localizationsDelegates: s3nomiLocalizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            home: Scaffold(body: SecureCodeView(session: sessionB)),
-          ),
-        );
-        await tester.runAsync(() async {
-          await Future<void>.delayed(const Duration(milliseconds: 200));
-        });
-        await tester.pumpAndSettleAsync();
-        expect(find.byKey(AppKeys.drmPaneDumbCanvas(3)), findsNothing);
-
-        await tester.pumpWidget(
-          MaterialApp(
-            localizationsDelegates: s3nomiLocalizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            home: Scaffold(body: SecureCodeView(session: session)),
-          ),
-        );
-        await tester.runAsync(() async {
-          await Future<void>.delayed(const Duration(milliseconds: 200));
-        });
-        await tester.pumpAndSettleAsync();
-        expect(find.byKey(AppKeys.drmPaneDumbCanvas(3)), findsOneWidget);
 
         // Verify UploadingFolderTile localizes structured error and spooled completion phases in Spanish
         final esErrItem = UploadingFolderItem(

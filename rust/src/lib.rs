@@ -1,6 +1,5 @@
 pub mod api;
 pub mod crypto_v3;
-pub mod drm;
 pub mod errors;
 mod frb_generated;
 pub mod fs_security;

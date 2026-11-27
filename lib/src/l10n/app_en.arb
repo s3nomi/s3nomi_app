@@ -60,10 +60,6 @@
   "@navStorageExplorer": {
     "description": "Full navigation destination title for the Storage Explorer view."
   },
-  "navCodeVault": "Code Vault",
-  "@navCodeVault": {
-    "description": "Navigation destination label for the DRM-protected Code Vault viewer."
-  },
   "navigatedToAnnouncement": "Navigated to {destination}",
   "@navigatedToAnnouncement": {
     "description": "Live-region announcement spoken when the user switches top-level navigation tabs.",
@@ -1195,57 +1191,6 @@
   "@commitUploadButton": {
     "description": "Primary submit button caption in Payload Studio that commits the encrypted object to S3nomi."
   },
-  "failedToLoadVaultFilesError": "Failed to load vault files: {error}",
-  "@failedToLoadVaultFilesError": {
-    "description": "Error message shown in Code Vault when listing encrypted source files from the bucket fails.",
-    "placeholders": {
-      "error": {
-        "type": "String"
-      }
-    }
-  },
-  "drmRenderingError": "DRM Rendering Error: {error}",
-  "@drmRenderingError": {
-    "description": "Error message shown inside a Code Vault viewport pane when DRM pixel rendering fails.",
-    "placeholders": {
-      "error": {
-        "type": "String"
-      }
-    }
-  },
-  "switchedToVaultedFileAnnouncement": "Switched to vaulted file {path}",
-  "@switchedToVaultedFileAnnouncement": {
-    "description": "Screen-reader announcement spoken when selecting a different vaulted file in Code Vault.",
-    "placeholders": {
-      "path": {
-        "type": "String"
-      }
-    }
-  },
-  "backButton": "Back",
-  "@backButton": {
-    "description": "Navigation button label for returning from the DRM Code Vault view."
-  },
-  "retryRenderButton": "Retry Render",
-  "@retryRenderButton": {
-    "description": "Button caption in Code Vault for retrying decryption and DRM canvas rendering after an error."
-  },
-  "sourceVaultLabel": "Source Vault:",
-  "@sourceVaultLabel": {
-    "description": "Toolbar label preceding the vaulted file selector dropdown in Code Vault."
-  },
-  "drmLinePosition": "Line {currentLine} of {totalLines}",
-  "@drmLinePosition": {
-    "description": "Status readout showing the current top visible line number out of total lines in Code Vault.",
-    "placeholders": {
-      "currentLine": {
-        "type": "int"
-      },
-      "totalLines": {
-        "type": "String"
-      }
-    }
-  },
   "upToParentFolderTooltip": "Up to parent folder",
   "@upToParentFolderTooltip": {
     "description": "Tooltip on the Storage Explorer breadcrumb button that navigates up to the parent folder prefix."
@@ -1540,15 +1485,6 @@
       }
     }
   },
-  "drmSecurePreviewTitle": "DRM Secure Preview: {key}",
-  "@drmSecurePreviewTitle": {
-    "description": "Dialog or sheet title shown above the DRM secure preview of an encrypted S3 object.",
-    "placeholders": {
-      "key": {
-        "type": "String"
-      }
-    }
-  },
   "folderAlreadyExistsSnackbar": "Folder already exists or is syncing.",
   "@folderAlreadyExistsSnackbar": {
     "description": "Snackbar notice shown when creating a folder that already exists or has an active sync."
@@ -1784,10 +1720,6 @@
   "downloadFileMenu": "Download File",
   "@downloadFileMenu": {
     "description": "Context menu item label for downloading and decrypting a single S3 object."
-  },
-  "secureDrmPreviewMenu": "Secure DRM Preview",
-  "@secureDrmPreviewMenu": {
-    "description": "Context menu item label for opening an encrypted object in the Secure DRM Preview viewer."
   },
   "inspectCoordinatesMenu": "Inspect Coordinates",
   "@inspectCoordinatesMenu": {
@@ -2305,39 +2237,6 @@
       }
     }
   },
-  "drmOpenSplitPaneTooltip": "Open Split View Pane",
-  "@drmOpenSplitPaneTooltip": {
-    "description": "Tooltip on the Code Vault toolbar button that opens an additional split editor pane."
-  },
-  "drmCloseSplitPaneTooltip": "Close Split View Pane",
-  "@drmCloseSplitPaneTooltip": {
-    "description": "Tooltip on the Code Vault toolbar button that closes the rightmost split editor pane."
-  },
-  "drmSplitPaneLabel": "Split #{index}",
-  "@drmSplitPaneLabel": {
-    "description": "Short header badge identifying a numbered split pane inside the DRM Code Vault.",
-    "placeholders": {
-      "index": {
-        "type": "int"
-      }
-    }
-  },
-  "drmClosePaneTooltip": "Close Split Pane",
-  "@drmClosePaneTooltip": {
-    "description": "Tooltip on an individual split pane's close icon button in Code Vault."
-  },
-  "drmZoomOutTooltip": "Zoom out",
-  "@drmZoomOutTooltip": {
-    "description": "Tooltip on the Code Vault toolbar button that decreases canvas text zoom."
-  },
-  "drmZoomInTooltip": "Zoom in",
-  "@drmZoomInTooltip": {
-    "description": "Tooltip on the Code Vault toolbar button that increases canvas text zoom."
-  },
-  "drmZoomResetTooltip": "Reset zoom",
-  "@drmZoomResetTooltip": {
-    "description": "Tooltip on the Code Vault zoom percentage button that resets zoom to 100%."
-  },
   "passphraseFeedbackEmpty": "Passphrase is empty. Zero-knowledge encryption requires a strong passphrase.",
   "@passphraseFeedbackEmpty": {
     "description": "Guidance message below the strength badge when the master passphrase field is empty."
@@ -2415,15 +2314,6 @@
       }
     }
   },
-  "vaultFileSelectorSemantic": "Select vaulted file: {file}",
-  "@vaultFileSelectorSemantic": {
-    "description": "Accessibility label for the Code Vault dropdown selector announcing the active vaulted file.",
-    "placeholders": {
-      "file": {
-        "type": "String"
-      }
-    }
-  },
   "synchronizingWithAutonomiStatus": "Synchronizing with Autonomi...",
   "@synchronizingWithAutonomiStatus": {
     "description": "Default status text on an uploading folder tile while synchronizing metadata with Autonomi."
@@ -2453,33 +2343,6 @@
       },
       "failed": {
         "type": "int"
-      }
-    }
-  },
-  "drmCompactLinePosition": "L{currentLine}/{totalLines}",
-  "@drmCompactLinePosition": {
-    "description": "Compact line telemetry badge inside split Code Vault panes showing current and total lines.",
-    "placeholders": {
-      "currentLine": {
-        "type": "int"
-      },
-      "totalLines": {
-        "type": "String"
-      }
-    }
-  },
-  "drmSplitPaneLineTelemetry": "{paneLabel}: L{currentLine}/{totalLines}",
-  "@drmSplitPaneLineTelemetry": {
-    "description": "Security bar telemetry readout identifying the active split pane and its current line position.",
-    "placeholders": {
-      "paneLabel": {
-        "type": "String"
-      },
-      "currentLine": {
-        "type": "int"
-      },
-      "totalLines": {
-        "type": "String"
       }
     }
   },
@@ -2663,91 +2526,6 @@
   "confirmAndInitializeVaultSemantic": "Confirm passphrase and initialize zero-knowledge vault",
   "@confirmAndInitializeVaultSemantic": {
     "description": "Accessibility label for the button that confirms the passphrase and initializes the zero-knowledge vault."
-  },
-  "drmViewportSemanticSummary": "DRM-protected pixel viewport for {filePath}, line {currentLine} of {totalLines}. Verbatim source text is intentionally excluded from screen readers by anti-exfiltration policy; use arrow, Page Up, Page Down, Home, and End keys to scroll.",
-  "@drmViewportSemanticSummary": {
-    "description": "Anti-exfiltration screen-reader summary for the DRM pixel canvas announcing file path, line position, and navigation keys.",
-    "placeholders": {
-      "filePath": {
-        "type": "String"
-      },
-      "currentLine": {
-        "type": "int"
-      },
-      "totalLines": {
-        "type": "String"
-      }
-    }
-  },
-  "drmZoomChangedAnnouncement": "Code viewport zoom {percent}%",
-  "@drmZoomChangedAnnouncement": {
-    "description": "Screen-reader announcement spoken when the DRM Code Vault zoom percentage changes.",
-    "placeholders": {
-      "percent": {
-        "type": "int"
-      }
-    }
-  },
-  "drmSplitPaneOpenedAnnouncement": "Opened split pane {paneCount} viewing {filePath}",
-  "@drmSplitPaneOpenedAnnouncement": {
-    "description": "Screen-reader announcement spoken when a new split pane is added in Code Vault.",
-    "placeholders": {
-      "paneCount": {
-        "type": "int"
-      },
-      "filePath": {
-        "type": "String"
-      }
-    }
-  },
-  "drmSplitPaneClosedAnnouncement": "Closed split pane ({paneCount} active)",
-  "@drmSplitPaneClosedAnnouncement": {
-    "description": "Screen-reader announcement spoken when a split pane is closed in Code Vault.",
-    "placeholders": {
-      "paneCount": {
-        "type": "int"
-      }
-    }
-  },
-  "drmSplitWidthsEqualizedAnnouncement": "Equalized split pane widths",
-  "@drmSplitWidthsEqualizedAnnouncement": {
-    "description": "Screen-reader announcement spoken when double-tapping a divider equalizes split pane widths."
-  },
-  "drmActivePaneSwitchedAnnouncement": "Active pane {paneNumber}: {filePath}",
-  "@drmActivePaneSwitchedAnnouncement": {
-    "description": "Screen-reader announcement spoken when keyboard or pointer focus switches the active Code Vault pane.",
-    "placeholders": {
-      "paneNumber": {
-        "type": "int"
-      },
-      "filePath": {
-        "type": "String"
-      }
-    }
-  },
-  "drmJumpedToLineAnnouncement": "Line {currentLine} of {totalLines}",
-  "@drmJumpedToLineAnnouncement": {
-    "description": "Screen-reader announcement spoken when jumping to the start or end line in Code Vault.",
-    "placeholders": {
-      "currentLine": {
-        "type": "int"
-      },
-      "totalLines": {
-        "type": "String"
-      }
-    }
-  },
-  "drmSplitDividerSemantic": "Resize split panes {leftPane} and {rightPane} (double-tap to equalize)",
-  "@drmSplitDividerSemantic": {
-    "description": "Accessibility label for the draggable resizer handle between two adjacent Code Vault split panes.",
-    "placeholders": {
-      "leftPane": {
-        "type": "int"
-      },
-      "rightPane": {
-        "type": "int"
-      }
-    }
   },
   "diagnosticsSectionTitle": "Local Diagnostics (Zero-Telemetry)",
   "@diagnosticsSectionTitle": {

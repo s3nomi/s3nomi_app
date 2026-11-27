@@ -10,9 +10,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${REPO_ROOT}"
 
+if [[ "${S3NOMI_EMBED_SERVER_VAULT:-}" == "1" || "${S3NOMI_EMBED_SERVER_VAULT:-}" == "true" || "${S3NOMI_EMBED_SERVER_VAULT:-}" == "TRUE" ]]; then
+  echo "Error: S3NOMI_EMBED_SERVER_VAULT is forbidden when building WebAssembly bundles (29.10)." >&2
+  exit 1
+fi
+unset S3NOMI_EMBED_SERVER_VAULT
+
 # 256 MiB = 268,435,456 bytes = 4,096 WASM 64 KiB pages.
 MAX_WASM_MEMORY_BYTES=268435456
 MAX_WASM_MEMORY_PAGES=$((MAX_WASM_MEMORY_BYTES / 65536))
+# 3.5 MiB = 3,670,016 bytes strict IP-free WASM binary ceiling (29.10d).
+MAX_WASM_BINARY_BYTES=3670016
 
 WASM_RUSTFLAGS="-C target-feature=+atomics,+bulk-memory,+mutable-globals \
 -C link-args=--shared-memory \
@@ -37,4 +45,10 @@ if ! grep -Eq "maximum:[[:space:]]*${MAX_WASM_MEMORY_PAGES}[^0-9]" web/pkg/rust_
   exit 1
 fi
 
-echo "Verified web/pkg/rust_lib_s3nomi_app.js shared WebAssembly.Memory maximum=${MAX_WASM_MEMORY_PAGES} pages (256 MiB)."
+WASM_SIZE_BYTES="$(wc -c < web/pkg/rust_lib_s3nomi_app_bg.wasm | tr -d '[:space:]')"
+if (( WASM_SIZE_BYTES > MAX_WASM_BINARY_BYTES )); then
+  echo "Error: web/pkg/rust_lib_s3nomi_app_bg.wasm (${WASM_SIZE_BYTES} bytes) exceeds 3.5 MiB (${MAX_WASM_BINARY_BYTES} bytes) budget." >&2
+  exit 1
+fi
+
+echo "Verified web/pkg/rust_lib_s3nomi_app.js shared WebAssembly.Memory maximum=${MAX_WASM_MEMORY_PAGES} pages (256 MiB) and WASM size=${WASM_SIZE_BYTES} bytes (< 3.5 MiB)."

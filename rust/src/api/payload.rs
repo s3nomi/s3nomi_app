@@ -315,7 +315,7 @@ impl S3nomiPayload {
     }
 
     /// Decrypts only the first frame (`chunk_index == 0`) from a leading byte range of a potentially
-    /// multi-gigabyte v3 S3 object (e.g. `Range: bytes=0-8388655` for `SecureCodeView` preview).
+    /// multi-gigabyte v3 S3 object (e.g. `Range: bytes=0-8388655`).
     #[frb(ignore)]
     pub fn decrypt_first_chunk_preview(
         leading_wire_bytes: &[u8],

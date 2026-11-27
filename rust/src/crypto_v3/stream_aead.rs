@@ -403,7 +403,7 @@ pub fn open_v3_envelope_in_place(
 }
 
 /// Authenticates and decrypts only the first frame (`chunk_index == 0`) from a leading byte range
-/// of a potentially multi-gigabyte v3 S3 object (e.g. `Range: bytes=0-8388655` for `SecureCodeView`).
+/// of a potentially multi-gigabyte v3 S3 object (e.g. `Range: bytes=0-8388655`).
 pub fn open_first_chunk_v3_preview(
     leading_wire_bytes: &[u8],
     total_object_wire_len: u64,

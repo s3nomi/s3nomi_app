@@ -372,7 +372,7 @@ void main() {
           void helper(String newFolderButton, {int? themeModeDark}) {
             final spreadList = [...doneButton, ...?pauseTooltip, ...l10n.liveSpreadMemberKey, ...?maybeL10n?.liveNullSpreadMemberKey];
             final k1 = AppKeys.insecureEndpointWarning;
-            final k2 = AppKeys..navCodeVault..themeModeSystem;
+            final k2 = AppKeys..navExplorer..themeModeSystem;
             AppKeys..a = 1..deadCascadeAssignKey;
             AppKeys..a = cond ? 1 : 2..deadCascadeTernaryKey;
             AppKeys..a = localVar..deadCascadeVarRhsKey;
@@ -414,7 +414,7 @@ void main() {
       expect(sampleRefs, isNot(contains('doneButton')));
       expect(sampleRefs, isNot(contains('pauseTooltip')));
       expect(sampleRefs, isNot(contains('insecureEndpointWarning')));
-      expect(sampleRefs, isNot(contains('navCodeVault')));
+      expect(sampleRefs, isNot(contains('navExplorer')));
       expect(sampleRefs, isNot(contains('themeModeSystem')));
       expect(sampleRefs, isNot(contains('deadCascadeAssignKey')));
       expect(sampleRefs, isNot(contains('deadCascadeTernaryKey')));
@@ -440,7 +440,7 @@ void main() {
       // 1. Exact key-set AND key-order parity between app_en.arb and app_es.arb
       expect(enKeys.toSet(), equals(esKeys.toSet()));
       expect(enKeys, orderedEquals(esKeys));
-      expect(enKeys.length, equals(467));
+      expect(enKeys.length, equals(439));
 
       // 2. 100% @<key> metadata with non-empty, unique, meaningful descriptions + placeholder parity
       final placeholderPattern = RegExp(r'\{([A-Za-z0-9_]+)\}');

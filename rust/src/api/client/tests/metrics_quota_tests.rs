@@ -2162,7 +2162,7 @@ fn test_live_vm_and_list_buckets_quota_headers_end_to_end() {
     assert_eq!(quota_info.monthly_total_bytes, 19_756_849_561);
 
     // 2. If the live Void Linux VM is running on 127.0.0.1:18090 and /tmp/vm_test_tenant.json exists,
-    //    exercise S3nomiSession + S3nomiPayload + DRM Vault end-to-end against the live VM!
+    //    exercise S3nomiSession + S3nomiPayload end-to-end against the live VM!
     if let Ok(creds_str) = std::fs::read_to_string("/tmp/vm_test_tenant.json") {
         if std::net::TcpStream::connect_timeout(
             &"127.0.0.1:18090".parse().unwrap(),
@@ -2247,24 +2247,6 @@ fn test_live_vm_and_list_buckets_quota_headers_end_to_end() {
             let _ = vm_session
                 .update_pending_datamaps()
                 .expect("update_pending_datamaps");
-
-            let frame = crate::api::drm::render_drm_viewport_from_s3_object(
-                &vm_session,
-                "s3nomi_app_live/docs/fast_note.rs".into(),
-                "cus_vm_live".into(),
-                0,
-                800,
-                600,
-                14.0,
-                None,
-                Some(true),
-            )
-            .expect("render_drm_viewport_from_s3_object from live VM");
-            assert_eq!(frame.width, 800);
-            assert_eq!(frame.height, 600);
-            let wm = crate::api::drm::verify_forensic_watermark(frame, "cus_vm_live".into())
-                .expect("verify_forensic_watermark");
-            assert!(wm.verified);
 
             let deleted_cnt = vm_session
                 .delete_folder("s3nomi_app_live/".into())

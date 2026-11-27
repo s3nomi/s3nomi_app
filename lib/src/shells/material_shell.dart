@@ -160,17 +160,6 @@ class _MaterialShellState extends State<MaterialShell>
                               ),
                               label: Text(l10n.navBucketsShort),
                             ),
-                            NavigationRailDestination(
-                              icon: const Icon(
-                                Icons.shield_outlined,
-                                key: AppKeys.navCodeVault,
-                              ),
-                              selectedIcon: const Icon(
-                                Icons.shield,
-                                key: AppKeys.navCodeVault,
-                              ),
-                              label: Text(l10n.navCodeVault),
-                            ),
                           ],
                         ),
                       ),
@@ -198,12 +187,6 @@ class _MaterialShellState extends State<MaterialShell>
                         icon: const Icon(Icons.folder_outlined),
                         selectedIcon: const Icon(Icons.folder),
                         label: l10n.navStorageExplorer,
-                      ),
-                      NavigationDestination(
-                        key: AppKeys.navCodeVault,
-                        icon: const Icon(Icons.shield_outlined),
-                        selectedIcon: const Icon(Icons.shield),
-                        label: l10n.navCodeVault,
                       ),
                     ],
                   ),

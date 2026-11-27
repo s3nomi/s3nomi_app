@@ -461,7 +461,7 @@ impl S3nomiSession {
     }
 
     /// Fetches and decrypts only Chunk 0 (`<= 8 MiB`) of a large remote S3 object via HTTP `Range`
-    /// so `SecureCodeView` can preview multi-gigabyte S3 objects without whole-file buffering.
+    /// without whole-file buffering.
     #[flutter_rust_bridge::frb(ignore)]
     pub fn download_object_first_chunk_preview_in_bucket(
         &self,

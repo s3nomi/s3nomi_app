@@ -766,6 +766,8 @@ class _ConnectionViewState extends State<ConnectionView> {
                     child: ElevatedButton(
                       style: ElevatedButton.styleFrom(
                         minimumSize: const Size(double.infinity, 48),
+                        visualDensity: VisualDensity.standard,
+                        tapTargetSize: MaterialTapTargetSize.padded,
                         padding: const EdgeInsets.symmetric(
                           horizontal: 16,
                           vertical: 12,

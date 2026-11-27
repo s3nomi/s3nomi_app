@@ -705,7 +705,7 @@ pub fn session_download_object_to_payload(
     download_object_to_memory_payload(&target, &tenant, *derived_key)
 }
 
-/// Fetches and decrypts only Chunk 0 (`<= 8 MiB`) via HTTP `Range` for `SecureCodeView` previews.
+/// Fetches and decrypts only Chunk 0 (`<= 8 MiB`) via HTTP `Range` without buffering the whole object.
 pub fn download_first_chunk_preview(
     http_client: &S3HttpClient,
     target_bucket: &str,

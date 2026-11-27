@@ -189,12 +189,6 @@ abstract class AppLocalizations {
   /// **'Storage Explorer'**
   String get navStorageExplorer;
 
-  /// Navigation destination label for the DRM-protected Code Vault viewer.
-  ///
-  /// In en, this message translates to:
-  /// **'Code Vault'**
-  String get navCodeVault;
-
   /// Live-region announcement spoken when the user switches top-level navigation tabs.
   ///
   /// In en, this message translates to:
@@ -1323,48 +1317,6 @@ abstract class AppLocalizations {
   /// **'Commit Upload to S3nomi'**
   String get commitUploadButton;
 
-  /// Error message shown in Code Vault when listing encrypted source files from the bucket fails.
-  ///
-  /// In en, this message translates to:
-  /// **'Failed to load vault files: {error}'**
-  String failedToLoadVaultFilesError(String error);
-
-  /// Error message shown inside a Code Vault viewport pane when DRM pixel rendering fails.
-  ///
-  /// In en, this message translates to:
-  /// **'DRM Rendering Error: {error}'**
-  String drmRenderingError(String error);
-
-  /// Screen-reader announcement spoken when selecting a different vaulted file in Code Vault.
-  ///
-  /// In en, this message translates to:
-  /// **'Switched to vaulted file {path}'**
-  String switchedToVaultedFileAnnouncement(String path);
-
-  /// Navigation button label for returning from the DRM Code Vault view.
-  ///
-  /// In en, this message translates to:
-  /// **'Back'**
-  String get backButton;
-
-  /// Button caption in Code Vault for retrying decryption and DRM canvas rendering after an error.
-  ///
-  /// In en, this message translates to:
-  /// **'Retry Render'**
-  String get retryRenderButton;
-
-  /// Toolbar label preceding the vaulted file selector dropdown in Code Vault.
-  ///
-  /// In en, this message translates to:
-  /// **'Source Vault:'**
-  String get sourceVaultLabel;
-
-  /// Status readout showing the current top visible line number out of total lines in Code Vault.
-  ///
-  /// In en, this message translates to:
-  /// **'Line {currentLine} of {totalLines}'**
-  String drmLinePosition(int currentLine, String totalLines);
-
   /// Tooltip on the Storage Explorer breadcrumb button that navigates up to the parent folder prefix.
   ///
   /// In en, this message translates to:
@@ -1615,12 +1567,6 @@ abstract class AppLocalizations {
   /// **'Navigated to {prefix}'**
   String navigatedToPrefixAnnouncement(String prefix);
 
-  /// Dialog or sheet title shown above the DRM secure preview of an encrypted S3 object.
-  ///
-  /// In en, this message translates to:
-  /// **'DRM Secure Preview: {key}'**
-  String drmSecurePreviewTitle(String key);
-
   /// Snackbar notice shown when creating a folder that already exists or has an active sync.
   ///
   /// In en, this message translates to:
@@ -1818,12 +1764,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Download File'**
   String get downloadFileMenu;
-
-  /// Context menu item label for opening an encrypted object in the Secure DRM Preview viewer.
-  ///
-  /// In en, this message translates to:
-  /// **'Secure DRM Preview'**
-  String get secureDrmPreviewMenu;
 
   /// Context menu item label for inspecting an object's Autonomi durability coordinates.
   ///
@@ -2204,48 +2144,6 @@ abstract class AppLocalizations {
   /// **'Uploaded {count} item(s) via drag-and-drop into {target}'**
   String dropUploadSuccessAnnouncement(int count, String target);
 
-  /// Tooltip on the Code Vault toolbar button that opens an additional split editor pane.
-  ///
-  /// In en, this message translates to:
-  /// **'Open Split View Pane'**
-  String get drmOpenSplitPaneTooltip;
-
-  /// Tooltip on the Code Vault toolbar button that closes the rightmost split editor pane.
-  ///
-  /// In en, this message translates to:
-  /// **'Close Split View Pane'**
-  String get drmCloseSplitPaneTooltip;
-
-  /// Short header badge identifying a numbered split pane inside the DRM Code Vault.
-  ///
-  /// In en, this message translates to:
-  /// **'Split #{index}'**
-  String drmSplitPaneLabel(int index);
-
-  /// Tooltip on an individual split pane's close icon button in Code Vault.
-  ///
-  /// In en, this message translates to:
-  /// **'Close Split Pane'**
-  String get drmClosePaneTooltip;
-
-  /// Tooltip on the Code Vault toolbar button that decreases canvas text zoom.
-  ///
-  /// In en, this message translates to:
-  /// **'Zoom out'**
-  String get drmZoomOutTooltip;
-
-  /// Tooltip on the Code Vault toolbar button that increases canvas text zoom.
-  ///
-  /// In en, this message translates to:
-  /// **'Zoom in'**
-  String get drmZoomInTooltip;
-
-  /// Tooltip on the Code Vault zoom percentage button that resets zoom to 100%.
-  ///
-  /// In en, this message translates to:
-  /// **'Reset zoom'**
-  String get drmZoomResetTooltip;
-
   /// Guidance message below the strength badge when the master passphrase field is empty.
   ///
   /// In en, this message translates to:
@@ -2354,12 +2252,6 @@ abstract class AppLocalizations {
   /// **'Active storage bucket: {bucket}'**
   String bucketSelectorSemantic(String bucket);
 
-  /// Accessibility label for the Code Vault dropdown selector announcing the active vaulted file.
-  ///
-  /// In en, this message translates to:
-  /// **'Select vaulted file: {file}'**
-  String vaultFileSelectorSemantic(String file);
-
   /// Default status text on an uploading folder tile while synchronizing metadata with Autonomi.
   ///
   /// In en, this message translates to:
@@ -2383,22 +2275,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{downloaded} downloaded, {failed} failed'**
   String downloadedWithFailuresStatus(int downloaded, int failed);
-
-  /// Compact line telemetry badge inside split Code Vault panes showing current and total lines.
-  ///
-  /// In en, this message translates to:
-  /// **'L{currentLine}/{totalLines}'**
-  String drmCompactLinePosition(int currentLine, String totalLines);
-
-  /// Security bar telemetry readout identifying the active split pane and its current line position.
-  ///
-  /// In en, this message translates to:
-  /// **'{paneLabel}: L{currentLine}/{totalLines}'**
-  String drmSplitPaneLineTelemetry(
-    String paneLabel,
-    int currentLine,
-    String totalLines,
-  );
 
   /// Badge label shown when a pre-derived 256-bit Argon2id vault key is already unlocked in memory.
   ///
@@ -2663,58 +2539,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Confirm passphrase and initialize zero-knowledge vault'**
   String get confirmAndInitializeVaultSemantic;
-
-  /// Anti-exfiltration screen-reader summary for the DRM pixel canvas announcing file path, line position, and navigation keys.
-  ///
-  /// In en, this message translates to:
-  /// **'DRM-protected pixel viewport for {filePath}, line {currentLine} of {totalLines}. Verbatim source text is intentionally excluded from screen readers by anti-exfiltration policy; use arrow, Page Up, Page Down, Home, and End keys to scroll.'**
-  String drmViewportSemanticSummary(
-    String filePath,
-    int currentLine,
-    String totalLines,
-  );
-
-  /// Screen-reader announcement spoken when the DRM Code Vault zoom percentage changes.
-  ///
-  /// In en, this message translates to:
-  /// **'Code viewport zoom {percent}%'**
-  String drmZoomChangedAnnouncement(int percent);
-
-  /// Screen-reader announcement spoken when a new split pane is added in Code Vault.
-  ///
-  /// In en, this message translates to:
-  /// **'Opened split pane {paneCount} viewing {filePath}'**
-  String drmSplitPaneOpenedAnnouncement(int paneCount, String filePath);
-
-  /// Screen-reader announcement spoken when a split pane is closed in Code Vault.
-  ///
-  /// In en, this message translates to:
-  /// **'Closed split pane ({paneCount} active)'**
-  String drmSplitPaneClosedAnnouncement(int paneCount);
-
-  /// Screen-reader announcement spoken when double-tapping a divider equalizes split pane widths.
-  ///
-  /// In en, this message translates to:
-  /// **'Equalized split pane widths'**
-  String get drmSplitWidthsEqualizedAnnouncement;
-
-  /// Screen-reader announcement spoken when keyboard or pointer focus switches the active Code Vault pane.
-  ///
-  /// In en, this message translates to:
-  /// **'Active pane {paneNumber}: {filePath}'**
-  String drmActivePaneSwitchedAnnouncement(int paneNumber, String filePath);
-
-  /// Screen-reader announcement spoken when jumping to the start or end line in Code Vault.
-  ///
-  /// In en, this message translates to:
-  /// **'Line {currentLine} of {totalLines}'**
-  String drmJumpedToLineAnnouncement(int currentLine, String totalLines);
-
-  /// Accessibility label for the draggable resizer handle between two adjacent Code Vault split panes.
-  ///
-  /// In en, this message translates to:
-  /// **'Resize split panes {leftPane} and {rightPane} (double-tap to equalize)'**
-  String drmSplitDividerSemantic(int leftPane, int rightPane);
 
   /// Card heading in Settings for the zero-telemetry local diagnostics log.
   ///

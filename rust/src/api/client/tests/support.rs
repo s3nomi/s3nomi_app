@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 /// Cached `64 MiB` Argon2id (`m = 65,536 KiB, t = 3, p = 1`) master vault key for
 /// `("UnitVaultPassphrase!2026", "test-tenant")`, derived once across the entire test binary
-/// so non-KDF session, transfer, and DRM tests run in milliseconds without multi-GiB RSS spikes.
+/// so non-KDF session and transfer tests run in milliseconds without multi-GiB RSS spikes.
 pub(super) static SAMPLE_TEST_VAULT_KEY: LazyLock<[u8; 32]> = LazyLock::new(|| {
     crate::api::payload::S3nomiPayload::derive_key_from_passphrase(
         "UnitVaultPassphrase!2026",

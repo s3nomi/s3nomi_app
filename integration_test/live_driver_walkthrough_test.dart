@@ -4,7 +4,9 @@ import 'package:integration_test/integration_test.dart';
 import 'package:s3nomi_app/main.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
+
 import 'test_helpers/walkthrough_gateway.dart';
+
 import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 void main() {
@@ -218,46 +220,6 @@ Future<List<String>> runLiveDriverWalkthrough({
       'StorageExplorerView after durability inspection',
     );
 
-    await _tapByKey(tester, AppKeys.fileOptions(0), failures);
-    await _waitForKey(
-      tester,
-      AppKeys.menuItemPreviewFile,
-      failures,
-      'Object context menu preview item',
-    );
-    await _tapByKey(tester, AppKeys.menuItemPreviewFile, failures);
-    await _waitForKey(
-      tester,
-      AppKeys.drmDumbCanvas,
-      failures,
-      'DRM Secure Preview canvas',
-    );
-    await _tapByKey(tester, AppKeys.btnDrmBack, failures);
-    await _waitForKey(
-      tester,
-      AppKeys.viewStorageExplorer,
-      failures,
-      'StorageExplorerView after DRM preview',
-    );
-
-    await _tapByKey(tester, AppKeys.navCodeVault, failures);
-    await _waitForKey(
-      tester,
-      AppKeys.drmDumbCanvas,
-      failures,
-      'DRM Code Vault canvas',
-    );
-    await _scrollByKey(
-      tester,
-      AppKeys.drmDumbCanvas,
-      const Offset(0, -180),
-    );
-    await _scrollByKey(
-      tester,
-      AppKeys.drmDumbCanvas,
-      const Offset(0, 180),
-    );
-
     await _tapByKey(tester, AppKeys.openSettingsButton, failures);
     await _waitForKey(
       tester,
@@ -401,11 +363,7 @@ Future<void> _tapByKey(
   if (el == null) return;
 
   try {
-    Scrollable.ensureVisible(
-      el,
-      duration: Duration.zero,
-      alignment: 0.5,
-    );
+    Scrollable.ensureVisible(el, duration: Duration.zero, alignment: 0.5);
   } catch (_) {}
   await _pause(tester, 50);
 
@@ -416,8 +374,9 @@ Future<void> _tapByKey(
     return;
   }
 
-  final Offset center =
-      renderObj.localToGlobal(renderObj.size.center(Offset.zero));
+  final Offset center = renderObj.localToGlobal(
+    renderObj.size.center(Offset.zero),
+  );
   await tester.tapAt(center);
   await _pause(tester, 100);
 }
@@ -432,11 +391,7 @@ Future<void> _enterTextByKey(
   if (el == null) return;
 
   try {
-    Scrollable.ensureVisible(
-      el,
-      duration: Duration.zero,
-      alignment: 0.5,
-    );
+    Scrollable.ensureVisible(el, duration: Duration.zero, alignment: 0.5);
   } catch (_) {}
   await _pause(tester, 50);
 
@@ -453,25 +408,5 @@ Future<void> _enterTextByKey(
   );
   editableState.widget.controller.value = value;
   editableState.widget.onChanged?.call(text);
-  await _pause(tester, 50);
-}
-
-Future<void> _scrollByKey(
-  WidgetTester tester,
-  Key key,
-  Offset delta,
-) async {
-  final el = _findElementByKey(key);
-  if (el == null) return;
-  final renderObj = el.renderObject;
-  if (renderObj is! RenderBox || !renderObj.hasSize) return;
-
-  final Offset center =
-      renderObj.localToGlobal(renderObj.size.center(Offset.zero));
-  await tester.timedDragFrom(
-    center,
-    delta,
-    const Duration(milliseconds: 120),
-  );
   await _pause(tester, 50);
 }

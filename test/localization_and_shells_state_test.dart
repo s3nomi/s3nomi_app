@@ -10,7 +10,6 @@ import 'package:s3nomi_app/src/shells/fluent_shell.dart';
 import 'package:s3nomi_app/src/utils/accessibility.dart';
 import 'package:s3nomi_app/src/views/connection_view.dart';
 import 'package:s3nomi_app/src/views/durability_inspector_view.dart';
-import 'package:s3nomi_app/src/views/secure_code_view.dart';
 import 'package:s3nomi_app/src/views/settings_view.dart';
 import 'package:s3nomi_app/src/views/upload_dialog.dart';
 
@@ -137,9 +136,6 @@ void main() {
           equals('Bóveda de Conocimiento Cero S3nomi'),
         );
 
-        expect(en.drmLinePosition(1, '500'), equals('Line 1 of 500'));
-        expect(es.drmLinePosition(1, '500'), equals('Línea 1 de 500'));
-
         expect(
           en.switchedToBucketAnnouncement('vault-bucket'),
           equals('Switched to bucket vault-bucket'),
@@ -174,16 +170,6 @@ void main() {
           es.synchronizingWithAutonomiStatus,
           equals('Sincronizando con Autonomi...'),
         );
-        expect(en.drmCompactLinePosition(5, '200'), equals('L5/200'));
-        expect(es.drmCompactLinePosition(5, '200'), equals('L5/200'));
-        expect(
-          en.drmSplitPaneLineTelemetry(en.drmSplitPaneLabel(2), 10, '500'),
-          equals('Split #2: L10/500'),
-        );
-        expect(
-          es.drmSplitPaneLineTelemetry(es.drmSplitPaneLabel(2), 10, '500'),
-          equals('División #2: L10/500'),
-        );
       });
 
       testWidgets(
@@ -216,15 +202,6 @@ void main() {
             findsOneWidget,
           );
           expect(find.text('Conectar a la Pasarela'), findsOneWidget);
-
-          await tester.tap(find.byKey(AppKeys.navCodeVault));
-          await tester.runAsync(() async {
-            await Future<void>.delayed(const Duration(milliseconds: 200));
-          });
-          await tester.pumpAndSettleAsync();
-
-          expect(find.text('Bóveda de código'), findsWidgets);
-          expect(find.textContaining('Línea 1 de'), findsOneWidget);
 
           await tester.tap(find.byKey(AppKeys.openSettingsButton));
           await tester.pumpAndSettleAsync();
@@ -318,7 +295,7 @@ void main() {
       );
 
       testWidgets(
-        'FluentShell preserves explorer state across tab switches, ConnectionView preserves unsaved bucket edits, SecureCodeView restores trigger focus, and Spanish localizes presets/passphrase feedback',
+        'FluentShell preserves explorer state across tab switches, ConnectionView preserves unsaved bucket edits, DurabilityInspectorView restores trigger focus, and Spanish localizes presets/passphrase feedback',
         (tester) async {
           tester.view.physicalSize = const Size(1280, 800);
           tester.view.devicePixelRatio = 1.0;
@@ -424,7 +401,7 @@ void main() {
             findsOneWidget,
           );
 
-          final triggerFocus = FocusNode(debugLabel: 'test_drm_trigger');
+          final triggerFocus = FocusNode(debugLabel: 'test_durability_trigger');
           addTearDown(triggerFocus.dispose);
           var backCalled = false;
 
@@ -441,9 +418,15 @@ void main() {
                       child: const SizedBox(width: 48, height: 48),
                     ),
                     Expanded(
-                      child: SecureCodeView(
-                        session: session,
-                        customTitle: 'DRM Preview Focus Test',
+                      child: DurabilityInspectorView(
+                        item: ObjectMetadata(
+                          key: 'focus_check.bin',
+                          sizeBytes: BigInt.from(64),
+                          lastModifiedEpochMs: 1775800000000,
+                          dataMap: 'autonomi://{"chunks":["c_focus"]}',
+                          batchOffset: BigInt.zero,
+                          fileLength: BigInt.from(64),
+                        ),
                         onBack: () {
                           backCalled = true;
                         },
@@ -454,12 +437,9 @@ void main() {
               ),
             ),
           );
-          await tester.runAsync(() async {
-            await Future<void>.delayed(const Duration(milliseconds: 200));
-          });
           await tester.pumpAndSettleAsync();
 
-          await tester.tap(find.byKey(AppKeys.btnDrmBack));
+          await tester.tap(find.byKey(AppKeys.btnBackDurability));
           await tester.pumpAndSettleAsync();
           expect(backCalled, isTrue);
           expect(triggerFocus.hasFocus, isTrue);

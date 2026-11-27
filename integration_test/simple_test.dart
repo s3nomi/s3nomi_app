@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
@@ -10,8 +11,9 @@ import 'package:s3nomi_app/main.dart';
 import 'package:s3nomi_app/src/rust/api/client.dart';
 import 'package:s3nomi_app/src/rust/frb_generated.dart';
 import 'package:s3nomi_app/src/utils/platform_io.dart';
-import 'package:s3nomi_app/src/views/secure_code_view.dart';
+
 import 'test_helpers/mock_s3_server.dart';
+
 import 'package:s3nomi_app/src/constants/widget_keys.dart';
 
 void main() {
@@ -26,7 +28,8 @@ void main() {
     'S3NOMI_VM_PASSPHRASE',
     defaultValue: 'LiveVmDesktopVaultPass!2026',
   );
-  final useLiveVm = vmEndpoint.isNotEmpty && vmAccessKey.isNotEmpty && vmSecretKey.isNotEmpty;
+  final useLiveVm =
+      vmEndpoint.isNotEmpty && vmAccessKey.isNotEmpty && vmSecretKey.isNotEmpty;
   MockS3Server? mockServer;
 
   setUpAll(() async {
@@ -40,7 +43,9 @@ void main() {
     await mockServer?.stop();
   });
 
-  testWidgets('End-to-End S3nomi Zero-Knowledge Vault Functional Walkthrough', (WidgetTester tester) async {
+  testWidgets('End-to-End S3nomi Zero-Knowledge Vault Functional Walkthrough', (
+    WidgetTester tester,
+  ) async {
     await binding.setSurfaceSize(const Size(1280, 800));
     addTearDown(() async {
       await binding.setSurfaceSize(null);
@@ -48,7 +53,9 @@ void main() {
     final session = S3NomiSession(config: ConnectionConfig.defaultConfig());
     addTearDown(session.dispose);
     if (!kIsWeb) {
-      final tempDownloadsDir = createLocalTempDirectorySync('s3nomi_simple_dl_');
+      final tempDownloadsDir = createLocalTempDirectorySync(
+        's3nomi_simple_dl_',
+      );
       addTearDown(() => deleteLocalDirectorySync(tempDownloadsDir));
       session.setDownloadsDirOverride(path: tempDownloadsDir);
     }
@@ -75,7 +82,10 @@ void main() {
       await tester.enterText(find.byKey(AppKeys.inputBucket), cfg.bucket);
       await tester.enterText(find.byKey(AppKeys.inputAccessKey), cfg.accessKey);
       await tester.enterText(find.byKey(AppKeys.inputSecretKey), cfg.secretKey);
-      await tester.enterText(find.byKey(AppKeys.inputPassphrase), cfg.passphrase);
+      await tester.enterText(
+        find.byKey(AppKeys.inputPassphrase),
+        cfg.passphrase,
+      );
     }
     await tester.pumpAndSettle();
 
@@ -85,7 +95,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pumpAndSettle();
     if (find.byKey(AppKeys.inputConfirmPassphrase).evaluate().isNotEmpty) {
-      final expectedPass = useLiveVm ? vmPassphrase : mockServer!.config().passphrase;
+      final expectedPass = useLiveVm
+          ? vmPassphrase
+          : mockServer!.config().passphrase;
       await tester.enterText(
         find.byKey(AppKeys.inputConfirmPassphrase),
         expectedPass,
@@ -104,7 +116,10 @@ void main() {
         expect(session.currentBucket(), equals(vmBucket));
       }
       final quota = session.getQuotaInfo();
-      expect(quota.totalBytes, greaterThanOrEqualTo(BigInt.from(100 * 1024 * 1024 * 1024)));
+      expect(
+        quota.totalBytes,
+        greaterThanOrEqualTo(BigInt.from(100 * 1024 * 1024 * 1024)),
+      );
       expect(quota.monthlyTotalBytes, greaterThan(BigInt.zero));
     }
 
@@ -125,7 +140,10 @@ void main() {
     await tester.tap(find.byKey(AppKeys.btnNewFolder));
     await tester.pumpAndSettle();
     expect(find.byKey(AppKeys.inputNewFolderName), findsOneWidget);
-    await tester.enterText(find.byKey(AppKeys.inputNewFolderName), 'enterprise_docs');
+    await tester.enterText(
+      find.byKey(AppKeys.inputNewFolderName),
+      'enterprise_docs',
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(AppKeys.btnConfirmCreateFolder));
     await tester.pump(const Duration(milliseconds: 300));
@@ -134,7 +152,10 @@ void main() {
     expect(find.byKey(AppKeys.folderTile(0)), findsOneWidget);
     await tester.tap(find.byKey(AppKeys.folderTile(0)));
     await tester.pumpAndSettle();
-    expect(find.byKey(AppKeys.breadcrumbSegment('enterprise_docs')), findsOneWidget);
+    expect(
+      find.byKey(AppKeys.breadcrumbSegment('enterprise_docs')),
+      findsOneWidget,
+    );
     await tester.tap(find.byKey(AppKeys.btnNavigateUp));
     await tester.pumpAndSettle();
     expect(find.byKey(AppKeys.crumbRoot), findsOneWidget);
@@ -203,14 +224,18 @@ void main() {
       expect(webDownloadDone, isTrue);
       expect(
         utf8.decode(webDownloadChunks.takeBytes()),
-        equals('This is plaintext company data that must never be sent in the clear.'),
+        equals(
+          'This is plaintext company data that must never be sent in the clear.',
+        ),
       );
       setDebugWebDownloadObserver(null);
     } else {
       expect(localFileExistsSync(downloadedPath), isTrue);
       expect(
         readLocalFileStringSync(downloadedPath),
-        equals('This is plaintext company data that must never be sent in the clear.'),
+        equals(
+          'This is plaintext company data that must never be sent in the clear.',
+        ),
       );
       deleteLocalFileSync(downloadedPath);
     }
@@ -226,16 +251,7 @@ void main() {
     await tester.tap(find.byKey(AppKeys.btnBackDurability));
     await tester.pumpAndSettle();
 
-    // 6. DRM Code Vault: Render zero-text code canvas, scroll viewport, and switch source files
-    await tester.tap(find.byKey(AppKeys.navCodeVault));
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.pumpAndSettle();
-    expect(find.byType(SecureCodeView), findsOneWidget);
-    expect(find.byKey(AppKeys.drmDumbCanvas), findsOneWidget);
-    await tester.drag(find.byKey(AppKeys.drmDumbCanvas), const Offset(0, -140));
-    await tester.pumpAndSettle();
-
-    // 7. Settings & Multi-Design System Shells: Dark Mode, Themes, Cupertino & Fluent UI
+    // 6. Settings & Multi-Design System Shells: Dark Mode, Themes, Cupertino & Fluent UI
     await tester.tap(find.byKey(AppKeys.openSettingsButton));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(AppKeys.themeModeDark));
@@ -274,10 +290,13 @@ void main() {
       await tester.pumpAndSettle();
 
       final tempRoot = Directory.systemTemp.createTempSync('s3nomi_live_drop_');
-      final dropDir = Directory('${tempRoot.path}/live_drop_bundle')..createSync(recursive: true);
-      final nestedDir = Directory('${dropDir.path}/nested')..createSync(recursive: true);
+      final dropDir = Directory('${tempRoot.path}/live_drop_bundle')
+        ..createSync(recursive: true);
+      final nestedDir = Directory('${dropDir.path}/nested')
+        ..createSync(recursive: true);
       const alphaContent = 'pub fn verify_live_drop() -> u64 { 42 }\n';
-      const betaContent = 'Nested live VM folder upload & download verification payload.\n';
+      const betaContent =
+          'Nested live VM folder upload & download verification payload.\n';
       File('${dropDir.path}/alpha.rs').writeAsStringSync(alphaContent);
       File('${nestedDir.path}/beta.txt').writeAsStringSync(betaContent);
 
@@ -321,8 +340,14 @@ void main() {
         targetPath: '${dlFolderDir.path}/nested/beta.txt',
         overwrite: true,
       );
-      expect(File('${dlFolderDir.path}/alpha.rs').readAsStringSync(), equals(alphaContent));
-      expect(File('${dlFolderDir.path}/nested/beta.txt').readAsStringSync(), equals(betaContent));
+      expect(
+        File('${dlFolderDir.path}/alpha.rs').readAsStringSync(),
+        equals(alphaContent),
+      );
+      expect(
+        File('${dlFolderDir.path}/nested/beta.txt').readAsStringSync(),
+        equals(betaContent),
+      );
 
       if (dlFolderDir.existsSync()) {
         dlFolderDir.deleteSync(recursive: true);

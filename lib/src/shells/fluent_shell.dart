@@ -141,12 +141,6 @@ class _FluentShellState extends State<FluentShell>
                       title: Text(l10n.navStorageExplorer),
                       body: const SizedBox.shrink(),
                     ),
-                    PaneItem(
-                      key: AppKeys.navCodeVault,
-                      icon: const Icon(FluentIcons.security_group),
-                      title: Text(l10n.navCodeVault),
-                      body: const SizedBox.shrink(),
-                    ),
                   ],
                 ),
               );

@@ -44,18 +44,22 @@ void main() {
   group('Accessibility & WCAG Compliance Driver Tests', () {
     late S3NomiSession session;
 
-    setUp(() async {
+    Future<void> configureDriverSurface() async {
       await binding.setSurfaceSize(const Size(1280, 900));
-      session = S3NomiSession(config: mockServer.config());
-    });
+      addTearDown(() async {
+        await binding.setSurfaceSize(null);
+      });
+    }
 
-    tearDown(() async {
-      await binding.setSurfaceSize(null);
+    setUp(() {
+      session = S3NomiSession(config: mockServer.config());
+      addTearDown(session.dispose);
     });
 
     testWidgets(
       'Semantics Tree: ConnectionView headers, inputs, and touch targets >= 48dp',
       (tester) async {
+        await configureDriverSurface();
         final handle = tester.ensureSemantics();
 
         final theme = ThemeColors.buildMaterialTheme(
@@ -146,6 +150,7 @@ void main() {
     testWidgets('Semantics Tree: BucketExplorerView quota and actions', (
       tester,
     ) async {
+      await configureDriverSurface();
       final handle = tester.ensureSemantics();
 
       mockServer.seedObject(
@@ -205,6 +210,7 @@ void main() {
     testWidgets(
       'Semantics Tree: DurabilityInspectorView back button and coordinate cards',
       (tester) async {
+        await configureDriverSurface();
         final handle = tester.ensureSemantics();
 
         final item = ObjectMetadata(
@@ -285,6 +291,7 @@ void main() {
     testWidgets('Dynamic Scaling (2.0x Text Scale) with Zero Overflows', (
       tester,
     ) async {
+      await configureDriverSurface();
       tester.platformDispatcher.textScaleFactorTestValue = 2.0;
 
       addTearDown(() {
@@ -333,9 +340,11 @@ void main() {
     testWidgets(
       'WCAG AAA Contrast: Spooled badge in StorageExplorerView matches DurabilityInspectorView in Light and Dark Mode',
       (tester) async {
+        await configureDriverSurface();
         final spooledSession = S3NomiSession(
           config: mockServer.config(bucket: 'driver-contrast-bucket'),
         );
+        addTearDown(spooledSession.dispose);
         mockServer.seedObject(
           spooledSession,
           ObjectMetadata(
@@ -455,9 +464,11 @@ void main() {
     testWidgets(
       'Focus Restoration & Keyboard Shortcuts in StorageExplorerView',
       (tester) async {
+        await configureDriverSurface();
         final focusSession = S3NomiSession(
           config: mockServer.config(bucket: 'driver-focus-bucket'),
         );
+        addTearDown(focusSession.dispose);
         mockServer.seedObject(
           focusSession,
           ObjectMetadata(

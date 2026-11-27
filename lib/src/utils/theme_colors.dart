@@ -1,6 +1,7 @@
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:cupertino_ui/cupertino_ui.dart' as cupertino;
 import 'package:material_ui/material_ui.dart' as material;
+
 import '../rust/api/client.dart';
 
 /// Helper utility for parsing theme colors, computing contrast compliant palettes,
@@ -9,7 +10,10 @@ class ThemeColors {
   const ThemeColors._();
 
   /// Parse a #RRGGBB or #AARRGGBB hex color string into a Flutter [material.Color].
-  static material.Color parseHex(String hex, [material.Color fallback = material.Colors.blue]) {
+  static material.Color parseHex(
+    String hex, [
+    material.Color fallback = material.Colors.blue,
+  ]) {
     try {
       var clean = hex.trim().replaceAll('#', '');
       if (clean.length == 6) {
@@ -61,7 +65,11 @@ class ThemeColors {
       useMaterial3: true,
       brightness: brightness,
       colorScheme: colorScheme,
-      scaffoldBackgroundColor: isDark ? const material.Color(0xFF121212) : const material.Color(0xFFF8F9FA),
+      visualDensity: material.VisualDensity.standard,
+      materialTapTargetSize: material.MaterialTapTargetSize.padded,
+      scaffoldBackgroundColor: isDark
+          ? const material.Color(0xFF121212)
+          : const material.Color(0xFFF8F9FA),
       cardTheme: material.CardThemeData(
         elevation: 2,
         shape: material.RoundedRectangleBorder(
@@ -71,23 +79,48 @@ class ThemeColors {
       elevatedButtonTheme: material.ElevatedButtonThemeData(
         style: material.ElevatedButton.styleFrom(
           minimumSize: const material.Size(48, 48),
-          padding: const material.EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          visualDensity: material.VisualDensity.standard,
+          tapTargetSize: material.MaterialTapTargetSize.padded,
+          padding: const material.EdgeInsets.symmetric(
+            horizontal: 20,
+            vertical: 12,
+          ),
+        ),
+      ),
+      filledButtonTheme: material.FilledButtonThemeData(
+        style: material.FilledButton.styleFrom(
+          minimumSize: const material.Size(48, 48),
+          visualDensity: material.VisualDensity.standard,
+          tapTargetSize: material.MaterialTapTargetSize.padded,
+          padding: const material.EdgeInsets.symmetric(
+            horizontal: 20,
+            vertical: 12,
+          ),
         ),
       ),
       outlinedButtonTheme: material.OutlinedButtonThemeData(
         style: material.OutlinedButton.styleFrom(
           minimumSize: const material.Size(48, 48),
-          padding: const material.EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          visualDensity: material.VisualDensity.standard,
+          tapTargetSize: material.MaterialTapTargetSize.padded,
+          padding: const material.EdgeInsets.symmetric(
+            horizontal: 20,
+            vertical: 12,
+          ),
         ),
       ),
       textButtonTheme: material.TextButtonThemeData(
         style: material.TextButton.styleFrom(
           minimumSize: const material.Size(48, 48),
+          visualDensity: material.VisualDensity.standard,
+          tapTargetSize: material.MaterialTapTargetSize.padded,
         ),
       ),
       iconButtonTheme: material.IconButtonThemeData(
         style: material.IconButton.styleFrom(
           minimumSize: const material.Size(48, 48),
+          visualDensity: material.VisualDensity.standard,
+          tapTargetSize: material.MaterialTapTargetSize.padded,
         ),
       ),
     );
