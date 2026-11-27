@@ -221,13 +221,46 @@ void main() {
       expect(drmFfiSource, contains('renderDrmViewportFromPayload'));
       expect(drmFfiSource, contains('renderDrmViewportFromS3Object'));
 
-      final secureViewSource = File('lib/src/views/secure_code_view.dart')
-          .readAsStringSync();
-      expect(secureViewSource, isNot(contains('renderDrmViewportFromCode')));
-      expect(secureViewSource, isNot(contains('initialCode')));
-      expect(secureViewSource, isNot(contains('_directCode')));
-      expect(secureViewSource, isNot(contains('_decodePayloadBytes')));
-      expect(secureViewSource, isNot(contains('_s3ObjectCodeCache')));
+      final secureCodeDir = Directory('lib/src/views/secure_code');
+      expect(secureCodeDir.existsSync(), isTrue);
+      final secureCodeModuleFiles = secureCodeDir
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((f) => f.path.endsWith('.dart'))
+          .toList();
+      expect(secureCodeModuleFiles.length, greaterThanOrEqualTo(4));
+
+      for (final file in [
+        File('lib/src/views/secure_code_view.dart'),
+        ...secureCodeModuleFiles,
+      ]) {
+        final secureViewSource = file.readAsStringSync();
+        expect(
+          secureViewSource,
+          isNot(contains('renderDrmViewportFromCode')),
+          reason: '${file.path} must not call renderDrmViewportFromCode',
+        );
+        expect(
+          secureViewSource,
+          isNot(contains('initialCode')),
+          reason: '${file.path} must not accept plaintext initialCode',
+        );
+        expect(
+          secureViewSource,
+          isNot(contains('_directCode')),
+          reason: '${file.path} must not retain plaintext _directCode',
+        );
+        expect(
+          secureViewSource,
+          isNot(contains('_decodePayloadBytes')),
+          reason: '${file.path} must not decode payload bytes in Dart',
+        );
+        expect(
+          secureViewSource,
+          isNot(contains('_s3ObjectCodeCache')),
+          reason: '${file.path} must not cache plaintext strings in Dart heap',
+        );
+      }
 
       final clientFfiSource = File('lib/src/rust/api/client.dart')
           .readAsStringSync();

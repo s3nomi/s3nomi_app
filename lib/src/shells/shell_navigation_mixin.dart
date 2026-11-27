@@ -25,6 +25,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
   String selectedBucket = '';
   int connectionRevision = 0;
   ObjectMetadata? inspectingItem;
+  SecureCodeTarget? drmTarget;
   String? drmFilePath;
   String? drmTitle;
   String? drmBucket;
@@ -49,6 +50,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
     if (!mounted) return;
     setState(() {
       inspectingItem = null;
+      drmTarget = null;
       drmFilePath = null;
       drmTitle = null;
       drmBucket = null;
@@ -101,6 +103,7 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
     final l10n = context.l10n;
     setState(() {
       inspectingItem = null;
+      drmTarget = null;
       drmFilePath = null;
       drmTitle = null;
       drmBucket = null;
@@ -121,7 +124,11 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
   }
 
   void _clearActiveDrmPreviewOnBucketChange() {
-    if (drmBucket != null || drmFilePath != null || drmTitle != null) {
+    if (drmTarget != null ||
+        drmBucket != null ||
+        drmFilePath != null ||
+        drmTitle != null) {
+      drmTarget = null;
       drmFilePath = null;
       drmTitle = null;
       drmBucket = null;
@@ -187,23 +194,32 @@ mixin ShellNavigationMixin<T extends StatefulWidget> on State<T> {
               inspectingItem = item;
             });
           },
-          onOpenCodeVault: ({String? filePath, String? title, String? bucket}) {
-            setState(() {
-              drmFilePath = filePath;
-              drmTitle = title;
-              drmBucket = bucket ?? shellSession.currentBucket();
-              inspectingItem = null;
-              currentIndex = 2;
-            });
-          },
+          onOpenCodeVault:
+              ({
+                SecureCodeTarget? target,
+                String? filePath,
+                String? title,
+                String? bucket,
+              }) {
+                setState(() {
+                  drmTarget = target;
+                  drmFilePath = filePath;
+                  drmTitle = title;
+                  drmBucket = bucket ?? shellSession.currentBucket();
+                  inspectingItem = null;
+                  currentIndex = 2;
+                });
+              },
         ),
         SecureCodeView(
           session: shellSession,
+          target: drmTarget,
           initialFilePath: drmFilePath,
           customTitle: drmTitle,
           initialBucket: drmBucket,
           onBack: () {
             setState(() {
+              drmTarget = null;
               drmFilePath = null;
               drmTitle = null;
               drmBucket = null;

@@ -49,7 +49,12 @@ class ExplorerRefreshIntent extends Intent {
 class StorageExplorerView extends StatefulWidget {
   final S3NomiSession session;
   final Function(ObjectMetadata item) onInspectDurability;
-  final Function({String? filePath, String? title, String? bucket})?
+  final Function({
+    SecureCodeTarget? target,
+    String? filePath,
+    String? title,
+    String? bucket,
+  })?
   onOpenCodeVault;
   final Future<String?> Function()? onPickDirectory;
   final DirectoryUploadPoolRunner? directoryUploadPoolRunner;
@@ -422,11 +427,23 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     }
   }
 
-  void _openSecureCodeVault({String? filePath, String? title, String? bucket}) {
+  void _openSecureCodeVault({
+    SecureCodeTarget? target,
+    String? filePath,
+    String? title,
+    String? bucket,
+  }) {
     ScaffoldMessenger.maybeOf(context)?.clearSnackBars();
-    final targetBucket = bucket ?? widget.session.currentBucket();
+    final targetBucket =
+        bucket ??
+        (_catalog.selectedBucket.isNotEmpty
+            ? _catalog.selectedBucket
+            : (widget.session.isDisposed
+                  ? ''
+                  : widget.session.currentBucket()));
     if (widget.onOpenCodeVault != null) {
       widget.onOpenCodeVault!(
+        target: target,
         filePath: filePath,
         title: title,
         bucket: targetBucket,
@@ -439,6 +456,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             MaterialPageRoute(
               builder: (ctx) => SecureCodeView(
                 session: widget.session,
+                target: target,
                 initialFilePath: filePath,
                 customTitle: title,
                 initialBucket: targetBucket,
@@ -459,10 +477,14 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   void _previewObjectSecureDrm(ObjectMetadata item) {
+    final targetBucket = _catalog.selectedBucket.isNotEmpty
+        ? _catalog.selectedBucket
+        : (widget.session.isDisposed ? '' : widget.session.currentBucket());
     _openSecureCodeVault(
+      target: S3ObjectTarget(bucket: targetBucket, key: item.key),
       filePath: item.key,
       title: context.l10n.drmSecurePreviewTitle(item.key),
-      bucket: widget.session.currentBucket(),
+      bucket: targetBucket,
     );
   }
 
