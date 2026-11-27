@@ -5,8 +5,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../rust/api/client.dart';
+import 'keychain_bridge.dart';
 import 'platform_io.dart';
 import 's3nomi_ffi_validators.dart';
+import 'streaming_download_pump.dart';
 
 /// 8 MiB chunk size matching `STREAM_CHUNK_PLAIN_LEN` (`1 << 23`).
 const int kAppleStreamChunkBytes = 8 * 1024 * 1024;
@@ -116,22 +118,17 @@ abstract final class AppleStorageBridge {
         );
       }
 
-      while (true) {
-        final chunk = await session.readNextStreamingDownloadChunk(
-          download: dl,
-        );
-        if (chunk == null) break;
-        final bytes = Uint8List.fromList(chunk);
-        chunk.fillRange(0, chunk.length, 0);
-        try {
+      final activeHandle = handleId;
+      await pumpStreamingDownloadToSink(
+        session: session,
+        download: dl,
+        onChunk: (_, bytes) async {
           await channel.invokeMethod<int>(
             'writeExportStreamChunk',
-            <String, Object?>{'handleId': handleId, 'bytes': bytes},
+            <String, Object?>{'handleId': activeHandle, 'bytes': bytes},
           );
-        } finally {
-          bytes.fillRange(0, bytes.length, 0);
-        }
-      }
+        },
+      );
 
       final completedHandle = handleId;
       handleId = null;
@@ -218,26 +215,17 @@ abstract final class AppleStorageBridge {
   static Future<void> keychainWrite({
     required String account,
     required String value,
-  }) async {
-    await channel.invokeMethod<bool>('keychainWrite', <String, Object?>{
-      'account': account,
-      'value': value,
-    });
-  }
+  }) =>
+      const AppleKeychainChannelBridge(channel: channel)
+          .writeSecret(account: account, value: value);
 
   /// Reads a UTF-8 secret from Apple `Security.framework` Keychain (`null` if absent).
-  static Future<String?> keychainRead({required String account}) async {
-    return await channel.invokeMethod<String>('keychainRead', <String, Object?>{
-      'account': account,
-    });
-  }
+  static Future<String?> keychainRead({required String account}) =>
+      const AppleKeychainChannelBridge(channel: channel)
+          .readSecret(account: account);
 
   /// Deletes a secret from Apple `Security.framework` Keychain.
-  static Future<bool> keychainDelete({required String account}) async {
-    final removed = await channel.invokeMethod<bool>(
-      'keychainDelete',
-      <String, Object?>{'account': account},
-    );
-    return removed ?? false;
-  }
+  static Future<bool> keychainDelete({required String account}) =>
+      const AppleKeychainChannelBridge(channel: channel)
+          .deleteSecret(account: account);
 }

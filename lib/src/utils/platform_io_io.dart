@@ -3,81 +3,13 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import '../models/web_transfer_models.dart';
 import '../rust/api/client.dart';
 
-/// Streaming-friendly download observer used exclusively by `integration_test/` on Web (`null` in production).
-class WebDownloadObserver {
-  final void Function(String fileName, int chunkIndex, Uint8List chunkBytes)?
-  onDownloadChunk;
-  final void Function(String fileName, int totalBytes, String blake3Hex)?
-  onDownloadComplete;
-
-  const WebDownloadObserver({this.onDownloadChunk, this.onDownloadComplete});
-}
-
-class WebFolderFileEntry {
-  final String key;
-  final String relPath;
-  final int expectedSizeBytes;
-
-  const WebFolderFileEntry({
-    required this.key,
-    required this.relPath,
-    required this.expectedSizeBytes,
-  });
-}
-
-class WebFolderDownloadResult {
-  final String destinationLabel;
-  final int downloadedFiles;
-  final int failedFiles;
-  final String? lastError;
-  final S3nomiErrorCode? lastErrorCode;
-  final bool usedZipArchive;
-
-  const WebFolderDownloadResult({
-    required this.destinationLabel,
-    required this.downloadedFiles,
-    required this.failedFiles,
-    this.lastError,
-    this.lastErrorCode,
-    required this.usedZipArchive,
-  });
-}
-
-class WebUploadFileSliceSource {
-  final String relPath;
-  final int sizeBytes;
-  final Future<int> Function() getLength;
-  final Stream<List<int>> Function([int? start, int? end]) openRead;
-
-  const WebUploadFileSliceSource({
-    required this.relPath,
-    required this.sizeBytes,
-    required this.getLength,
-    required this.openRead,
-  });
-}
-
-class WebPickedDirectoryForUpload {
-  final String folderName;
-  final List<WebUploadFileSliceSource> files;
-  final List<String> emptyDirs;
-
-  const WebPickedDirectoryForUpload({
-    required this.folderName,
-    required this.files,
-    required this.emptyDirs,
-  });
-}
+export '../models/web_transfer_models.dart';
 
 @visibleForTesting
 void setDebugWebDownloadObserver(WebDownloadObserver? observer) {}
-
-@visibleForTesting
-Future<String?> debugVerifyWebFileSystemAccessMocks(
-  S3NomiSession session,
-) async => null;
 
 int getEffectiveWebTransferWorkers() => 4;
 

@@ -1,11 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
 import '../rust/api/client.dart';
-import 'android_saf_bridge.dart';
-import 'apple_storage_bridge.dart';
+import 'keychain_bridge.dart';
 
 /// Abstract key-value store for **non-sensitive** UI & connection profile preferences.
 ///
@@ -25,7 +26,8 @@ class InMemoryPreferencesBackend implements PreferencesBackend {
   final Map<String, Object> _entries = <String, Object>{};
 
   @visibleForTesting
-  Map<String, Object> get debugEntries => Map<String, Object>.unmodifiable(_entries);
+  Map<String, Object> get debugEntries =>
+      Map<String, Object>.unmodifiable(_entries);
 
   @override
   Future<String?> getString(String key) async {
@@ -141,7 +143,8 @@ class InMemoryKeychainBackend implements KeychainBackend {
   InMemoryKeychainBackend({this.isSupported = true});
 
   @visibleForTesting
-  Map<String, String> get debugSecrets => Map<String, String>.unmodifiable(_secrets);
+  Map<String, String> get debugSecrets =>
+      Map<String, String>.unmodifiable(_secrets);
 
   @override
   Future<void> writeSecret(String account, String value) async {
@@ -166,20 +169,29 @@ class InMemoryKeychainBackend implements KeychainBackend {
 
 /// Production OS Keychain dispatcher across macOS, iOS, Android, Linux, Windows, and Web.
 class PlatformOsKeychainBackend implements KeychainBackend {
-  const PlatformOsKeychainBackend();
+  final NativeKeychainBridge androidBridge;
+  final NativeKeychainBridge appleBridge;
+  final NativeKeychainBridge desktopBridge;
+
+  const PlatformOsKeychainBackend({
+    this.androidBridge = const AndroidKeystoreChannelBridge(),
+    this.appleBridge = const AppleKeychainChannelBridge(),
+    this.desktopBridge = const DesktopRustKeychainBridge(),
+  });
 
   @override
   bool get isSupported {
     if (kIsWeb) return false;
     switch (defaultTargetPlatform) {
       case TargetPlatform.android:
+        return androidBridge.isSupported;
       case TargetPlatform.iOS:
       case TargetPlatform.macOS:
-        return true;
+        return appleBridge.isSupported;
       case TargetPlatform.linux:
       case TargetPlatform.windows:
         try {
-          return isDesktopOsKeychainSupported();
+          return desktopBridge.isSupported;
         } catch (_) {
           return false;
         }
@@ -197,13 +209,13 @@ class PlatformOsKeychainBackend implements KeychainBackend {
     }
     switch (defaultTargetPlatform) {
       case TargetPlatform.android:
-        await AndroidSafBridge.keystoreWrite(account: account, value: value);
+        await androidBridge.writeSecret(account: account, value: value);
       case TargetPlatform.iOS:
       case TargetPlatform.macOS:
-        await AppleStorageBridge.keychainWrite(account: account, value: value);
+        await appleBridge.writeSecret(account: account, value: value);
       case TargetPlatform.linux:
       case TargetPlatform.windows:
-        await desktopKeychainWrite(account: account, secret: value);
+        await desktopBridge.writeSecret(account: account, value: value);
       case TargetPlatform.fuchsia:
         throw UnsupportedError('OS Keychain unsupported on Fuchsia');
     }
@@ -215,13 +227,13 @@ class PlatformOsKeychainBackend implements KeychainBackend {
     try {
       switch (defaultTargetPlatform) {
         case TargetPlatform.android:
-          return await AndroidSafBridge.keystoreRead(account: account);
+          return await androidBridge.readSecret(account: account);
         case TargetPlatform.iOS:
         case TargetPlatform.macOS:
-          return await AppleStorageBridge.keychainRead(account: account);
+          return await appleBridge.readSecret(account: account);
         case TargetPlatform.linux:
         case TargetPlatform.windows:
-          return await desktopKeychainRead(account: account);
+          return await desktopBridge.readSecret(account: account);
         case TargetPlatform.fuchsia:
           return null;
       }
@@ -239,13 +251,13 @@ class PlatformOsKeychainBackend implements KeychainBackend {
     try {
       switch (defaultTargetPlatform) {
         case TargetPlatform.android:
-          return await AndroidSafBridge.keystoreDelete(account: account);
+          return await androidBridge.deleteSecret(account: account);
         case TargetPlatform.iOS:
         case TargetPlatform.macOS:
-          return await AppleStorageBridge.keychainDelete(account: account);
+          return await appleBridge.deleteSecret(account: account);
         case TargetPlatform.linux:
         case TargetPlatform.windows:
-          return await desktopKeychainDelete(account: account);
+          return await desktopBridge.deleteSecret(account: account);
         case TargetPlatform.fuchsia:
           return false;
       }
@@ -295,8 +307,10 @@ class AppPersistenceService {
   static const String prefKeyColorPreset = 's3nomi.pref.color_preset';
   static const String prefKeyScreenLayout = 's3nomi.pref.screen_layout';
   static const String prefKeyFastMode = 's3nomi.pref.fast_mode';
-  static const String prefKeyRememberCredentials = 's3nomi.pref.remember_credentials';
-  static const String prefKeyRememberVaultKey = 's3nomi.pref.remember_vault_key';
+  static const String prefKeyRememberCredentials =
+      's3nomi.pref.remember_credentials';
+  static const String prefKeyRememberVaultKey =
+      's3nomi.pref.remember_vault_key';
 
   static const String keychainAccountS3Credentials = 's3_credentials_v1';
   static const String keychainAccountVaultDerivedKey = 'vault_derived_key_v1';
@@ -304,7 +318,8 @@ class AppPersistenceService {
   static AppPersistenceService _defaultInstance = AppPersistenceService();
   static AppPersistenceService? _debugOverride;
 
-  static AppPersistenceService get instance => _debugOverride ?? _defaultInstance;
+  static AppPersistenceService get instance =>
+      _debugOverride ?? _defaultInstance;
 
   @visibleForTesting
   static void debugSetInstance(AppPersistenceService? custom) {
@@ -324,9 +339,9 @@ class AppPersistenceService {
     PreferencesBackend? prefs,
     KeychainBackend? keychain,
     bool? forceWebMode,
-  })  : _prefs = prefs ?? SharedPreferencesBackend(),
-        _keychain = keychain ?? const PlatformOsKeychainBackend(),
-        _forceWebMode = forceWebMode ?? kIsWeb;
+  }) : _prefs = prefs ?? SharedPreferencesBackend(),
+       _keychain = keychain ?? const PlatformOsKeychainBackend(),
+       _forceWebMode = forceWebMode ?? kIsWeb;
 
   bool isOsKeychainSupported() {
     if (_forceWebMode) return false;
@@ -389,9 +404,15 @@ class AppPersistenceService {
   }
 
   Future<PersistedPreferenceSnapshot> loadSnapshot() async {
-    final endpoint = _sanitizePersistedEndpoint(await _prefs.getString(prefKeyEndpoint));
-    final tenant = _sanitizePersistedTenant(await _prefs.getString(prefKeyTenant));
-    final bucket = _sanitizePersistedBucket(await _prefs.getString(prefKeyBucket));
+    final endpoint = _sanitizePersistedEndpoint(
+      await _prefs.getString(prefKeyEndpoint),
+    );
+    final tenant = _sanitizePersistedTenant(
+      await _prefs.getString(prefKeyTenant),
+    );
+    final bucket = _sanitizePersistedBucket(
+      await _prefs.getString(prefKeyBucket),
+    );
     final designSystem = _parseEnumByName(
       AppDesignSystem.values,
       await _prefs.getString(prefKeyDesignSystem),
@@ -415,9 +436,11 @@ class AppPersistenceService {
     final fastMode = await _prefs.getBool(prefKeyFastMode) ?? true;
 
     final keychainSupported = isOsKeychainSupported();
-    final rememberCreds = keychainSupported &&
+    final rememberCreds =
+        keychainSupported &&
         (await _prefs.getBool(prefKeyRememberCredentials) ?? false);
-    final rememberVault = keychainSupported &&
+    final rememberVault =
+        keychainSupported &&
         rememberCreds &&
         (await _prefs.getBool(prefKeyRememberVaultKey) ?? false);
 
@@ -456,7 +479,9 @@ class AppPersistenceService {
         try {
           final decoded = jsonDecode(rawCreds);
           if (decoded is Map) {
-            final savedEndpoint = _normalizeEndpointKey('${decoded['endpoint'] ?? ''}');
+            final savedEndpoint = _normalizeEndpointKey(
+              '${decoded['endpoint'] ?? ''}',
+            );
             final ak = '${decoded['accessKey'] ?? ''}'.trim();
             final sk = '${decoded['secretKey'] ?? ''}'.trim();
             if (isEndpointSecure(endpoint: savedEndpoint) &&
@@ -492,12 +517,16 @@ class AppPersistenceService {
         restoredAccessKey.isNotEmpty &&
         restoredSecretKey.isNotEmpty &&
         snap.tenant.isNotEmpty) {
-      final rawVault = await _keychain.readSecret(keychainAccountVaultDerivedKey);
+      final rawVault = await _keychain.readSecret(
+        keychainAccountVaultDerivedKey,
+      );
       if (rawVault != null && rawVault.isNotEmpty) {
         try {
           final decoded = jsonDecode(rawVault);
           if (decoded is Map) {
-            final savedEndpoint = _normalizeEndpointKey('${decoded['endpoint'] ?? ''}');
+            final savedEndpoint = _normalizeEndpointKey(
+              '${decoded['endpoint'] ?? ''}',
+            );
             final savedTenant = '${decoded['tenant'] ?? ''}'.trim();
             final keyHex = '${decoded['derivedKeyHex'] ?? ''}'.trim();
             if (savedEndpoint == _normalizeEndpointKey(snap.endpoint) &&
@@ -566,9 +595,15 @@ class AppPersistenceService {
         ? session.currentBucket().trim()
         : cfg.bucket.trim();
 
-    await _prefs.setString(prefKeyEndpoint, _sanitizePersistedEndpoint(cfg.endpoint));
+    await _prefs.setString(
+      prefKeyEndpoint,
+      _sanitizePersistedEndpoint(cfg.endpoint),
+    );
     await _prefs.setString(prefKeyTenant, _sanitizePersistedTenant(cfg.tenant));
-    await _prefs.setString(prefKeyBucket, _sanitizePersistedBucket(activeBucket));
+    await _prefs.setString(
+      prefKeyBucket,
+      _sanitizePersistedBucket(activeBucket),
+    );
     await persistUiPreferencesFromSession(session);
 
     final keychainOk = isOsKeychainSupported();
@@ -608,7 +643,10 @@ class AppPersistenceService {
           'derivedKeyHex': keyHex,
         });
         try {
-          await _keychain.writeSecret(keychainAccountVaultDerivedKey, vaultJson);
+          await _keychain.writeSecret(
+            keychainAccountVaultDerivedKey,
+            vaultJson,
+          );
         } catch (e) {
           debugPrint('Failed writing derived vault key to OS Keychain: $e');
         }

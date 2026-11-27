@@ -5,9 +5,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../rust/api/client.dart';
+import 'keychain_bridge.dart';
 import 'platform_io.dart';
 import 's3nomi_error_formatter.dart';
 import 's3nomi_ffi_validators.dart';
+import 'streaming_download_pump.dart';
 
 /// 8 MiB chunk size matching `STREAM_CHUNK_PLAIN_LEN` (`1 << 23`).
 const int kAndroidSafStreamChunkBytes = 8 * 1024 * 1024;
@@ -261,22 +263,17 @@ abstract final class AndroidSafBridge {
         );
       }
 
-      while (true) {
-        final chunk = await session.readNextStreamingDownloadChunk(
-          download: dl,
-        );
-        if (chunk == null) break;
-        final bytes = Uint8List.fromList(chunk);
-        chunk.fillRange(0, chunk.length, 0);
-        try {
+      final activeHandle = handleId;
+      await pumpStreamingDownloadToSink(
+        session: session,
+        download: dl,
+        onChunk: (_, bytes) async {
           await channel.invokeMethod<int>(
             'writeDocumentStreamChunk',
-            <String, Object?>{'handleId': handleId, 'bytes': bytes},
+            <String, Object?>{'handleId': activeHandle, 'bytes': bytes},
           );
-        } finally {
-          bytes.fillRange(0, bytes.length, 0);
-        }
-      }
+        },
+      );
 
       final closedHandle = handleId;
       handleId = null;
@@ -332,22 +329,17 @@ abstract final class AndroidSafBridge {
         throw StateError('Failed to open SAF write stream for $relPath');
       }
 
-      while (true) {
-        final chunk = await session.readNextStreamingDownloadChunk(
-          download: dl,
-        );
-        if (chunk == null) break;
-        final bytes = Uint8List.fromList(chunk);
-        chunk.fillRange(0, chunk.length, 0);
-        try {
+      final activeHandle = handleId;
+      await pumpStreamingDownloadToSink(
+        session: session,
+        download: dl,
+        onChunk: (_, bytes) async {
           await channel.invokeMethod<int>(
             'writeDocumentStreamChunk',
-            <String, Object?>{'handleId': handleId, 'bytes': bytes},
+            <String, Object?>{'handleId': activeHandle, 'bytes': bytes},
           );
-        } finally {
-          bytes.fillRange(0, bytes.length, 0);
-        }
-      }
+        },
+      );
 
       final closedHandle = handleId;
       handleId = null;
@@ -588,26 +580,17 @@ abstract final class AndroidSafBridge {
   static Future<void> keystoreWrite({
     required String account,
     required String value,
-  }) async {
-    await channel.invokeMethod<bool>('keystoreWrite', <String, Object?>{
-      'account': account,
-      'value': value,
-    });
-  }
+  }) =>
+      const AndroidKeystoreChannelBridge(channel: channel)
+          .writeSecret(account: account, value: value);
 
   /// Reads and decrypts a secret protected by `AndroidKeyStore` (`null` if absent).
-  static Future<String?> keystoreRead({required String account}) async {
-    return await channel.invokeMethod<String>('keystoreRead', <String, Object?>{
-      'account': account,
-    });
-  }
+  static Future<String?> keystoreRead({required String account}) =>
+      const AndroidKeystoreChannelBridge(channel: channel)
+          .readSecret(account: account);
 
   /// Removes an encrypted secret entry from Android's keystore-backed store.
-  static Future<bool> keystoreDelete({required String account}) async {
-    final removed = await channel.invokeMethod<bool>(
-      'keystoreDelete',
-      <String, Object?>{'account': account},
-    );
-    return removed ?? false;
-  }
+  static Future<bool> keystoreDelete({required String account}) =>
+      const AndroidKeystoreChannelBridge(channel: channel)
+          .deleteSecret(account: account);
 }
