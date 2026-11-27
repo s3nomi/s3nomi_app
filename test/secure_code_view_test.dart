@@ -268,10 +268,30 @@ void main() {
       expect(clientFfiSource, isNot(contains('createObjectFromPayload')));
       expect(clientFfiSource, isNot(contains('autofillTestCredentials')));
 
-      final connectionViewSource = File('lib/src/views/connection_view.dart')
-          .readAsStringSync();
-      expect(connectionViewSource, isNot(contains('_enterOfflineSandbox')));
-      expect(connectionViewSource, isNot(contains('btn_offline_demo')));
+      final connectionDir = Directory('lib/src/views/connection');
+      expect(connectionDir.existsSync(), isTrue);
+      final connectionModuleFiles = connectionDir
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((f) => f.path.endsWith('.dart'))
+          .toList();
+      expect(connectionModuleFiles.length, greaterThanOrEqualTo(5));
+      for (final file in [
+        File('lib/src/views/connection_view.dart'),
+        ...connectionModuleFiles,
+      ]) {
+        final connectionViewSource = file.readAsStringSync();
+        expect(
+          connectionViewSource,
+          isNot(contains('_enterOfflineSandbox')),
+          reason: '${file.path} must not contain _enterOfflineSandbox',
+        );
+        expect(
+          connectionViewSource,
+          isNot(contains('btn_offline_demo')),
+          reason: '${file.path} must not contain btn_offline_demo',
+        );
+      }
     });
 
     test('DRM Code Vault enforces compile-time split-XOR key shares, per-file nonces, and runtime anti-debugging guards', () async {

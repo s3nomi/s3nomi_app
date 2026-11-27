@@ -1043,9 +1043,30 @@ void main() {
       final modelsSource = File('lib/src/models/folder_transfer_models.dart')
           .readAsStringSync();
       expect(modelsSource, isNot(contains('final String passphrase')));
-      final dialogSource = File('lib/src/views/upload_dialog.dart')
-          .readAsStringSync();
-      expect(dialogSource, isNot(contains('final String? passphrase')));
+      final uploadStudioDir = Directory('lib/src/views/upload_studio');
+      expect(uploadStudioDir.existsSync(), isTrue);
+      final uploadStudioModuleFiles = uploadStudioDir
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((f) => f.path.endsWith('.dart'))
+          .toList();
+      expect(uploadStudioModuleFiles.length, greaterThanOrEqualTo(3));
+      for (final file in [
+        File('lib/src/views/upload_dialog.dart'),
+        ...uploadStudioModuleFiles,
+      ]) {
+        final dialogSource = file.readAsStringSync();
+        expect(
+          dialogSource,
+          isNot(contains('final String? passphrase')),
+          reason: '${file.path} must not store nullable cleartext passphrase',
+        );
+        expect(
+          dialogSource,
+          isNot(contains('final String passphrase')),
+          reason: '${file.path} must not store cleartext passphrase',
+        );
+      }
 
       final isolate = await Isolate.spawn(
         directoryUploadWorkerEntryPoint,
