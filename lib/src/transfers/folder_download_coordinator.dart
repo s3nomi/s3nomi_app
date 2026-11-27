@@ -4,7 +4,6 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../l10n/l10n.dart';
 import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
 import '../utils/android_saf_bridge.dart';
@@ -36,7 +35,6 @@ class FolderDownloadExecutionContext {
   final ExplorerTransferController controller;
   final String bucket;
   final int bucketGen;
-  final AppLocalizations Function() currentL10n;
   final Future<DiscoveredFolderDownloadObjects?> Function() discoverObjects;
   final FolderOverwriteConfirmationCallback confirmOverwrite;
 
@@ -45,7 +43,6 @@ class FolderDownloadExecutionContext {
     required this.controller,
     required this.bucket,
     required this.bucketGen,
-    required this.currentL10n,
     required this.discoverObjects,
     required this.confirmOverwrite,
   });
@@ -87,15 +84,14 @@ Future<FolderDownloadRunOutcome?> _runWorkerSinkDownload({
   required String Function(ObjectMetadata obj) fileNameOf,
   required Future<bool> Function(ObjectMetadata obj) downloadSingleFile,
 }) async {
-  final l10n = ctx.currentL10n();
   final item = DownloadingFolderItem(
     key: normalizedPrefix,
     totalFiles: filesToDownload.length,
     completedFiles: 0,
     progress: filesToDownload.isEmpty ? 1.0 : 0.0,
-    status: filesToDownload.isEmpty
-        ? l10n.downloadedEmptyFolderStatus
-        : l10n.filesDownloadedProgress(0, filesToDownload.length, 0),
+    phase: filesToDownload.isEmpty
+        ? FolderTransferPhase.completedEmpty
+        : FolderTransferPhase.inProgress,
     destinationPath: targetBaseDirPath,
   );
   ctx.controller.mutate(() => ctx.controller.downloadingFolders.add(item));
@@ -133,14 +129,9 @@ Future<FolderDownloadRunOutcome?> _runWorkerSinkDownload({
               final i = nextIdx++;
               if (i >= filesToDownload.length) break;
               final obj = filesToDownload[i];
-              final cur = downloaded + failed;
               item
                 ..currentFileName = fileNameOf(obj)
-                ..status = ctx.currentL10n().filesDownloadedProgress(
-                  cur,
-                  filesToDownload.length,
-                  ((cur / filesToDownload.length) * 100).toInt(),
-                );
+                ..phase = FolderTransferPhase.inProgress;
               final now = DateTime.now().millisecondsSinceEpoch;
               if (now - lastUiMs >= 80) {
                 lastUiMs = now;
@@ -156,17 +147,18 @@ Future<FolderDownloadRunOutcome?> _runWorkerSinkDownload({
                 debugPrint('Failed to download ${obj.key}: $e');
               }
 
-              item.completedFiles = downloaded + failed;
-              item.progress = (item.completedFiles / filesToDownload.length)
-                  .clamp(0.0, 1.0);
-              item.status = ctx.currentL10n().filesDownloadedProgress(
-                item.completedFiles,
-                filesToDownload.length,
-                (item.progress * 100).toInt(),
-              );
+              final processed = downloaded + failed;
+              item
+                ..completedFiles = downloaded
+                ..failedFiles = failed
+                ..progress = (processed / filesToDownload.length).clamp(
+                  0.0,
+                  1.0,
+                )
+                ..phase = FolderTransferPhase.inProgress;
               final afterMs = DateTime.now().millisecondsSinceEpoch;
               if (afterMs - lastUiMs >= 80 ||
-                  item.completedFiles == filesToDownload.length) {
+                  item.processedFiles == filesToDownload.length) {
                 lastUiMs = afterMs;
                 if (ctx.isMounted) ctx.controller.mutate(() {});
               }
@@ -489,15 +481,14 @@ class WebDirectoryOrZipDownloadSink implements DownloadFolderSink {
       int lastUiMs = 0;
       void ensureTile(String destPath) {
         if (item != null) return;
-        final l10n = ctx.currentL10n();
         item = DownloadingFolderItem(
           key: normalizedPrefix,
           totalFiles: webFiles.length,
           completedFiles: 0,
           progress: webFiles.isEmpty ? 1.0 : 0.0,
-          status: webFiles.isEmpty
-              ? l10n.downloadedEmptyFolderStatus
-              : l10n.filesDownloadedProgress(0, webFiles.length, 0),
+          phase: webFiles.isEmpty
+              ? FolderTransferPhase.completedEmpty
+              : FolderTransferPhase.inProgress,
           destinationPath: destPath,
         );
         if (ctx.isMounted) {
@@ -520,20 +511,20 @@ class WebDirectoryOrZipDownloadSink implements DownloadFolderSink {
         onProgress: (fileName, completed, failed) {
           ensureTile('Downloads/$folderDirName');
           final active = item!;
+          final processed = completed + failed;
           active
             ..currentFileName = fileName
-            ..completedFiles = completed + failed
+            ..completedFiles = completed
+            ..failedFiles = failed
             ..progress = webFiles.isEmpty
                 ? 1.0
-                : (active.completedFiles / webFiles.length).clamp(0.0, 1.0);
-          active.status = ctx.currentL10n().filesDownloadedProgress(
-            active.completedFiles,
-            webFiles.length,
-            (active.progress * 100).toInt(),
-          );
+                : (processed / webFiles.length).clamp(0.0, 1.0)
+            ..phase = webFiles.isEmpty
+                ? FolderTransferPhase.completedEmpty
+                : FolderTransferPhase.inProgress;
           final now = DateTime.now().millisecondsSinceEpoch;
           if (now - lastUiMs >= 80 ||
-              active.completedFiles == webFiles.length) {
+              active.processedFiles == webFiles.length) {
             lastUiMs = now;
             if (ctx.isMounted) ctx.controller.mutate(() {});
           }
@@ -662,7 +653,6 @@ class FolderDownloadCoordinator {
     final initialBucketGen = host.bucketSwitchGeneration;
     controller.inFlightDownloadKeys.add(normalizedPrefix);
 
-    final fallbackL10n = context.l10n;
     final sink =
         sinkOverride ??
         ((AndroidSafBridge.isAndroidPlatform && onPickDirectory == null)
@@ -683,7 +673,6 @@ class FolderDownloadCoordinator {
           controller: controller,
           bucket: initialBucket,
           bucketGen: initialBucketGen,
-          currentL10n: () => context.mounted ? context.l10n : fallbackL10n,
           discoverObjects: () => _discoverPrefixObjects(
             normalizedPrefix: normalizedPrefix,
             initialBucket: initialBucket,

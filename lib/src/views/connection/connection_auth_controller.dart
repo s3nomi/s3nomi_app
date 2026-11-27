@@ -509,7 +509,7 @@ class ConnectionAuthController extends ChangeNotifier {
               ? cfg.bucket
               : (targetSession.currentBucket().isNotEmpty
                     ? targetSession.currentBucket()
-                    : 'default');
+                    : currentL10n.defaultVaultLabel);
           final prompt = currentL10n.newVaultConfirmPassphrasePrompt(
             vaultLabel,
           );

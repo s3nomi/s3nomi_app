@@ -1,23 +1,72 @@
 {
   "@@locale": "en",
   "appTitle": "S3nomi Zero-Knowledge Client",
+  "@appTitle": {
+    "description": "Application window title shown to the host operating system and task switcher."
+  },
   "appBarTitle": "S3nomi Client",
+  "@appBarTitle": {
+    "description": "Compact application bar title displayed in top navigation headers."
+  },
   "componentDisplayNoticeTitle": "Component Display Notice",
+  "@componentDisplayNoticeTitle": {
+    "description": "Heading shown in the safe fallback error widget when a UI subtree fails to build."
+  },
   "componentErrorSemanticLabel": "Application error encountered. The component recovered safely.",
+  "@componentErrorSemanticLabel": {
+    "description": "Screen-reader announcement spoken when a UI component safely recovers from a rendering error."
+  },
   "devnetStatusSemantic": "Autonomi Devnet status: Active",
+  "@devnetStatusSemantic": {
+    "description": "Accessibility label announcing that the Autonomi Devnet indicator badge is active."
+  },
   "devnetActiveBadge": "Autonomi Devnet Active",
+  "@devnetActiveBadge": {
+    "description": "Full status badge text indicating the client is connected to Autonomi Devnet."
+  },
   "devnetActiveShortBadge": "Devnet Active",
+  "@devnetActiveShortBadge": {
+    "description": "Abbreviated status badge text for narrow viewports indicating Autonomi Devnet is active."
+  },
   "settingsTooltip": "Settings & Appearance",
+  "@settingsTooltip": {
+    "description": "Tooltip for the top-bar action button that opens Settings and Appearance."
+  },
   "desktopNavRailSemantic": "Desktop navigation rail",
+  "@desktopNavRailSemantic": {
+    "description": "Accessibility label identifying the desktop side navigation rail landmark."
+  },
   "navConnectionShort": "Connection",
+  "@navConnectionShort": {
+    "description": "Short navigation destination label for the Connection view on compact bars."
+  },
   "navConnectionVault": "Connection & Vault",
+  "@navConnectionVault": {
+    "description": "Full navigation destination label for the Connection and Vault configuration view."
+  },
   "navVaultShort": "Vault",
+  "@navVaultShort": {
+    "description": "Short Cupertino/compact navigation tab label for the Vault connection view."
+  },
   "navBucketsShort": "Buckets",
+  "@navBucketsShort": {
+    "description": "Short navigation rail and bar label for the S3 Buckets explorer tab."
+  },
   "navStorageShort": "Storage",
+  "@navStorageShort": {
+    "description": "Short navigation tab label for the Storage Explorer view."
+  },
   "navStorageExplorer": "Storage Explorer",
+  "@navStorageExplorer": {
+    "description": "Full navigation destination title for the Storage Explorer view."
+  },
   "navCodeVault": "Code Vault",
+  "@navCodeVault": {
+    "description": "Navigation destination label for the DRM-protected Code Vault viewer."
+  },
   "navigatedToAnnouncement": "Navigated to {destination}",
   "@navigatedToAnnouncement": {
+    "description": "Live-region announcement spoken when the user switches top-level navigation tabs.",
     "placeholders": {
       "destination": {
         "type": "String"
@@ -26,6 +75,7 @@
   },
   "switchedToBucketAnnouncement": "Switched to bucket {bucket}",
   "@switchedToBucketAnnouncement": {
+    "description": "Screen-reader announcement spoken after switching the active S3 storage bucket.",
     "placeholders": {
       "bucket": {
         "type": "String"
@@ -33,8 +83,12 @@
     }
   },
   "addNewBucketTooltip": "Add new bucket",
+  "@addNewBucketTooltip": {
+    "description": "Tooltip on the header button that opens the dialog to add a new S3 bucket."
+  },
   "deleteBucketTooltip": "Delete bucket {bucket}",
   "@deleteBucketTooltip": {
+    "description": "Tooltip on the header button that deletes the currently selected S3 bucket.",
     "placeholders": {
       "bucket": {
         "type": "String"
@@ -42,14 +96,36 @@
     }
   },
   "addStorageBucketTitle": "Add Storage Bucket",
+  "@addStorageBucketTitle": {
+    "description": "Dialog title shown when provisioning a new S3 storage bucket."
+  },
   "lazyBucketProvisioningHint": "Buckets are provisioned lazily on s3nomi upon the first object upload.",
+  "@lazyBucketProvisioningHint": {
+    "description": "Explanatory helper text in the Add Bucket dialog describing lazy bucket creation on first upload."
+  },
   "bucketNameLabel": "Bucket Name",
+  "@bucketNameLabel": {
+    "description": "Input field label for entering a new S3 bucket name."
+  },
   "bucketNameHint": "e.g. archive-vault",
+  "@bucketNameHint": {
+    "description": "Example placeholder text inside the new S3 bucket name input field."
+  },
   "cancelUpper": "CANCEL",
+  "@cancelUpper": {
+    "description": "Uppercase button label used to dismiss modal dialogs without applying changes."
+  },
   "addUpper": "ADD",
+  "@addUpper": {
+    "description": "Uppercase primary action label in the Add Storage Bucket dialog."
+  },
   "deleteUpper": "DELETE",
+  "@deleteUpper": {
+    "description": "Uppercase destructive confirmation button label in bucket deletion dialogs."
+  },
   "bucketAlreadyExistsError": "Bucket \"{bucket}\" already exists",
   "@bucketAlreadyExistsError": {
+    "description": "Validation error shown when attempting to add a bucket name that already exists.",
     "placeholders": {
       "bucket": {
         "type": "String"
@@ -58,6 +134,7 @@
   },
   "bucketAddedSnackbar": "Bucket \"{bucket}\" added",
   "@bucketAddedSnackbar": {
+    "description": "Snackbar confirmation shown after adding a new storage bucket to the session.",
     "placeholders": {
       "bucket": {
         "type": "String"
@@ -66,6 +143,7 @@
   },
   "bucketAddedAnnouncement": "Bucket {bucket} added",
   "@bucketAddedAnnouncement": {
+    "description": "Screen-reader announcement spoken after adding a new storage bucket.",
     "placeholders": {
       "bucket": {
         "type": "String"
@@ -74,6 +152,7 @@
   },
   "deleteBucketTitle": "Delete Bucket {bucket}?",
   "@deleteBucketTitle": {
+    "description": "Confirmation dialog title asking whether to delete the specified S3 bucket.",
     "placeholders": {
       "bucket": {
         "type": "String"
@@ -82,6 +161,7 @@
   },
   "deleteBucketConfirmMessage": "Are you sure you want to delete bucket \"{bucket}\" and all its objects?",
   "@deleteBucketConfirmMessage": {
+    "description": "Warning body text in the bucket deletion dialog explaining that all objects inside will be deleted.",
     "placeholders": {
       "bucket": {
         "type": "String"
@@ -90,6 +170,7 @@
   },
   "bucketDeletedSnackbar": "Bucket \"{bucket}\" deleted",
   "@bucketDeletedSnackbar": {
+    "description": "Snackbar notification displayed after a bucket is deleted.",
     "placeholders": {
       "bucket": {
         "type": "String"
@@ -98,6 +179,7 @@
   },
   "bucketDeletedAnnouncement": "Bucket {bucket} deleted",
   "@bucketDeletedAnnouncement": {
+    "description": "Screen-reader announcement spoken after a storage bucket is deleted.",
     "placeholders": {
       "bucket": {
         "type": "String"
@@ -106,6 +188,7 @@
   },
   "bucketDeleteGatewayFailedSnackbar": "Failed to delete bucket \"{bucket}\" on gateway",
   "@bucketDeleteGatewayFailedSnackbar": {
+    "description": "Error snackbar shown when the S3 gateway rejects or fails a bucket deletion request.",
     "placeholders": {
       "bucket": {
         "type": "String"
@@ -114,6 +197,7 @@
   },
   "bucketDeleteGatewayFailedAnnouncement": "Failed to delete bucket {bucket} on gateway",
   "@bucketDeleteGatewayFailedAnnouncement": {
+    "description": "Screen-reader announcement spoken when bucket deletion fails on the S3 gateway.",
     "placeholders": {
       "bucket": {
         "type": "String"
@@ -122,6 +206,7 @@
   },
   "bucketDeleteFailedWithReasonSnackbar": "Failed to delete bucket \"{bucket}\": {error}",
   "@bucketDeleteFailedWithReasonSnackbar": {
+    "description": "Error snackbar showing the specific failure reason when deleting a bucket throws an error.",
     "placeholders": {
       "bucket": {
         "type": "String"
@@ -133,6 +218,7 @@
   },
   "bucketDeleteFailedWithReasonAnnouncement": "Failed to delete bucket {bucket}: {error}",
   "@bucketDeleteFailedWithReasonAnnouncement": {
+    "description": "Screen-reader announcement spoken with the error detail when deleting a bucket fails.",
     "placeholders": {
       "bucket": {
         "type": "String"
@@ -143,11 +229,20 @@
     }
   },
   "dismissSettingsBarrierLabel": "Dismiss Settings",
+  "@dismissSettingsBarrierLabel": {
+    "description": "Accessibility barrier label for dismissing the modal Settings sheet by tapping outside."
+  },
   "settingsAndAppearanceTitle": "Settings & Appearance",
-  "doneButton": "Done",
+  "@settingsAndAppearanceTitle": {
+    "description": "Header title of the Settings and Appearance configuration modal."
+  },
   "startingLocalServerAnnouncement": "Starting local S3nomi daemon, setting up user and vault...",
+  "@startingLocalServerAnnouncement": {
+    "description": "Screen-reader announcement spoken when launching the local S3nomi devnet daemon."
+  },
   "localServerSetupSuccessStatus": "{message}. User \"{tenant}\" and vault \"{bucket}\" setup complete. Live details prepopulated.",
   "@localServerSetupSuccessStatus": {
+    "description": "Status banner message shown after the local devnet daemon provisions a user and vault.",
     "placeholders": {
       "message": {
         "type": "String"
@@ -162,6 +257,7 @@
   },
   "localServerSetupSuccessAnnouncement": "User {tenant} and vault {bucket} set up on {endpoint}. Form details prepopulated.",
   "@localServerSetupSuccessAnnouncement": {
+    "description": "Screen-reader announcement spoken once local devnet server credentials are prepopulated.",
     "placeholders": {
       "tenant": {
         "type": "String"
@@ -176,6 +272,7 @@
   },
   "startLocalServerFailed": "Failed to start local S3nomi server: {error}",
   "@startLocalServerFailed": {
+    "description": "Error status message displayed when launching the local S3nomi devnet server fails.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -184,6 +281,7 @@
   },
   "invalidEndpointConfig": "Invalid endpoint configuration: {error}",
   "@invalidEndpointConfig": {
+    "description": "Validation error shown when the configured S3 gateway endpoint URL is malformed.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -192,6 +290,7 @@
   },
   "invalidBucketConfig": "Invalid bucket configuration: {error}",
   "@invalidBucketConfig": {
+    "description": "Validation error shown when the entered default S3 bucket name violates naming rules.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -200,6 +299,7 @@
   },
   "invalidTenantConfig": "Invalid tenant configuration: {error}",
   "@invalidTenantConfig": {
+    "description": "Validation error shown when the entered Tenant ID fails format validation.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -207,9 +307,16 @@
     }
   },
   "missingAwsCredentialsError": "Connection failed: AWS Access Key ID and Secret Access Key are required.",
+  "@missingAwsCredentialsError": {
+    "description": "Validation error shown when attempting to connect without an AWS Access Key ID or Secret Access Key."
+  },
   "missingPassphraseError": "Vault passphrase is required for zero-knowledge encryption/decryption.",
+  "@missingPassphraseError": {
+    "description": "Validation error shown when attempting zero-knowledge operations without a vault passphrase."
+  },
   "connectingToGatewayAnnouncement": "Connecting to S3nomi gateway at {endpoint}...",
   "@connectingToGatewayAnnouncement": {
+    "description": "Screen-reader announcement spoken when initiating verification against the S3nomi gateway.",
     "placeholders": {
       "endpoint": {
         "type": "String"
@@ -218,6 +325,7 @@
   },
   "gatewayErrorStatus": "Gateway error: {message}",
   "@gatewayErrorStatus": {
+    "description": "Status banner text displaying an error message returned by the S3nomi gateway.",
     "placeholders": {
       "message": {
         "type": "String"
@@ -226,6 +334,7 @@
   },
   "connectionFailedStatus": "Connection failed: {error}",
   "@connectionFailedStatus": {
+    "description": "Status banner text shown when verifying the S3nomi gateway connection fails.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -233,37 +342,128 @@
     }
   },
   "zeroKnowledgeShieldIconSemantic": "Zero-knowledge shield icon",
+  "@zeroKnowledgeShieldIconSemantic": {
+    "description": "Accessibility description for the decorative shield icon atop the Connection view."
+  },
   "connectionHeaderTitle": "S3nomi Zero-Knowledge Vault",
+  "@connectionHeaderTitle": {
+    "description": "Primary hero heading displayed at the top of the Connection and Vault view."
+  },
   "connectionHeaderSubtitle": "Decentralized Autonomi Gateway Client & Client-Side Encryption",
+  "@connectionHeaderSubtitle": {
+    "description": "Subtitle under the Connection heading describing decentralized Autonomi storage and client-side encryption."
+  },
   "endpointUrlSemantic": "S3nomi Gateway Endpoint URL input",
+  "@endpointUrlSemantic": {
+    "description": "Accessibility label for the S3nomi gateway endpoint URL text input."
+  },
   "endpointUrlLabel": "S3nomi Gateway Endpoint URL",
+  "@endpointUrlLabel": {
+    "description": "Visual field label for the S3nomi gateway endpoint URL input."
+  },
   "insecureEndpointWarning": "Remote cleartext HTTP endpoint blocked. Use HTTPS (or loopback http://127.0.0.1, http://[::1], or http://localhost) to protect credentials.",
+  "@insecureEndpointWarning": {
+    "description": "Inline live security warning shown when typing a non-loopback cleartext HTTP endpoint URL."
+  },
   "insecureEndpointRejectedError": "Connection blocked: Gateway endpoint is not secure (HTTPS or loopback required to prevent cleartext credential exposure).",
+  "@insecureEndpointRejectedError": {
+    "description": "Blocking error message shown when attempting to connect over an insecure remote HTTP endpoint."
+  },
   "tenantIdSemantic": "Tenant identifier input",
+  "@tenantIdSemantic": {
+    "description": "Accessibility label for the Tenant ID text input on the Connection form."
+  },
   "tenantIdLabel": "Tenant ID",
+  "@tenantIdLabel": {
+    "description": "Visual field label for the Tenant ID text input."
+  },
   "defaultBucketSemantic": "Default bucket name input",
+  "@defaultBucketSemantic": {
+    "description": "Accessibility label for the default S3 bucket name input on the Connection form."
+  },
   "defaultBucketLabel": "Default Bucket",
+  "@defaultBucketLabel": {
+    "description": "Visual field label for the default S3 bucket name input."
+  },
   "awsAccessKeySemantic": "AWS Access Key ID input",
+  "@awsAccessKeySemantic": {
+    "description": "Accessibility label for the AWS Access Key ID input field."
+  },
   "awsAccessKeyLabel": "AWS Access Key ID",
+  "@awsAccessKeyLabel": {
+    "description": "Visual field label for the AWS Access Key ID input field."
+  },
   "awsSecretKeySemantic": "AWS Secret Access Key input",
+  "@awsSecretKeySemantic": {
+    "description": "Accessibility label for the obscured AWS Secret Access Key input field."
+  },
   "awsSecretKeyLabel": "AWS Secret Access Key",
+  "@awsSecretKeyLabel": {
+    "description": "Visual field label for the AWS Secret Access Key input field."
+  },
   "masterPassphraseSemantic": "Client-Side Master Passphrase input for zero-knowledge encryption",
+  "@masterPassphraseSemantic": {
+    "description": "Accessibility label for the client-side master passphrase input field."
+  },
   "masterPassphraseLabel": "Client-Side Master Passphrase (Zero-Knowledge)",
+  "@masterPassphraseLabel": {
+    "description": "Visual field label for the client-side zero-knowledge master passphrase input."
+  },
   "masterPassphraseHelper": "Used for in-memory ChaCha20-Poly1305 encryption before upload",
+  "@masterPassphraseHelper": {
+    "description": "Helper caption below the passphrase field explaining local ChaCha20-Poly1305 encryption."
+  },
   "passphraseStrengthWeak": "Weak Passphrase",
+  "@passphraseStrengthWeak": {
+    "description": "Badge label indicating the entered master passphrase has weak cryptographic strength."
+  },
   "passphraseStrengthFair": "Fair Protection",
+  "@passphraseStrengthFair": {
+    "description": "Badge label indicating the entered master passphrase offers fair cryptographic protection."
+  },
   "passphraseStrengthGood": "Good Protection",
+  "@passphraseStrengthGood": {
+    "description": "Badge label indicating the entered master passphrase offers good cryptographic protection."
+  },
   "passphraseStrengthStrong": "Strong Zero-Knowledge Vault",
+  "@passphraseStrengthStrong": {
+    "description": "Badge label indicating the entered master passphrase provides strong zero-knowledge protection."
+  },
   "zeroKnowledgeNotice": "Zero-Knowledge Scope: File contents are encrypted locally; S3 bucket names, object keys/paths (filenames), tenant ID, timestamps, and sizes remain visible to the gateway (avoid sensitive PII/PHI in filenames). If lost, your vault passphrase cannot be recovered by anyone.",
+  "@zeroKnowledgeNotice": {
+    "description": "Security disclosure explaining what metadata remains visible to the S3 gateway and warning against PII/PHI in keys."
+  },
   "startingLocalServerSemantic": "Starting local S3nomi server and setting up user in progress",
+  "@startingLocalServerSemantic": {
+    "description": "Accessibility label on the dev sandbox button while the local S3nomi server is starting."
+  },
   "startLocalServerSemantic": "Start Local S3nomi Server, setup user and vault, and prepopulate form",
+  "@startLocalServerSemantic": {
+    "description": "Accessibility label for the button that starts a local S3nomi devnet server and populates credentials."
+  },
   "startingLocalServerButton": "Setting Up User & Starting Dev Sandbox...",
+  "@startingLocalServerButton": {
+    "description": "Button caption displayed while the local S3nomi dev sandbox daemon is initializing."
+  },
   "startLocalServerButton": "Start Local S3nomi Server (Dev Sandbox)",
+  "@startLocalServerButton": {
+    "description": "Button caption for launching the local S3nomi developer sandbox server."
+  },
   "connectingToGatewaySemantic": "Connecting to gateway in progress",
+  "@connectingToGatewaySemantic": {
+    "description": "Accessibility label on the primary Connect button while gateway verification is in progress."
+  },
   "connectToGatewaySemantic": "Connect to S3nomi Gateway",
+  "@connectToGatewaySemantic": {
+    "description": "Accessibility label for the primary button that verifies and connects to the S3nomi gateway."
+  },
   "connectToGatewayButton": "Connect to Gateway",
+  "@connectToGatewayButton": {
+    "description": "Primary button caption for connecting to the configured S3nomi gateway."
+  },
   "gatewayConnectionStatusSemantic": "Gateway connection status: {message}",
   "@gatewayConnectionStatusSemantic": {
+    "description": "Live-region semantic wrapper label announcing changes to the gateway connection status banner.",
     "placeholders": {
       "message": {
         "type": "String"
@@ -272,6 +472,7 @@
   },
   "switchedDesignSystemAnnouncement": "Switched design system to {system} (active shell: {activeShell})",
   "@switchedDesignSystemAnnouncement": {
+    "description": "Screen-reader announcement spoken when switching between Material, Cupertino, and Fluent shells.",
     "placeholders": {
       "system": {
         "type": "String"
@@ -283,6 +484,7 @@
   },
   "themeModeChangedAnnouncement": "Theme mode changed to {mode}",
   "@themeModeChangedAnnouncement": {
+    "description": "Screen-reader announcement spoken when changing brightness mode between System, Light, and Dark.",
     "placeholders": {
       "mode": {
         "type": "String"
@@ -291,6 +493,7 @@
   },
   "appliedPresetThemeAnnouncement": "Applied preset theme {name}. Compliance: {wcagRating}",
   "@appliedPresetThemeAnnouncement": {
+    "description": "Screen-reader announcement spoken when selecting a WCAG-compliant color preset theme.",
     "placeholders": {
       "name": {
         "type": "String"
@@ -302,6 +505,7 @@
   },
   "screenLayoutUpdatedAnnouncement": "Screen layout preference updated to {pref}",
   "@screenLayoutUpdatedAnnouncement": {
+    "description": "Screen-reader announcement spoken when changing responsive screen layout preferences.",
     "placeholders": {
       "pref": {
         "type": "String"
@@ -309,9 +513,16 @@
     }
   },
   "closeSettingsSemantic": "Close settings",
+  "@closeSettingsSemantic": {
+    "description": "Accessibility label for the close button inside the Settings view header."
+  },
   "settingsSubtitle": "Customize design systems, accessibility preset themes, dark mode, and responsive layout behavior.",
+  "@settingsSubtitle": {
+    "description": "Introductory subtitle in Settings describing shell, theme, dark mode, and layout options."
+  },
   "detectedPlatformBanner": "Detected Platform: {platform} | Active Shell: {activeShell}",
   "@detectedPlatformBanner": {
+    "description": "Informational banner in Settings showing the detected host OS and active adaptive shell.",
     "placeholders": {
       "platform": {
         "type": "String"
@@ -322,21 +533,64 @@
     }
   },
   "themeBrightnessModeTitle": "Theme Brightness Mode",
+  "@themeBrightnessModeTitle": {
+    "description": "Section heading in Settings for selecting System, Light, or Dark brightness mode."
+  },
   "themeModeSystem": "System (Auto)",
+  "@themeModeSystem": {
+    "description": "Option label for following the host operating system light or dark brightness setting."
+  },
   "themeModeLight": "Light Mode",
+  "@themeModeLight": {
+    "description": "Option label for forcing Light Mode brightness across the application."
+  },
   "themeModeDark": "Dark Mode",
+  "@themeModeDark": {
+    "description": "Option label for forcing Dark Mode brightness across the application."
+  },
   "accessibleColorPresetsTitle": "Accessible Color Presets (WCAG AAA)",
+  "@accessibleColorPresetsTitle": {
+    "description": "Section heading in Settings for WCAG AAA high-contrast color theme presets."
+  },
   "screenLayoutModeTitle": "Screen Layout Mode",
+  "@screenLayoutModeTitle": {
+    "description": "Section heading in Settings for choosing automatic, desktop, or compact navigation layout."
+  },
   "layoutPrefAutoTitle": "Auto Responsive (Adaptive Breakpoint 800 dp)",
+  "@layoutPrefAutoTitle": {
+    "description": "Option title for automatic responsive layout switching at the 800 dp width breakpoint."
+  },
   "layoutPrefAutoSubtitle": "Switches between navigation rail and compact navigation automatically",
+  "@layoutPrefAutoSubtitle": {
+    "description": "Option subtitle explaining automatic switching between side rail and bottom navigation bar."
+  },
   "layoutPrefDesktopTitle": "Dedicated Fullscreen Desktop / Tablet Mode",
+  "@layoutPrefDesktopTitle": {
+    "description": "Option title for forcing the spacious desktop and tablet navigation rail layout."
+  },
   "layoutPrefDesktopSubtitle": "Spacious side navigation rail and split data views",
+  "@layoutPrefDesktopSubtitle": {
+    "description": "Option subtitle describing the side navigation rail and split desktop views."
+  },
   "layoutPrefCompactTitle": "Compact Small Screen (Window / Phone) Mode",
+  "@layoutPrefCompactTitle": {
+    "description": "Option title for forcing the compact single-column phone and small-window layout."
+  },
   "layoutPrefCompactSubtitle": "Thumb-friendly bottom navigation bar and single column cards",
+  "@layoutPrefCompactSubtitle": {
+    "description": "Option subtitle describing thumb-friendly bottom navigation and single-column cards."
+  },
   "designSystemShellTitle": "Design System Shell",
+  "@designSystemShellTitle": {
+    "description": "Section heading in Settings for choosing the adaptive UI design system shell."
+  },
   "designSystemAutoTitle": "System Default (Auto)",
+  "@designSystemAutoTitle": {
+    "description": "Option title for automatically matching the UI shell to the host operating system."
+  },
   "designSystemAutoSubtitle": "Matches host OS ({osName} -> {resolvedName})",
   "@designSystemAutoSubtitle": {
+    "description": "Option subtitle showing which host OS was detected and which shell it resolves to.",
     "placeholders": {
       "osName": {
         "type": "String"
@@ -347,15 +601,40 @@
     }
   },
   "designSystemMaterialTitle": "Material 3 (Android / Linux / BSD)",
+  "@designSystemMaterialTitle": {
+    "description": "Option title for selecting the Google Material 3 design system shell."
+  },
   "designSystemMaterialSubtitle": "Google Material Design 3 design system with adaptive components",
+  "@designSystemMaterialSubtitle": {
+    "description": "Option subtitle describing Material Design 3 adaptive components."
+  },
   "designSystemCupertinoTitle": "Cupertino (macOS / iOS)",
+  "@designSystemCupertinoTitle": {
+    "description": "Option title for selecting the Apple Cupertino design system shell."
+  },
   "designSystemCupertinoSubtitle": "Apple human interface guidelines styling and navigation",
+  "@designSystemCupertinoSubtitle": {
+    "description": "Option subtitle describing Apple Human Interface Guidelines styling and navigation."
+  },
   "designSystemFluentTitle": "Fluent UI (Windows)",
+  "@designSystemFluentTitle": {
+    "description": "Option title for selecting the Microsoft Windows 11 Fluent UI shell."
+  },
   "designSystemFluentSubtitle": "Microsoft Windows 11 Fluent Design System styling and mica effects",
+  "@designSystemFluentSubtitle": {
+    "description": "Option subtitle describing Fluent Design System styling and mica surfaces."
+  },
   "selectedState": "Selected",
+  "@selectedState": {
+    "description": "Semantic selection state token appended when a settings option is currently active."
+  },
   "notSelectedState": "Not selected",
+  "@notSelectedState": {
+    "description": "Semantic selection state token appended when a settings option is not active."
+  },
   "themeModeOptionSemantic": "{label} theme mode. {selectionState}",
   "@themeModeOptionSemantic": {
+    "description": "Combined accessibility label announcing a brightness mode option and whether it is selected.",
     "placeholders": {
       "label": {
         "type": "String"
@@ -367,6 +646,7 @@
   },
   "presetOptionSemantic": "{name}. {description}. Compliance: {wcagRating}. {selectionState}",
   "@presetOptionSemantic": {
+    "description": "Combined accessibility label announcing a color preset name, description, WCAG rating, and selection state.",
     "placeholders": {
       "name": {
         "type": "String"
@@ -384,6 +664,7 @@
   },
   "optionWithSubtitleSemantic": "{title}. {subtitle}. {selectionState}",
   "@optionWithSubtitleSemantic": {
+    "description": "Combined accessibility label announcing a settings radio card title, subtitle, and selection state.",
     "placeholders": {
       "title": {
         "type": "String"
@@ -397,8 +678,12 @@
     }
   },
   "defaultTenantName": "Default Tenant",
+  "@defaultTenantName": {
+    "description": "Fallback display name used in quota cards when the gateway reports an unnamed default tenant."
+  },
   "monthlyQuotaSemanticsPart": ", monthly quota {used} used out of {total}",
   "@monthlyQuotaSemanticsPart": {
+    "description": "Optional clause appended to quota semantics when a monthly transfer limit is present.",
     "placeholders": {
       "used": {
         "type": "String"
@@ -410,6 +695,7 @@
   },
   "pendingUploadsSemanticsPart": ", {count} pending spool uploads",
   "@pendingUploadsSemanticsPart": {
+    "description": "Optional clause appended to quota semantics announcing pending background spool uploads.",
     "placeholders": {
       "count": {
         "type": "String"
@@ -418,6 +704,7 @@
   },
   "tenantQuotaFullSemantics": "Tenant storage quota for {tenantName}: {used} used out of {total} ({percent} percent){monthlyPart}{pendingPart}",
   "@tenantQuotaFullSemantics": {
+    "description": "Comprehensive screen-reader summary of tenant storage usage, percentage, monthly quota, and spool queue.",
     "placeholders": {
       "tenantName": {
         "type": "String"
@@ -441,6 +728,7 @@
   },
   "tenantStorageQuotaTitle": "Tenant Storage Quota ({tenantName})",
   "@tenantStorageQuotaTitle": {
+    "description": "Card header title displaying storage quota telemetry for the active tenant.",
     "placeholders": {
       "tenantName": {
         "type": "String"
@@ -448,8 +736,12 @@
     }
   },
   "storageQuotaProgressBarSemantic": "Storage quota usage progress bar",
+  "@storageQuotaProgressBarSemantic": {
+    "description": "Accessibility label for the linear progress bar visualizing tenant storage quota consumption."
+  },
   "monthlyQuotaLabel": "Monthly: {used} / {total}",
   "@monthlyQuotaLabel": {
+    "description": "Compact text label displaying used versus total monthly bandwidth/storage quota.",
     "placeholders": {
       "used": {
         "type": "String"
@@ -461,6 +753,7 @@
   },
   "pendingSpoolUploadsLabel": "Pending Spool Uploads: {count}",
   "@pendingSpoolUploadsLabel": {
+    "description": "Telemetry label showing how many spooled objects are awaiting background Autonomi commit.",
     "placeholders": {
       "count": {
         "type": "String"
@@ -468,17 +761,48 @@
     }
   },
   "returningToBucketExplorerAnnouncement": "Returning to bucket explorer",
+  "@returningToBucketExplorerAnnouncement": {
+    "description": "Screen-reader announcement spoken when navigating back from Durability Inspector to Storage Explorer."
+  },
   "backToBucketExplorerSemantic": "Back to bucket explorer view",
+  "@backToBucketExplorerSemantic": {
+    "description": "Accessibility label for the back button returning from Durability Inspector to Storage Explorer."
+  },
   "backToBucketExplorerTooltip": "Back to bucket explorer",
+  "@backToBucketExplorerTooltip": {
+    "description": "Tooltip on the Durability Inspector back arrow button."
+  },
   "durabilityInspectorTitle": "Durability Inspector",
+  "@durabilityInspectorTitle": {
+    "description": "Top bar title for the Autonomi Durability Inspector view when no object key is specified."
+  },
   "noObjectSelectedCardSemantic": "No object selected for durability inspection card",
+  "@noObjectSelectedCardSemantic": {
+    "description": "Accessibility label for the empty-state card in Durability Inspector when no object is selected."
+  },
   "noObjectSelectedTitle": "No Object Selected",
+  "@noObjectSelectedTitle": {
+    "description": "Empty-state heading shown in Durability Inspector before an object is chosen."
+  },
   "noObjectSelectedDescription": "Select an encrypted object from the Storage Explorer to inspect its live Autonomi decentralized coordinates, datamap address, and chunk offsets.",
+  "@noObjectSelectedDescription": {
+    "description": "Empty-state instructions explaining how to inspect an object's Autonomi datamap and chunk coordinates."
+  },
   "returnToStorageExplorerButton": "Return to Storage Explorer",
+  "@returnToStorageExplorerButton": {
+    "description": "Action button caption on the Durability Inspector empty state returning to Storage Explorer."
+  },
   "datamapPendingSpooled": "Pending (Spooled in Local Gateway)",
+  "@datamapPendingSpooled": {
+    "description": "Coordinate placeholder shown when an object is still spooled locally awaiting Autonomi datamap assignment."
+  },
   "datamapPendingIngestion": "Pending chunk ingestion",
+  "@datamapPendingIngestion": {
+    "description": "Batch offset placeholder shown while spooled chunks are still awaiting network ingestion."
+  },
   "durabilityInspectorObjectTitle": "Durability Inspector: {key}",
   "@durabilityInspectorObjectTitle": {
+    "description": "Header title in Durability Inspector showing the S3 key of the inspected object.",
     "placeholders": {
       "key": {
         "type": "String"
@@ -487,6 +811,7 @@
   },
   "durabilityCoordinatesCardSemantic": "Autonomi decentralized coordinates and durability verification card for object {key}",
   "@durabilityCoordinatesCardSemantic": {
+    "description": "Accessibility label for the card listing Autonomi datamap and spool coordinates for an object.",
     "placeholders": {
       "key": {
         "type": "String"
@@ -494,11 +819,24 @@
     }
   },
   "autonomiCoordinatesHeader": "Autonomi Decentralized Coordinates",
+  "@autonomiCoordinatesHeader": {
+    "description": "Section header inside Durability Inspector introducing Autonomi decentralized storage coordinates."
+  },
   "datamapRootHashLabel": "DataMap Root Hash (x-amz-meta-datamap):",
+  "@datamapRootHashLabel": {
+    "description": "Field label for the x-amz-meta-datamap root hash coordinate in Durability Inspector."
+  },
   "spoolBatchOffsetLabel": "Spool Batch Offset (x-amz-meta-batch-offset):",
+  "@spoolBatchOffsetLabel": {
+    "description": "Field label for the x-amz-meta-batch-offset coordinate in Durability Inspector."
+  },
   "constituentFileLengthLabel": "Constituent File Length (x-amz-meta-file-length):",
+  "@constituentFileLengthLabel": {
+    "description": "Field label for the x-amz-meta-file-length byte count in Durability Inspector."
+  },
   "bytesCountValue": "{count} bytes",
   "@bytesCountValue": {
+    "description": "Formatted byte count value with unit suffix shown in Durability Inspector.",
     "placeholders": {
       "count": {
         "type": "String"
@@ -506,12 +844,28 @@
     }
   },
   "swarmVerifiedSemantic": "Verification status: Object chunks dispersed across Autonomi P2P Swarm with 25 nodes verified.",
+  "@swarmVerifiedSemantic": {
+    "description": "Accessibility status summary announcing that object chunks are verified across Autonomi P2P Swarm nodes."
+  },
   "swarmVerifiedBanner": "Object chunks dispersed across Autonomi P2P Swarm (25 nodes verified).",
+  "@swarmVerifiedBanner": {
+    "description": "Visual verification banner confirming object chunk dispersion across the Autonomi P2P Swarm."
+  },
   "swarmPendingSemantic": "Verification status: Object spooled in local gateway cache awaiting Autonomi P2P Swarm commit.",
+  "@swarmPendingSemantic": {
+    "description": "Accessibility status summary announcing that the object is spooled locally awaiting P2P Swarm commit."
+  },
   "swarmPendingBanner": "Object spooled in local gateway cache — awaiting Autonomi P2P Swarm commit.",
+  "@swarmPendingBanner": {
+    "description": "Visual status banner indicating the object is spooled in local gateway cache awaiting Autonomi commit."
+  },
   "randomPayloadPlaceholder": "[4096 bytes pseudo-random CSPRNG binary stream]",
+  "@randomPayloadPlaceholder": {
+    "description": "Read-only text field placeholder shown after generating a 4096-byte CSPRNG binary stream in Payload Studio."
+  },
   "generatedRandomPayloadAnnouncement": "Generated 4096 bytes pseudo-random CSPRNG binary stream. Shannon entropy is {entropy} bits per byte. Payload is compliant with S3nomi policy.",
   "@generatedRandomPayloadAnnouncement": {
+    "description": "Screen-reader announcement spoken after generating CSPRNG bytes and computing compliant Shannon entropy.",
     "placeholders": {
       "entropy": {
         "type": "String"
@@ -520,6 +874,7 @@
   },
   "failedGenerateRandomBytesError": "Failed to generate random bytes: {error}",
   "@failedGenerateRandomBytesError": {
+    "description": "Error snackbar shown if Rust CSPRNG random payload generation fails.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -528,6 +883,7 @@
   },
   "fileNotFoundError": "File not found: {filePath}",
   "@fileNotFoundError": {
+    "description": "Error snackbar shown in Payload Studio when a typed local file path does not exist on disk.",
     "placeholders": {
       "filePath": {
         "type": "String"
@@ -536,6 +892,7 @@
   },
   "zeroCopyFileLoadedPlaceholder": "[Zero-Copy File loaded: {len} bytes from {fileName}]",
   "@zeroCopyFileLoadedPlaceholder": {
+    "description": "Read-only text field placeholder shown when an external file is loaded into Payload Studio via zero-copy handle.",
     "placeholders": {
       "len": {
         "type": "int"
@@ -547,6 +904,7 @@
   },
   "loadedFileAnnouncement": "Loaded file {fileName} with {len} bytes. BLAKE3: {hashPrefix}",
   "@loadedFileAnnouncement": {
+    "description": "Screen-reader announcement spoken when a local file is loaded into Payload Studio with its BLAKE3 digest prefix.",
     "placeholders": {
       "fileName": {
         "type": "String"
@@ -561,6 +919,7 @@
   },
   "loadedFileSnackbar": "Loaded {fileName} ({len} bytes) via Zero-Copy Handle",
   "@loadedFileSnackbar": {
+    "description": "Confirmation snackbar displayed after loading a local file into Payload Studio.",
     "placeholders": {
       "fileName": {
         "type": "String"
@@ -572,6 +931,7 @@
   },
   "errorReadingFile": "Error reading file: {error}",
   "@errorReadingFile": {
+    "description": "Error snackbar shown when reading or ingesting a local file into Payload Studio fails.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -580,6 +940,7 @@
   },
   "payloadEncryptedAnnouncement": "Payload encrypted with ChaCha20-Poly1305 using fresh CSPRNG nonce. Shannon entropy updated to {entropy} bits per byte. Zero-knowledge requirements satisfied.",
   "@payloadEncryptedAnnouncement": {
+    "description": "Screen-reader announcement spoken after sealing a Payload Studio buffer with ChaCha20-Poly1305.",
     "placeholders": {
       "entropy": {
         "type": "String"
@@ -588,6 +949,7 @@
   },
   "encryptionErrorSnackbar": "Encryption error: {error}",
   "@encryptionErrorSnackbar": {
+    "description": "Error snackbar shown when client-side ChaCha20-Poly1305 payload encryption fails.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -596,6 +958,7 @@
   },
   "createdOpaqueChunkInfo": "Created 256B opaque chunk (BLAKE3: {prefix}...)",
   "@createdOpaqueChunkInfo": {
+    "description": "Status summary showing the BLAKE3 hash prefix of a sliced 256-byte opaque Rust memory chunk.",
     "placeholders": {
       "prefix": {
         "type": "String"
@@ -604,6 +967,7 @@
   },
   "chunkSlicingError": "Chunk slicing error: {error}",
   "@chunkSlicingError": {
+    "description": "Error snackbar shown if slicing a 256-byte preview chunk in Rust fails.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -611,8 +975,12 @@
     }
   },
   "cannotUploadLowEntropySnackbar": "Cannot upload: S3nomi policy mandates Shannon entropy >= 7.9!",
+  "@cannotUploadLowEntropySnackbar": {
+    "description": "Policy error snackbar shown when attempting to upload unencrypted data with Shannon entropy below 7.9."
+  },
   "invalidObjectKeySnackbar": "Invalid object key: {error}",
   "@invalidObjectKeySnackbar": {
+    "description": "Validation error snackbar shown in Payload Studio when the target S3 object key is invalid.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -621,6 +989,7 @@
   },
   "uploadPreparationFailedSnackbar": "Upload preparation failed: {error}",
   "@uploadPreparationFailedSnackbar": {
+    "description": "Error snackbar shown when Payload Studio fails while preparing or transmitting an object upload.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -629,6 +998,7 @@
   },
   "uploadObjectToBucketTitle": "Upload Object to {bucket}",
   "@uploadObjectToBucketTitle": {
+    "description": "Dialog header title in Cryptographic Payload Studio naming the destination S3 bucket.",
     "placeholders": {
       "bucket": {
         "type": "String"
@@ -636,23 +1006,76 @@
     }
   },
   "closeUploadDialogSemantic": "Close upload dialog",
+  "@closeUploadDialogSemantic": {
+    "description": "Accessibility label for the close icon button in the Payload Studio upload dialog."
+  },
   "closeDialogTooltip": "Close dialog",
+  "@closeDialogTooltip": {
+    "description": "Tooltip shown on hover for dialog close icon buttons."
+  },
   "objectKeyNameSemantic": "S3 object key name input",
+  "@objectKeyNameSemantic": {
+    "description": "Accessibility label for the S3 object key name input inside Payload Studio."
+  },
   "objectKeyNameLabel": "S3 Object Key Name",
+  "@objectKeyNameLabel": {
+    "description": "Visual input label for the destination S3 object key in Payload Studio."
+  },
   "objectKeyMetadataWarningHelper": "Object keys/paths (filenames) and bucket names are visible in cleartext to the S3 gateway — avoid sensitive PII/PHI in filenames.",
+  "@objectKeyMetadataWarningHelper": {
+    "description": "Helper warning on the object key input reminding users that S3 keys are cleartext and must not contain PII/PHI."
+  },
+  "payloadStudioSamplePlaintext": "This is plaintext company data that must never be sent in the clear.",
+  "@payloadStudioSamplePlaintext": {
+    "description": "Initial sample plaintext seeded in Cryptographic Payload Studio to demonstrate low-entropy policy blocking."
+  },
   "payloadDataSemantic": "Payload data and text input",
+  "@payloadDataSemantic": {
+    "description": "Accessibility label for the Payload Studio plaintext or sample payload editor field."
+  },
   "payloadDataLabel": "Payload Data / Text",
+  "@payloadDataLabel": {
+    "description": "Visual field label for the Payload Studio text input area."
+  },
   "clearExternalPayloadTooltip": "Clear loaded payload and edit text",
+  "@clearExternalPayloadTooltip": {
+    "description": "Tooltip on the clear button that unloads an external file or random buffer in Payload Studio."
+  },
   "loadLocalFileSemantic": "Load local file from disk path",
+  "@loadLocalFileSemantic": {
+    "description": "Accessibility label for the optional local file path text input in Payload Studio."
+  },
   "loadLocalFileActionSemantic": "Load file from typed local path",
+  "@loadLocalFileActionSemantic": {
+    "description": "Accessibility label for the button that loads the file at the typed local disk path."
+  },
   "localFilePathLabel": "Local File Path (optional)",
+  "@localFilePathLabel": {
+    "description": "Visual label for the optional local file path text field in Payload Studio."
+  },
   "localFilePathHint": "/path/to/local/file.bin",
+  "@localFilePathHint": {
+    "description": "Example POSIX file path hint shown inside the Payload Studio local file input."
+  },
   "loadFileButton": "Load File",
+  "@loadFileButton": {
+    "description": "Button caption in Payload Studio that loads a payload from the typed local file path."
+  },
   "browseFileButton": "Browse File...",
+  "@browseFileButton": {
+    "description": "Button caption in Payload Studio that opens the native or web file picker."
+  },
   "browseLocalFileSemantic": "Browse device files to load into Payload Studio",
+  "@browseLocalFileSemantic": {
+    "description": "Accessibility label for the Browse File button in Cryptographic Payload Studio."
+  },
   "browseLocalFileDialogTitle": "Select File for Payload Studio (max 64 MB)",
+  "@browseLocalFileDialogTitle": {
+    "description": "Native OS file picker window title enforcing the 64 MB Payload Studio buffer cap."
+  },
   "payloadStudioFileTooLargeError": "File \"{fileName}\" ({sizeMb} MB) exceeds the {maxMb} MB Payload Studio in-memory limit. Use Upload File(s) in Storage Explorer for streaming uploads up to 80 GB.",
   "@payloadStudioFileTooLargeError": {
+    "description": "Error message shown when a selected file exceeds the 64 MB in-memory Payload Studio limit.",
     "placeholders": {
       "fileName": {
         "type": "String"
@@ -666,9 +1089,16 @@
     }
   },
   "entropyCompliantSemanticSuffix": "Payload is compliant with S3nomi zero-knowledge policy",
+  "@entropyCompliantSemanticSuffix": {
+    "description": "Semantic clause stating the payload satisfies the S3nomi zero-knowledge Shannon entropy threshold."
+  },
   "entropyWarningSemanticSuffix": "Warning: Entropy is below 7.9. S3nomi will reject this payload with HTTP 403 AccessDenied",
+  "@entropyWarningSemanticSuffix": {
+    "description": "Semantic warning clause stating entropy is below 7.9 and will be rejected with HTTP 403 AccessDenied."
+  },
   "entropyInspectionSemantic": "Shannon entropy inspection: {entropy} out of 8.0 bits per byte. {statusSuffix}",
   "@entropyInspectionSemantic": {
+    "description": "Live-region accessibility summary reporting exact Shannon entropy bits per byte and policy compliance.",
     "placeholders": {
       "entropy": {
         "type": "String"
@@ -679,8 +1109,12 @@
     }
   },
   "shannonEntropyInspectionLabel": "Shannon Entropy Inspection:",
+  "@shannonEntropyInspectionLabel": {
+    "description": "Card heading for the live Shannon entropy gauge inside Cryptographic Payload Studio."
+  },
   "entropyBitsPerByteValue": "{entropy} / 8.0000 bits/byte",
   "@entropyBitsPerByteValue": {
+    "description": "Numeric readout displaying measured Shannon entropy out of 8.0000 bits per byte.",
     "placeholders": {
       "entropy": {
         "type": "String"
@@ -688,16 +1122,44 @@
     }
   },
   "entropyProgressMeterSemantic": "Shannon entropy progress meter",
+  "@entropyProgressMeterSemantic": {
+    "description": "Accessibility label for the linear progress meter visualizing Shannon entropy."
+  },
   "entropyBelowThresholdWarning": "Entropy is below 7.9! S3nomi will reject this payload with HTTP 403 AccessDenied.",
+  "@entropyBelowThresholdWarning": {
+    "description": "Inline warning message explaining that S3nomi rejects payloads with Shannon entropy below 7.9."
+  },
   "entropyCompliantSuccess": "Compliant! Shannon entropy >= 7.9 bits/byte. Zero-knowledge requirements satisfied.",
+  "@entropyCompliantSuccess": {
+    "description": "Inline success message confirming that payload Shannon entropy is at least 7.9 bits per byte."
+  },
   "encryptInRustSemantic": "Encrypt payload in Rust using ChaCha20-Poly1305",
+  "@encryptInRustSemantic": {
+    "description": "Accessibility label for the button that encrypts the studio buffer in Rust with ChaCha20-Poly1305."
+  },
   "encryptInRustButton": "Encrypt in Rust (ChaCha20-Poly1305)",
+  "@encryptInRustButton": {
+    "description": "Button caption for executing in-place ChaCha20-Poly1305 AEAD encryption in Rust."
+  },
   "generateRandomBinarySemantic": "Generate 4096 bytes pseudo-random CSPRNG binary stream",
+  "@generateRandomBinarySemantic": {
+    "description": "Accessibility label for generating a 4096-byte CSPRNG random binary payload."
+  },
   "generateRandomBinaryButton": "Generate 4KB Binary",
+  "@generateRandomBinaryButton": {
+    "description": "Button caption for generating a 4 KB CSPRNG binary test payload."
+  },
   "sliceOpaqueChunkSemantic": "Slice 256-byte opaque chunk in Rust linear memory",
+  "@sliceOpaqueChunkSemantic": {
+    "description": "Accessibility label for slicing a 256-byte opaque preview chunk inside Rust linear memory."
+  },
   "sliceOpaqueChunkButton": "Slice Opaque Chunk",
+  "@sliceOpaqueChunkButton": {
+    "description": "Button caption for slicing and hashing a 256-byte opaque chunk in Rust."
+  },
   "payloadBlake3HashSemantic": "Payload BLAKE3 hash: {hash}",
   "@payloadBlake3HashSemantic": {
+    "description": "Accessibility label announcing the full BLAKE3 cryptographic digest of the current studio payload.",
     "placeholders": {
       "hash": {
         "type": "String"
@@ -706,6 +1168,7 @@
   },
   "blake3HashLabel": "BLAKE3 Hash: {hash}",
   "@blake3HashLabel": {
+    "description": "Monospace label displaying the BLAKE3 digest of the active Payload Studio buffer.",
     "placeholders": {
       "hash": {
         "type": "String"
@@ -713,12 +1176,28 @@
     }
   },
   "cancelUploadSemantic": "Cancel upload",
+  "@cancelUploadSemantic": {
+    "description": "Accessibility label for the Cancel button in the Payload Studio upload dialog."
+  },
   "cancelButton": "Cancel",
+  "@cancelButton": {
+    "description": "Standard Cancel button label used across confirmation and input dialogs."
+  },
   "commitUploadSemantic": "Commit upload to S3nomi gateway",
+  "@commitUploadSemantic": {
+    "description": "Accessibility label for the enabled Commit Upload button when entropy policy is satisfied."
+  },
   "cannotUploadEntropyBelowThresholdSemantic": "Cannot upload: Shannon entropy below 7.9",
+  "@cannotUploadEntropyBelowThresholdSemantic": {
+    "description": "Accessibility label explaining why the Commit Upload button is disabled when entropy is below 7.9."
+  },
   "commitUploadButton": "Commit Upload to S3nomi",
+  "@commitUploadButton": {
+    "description": "Primary submit button caption in Payload Studio that commits the encrypted object to S3nomi."
+  },
   "failedToLoadVaultFilesError": "Failed to load vault files: {error}",
   "@failedToLoadVaultFilesError": {
+    "description": "Error message shown in Code Vault when listing encrypted source files from the bucket fails.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -727,6 +1206,7 @@
   },
   "drmRenderingError": "DRM Rendering Error: {error}",
   "@drmRenderingError": {
+    "description": "Error message shown inside a Code Vault viewport pane when DRM pixel rendering fails.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -735,6 +1215,7 @@
   },
   "switchedToVaultedFileAnnouncement": "Switched to vaulted file {path}",
   "@switchedToVaultedFileAnnouncement": {
+    "description": "Screen-reader announcement spoken when selecting a different vaulted file in Code Vault.",
     "placeholders": {
       "path": {
         "type": "String"
@@ -742,10 +1223,20 @@
     }
   },
   "backButton": "Back",
+  "@backButton": {
+    "description": "Navigation button label for returning from the DRM Code Vault view."
+  },
   "retryRenderButton": "Retry Render",
+  "@retryRenderButton": {
+    "description": "Button caption in Code Vault for retrying decryption and DRM canvas rendering after an error."
+  },
   "sourceVaultLabel": "Source Vault:",
+  "@sourceVaultLabel": {
+    "description": "Toolbar label preceding the vaulted file selector dropdown in Code Vault."
+  },
   "drmLinePosition": "Line {currentLine} of {totalLines}",
   "@drmLinePosition": {
+    "description": "Status readout showing the current top visible line number out of total lines in Code Vault.",
     "placeholders": {
       "currentLine": {
         "type": "int"
@@ -756,14 +1247,36 @@
     }
   },
   "upToParentFolderTooltip": "Up to parent folder",
+  "@upToParentFolderTooltip": {
+    "description": "Tooltip on the Storage Explorer breadcrumb button that navigates up to the parent folder prefix."
+  },
   "navigateToParentFolderSemantic": "Navigate to parent folder",
+  "@navigateToParentFolderSemantic": {
+    "description": "Accessibility label for the button that navigates up one folder level in Storage Explorer."
+  },
   "newFolderButton": "New Folder",
+  "@newFolderButton": {
+    "description": "Toolbar action button label for creating a new S3 folder prefix."
+  },
   "createNewFolderSemantic": "Create new folder inside current prefix",
+  "@createNewFolderSemantic": {
+    "description": "Accessibility label for the New Folder button inside Storage Explorer."
+  },
   "rootCrumbLabel": "root",
+  "@rootCrumbLabel": {
+    "description": "Breadcrumb root segment label representing the top-level prefix of an S3 bucket."
+  },
   "deleteButton": "Delete",
+  "@deleteButton": {
+    "description": "Destructive confirmation button label used in file and folder deletion dialogs."
+  },
   "deleteFolderTitle": "Delete Folder",
+  "@deleteFolderTitle": {
+    "description": "Confirmation dialog title shown before recursively deleting an S3 folder prefix."
+  },
   "deleteFolderConfirmMessage": "Are you sure you want to delete folder \"{folder}\" and all its contents? This action cannot be undone.",
   "@deleteFolderConfirmMessage": {
+    "description": "Warning body in the Delete Folder dialog explaining recursive, irreversible deletion.",
     "placeholders": {
       "folder": {
         "type": "String"
@@ -771,8 +1284,12 @@
     }
   },
   "deleteFileTitle": "Delete File",
+  "@deleteFileTitle": {
+    "description": "Confirmation dialog title shown before permanently deleting a single S3 object."
+  },
   "deleteFileConfirmMessage": "Are you sure you want to delete file \"{fileKey}\"? This action cannot be undone.",
   "@deleteFileConfirmMessage": {
+    "description": "Warning body in the Delete File dialog naming the object key to be permanently deleted.",
     "placeholders": {
       "fileKey": {
         "type": "String"
@@ -781,6 +1298,7 @@
   },
   "invalidFolderNameSnackbar": "Invalid folder name: {error}",
   "@invalidFolderNameSnackbar": {
+    "description": "Validation error snackbar shown when a proposed new S3 folder name is invalid.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -788,13 +1306,32 @@
     }
   },
   "createNewS3FolderTitle": "Create New S3 Folder",
+  "@createNewS3FolderTitle": {
+    "description": "Modal dialog title for creating a new S3 path-style folder marker."
+  },
   "folderNamePlaceholder": "Folder Name (e.g. documents)",
+  "@folderNamePlaceholder": {
+    "description": "Placeholder text shown in Cupertino new-folder text inputs."
+  },
   "folderNameInputSemantic": "Folder name input",
+  "@folderNameInputSemantic": {
+    "description": "Accessibility label for the new S3 folder name text input field."
+  },
   "folderNameLabel": "Folder Name",
+  "@folderNameLabel": {
+    "description": "Visual field label for the new S3 folder name input in Material and Fluent dialogs."
+  },
   "folderNameHint": "e.g. documents or archives",
+  "@folderNameHint": {
+    "description": "Example folder name hint shown inside the Create New S3 Folder dialog."
+  },
   "createFolderButton": "Create Folder",
+  "@createFolderButton": {
+    "description": "Primary action button label confirming creation of a new S3 folder."
+  },
   "scanningFolderSemantic": "Scanning and preparing folder {folderName} for upload",
   "@scanningFolderSemantic": {
+    "description": "Accessibility label on a folder tile while its local directory tree is being scanned for upload.",
     "placeholders": {
       "folderName": {
         "type": "String"
@@ -802,9 +1339,16 @@
     }
   },
   "scanningDirectorySubtitle": "Scanning directory structure off UI thread...",
+  "@scanningDirectorySubtitle": {
+    "description": "Subtitle shown on a scanning folder card while indexing local files off the UI thread."
+  },
   "scanningBadge": "Scanning...",
+  "@scanningBadge": {
+    "description": "Compact badge label shown next to the spinner on a folder undergoing pre-upload scanning."
+  },
   "filesConfirmedProgress": "{completed} of {total} files confirmed ({percent}%)",
   "@filesConfirmedProgress": {
+    "description": "Progress status on an uploading folder tile showing confirmed files, total files, and percentage.",
     "placeholders": {
       "completed": {
         "type": "int"
@@ -819,6 +1363,7 @@
   },
   "syncingFolderSemantic": "Syncing folder {displayName} with Autonomi network. {statusText}. Tap to explore folder.",
   "@syncingFolderSemantic": {
+    "description": "Accessibility summary for an active folder upload tile, including status text and tap hint.",
     "placeholders": {
       "displayName": {
         "type": "String"
@@ -830,6 +1375,7 @@
   },
   "datamapLabel": "Datamap: {datamap}",
   "@datamapLabel": {
+    "description": "Monospace subtitle on an uploading folder tile showing the latest confirmed Autonomi datamap.",
     "placeholders": {
       "datamap": {
         "type": "String"
@@ -838,14 +1384,20 @@
   },
   "uploadingFileLabel": "Uploading: {fileName}",
   "@uploadingFileLabel": {
+    "description": "Subtitle on an uploading folder tile naming the file currently being transmitted.",
     "placeholders": {
       "fileName": {
         "type": "String"
       }
     }
   },
+  "preparingDownloadStatus": "Preparing download...",
+  "@preparingDownloadStatus": {
+    "description": "Status text shown on a folder download tile before file transfer progress begins."
+  },
   "filesDownloadedProgress": "{completed} of {total} files downloaded ({percent}%)",
   "@filesDownloadedProgress": {
+    "description": "Progress status on a downloading folder tile showing completed files, total files, and percentage.",
     "placeholders": {
       "completed": {
         "type": "int"
@@ -858,8 +1410,13 @@
       }
     }
   },
+  "defaultDownloadDestinationDisk": "disk",
+  "@defaultDownloadDestinationDisk": {
+    "description": "Fallback destination label announced by screen readers when downloading a folder without an explicit path."
+  },
   "downloadingFolderSemantic": "Downloading folder {displayName} to {destination}. {statusText}.",
   "@downloadingFolderSemantic": {
+    "description": "Accessibility summary for an active folder download tile, naming folder, destination, and progress.",
     "placeholders": {
       "displayName": {
         "type": "String"
@@ -874,14 +1431,20 @@
   },
   "downloadingFileLabel": "Downloading: {fileName}",
   "@downloadingFileLabel": {
+    "description": "Subtitle on a downloading folder tile naming the object currently being saved locally.",
     "placeholders": {
       "fileName": {
         "type": "String"
       }
     }
   },
+  "preparingDeletionStatus": "Preparing deletion...",
+  "@preparingDeletionStatus": {
+    "description": "Status text shown on a folder deletion tile while preparing remote prefix deletion."
+  },
   "itemsDeletedProgress": "{deleted} of {total} items deleted ({percent}%)",
   "@itemsDeletedProgress": {
+    "description": "Progress status on a deleting folder tile showing deleted items, total items, and percentage.",
     "placeholders": {
       "deleted": {
         "type": "int"
@@ -896,6 +1459,7 @@
   },
   "deletingFolderSemantic": "Deleting folder {displayName}. {statusText}.",
   "@deletingFolderSemantic": {
+    "description": "Accessibility summary for an active folder deletion tile naming the folder and deletion progress.",
     "placeholders": {
       "displayName": {
         "type": "String"
@@ -907,6 +1471,7 @@
   },
   "deletingFileLabel": "Deleting: {fileName}",
   "@deletingFileLabel": {
+    "description": "Subtitle on a deleting folder tile showing the current object key being removed.",
     "placeholders": {
       "fileName": {
         "type": "String"
@@ -915,6 +1480,7 @@
   },
   "autonomiConfirmedDatamapsSnackbar": "Autonomi confirmed: updated {count} datamap(s)",
   "@autonomiConfirmedDatamapsSnackbar": {
+    "description": "Snackbar notification shown when background gateway sync confirms new Autonomi datamaps.",
     "placeholders": {
       "count": {
         "type": "int"
@@ -923,6 +1489,7 @@
   },
   "updatedDatamapsAnnouncement": "Updated {count} datamaps from Autonomi network",
   "@updatedDatamapsAnnouncement": {
+    "description": "Screen-reader announcement spoken when background sync updates confirmed Autonomi datamaps.",
     "placeholders": {
       "count": {
         "type": "int"
@@ -931,6 +1498,7 @@
   },
   "gatewaySyncFailedMessage": "Gateway sync failed: {error}",
   "@gatewaySyncFailedMessage": {
+    "description": "Error banner and snackbar message displayed when synchronizing object listings with the gateway fails.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -939,6 +1507,7 @@
   },
   "navigatedIntoFolderAnnouncement": "Navigated into folder {folder}",
   "@navigatedIntoFolderAnnouncement": {
+    "description": "Screen-reader announcement spoken when entering a subfolder in Storage Explorer.",
     "placeholders": {
       "folder": {
         "type": "String"
@@ -946,8 +1515,12 @@
     }
   },
   "navigatedUpToRootAnnouncement": "Navigated up to root",
+  "@navigatedUpToRootAnnouncement": {
+    "description": "Screen-reader announcement spoken when navigating up to the bucket root prefix."
+  },
   "navigatedUpToPrefixAnnouncement": "Navigated up to {prefix}",
   "@navigatedUpToPrefixAnnouncement": {
+    "description": "Screen-reader announcement spoken when navigating up one level to a parent folder prefix.",
     "placeholders": {
       "prefix": {
         "type": "String"
@@ -955,8 +1528,12 @@
     }
   },
   "navigatedToBucketRootAnnouncement": "Navigated to bucket root",
+  "@navigatedToBucketRootAnnouncement": {
+    "description": "Screen-reader announcement spoken when clicking the root breadcrumb segment."
+  },
   "navigatedToPrefixAnnouncement": "Navigated to {prefix}",
   "@navigatedToPrefixAnnouncement": {
+    "description": "Screen-reader announcement spoken when jumping to a specific prefix via breadcrumbs.",
     "placeholders": {
       "prefix": {
         "type": "String"
@@ -965,6 +1542,7 @@
   },
   "drmSecurePreviewTitle": "DRM Secure Preview: {key}",
   "@drmSecurePreviewTitle": {
+    "description": "Dialog or sheet title shown above the DRM secure preview of an encrypted S3 object.",
     "placeholders": {
       "key": {
         "type": "String"
@@ -972,9 +1550,16 @@
     }
   },
   "folderAlreadyExistsSnackbar": "Folder already exists or is syncing.",
+  "@folderAlreadyExistsSnackbar": {
+    "description": "Snackbar notice shown when creating a folder that already exists or has an active sync."
+  },
   "folderSpooledStatus": "Folder spooled on disk (Autonomi committing in background)",
+  "@folderSpooledStatus": {
+    "description": "Status text on a folder upload tile indicating the folder marker was spooled locally for background commit."
+  },
   "datamapConfirmedStatus": "Datamap confirmed: {dataMap}",
   "@datamapConfirmedStatus": {
+    "description": "Status text on a folder upload tile displaying the confirmed Autonomi datamap address.",
     "placeholders": {
       "dataMap": {
         "type": "String"
@@ -983,6 +1568,7 @@
   },
   "folderSpooledAnnouncement": "Folder {path} spooled to gateway and committing to Autonomi in background",
   "@folderSpooledAnnouncement": {
+    "description": "Screen-reader announcement spoken when a newly created folder is spooled for background Autonomi commit.",
     "placeholders": {
       "path": {
         "type": "String"
@@ -991,6 +1577,7 @@
   },
   "folderCreatedWithDatamapAnnouncement": "Folder {path} created with confirmed datamap {dataMap}",
   "@folderCreatedWithDatamapAnnouncement": {
+    "description": "Screen-reader announcement spoken when a folder is created with an immediately confirmed datamap.",
     "placeholders": {
       "path": {
         "type": "String"
@@ -1002,6 +1589,7 @@
   },
   "failedToSyncFolderMessage": "Failed to sync folder: {error}",
   "@failedToSyncFolderMessage": {
+    "description": "Error snackbar message shown when creating or synchronizing a new S3 folder fails.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -1010,6 +1598,7 @@
   },
   "folderAndItemsDeletedAnnouncement": "Folder {folderPrefix} and {count} items deleted",
   "@folderAndItemsDeletedAnnouncement": {
+    "description": "Screen-reader announcement spoken after deleting a folder prefix and its constituent objects.",
     "placeholders": {
       "folderPrefix": {
         "type": "String"
@@ -1021,6 +1610,7 @@
   },
   "folderDeletedSnackbar": "Folder {folderPrefix} deleted ({count} items removed)",
   "@folderDeletedSnackbar": {
+    "description": "Snackbar notification confirming deletion of a folder prefix and reporting total removed items.",
     "placeholders": {
       "folderPrefix": {
         "type": "String"
@@ -1032,6 +1622,7 @@
   },
   "deleteFolderFailedMessage": "Delete folder failed: {error}",
   "@deleteFolderFailedMessage": {
+    "description": "Error snackbar and announcement message shown when deleting a folder prefix fails.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -1040,6 +1631,7 @@
   },
   "objectUploadedToBucketAnnouncement": "Object {key} uploaded to bucket {bucket}",
   "@objectUploadedToBucketAnnouncement": {
+    "description": "Screen-reader announcement spoken after uploading an encrypted object into a bucket.",
     "placeholders": {
       "key": {
         "type": "String"
@@ -1051,6 +1643,7 @@
   },
   "errorAddingObjectSnackbar": "Error adding object: {error}",
   "@errorAddingObjectSnackbar": {
+    "description": "Error snackbar shown if registering a newly uploaded object in local session state fails.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -1059,6 +1652,7 @@
   },
   "scanningAndIndexingFolderAnnouncement": "Scanning and indexing folder {baseDirName}",
   "@scanningAndIndexingFolderAnnouncement": {
+    "description": "Screen-reader announcement spoken when pre-scanning a local folder prior to recursive upload.",
     "placeholders": {
       "baseDirName": {
         "type": "String"
@@ -1066,9 +1660,16 @@
     }
   },
   "dismissUpper": "DISMISS",
+  "@dismissUpper": {
+    "description": "Uppercase action label on persistent warning or error snackbars allowing manual dismissal."
+  },
   "retryUpper": "RETRY",
+  "@retryUpper": {
+    "description": "Uppercase action label on sync error banners for retrying gateway synchronization."
+  },
   "uploadPickerTitle": "Upload to {target}",
   "@uploadPickerTitle": {
+    "description": "Bottom-sheet or dialog title prompting the user to choose an upload method for the target prefix.",
     "placeholders": {
       "target": {
         "type": "String"
@@ -1076,14 +1677,36 @@
     }
   },
   "uploadPickerMessage": "Select items to upload or launch Cryptographic Payload Studio",
+  "@uploadPickerMessage": {
+    "description": "Subtitle in the upload picker sheet describing file, folder, and Payload Studio options."
+  },
   "uploadFilesOptionTitle": "Upload File(s)",
+  "@uploadFilesOptionTitle": {
+    "description": "Option title in the upload picker for selecting one or more individual files."
+  },
   "uploadFilesOptionSubtitle": "Pick one or more files from your device to upload",
+  "@uploadFilesOptionSubtitle": {
+    "description": "Option subtitle explaining multi-file device selection for encrypted upload."
+  },
   "uploadFolderOptionTitle": "Upload Folder",
+  "@uploadFolderOptionTitle": {
+    "description": "Option title in the upload picker for recursively uploading an entire directory."
+  },
   "uploadFolderOptionSubtitle": "Pick an entire directory to upload recursively",
+  "@uploadFolderOptionSubtitle": {
+    "description": "Option subtitle explaining recursive directory tree upload."
+  },
   "payloadStudioOptionTitle": "Cryptographic Payload Studio",
+  "@payloadStudioOptionTitle": {
+    "description": "Option title in the upload picker that launches Cryptographic Payload Studio."
+  },
   "payloadStudioOptionSubtitle": "Live Shannon entropy gauge, ChaCha20 encryption & slicing",
+  "@payloadStudioOptionSubtitle": {
+    "description": "Option subtitle highlighting live Shannon entropy inspection, ChaCha20 encryption, and chunk slicing."
+  },
   "downloadedObjectSnackbar": "Downloaded {key} to {savedPath}",
   "@downloadedObjectSnackbar": {
+    "description": "Confirmation snackbar shown after downloading and decrypting a single S3 object to local storage.",
     "placeholders": {
       "key": {
         "type": "String"
@@ -1095,6 +1718,7 @@
   },
   "downloadedObjectAnnouncement": "Successfully downloaded {key} to platform downloads directory at {savedPath}",
   "@downloadedObjectAnnouncement": {
+    "description": "Screen-reader announcement spoken when a single object finishes downloading to local storage.",
     "placeholders": {
       "key": {
         "type": "String"
@@ -1106,6 +1730,7 @@
   },
   "downloadFailedSnackbar": "Download failed: {error}",
   "@downloadFailedSnackbar": {
+    "description": "Error snackbar shown when downloading a single encrypted S3 object fails.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -1114,6 +1739,7 @@
   },
   "downloadFailedForObjectAnnouncement": "Download failed for {key}: {error}",
   "@downloadFailedForObjectAnnouncement": {
+    "description": "Screen-reader announcement naming the object key and error when a single-object download fails.",
     "placeholders": {
       "key": {
         "type": "String"
@@ -1124,8 +1750,12 @@
     }
   },
   "overwriteExistingFilesTitle": "Overwrite existing files?",
+  "@overwriteExistingFilesTitle": {
+    "description": "Confirmation dialog title asking whether to overwrite conflicting local files during folder download."
+  },
   "overwriteExistingFilesMessage": "{count} file(s) already exist in {path} and will be replaced. Are you sure?",
   "@overwriteExistingFilesMessage": {
+    "description": "Warning message in the overwrite dialog reporting how many existing files in the target folder will be replaced.",
     "placeholders": {
       "count": {
         "type": "int"
@@ -1136,16 +1766,44 @@
     }
   },
   "overwriteButton": "Overwrite",
+  "@overwriteButton": {
+    "description": "Destructive action button caption confirming local file overwrite during folder download."
+  },
   "openFolderMenu": "Open Folder",
+  "@openFolderMenu": {
+    "description": "Context menu item label for opening and navigating into a subfolder."
+  },
   "downloadFolderMenu": "Download Folder",
+  "@downloadFolderMenu": {
+    "description": "Context menu item label for downloading an entire folder prefix to local storage."
+  },
   "deleteFolderMenu": "Delete Folder",
+  "@deleteFolderMenu": {
+    "description": "Context menu item label for recursively deleting a folder prefix."
+  },
   "downloadFileMenu": "Download File",
+  "@downloadFileMenu": {
+    "description": "Context menu item label for downloading and decrypting a single S3 object."
+  },
   "secureDrmPreviewMenu": "Secure DRM Preview",
+  "@secureDrmPreviewMenu": {
+    "description": "Context menu item label for opening an encrypted object in the Secure DRM Preview viewer."
+  },
   "inspectCoordinatesMenu": "Inspect Coordinates",
+  "@inspectCoordinatesMenu": {
+    "description": "Context menu item label for inspecting an object's Autonomi durability coordinates."
+  },
   "deleteObjectMenu": "Delete Object",
+  "@deleteObjectMenu": {
+    "description": "Context menu item label for deleting a single S3 object from the bucket."
+  },
   "storageObjectsRefreshedAnnouncement": "Storage objects refreshed",
+  "@storageObjectsRefreshedAnnouncement": {
+    "description": "Screen-reader announcement spoken when the user manually refreshes the storage object listing."
+  },
   "objectRemovedFromBucketAnnouncement": "Object {key} removed from bucket {bucket}",
   "@objectRemovedFromBucketAnnouncement": {
+    "description": "Screen-reader announcement spoken after removing a single object from the active bucket.",
     "placeholders": {
       "key": {
         "type": "String"
@@ -1156,8 +1814,12 @@
     }
   },
   "objectRemovedFromBucketSnackbar": "Object removed from bucket.",
+  "@objectRemovedFromBucketSnackbar": {
+    "description": "Confirmation snackbar shown after deleting a single object from the bucket."
+  },
   "failedToRemoveObjectAnnouncement": "Failed to remove object {key}",
   "@failedToRemoveObjectAnnouncement": {
+    "description": "Screen-reader announcement spoken when the gateway reports false while removing an object.",
     "placeholders": {
       "key": {
         "type": "String"
@@ -1166,6 +1828,7 @@
   },
   "failedToRemoveObjectKeySnackbar": "Failed to remove object \"{key}\".",
   "@failedToRemoveObjectKeySnackbar": {
+    "description": "Error snackbar naming the object key when object removal returns unsuccessful.",
     "placeholders": {
       "key": {
         "type": "String"
@@ -1174,6 +1837,7 @@
   },
   "failedToRemoveObjectError": "Failed to remove object: {error}",
   "@failedToRemoveObjectError": {
+    "description": "Error snackbar displaying the exception details when deleting a single object throws.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -1181,8 +1845,12 @@
     }
   },
   "folderOptionsTooltip": "Folder options",
+  "@folderOptionsTooltip": {
+    "description": "Tooltip on the trailing overflow menu button of a subfolder row."
+  },
   "folderTileSemantic": "Folder {displayName}. Tap to open folder. Right click for options.",
   "@folderTileSemantic": {
+    "description": "Accessibility summary for a subfolder row, explaining tap-to-open and context-menu actions.",
     "placeholders": {
       "displayName": {
         "type": "String"
@@ -1191,6 +1859,7 @@
   },
   "folderTileSubtitle": "Folder • S3 Path-style prefix ({folder})",
   "@folderTileSubtitle": {
+    "description": "Visual subtitle on a subfolder row showing its S3 path-style prefix.",
     "placeholders": {
       "folder": {
         "type": "String"
@@ -1199,6 +1868,7 @@
   },
   "optionsForFolderSemantic": "Options for folder {displayName}",
   "@optionsForFolderSemantic": {
+    "description": "Accessibility label for the per-folder context menu button naming the subfolder.",
     "placeholders": {
       "displayName": {
         "type": "String"
@@ -1206,8 +1876,12 @@
     }
   },
   "optionsTooltip": "Options",
+  "@optionsTooltip": {
+    "description": "Tooltip on the trailing overflow menu button of an encrypted object row."
+  },
   "objectTileSemantic": "Object {displayName}, key {key}, size {kbSize} kilobytes, zero-knowledge encrypted. Right click for options.",
   "@objectTileSemantic": {
+    "description": "Accessibility summary for an encrypted S3 object row, including display name, key, and size in KB.",
     "placeholders": {
       "displayName": {
         "type": "String"
@@ -1222,6 +1896,7 @@
   },
   "objectTileSubtitle": "{kbSize} KB • Autonomi Encrypted • {key}",
   "@objectTileSubtitle": {
+    "description": "Visual subtitle on an object row showing size in KB, Autonomi encryption status, and S3 key.",
     "placeholders": {
       "kbSize": {
         "type": "String"
@@ -1232,9 +1907,16 @@
     }
   },
   "spooledBadgeTooltip": "On Disk (Spooled) • Awaiting Autonomi commit",
+  "@spooledBadgeTooltip": {
+    "description": "Tooltip on the Spooled badge explaining that the object is on local gateway disk awaiting Autonomi commit."
+  },
   "spooledBadgeLabel": "On Disk (Spooled)",
+  "@spooledBadgeLabel": {
+    "description": "Short pill badge label shown on objects spooled locally awaiting Autonomi network commit."
+  },
   "confirmedOnAutonomiTooltip": "Confirmed on Autonomi: {dataMap}",
   "@confirmedOnAutonomiTooltip": {
+    "description": "Tooltip shown on confirmed objects displaying their Autonomi datamap address.",
     "placeholders": {
       "dataMap": {
         "type": "String"
@@ -1243,6 +1925,7 @@
   },
   "optionsForObjectSemantic": "Options for {displayName}",
   "@optionsForObjectSemantic": {
+    "description": "Accessibility label for the per-object overflow actions button naming the file.",
     "placeholders": {
       "displayName": {
         "type": "String"
@@ -1250,18 +1933,52 @@
     }
   },
   "fastModeActiveSemantic": "Fast Mode is active. Tap to switch to Sync Mode",
+  "@fastModeActiveSemantic": {
+    "description": "Accessibility label for the durability mode toggle when Fast Mode (spool-first) is currently active."
+  },
   "syncModeActiveSemantic": "Sync Mode is active. Tap to switch to Fast Mode",
+  "@syncModeActiveSemantic": {
+    "description": "Accessibility label for the durability mode toggle when Sync Mode (wait-for-commit) is currently active."
+  },
   "fastModeTooltip": "Fast Mode: Uploads spool to disk immediately (1-2ms) and commit to Autonomi in the background.",
+  "@fastModeTooltip": {
+    "description": "Tooltip explaining Fast Mode local disk spooling and asynchronous Autonomi background commits."
+  },
   "syncModeTooltip": "Sync Mode: Uploads wait for decentralized Autonomi commit before returning.",
+  "@syncModeTooltip": {
+    "description": "Tooltip explaining Sync Mode synchronous waiting for decentralized Autonomi commit."
+  },
   "fastModeEnabledAnnouncement": "Fast mode enabled: uploads spool to disk instantly and commit asynchronously",
+  "@fastModeEnabledAnnouncement": {
+    "description": "Screen-reader announcement spoken when toggling upload durability into Fast Mode."
+  },
   "syncModeEnabledAnnouncement": "Sync mode enabled: uploads wait for decentralized Autonomi commit",
+  "@syncModeEnabledAnnouncement": {
+    "description": "Screen-reader announcement spoken when toggling upload durability into Sync Mode."
+  },
   "fastModeLabel": "Fast Mode",
+  "@fastModeLabel": {
+    "description": "Compact toolbar chip label indicating Fast Mode upload durability is selected."
+  },
   "syncModeLabel": "Sync Mode",
+  "@syncModeLabel": {
+    "description": "Compact toolbar chip label indicating Sync Mode upload durability is selected."
+  },
   "refreshObjectsSemantic": "Refresh storage objects list",
+  "@refreshObjectsSemantic": {
+    "description": "Accessibility label for the toolbar button that refreshes storage objects from the gateway."
+  },
   "refreshObjectsTooltip": "Refresh objects list",
+  "@refreshObjectsTooltip": {
+    "description": "Tooltip on the toolbar refresh icon button in Storage Explorer."
+  },
   "uploadButton": "Upload",
+  "@uploadButton": {
+    "description": "Primary floating action button label in Storage Explorer for initiating uploads."
+  },
   "uploadToBucketTooltip": "Upload to bucket {bucket}",
   "@uploadToBucketTooltip": {
+    "description": "Tooltip on the Storage Explorer upload button naming the active destination bucket.",
     "placeholders": {
       "bucket": {
         "type": "String"
@@ -1270,6 +1987,7 @@
   },
   "dropToUploadBanner": "Drop to upload into {target}",
   "@dropToUploadBanner": {
+    "description": "Overlay banner shown while dragging external files or folders over Storage Explorer.",
     "placeholders": {
       "target": {
         "type": "String"
@@ -1278,6 +1996,7 @@
   },
   "rootContentsHeader": "Root Contents in {bucket} ({folderCount} folders, {fileCount} files)",
   "@rootContentsHeader": {
+    "description": "Section header in Storage Explorer summarizing folder and file counts at the bucket root.",
     "placeholders": {
       "bucket": {
         "type": "String"
@@ -1292,6 +2011,7 @@
   },
   "prefixContentsHeader": "Contents in {bucket}/{prefix} ({folderCount} folders, {fileCount} files)",
   "@prefixContentsHeader": {
+    "description": "Section header in Storage Explorer summarizing folder and file counts inside a nested prefix.",
     "placeholders": {
       "bucket": {
         "type": "String"
@@ -1308,9 +2028,16 @@
     }
   },
   "dismissGatewaySyncErrorTooltip": "Dismiss gateway sync error",
+  "@dismissGatewaySyncErrorTooltip": {
+    "description": "Tooltip on the close button that dismisses the gateway synchronization error banner."
+  },
   "emptyFolderMessage": "This folder is empty. Drag and drop files/folders here or use the Upload button below.",
+  "@emptyFolderMessage": {
+    "description": "Empty-state instructional text shown when the current bucket root or folder prefix contains no items."
+  },
   "uploadedFilesToDiskStatus": "Uploaded {count} file(s) to disk (Autonomi committing in background)",
   "@uploadedFilesToDiskStatus": {
+    "description": "Completion status on an uploading folder tile when files were spooled to disk in Fast Mode.",
     "placeholders": {
       "count": {
         "type": "int"
@@ -1319,6 +2046,7 @@
   },
   "uploadedFilesIntoFolderStatus": "Uploaded {count} file(s) into {folder}",
   "@uploadedFilesIntoFolderStatus": {
+    "description": "Completion status on an uploading folder tile when all files committed synchronously into the folder.",
     "placeholders": {
       "count": {
         "type": "int"
@@ -1330,6 +2058,7 @@
   },
   "partialFolderUploadWarningSnackbar": "Uploaded {uploaded} of {total} files ({errorCount} file error(s); last: {lastError})",
   "@partialFolderUploadWarningSnackbar": {
+    "description": "Persistent warning snackbar summarizing succeeded count, error count, and last error after partial folder upload.",
     "placeholders": {
       "uploaded": {
         "type": "int"
@@ -1347,6 +2076,7 @@
   },
   "uploadedFilesIntoPrefixSnackbar": "Uploaded {count} file(s) into \"{prefix}\"",
   "@uploadedFilesIntoPrefixSnackbar": {
+    "description": "Success snackbar shown after picking and uploading individual files into the active prefix.",
     "placeholders": {
       "count": {
         "type": "int"
@@ -1358,6 +2088,7 @@
   },
   "uploadedFilesIntoCurrentDirAnnouncement": "Uploaded {count} file(s) into current directory",
   "@uploadedFilesIntoCurrentDirAnnouncement": {
+    "description": "Screen-reader announcement spoken after uploading picked files into the current directory.",
     "placeholders": {
       "count": {
         "type": "int"
@@ -1366,6 +2097,7 @@
   },
   "filePickerUploadErrorSnackbar": "File picker upload error: {error}",
   "@filePickerUploadErrorSnackbar": {
+    "description": "Error snackbar shown when picking or uploading individual files fails.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -1374,6 +2106,7 @@
   },
   "uploadedFolderIntoPrefixSnackbar": "Uploaded folder \"{folder}\" ({count} files) into \"{prefix}\"",
   "@uploadedFolderIntoPrefixSnackbar": {
+    "description": "Success snackbar shown after recursively uploading a folder into a target prefix.",
     "placeholders": {
       "folder": {
         "type": "String"
@@ -1388,6 +2121,7 @@
   },
   "uploadedFolderAnnouncement": "Uploaded folder {folder} with {count} files",
   "@uploadedFolderAnnouncement": {
+    "description": "Screen-reader announcement spoken when a recursive folder upload finishes.",
     "placeholders": {
       "folder": {
         "type": "String"
@@ -1399,6 +2133,7 @@
   },
   "folderPickerUploadErrorSnackbar": "Folder picker upload error: {error}",
   "@folderPickerUploadErrorSnackbar": {
+    "description": "Error snackbar shown when folder selection or recursive folder upload fails.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -1407,6 +2142,7 @@
   },
   "downloadedFolderSingleFileSnackbar": "Downloaded folder \"{folder}\" (1 file) to {path}",
   "@downloadedFolderSingleFileSnackbar": {
+    "description": "Success snackbar shown after downloading a folder containing exactly one file.",
     "placeholders": {
       "folder": {
         "type": "String"
@@ -1418,6 +2154,7 @@
   },
   "downloadedFolderMultipleFilesSnackbar": "Downloaded folder \"{folder}\" ({count} files) to {path}",
   "@downloadedFolderMultipleFilesSnackbar": {
+    "description": "Success snackbar shown after downloading a folder containing multiple files.",
     "placeholders": {
       "folder": {
         "type": "String"
@@ -1432,6 +2169,7 @@
   },
   "downloadedFolderSuccessAnnouncement": "Successfully downloaded folder {folder} ({count} files) to {path}",
   "@downloadedFolderSuccessAnnouncement": {
+    "description": "Screen-reader announcement spoken when a folder download completes with zero failures.",
     "placeholders": {
       "folder": {
         "type": "String"
@@ -1446,6 +2184,7 @@
   },
   "downloadedFolderWarningSnackbar": "Downloaded {downloaded} file(s) to {path} ({failed} failed: {error})",
   "@downloadedFolderWarningSnackbar": {
+    "description": "Warning snackbar shown when a folder download completes with some failed files.",
     "placeholders": {
       "downloaded": {
         "type": "int"
@@ -1463,6 +2202,7 @@
   },
   "downloadedFolderWarningAnnouncement": "Downloaded {downloaded} files with {failed} failures to {path}",
   "@downloadedFolderWarningAnnouncement": {
+    "description": "Screen-reader announcement spoken when a folder download finishes with partial file failures.",
     "placeholders": {
       "downloaded": {
         "type": "int"
@@ -1477,6 +2217,7 @@
   },
   "failedToDownloadFolderSnackbar": "Failed to download folder \"{folder}\": {error}",
   "@failedToDownloadFolderSnackbar": {
+    "description": "Error snackbar shown when every file in a requested folder download fails.",
     "placeholders": {
       "folder": {
         "type": "String"
@@ -1488,6 +2229,7 @@
   },
   "failedToDownloadFolderAnnouncement": "Failed to download folder {folder}: {error}",
   "@failedToDownloadFolderAnnouncement": {
+    "description": "Screen-reader announcement spoken when a folder download fails completely.",
     "placeholders": {
       "folder": {
         "type": "String"
@@ -1499,6 +2241,7 @@
   },
   "downloadedEmptyFolderSnackbar": "Downloaded empty folder \"{folder}\" to {path}",
   "@downloadedEmptyFolderSnackbar": {
+    "description": "Success snackbar shown after downloading an empty S3 folder prefix to local storage.",
     "placeholders": {
       "folder": {
         "type": "String"
@@ -1510,6 +2253,7 @@
   },
   "downloadedEmptyFolderAnnouncement": "Downloaded empty folder {folder} to {path}",
   "@downloadedEmptyFolderAnnouncement": {
+    "description": "Screen-reader announcement spoken after downloading an empty S3 folder prefix.",
     "placeholders": {
       "folder": {
         "type": "String"
@@ -1521,6 +2265,7 @@
   },
   "downloadFolderFailedSnackbar": "Download folder failed: {error}",
   "@downloadFolderFailedSnackbar": {
+    "description": "Error snackbar shown when an unhandled exception aborts folder download setup or execution.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -1529,6 +2274,7 @@
   },
   "dropUploadFailedSnackbar": "Upload failed: {error}",
   "@dropUploadFailedSnackbar": {
+    "description": "Error snackbar shown when a desktop or web drag-and-drop upload fails.",
     "placeholders": {
       "error": {
         "type": "String"
@@ -1537,6 +2283,7 @@
   },
   "dropUploadSuccessSnackbar": "Uploaded {count} item(s) directly into \"{target}\"!",
   "@dropUploadSuccessSnackbar": {
+    "description": "Success snackbar shown after uploading dropped files or folders into the target prefix.",
     "placeholders": {
       "count": {
         "type": "int"
@@ -1548,6 +2295,7 @@
   },
   "dropUploadSuccessAnnouncement": "Uploaded {count} item(s) via drag-and-drop into {target}",
   "@dropUploadSuccessAnnouncement": {
+    "description": "Screen-reader announcement spoken after completing a drag-and-drop upload.",
     "placeholders": {
       "count": {
         "type": "int"
@@ -1557,53 +2305,17 @@
       }
     }
   },
-  "transferStatusPaused": "Paused",
-  "transferStatusCancelled": "Cancelled",
-  "transferStatusCompletedWithErrors": "Completed ({failedCount} failed)",
-  "@transferStatusCompletedWithErrors": {
-    "placeholders": {
-      "failedCount": {
-        "type": "int"
-      }
-    }
-  },
-  "transferStatusCompleted": "Completed",
-  "transferStatusPreparing": "Preparing...",
-  "transferDirectionUploading": "Uploading",
-  "transferDirectionDownloading": "Downloading",
-  "transferCancelConfirmTitle": "Cancel {direction}?",
-  "@transferCancelConfirmTitle": {
-    "placeholders": {
-      "direction": {
-        "type": "String"
-      }
-    }
-  },
-  "transferCancelConfirmBody": "Stop {directionLower} \"{folderName}\"? Completed files will remain, and remaining files will be skipped.",
-  "@transferCancelConfirmBody": {
-    "placeholders": {
-      "directionLower": {
-        "type": "String"
-      },
-      "folderName": {
-        "type": "String"
-      }
-    }
-  },
-  "keepRunningButton": "Keep Running",
-  "cancelTransferButton": "Cancel Transfer",
-  "pauseTooltip": "Pause",
-  "resumeTooltip": "Resume",
-  "cancelTooltip": "Cancel",
-  "dismissTooltip": "Dismiss",
   "drmOpenSplitPaneTooltip": "Open Split View Pane",
+  "@drmOpenSplitPaneTooltip": {
+    "description": "Tooltip on the Code Vault toolbar button that opens an additional split editor pane."
+  },
   "drmCloseSplitPaneTooltip": "Close Split View Pane",
-  "drmSyntaxHighlightedLabel": "Syntax Highlighted",
-  "drmBinaryHexDumpLabel": "Binary / Hex Dump",
-  "drmOverlayProtected": "DRM PROTECTED",
-  "drmOverlayZeroPlaintext": "ZERO PLAINTEXT",
+  "@drmCloseSplitPaneTooltip": {
+    "description": "Tooltip on the Code Vault toolbar button that closes the rightmost split editor pane."
+  },
   "drmSplitPaneLabel": "Split #{index}",
   "@drmSplitPaneLabel": {
+    "description": "Short header badge identifying a numbered split pane inside the DRM Code Vault.",
     "placeholders": {
       "index": {
         "type": "int"
@@ -1611,28 +2323,92 @@
     }
   },
   "drmClosePaneTooltip": "Close Split Pane",
+  "@drmClosePaneTooltip": {
+    "description": "Tooltip on an individual split pane's close icon button in Code Vault."
+  },
   "drmZoomOutTooltip": "Zoom out",
+  "@drmZoomOutTooltip": {
+    "description": "Tooltip on the Code Vault toolbar button that decreases canvas text zoom."
+  },
   "drmZoomInTooltip": "Zoom in",
+  "@drmZoomInTooltip": {
+    "description": "Tooltip on the Code Vault toolbar button that increases canvas text zoom."
+  },
   "drmZoomResetTooltip": "Reset zoom",
+  "@drmZoomResetTooltip": {
+    "description": "Tooltip on the Code Vault zoom percentage button that resets zoom to 100%."
+  },
   "passphraseFeedbackEmpty": "Passphrase is empty. Zero-knowledge encryption requires a strong passphrase.",
+  "@passphraseFeedbackEmpty": {
+    "description": "Guidance message below the strength badge when the master passphrase field is empty."
+  },
   "passphraseFeedbackWeak": "Weak: Passphrase should be at least 12 characters with mixed letters, numbers, and symbols.",
+  "@passphraseFeedbackWeak": {
+    "description": "Guidance message advising at least 12 mixed characters when the passphrase is rated weak."
+  },
   "passphraseFeedbackFair": "Fair: Moderate protection. Recommended: 12+ characters with symbols.",
+  "@passphraseFeedbackFair": {
+    "description": "Guidance message shown when the entered master passphrase achieves fair entropy."
+  },
   "passphraseFeedbackGood": "Good: Strong zero-knowledge protection for your vault.",
+  "@passphraseFeedbackGood": {
+    "description": "Guidance message confirming strong zero-knowledge protection for a good passphrase."
+  },
   "passphraseFeedbackStrong": "Strong: Excellent high-entropy cryptographic passphrase.",
+  "@passphraseFeedbackStrong": {
+    "description": "Guidance message confirming high-entropy cryptographic strength for a strong passphrase."
+  },
   "presetOceanBlueName": "Ocean Blue (Autonomi Default)",
+  "@presetOceanBlueName": {
+    "description": "Display name of the default Ocean Blue WCAG AAA accessible color preset."
+  },
   "presetOceanBlueDesc": "S3nomi signature deep blue and cyan with high readability",
+  "@presetOceanBlueDesc": {
+    "description": "Description of the Ocean Blue color preset highlighting deep blue and cyan contrast."
+  },
   "presetForestEmeraldName": "Forest Emerald",
+  "@presetForestEmeraldName": {
+    "description": "Display name of the Forest Emerald WCAG AAA accessible color preset."
+  },
   "presetForestEmeraldDesc": "Deep forest green with tranquil high contrast",
+  "@presetForestEmeraldDesc": {
+    "description": "Description of the Forest Emerald color preset highlighting deep green contrast."
+  },
   "presetNordicSlateName": "Nordic Slate",
+  "@presetNordicSlateName": {
+    "description": "Display name of the Nordic Slate WCAG AAA accessible color preset."
+  },
   "presetNordicSlateDesc": "Neutral architectural slate and cool steel",
+  "@presetNordicSlateDesc": {
+    "description": "Description of the Nordic Slate color preset highlighting neutral architectural slate tones."
+  },
   "presetSunsetAmberName": "Sunset Amber",
+  "@presetSunsetAmberName": {
+    "description": "Display name of the Sunset Amber WCAG AAA accessible color preset."
+  },
   "presetSunsetAmberDesc": "Rich bronze and amber with high contrast",
+  "@presetSunsetAmberDesc": {
+    "description": "Description of the Sunset Amber color preset highlighting warm bronze and amber contrast."
+  },
   "presetRoyalPurpleName": "Royal Purple",
+  "@presetRoyalPurpleName": {
+    "description": "Display name of the Royal Purple WCAG AAA accessible color preset."
+  },
   "presetRoyalPurpleDesc": "Regal deep violet and lavender",
+  "@presetRoyalPurpleDesc": {
+    "description": "Description of the Royal Purple color preset highlighting deep violet and lavender tones."
+  },
   "presetHighContrastMonoName": "High Contrast Monochrome",
+  "@presetHighContrastMonoName": {
+    "description": "Display name of the High Contrast Monochrome WCAG AAA color preset."
+  },
   "presetHighContrastMonoDesc": "Maximum black and white contrast for extreme accessibility",
+  "@presetHighContrastMonoDesc": {
+    "description": "Description of the High Contrast Monochrome preset designed for maximum black/white legibility."
+  },
   "bucketSelectorSemantic": "Active storage bucket: {bucket}",
   "@bucketSelectorSemantic": {
+    "description": "Accessibility label for the top-bar dropdown selector announcing the active storage bucket.",
     "placeholders": {
       "bucket": {
         "type": "String"
@@ -1641,6 +2417,7 @@
   },
   "vaultFileSelectorSemantic": "Select vaulted file: {file}",
   "@vaultFileSelectorSemantic": {
+    "description": "Accessibility label for the Code Vault dropdown selector announcing the active vaulted file.",
     "placeholders": {
       "file": {
         "type": "String"
@@ -1648,33 +2425,12 @@
     }
   },
   "synchronizingWithAutonomiStatus": "Synchronizing with Autonomi...",
-  "uploadingFolderConfirmingProgress": "{completed}/{total} confirmed",
-  "@uploadingFolderConfirmingProgress": {
-    "placeholders": {
-      "completed": {
-        "type": "int"
-      },
-      "total": {
-        "type": "int"
-      }
-    }
-  },
-  "uploadingFolderFileProgress": "Uploading {fileName} ({completed}/{total})...",
-  "@uploadingFolderFileProgress": {
-    "placeholders": {
-      "fileName": {
-        "type": "String"
-      },
-      "completed": {
-        "type": "int"
-      },
-      "total": {
-        "type": "int"
-      }
-    }
+  "@synchronizingWithAutonomiStatus": {
+    "description": "Default status text on an uploading folder tile while synchronizing metadata with Autonomi."
   },
   "uploadingFolderFileError": "Error on {fileName}: {error}",
   "@uploadingFolderFileError": {
+    "description": "Error status on an uploading folder tile naming the specific file that failed and its localized error.",
     "placeholders": {
       "fileName": {
         "type": "String"
@@ -1685,8 +2441,12 @@
     }
   },
   "downloadedEmptyFolderStatus": "Downloaded empty folder (100%)",
+  "@downloadedEmptyFolderStatus": {
+    "description": "Completion status text on a downloading folder tile when the remote folder contained zero files."
+  },
   "downloadedWithFailuresStatus": "{downloaded} downloaded, {failed} failed",
   "@downloadedWithFailuresStatus": {
+    "description": "Completion status text on a downloading folder tile summarizing succeeded and failed file counts.",
     "placeholders": {
       "downloaded": {
         "type": "int"
@@ -1698,6 +2458,7 @@
   },
   "drmCompactLinePosition": "L{currentLine}/{totalLines}",
   "@drmCompactLinePosition": {
+    "description": "Compact line telemetry badge inside split Code Vault panes showing current and total lines.",
     "placeholders": {
       "currentLine": {
         "type": "int"
@@ -1709,6 +2470,7 @@
   },
   "drmSplitPaneLineTelemetry": "{paneLabel}: L{currentLine}/{totalLines}",
   "@drmSplitPaneLineTelemetry": {
+    "description": "Security bar telemetry readout identifying the active split pane and its current line position.",
     "placeholders": {
       "paneLabel": {
         "type": "String"
@@ -1722,43 +2484,156 @@
     }
   },
   "passphraseVaultKeyReady": "Vault Key Ready",
+  "@passphraseVaultKeyReady": {
+    "description": "Badge label shown when a pre-derived 256-bit Argon2id vault key is already unlocked in memory."
+  },
   "passphraseFeedbackKeychainReady": "256-bit Argon2id vault key unlocked in memory. Enter a passphrase only to replace it.",
+  "@passphraseFeedbackKeychainReady": {
+    "description": "Helper text explaining that an unlocked OS Keychain vault key is active unless replaced."
+  },
   "credentialPersistenceSectionTitle": "OS Keychain & Vault Lock",
+  "@credentialPersistenceSectionTitle": {
+    "description": "Card title on the Connection view for OS Keychain credential storage and vault lock controls."
+  },
   "rememberCredentialsTitle": "Remember S3 Credentials in OS Keychain",
+  "@rememberCredentialsTitle": {
+    "description": "Toggle title for persisting S3 Access Key and Secret Key in the host OS Keychain."
+  },
   "rememberCredentialsSubtitle": "Store Access Key ID and Secret Access Key in your system keychain",
+  "@rememberCredentialsSubtitle": {
+    "description": "Toggle subtitle explaining secure storage of S3 credentials in the system keychain."
+  },
   "rememberVaultKeyTitle": "Remember Derived Vault Key in OS Keychain",
+  "@rememberVaultKeyTitle": {
+    "description": "Toggle title for persisting the derived 256-bit vault key in the host OS Keychain."
+  },
   "rememberVaultKeySubtitle": "Store tenant-bound 256-bit key (never your cleartext passphrase) for faster unlock",
+  "@rememberVaultKeySubtitle": {
+    "description": "Toggle subtitle clarifying that only the tenant-bound derived key is stored, never the cleartext passphrase."
+  },
   "webKeychainUnavailableNotice": "Non-sensitive profile & appearance settings are saved locally. Secrets remain strictly in memory and are never written to browser localStorage.",
+  "@webKeychainUnavailableNotice": {
+    "description": "Security notice on Web explaining that secrets stay strictly in RAM and never touch browser localStorage."
+  },
   "desktopKeychainUnavailableNotice": "OS Keychain service is unavailable on this session. Secrets remain strictly in memory.",
+  "@desktopKeychainUnavailableNotice": {
+    "description": "Fallback notice shown when no OS Keychain service is available in the current desktop session."
+  },
   "lockVaultButton": "Lock Vault",
+  "@lockVaultButton": {
+    "description": "Button caption that wipes the in-memory and keychain-persisted vault encryption key."
+  },
   "lockVaultSemantic": "Lock vault and wipe encryption key from memory and keychain",
+  "@lockVaultSemantic": {
+    "description": "Accessibility label for the Lock Vault button describing memory and keychain key zeroization."
+  },
   "forgetCredentialsButton": "Forget Credentials",
+  "@forgetCredentialsButton": {
+    "description": "Button caption that erases saved S3 credentials and derived vault keys from keychain and memory."
+  },
   "forgetCredentialsSemantic": "Forget saved S3 credentials and vault key from OS Keychain and memory",
+  "@forgetCredentialsSemantic": {
+    "description": "Accessibility label for the Forget Credentials button describing full credential and key removal."
+  },
   "vaultLockedAnnouncement": "Vault locked and encryption key wiped from memory.",
+  "@vaultLockedAnnouncement": {
+    "description": "Status and screen-reader announcement confirming the vault was locked and encryption keys wiped."
+  },
   "credentialsForgottenAnnouncement": "Saved credentials removed from OS Keychain and memory.",
+  "@credentialsForgottenAnnouncement": {
+    "description": "Status and screen-reader announcement confirming saved credentials were removed from keychain and RAM."
+  },
   "defaultUploadDurabilityTitle": "Default Upload Durability Mode",
+  "@defaultUploadDurabilityTitle": {
+    "description": "Section heading in Settings for configuring the default Fast versus Sync upload durability mode."
+  },
   "defaultUploadDurabilitySubtitle": "Choose whether new uploads spool locally first or wait for synchronous Autonomi commit",
+  "@defaultUploadDurabilitySubtitle": {
+    "description": "Explanatory subtitle in Settings comparing local-spool Fast Mode against synchronous Autonomi commit."
+  },
   "showSecretKeyTooltip": "Show secret key",
+  "@showSecretKeyTooltip": {
+    "description": "Tooltip on the visibility toggle icon when the AWS Secret Access Key is currently obscured."
+  },
   "hideSecretKeyTooltip": "Hide secret key",
+  "@hideSecretKeyTooltip": {
+    "description": "Tooltip on the visibility toggle icon when the AWS Secret Access Key is currently visible."
+  },
   "showSecretKeySemantic": "Show AWS Secret Access Key",
+  "@showSecretKeySemantic": {
+    "description": "Accessibility label for the button that reveals the AWS Secret Access Key characters."
+  },
   "hideSecretKeySemantic": "Hide AWS Secret Access Key",
+  "@hideSecretKeySemantic": {
+    "description": "Accessibility label for the button that obscures the AWS Secret Access Key characters."
+  },
   "secretKeyVisibleAnnouncement": "AWS Secret Access Key shown",
+  "@secretKeyVisibleAnnouncement": {
+    "description": "Screen-reader announcement spoken when the AWS Secret Access Key is toggled visible."
+  },
   "secretKeyHiddenAnnouncement": "AWS Secret Access Key hidden",
+  "@secretKeyHiddenAnnouncement": {
+    "description": "Screen-reader announcement spoken when the AWS Secret Access Key is toggled hidden."
+  },
   "showPassphraseTooltip": "Show passphrase",
+  "@showPassphraseTooltip": {
+    "description": "Tooltip on the visibility toggle icon when a passphrase input field is obscured."
+  },
   "hidePassphraseTooltip": "Hide passphrase",
+  "@hidePassphraseTooltip": {
+    "description": "Tooltip on the visibility toggle icon when a passphrase input field is visible."
+  },
   "showPassphraseSemantic": "Show master passphrase",
+  "@showPassphraseSemantic": {
+    "description": "Accessibility label for the button that reveals the master passphrase text."
+  },
   "hidePassphraseSemantic": "Hide master passphrase",
+  "@hidePassphraseSemantic": {
+    "description": "Accessibility label for the button that obscures the master passphrase text."
+  },
   "passphraseVisibleAnnouncement": "Master passphrase shown",
+  "@passphraseVisibleAnnouncement": {
+    "description": "Screen-reader announcement spoken when the master passphrase text is revealed."
+  },
   "passphraseHiddenAnnouncement": "Master passphrase hidden",
+  "@passphraseHiddenAnnouncement": {
+    "description": "Screen-reader announcement spoken when the master passphrase text is hidden."
+  },
   "confirmMasterPassphraseLabel": "Confirm Master Passphrase (New Vault)",
+  "@confirmMasterPassphraseLabel": {
+    "description": "Field label for the secondary passphrase confirmation input shown when initializing a brand-new vault."
+  },
   "confirmMasterPassphraseSemantic": "Confirm Master Passphrase input for new zero-knowledge vault initialization",
+  "@confirmMasterPassphraseSemantic": {
+    "description": "Accessibility label for the master passphrase confirmation field during new vault setup."
+  },
   "confirmMasterPassphraseHelper": "Re-enter your passphrase to verify there are no typos before initializing this vault",
+  "@confirmMasterPassphraseHelper": {
+    "description": "Helper text under the confirmation field instructing the user to re-enter their passphrase to prevent typos."
+  },
   "showConfirmPassphraseSemantic": "Show confirmation passphrase",
+  "@showConfirmPassphraseSemantic": {
+    "description": "Accessibility label for the button that reveals the confirmation passphrase field."
+  },
   "hideConfirmPassphraseSemantic": "Hide confirmation passphrase",
+  "@hideConfirmPassphraseSemantic": {
+    "description": "Accessibility label for the button that obscures the confirmation passphrase field."
+  },
   "confirmPassphraseVisibleAnnouncement": "Confirmation passphrase shown",
+  "@confirmPassphraseVisibleAnnouncement": {
+    "description": "Screen-reader announcement spoken when the confirmation passphrase field becomes visible."
+  },
   "confirmPassphraseHiddenAnnouncement": "Confirmation passphrase hidden",
+  "@confirmPassphraseHiddenAnnouncement": {
+    "description": "Screen-reader announcement spoken when the confirmation passphrase field becomes hidden."
+  },
+  "defaultVaultLabel": "default",
+  "@defaultVaultLabel": {
+    "description": "Fallback vault label displayed in the new-vault passphrase confirmation prompt when no bucket name is specified."
+  },
   "newVaultConfirmPassphrasePrompt": "New vault detected for \"{bucket}\". Re-enter your Master Passphrase below to confirm and initialize the vault key canary.",
   "@newVaultConfirmPassphrasePrompt": {
+    "description": "Banner prompt asking the user to confirm their Master Passphrase before initializing a new vault canary.",
     "placeholders": {
       "bucket": {
         "type": "String"
@@ -1766,13 +2641,32 @@
     }
   },
   "passphraseConfirmationMismatchError": "Passphrases do not match. Re-enter the exact same Master Passphrase to initialize this vault.",
+  "@passphraseConfirmationMismatchError": {
+    "description": "Validation error shown when the confirmation passphrase does not match the primary Master Passphrase."
+  },
   "passphrasesMatchBadge": "Passphrases Match",
+  "@passphrasesMatchBadge": {
+    "description": "Live validation badge indicating the primary and confirmation passphrases match."
+  },
   "passphrasesMismatchBadge": "Passphrases Do Not Match",
+  "@passphrasesMismatchBadge": {
+    "description": "Live validation badge warning that the primary and confirmation passphrases do not match."
+  },
   "confirmPassphrasePendingBadge": "Confirmation Required",
+  "@confirmPassphrasePendingBadge": {
+    "description": "Live validation badge prompting the user to fill in the confirmation passphrase field."
+  },
   "confirmAndInitializeVaultButton": "Confirm & Initialize Vault",
+  "@confirmAndInitializeVaultButton": {
+    "description": "Primary button caption shown when confirming a passphrase to initialize a new vault canary."
+  },
   "confirmAndInitializeVaultSemantic": "Confirm passphrase and initialize zero-knowledge vault",
+  "@confirmAndInitializeVaultSemantic": {
+    "description": "Accessibility label for the button that confirms the passphrase and initializes the zero-knowledge vault."
+  },
   "drmViewportSemanticSummary": "DRM-protected pixel viewport for {filePath}, line {currentLine} of {totalLines}. Verbatim source text is intentionally excluded from screen readers by anti-exfiltration policy; use arrow, Page Up, Page Down, Home, and End keys to scroll.",
   "@drmViewportSemanticSummary": {
+    "description": "Anti-exfiltration screen-reader summary for the DRM pixel canvas announcing file path, line position, and navigation keys.",
     "placeholders": {
       "filePath": {
         "type": "String"
@@ -1787,6 +2681,7 @@
   },
   "drmZoomChangedAnnouncement": "Code viewport zoom {percent}%",
   "@drmZoomChangedAnnouncement": {
+    "description": "Screen-reader announcement spoken when the DRM Code Vault zoom percentage changes.",
     "placeholders": {
       "percent": {
         "type": "int"
@@ -1795,6 +2690,7 @@
   },
   "drmSplitPaneOpenedAnnouncement": "Opened split pane {paneCount} viewing {filePath}",
   "@drmSplitPaneOpenedAnnouncement": {
+    "description": "Screen-reader announcement spoken when a new split pane is added in Code Vault.",
     "placeholders": {
       "paneCount": {
         "type": "int"
@@ -1806,6 +2702,7 @@
   },
   "drmSplitPaneClosedAnnouncement": "Closed split pane ({paneCount} active)",
   "@drmSplitPaneClosedAnnouncement": {
+    "description": "Screen-reader announcement spoken when a split pane is closed in Code Vault.",
     "placeholders": {
       "paneCount": {
         "type": "int"
@@ -1813,8 +2710,12 @@
     }
   },
   "drmSplitWidthsEqualizedAnnouncement": "Equalized split pane widths",
+  "@drmSplitWidthsEqualizedAnnouncement": {
+    "description": "Screen-reader announcement spoken when double-tapping a divider equalizes split pane widths."
+  },
   "drmActivePaneSwitchedAnnouncement": "Active pane {paneNumber}: {filePath}",
   "@drmActivePaneSwitchedAnnouncement": {
+    "description": "Screen-reader announcement spoken when keyboard or pointer focus switches the active Code Vault pane.",
     "placeholders": {
       "paneNumber": {
         "type": "int"
@@ -1826,6 +2727,7 @@
   },
   "drmJumpedToLineAnnouncement": "Line {currentLine} of {totalLines}",
   "@drmJumpedToLineAnnouncement": {
+    "description": "Screen-reader announcement spoken when jumping to the start or end line in Code Vault.",
     "placeholders": {
       "currentLine": {
         "type": "int"
@@ -1837,6 +2739,7 @@
   },
   "drmSplitDividerSemantic": "Resize split panes {leftPane} and {rightPane} (double-tap to equalize)",
   "@drmSplitDividerSemantic": {
+    "description": "Accessibility label for the draggable resizer handle between two adjacent Code Vault split panes.",
     "placeholders": {
       "leftPane": {
         "type": "int"
@@ -1847,9 +2750,16 @@
     }
   },
   "diagnosticsSectionTitle": "Local Diagnostics (Zero-Telemetry)",
+  "@diagnosticsSectionTitle": {
+    "description": "Card heading in Settings for the zero-telemetry local diagnostics log."
+  },
   "diagnosticsSectionSubtitle": "Unhandled framework and async errors are sanitized locally in memory (all credentials, keys, and tokens redacted) and never transmitted over the network.",
+  "@diagnosticsSectionSubtitle": {
+    "description": "Privacy notice explaining that diagnostic errors are redacted locally in RAM and never sent over the network."
+  },
   "diagnosticsCountBadge": "{count} recorded events",
   "@diagnosticsCountBadge": {
+    "description": "Badge showing the number of sanitized unhandled error events recorded in the current session.",
     "placeholders": {
       "count": {
         "type": "int"
@@ -1857,15 +2767,40 @@
     }
   },
   "diagnosticsEmptyMessage": "No unhandled framework or async errors recorded in this session.",
+  "@diagnosticsEmptyMessage": {
+    "description": "Placeholder text shown in the Local Diagnostics card when zero errors have occurred."
+  },
   "copyDiagnosticReportButton": "Copy Bug Report",
+  "@copyDiagnosticReportButton": {
+    "description": "Button caption in Settings that copies the sanitized diagnostic report to the system clipboard."
+  },
   "copyDiagnosticReportSemantic": "Copy sanitized local diagnostic bug report to clipboard",
+  "@copyDiagnosticReportSemantic": {
+    "description": "Accessibility label for copying the sanitized local diagnostic bug report."
+  },
   "clearDiagnosticLogsButton": "Clear Log",
+  "@clearDiagnosticLogsButton": {
+    "description": "Button caption in Settings that clears all recorded in-memory diagnostic log entries."
+  },
   "clearDiagnosticLogsSemantic": "Clear recorded local diagnostic log entries from memory",
+  "@clearDiagnosticLogsSemantic": {
+    "description": "Accessibility label for clearing the in-memory local diagnostic log."
+  },
   "diagnosticReportCopiedSnackbar": "Sanitized diagnostic report copied to clipboard.",
+  "@diagnosticReportCopiedSnackbar": {
+    "description": "Snackbar confirmation shown after copying the sanitized diagnostic report to the clipboard."
+  },
   "diagnosticReportCopiedAnnouncement": "Sanitized diagnostic report copied to clipboard.",
+  "@diagnosticReportCopiedAnnouncement": {
+    "description": "Screen-reader announcement spoken after copying the sanitized diagnostic report."
+  },
   "diagnosticLogsClearedAnnouncement": "Local diagnostic log cleared.",
+  "@diagnosticLogsClearedAnnouncement": {
+    "description": "Screen-reader announcement spoken after clearing all local diagnostic log entries."
+  },
   "diagnosticEntrySemantic": "Diagnostic event {id} from {source} at {timestamp}: {summary}",
   "@diagnosticEntrySemantic": {
+    "description": "Accessibility summary for a single sanitized diagnostic event row including ID, source, timestamp, and summary.",
     "placeholders": {
       "id": {
         "type": "String"
@@ -1882,12 +2817,28 @@
     }
   },
   "devServerSandboxSectionTitle": "Developer Sandbox (Local --devnet)",
+  "@devServerSandboxSectionTitle": {
+    "description": "Card heading on desktop debug builds for the local --devnet developer sandbox launcher."
+  },
   "devServerSandboxNotice": "Developer-only local devnet sandbox (s3nomi_srv_<port> in OS temp directory). Closing the app stops the daemon and preserves s3nomi.db and spool/ across restarts until OS temp cleanup or an explicit sandbox reset.",
+  "@devServerSandboxNotice": {
+    "description": "Developer notice explaining temporary s3nomi_srv_<port> directory lifecycle and explicit sandbox reset."
+  },
   "resetLocalDevSandboxButton": "Reset Dev Sandbox DB",
+  "@resetLocalDevSandboxButton": {
+    "description": "Destructive button caption for stopping the local dev daemon and wiping its temporary database."
+  },
   "resetLocalDevSandboxSemantic": "Stop local developer server and permanently delete its temporary s3nomi.db database and spool directory",
+  "@resetLocalDevSandboxSemantic": {
+    "description": "Accessibility label for resetting the local developer server and deleting its temporary Fjall database and spool."
+  },
   "resetLocalDevSandboxDialogTitle": "Reset Local Developer Sandbox?",
+  "@resetLocalDevSandboxDialogTitle": {
+    "description": "Confirmation dialog title asking whether to purge the local developer sandbox database."
+  },
   "resetLocalDevSandboxDialogBody": "This will stop the local s3nomi daemon on port {port} and permanently delete its temporary Fjall database (s3nomi.db) and spool directory.",
   "@resetLocalDevSandboxDialogBody": {
+    "description": "Confirmation dialog warning naming the daemon port whose temporary s3nomi.db and spool directory will be deleted.",
     "placeholders": {
       "port": {
         "type": "int"
@@ -1895,8 +2846,12 @@
     }
   },
   "resetLocalDevSandboxConfirmButton": "Delete Sandbox DB",
+  "@resetLocalDevSandboxConfirmButton": {
+    "description": "Destructive dialog confirmation button caption that deletes the local developer sandbox database."
+  },
   "localDevSandboxResetSuccessStatus": "Local developer sandbox on port {port} stopped and reset.",
   "@localDevSandboxResetSuccessStatus": {
+    "description": "Status banner message confirming the local developer sandbox on the given port was stopped and purged.",
     "placeholders": {
       "port": {
         "type": "int"
@@ -1904,25 +2859,91 @@
     }
   },
   "errorCancelled": "Transfer cancelled",
+  "@errorCancelled": {
+    "description": "Localized summary for S3nomiErrorCode.cancelled when a transfer is cooperatively aborted."
+  },
   "errorRateLimited": "S3 gateway rate limit reached; please retry shortly",
+  "@errorRateLimited": {
+    "description": "Localized summary for S3nomiErrorCode.rateLimited when the S3 gateway returns SlowDown or HTTP 429/503."
+  },
   "errorNotFound": "Requested bucket or object was not found",
+  "@errorNotFound": {
+    "description": "Localized summary for S3nomiErrorCode.notFound when a requested bucket or object key does not exist."
+  },
   "errorAlreadyExists": "Target file or bucket already exists",
+  "@errorAlreadyExists": {
+    "description": "Localized summary for S3nomiErrorCode.alreadyExists when a target local file or bucket already exists."
+  },
   "errorObjectTooLargeForBuffer": "Object exceeds in-memory buffer limit; use streaming transfer instead",
+  "@errorObjectTooLargeForBuffer": {
+    "description": "Localized summary for S3nomiErrorCode.objectTooLargeForBuffer when an object exceeds bounded RAM limits."
+  },
   "errorStreamInterrupted": "Network stream was interrupted before completion",
+  "@errorStreamInterrupted": {
+    "description": "Localized summary for S3nomiErrorCode.streamInterrupted when a network stream drops mid-transfer."
+  },
   "errorAeadDecryptionFailed": "Zero-knowledge AEAD authentication failed; verify your vault passphrase and tenant ID",
+  "@errorAeadDecryptionFailed": {
+    "description": "Localized summary for S3nomiErrorCode.aeadDecryptionFailed when ChaCha20-Poly1305 tag verification fails."
+  },
   "errorVaultPassphraseMismatch": "Vault passphrase does not match this encrypted bucket",
+  "@errorVaultPassphraseMismatch": {
+    "description": "Localized summary for S3nomiErrorCode.vaultPassphraseMismatch when the passphrase fails vault canary verification."
+  },
   "errorVaultTenantMismatch": "Vault tenant ID does not match this encrypted bucket",
+  "@errorVaultTenantMismatch": {
+    "description": "Localized summary for S3nomiErrorCode.vaultTenantMismatch when the tenant ID does not match the encrypted vault."
+  },
   "errorTenantIdMismatch": "Configured Tenant ID does not match these S3 gateway credentials",
+  "@errorTenantIdMismatch": {
+    "description": "Localized summary for S3nomiErrorCode.tenantIdMismatch when the configured tenant ID conflicts with gateway credentials."
+  },
   "errorTenantIdCaseMismatch": "Tenant ID capitalization does not match these S3 gateway credentials",
+  "@errorTenantIdCaseMismatch": {
+    "description": "Localized summary for S3nomiErrorCode.tenantIdCaseMismatch when tenant ID letter casing differs from gateway credentials."
+  },
   "errorInsecureEndpoint": "Remote cleartext HTTP endpoint blocked; HTTPS or loopback is required",
+  "@errorInsecureEndpoint": {
+    "description": "Localized summary for S3nomiErrorCode.insecureEndpoint when a non-loopback cleartext HTTP URL is rejected."
+  },
   "errorInvalidEndpoint": "Invalid S3 gateway endpoint URL",
+  "@errorInvalidEndpoint": {
+    "description": "Localized summary for S3nomiErrorCode.invalidEndpoint when the S3 endpoint URL syntax is invalid."
+  },
   "errorInvalidBucketName": "Invalid S3 bucket name",
+  "@errorInvalidBucketName": {
+    "description": "Localized summary for S3nomiErrorCode.invalidBucketName when a bucket name violates S3 naming constraints."
+  },
   "errorInvalidObjectKey": "Invalid S3 object key",
+  "@errorInvalidObjectKey": {
+    "description": "Localized summary for S3nomiErrorCode.invalidObjectKey when an object key fails path safety validation."
+  },
   "errorInvalidTenantName": "Invalid Tenant ID",
+  "@errorInvalidTenantName": {
+    "description": "Localized summary for S3nomiErrorCode.invalidTenantName when a tenant identifier fails validation."
+  },
   "errorMissingVaultKey": "Vault passphrase is required for zero-knowledge encryption and decryption",
+  "@errorMissingVaultKey": {
+    "description": "Localized summary for S3nomiErrorCode.missingVaultKey when encryption or decryption is attempted without an unlocked key."
+  },
   "errorAuthFailed": "S3 gateway authentication or authorization failed",
+  "@errorAuthFailed": {
+    "description": "Localized summary for S3nomiErrorCode.authFailed when S3 SigV4 authentication or authorization is rejected."
+  },
   "errorCorsHeaderMissing": "Required S3nomi CORS response headers are not exposed by the reverse proxy",
+  "@errorCorsHeaderMissing": {
+    "description": "Localized summary for S3nomiErrorCode.corsHeaderMissing when browser CORS headers are not exposed by a proxy."
+  },
   "errorFilesystemSecurity": "Local filesystem security policy rejected the target path",
+  "@errorFilesystemSecurity": {
+    "description": "Localized summary for S3nomiErrorCode.filesystemSecurity when local path traversal or symlink checks reject a path."
+  },
   "errorLocalDaemon": "Local S3nomi daemon operation failed",
-  "errorInternal": "Unexpected S3nomi operation error"
+  "@errorLocalDaemon": {
+    "description": "Localized summary for S3nomiErrorCode.localDaemon when spawning or managing the local s3nomi server fails."
+  },
+  "errorInternal": "Unexpected S3nomi operation error",
+  "@errorInternal": {
+    "description": "Localized fallback summary for S3nomiErrorCode.internal when an unexpected runtime or FFI error occurs."
+  }
 }

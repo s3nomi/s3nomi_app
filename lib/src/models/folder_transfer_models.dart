@@ -197,6 +197,38 @@ class DirectoryUploadWorkerArgs {
            : null;
 }
 
+/// Lifecycle phase of an active or dwelling folder upload, download, or delete
+/// tile (`30.20`), replacing stringly-typed pre-formatted status text so all
+/// user-facing strings resolve strictly inside widget `build()` via `context.l10n`.
+enum FolderTransferPhase {
+  preparing,
+  synchronizingAutonomi,
+  inProgress,
+  folderSpooled,
+  datamapConfirmed,
+  completedSpooled,
+  completedCommitted,
+  completed,
+  completedEmpty,
+  failed,
+}
+
+/// Structured error metadata captured when a folder transfer encounters a file
+/// or operation failure, formatted dynamically at render time via
+/// `S3nomiErrorFormatter.format(...)` and `AppLocalizations` (`30.20`).
+@immutable
+class FolderTransferErrorDetail {
+  final String? fileName;
+  final Object error;
+  final S3nomiErrorCode? errorCode;
+
+  const FolderTransferErrorDetail({
+    this.fileName,
+    required this.error,
+    this.errorCode,
+  });
+}
+
 class UploadingFolderItem {
   final String key;
   int totalFiles;
@@ -204,9 +236,9 @@ class UploadingFolderItem {
   int failedFiles;
   double progress;
   Timer? timer;
-  String status;
-  bool isErrorStatus;
-  bool hasCustomStatus;
+  FolderTransferPhase phase;
+  FolderTransferErrorDetail? errorDetail;
+  String? targetFolderName;
   String? currentFileName;
   String? latestDatamap;
   ObjectMetadata? resultMeta;
@@ -217,9 +249,9 @@ class UploadingFolderItem {
     this.completedFiles = 0,
     this.failedFiles = 0,
     this.progress = 0.08,
-    this.status = 'Synchronizing with Autonomi...',
-    this.isErrorStatus = false,
-    this.hasCustomStatus = false,
+    this.phase = FolderTransferPhase.synchronizingAutonomi,
+    this.errorDetail,
+    this.targetFolderName,
     this.timer,
     this.currentFileName,
     this.latestDatamap,
@@ -230,19 +262,28 @@ class UploadingFolderItem {
 class DownloadingFolderItem {
   final String key;
   int totalFiles;
+
+  /// Number of files downloaded without error.
   int completedFiles;
+  int failedFiles;
   double progress;
-  String status;
+  FolderTransferPhase phase;
+  FolderTransferErrorDetail? errorDetail;
   String? currentFileName;
   String? destinationPath;
   Timer? timer;
+
+  /// Total files processed so far (`completedFiles + failedFiles`).
+  int get processedFiles => completedFiles + failedFiles;
 
   DownloadingFolderItem({
     required this.key,
     this.totalFiles = 0,
     this.completedFiles = 0,
+    this.failedFiles = 0,
     this.progress = 0.0,
-    this.status = 'Preparing download...',
+    this.phase = FolderTransferPhase.preparing,
+    this.errorDetail,
     this.currentFileName,
     this.destinationPath,
     this.timer,
@@ -254,7 +295,8 @@ class DeletingFolderItem {
   int totalFiles;
   int deletedFiles;
   double progress;
-  String status;
+  FolderTransferPhase phase;
+  FolderTransferErrorDetail? errorDetail;
   String? currentFileName;
 
   DeletingFolderItem({
@@ -262,7 +304,8 @@ class DeletingFolderItem {
     this.totalFiles = 0,
     this.deletedFiles = 0,
     this.progress = 0.0,
-    this.status = 'Preparing deletion...',
+    this.phase = FolderTransferPhase.preparing,
+    this.errorDetail,
     this.currentFileName,
   });
 }

@@ -485,16 +485,13 @@ class SingleFileTransferService {
         .toList();
 
     var totalCount = keysToDelete.isEmpty ? 1 : keysToDelete.length;
-    final fallbackL10n = context.l10n;
-    AppLocalizations currentL10n() =>
-        context.mounted ? context.l10n : fallbackL10n;
 
     final deleteItem = DeletingFolderItem(
       key: normalizedPrefix,
       totalFiles: totalCount,
       deletedFiles: 0,
       progress: 0.0,
-      status: fallbackL10n.itemsDeletedProgress(0, totalCount, 0),
+      phase: FolderTransferPhase.inProgress,
     );
     controller.mutate(() => controller.deletingFolders.add(deleteItem));
 
@@ -532,7 +529,7 @@ class SingleFileTransferService {
         totalCount = keysToDelete.isEmpty ? 1 : keysToDelete.length;
         deleteItem
           ..totalFiles = totalCount
-          ..status = currentL10n().itemsDeletedProgress(0, totalCount, 0);
+          ..phase = FolderTransferPhase.inProgress;
         if (host.isMounted()) controller.mutate(() {});
       }
 
@@ -551,7 +548,7 @@ class SingleFileTransferService {
         deleteItem
           ..deletedFiles = 1
           ..progress = 1.0
-          ..status = currentL10n().itemsDeletedProgress(1, 1, 100);
+          ..phase = FolderTransferPhase.completed;
         if (host.isMounted()) controller.mutate(() {});
       } else {
         int lastUiMs = 0;
@@ -564,9 +561,9 @@ class SingleFileTransferService {
           final shortName = chunk.last.substring(
             chunk.last.lastIndexOf('/') + 1,
           );
-          deleteItem.currentFileName = shortName.isNotEmpty
-              ? shortName
-              : chunk.last;
+          deleteItem
+            ..currentFileName = shortName.isNotEmpty ? shortName : chunk.last
+            ..phase = FolderTransferPhase.inProgress;
 
           await session.deleteRemoteObjects(keys: chunk, bucket: initialBucket);
           if (!canContinue()) return;
@@ -576,12 +573,8 @@ class SingleFileTransferService {
 
           deleteItem
             ..deletedFiles = end
-            ..progress = (end / totalCount).clamp(0.0, 1.0);
-          deleteItem.status = currentL10n().itemsDeletedProgress(
-            end,
-            totalCount,
-            (deleteItem.progress * 100).toInt(),
-          );
+            ..progress = (end / totalCount).clamp(0.0, 1.0)
+            ..phase = FolderTransferPhase.inProgress;
           final now = DateTime.now().millisecondsSinceEpoch;
           if (now - lastUiMs >= 80 || end == keysToDelete.length) {
             lastUiMs = now;
@@ -607,7 +600,8 @@ class SingleFileTransferService {
           host.isSameBucketSession(initialBucket, initialBucketGen)) {
         deleteItem
           ..progress = 1.0
-          ..currentFileName = null;
+          ..currentFileName = null
+          ..phase = FolderTransferPhase.completed;
         controller.mutate(() {});
       }
       await Future<void>.delayed(const Duration(milliseconds: 60));

@@ -51,7 +51,7 @@ class AppLocalizationsEs extends AppLocalizations {
   String get navVaultShort => 'Bóveda';
 
   @override
-  String get navBucketsShort => 'Buckets';
+  String get navBucketsShort => 'Cubos';
 
   @override
   String get navStorageShort => 'Almacenamiento';
@@ -162,9 +162,6 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get settingsAndAppearanceTitle => 'Configuración y apariencia';
-
-  @override
-  String get doneButton => 'Listo';
 
   @override
   String get startingLocalServerAnnouncement =>
@@ -699,6 +696,10 @@ class AppLocalizationsEs extends AppLocalizations {
       'Las claves/rutas de objetos (nombres de archivo) y nombres de buckets son visibles sin cifrar para la pasarela S3 — evite PII/PHI sensible en nombres de archivo.';
 
   @override
+  String get payloadStudioSamplePlaintext =>
+      'Estos son datos confidenciales de la empresa en texto plano que nunca deben enviarse sin cifrar.';
+
+  @override
   String get payloadDataSemantic => 'Entrada de datos y texto de carga útil';
 
   @override
@@ -946,9 +947,15 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
+  String get preparingDownloadStatus => 'Preparando descarga...';
+
+  @override
   String filesDownloadedProgress(int completed, int total, int percent) {
     return '$completed de $total archivos descargados ($percent%)';
   }
+
+  @override
+  String get defaultDownloadDestinationDisk => 'disco';
 
   @override
   String downloadingFolderSemantic(
@@ -963,6 +970,9 @@ class AppLocalizationsEs extends AppLocalizations {
   String downloadingFileLabel(String fileName) {
     return 'Descargando: $fileName';
   }
+
+  @override
+  String get preparingDeletionStatus => 'Preparando eliminación...';
 
   @override
   String itemsDeletedProgress(int deleted, int total, int percent) {
@@ -1453,73 +1463,10 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
-  String get transferStatusPaused => 'En pausa';
-
-  @override
-  String get transferStatusCancelled => 'Cancelado';
-
-  @override
-  String transferStatusCompletedWithErrors(int failedCount) {
-    return 'Completado ($failedCount fallidos)';
-  }
-
-  @override
-  String get transferStatusCompleted => 'Completado';
-
-  @override
-  String get transferStatusPreparing => 'Preparando...';
-
-  @override
-  String get transferDirectionUploading => 'Subiendo';
-
-  @override
-  String get transferDirectionDownloading => 'Descargando';
-
-  @override
-  String transferCancelConfirmTitle(String direction) {
-    return '¿Cancelar $direction?';
-  }
-
-  @override
-  String transferCancelConfirmBody(String directionLower, String folderName) {
-    return '¿Detener $directionLower de \"$folderName\"? Los archivos completados permanecerán y los restantes se omitirán.';
-  }
-
-  @override
-  String get keepRunningButton => 'Seguir ejecutando';
-
-  @override
-  String get cancelTransferButton => 'Cancelar transferencia';
-
-  @override
-  String get pauseTooltip => 'Pausar';
-
-  @override
-  String get resumeTooltip => 'Reanudar';
-
-  @override
-  String get cancelTooltip => 'Cancelar';
-
-  @override
-  String get dismissTooltip => 'Descartar';
-
-  @override
   String get drmOpenSplitPaneTooltip => 'Abrir panel de vista dividida';
 
   @override
   String get drmCloseSplitPaneTooltip => 'Cerrar panel de vista dividida';
-
-  @override
-  String get drmSyntaxHighlightedLabel => 'Resaltado de sintaxis';
-
-  @override
-  String get drmBinaryHexDumpLabel => 'Volcado binario / hexadecimal';
-
-  @override
-  String get drmOverlayProtected => 'PROTEGIDO POR DRM';
-
-  @override
-  String get drmOverlayZeroPlaintext => 'CERO TEXTO PLANO';
 
   @override
   String drmSplitPaneLabel(int index) {
@@ -1610,20 +1557,6 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get synchronizingWithAutonomiStatus => 'Sincronizando con Autonomi...';
-
-  @override
-  String uploadingFolderConfirmingProgress(int completed, int total) {
-    return '$completed/$total confirmados';
-  }
-
-  @override
-  String uploadingFolderFileProgress(
-    String fileName,
-    int completed,
-    int total,
-  ) {
-    return 'Subiendo $fileName ($completed/$total)...';
-  }
 
   @override
   String uploadingFolderFileError(String fileName, String error) {
@@ -1782,6 +1715,9 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get confirmPassphraseHiddenAnnouncement =>
       'Confirmación de frase de contraseña oculta';
+
+  @override
+  String get defaultVaultLabel => 'predeterminada';
 
   @override
   String newVaultConfirmPassphrasePrompt(String bucket) {

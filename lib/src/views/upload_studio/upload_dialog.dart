@@ -29,34 +29,56 @@ class UploadDialog extends StatefulWidget {
 }
 
 class _UploadDialogState extends State<UploadDialog> {
-  static const String _defaultSamplePlaintext =
-      'This is plaintext company data that must never be sent in the clear.';
-
   late final PayloadStudioController _studio;
   late final TextEditingController _keyCtrl;
+  late final TextEditingController _contentCtrl;
   final _keyFocusNode = FocusNode();
   final _browseButtonFocusNode = FocusNode();
   FocusNode? _previousFocusNode;
-  final _contentCtrl = TextEditingController(text: _defaultSamplePlaintext);
   final _localFileCtrl = TextEditingController();
+  bool _didInitStudio = false;
+  String? _seededSamplePlaintext;
 
   @override
   void initState() {
     super.initState();
     _previousFocusNode =
         widget.returnFocusNode ?? FocusManager.instance.primaryFocus;
-    _studio = PayloadStudioController(
-      session: widget.session,
-      bucket: widget.bucket,
-      prefix: widget.prefix,
-      initialPlaintext: _contentCtrl.text,
-    );
-    _keyCtrl = TextEditingController(text: _studio.defaultObjectKey());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final sampleText = context.l10n.payloadStudioSamplePlaintext;
+    if (!_didInitStudio) {
+      _didInitStudio = true;
+      _seededSamplePlaintext = sampleText;
+      _contentCtrl = TextEditingController(text: sampleText);
+      _studio = PayloadStudioController(
+        session: widget.session,
+        bucket: widget.bucket,
+        prefix: widget.prefix,
+        initialPlaintext: sampleText,
+      );
+      _keyCtrl = TextEditingController(text: _studio.defaultObjectKey());
+      return;
+    }
+    if (_seededSamplePlaintext != null &&
+        sampleText != _seededSamplePlaintext &&
+        !_studio.isBusy &&
+        !_studio.isExternalPayloadLoaded &&
+        !_studio.isEncrypted &&
+        _contentCtrl.text == _seededSamplePlaintext) {
+      _seededSamplePlaintext = sampleText;
+      _contentCtrl.text = sampleText;
+      _studio.recomputeFromText(sampleText);
+    }
   }
 
   @override
   void didUpdateWidget(UploadDialog oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!_didInitStudio) return;
     if (!identical(widget.session, oldWidget.session) ||
         widget.bucket != oldWidget.bucket ||
         widget.prefix != oldWidget.prefix) {
@@ -68,6 +90,7 @@ class _UploadDialogState extends State<UploadDialog> {
         fallbackPlaintext: _contentCtrl.text,
       );
       if (clearedExternal) {
+        _seededSamplePlaintext = null;
         _contentCtrl.clear();
       }
       if (widget.prefix != oldWidget.prefix &&
@@ -78,7 +101,9 @@ class _UploadDialogState extends State<UploadDialog> {
   }
 
   void _closeDialog() {
-    _studio.cancelActiveUploadIfRunning();
+    if (_didInitStudio) {
+      _studio.cancelActiveUploadIfRunning();
+    }
     Navigator.of(context).pop();
     AppAccessibility.restoreFocus(widget.returnFocusNode, _previousFocusNode);
   }
@@ -87,11 +112,13 @@ class _UploadDialogState extends State<UploadDialog> {
   void dispose() {
     final returnNode = widget.returnFocusNode;
     final prevNode = _previousFocusNode;
-    _studio.dispose();
-    _keyCtrl.dispose();
+    if (_didInitStudio) {
+      _studio.dispose();
+      _keyCtrl.dispose();
+      _contentCtrl.dispose();
+    }
     _keyFocusNode.dispose();
     _browseButtonFocusNode.dispose();
-    _contentCtrl.dispose();
     _localFileCtrl.dispose();
     super.dispose();
     AppAccessibility.restoreFocus(returnNode, prevNode);
@@ -157,6 +184,7 @@ class _UploadDialogState extends State<UploadDialog> {
         :final byteLength,
         :final blake3Hash,
       ):
+        _seededSamplePlaintext = null;
         _localFileCtrl.text = displayPathOrName;
         _keyCtrl.text = objectKey;
         _contentCtrl.text = l10n.zeroCopyFileLoadedPlaceholder(
@@ -184,6 +212,7 @@ class _UploadDialogState extends State<UploadDialog> {
   }
 
   void _handleTextChanged(String text) {
+    _seededSamplePlaintext = null;
     final tooLarge = _studio.recomputeFromText(text);
     if (tooLarge != null) {
       _presentTooLargeError(tooLarge);
@@ -192,6 +221,7 @@ class _UploadDialogState extends State<UploadDialog> {
 
   void _handleClearExternalPayload() {
     if (_studio.isBusy) return;
+    _seededSamplePlaintext = null;
     _contentCtrl.clear();
     _studio.clearExternalPayload();
   }
@@ -219,6 +249,7 @@ class _UploadDialogState extends State<UploadDialog> {
     final l10n = context.l10n;
     switch (result) {
       case PayloadStudioEncrypted(:final entropy):
+        _seededSamplePlaintext = null;
         AppAccessibility.announce(
           context,
           l10n.payloadEncryptedAnnouncement(entropy.toStringAsFixed(4)),
@@ -243,6 +274,7 @@ class _UploadDialogState extends State<UploadDialog> {
     final l10n = context.l10n;
     switch (result) {
       case PayloadStudioEncrypted(:final entropy):
+        _seededSamplePlaintext = null;
         _contentCtrl.text = l10n.randomPayloadPlaceholder;
         AppAccessibility.announce(
           context,

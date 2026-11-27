@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/l10n.dart';
 import '../../models/folder_transfer_models.dart';
+import '../../utils/s3nomi_error_formatter.dart';
 import '../../utils/s3nomi_ffi_validators.dart';
 import '../../widgets/adaptive/adaptive_context.dart';
 import '../../widgets/pulsing_progress_bar.dart';
@@ -184,6 +185,55 @@ String _resolveTransferFolderDisplayName(String key, String currentPrefix) {
   return segments.isNotEmpty ? '${segments.last}/' : key;
 }
 
+String _resolveUploadingStatusText(
+  UploadingFolderItem item,
+  String displayName,
+  int percent,
+  AppLocalizations l10n,
+) {
+  switch (item.phase) {
+    case FolderTransferPhase.preparing:
+    case FolderTransferPhase.synchronizingAutonomi:
+    case FolderTransferPhase.inProgress:
+    case FolderTransferPhase.completed:
+      return item.totalFiles > 0
+          ? l10n.filesConfirmedProgress(
+              item.completedFiles,
+              item.totalFiles,
+              percent,
+            )
+          : l10n.synchronizingWithAutonomiStatus;
+    case FolderTransferPhase.folderSpooled:
+    case FolderTransferPhase.completedEmpty:
+      return l10n.folderSpooledStatus;
+    case FolderTransferPhase.datamapConfirmed:
+      return l10n.datamapConfirmedStatus(
+        item.latestDatamap ?? item.resultMeta?.dataMap ?? '',
+      );
+    case FolderTransferPhase.completedSpooled:
+      return l10n.uploadedFilesToDiskStatus(item.completedFiles);
+    case FolderTransferPhase.completedCommitted:
+      return l10n.uploadedFilesIntoFolderStatus(
+        item.completedFiles,
+        item.targetFolderName ?? displayName,
+      );
+    case FolderTransferPhase.failed:
+      final detail = item.errorDetail;
+      if (detail == null) {
+        return l10n.errorInternal;
+      }
+      final formatted = S3nomiErrorFormatter.format(
+        detail.error,
+        l10n,
+        errorCode: detail.errorCode,
+      );
+      final fileName = detail.fileName;
+      return (fileName != null && fileName.isNotEmpty)
+          ? l10n.uploadingFolderFileError(fileName, formatted)
+          : formatted;
+  }
+}
+
 /// Renders a folder tile actively uploading files into Autonomi.
 class UploadingFolderTile extends StatelessWidget {
   final UploadingFolderItem item;
@@ -215,19 +265,12 @@ class UploadingFolderTile extends StatelessWidget {
       currentPrefix,
     );
     final percent = (item.progress * 100).clamp(0, 100).toInt();
-    final isErrorStatus =
-        item.isErrorStatus || item.status.startsWith('Error ');
-    final statusText = (isErrorStatus || item.hasCustomStatus)
-        ? item.status
-        : (item.totalFiles > 0
-              ? l10n.filesConfirmedProgress(
-                  item.completedFiles,
-                  item.totalFiles,
-                  percent,
-                )
-              : (item.status == 'Synchronizing with Autonomi...'
-                    ? l10n.synchronizingWithAutonomiStatus
-                    : item.status));
+    final statusText = _resolveUploadingStatusText(
+      item,
+      displayName,
+      percent,
+      l10n,
+    );
 
     final folderZipIcon = isCupertino
         ? const Icon(
@@ -412,6 +455,69 @@ class UploadingFolderTile extends StatelessWidget {
   }
 }
 
+String _resolveDownloadingStatusText(
+  DownloadingFolderItem item,
+  int percent,
+  AppLocalizations l10n,
+) {
+  switch (item.phase) {
+    case FolderTransferPhase.preparing:
+      if (item.totalFiles > 0) {
+        return item.progress < 1.0
+            ? l10n.filesDownloadedProgress(
+                item.processedFiles,
+                item.totalFiles,
+                percent,
+              )
+            : l10n.filesDownloadedProgress(
+                item.completedFiles,
+                item.totalFiles,
+                100,
+              );
+      }
+      return l10n.preparingDownloadStatus;
+    case FolderTransferPhase.inProgress:
+    case FolderTransferPhase.synchronizingAutonomi:
+      return item.totalFiles > 0
+          ? l10n.filesDownloadedProgress(
+              item.processedFiles,
+              item.totalFiles,
+              percent,
+            )
+          : l10n.preparingDownloadStatus;
+    case FolderTransferPhase.completed:
+    case FolderTransferPhase.folderSpooled:
+    case FolderTransferPhase.datamapConfirmed:
+    case FolderTransferPhase.completedSpooled:
+    case FolderTransferPhase.completedCommitted:
+      return item.totalFiles > 0
+          ? l10n.filesDownloadedProgress(
+              item.completedFiles,
+              item.totalFiles,
+              100,
+            )
+          : l10n.downloadedEmptyFolderStatus;
+    case FolderTransferPhase.completedEmpty:
+      return l10n.downloadedEmptyFolderStatus;
+    case FolderTransferPhase.failed:
+      if (item.failedFiles > 0) {
+        return l10n.downloadedWithFailuresStatus(
+          item.completedFiles,
+          item.failedFiles,
+        );
+      }
+      final detail = item.errorDetail;
+      if (detail != null) {
+        return S3nomiErrorFormatter.format(
+          detail.error,
+          l10n,
+          errorCode: detail.errorCode,
+        );
+      }
+      return l10n.errorInternal;
+  }
+}
+
 /// Renders a folder tile actively downloading files to local storage.
 class DownloadingFolderTile extends StatelessWidget {
   final DownloadingFolderItem item;
@@ -444,15 +550,7 @@ class DownloadingFolderTile extends StatelessWidget {
       currentPrefix,
     );
     final percent = (item.progress * 100).clamp(0, 100).toInt();
-    final statusText = item.totalFiles > 0 && item.progress < 1.0
-        ? l10n.filesDownloadedProgress(
-            item.completedFiles,
-            item.totalFiles,
-            percent,
-          )
-        : (item.status == 'Downloaded empty folder (100%)'
-              ? l10n.downloadedEmptyFolderStatus
-              : item.status);
+    final statusText = _resolveDownloadingStatusText(item, percent, l10n);
 
     final downloadIcon = isCupertino
         ? const Icon(
@@ -500,7 +598,7 @@ class DownloadingFolderTile extends StatelessWidget {
       button: onTap != null,
       label: l10n.downloadingFolderSemantic(
         displayName,
-        item.destinationPath ?? 'disk',
+        item.destinationPath ?? l10n.defaultDownloadDestinationDisk,
         statusText,
       ),
       child: InkWell(
@@ -637,6 +735,41 @@ class DownloadingFolderTile extends StatelessWidget {
   }
 }
 
+String _resolveDeletingStatusText(
+  DeletingFolderItem item,
+  int percent,
+  AppLocalizations l10n,
+) {
+  switch (item.phase) {
+    case FolderTransferPhase.preparing:
+    case FolderTransferPhase.inProgress:
+    case FolderTransferPhase.synchronizingAutonomi:
+    case FolderTransferPhase.folderSpooled:
+    case FolderTransferPhase.datamapConfirmed:
+    case FolderTransferPhase.completedSpooled:
+    case FolderTransferPhase.completedCommitted:
+    case FolderTransferPhase.completed:
+    case FolderTransferPhase.completedEmpty:
+      return item.totalFiles > 0
+          ? l10n.itemsDeletedProgress(
+              item.deletedFiles,
+              item.totalFiles,
+              percent,
+            )
+          : l10n.preparingDeletionStatus;
+    case FolderTransferPhase.failed:
+      final detail = item.errorDetail;
+      if (detail != null) {
+        return S3nomiErrorFormatter.format(
+          detail.error,
+          l10n,
+          errorCode: detail.errorCode,
+        );
+      }
+      return l10n.errorInternal;
+  }
+}
+
 /// Renders a folder tile actively deleting objects from S3 / Autonomi.
 class DeletingFolderTile extends StatelessWidget {
   final DeletingFolderItem item;
@@ -667,9 +800,7 @@ class DeletingFolderTile extends StatelessWidget {
       currentPrefix,
     );
     final percent = (item.progress * 100).clamp(0, 100).toInt();
-    final statusText = item.totalFiles > 0
-        ? l10n.itemsDeletedProgress(item.deletedFiles, item.totalFiles, percent)
-        : item.status;
+    final statusText = _resolveDeletingStatusText(item, percent, l10n);
 
     final deleteIcon = isCupertino
         ? const Icon(

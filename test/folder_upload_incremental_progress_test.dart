@@ -651,14 +651,18 @@ void main() {
           totalFiles: 4,
           completedFiles: 1,
           progress: 0.25,
-          status: 'Error on secret.bin: quota exceeded',
+          phase: FolderTransferPhase.failed,
+          errorDetail: const FolderTransferErrorDetail(
+            fileName: 'secret.bin',
+            error: 'quota exceeded',
+          ),
         );
         final downloadSelfItem = DownloadingFolderItem(
           key: 'docs/archive/',
           totalFiles: 3,
           completedFiles: 1,
           progress: 0.33,
-          status: '1 of 3 files downloaded (33%)',
+          phase: FolderTransferPhase.inProgress,
           destinationPath: '/tmp/out',
         );
         final deleteSelfItem = DeletingFolderItem(
@@ -666,7 +670,7 @@ void main() {
           totalFiles: 2,
           deletedFiles: 1,
           progress: 0.5,
-          status: '1 of 2 items deleted (50%)',
+          phase: FolderTransferPhase.inProgress,
         );
 
         await tester.pumpWidget(
@@ -794,41 +798,43 @@ void main() {
         await tester.pumpAndSettleAsync();
         expect(find.byKey(AppKeys.drmPaneDumbCanvas(3)), findsOneWidget);
 
-        // Verify UploadingFolderTile preserves non-English error status and custom completion status
-        final jaErrItem = UploadingFolderItem(
-          key: 'docs/ja/',
+        // Verify UploadingFolderTile localizes structured error and spooled completion phases in Spanish
+        final esErrItem = UploadingFolderItem(
+          key: 'docs/es/',
           totalFiles: 3,
           completedFiles: 1,
           failedFiles: 1,
           progress: 0.66,
-          status: 'アップロードエラー (secret.bin): 500',
-          isErrorStatus: true,
+          phase: FolderTransferPhase.failed,
+          errorDetail: const FolderTransferErrorDetail(
+            fileName: 'secret.bin',
+            error: '500',
+          ),
         );
-        final customDoneItem = UploadingFolderItem(
+        final spooledDoneItem = UploadingFolderItem(
           key: 'docs/done/',
           totalFiles: 3,
           completedFiles: 3,
           progress: 1.0,
-          status: 'Uploaded 3 files to disk (Syncing in background)',
-          hasCustomStatus: true,
+          phase: FolderTransferPhase.completedSpooled,
         );
         await tester.pumpWidget(
           MaterialApp(
-            locale: const Locale('ja'),
+            locale: const Locale('es'),
             localizationsDelegates: s3nomiLocalizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             home: Scaffold(
               body: Column(
                 children: [
                   UploadingFolderTile(
-                    item: jaErrItem,
+                    item: esErrItem,
                     currentPrefix: 'docs/',
                     isCupertino: false,
                     isFluent: false,
                     onTap: () {},
                   ),
                   UploadingFolderTile(
-                    item: customDoneItem,
+                    item: spooledDoneItem,
                     currentPrefix: 'docs/',
                     isCupertino: false,
                     isFluent: false,
@@ -840,9 +846,11 @@ void main() {
           ),
         );
         await tester.pump();
-        expect(find.text('アップロードエラー (secret.bin): 500'), findsOneWidget);
+        expect(find.text('Error en secret.bin: 500'), findsOneWidget);
         expect(
-          find.text('Uploaded 3 files to disk (Syncing in background)'),
+          find.text(
+            'Se subieron 3 archivo(s) al disco (Autonomi confirmando en segundo plano)',
+          ),
           findsOneWidget,
         );
       },

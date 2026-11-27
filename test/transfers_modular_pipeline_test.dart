@@ -355,7 +355,7 @@ void main() {
       final item = UploadingFolderItem(
         key: 'project/',
         totalFiles: 2,
-        status: 'init',
+        phase: FolderTransferPhase.inProgress,
       );
 
       ctrl.mutate(() => ctrl.uploadingFolders.add(item));

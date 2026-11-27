@@ -284,19 +284,14 @@ class ExplorerTransferController extends ChangeNotifier {
     required int walkStartIndex,
     required Map<String, UploadingFolderItem> folderItemMap,
     required String fileNameWithSize,
-    required AppLocalizations l10n,
   }) => _forEachUploadAncestor(
     fileKey: fileKey,
     walkStartIndex: walkStartIndex,
     folderItemMap: folderItemMap,
     onAncestor: (_, item) {
       item.currentFileName = fileNameWithSize;
-      if (!item.isErrorStatus) {
-        item.status = l10n.uploadingFolderFileProgress(
-          fileNameWithSize,
-          item.completedFiles,
-          item.totalFiles,
-        );
+      if (item.phase != FolderTransferPhase.failed) {
+        item.phase = FolderTransferPhase.inProgress;
       }
     },
   );
@@ -307,7 +302,6 @@ class ExplorerTransferController extends ChangeNotifier {
     required String rootFolderKey,
     required Map<String, UploadingFolderItem> folderItemMap,
     required String datamap,
-    required AppLocalizations l10n,
   }) {
     var retiredSubfolder = false;
     _forEachUploadAncestor(
@@ -322,12 +316,8 @@ class ExplorerTransferController extends ChangeNotifier {
             : 1.0;
         item
           ..latestDatamap = datamap
-          ..isErrorStatus = false
-          ..hasCustomStatus = false
-          ..status = l10n.uploadingFolderConfirmingProgress(
-            item.completedFiles,
-            item.totalFiles,
-          );
+          ..phase = FolderTransferPhase.inProgress
+          ..errorDetail = null;
         if (item.key != rootFolderKey && done >= item.totalFiles) {
           uploadingFolders.remove(item);
           folderItemMap.remove(prefix);
@@ -343,7 +333,7 @@ class ExplorerTransferController extends ChangeNotifier {
     required int walkStartIndex,
     required String rootFolderKey,
     required Map<String, UploadingFolderItem> folderItemMap,
-    required String formattedStatus,
+    required FolderTransferErrorDetail errorDetail,
   }) => _forEachUploadAncestor(
     fileKey: fileKey,
     walkStartIndex: walkStartIndex,
@@ -351,8 +341,8 @@ class ExplorerTransferController extends ChangeNotifier {
     onAncestor: (prefix, item) {
       item
         ..failedFiles = item.failedFiles + 1
-        ..isErrorStatus = true
-        ..status = formattedStatus;
+        ..phase = FolderTransferPhase.failed
+        ..errorDetail = errorDetail;
       final done = item.completedFiles + item.failedFiles;
       item.progress = item.totalFiles > 0
           ? (done / item.totalFiles).clamp(0.0, 1.0)
@@ -491,19 +481,28 @@ class ExplorerTransferController extends ChangeNotifier {
     if (!context.mounted) return;
     final l10n = context.l10n;
     mutate(() {
+      final totalResolved =
+          downloadItem.totalFiles >= downloadedFiles + failedFiles
+          ? downloadItem.totalFiles
+          : downloadedFiles + failedFiles;
       downloadItem
         ..destinationPath = targetLabel
+        ..totalFiles = totalResolved
         ..progress = 1.0
         ..currentFileName = null
-        ..status = failedFiles == 0
-            ? (downloadedFiles > 0
-                  ? l10n.filesDownloadedProgress(
-                      downloadedFiles,
-                      downloadedFiles,
-                      100,
-                    )
-                  : l10n.downloadedEmptyFolderStatus)
-            : l10n.downloadedWithFailuresStatus(downloadedFiles, failedFiles);
+        ..completedFiles = downloadedFiles
+        ..failedFiles = failedFiles
+        ..errorDetail = failedFiles > 0 && lastError != null
+            ? FolderTransferErrorDetail(
+                error: lastError,
+                errorCode: lastErrorCode,
+              )
+            : null
+        ..phase = failedFiles > 0
+            ? FolderTransferPhase.failed
+            : (downloadedFiles > 0
+                  ? FolderTransferPhase.completed
+                  : FolderTransferPhase.completedEmpty);
     });
 
     final messenger = ScaffoldMessenger.of(context)..hideCurrentSnackBar();

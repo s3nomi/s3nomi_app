@@ -99,259 +99,253 @@ abstract class AppLocalizations {
     Locale('es'),
   ];
 
-  /// No description provided for @appTitle.
+  /// Application window title shown to the host operating system and task switcher.
   ///
   /// In en, this message translates to:
   /// **'S3nomi Zero-Knowledge Client'**
   String get appTitle;
 
-  /// No description provided for @appBarTitle.
+  /// Compact application bar title displayed in top navigation headers.
   ///
   /// In en, this message translates to:
   /// **'S3nomi Client'**
   String get appBarTitle;
 
-  /// No description provided for @componentDisplayNoticeTitle.
+  /// Heading shown in the safe fallback error widget when a UI subtree fails to build.
   ///
   /// In en, this message translates to:
   /// **'Component Display Notice'**
   String get componentDisplayNoticeTitle;
 
-  /// No description provided for @componentErrorSemanticLabel.
+  /// Screen-reader announcement spoken when a UI component safely recovers from a rendering error.
   ///
   /// In en, this message translates to:
   /// **'Application error encountered. The component recovered safely.'**
   String get componentErrorSemanticLabel;
 
-  /// No description provided for @devnetStatusSemantic.
+  /// Accessibility label announcing that the Autonomi Devnet indicator badge is active.
   ///
   /// In en, this message translates to:
   /// **'Autonomi Devnet status: Active'**
   String get devnetStatusSemantic;
 
-  /// No description provided for @devnetActiveBadge.
+  /// Full status badge text indicating the client is connected to Autonomi Devnet.
   ///
   /// In en, this message translates to:
   /// **'Autonomi Devnet Active'**
   String get devnetActiveBadge;
 
-  /// No description provided for @devnetActiveShortBadge.
+  /// Abbreviated status badge text for narrow viewports indicating Autonomi Devnet is active.
   ///
   /// In en, this message translates to:
   /// **'Devnet Active'**
   String get devnetActiveShortBadge;
 
-  /// No description provided for @settingsTooltip.
+  /// Tooltip for the top-bar action button that opens Settings and Appearance.
   ///
   /// In en, this message translates to:
   /// **'Settings & Appearance'**
   String get settingsTooltip;
 
-  /// No description provided for @desktopNavRailSemantic.
+  /// Accessibility label identifying the desktop side navigation rail landmark.
   ///
   /// In en, this message translates to:
   /// **'Desktop navigation rail'**
   String get desktopNavRailSemantic;
 
-  /// No description provided for @navConnectionShort.
+  /// Short navigation destination label for the Connection view on compact bars.
   ///
   /// In en, this message translates to:
   /// **'Connection'**
   String get navConnectionShort;
 
-  /// No description provided for @navConnectionVault.
+  /// Full navigation destination label for the Connection and Vault configuration view.
   ///
   /// In en, this message translates to:
   /// **'Connection & Vault'**
   String get navConnectionVault;
 
-  /// No description provided for @navVaultShort.
+  /// Short Cupertino/compact navigation tab label for the Vault connection view.
   ///
   /// In en, this message translates to:
   /// **'Vault'**
   String get navVaultShort;
 
-  /// No description provided for @navBucketsShort.
+  /// Short navigation rail and bar label for the S3 Buckets explorer tab.
   ///
   /// In en, this message translates to:
   /// **'Buckets'**
   String get navBucketsShort;
 
-  /// No description provided for @navStorageShort.
+  /// Short navigation tab label for the Storage Explorer view.
   ///
   /// In en, this message translates to:
   /// **'Storage'**
   String get navStorageShort;
 
-  /// No description provided for @navStorageExplorer.
+  /// Full navigation destination title for the Storage Explorer view.
   ///
   /// In en, this message translates to:
   /// **'Storage Explorer'**
   String get navStorageExplorer;
 
-  /// No description provided for @navCodeVault.
+  /// Navigation destination label for the DRM-protected Code Vault viewer.
   ///
   /// In en, this message translates to:
   /// **'Code Vault'**
   String get navCodeVault;
 
-  /// No description provided for @navigatedToAnnouncement.
+  /// Live-region announcement spoken when the user switches top-level navigation tabs.
   ///
   /// In en, this message translates to:
   /// **'Navigated to {destination}'**
   String navigatedToAnnouncement(String destination);
 
-  /// No description provided for @switchedToBucketAnnouncement.
+  /// Screen-reader announcement spoken after switching the active S3 storage bucket.
   ///
   /// In en, this message translates to:
   /// **'Switched to bucket {bucket}'**
   String switchedToBucketAnnouncement(String bucket);
 
-  /// No description provided for @addNewBucketTooltip.
+  /// Tooltip on the header button that opens the dialog to add a new S3 bucket.
   ///
   /// In en, this message translates to:
   /// **'Add new bucket'**
   String get addNewBucketTooltip;
 
-  /// No description provided for @deleteBucketTooltip.
+  /// Tooltip on the header button that deletes the currently selected S3 bucket.
   ///
   /// In en, this message translates to:
   /// **'Delete bucket {bucket}'**
   String deleteBucketTooltip(String bucket);
 
-  /// No description provided for @addStorageBucketTitle.
+  /// Dialog title shown when provisioning a new S3 storage bucket.
   ///
   /// In en, this message translates to:
   /// **'Add Storage Bucket'**
   String get addStorageBucketTitle;
 
-  /// No description provided for @lazyBucketProvisioningHint.
+  /// Explanatory helper text in the Add Bucket dialog describing lazy bucket creation on first upload.
   ///
   /// In en, this message translates to:
   /// **'Buckets are provisioned lazily on s3nomi upon the first object upload.'**
   String get lazyBucketProvisioningHint;
 
-  /// No description provided for @bucketNameLabel.
+  /// Input field label for entering a new S3 bucket name.
   ///
   /// In en, this message translates to:
   /// **'Bucket Name'**
   String get bucketNameLabel;
 
-  /// No description provided for @bucketNameHint.
+  /// Example placeholder text inside the new S3 bucket name input field.
   ///
   /// In en, this message translates to:
   /// **'e.g. archive-vault'**
   String get bucketNameHint;
 
-  /// No description provided for @cancelUpper.
+  /// Uppercase button label used to dismiss modal dialogs without applying changes.
   ///
   /// In en, this message translates to:
   /// **'CANCEL'**
   String get cancelUpper;
 
-  /// No description provided for @addUpper.
+  /// Uppercase primary action label in the Add Storage Bucket dialog.
   ///
   /// In en, this message translates to:
   /// **'ADD'**
   String get addUpper;
 
-  /// No description provided for @deleteUpper.
+  /// Uppercase destructive confirmation button label in bucket deletion dialogs.
   ///
   /// In en, this message translates to:
   /// **'DELETE'**
   String get deleteUpper;
 
-  /// No description provided for @bucketAlreadyExistsError.
+  /// Validation error shown when attempting to add a bucket name that already exists.
   ///
   /// In en, this message translates to:
   /// **'Bucket \"{bucket}\" already exists'**
   String bucketAlreadyExistsError(String bucket);
 
-  /// No description provided for @bucketAddedSnackbar.
+  /// Snackbar confirmation shown after adding a new storage bucket to the session.
   ///
   /// In en, this message translates to:
   /// **'Bucket \"{bucket}\" added'**
   String bucketAddedSnackbar(String bucket);
 
-  /// No description provided for @bucketAddedAnnouncement.
+  /// Screen-reader announcement spoken after adding a new storage bucket.
   ///
   /// In en, this message translates to:
   /// **'Bucket {bucket} added'**
   String bucketAddedAnnouncement(String bucket);
 
-  /// No description provided for @deleteBucketTitle.
+  /// Confirmation dialog title asking whether to delete the specified S3 bucket.
   ///
   /// In en, this message translates to:
   /// **'Delete Bucket {bucket}?'**
   String deleteBucketTitle(String bucket);
 
-  /// No description provided for @deleteBucketConfirmMessage.
+  /// Warning body text in the bucket deletion dialog explaining that all objects inside will be deleted.
   ///
   /// In en, this message translates to:
   /// **'Are you sure you want to delete bucket \"{bucket}\" and all its objects?'**
   String deleteBucketConfirmMessage(String bucket);
 
-  /// No description provided for @bucketDeletedSnackbar.
+  /// Snackbar notification displayed after a bucket is deleted.
   ///
   /// In en, this message translates to:
   /// **'Bucket \"{bucket}\" deleted'**
   String bucketDeletedSnackbar(String bucket);
 
-  /// No description provided for @bucketDeletedAnnouncement.
+  /// Screen-reader announcement spoken after a storage bucket is deleted.
   ///
   /// In en, this message translates to:
   /// **'Bucket {bucket} deleted'**
   String bucketDeletedAnnouncement(String bucket);
 
-  /// No description provided for @bucketDeleteGatewayFailedSnackbar.
+  /// Error snackbar shown when the S3 gateway rejects or fails a bucket deletion request.
   ///
   /// In en, this message translates to:
   /// **'Failed to delete bucket \"{bucket}\" on gateway'**
   String bucketDeleteGatewayFailedSnackbar(String bucket);
 
-  /// No description provided for @bucketDeleteGatewayFailedAnnouncement.
+  /// Screen-reader announcement spoken when bucket deletion fails on the S3 gateway.
   ///
   /// In en, this message translates to:
   /// **'Failed to delete bucket {bucket} on gateway'**
   String bucketDeleteGatewayFailedAnnouncement(String bucket);
 
-  /// No description provided for @bucketDeleteFailedWithReasonSnackbar.
+  /// Error snackbar showing the specific failure reason when deleting a bucket throws an error.
   ///
   /// In en, this message translates to:
   /// **'Failed to delete bucket \"{bucket}\": {error}'**
   String bucketDeleteFailedWithReasonSnackbar(String bucket, String error);
 
-  /// No description provided for @bucketDeleteFailedWithReasonAnnouncement.
+  /// Screen-reader announcement spoken with the error detail when deleting a bucket fails.
   ///
   /// In en, this message translates to:
   /// **'Failed to delete bucket {bucket}: {error}'**
   String bucketDeleteFailedWithReasonAnnouncement(String bucket, String error);
 
-  /// No description provided for @dismissSettingsBarrierLabel.
+  /// Accessibility barrier label for dismissing the modal Settings sheet by tapping outside.
   ///
   /// In en, this message translates to:
   /// **'Dismiss Settings'**
   String get dismissSettingsBarrierLabel;
 
-  /// No description provided for @settingsAndAppearanceTitle.
+  /// Header title of the Settings and Appearance configuration modal.
   ///
   /// In en, this message translates to:
   /// **'Settings & Appearance'**
   String get settingsAndAppearanceTitle;
 
-  /// No description provided for @doneButton.
-  ///
-  /// In en, this message translates to:
-  /// **'Done'**
-  String get doneButton;
-
-  /// No description provided for @startingLocalServerAnnouncement.
+  /// Screen-reader announcement spoken when launching the local S3nomi devnet daemon.
   ///
   /// In en, this message translates to:
   /// **'Starting local S3nomi daemon, setting up user and vault...'**
   String get startingLocalServerAnnouncement;
 
-  /// No description provided for @localServerSetupSuccessStatus.
+  /// Status banner message shown after the local devnet daemon provisions a user and vault.
   ///
   /// In en, this message translates to:
   /// **'{message}. User \"{tenant}\" and vault \"{bucket}\" setup complete. Live details prepopulated.'**
@@ -361,7 +355,7 @@ abstract class AppLocalizations {
     String bucket,
   );
 
-  /// No description provided for @localServerSetupSuccessAnnouncement.
+  /// Screen-reader announcement spoken once local devnet server credentials are prepopulated.
   ///
   /// In en, this message translates to:
   /// **'User {tenant} and vault {bucket} set up on {endpoint}. Form details prepopulated.'**
@@ -371,433 +365,433 @@ abstract class AppLocalizations {
     String endpoint,
   );
 
-  /// No description provided for @startLocalServerFailed.
+  /// Error status message displayed when launching the local S3nomi devnet server fails.
   ///
   /// In en, this message translates to:
   /// **'Failed to start local S3nomi server: {error}'**
   String startLocalServerFailed(String error);
 
-  /// No description provided for @invalidEndpointConfig.
+  /// Validation error shown when the configured S3 gateway endpoint URL is malformed.
   ///
   /// In en, this message translates to:
   /// **'Invalid endpoint configuration: {error}'**
   String invalidEndpointConfig(String error);
 
-  /// No description provided for @invalidBucketConfig.
+  /// Validation error shown when the entered default S3 bucket name violates naming rules.
   ///
   /// In en, this message translates to:
   /// **'Invalid bucket configuration: {error}'**
   String invalidBucketConfig(String error);
 
-  /// No description provided for @invalidTenantConfig.
+  /// Validation error shown when the entered Tenant ID fails format validation.
   ///
   /// In en, this message translates to:
   /// **'Invalid tenant configuration: {error}'**
   String invalidTenantConfig(String error);
 
-  /// No description provided for @missingAwsCredentialsError.
+  /// Validation error shown when attempting to connect without an AWS Access Key ID or Secret Access Key.
   ///
   /// In en, this message translates to:
   /// **'Connection failed: AWS Access Key ID and Secret Access Key are required.'**
   String get missingAwsCredentialsError;
 
-  /// No description provided for @missingPassphraseError.
+  /// Validation error shown when attempting zero-knowledge operations without a vault passphrase.
   ///
   /// In en, this message translates to:
   /// **'Vault passphrase is required for zero-knowledge encryption/decryption.'**
   String get missingPassphraseError;
 
-  /// No description provided for @connectingToGatewayAnnouncement.
+  /// Screen-reader announcement spoken when initiating verification against the S3nomi gateway.
   ///
   /// In en, this message translates to:
   /// **'Connecting to S3nomi gateway at {endpoint}...'**
   String connectingToGatewayAnnouncement(String endpoint);
 
-  /// No description provided for @gatewayErrorStatus.
+  /// Status banner text displaying an error message returned by the S3nomi gateway.
   ///
   /// In en, this message translates to:
   /// **'Gateway error: {message}'**
   String gatewayErrorStatus(String message);
 
-  /// No description provided for @connectionFailedStatus.
+  /// Status banner text shown when verifying the S3nomi gateway connection fails.
   ///
   /// In en, this message translates to:
   /// **'Connection failed: {error}'**
   String connectionFailedStatus(String error);
 
-  /// No description provided for @zeroKnowledgeShieldIconSemantic.
+  /// Accessibility description for the decorative shield icon atop the Connection view.
   ///
   /// In en, this message translates to:
   /// **'Zero-knowledge shield icon'**
   String get zeroKnowledgeShieldIconSemantic;
 
-  /// No description provided for @connectionHeaderTitle.
+  /// Primary hero heading displayed at the top of the Connection and Vault view.
   ///
   /// In en, this message translates to:
   /// **'S3nomi Zero-Knowledge Vault'**
   String get connectionHeaderTitle;
 
-  /// No description provided for @connectionHeaderSubtitle.
+  /// Subtitle under the Connection heading describing decentralized Autonomi storage and client-side encryption.
   ///
   /// In en, this message translates to:
   /// **'Decentralized Autonomi Gateway Client & Client-Side Encryption'**
   String get connectionHeaderSubtitle;
 
-  /// No description provided for @endpointUrlSemantic.
+  /// Accessibility label for the S3nomi gateway endpoint URL text input.
   ///
   /// In en, this message translates to:
   /// **'S3nomi Gateway Endpoint URL input'**
   String get endpointUrlSemantic;
 
-  /// No description provided for @endpointUrlLabel.
+  /// Visual field label for the S3nomi gateway endpoint URL input.
   ///
   /// In en, this message translates to:
   /// **'S3nomi Gateway Endpoint URL'**
   String get endpointUrlLabel;
 
-  /// No description provided for @insecureEndpointWarning.
+  /// Inline live security warning shown when typing a non-loopback cleartext HTTP endpoint URL.
   ///
   /// In en, this message translates to:
   /// **'Remote cleartext HTTP endpoint blocked. Use HTTPS (or loopback http://127.0.0.1, http://[::1], or http://localhost) to protect credentials.'**
   String get insecureEndpointWarning;
 
-  /// No description provided for @insecureEndpointRejectedError.
+  /// Blocking error message shown when attempting to connect over an insecure remote HTTP endpoint.
   ///
   /// In en, this message translates to:
   /// **'Connection blocked: Gateway endpoint is not secure (HTTPS or loopback required to prevent cleartext credential exposure).'**
   String get insecureEndpointRejectedError;
 
-  /// No description provided for @tenantIdSemantic.
+  /// Accessibility label for the Tenant ID text input on the Connection form.
   ///
   /// In en, this message translates to:
   /// **'Tenant identifier input'**
   String get tenantIdSemantic;
 
-  /// No description provided for @tenantIdLabel.
+  /// Visual field label for the Tenant ID text input.
   ///
   /// In en, this message translates to:
   /// **'Tenant ID'**
   String get tenantIdLabel;
 
-  /// No description provided for @defaultBucketSemantic.
+  /// Accessibility label for the default S3 bucket name input on the Connection form.
   ///
   /// In en, this message translates to:
   /// **'Default bucket name input'**
   String get defaultBucketSemantic;
 
-  /// No description provided for @defaultBucketLabel.
+  /// Visual field label for the default S3 bucket name input.
   ///
   /// In en, this message translates to:
   /// **'Default Bucket'**
   String get defaultBucketLabel;
 
-  /// No description provided for @awsAccessKeySemantic.
+  /// Accessibility label for the AWS Access Key ID input field.
   ///
   /// In en, this message translates to:
   /// **'AWS Access Key ID input'**
   String get awsAccessKeySemantic;
 
-  /// No description provided for @awsAccessKeyLabel.
+  /// Visual field label for the AWS Access Key ID input field.
   ///
   /// In en, this message translates to:
   /// **'AWS Access Key ID'**
   String get awsAccessKeyLabel;
 
-  /// No description provided for @awsSecretKeySemantic.
+  /// Accessibility label for the obscured AWS Secret Access Key input field.
   ///
   /// In en, this message translates to:
   /// **'AWS Secret Access Key input'**
   String get awsSecretKeySemantic;
 
-  /// No description provided for @awsSecretKeyLabel.
+  /// Visual field label for the AWS Secret Access Key input field.
   ///
   /// In en, this message translates to:
   /// **'AWS Secret Access Key'**
   String get awsSecretKeyLabel;
 
-  /// No description provided for @masterPassphraseSemantic.
+  /// Accessibility label for the client-side master passphrase input field.
   ///
   /// In en, this message translates to:
   /// **'Client-Side Master Passphrase input for zero-knowledge encryption'**
   String get masterPassphraseSemantic;
 
-  /// No description provided for @masterPassphraseLabel.
+  /// Visual field label for the client-side zero-knowledge master passphrase input.
   ///
   /// In en, this message translates to:
   /// **'Client-Side Master Passphrase (Zero-Knowledge)'**
   String get masterPassphraseLabel;
 
-  /// No description provided for @masterPassphraseHelper.
+  /// Helper caption below the passphrase field explaining local ChaCha20-Poly1305 encryption.
   ///
   /// In en, this message translates to:
   /// **'Used for in-memory ChaCha20-Poly1305 encryption before upload'**
   String get masterPassphraseHelper;
 
-  /// No description provided for @passphraseStrengthWeak.
+  /// Badge label indicating the entered master passphrase has weak cryptographic strength.
   ///
   /// In en, this message translates to:
   /// **'Weak Passphrase'**
   String get passphraseStrengthWeak;
 
-  /// No description provided for @passphraseStrengthFair.
+  /// Badge label indicating the entered master passphrase offers fair cryptographic protection.
   ///
   /// In en, this message translates to:
   /// **'Fair Protection'**
   String get passphraseStrengthFair;
 
-  /// No description provided for @passphraseStrengthGood.
+  /// Badge label indicating the entered master passphrase offers good cryptographic protection.
   ///
   /// In en, this message translates to:
   /// **'Good Protection'**
   String get passphraseStrengthGood;
 
-  /// No description provided for @passphraseStrengthStrong.
+  /// Badge label indicating the entered master passphrase provides strong zero-knowledge protection.
   ///
   /// In en, this message translates to:
   /// **'Strong Zero-Knowledge Vault'**
   String get passphraseStrengthStrong;
 
-  /// No description provided for @zeroKnowledgeNotice.
+  /// Security disclosure explaining what metadata remains visible to the S3 gateway and warning against PII/PHI in keys.
   ///
   /// In en, this message translates to:
   /// **'Zero-Knowledge Scope: File contents are encrypted locally; S3 bucket names, object keys/paths (filenames), tenant ID, timestamps, and sizes remain visible to the gateway (avoid sensitive PII/PHI in filenames). If lost, your vault passphrase cannot be recovered by anyone.'**
   String get zeroKnowledgeNotice;
 
-  /// No description provided for @startingLocalServerSemantic.
+  /// Accessibility label on the dev sandbox button while the local S3nomi server is starting.
   ///
   /// In en, this message translates to:
   /// **'Starting local S3nomi server and setting up user in progress'**
   String get startingLocalServerSemantic;
 
-  /// No description provided for @startLocalServerSemantic.
+  /// Accessibility label for the button that starts a local S3nomi devnet server and populates credentials.
   ///
   /// In en, this message translates to:
   /// **'Start Local S3nomi Server, setup user and vault, and prepopulate form'**
   String get startLocalServerSemantic;
 
-  /// No description provided for @startingLocalServerButton.
+  /// Button caption displayed while the local S3nomi dev sandbox daemon is initializing.
   ///
   /// In en, this message translates to:
   /// **'Setting Up User & Starting Dev Sandbox...'**
   String get startingLocalServerButton;
 
-  /// No description provided for @startLocalServerButton.
+  /// Button caption for launching the local S3nomi developer sandbox server.
   ///
   /// In en, this message translates to:
   /// **'Start Local S3nomi Server (Dev Sandbox)'**
   String get startLocalServerButton;
 
-  /// No description provided for @connectingToGatewaySemantic.
+  /// Accessibility label on the primary Connect button while gateway verification is in progress.
   ///
   /// In en, this message translates to:
   /// **'Connecting to gateway in progress'**
   String get connectingToGatewaySemantic;
 
-  /// No description provided for @connectToGatewaySemantic.
+  /// Accessibility label for the primary button that verifies and connects to the S3nomi gateway.
   ///
   /// In en, this message translates to:
   /// **'Connect to S3nomi Gateway'**
   String get connectToGatewaySemantic;
 
-  /// No description provided for @connectToGatewayButton.
+  /// Primary button caption for connecting to the configured S3nomi gateway.
   ///
   /// In en, this message translates to:
   /// **'Connect to Gateway'**
   String get connectToGatewayButton;
 
-  /// No description provided for @gatewayConnectionStatusSemantic.
+  /// Live-region semantic wrapper label announcing changes to the gateway connection status banner.
   ///
   /// In en, this message translates to:
   /// **'Gateway connection status: {message}'**
   String gatewayConnectionStatusSemantic(String message);
 
-  /// No description provided for @switchedDesignSystemAnnouncement.
+  /// Screen-reader announcement spoken when switching between Material, Cupertino, and Fluent shells.
   ///
   /// In en, this message translates to:
   /// **'Switched design system to {system} (active shell: {activeShell})'**
   String switchedDesignSystemAnnouncement(String system, String activeShell);
 
-  /// No description provided for @themeModeChangedAnnouncement.
+  /// Screen-reader announcement spoken when changing brightness mode between System, Light, and Dark.
   ///
   /// In en, this message translates to:
   /// **'Theme mode changed to {mode}'**
   String themeModeChangedAnnouncement(String mode);
 
-  /// No description provided for @appliedPresetThemeAnnouncement.
+  /// Screen-reader announcement spoken when selecting a WCAG-compliant color preset theme.
   ///
   /// In en, this message translates to:
   /// **'Applied preset theme {name}. Compliance: {wcagRating}'**
   String appliedPresetThemeAnnouncement(String name, String wcagRating);
 
-  /// No description provided for @screenLayoutUpdatedAnnouncement.
+  /// Screen-reader announcement spoken when changing responsive screen layout preferences.
   ///
   /// In en, this message translates to:
   /// **'Screen layout preference updated to {pref}'**
   String screenLayoutUpdatedAnnouncement(String pref);
 
-  /// No description provided for @closeSettingsSemantic.
+  /// Accessibility label for the close button inside the Settings view header.
   ///
   /// In en, this message translates to:
   /// **'Close settings'**
   String get closeSettingsSemantic;
 
-  /// No description provided for @settingsSubtitle.
+  /// Introductory subtitle in Settings describing shell, theme, dark mode, and layout options.
   ///
   /// In en, this message translates to:
   /// **'Customize design systems, accessibility preset themes, dark mode, and responsive layout behavior.'**
   String get settingsSubtitle;
 
-  /// No description provided for @detectedPlatformBanner.
+  /// Informational banner in Settings showing the detected host OS and active adaptive shell.
   ///
   /// In en, this message translates to:
   /// **'Detected Platform: {platform} | Active Shell: {activeShell}'**
   String detectedPlatformBanner(String platform, String activeShell);
 
-  /// No description provided for @themeBrightnessModeTitle.
+  /// Section heading in Settings for selecting System, Light, or Dark brightness mode.
   ///
   /// In en, this message translates to:
   /// **'Theme Brightness Mode'**
   String get themeBrightnessModeTitle;
 
-  /// No description provided for @themeModeSystem.
+  /// Option label for following the host operating system light or dark brightness setting.
   ///
   /// In en, this message translates to:
   /// **'System (Auto)'**
   String get themeModeSystem;
 
-  /// No description provided for @themeModeLight.
+  /// Option label for forcing Light Mode brightness across the application.
   ///
   /// In en, this message translates to:
   /// **'Light Mode'**
   String get themeModeLight;
 
-  /// No description provided for @themeModeDark.
+  /// Option label for forcing Dark Mode brightness across the application.
   ///
   /// In en, this message translates to:
   /// **'Dark Mode'**
   String get themeModeDark;
 
-  /// No description provided for @accessibleColorPresetsTitle.
+  /// Section heading in Settings for WCAG AAA high-contrast color theme presets.
   ///
   /// In en, this message translates to:
   /// **'Accessible Color Presets (WCAG AAA)'**
   String get accessibleColorPresetsTitle;
 
-  /// No description provided for @screenLayoutModeTitle.
+  /// Section heading in Settings for choosing automatic, desktop, or compact navigation layout.
   ///
   /// In en, this message translates to:
   /// **'Screen Layout Mode'**
   String get screenLayoutModeTitle;
 
-  /// No description provided for @layoutPrefAutoTitle.
+  /// Option title for automatic responsive layout switching at the 800 dp width breakpoint.
   ///
   /// In en, this message translates to:
   /// **'Auto Responsive (Adaptive Breakpoint 800 dp)'**
   String get layoutPrefAutoTitle;
 
-  /// No description provided for @layoutPrefAutoSubtitle.
+  /// Option subtitle explaining automatic switching between side rail and bottom navigation bar.
   ///
   /// In en, this message translates to:
   /// **'Switches between navigation rail and compact navigation automatically'**
   String get layoutPrefAutoSubtitle;
 
-  /// No description provided for @layoutPrefDesktopTitle.
+  /// Option title for forcing the spacious desktop and tablet navigation rail layout.
   ///
   /// In en, this message translates to:
   /// **'Dedicated Fullscreen Desktop / Tablet Mode'**
   String get layoutPrefDesktopTitle;
 
-  /// No description provided for @layoutPrefDesktopSubtitle.
+  /// Option subtitle describing the side navigation rail and split desktop views.
   ///
   /// In en, this message translates to:
   /// **'Spacious side navigation rail and split data views'**
   String get layoutPrefDesktopSubtitle;
 
-  /// No description provided for @layoutPrefCompactTitle.
+  /// Option title for forcing the compact single-column phone and small-window layout.
   ///
   /// In en, this message translates to:
   /// **'Compact Small Screen (Window / Phone) Mode'**
   String get layoutPrefCompactTitle;
 
-  /// No description provided for @layoutPrefCompactSubtitle.
+  /// Option subtitle describing thumb-friendly bottom navigation and single-column cards.
   ///
   /// In en, this message translates to:
   /// **'Thumb-friendly bottom navigation bar and single column cards'**
   String get layoutPrefCompactSubtitle;
 
-  /// No description provided for @designSystemShellTitle.
+  /// Section heading in Settings for choosing the adaptive UI design system shell.
   ///
   /// In en, this message translates to:
   /// **'Design System Shell'**
   String get designSystemShellTitle;
 
-  /// No description provided for @designSystemAutoTitle.
+  /// Option title for automatically matching the UI shell to the host operating system.
   ///
   /// In en, this message translates to:
   /// **'System Default (Auto)'**
   String get designSystemAutoTitle;
 
-  /// No description provided for @designSystemAutoSubtitle.
+  /// Option subtitle showing which host OS was detected and which shell it resolves to.
   ///
   /// In en, this message translates to:
   /// **'Matches host OS ({osName} -> {resolvedName})'**
   String designSystemAutoSubtitle(String osName, String resolvedName);
 
-  /// No description provided for @designSystemMaterialTitle.
+  /// Option title for selecting the Google Material 3 design system shell.
   ///
   /// In en, this message translates to:
   /// **'Material 3 (Android / Linux / BSD)'**
   String get designSystemMaterialTitle;
 
-  /// No description provided for @designSystemMaterialSubtitle.
+  /// Option subtitle describing Material Design 3 adaptive components.
   ///
   /// In en, this message translates to:
   /// **'Google Material Design 3 design system with adaptive components'**
   String get designSystemMaterialSubtitle;
 
-  /// No description provided for @designSystemCupertinoTitle.
+  /// Option title for selecting the Apple Cupertino design system shell.
   ///
   /// In en, this message translates to:
   /// **'Cupertino (macOS / iOS)'**
   String get designSystemCupertinoTitle;
 
-  /// No description provided for @designSystemCupertinoSubtitle.
+  /// Option subtitle describing Apple Human Interface Guidelines styling and navigation.
   ///
   /// In en, this message translates to:
   /// **'Apple human interface guidelines styling and navigation'**
   String get designSystemCupertinoSubtitle;
 
-  /// No description provided for @designSystemFluentTitle.
+  /// Option title for selecting the Microsoft Windows 11 Fluent UI shell.
   ///
   /// In en, this message translates to:
   /// **'Fluent UI (Windows)'**
   String get designSystemFluentTitle;
 
-  /// No description provided for @designSystemFluentSubtitle.
+  /// Option subtitle describing Fluent Design System styling and mica surfaces.
   ///
   /// In en, this message translates to:
   /// **'Microsoft Windows 11 Fluent Design System styling and mica effects'**
   String get designSystemFluentSubtitle;
 
-  /// No description provided for @selectedState.
+  /// Semantic selection state token appended when a settings option is currently active.
   ///
   /// In en, this message translates to:
   /// **'Selected'**
   String get selectedState;
 
-  /// No description provided for @notSelectedState.
+  /// Semantic selection state token appended when a settings option is not active.
   ///
   /// In en, this message translates to:
   /// **'Not selected'**
   String get notSelectedState;
 
-  /// No description provided for @themeModeOptionSemantic.
+  /// Combined accessibility label announcing a brightness mode option and whether it is selected.
   ///
   /// In en, this message translates to:
   /// **'{label} theme mode. {selectionState}'**
   String themeModeOptionSemantic(String label, String selectionState);
 
-  /// No description provided for @presetOptionSemantic.
+  /// Combined accessibility label announcing a color preset name, description, WCAG rating, and selection state.
   ///
   /// In en, this message translates to:
   /// **'{name}. {description}. Compliance: {wcagRating}. {selectionState}'**
@@ -808,7 +802,7 @@ abstract class AppLocalizations {
     String selectionState,
   );
 
-  /// No description provided for @optionWithSubtitleSemantic.
+  /// Combined accessibility label announcing a settings radio card title, subtitle, and selection state.
   ///
   /// In en, this message translates to:
   /// **'{title}. {subtitle}. {selectionState}'**
@@ -818,25 +812,25 @@ abstract class AppLocalizations {
     String selectionState,
   );
 
-  /// No description provided for @defaultTenantName.
+  /// Fallback display name used in quota cards when the gateway reports an unnamed default tenant.
   ///
   /// In en, this message translates to:
   /// **'Default Tenant'**
   String get defaultTenantName;
 
-  /// No description provided for @monthlyQuotaSemanticsPart.
+  /// Optional clause appended to quota semantics when a monthly transfer limit is present.
   ///
   /// In en, this message translates to:
   /// **', monthly quota {used} used out of {total}'**
   String monthlyQuotaSemanticsPart(String used, String total);
 
-  /// No description provided for @pendingUploadsSemanticsPart.
+  /// Optional clause appended to quota semantics announcing pending background spool uploads.
   ///
   /// In en, this message translates to:
   /// **', {count} pending spool uploads'**
   String pendingUploadsSemanticsPart(String count);
 
-  /// No description provided for @tenantQuotaFullSemantics.
+  /// Comprehensive screen-reader summary of tenant storage usage, percentage, monthly quota, and spool queue.
   ///
   /// In en, this message translates to:
   /// **'Tenant storage quota for {tenantName}: {used} used out of {total} ({percent} percent){monthlyPart}{pendingPart}'**
@@ -849,673 +843,691 @@ abstract class AppLocalizations {
     String pendingPart,
   );
 
-  /// No description provided for @tenantStorageQuotaTitle.
+  /// Card header title displaying storage quota telemetry for the active tenant.
   ///
   /// In en, this message translates to:
   /// **'Tenant Storage Quota ({tenantName})'**
   String tenantStorageQuotaTitle(String tenantName);
 
-  /// No description provided for @storageQuotaProgressBarSemantic.
+  /// Accessibility label for the linear progress bar visualizing tenant storage quota consumption.
   ///
   /// In en, this message translates to:
   /// **'Storage quota usage progress bar'**
   String get storageQuotaProgressBarSemantic;
 
-  /// No description provided for @monthlyQuotaLabel.
+  /// Compact text label displaying used versus total monthly bandwidth/storage quota.
   ///
   /// In en, this message translates to:
   /// **'Monthly: {used} / {total}'**
   String monthlyQuotaLabel(String used, String total);
 
-  /// No description provided for @pendingSpoolUploadsLabel.
+  /// Telemetry label showing how many spooled objects are awaiting background Autonomi commit.
   ///
   /// In en, this message translates to:
   /// **'Pending Spool Uploads: {count}'**
   String pendingSpoolUploadsLabel(String count);
 
-  /// No description provided for @returningToBucketExplorerAnnouncement.
+  /// Screen-reader announcement spoken when navigating back from Durability Inspector to Storage Explorer.
   ///
   /// In en, this message translates to:
   /// **'Returning to bucket explorer'**
   String get returningToBucketExplorerAnnouncement;
 
-  /// No description provided for @backToBucketExplorerSemantic.
+  /// Accessibility label for the back button returning from Durability Inspector to Storage Explorer.
   ///
   /// In en, this message translates to:
   /// **'Back to bucket explorer view'**
   String get backToBucketExplorerSemantic;
 
-  /// No description provided for @backToBucketExplorerTooltip.
+  /// Tooltip on the Durability Inspector back arrow button.
   ///
   /// In en, this message translates to:
   /// **'Back to bucket explorer'**
   String get backToBucketExplorerTooltip;
 
-  /// No description provided for @durabilityInspectorTitle.
+  /// Top bar title for the Autonomi Durability Inspector view when no object key is specified.
   ///
   /// In en, this message translates to:
   /// **'Durability Inspector'**
   String get durabilityInspectorTitle;
 
-  /// No description provided for @noObjectSelectedCardSemantic.
+  /// Accessibility label for the empty-state card in Durability Inspector when no object is selected.
   ///
   /// In en, this message translates to:
   /// **'No object selected for durability inspection card'**
   String get noObjectSelectedCardSemantic;
 
-  /// No description provided for @noObjectSelectedTitle.
+  /// Empty-state heading shown in Durability Inspector before an object is chosen.
   ///
   /// In en, this message translates to:
   /// **'No Object Selected'**
   String get noObjectSelectedTitle;
 
-  /// No description provided for @noObjectSelectedDescription.
+  /// Empty-state instructions explaining how to inspect an object's Autonomi datamap and chunk coordinates.
   ///
   /// In en, this message translates to:
   /// **'Select an encrypted object from the Storage Explorer to inspect its live Autonomi decentralized coordinates, datamap address, and chunk offsets.'**
   String get noObjectSelectedDescription;
 
-  /// No description provided for @returnToStorageExplorerButton.
+  /// Action button caption on the Durability Inspector empty state returning to Storage Explorer.
   ///
   /// In en, this message translates to:
   /// **'Return to Storage Explorer'**
   String get returnToStorageExplorerButton;
 
-  /// No description provided for @datamapPendingSpooled.
+  /// Coordinate placeholder shown when an object is still spooled locally awaiting Autonomi datamap assignment.
   ///
   /// In en, this message translates to:
   /// **'Pending (Spooled in Local Gateway)'**
   String get datamapPendingSpooled;
 
-  /// No description provided for @datamapPendingIngestion.
+  /// Batch offset placeholder shown while spooled chunks are still awaiting network ingestion.
   ///
   /// In en, this message translates to:
   /// **'Pending chunk ingestion'**
   String get datamapPendingIngestion;
 
-  /// No description provided for @durabilityInspectorObjectTitle.
+  /// Header title in Durability Inspector showing the S3 key of the inspected object.
   ///
   /// In en, this message translates to:
   /// **'Durability Inspector: {key}'**
   String durabilityInspectorObjectTitle(String key);
 
-  /// No description provided for @durabilityCoordinatesCardSemantic.
+  /// Accessibility label for the card listing Autonomi datamap and spool coordinates for an object.
   ///
   /// In en, this message translates to:
   /// **'Autonomi decentralized coordinates and durability verification card for object {key}'**
   String durabilityCoordinatesCardSemantic(String key);
 
-  /// No description provided for @autonomiCoordinatesHeader.
+  /// Section header inside Durability Inspector introducing Autonomi decentralized storage coordinates.
   ///
   /// In en, this message translates to:
   /// **'Autonomi Decentralized Coordinates'**
   String get autonomiCoordinatesHeader;
 
-  /// No description provided for @datamapRootHashLabel.
+  /// Field label for the x-amz-meta-datamap root hash coordinate in Durability Inspector.
   ///
   /// In en, this message translates to:
   /// **'DataMap Root Hash (x-amz-meta-datamap):'**
   String get datamapRootHashLabel;
 
-  /// No description provided for @spoolBatchOffsetLabel.
+  /// Field label for the x-amz-meta-batch-offset coordinate in Durability Inspector.
   ///
   /// In en, this message translates to:
   /// **'Spool Batch Offset (x-amz-meta-batch-offset):'**
   String get spoolBatchOffsetLabel;
 
-  /// No description provided for @constituentFileLengthLabel.
+  /// Field label for the x-amz-meta-file-length byte count in Durability Inspector.
   ///
   /// In en, this message translates to:
   /// **'Constituent File Length (x-amz-meta-file-length):'**
   String get constituentFileLengthLabel;
 
-  /// No description provided for @bytesCountValue.
+  /// Formatted byte count value with unit suffix shown in Durability Inspector.
   ///
   /// In en, this message translates to:
   /// **'{count} bytes'**
   String bytesCountValue(String count);
 
-  /// No description provided for @swarmVerifiedSemantic.
+  /// Accessibility status summary announcing that object chunks are verified across Autonomi P2P Swarm nodes.
   ///
   /// In en, this message translates to:
   /// **'Verification status: Object chunks dispersed across Autonomi P2P Swarm with 25 nodes verified.'**
   String get swarmVerifiedSemantic;
 
-  /// No description provided for @swarmVerifiedBanner.
+  /// Visual verification banner confirming object chunk dispersion across the Autonomi P2P Swarm.
   ///
   /// In en, this message translates to:
   /// **'Object chunks dispersed across Autonomi P2P Swarm (25 nodes verified).'**
   String get swarmVerifiedBanner;
 
-  /// No description provided for @swarmPendingSemantic.
+  /// Accessibility status summary announcing that the object is spooled locally awaiting P2P Swarm commit.
   ///
   /// In en, this message translates to:
   /// **'Verification status: Object spooled in local gateway cache awaiting Autonomi P2P Swarm commit.'**
   String get swarmPendingSemantic;
 
-  /// No description provided for @swarmPendingBanner.
+  /// Visual status banner indicating the object is spooled in local gateway cache awaiting Autonomi commit.
   ///
   /// In en, this message translates to:
   /// **'Object spooled in local gateway cache — awaiting Autonomi P2P Swarm commit.'**
   String get swarmPendingBanner;
 
-  /// No description provided for @randomPayloadPlaceholder.
+  /// Read-only text field placeholder shown after generating a 4096-byte CSPRNG binary stream in Payload Studio.
   ///
   /// In en, this message translates to:
   /// **'[4096 bytes pseudo-random CSPRNG binary stream]'**
   String get randomPayloadPlaceholder;
 
-  /// No description provided for @generatedRandomPayloadAnnouncement.
+  /// Screen-reader announcement spoken after generating CSPRNG bytes and computing compliant Shannon entropy.
   ///
   /// In en, this message translates to:
   /// **'Generated 4096 bytes pseudo-random CSPRNG binary stream. Shannon entropy is {entropy} bits per byte. Payload is compliant with S3nomi policy.'**
   String generatedRandomPayloadAnnouncement(String entropy);
 
-  /// No description provided for @failedGenerateRandomBytesError.
+  /// Error snackbar shown if Rust CSPRNG random payload generation fails.
   ///
   /// In en, this message translates to:
   /// **'Failed to generate random bytes: {error}'**
   String failedGenerateRandomBytesError(String error);
 
-  /// No description provided for @fileNotFoundError.
+  /// Error snackbar shown in Payload Studio when a typed local file path does not exist on disk.
   ///
   /// In en, this message translates to:
   /// **'File not found: {filePath}'**
   String fileNotFoundError(String filePath);
 
-  /// No description provided for @zeroCopyFileLoadedPlaceholder.
+  /// Read-only text field placeholder shown when an external file is loaded into Payload Studio via zero-copy handle.
   ///
   /// In en, this message translates to:
   /// **'[Zero-Copy File loaded: {len} bytes from {fileName}]'**
   String zeroCopyFileLoadedPlaceholder(int len, String fileName);
 
-  /// No description provided for @loadedFileAnnouncement.
+  /// Screen-reader announcement spoken when a local file is loaded into Payload Studio with its BLAKE3 digest prefix.
   ///
   /// In en, this message translates to:
   /// **'Loaded file {fileName} with {len} bytes. BLAKE3: {hashPrefix}'**
   String loadedFileAnnouncement(String fileName, int len, String hashPrefix);
 
-  /// No description provided for @loadedFileSnackbar.
+  /// Confirmation snackbar displayed after loading a local file into Payload Studio.
   ///
   /// In en, this message translates to:
   /// **'Loaded {fileName} ({len} bytes) via Zero-Copy Handle'**
   String loadedFileSnackbar(String fileName, int len);
 
-  /// No description provided for @errorReadingFile.
+  /// Error snackbar shown when reading or ingesting a local file into Payload Studio fails.
   ///
   /// In en, this message translates to:
   /// **'Error reading file: {error}'**
   String errorReadingFile(String error);
 
-  /// No description provided for @payloadEncryptedAnnouncement.
+  /// Screen-reader announcement spoken after sealing a Payload Studio buffer with ChaCha20-Poly1305.
   ///
   /// In en, this message translates to:
   /// **'Payload encrypted with ChaCha20-Poly1305 using fresh CSPRNG nonce. Shannon entropy updated to {entropy} bits per byte. Zero-knowledge requirements satisfied.'**
   String payloadEncryptedAnnouncement(String entropy);
 
-  /// No description provided for @encryptionErrorSnackbar.
+  /// Error snackbar shown when client-side ChaCha20-Poly1305 payload encryption fails.
   ///
   /// In en, this message translates to:
   /// **'Encryption error: {error}'**
   String encryptionErrorSnackbar(String error);
 
-  /// No description provided for @createdOpaqueChunkInfo.
+  /// Status summary showing the BLAKE3 hash prefix of a sliced 256-byte opaque Rust memory chunk.
   ///
   /// In en, this message translates to:
   /// **'Created 256B opaque chunk (BLAKE3: {prefix}...)'**
   String createdOpaqueChunkInfo(String prefix);
 
-  /// No description provided for @chunkSlicingError.
+  /// Error snackbar shown if slicing a 256-byte preview chunk in Rust fails.
   ///
   /// In en, this message translates to:
   /// **'Chunk slicing error: {error}'**
   String chunkSlicingError(String error);
 
-  /// No description provided for @cannotUploadLowEntropySnackbar.
+  /// Policy error snackbar shown when attempting to upload unencrypted data with Shannon entropy below 7.9.
   ///
   /// In en, this message translates to:
   /// **'Cannot upload: S3nomi policy mandates Shannon entropy >= 7.9!'**
   String get cannotUploadLowEntropySnackbar;
 
-  /// No description provided for @invalidObjectKeySnackbar.
+  /// Validation error snackbar shown in Payload Studio when the target S3 object key is invalid.
   ///
   /// In en, this message translates to:
   /// **'Invalid object key: {error}'**
   String invalidObjectKeySnackbar(String error);
 
-  /// No description provided for @uploadPreparationFailedSnackbar.
+  /// Error snackbar shown when Payload Studio fails while preparing or transmitting an object upload.
   ///
   /// In en, this message translates to:
   /// **'Upload preparation failed: {error}'**
   String uploadPreparationFailedSnackbar(String error);
 
-  /// No description provided for @uploadObjectToBucketTitle.
+  /// Dialog header title in Cryptographic Payload Studio naming the destination S3 bucket.
   ///
   /// In en, this message translates to:
   /// **'Upload Object to {bucket}'**
   String uploadObjectToBucketTitle(String bucket);
 
-  /// No description provided for @closeUploadDialogSemantic.
+  /// Accessibility label for the close icon button in the Payload Studio upload dialog.
   ///
   /// In en, this message translates to:
   /// **'Close upload dialog'**
   String get closeUploadDialogSemantic;
 
-  /// No description provided for @closeDialogTooltip.
+  /// Tooltip shown on hover for dialog close icon buttons.
   ///
   /// In en, this message translates to:
   /// **'Close dialog'**
   String get closeDialogTooltip;
 
-  /// No description provided for @objectKeyNameSemantic.
+  /// Accessibility label for the S3 object key name input inside Payload Studio.
   ///
   /// In en, this message translates to:
   /// **'S3 object key name input'**
   String get objectKeyNameSemantic;
 
-  /// No description provided for @objectKeyNameLabel.
+  /// Visual input label for the destination S3 object key in Payload Studio.
   ///
   /// In en, this message translates to:
   /// **'S3 Object Key Name'**
   String get objectKeyNameLabel;
 
-  /// No description provided for @objectKeyMetadataWarningHelper.
+  /// Helper warning on the object key input reminding users that S3 keys are cleartext and must not contain PII/PHI.
   ///
   /// In en, this message translates to:
   /// **'Object keys/paths (filenames) and bucket names are visible in cleartext to the S3 gateway — avoid sensitive PII/PHI in filenames.'**
   String get objectKeyMetadataWarningHelper;
 
-  /// No description provided for @payloadDataSemantic.
+  /// Initial sample plaintext seeded in Cryptographic Payload Studio to demonstrate low-entropy policy blocking.
+  ///
+  /// In en, this message translates to:
+  /// **'This is plaintext company data that must never be sent in the clear.'**
+  String get payloadStudioSamplePlaintext;
+
+  /// Accessibility label for the Payload Studio plaintext or sample payload editor field.
   ///
   /// In en, this message translates to:
   /// **'Payload data and text input'**
   String get payloadDataSemantic;
 
-  /// No description provided for @payloadDataLabel.
+  /// Visual field label for the Payload Studio text input area.
   ///
   /// In en, this message translates to:
   /// **'Payload Data / Text'**
   String get payloadDataLabel;
 
-  /// No description provided for @clearExternalPayloadTooltip.
+  /// Tooltip on the clear button that unloads an external file or random buffer in Payload Studio.
   ///
   /// In en, this message translates to:
   /// **'Clear loaded payload and edit text'**
   String get clearExternalPayloadTooltip;
 
-  /// No description provided for @loadLocalFileSemantic.
+  /// Accessibility label for the optional local file path text input in Payload Studio.
   ///
   /// In en, this message translates to:
   /// **'Load local file from disk path'**
   String get loadLocalFileSemantic;
 
-  /// No description provided for @loadLocalFileActionSemantic.
+  /// Accessibility label for the button that loads the file at the typed local disk path.
   ///
   /// In en, this message translates to:
   /// **'Load file from typed local path'**
   String get loadLocalFileActionSemantic;
 
-  /// No description provided for @localFilePathLabel.
+  /// Visual label for the optional local file path text field in Payload Studio.
   ///
   /// In en, this message translates to:
   /// **'Local File Path (optional)'**
   String get localFilePathLabel;
 
-  /// No description provided for @localFilePathHint.
+  /// Example POSIX file path hint shown inside the Payload Studio local file input.
   ///
   /// In en, this message translates to:
   /// **'/path/to/local/file.bin'**
   String get localFilePathHint;
 
-  /// No description provided for @loadFileButton.
+  /// Button caption in Payload Studio that loads a payload from the typed local file path.
   ///
   /// In en, this message translates to:
   /// **'Load File'**
   String get loadFileButton;
 
-  /// No description provided for @browseFileButton.
+  /// Button caption in Payload Studio that opens the native or web file picker.
   ///
   /// In en, this message translates to:
   /// **'Browse File...'**
   String get browseFileButton;
 
-  /// No description provided for @browseLocalFileSemantic.
+  /// Accessibility label for the Browse File button in Cryptographic Payload Studio.
   ///
   /// In en, this message translates to:
   /// **'Browse device files to load into Payload Studio'**
   String get browseLocalFileSemantic;
 
-  /// No description provided for @browseLocalFileDialogTitle.
+  /// Native OS file picker window title enforcing the 64 MB Payload Studio buffer cap.
   ///
   /// In en, this message translates to:
   /// **'Select File for Payload Studio (max 64 MB)'**
   String get browseLocalFileDialogTitle;
 
-  /// No description provided for @payloadStudioFileTooLargeError.
+  /// Error message shown when a selected file exceeds the 64 MB in-memory Payload Studio limit.
   ///
   /// In en, this message translates to:
   /// **'File \"{fileName}\" ({sizeMb} MB) exceeds the {maxMb} MB Payload Studio in-memory limit. Use Upload File(s) in Storage Explorer for streaming uploads up to 80 GB.'**
   String payloadStudioFileTooLargeError(String fileName, int sizeMb, int maxMb);
 
-  /// No description provided for @entropyCompliantSemanticSuffix.
+  /// Semantic clause stating the payload satisfies the S3nomi zero-knowledge Shannon entropy threshold.
   ///
   /// In en, this message translates to:
   /// **'Payload is compliant with S3nomi zero-knowledge policy'**
   String get entropyCompliantSemanticSuffix;
 
-  /// No description provided for @entropyWarningSemanticSuffix.
+  /// Semantic warning clause stating entropy is below 7.9 and will be rejected with HTTP 403 AccessDenied.
   ///
   /// In en, this message translates to:
   /// **'Warning: Entropy is below 7.9. S3nomi will reject this payload with HTTP 403 AccessDenied'**
   String get entropyWarningSemanticSuffix;
 
-  /// No description provided for @entropyInspectionSemantic.
+  /// Live-region accessibility summary reporting exact Shannon entropy bits per byte and policy compliance.
   ///
   /// In en, this message translates to:
   /// **'Shannon entropy inspection: {entropy} out of 8.0 bits per byte. {statusSuffix}'**
   String entropyInspectionSemantic(String entropy, String statusSuffix);
 
-  /// No description provided for @shannonEntropyInspectionLabel.
+  /// Card heading for the live Shannon entropy gauge inside Cryptographic Payload Studio.
   ///
   /// In en, this message translates to:
   /// **'Shannon Entropy Inspection:'**
   String get shannonEntropyInspectionLabel;
 
-  /// No description provided for @entropyBitsPerByteValue.
+  /// Numeric readout displaying measured Shannon entropy out of 8.0000 bits per byte.
   ///
   /// In en, this message translates to:
   /// **'{entropy} / 8.0000 bits/byte'**
   String entropyBitsPerByteValue(String entropy);
 
-  /// No description provided for @entropyProgressMeterSemantic.
+  /// Accessibility label for the linear progress meter visualizing Shannon entropy.
   ///
   /// In en, this message translates to:
   /// **'Shannon entropy progress meter'**
   String get entropyProgressMeterSemantic;
 
-  /// No description provided for @entropyBelowThresholdWarning.
+  /// Inline warning message explaining that S3nomi rejects payloads with Shannon entropy below 7.9.
   ///
   /// In en, this message translates to:
   /// **'Entropy is below 7.9! S3nomi will reject this payload with HTTP 403 AccessDenied.'**
   String get entropyBelowThresholdWarning;
 
-  /// No description provided for @entropyCompliantSuccess.
+  /// Inline success message confirming that payload Shannon entropy is at least 7.9 bits per byte.
   ///
   /// In en, this message translates to:
   /// **'Compliant! Shannon entropy >= 7.9 bits/byte. Zero-knowledge requirements satisfied.'**
   String get entropyCompliantSuccess;
 
-  /// No description provided for @encryptInRustSemantic.
+  /// Accessibility label for the button that encrypts the studio buffer in Rust with ChaCha20-Poly1305.
   ///
   /// In en, this message translates to:
   /// **'Encrypt payload in Rust using ChaCha20-Poly1305'**
   String get encryptInRustSemantic;
 
-  /// No description provided for @encryptInRustButton.
+  /// Button caption for executing in-place ChaCha20-Poly1305 AEAD encryption in Rust.
   ///
   /// In en, this message translates to:
   /// **'Encrypt in Rust (ChaCha20-Poly1305)'**
   String get encryptInRustButton;
 
-  /// No description provided for @generateRandomBinarySemantic.
+  /// Accessibility label for generating a 4096-byte CSPRNG random binary payload.
   ///
   /// In en, this message translates to:
   /// **'Generate 4096 bytes pseudo-random CSPRNG binary stream'**
   String get generateRandomBinarySemantic;
 
-  /// No description provided for @generateRandomBinaryButton.
+  /// Button caption for generating a 4 KB CSPRNG binary test payload.
   ///
   /// In en, this message translates to:
   /// **'Generate 4KB Binary'**
   String get generateRandomBinaryButton;
 
-  /// No description provided for @sliceOpaqueChunkSemantic.
+  /// Accessibility label for slicing a 256-byte opaque preview chunk inside Rust linear memory.
   ///
   /// In en, this message translates to:
   /// **'Slice 256-byte opaque chunk in Rust linear memory'**
   String get sliceOpaqueChunkSemantic;
 
-  /// No description provided for @sliceOpaqueChunkButton.
+  /// Button caption for slicing and hashing a 256-byte opaque chunk in Rust.
   ///
   /// In en, this message translates to:
   /// **'Slice Opaque Chunk'**
   String get sliceOpaqueChunkButton;
 
-  /// No description provided for @payloadBlake3HashSemantic.
+  /// Accessibility label announcing the full BLAKE3 cryptographic digest of the current studio payload.
   ///
   /// In en, this message translates to:
   /// **'Payload BLAKE3 hash: {hash}'**
   String payloadBlake3HashSemantic(String hash);
 
-  /// No description provided for @blake3HashLabel.
+  /// Monospace label displaying the BLAKE3 digest of the active Payload Studio buffer.
   ///
   /// In en, this message translates to:
   /// **'BLAKE3 Hash: {hash}'**
   String blake3HashLabel(String hash);
 
-  /// No description provided for @cancelUploadSemantic.
+  /// Accessibility label for the Cancel button in the Payload Studio upload dialog.
   ///
   /// In en, this message translates to:
   /// **'Cancel upload'**
   String get cancelUploadSemantic;
 
-  /// No description provided for @cancelButton.
+  /// Standard Cancel button label used across confirmation and input dialogs.
   ///
   /// In en, this message translates to:
   /// **'Cancel'**
   String get cancelButton;
 
-  /// No description provided for @commitUploadSemantic.
+  /// Accessibility label for the enabled Commit Upload button when entropy policy is satisfied.
   ///
   /// In en, this message translates to:
   /// **'Commit upload to S3nomi gateway'**
   String get commitUploadSemantic;
 
-  /// No description provided for @cannotUploadEntropyBelowThresholdSemantic.
+  /// Accessibility label explaining why the Commit Upload button is disabled when entropy is below 7.9.
   ///
   /// In en, this message translates to:
   /// **'Cannot upload: Shannon entropy below 7.9'**
   String get cannotUploadEntropyBelowThresholdSemantic;
 
-  /// No description provided for @commitUploadButton.
+  /// Primary submit button caption in Payload Studio that commits the encrypted object to S3nomi.
   ///
   /// In en, this message translates to:
   /// **'Commit Upload to S3nomi'**
   String get commitUploadButton;
 
-  /// No description provided for @failedToLoadVaultFilesError.
+  /// Error message shown in Code Vault when listing encrypted source files from the bucket fails.
   ///
   /// In en, this message translates to:
   /// **'Failed to load vault files: {error}'**
   String failedToLoadVaultFilesError(String error);
 
-  /// No description provided for @drmRenderingError.
+  /// Error message shown inside a Code Vault viewport pane when DRM pixel rendering fails.
   ///
   /// In en, this message translates to:
   /// **'DRM Rendering Error: {error}'**
   String drmRenderingError(String error);
 
-  /// No description provided for @switchedToVaultedFileAnnouncement.
+  /// Screen-reader announcement spoken when selecting a different vaulted file in Code Vault.
   ///
   /// In en, this message translates to:
   /// **'Switched to vaulted file {path}'**
   String switchedToVaultedFileAnnouncement(String path);
 
-  /// No description provided for @backButton.
+  /// Navigation button label for returning from the DRM Code Vault view.
   ///
   /// In en, this message translates to:
   /// **'Back'**
   String get backButton;
 
-  /// No description provided for @retryRenderButton.
+  /// Button caption in Code Vault for retrying decryption and DRM canvas rendering after an error.
   ///
   /// In en, this message translates to:
   /// **'Retry Render'**
   String get retryRenderButton;
 
-  /// No description provided for @sourceVaultLabel.
+  /// Toolbar label preceding the vaulted file selector dropdown in Code Vault.
   ///
   /// In en, this message translates to:
   /// **'Source Vault:'**
   String get sourceVaultLabel;
 
-  /// No description provided for @drmLinePosition.
+  /// Status readout showing the current top visible line number out of total lines in Code Vault.
   ///
   /// In en, this message translates to:
   /// **'Line {currentLine} of {totalLines}'**
   String drmLinePosition(int currentLine, String totalLines);
 
-  /// No description provided for @upToParentFolderTooltip.
+  /// Tooltip on the Storage Explorer breadcrumb button that navigates up to the parent folder prefix.
   ///
   /// In en, this message translates to:
   /// **'Up to parent folder'**
   String get upToParentFolderTooltip;
 
-  /// No description provided for @navigateToParentFolderSemantic.
+  /// Accessibility label for the button that navigates up one folder level in Storage Explorer.
   ///
   /// In en, this message translates to:
   /// **'Navigate to parent folder'**
   String get navigateToParentFolderSemantic;
 
-  /// No description provided for @newFolderButton.
+  /// Toolbar action button label for creating a new S3 folder prefix.
   ///
   /// In en, this message translates to:
   /// **'New Folder'**
   String get newFolderButton;
 
-  /// No description provided for @createNewFolderSemantic.
+  /// Accessibility label for the New Folder button inside Storage Explorer.
   ///
   /// In en, this message translates to:
   /// **'Create new folder inside current prefix'**
   String get createNewFolderSemantic;
 
-  /// No description provided for @rootCrumbLabel.
+  /// Breadcrumb root segment label representing the top-level prefix of an S3 bucket.
   ///
   /// In en, this message translates to:
   /// **'root'**
   String get rootCrumbLabel;
 
-  /// No description provided for @deleteButton.
+  /// Destructive confirmation button label used in file and folder deletion dialogs.
   ///
   /// In en, this message translates to:
   /// **'Delete'**
   String get deleteButton;
 
-  /// No description provided for @deleteFolderTitle.
+  /// Confirmation dialog title shown before recursively deleting an S3 folder prefix.
   ///
   /// In en, this message translates to:
   /// **'Delete Folder'**
   String get deleteFolderTitle;
 
-  /// No description provided for @deleteFolderConfirmMessage.
+  /// Warning body in the Delete Folder dialog explaining recursive, irreversible deletion.
   ///
   /// In en, this message translates to:
   /// **'Are you sure you want to delete folder \"{folder}\" and all its contents? This action cannot be undone.'**
   String deleteFolderConfirmMessage(String folder);
 
-  /// No description provided for @deleteFileTitle.
+  /// Confirmation dialog title shown before permanently deleting a single S3 object.
   ///
   /// In en, this message translates to:
   /// **'Delete File'**
   String get deleteFileTitle;
 
-  /// No description provided for @deleteFileConfirmMessage.
+  /// Warning body in the Delete File dialog naming the object key to be permanently deleted.
   ///
   /// In en, this message translates to:
   /// **'Are you sure you want to delete file \"{fileKey}\"? This action cannot be undone.'**
   String deleteFileConfirmMessage(String fileKey);
 
-  /// No description provided for @invalidFolderNameSnackbar.
+  /// Validation error snackbar shown when a proposed new S3 folder name is invalid.
   ///
   /// In en, this message translates to:
   /// **'Invalid folder name: {error}'**
   String invalidFolderNameSnackbar(String error);
 
-  /// No description provided for @createNewS3FolderTitle.
+  /// Modal dialog title for creating a new S3 path-style folder marker.
   ///
   /// In en, this message translates to:
   /// **'Create New S3 Folder'**
   String get createNewS3FolderTitle;
 
-  /// No description provided for @folderNamePlaceholder.
+  /// Placeholder text shown in Cupertino new-folder text inputs.
   ///
   /// In en, this message translates to:
   /// **'Folder Name (e.g. documents)'**
   String get folderNamePlaceholder;
 
-  /// No description provided for @folderNameInputSemantic.
+  /// Accessibility label for the new S3 folder name text input field.
   ///
   /// In en, this message translates to:
   /// **'Folder name input'**
   String get folderNameInputSemantic;
 
-  /// No description provided for @folderNameLabel.
+  /// Visual field label for the new S3 folder name input in Material and Fluent dialogs.
   ///
   /// In en, this message translates to:
   /// **'Folder Name'**
   String get folderNameLabel;
 
-  /// No description provided for @folderNameHint.
+  /// Example folder name hint shown inside the Create New S3 Folder dialog.
   ///
   /// In en, this message translates to:
   /// **'e.g. documents or archives'**
   String get folderNameHint;
 
-  /// No description provided for @createFolderButton.
+  /// Primary action button label confirming creation of a new S3 folder.
   ///
   /// In en, this message translates to:
   /// **'Create Folder'**
   String get createFolderButton;
 
-  /// No description provided for @scanningFolderSemantic.
+  /// Accessibility label on a folder tile while its local directory tree is being scanned for upload.
   ///
   /// In en, this message translates to:
   /// **'Scanning and preparing folder {folderName} for upload'**
   String scanningFolderSemantic(String folderName);
 
-  /// No description provided for @scanningDirectorySubtitle.
+  /// Subtitle shown on a scanning folder card while indexing local files off the UI thread.
   ///
   /// In en, this message translates to:
   /// **'Scanning directory structure off UI thread...'**
   String get scanningDirectorySubtitle;
 
-  /// No description provided for @scanningBadge.
+  /// Compact badge label shown next to the spinner on a folder undergoing pre-upload scanning.
   ///
   /// In en, this message translates to:
   /// **'Scanning...'**
   String get scanningBadge;
 
-  /// No description provided for @filesConfirmedProgress.
+  /// Progress status on an uploading folder tile showing confirmed files, total files, and percentage.
   ///
   /// In en, this message translates to:
   /// **'{completed} of {total} files confirmed ({percent}%)'**
   String filesConfirmedProgress(int completed, int total, int percent);
 
-  /// No description provided for @syncingFolderSemantic.
+  /// Accessibility summary for an active folder upload tile, including status text and tap hint.
   ///
   /// In en, this message translates to:
   /// **'Syncing folder {displayName} with Autonomi network. {statusText}. Tap to explore folder.'**
   String syncingFolderSemantic(String displayName, String statusText);
 
-  /// No description provided for @datamapLabel.
+  /// Monospace subtitle on an uploading folder tile showing the latest confirmed Autonomi datamap.
   ///
   /// In en, this message translates to:
   /// **'Datamap: {datamap}'**
   String datamapLabel(String datamap);
 
-  /// No description provided for @uploadingFileLabel.
+  /// Subtitle on an uploading folder tile naming the file currently being transmitted.
   ///
   /// In en, this message translates to:
   /// **'Uploading: {fileName}'**
   String uploadingFileLabel(String fileName);
 
-  /// No description provided for @filesDownloadedProgress.
+  /// Status text shown on a folder download tile before file transfer progress begins.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing download...'**
+  String get preparingDownloadStatus;
+
+  /// Progress status on a downloading folder tile showing completed files, total files, and percentage.
   ///
   /// In en, this message translates to:
   /// **'{completed} of {total} files downloaded ({percent}%)'**
   String filesDownloadedProgress(int completed, int total, int percent);
 
-  /// No description provided for @downloadingFolderSemantic.
+  /// Fallback destination label announced by screen readers when downloading a folder without an explicit path.
+  ///
+  /// In en, this message translates to:
+  /// **'disk'**
+  String get defaultDownloadDestinationDisk;
+
+  /// Accessibility summary for an active folder download tile, naming folder, destination, and progress.
   ///
   /// In en, this message translates to:
   /// **'Downloading folder {displayName} to {destination}. {statusText}.'**
@@ -1525,487 +1537,493 @@ abstract class AppLocalizations {
     String statusText,
   );
 
-  /// No description provided for @downloadingFileLabel.
+  /// Subtitle on a downloading folder tile naming the object currently being saved locally.
   ///
   /// In en, this message translates to:
   /// **'Downloading: {fileName}'**
   String downloadingFileLabel(String fileName);
 
-  /// No description provided for @itemsDeletedProgress.
+  /// Status text shown on a folder deletion tile while preparing remote prefix deletion.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing deletion...'**
+  String get preparingDeletionStatus;
+
+  /// Progress status on a deleting folder tile showing deleted items, total items, and percentage.
   ///
   /// In en, this message translates to:
   /// **'{deleted} of {total} items deleted ({percent}%)'**
   String itemsDeletedProgress(int deleted, int total, int percent);
 
-  /// No description provided for @deletingFolderSemantic.
+  /// Accessibility summary for an active folder deletion tile naming the folder and deletion progress.
   ///
   /// In en, this message translates to:
   /// **'Deleting folder {displayName}. {statusText}.'**
   String deletingFolderSemantic(String displayName, String statusText);
 
-  /// No description provided for @deletingFileLabel.
+  /// Subtitle on a deleting folder tile showing the current object key being removed.
   ///
   /// In en, this message translates to:
   /// **'Deleting: {fileName}'**
   String deletingFileLabel(String fileName);
 
-  /// No description provided for @autonomiConfirmedDatamapsSnackbar.
+  /// Snackbar notification shown when background gateway sync confirms new Autonomi datamaps.
   ///
   /// In en, this message translates to:
   /// **'Autonomi confirmed: updated {count} datamap(s)'**
   String autonomiConfirmedDatamapsSnackbar(int count);
 
-  /// No description provided for @updatedDatamapsAnnouncement.
+  /// Screen-reader announcement spoken when background sync updates confirmed Autonomi datamaps.
   ///
   /// In en, this message translates to:
   /// **'Updated {count} datamaps from Autonomi network'**
   String updatedDatamapsAnnouncement(int count);
 
-  /// No description provided for @gatewaySyncFailedMessage.
+  /// Error banner and snackbar message displayed when synchronizing object listings with the gateway fails.
   ///
   /// In en, this message translates to:
   /// **'Gateway sync failed: {error}'**
   String gatewaySyncFailedMessage(String error);
 
-  /// No description provided for @navigatedIntoFolderAnnouncement.
+  /// Screen-reader announcement spoken when entering a subfolder in Storage Explorer.
   ///
   /// In en, this message translates to:
   /// **'Navigated into folder {folder}'**
   String navigatedIntoFolderAnnouncement(String folder);
 
-  /// No description provided for @navigatedUpToRootAnnouncement.
+  /// Screen-reader announcement spoken when navigating up to the bucket root prefix.
   ///
   /// In en, this message translates to:
   /// **'Navigated up to root'**
   String get navigatedUpToRootAnnouncement;
 
-  /// No description provided for @navigatedUpToPrefixAnnouncement.
+  /// Screen-reader announcement spoken when navigating up one level to a parent folder prefix.
   ///
   /// In en, this message translates to:
   /// **'Navigated up to {prefix}'**
   String navigatedUpToPrefixAnnouncement(String prefix);
 
-  /// No description provided for @navigatedToBucketRootAnnouncement.
+  /// Screen-reader announcement spoken when clicking the root breadcrumb segment.
   ///
   /// In en, this message translates to:
   /// **'Navigated to bucket root'**
   String get navigatedToBucketRootAnnouncement;
 
-  /// No description provided for @navigatedToPrefixAnnouncement.
+  /// Screen-reader announcement spoken when jumping to a specific prefix via breadcrumbs.
   ///
   /// In en, this message translates to:
   /// **'Navigated to {prefix}'**
   String navigatedToPrefixAnnouncement(String prefix);
 
-  /// No description provided for @drmSecurePreviewTitle.
+  /// Dialog or sheet title shown above the DRM secure preview of an encrypted S3 object.
   ///
   /// In en, this message translates to:
   /// **'DRM Secure Preview: {key}'**
   String drmSecurePreviewTitle(String key);
 
-  /// No description provided for @folderAlreadyExistsSnackbar.
+  /// Snackbar notice shown when creating a folder that already exists or has an active sync.
   ///
   /// In en, this message translates to:
   /// **'Folder already exists or is syncing.'**
   String get folderAlreadyExistsSnackbar;
 
-  /// No description provided for @folderSpooledStatus.
+  /// Status text on a folder upload tile indicating the folder marker was spooled locally for background commit.
   ///
   /// In en, this message translates to:
   /// **'Folder spooled on disk (Autonomi committing in background)'**
   String get folderSpooledStatus;
 
-  /// No description provided for @datamapConfirmedStatus.
+  /// Status text on a folder upload tile displaying the confirmed Autonomi datamap address.
   ///
   /// In en, this message translates to:
   /// **'Datamap confirmed: {dataMap}'**
   String datamapConfirmedStatus(String dataMap);
 
-  /// No description provided for @folderSpooledAnnouncement.
+  /// Screen-reader announcement spoken when a newly created folder is spooled for background Autonomi commit.
   ///
   /// In en, this message translates to:
   /// **'Folder {path} spooled to gateway and committing to Autonomi in background'**
   String folderSpooledAnnouncement(String path);
 
-  /// No description provided for @folderCreatedWithDatamapAnnouncement.
+  /// Screen-reader announcement spoken when a folder is created with an immediately confirmed datamap.
   ///
   /// In en, this message translates to:
   /// **'Folder {path} created with confirmed datamap {dataMap}'**
   String folderCreatedWithDatamapAnnouncement(String path, String dataMap);
 
-  /// No description provided for @failedToSyncFolderMessage.
+  /// Error snackbar message shown when creating or synchronizing a new S3 folder fails.
   ///
   /// In en, this message translates to:
   /// **'Failed to sync folder: {error}'**
   String failedToSyncFolderMessage(String error);
 
-  /// No description provided for @folderAndItemsDeletedAnnouncement.
+  /// Screen-reader announcement spoken after deleting a folder prefix and its constituent objects.
   ///
   /// In en, this message translates to:
   /// **'Folder {folderPrefix} and {count} items deleted'**
   String folderAndItemsDeletedAnnouncement(String folderPrefix, int count);
 
-  /// No description provided for @folderDeletedSnackbar.
+  /// Snackbar notification confirming deletion of a folder prefix and reporting total removed items.
   ///
   /// In en, this message translates to:
   /// **'Folder {folderPrefix} deleted ({count} items removed)'**
   String folderDeletedSnackbar(String folderPrefix, int count);
 
-  /// No description provided for @deleteFolderFailedMessage.
+  /// Error snackbar and announcement message shown when deleting a folder prefix fails.
   ///
   /// In en, this message translates to:
   /// **'Delete folder failed: {error}'**
   String deleteFolderFailedMessage(String error);
 
-  /// No description provided for @objectUploadedToBucketAnnouncement.
+  /// Screen-reader announcement spoken after uploading an encrypted object into a bucket.
   ///
   /// In en, this message translates to:
   /// **'Object {key} uploaded to bucket {bucket}'**
   String objectUploadedToBucketAnnouncement(String key, String bucket);
 
-  /// No description provided for @errorAddingObjectSnackbar.
+  /// Error snackbar shown if registering a newly uploaded object in local session state fails.
   ///
   /// In en, this message translates to:
   /// **'Error adding object: {error}'**
   String errorAddingObjectSnackbar(String error);
 
-  /// No description provided for @scanningAndIndexingFolderAnnouncement.
+  /// Screen-reader announcement spoken when pre-scanning a local folder prior to recursive upload.
   ///
   /// In en, this message translates to:
   /// **'Scanning and indexing folder {baseDirName}'**
   String scanningAndIndexingFolderAnnouncement(String baseDirName);
 
-  /// No description provided for @dismissUpper.
+  /// Uppercase action label on persistent warning or error snackbars allowing manual dismissal.
   ///
   /// In en, this message translates to:
   /// **'DISMISS'**
   String get dismissUpper;
 
-  /// No description provided for @retryUpper.
+  /// Uppercase action label on sync error banners for retrying gateway synchronization.
   ///
   /// In en, this message translates to:
   /// **'RETRY'**
   String get retryUpper;
 
-  /// No description provided for @uploadPickerTitle.
+  /// Bottom-sheet or dialog title prompting the user to choose an upload method for the target prefix.
   ///
   /// In en, this message translates to:
   /// **'Upload to {target}'**
   String uploadPickerTitle(String target);
 
-  /// No description provided for @uploadPickerMessage.
+  /// Subtitle in the upload picker sheet describing file, folder, and Payload Studio options.
   ///
   /// In en, this message translates to:
   /// **'Select items to upload or launch Cryptographic Payload Studio'**
   String get uploadPickerMessage;
 
-  /// No description provided for @uploadFilesOptionTitle.
+  /// Option title in the upload picker for selecting one or more individual files.
   ///
   /// In en, this message translates to:
   /// **'Upload File(s)'**
   String get uploadFilesOptionTitle;
 
-  /// No description provided for @uploadFilesOptionSubtitle.
+  /// Option subtitle explaining multi-file device selection for encrypted upload.
   ///
   /// In en, this message translates to:
   /// **'Pick one or more files from your device to upload'**
   String get uploadFilesOptionSubtitle;
 
-  /// No description provided for @uploadFolderOptionTitle.
+  /// Option title in the upload picker for recursively uploading an entire directory.
   ///
   /// In en, this message translates to:
   /// **'Upload Folder'**
   String get uploadFolderOptionTitle;
 
-  /// No description provided for @uploadFolderOptionSubtitle.
+  /// Option subtitle explaining recursive directory tree upload.
   ///
   /// In en, this message translates to:
   /// **'Pick an entire directory to upload recursively'**
   String get uploadFolderOptionSubtitle;
 
-  /// No description provided for @payloadStudioOptionTitle.
+  /// Option title in the upload picker that launches Cryptographic Payload Studio.
   ///
   /// In en, this message translates to:
   /// **'Cryptographic Payload Studio'**
   String get payloadStudioOptionTitle;
 
-  /// No description provided for @payloadStudioOptionSubtitle.
+  /// Option subtitle highlighting live Shannon entropy inspection, ChaCha20 encryption, and chunk slicing.
   ///
   /// In en, this message translates to:
   /// **'Live Shannon entropy gauge, ChaCha20 encryption & slicing'**
   String get payloadStudioOptionSubtitle;
 
-  /// No description provided for @downloadedObjectSnackbar.
+  /// Confirmation snackbar shown after downloading and decrypting a single S3 object to local storage.
   ///
   /// In en, this message translates to:
   /// **'Downloaded {key} to {savedPath}'**
   String downloadedObjectSnackbar(String key, String savedPath);
 
-  /// No description provided for @downloadedObjectAnnouncement.
+  /// Screen-reader announcement spoken when a single object finishes downloading to local storage.
   ///
   /// In en, this message translates to:
   /// **'Successfully downloaded {key} to platform downloads directory at {savedPath}'**
   String downloadedObjectAnnouncement(String key, String savedPath);
 
-  /// No description provided for @downloadFailedSnackbar.
+  /// Error snackbar shown when downloading a single encrypted S3 object fails.
   ///
   /// In en, this message translates to:
   /// **'Download failed: {error}'**
   String downloadFailedSnackbar(String error);
 
-  /// No description provided for @downloadFailedForObjectAnnouncement.
+  /// Screen-reader announcement naming the object key and error when a single-object download fails.
   ///
   /// In en, this message translates to:
   /// **'Download failed for {key}: {error}'**
   String downloadFailedForObjectAnnouncement(String key, String error);
 
-  /// No description provided for @overwriteExistingFilesTitle.
+  /// Confirmation dialog title asking whether to overwrite conflicting local files during folder download.
   ///
   /// In en, this message translates to:
   /// **'Overwrite existing files?'**
   String get overwriteExistingFilesTitle;
 
-  /// No description provided for @overwriteExistingFilesMessage.
+  /// Warning message in the overwrite dialog reporting how many existing files in the target folder will be replaced.
   ///
   /// In en, this message translates to:
   /// **'{count} file(s) already exist in {path} and will be replaced. Are you sure?'**
   String overwriteExistingFilesMessage(int count, String path);
 
-  /// No description provided for @overwriteButton.
+  /// Destructive action button caption confirming local file overwrite during folder download.
   ///
   /// In en, this message translates to:
   /// **'Overwrite'**
   String get overwriteButton;
 
-  /// No description provided for @openFolderMenu.
+  /// Context menu item label for opening and navigating into a subfolder.
   ///
   /// In en, this message translates to:
   /// **'Open Folder'**
   String get openFolderMenu;
 
-  /// No description provided for @downloadFolderMenu.
+  /// Context menu item label for downloading an entire folder prefix to local storage.
   ///
   /// In en, this message translates to:
   /// **'Download Folder'**
   String get downloadFolderMenu;
 
-  /// No description provided for @deleteFolderMenu.
+  /// Context menu item label for recursively deleting a folder prefix.
   ///
   /// In en, this message translates to:
   /// **'Delete Folder'**
   String get deleteFolderMenu;
 
-  /// No description provided for @downloadFileMenu.
+  /// Context menu item label for downloading and decrypting a single S3 object.
   ///
   /// In en, this message translates to:
   /// **'Download File'**
   String get downloadFileMenu;
 
-  /// No description provided for @secureDrmPreviewMenu.
+  /// Context menu item label for opening an encrypted object in the Secure DRM Preview viewer.
   ///
   /// In en, this message translates to:
   /// **'Secure DRM Preview'**
   String get secureDrmPreviewMenu;
 
-  /// No description provided for @inspectCoordinatesMenu.
+  /// Context menu item label for inspecting an object's Autonomi durability coordinates.
   ///
   /// In en, this message translates to:
   /// **'Inspect Coordinates'**
   String get inspectCoordinatesMenu;
 
-  /// No description provided for @deleteObjectMenu.
+  /// Context menu item label for deleting a single S3 object from the bucket.
   ///
   /// In en, this message translates to:
   /// **'Delete Object'**
   String get deleteObjectMenu;
 
-  /// No description provided for @storageObjectsRefreshedAnnouncement.
+  /// Screen-reader announcement spoken when the user manually refreshes the storage object listing.
   ///
   /// In en, this message translates to:
   /// **'Storage objects refreshed'**
   String get storageObjectsRefreshedAnnouncement;
 
-  /// No description provided for @objectRemovedFromBucketAnnouncement.
+  /// Screen-reader announcement spoken after removing a single object from the active bucket.
   ///
   /// In en, this message translates to:
   /// **'Object {key} removed from bucket {bucket}'**
   String objectRemovedFromBucketAnnouncement(String key, String bucket);
 
-  /// No description provided for @objectRemovedFromBucketSnackbar.
+  /// Confirmation snackbar shown after deleting a single object from the bucket.
   ///
   /// In en, this message translates to:
   /// **'Object removed from bucket.'**
   String get objectRemovedFromBucketSnackbar;
 
-  /// No description provided for @failedToRemoveObjectAnnouncement.
+  /// Screen-reader announcement spoken when the gateway reports false while removing an object.
   ///
   /// In en, this message translates to:
   /// **'Failed to remove object {key}'**
   String failedToRemoveObjectAnnouncement(String key);
 
-  /// No description provided for @failedToRemoveObjectKeySnackbar.
+  /// Error snackbar naming the object key when object removal returns unsuccessful.
   ///
   /// In en, this message translates to:
   /// **'Failed to remove object \"{key}\".'**
   String failedToRemoveObjectKeySnackbar(String key);
 
-  /// No description provided for @failedToRemoveObjectError.
+  /// Error snackbar displaying the exception details when deleting a single object throws.
   ///
   /// In en, this message translates to:
   /// **'Failed to remove object: {error}'**
   String failedToRemoveObjectError(String error);
 
-  /// No description provided for @folderOptionsTooltip.
+  /// Tooltip on the trailing overflow menu button of a subfolder row.
   ///
   /// In en, this message translates to:
   /// **'Folder options'**
   String get folderOptionsTooltip;
 
-  /// No description provided for @folderTileSemantic.
+  /// Accessibility summary for a subfolder row, explaining tap-to-open and context-menu actions.
   ///
   /// In en, this message translates to:
   /// **'Folder {displayName}. Tap to open folder. Right click for options.'**
   String folderTileSemantic(String displayName);
 
-  /// No description provided for @folderTileSubtitle.
+  /// Visual subtitle on a subfolder row showing its S3 path-style prefix.
   ///
   /// In en, this message translates to:
   /// **'Folder • S3 Path-style prefix ({folder})'**
   String folderTileSubtitle(String folder);
 
-  /// No description provided for @optionsForFolderSemantic.
+  /// Accessibility label for the per-folder context menu button naming the subfolder.
   ///
   /// In en, this message translates to:
   /// **'Options for folder {displayName}'**
   String optionsForFolderSemantic(String displayName);
 
-  /// No description provided for @optionsTooltip.
+  /// Tooltip on the trailing overflow menu button of an encrypted object row.
   ///
   /// In en, this message translates to:
   /// **'Options'**
   String get optionsTooltip;
 
-  /// No description provided for @objectTileSemantic.
+  /// Accessibility summary for an encrypted S3 object row, including display name, key, and size in KB.
   ///
   /// In en, this message translates to:
   /// **'Object {displayName}, key {key}, size {kbSize} kilobytes, zero-knowledge encrypted. Right click for options.'**
   String objectTileSemantic(String displayName, String key, String kbSize);
 
-  /// No description provided for @objectTileSubtitle.
+  /// Visual subtitle on an object row showing size in KB, Autonomi encryption status, and S3 key.
   ///
   /// In en, this message translates to:
   /// **'{kbSize} KB • Autonomi Encrypted • {key}'**
   String objectTileSubtitle(String kbSize, String key);
 
-  /// No description provided for @spooledBadgeTooltip.
+  /// Tooltip on the Spooled badge explaining that the object is on local gateway disk awaiting Autonomi commit.
   ///
   /// In en, this message translates to:
   /// **'On Disk (Spooled) • Awaiting Autonomi commit'**
   String get spooledBadgeTooltip;
 
-  /// No description provided for @spooledBadgeLabel.
+  /// Short pill badge label shown on objects spooled locally awaiting Autonomi network commit.
   ///
   /// In en, this message translates to:
   /// **'On Disk (Spooled)'**
   String get spooledBadgeLabel;
 
-  /// No description provided for @confirmedOnAutonomiTooltip.
+  /// Tooltip shown on confirmed objects displaying their Autonomi datamap address.
   ///
   /// In en, this message translates to:
   /// **'Confirmed on Autonomi: {dataMap}'**
   String confirmedOnAutonomiTooltip(String dataMap);
 
-  /// No description provided for @optionsForObjectSemantic.
+  /// Accessibility label for the per-object overflow actions button naming the file.
   ///
   /// In en, this message translates to:
   /// **'Options for {displayName}'**
   String optionsForObjectSemantic(String displayName);
 
-  /// No description provided for @fastModeActiveSemantic.
+  /// Accessibility label for the durability mode toggle when Fast Mode (spool-first) is currently active.
   ///
   /// In en, this message translates to:
   /// **'Fast Mode is active. Tap to switch to Sync Mode'**
   String get fastModeActiveSemantic;
 
-  /// No description provided for @syncModeActiveSemantic.
+  /// Accessibility label for the durability mode toggle when Sync Mode (wait-for-commit) is currently active.
   ///
   /// In en, this message translates to:
   /// **'Sync Mode is active. Tap to switch to Fast Mode'**
   String get syncModeActiveSemantic;
 
-  /// No description provided for @fastModeTooltip.
+  /// Tooltip explaining Fast Mode local disk spooling and asynchronous Autonomi background commits.
   ///
   /// In en, this message translates to:
   /// **'Fast Mode: Uploads spool to disk immediately (1-2ms) and commit to Autonomi in the background.'**
   String get fastModeTooltip;
 
-  /// No description provided for @syncModeTooltip.
+  /// Tooltip explaining Sync Mode synchronous waiting for decentralized Autonomi commit.
   ///
   /// In en, this message translates to:
   /// **'Sync Mode: Uploads wait for decentralized Autonomi commit before returning.'**
   String get syncModeTooltip;
 
-  /// No description provided for @fastModeEnabledAnnouncement.
+  /// Screen-reader announcement spoken when toggling upload durability into Fast Mode.
   ///
   /// In en, this message translates to:
   /// **'Fast mode enabled: uploads spool to disk instantly and commit asynchronously'**
   String get fastModeEnabledAnnouncement;
 
-  /// No description provided for @syncModeEnabledAnnouncement.
+  /// Screen-reader announcement spoken when toggling upload durability into Sync Mode.
   ///
   /// In en, this message translates to:
   /// **'Sync mode enabled: uploads wait for decentralized Autonomi commit'**
   String get syncModeEnabledAnnouncement;
 
-  /// No description provided for @fastModeLabel.
+  /// Compact toolbar chip label indicating Fast Mode upload durability is selected.
   ///
   /// In en, this message translates to:
   /// **'Fast Mode'**
   String get fastModeLabel;
 
-  /// No description provided for @syncModeLabel.
+  /// Compact toolbar chip label indicating Sync Mode upload durability is selected.
   ///
   /// In en, this message translates to:
   /// **'Sync Mode'**
   String get syncModeLabel;
 
-  /// No description provided for @refreshObjectsSemantic.
+  /// Accessibility label for the toolbar button that refreshes storage objects from the gateway.
   ///
   /// In en, this message translates to:
   /// **'Refresh storage objects list'**
   String get refreshObjectsSemantic;
 
-  /// No description provided for @refreshObjectsTooltip.
+  /// Tooltip on the toolbar refresh icon button in Storage Explorer.
   ///
   /// In en, this message translates to:
   /// **'Refresh objects list'**
   String get refreshObjectsTooltip;
 
-  /// No description provided for @uploadButton.
+  /// Primary floating action button label in Storage Explorer for initiating uploads.
   ///
   /// In en, this message translates to:
   /// **'Upload'**
   String get uploadButton;
 
-  /// No description provided for @uploadToBucketTooltip.
+  /// Tooltip on the Storage Explorer upload button naming the active destination bucket.
   ///
   /// In en, this message translates to:
   /// **'Upload to bucket {bucket}'**
   String uploadToBucketTooltip(String bucket);
 
-  /// No description provided for @dropToUploadBanner.
+  /// Overlay banner shown while dragging external files or folders over Storage Explorer.
   ///
   /// In en, this message translates to:
   /// **'Drop to upload into {target}'**
   String dropToUploadBanner(String target);
 
-  /// No description provided for @rootContentsHeader.
+  /// Section header in Storage Explorer summarizing folder and file counts at the bucket root.
   ///
   /// In en, this message translates to:
   /// **'Root Contents in {bucket} ({folderCount} folders, {fileCount} files)'**
   String rootContentsHeader(String bucket, int folderCount, int fileCount);
 
-  /// No description provided for @prefixContentsHeader.
+  /// Section header in Storage Explorer summarizing folder and file counts inside a nested prefix.
   ///
   /// In en, this message translates to:
   /// **'Contents in {bucket}/{prefix} ({folderCount} folders, {fileCount} files)'**
@@ -2016,31 +2034,31 @@ abstract class AppLocalizations {
     int fileCount,
   );
 
-  /// No description provided for @dismissGatewaySyncErrorTooltip.
+  /// Tooltip on the close button that dismisses the gateway synchronization error banner.
   ///
   /// In en, this message translates to:
   /// **'Dismiss gateway sync error'**
   String get dismissGatewaySyncErrorTooltip;
 
-  /// No description provided for @emptyFolderMessage.
+  /// Empty-state instructional text shown when the current bucket root or folder prefix contains no items.
   ///
   /// In en, this message translates to:
   /// **'This folder is empty. Drag and drop files/folders here or use the Upload button below.'**
   String get emptyFolderMessage;
 
-  /// No description provided for @uploadedFilesToDiskStatus.
+  /// Completion status on an uploading folder tile when files were spooled to disk in Fast Mode.
   ///
   /// In en, this message translates to:
   /// **'Uploaded {count} file(s) to disk (Autonomi committing in background)'**
   String uploadedFilesToDiskStatus(int count);
 
-  /// No description provided for @uploadedFilesIntoFolderStatus.
+  /// Completion status on an uploading folder tile when all files committed synchronously into the folder.
   ///
   /// In en, this message translates to:
   /// **'Uploaded {count} file(s) into {folder}'**
   String uploadedFilesIntoFolderStatus(int count, String folder);
 
-  /// No description provided for @partialFolderUploadWarningSnackbar.
+  /// Persistent warning snackbar summarizing succeeded count, error count, and last error after partial folder upload.
   ///
   /// In en, this message translates to:
   /// **'Uploaded {uploaded} of {total} files ({errorCount} file error(s); last: {lastError})'**
@@ -2051,25 +2069,25 @@ abstract class AppLocalizations {
     String lastError,
   );
 
-  /// No description provided for @uploadedFilesIntoPrefixSnackbar.
+  /// Success snackbar shown after picking and uploading individual files into the active prefix.
   ///
   /// In en, this message translates to:
   /// **'Uploaded {count} file(s) into \"{prefix}\"'**
   String uploadedFilesIntoPrefixSnackbar(int count, String prefix);
 
-  /// No description provided for @uploadedFilesIntoCurrentDirAnnouncement.
+  /// Screen-reader announcement spoken after uploading picked files into the current directory.
   ///
   /// In en, this message translates to:
   /// **'Uploaded {count} file(s) into current directory'**
   String uploadedFilesIntoCurrentDirAnnouncement(int count);
 
-  /// No description provided for @filePickerUploadErrorSnackbar.
+  /// Error snackbar shown when picking or uploading individual files fails.
   ///
   /// In en, this message translates to:
   /// **'File picker upload error: {error}'**
   String filePickerUploadErrorSnackbar(String error);
 
-  /// No description provided for @uploadedFolderIntoPrefixSnackbar.
+  /// Success snackbar shown after recursively uploading a folder into a target prefix.
   ///
   /// In en, this message translates to:
   /// **'Uploaded folder \"{folder}\" ({count} files) into \"{prefix}\"'**
@@ -2079,25 +2097,25 @@ abstract class AppLocalizations {
     String prefix,
   );
 
-  /// No description provided for @uploadedFolderAnnouncement.
+  /// Screen-reader announcement spoken when a recursive folder upload finishes.
   ///
   /// In en, this message translates to:
   /// **'Uploaded folder {folder} with {count} files'**
   String uploadedFolderAnnouncement(String folder, int count);
 
-  /// No description provided for @folderPickerUploadErrorSnackbar.
+  /// Error snackbar shown when folder selection or recursive folder upload fails.
   ///
   /// In en, this message translates to:
   /// **'Folder picker upload error: {error}'**
   String folderPickerUploadErrorSnackbar(String error);
 
-  /// No description provided for @downloadedFolderSingleFileSnackbar.
+  /// Success snackbar shown after downloading a folder containing exactly one file.
   ///
   /// In en, this message translates to:
   /// **'Downloaded folder \"{folder}\" (1 file) to {path}'**
   String downloadedFolderSingleFileSnackbar(String folder, String path);
 
-  /// No description provided for @downloadedFolderMultipleFilesSnackbar.
+  /// Success snackbar shown after downloading a folder containing multiple files.
   ///
   /// In en, this message translates to:
   /// **'Downloaded folder \"{folder}\" ({count} files) to {path}'**
@@ -2107,7 +2125,7 @@ abstract class AppLocalizations {
     String path,
   );
 
-  /// No description provided for @downloadedFolderSuccessAnnouncement.
+  /// Screen-reader announcement spoken when a folder download completes with zero failures.
   ///
   /// In en, this message translates to:
   /// **'Successfully downloaded folder {folder} ({count} files) to {path}'**
@@ -2117,7 +2135,7 @@ abstract class AppLocalizations {
     String path,
   );
 
-  /// No description provided for @downloadedFolderWarningSnackbar.
+  /// Warning snackbar shown when a folder download completes with some failed files.
   ///
   /// In en, this message translates to:
   /// **'Downloaded {downloaded} file(s) to {path} ({failed} failed: {error})'**
@@ -2128,7 +2146,7 @@ abstract class AppLocalizations {
     String error,
   );
 
-  /// No description provided for @downloadedFolderWarningAnnouncement.
+  /// Screen-reader announcement spoken when a folder download finishes with partial file failures.
   ///
   /// In en, this message translates to:
   /// **'Downloaded {downloaded} files with {failed} failures to {path}'**
@@ -2138,367 +2156,241 @@ abstract class AppLocalizations {
     String path,
   );
 
-  /// No description provided for @failedToDownloadFolderSnackbar.
+  /// Error snackbar shown when every file in a requested folder download fails.
   ///
   /// In en, this message translates to:
   /// **'Failed to download folder \"{folder}\": {error}'**
   String failedToDownloadFolderSnackbar(String folder, String error);
 
-  /// No description provided for @failedToDownloadFolderAnnouncement.
+  /// Screen-reader announcement spoken when a folder download fails completely.
   ///
   /// In en, this message translates to:
   /// **'Failed to download folder {folder}: {error}'**
   String failedToDownloadFolderAnnouncement(String folder, String error);
 
-  /// No description provided for @downloadedEmptyFolderSnackbar.
+  /// Success snackbar shown after downloading an empty S3 folder prefix to local storage.
   ///
   /// In en, this message translates to:
   /// **'Downloaded empty folder \"{folder}\" to {path}'**
   String downloadedEmptyFolderSnackbar(String folder, String path);
 
-  /// No description provided for @downloadedEmptyFolderAnnouncement.
+  /// Screen-reader announcement spoken after downloading an empty S3 folder prefix.
   ///
   /// In en, this message translates to:
   /// **'Downloaded empty folder {folder} to {path}'**
   String downloadedEmptyFolderAnnouncement(String folder, String path);
 
-  /// No description provided for @downloadFolderFailedSnackbar.
+  /// Error snackbar shown when an unhandled exception aborts folder download setup or execution.
   ///
   /// In en, this message translates to:
   /// **'Download folder failed: {error}'**
   String downloadFolderFailedSnackbar(String error);
 
-  /// No description provided for @dropUploadFailedSnackbar.
+  /// Error snackbar shown when a desktop or web drag-and-drop upload fails.
   ///
   /// In en, this message translates to:
   /// **'Upload failed: {error}'**
   String dropUploadFailedSnackbar(String error);
 
-  /// No description provided for @dropUploadSuccessSnackbar.
+  /// Success snackbar shown after uploading dropped files or folders into the target prefix.
   ///
   /// In en, this message translates to:
   /// **'Uploaded {count} item(s) directly into \"{target}\"!'**
   String dropUploadSuccessSnackbar(int count, String target);
 
-  /// No description provided for @dropUploadSuccessAnnouncement.
+  /// Screen-reader announcement spoken after completing a drag-and-drop upload.
   ///
   /// In en, this message translates to:
   /// **'Uploaded {count} item(s) via drag-and-drop into {target}'**
   String dropUploadSuccessAnnouncement(int count, String target);
 
-  /// No description provided for @transferStatusPaused.
-  ///
-  /// In en, this message translates to:
-  /// **'Paused'**
-  String get transferStatusPaused;
-
-  /// No description provided for @transferStatusCancelled.
-  ///
-  /// In en, this message translates to:
-  /// **'Cancelled'**
-  String get transferStatusCancelled;
-
-  /// No description provided for @transferStatusCompletedWithErrors.
-  ///
-  /// In en, this message translates to:
-  /// **'Completed ({failedCount} failed)'**
-  String transferStatusCompletedWithErrors(int failedCount);
-
-  /// No description provided for @transferStatusCompleted.
-  ///
-  /// In en, this message translates to:
-  /// **'Completed'**
-  String get transferStatusCompleted;
-
-  /// No description provided for @transferStatusPreparing.
-  ///
-  /// In en, this message translates to:
-  /// **'Preparing...'**
-  String get transferStatusPreparing;
-
-  /// No description provided for @transferDirectionUploading.
-  ///
-  /// In en, this message translates to:
-  /// **'Uploading'**
-  String get transferDirectionUploading;
-
-  /// No description provided for @transferDirectionDownloading.
-  ///
-  /// In en, this message translates to:
-  /// **'Downloading'**
-  String get transferDirectionDownloading;
-
-  /// No description provided for @transferCancelConfirmTitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Cancel {direction}?'**
-  String transferCancelConfirmTitle(String direction);
-
-  /// No description provided for @transferCancelConfirmBody.
-  ///
-  /// In en, this message translates to:
-  /// **'Stop {directionLower} \"{folderName}\"? Completed files will remain, and remaining files will be skipped.'**
-  String transferCancelConfirmBody(String directionLower, String folderName);
-
-  /// No description provided for @keepRunningButton.
-  ///
-  /// In en, this message translates to:
-  /// **'Keep Running'**
-  String get keepRunningButton;
-
-  /// No description provided for @cancelTransferButton.
-  ///
-  /// In en, this message translates to:
-  /// **'Cancel Transfer'**
-  String get cancelTransferButton;
-
-  /// No description provided for @pauseTooltip.
-  ///
-  /// In en, this message translates to:
-  /// **'Pause'**
-  String get pauseTooltip;
-
-  /// No description provided for @resumeTooltip.
-  ///
-  /// In en, this message translates to:
-  /// **'Resume'**
-  String get resumeTooltip;
-
-  /// No description provided for @cancelTooltip.
-  ///
-  /// In en, this message translates to:
-  /// **'Cancel'**
-  String get cancelTooltip;
-
-  /// No description provided for @dismissTooltip.
-  ///
-  /// In en, this message translates to:
-  /// **'Dismiss'**
-  String get dismissTooltip;
-
-  /// No description provided for @drmOpenSplitPaneTooltip.
+  /// Tooltip on the Code Vault toolbar button that opens an additional split editor pane.
   ///
   /// In en, this message translates to:
   /// **'Open Split View Pane'**
   String get drmOpenSplitPaneTooltip;
 
-  /// No description provided for @drmCloseSplitPaneTooltip.
+  /// Tooltip on the Code Vault toolbar button that closes the rightmost split editor pane.
   ///
   /// In en, this message translates to:
   /// **'Close Split View Pane'**
   String get drmCloseSplitPaneTooltip;
 
-  /// No description provided for @drmSyntaxHighlightedLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Syntax Highlighted'**
-  String get drmSyntaxHighlightedLabel;
-
-  /// No description provided for @drmBinaryHexDumpLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Binary / Hex Dump'**
-  String get drmBinaryHexDumpLabel;
-
-  /// No description provided for @drmOverlayProtected.
-  ///
-  /// In en, this message translates to:
-  /// **'DRM PROTECTED'**
-  String get drmOverlayProtected;
-
-  /// No description provided for @drmOverlayZeroPlaintext.
-  ///
-  /// In en, this message translates to:
-  /// **'ZERO PLAINTEXT'**
-  String get drmOverlayZeroPlaintext;
-
-  /// No description provided for @drmSplitPaneLabel.
+  /// Short header badge identifying a numbered split pane inside the DRM Code Vault.
   ///
   /// In en, this message translates to:
   /// **'Split #{index}'**
   String drmSplitPaneLabel(int index);
 
-  /// No description provided for @drmClosePaneTooltip.
+  /// Tooltip on an individual split pane's close icon button in Code Vault.
   ///
   /// In en, this message translates to:
   /// **'Close Split Pane'**
   String get drmClosePaneTooltip;
 
-  /// No description provided for @drmZoomOutTooltip.
+  /// Tooltip on the Code Vault toolbar button that decreases canvas text zoom.
   ///
   /// In en, this message translates to:
   /// **'Zoom out'**
   String get drmZoomOutTooltip;
 
-  /// No description provided for @drmZoomInTooltip.
+  /// Tooltip on the Code Vault toolbar button that increases canvas text zoom.
   ///
   /// In en, this message translates to:
   /// **'Zoom in'**
   String get drmZoomInTooltip;
 
-  /// No description provided for @drmZoomResetTooltip.
+  /// Tooltip on the Code Vault zoom percentage button that resets zoom to 100%.
   ///
   /// In en, this message translates to:
   /// **'Reset zoom'**
   String get drmZoomResetTooltip;
 
-  /// No description provided for @passphraseFeedbackEmpty.
+  /// Guidance message below the strength badge when the master passphrase field is empty.
   ///
   /// In en, this message translates to:
   /// **'Passphrase is empty. Zero-knowledge encryption requires a strong passphrase.'**
   String get passphraseFeedbackEmpty;
 
-  /// No description provided for @passphraseFeedbackWeak.
+  /// Guidance message advising at least 12 mixed characters when the passphrase is rated weak.
   ///
   /// In en, this message translates to:
   /// **'Weak: Passphrase should be at least 12 characters with mixed letters, numbers, and symbols.'**
   String get passphraseFeedbackWeak;
 
-  /// No description provided for @passphraseFeedbackFair.
+  /// Guidance message shown when the entered master passphrase achieves fair entropy.
   ///
   /// In en, this message translates to:
   /// **'Fair: Moderate protection. Recommended: 12+ characters with symbols.'**
   String get passphraseFeedbackFair;
 
-  /// No description provided for @passphraseFeedbackGood.
+  /// Guidance message confirming strong zero-knowledge protection for a good passphrase.
   ///
   /// In en, this message translates to:
   /// **'Good: Strong zero-knowledge protection for your vault.'**
   String get passphraseFeedbackGood;
 
-  /// No description provided for @passphraseFeedbackStrong.
+  /// Guidance message confirming high-entropy cryptographic strength for a strong passphrase.
   ///
   /// In en, this message translates to:
   /// **'Strong: Excellent high-entropy cryptographic passphrase.'**
   String get passphraseFeedbackStrong;
 
-  /// No description provided for @presetOceanBlueName.
+  /// Display name of the default Ocean Blue WCAG AAA accessible color preset.
   ///
   /// In en, this message translates to:
   /// **'Ocean Blue (Autonomi Default)'**
   String get presetOceanBlueName;
 
-  /// No description provided for @presetOceanBlueDesc.
+  /// Description of the Ocean Blue color preset highlighting deep blue and cyan contrast.
   ///
   /// In en, this message translates to:
   /// **'S3nomi signature deep blue and cyan with high readability'**
   String get presetOceanBlueDesc;
 
-  /// No description provided for @presetForestEmeraldName.
+  /// Display name of the Forest Emerald WCAG AAA accessible color preset.
   ///
   /// In en, this message translates to:
   /// **'Forest Emerald'**
   String get presetForestEmeraldName;
 
-  /// No description provided for @presetForestEmeraldDesc.
+  /// Description of the Forest Emerald color preset highlighting deep green contrast.
   ///
   /// In en, this message translates to:
   /// **'Deep forest green with tranquil high contrast'**
   String get presetForestEmeraldDesc;
 
-  /// No description provided for @presetNordicSlateName.
+  /// Display name of the Nordic Slate WCAG AAA accessible color preset.
   ///
   /// In en, this message translates to:
   /// **'Nordic Slate'**
   String get presetNordicSlateName;
 
-  /// No description provided for @presetNordicSlateDesc.
+  /// Description of the Nordic Slate color preset highlighting neutral architectural slate tones.
   ///
   /// In en, this message translates to:
   /// **'Neutral architectural slate and cool steel'**
   String get presetNordicSlateDesc;
 
-  /// No description provided for @presetSunsetAmberName.
+  /// Display name of the Sunset Amber WCAG AAA accessible color preset.
   ///
   /// In en, this message translates to:
   /// **'Sunset Amber'**
   String get presetSunsetAmberName;
 
-  /// No description provided for @presetSunsetAmberDesc.
+  /// Description of the Sunset Amber color preset highlighting warm bronze and amber contrast.
   ///
   /// In en, this message translates to:
   /// **'Rich bronze and amber with high contrast'**
   String get presetSunsetAmberDesc;
 
-  /// No description provided for @presetRoyalPurpleName.
+  /// Display name of the Royal Purple WCAG AAA accessible color preset.
   ///
   /// In en, this message translates to:
   /// **'Royal Purple'**
   String get presetRoyalPurpleName;
 
-  /// No description provided for @presetRoyalPurpleDesc.
+  /// Description of the Royal Purple color preset highlighting deep violet and lavender tones.
   ///
   /// In en, this message translates to:
   /// **'Regal deep violet and lavender'**
   String get presetRoyalPurpleDesc;
 
-  /// No description provided for @presetHighContrastMonoName.
+  /// Display name of the High Contrast Monochrome WCAG AAA color preset.
   ///
   /// In en, this message translates to:
   /// **'High Contrast Monochrome'**
   String get presetHighContrastMonoName;
 
-  /// No description provided for @presetHighContrastMonoDesc.
+  /// Description of the High Contrast Monochrome preset designed for maximum black/white legibility.
   ///
   /// In en, this message translates to:
   /// **'Maximum black and white contrast for extreme accessibility'**
   String get presetHighContrastMonoDesc;
 
-  /// No description provided for @bucketSelectorSemantic.
+  /// Accessibility label for the top-bar dropdown selector announcing the active storage bucket.
   ///
   /// In en, this message translates to:
   /// **'Active storage bucket: {bucket}'**
   String bucketSelectorSemantic(String bucket);
 
-  /// No description provided for @vaultFileSelectorSemantic.
+  /// Accessibility label for the Code Vault dropdown selector announcing the active vaulted file.
   ///
   /// In en, this message translates to:
   /// **'Select vaulted file: {file}'**
   String vaultFileSelectorSemantic(String file);
 
-  /// No description provided for @synchronizingWithAutonomiStatus.
+  /// Default status text on an uploading folder tile while synchronizing metadata with Autonomi.
   ///
   /// In en, this message translates to:
   /// **'Synchronizing with Autonomi...'**
   String get synchronizingWithAutonomiStatus;
 
-  /// No description provided for @uploadingFolderConfirmingProgress.
-  ///
-  /// In en, this message translates to:
-  /// **'{completed}/{total} confirmed'**
-  String uploadingFolderConfirmingProgress(int completed, int total);
-
-  /// No description provided for @uploadingFolderFileProgress.
-  ///
-  /// In en, this message translates to:
-  /// **'Uploading {fileName} ({completed}/{total})...'**
-  String uploadingFolderFileProgress(String fileName, int completed, int total);
-
-  /// No description provided for @uploadingFolderFileError.
+  /// Error status on an uploading folder tile naming the specific file that failed and its localized error.
   ///
   /// In en, this message translates to:
   /// **'Error on {fileName}: {error}'**
   String uploadingFolderFileError(String fileName, String error);
 
-  /// No description provided for @downloadedEmptyFolderStatus.
+  /// Completion status text on a downloading folder tile when the remote folder contained zero files.
   ///
   /// In en, this message translates to:
   /// **'Downloaded empty folder (100%)'**
   String get downloadedEmptyFolderStatus;
 
-  /// No description provided for @downloadedWithFailuresStatus.
+  /// Completion status text on a downloading folder tile summarizing succeeded and failed file counts.
   ///
   /// In en, this message translates to:
   /// **'{downloaded} downloaded, {failed} failed'**
   String downloadedWithFailuresStatus(int downloaded, int failed);
 
-  /// No description provided for @drmCompactLinePosition.
+  /// Compact line telemetry badge inside split Code Vault panes showing current and total lines.
   ///
   /// In en, this message translates to:
   /// **'L{currentLine}/{totalLines}'**
   String drmCompactLinePosition(int currentLine, String totalLines);
 
-  /// No description provided for @drmSplitPaneLineTelemetry.
+  /// Security bar telemetry readout identifying the active split pane and its current line position.
   ///
   /// In en, this message translates to:
   /// **'{paneLabel}: L{currentLine}/{totalLines}'**
@@ -2508,265 +2400,271 @@ abstract class AppLocalizations {
     String totalLines,
   );
 
-  /// No description provided for @passphraseVaultKeyReady.
+  /// Badge label shown when a pre-derived 256-bit Argon2id vault key is already unlocked in memory.
   ///
   /// In en, this message translates to:
   /// **'Vault Key Ready'**
   String get passphraseVaultKeyReady;
 
-  /// No description provided for @passphraseFeedbackKeychainReady.
+  /// Helper text explaining that an unlocked OS Keychain vault key is active unless replaced.
   ///
   /// In en, this message translates to:
   /// **'256-bit Argon2id vault key unlocked in memory. Enter a passphrase only to replace it.'**
   String get passphraseFeedbackKeychainReady;
 
-  /// No description provided for @credentialPersistenceSectionTitle.
+  /// Card title on the Connection view for OS Keychain credential storage and vault lock controls.
   ///
   /// In en, this message translates to:
   /// **'OS Keychain & Vault Lock'**
   String get credentialPersistenceSectionTitle;
 
-  /// No description provided for @rememberCredentialsTitle.
+  /// Toggle title for persisting S3 Access Key and Secret Key in the host OS Keychain.
   ///
   /// In en, this message translates to:
   /// **'Remember S3 Credentials in OS Keychain'**
   String get rememberCredentialsTitle;
 
-  /// No description provided for @rememberCredentialsSubtitle.
+  /// Toggle subtitle explaining secure storage of S3 credentials in the system keychain.
   ///
   /// In en, this message translates to:
   /// **'Store Access Key ID and Secret Access Key in your system keychain'**
   String get rememberCredentialsSubtitle;
 
-  /// No description provided for @rememberVaultKeyTitle.
+  /// Toggle title for persisting the derived 256-bit vault key in the host OS Keychain.
   ///
   /// In en, this message translates to:
   /// **'Remember Derived Vault Key in OS Keychain'**
   String get rememberVaultKeyTitle;
 
-  /// No description provided for @rememberVaultKeySubtitle.
+  /// Toggle subtitle clarifying that only the tenant-bound derived key is stored, never the cleartext passphrase.
   ///
   /// In en, this message translates to:
   /// **'Store tenant-bound 256-bit key (never your cleartext passphrase) for faster unlock'**
   String get rememberVaultKeySubtitle;
 
-  /// No description provided for @webKeychainUnavailableNotice.
+  /// Security notice on Web explaining that secrets stay strictly in RAM and never touch browser localStorage.
   ///
   /// In en, this message translates to:
   /// **'Non-sensitive profile & appearance settings are saved locally. Secrets remain strictly in memory and are never written to browser localStorage.'**
   String get webKeychainUnavailableNotice;
 
-  /// No description provided for @desktopKeychainUnavailableNotice.
+  /// Fallback notice shown when no OS Keychain service is available in the current desktop session.
   ///
   /// In en, this message translates to:
   /// **'OS Keychain service is unavailable on this session. Secrets remain strictly in memory.'**
   String get desktopKeychainUnavailableNotice;
 
-  /// No description provided for @lockVaultButton.
+  /// Button caption that wipes the in-memory and keychain-persisted vault encryption key.
   ///
   /// In en, this message translates to:
   /// **'Lock Vault'**
   String get lockVaultButton;
 
-  /// No description provided for @lockVaultSemantic.
+  /// Accessibility label for the Lock Vault button describing memory and keychain key zeroization.
   ///
   /// In en, this message translates to:
   /// **'Lock vault and wipe encryption key from memory and keychain'**
   String get lockVaultSemantic;
 
-  /// No description provided for @forgetCredentialsButton.
+  /// Button caption that erases saved S3 credentials and derived vault keys from keychain and memory.
   ///
   /// In en, this message translates to:
   /// **'Forget Credentials'**
   String get forgetCredentialsButton;
 
-  /// No description provided for @forgetCredentialsSemantic.
+  /// Accessibility label for the Forget Credentials button describing full credential and key removal.
   ///
   /// In en, this message translates to:
   /// **'Forget saved S3 credentials and vault key from OS Keychain and memory'**
   String get forgetCredentialsSemantic;
 
-  /// No description provided for @vaultLockedAnnouncement.
+  /// Status and screen-reader announcement confirming the vault was locked and encryption keys wiped.
   ///
   /// In en, this message translates to:
   /// **'Vault locked and encryption key wiped from memory.'**
   String get vaultLockedAnnouncement;
 
-  /// No description provided for @credentialsForgottenAnnouncement.
+  /// Status and screen-reader announcement confirming saved credentials were removed from keychain and RAM.
   ///
   /// In en, this message translates to:
   /// **'Saved credentials removed from OS Keychain and memory.'**
   String get credentialsForgottenAnnouncement;
 
-  /// No description provided for @defaultUploadDurabilityTitle.
+  /// Section heading in Settings for configuring the default Fast versus Sync upload durability mode.
   ///
   /// In en, this message translates to:
   /// **'Default Upload Durability Mode'**
   String get defaultUploadDurabilityTitle;
 
-  /// No description provided for @defaultUploadDurabilitySubtitle.
+  /// Explanatory subtitle in Settings comparing local-spool Fast Mode against synchronous Autonomi commit.
   ///
   /// In en, this message translates to:
   /// **'Choose whether new uploads spool locally first or wait for synchronous Autonomi commit'**
   String get defaultUploadDurabilitySubtitle;
 
-  /// No description provided for @showSecretKeyTooltip.
+  /// Tooltip on the visibility toggle icon when the AWS Secret Access Key is currently obscured.
   ///
   /// In en, this message translates to:
   /// **'Show secret key'**
   String get showSecretKeyTooltip;
 
-  /// No description provided for @hideSecretKeyTooltip.
+  /// Tooltip on the visibility toggle icon when the AWS Secret Access Key is currently visible.
   ///
   /// In en, this message translates to:
   /// **'Hide secret key'**
   String get hideSecretKeyTooltip;
 
-  /// No description provided for @showSecretKeySemantic.
+  /// Accessibility label for the button that reveals the AWS Secret Access Key characters.
   ///
   /// In en, this message translates to:
   /// **'Show AWS Secret Access Key'**
   String get showSecretKeySemantic;
 
-  /// No description provided for @hideSecretKeySemantic.
+  /// Accessibility label for the button that obscures the AWS Secret Access Key characters.
   ///
   /// In en, this message translates to:
   /// **'Hide AWS Secret Access Key'**
   String get hideSecretKeySemantic;
 
-  /// No description provided for @secretKeyVisibleAnnouncement.
+  /// Screen-reader announcement spoken when the AWS Secret Access Key is toggled visible.
   ///
   /// In en, this message translates to:
   /// **'AWS Secret Access Key shown'**
   String get secretKeyVisibleAnnouncement;
 
-  /// No description provided for @secretKeyHiddenAnnouncement.
+  /// Screen-reader announcement spoken when the AWS Secret Access Key is toggled hidden.
   ///
   /// In en, this message translates to:
   /// **'AWS Secret Access Key hidden'**
   String get secretKeyHiddenAnnouncement;
 
-  /// No description provided for @showPassphraseTooltip.
+  /// Tooltip on the visibility toggle icon when a passphrase input field is obscured.
   ///
   /// In en, this message translates to:
   /// **'Show passphrase'**
   String get showPassphraseTooltip;
 
-  /// No description provided for @hidePassphraseTooltip.
+  /// Tooltip on the visibility toggle icon when a passphrase input field is visible.
   ///
   /// In en, this message translates to:
   /// **'Hide passphrase'**
   String get hidePassphraseTooltip;
 
-  /// No description provided for @showPassphraseSemantic.
+  /// Accessibility label for the button that reveals the master passphrase text.
   ///
   /// In en, this message translates to:
   /// **'Show master passphrase'**
   String get showPassphraseSemantic;
 
-  /// No description provided for @hidePassphraseSemantic.
+  /// Accessibility label for the button that obscures the master passphrase text.
   ///
   /// In en, this message translates to:
   /// **'Hide master passphrase'**
   String get hidePassphraseSemantic;
 
-  /// No description provided for @passphraseVisibleAnnouncement.
+  /// Screen-reader announcement spoken when the master passphrase text is revealed.
   ///
   /// In en, this message translates to:
   /// **'Master passphrase shown'**
   String get passphraseVisibleAnnouncement;
 
-  /// No description provided for @passphraseHiddenAnnouncement.
+  /// Screen-reader announcement spoken when the master passphrase text is hidden.
   ///
   /// In en, this message translates to:
   /// **'Master passphrase hidden'**
   String get passphraseHiddenAnnouncement;
 
-  /// No description provided for @confirmMasterPassphraseLabel.
+  /// Field label for the secondary passphrase confirmation input shown when initializing a brand-new vault.
   ///
   /// In en, this message translates to:
   /// **'Confirm Master Passphrase (New Vault)'**
   String get confirmMasterPassphraseLabel;
 
-  /// No description provided for @confirmMasterPassphraseSemantic.
+  /// Accessibility label for the master passphrase confirmation field during new vault setup.
   ///
   /// In en, this message translates to:
   /// **'Confirm Master Passphrase input for new zero-knowledge vault initialization'**
   String get confirmMasterPassphraseSemantic;
 
-  /// No description provided for @confirmMasterPassphraseHelper.
+  /// Helper text under the confirmation field instructing the user to re-enter their passphrase to prevent typos.
   ///
   /// In en, this message translates to:
   /// **'Re-enter your passphrase to verify there are no typos before initializing this vault'**
   String get confirmMasterPassphraseHelper;
 
-  /// No description provided for @showConfirmPassphraseSemantic.
+  /// Accessibility label for the button that reveals the confirmation passphrase field.
   ///
   /// In en, this message translates to:
   /// **'Show confirmation passphrase'**
   String get showConfirmPassphraseSemantic;
 
-  /// No description provided for @hideConfirmPassphraseSemantic.
+  /// Accessibility label for the button that obscures the confirmation passphrase field.
   ///
   /// In en, this message translates to:
   /// **'Hide confirmation passphrase'**
   String get hideConfirmPassphraseSemantic;
 
-  /// No description provided for @confirmPassphraseVisibleAnnouncement.
+  /// Screen-reader announcement spoken when the confirmation passphrase field becomes visible.
   ///
   /// In en, this message translates to:
   /// **'Confirmation passphrase shown'**
   String get confirmPassphraseVisibleAnnouncement;
 
-  /// No description provided for @confirmPassphraseHiddenAnnouncement.
+  /// Screen-reader announcement spoken when the confirmation passphrase field becomes hidden.
   ///
   /// In en, this message translates to:
   /// **'Confirmation passphrase hidden'**
   String get confirmPassphraseHiddenAnnouncement;
 
-  /// No description provided for @newVaultConfirmPassphrasePrompt.
+  /// Fallback vault label displayed in the new-vault passphrase confirmation prompt when no bucket name is specified.
+  ///
+  /// In en, this message translates to:
+  /// **'default'**
+  String get defaultVaultLabel;
+
+  /// Banner prompt asking the user to confirm their Master Passphrase before initializing a new vault canary.
   ///
   /// In en, this message translates to:
   /// **'New vault detected for \"{bucket}\". Re-enter your Master Passphrase below to confirm and initialize the vault key canary.'**
   String newVaultConfirmPassphrasePrompt(String bucket);
 
-  /// No description provided for @passphraseConfirmationMismatchError.
+  /// Validation error shown when the confirmation passphrase does not match the primary Master Passphrase.
   ///
   /// In en, this message translates to:
   /// **'Passphrases do not match. Re-enter the exact same Master Passphrase to initialize this vault.'**
   String get passphraseConfirmationMismatchError;
 
-  /// No description provided for @passphrasesMatchBadge.
+  /// Live validation badge indicating the primary and confirmation passphrases match.
   ///
   /// In en, this message translates to:
   /// **'Passphrases Match'**
   String get passphrasesMatchBadge;
 
-  /// No description provided for @passphrasesMismatchBadge.
+  /// Live validation badge warning that the primary and confirmation passphrases do not match.
   ///
   /// In en, this message translates to:
   /// **'Passphrases Do Not Match'**
   String get passphrasesMismatchBadge;
 
-  /// No description provided for @confirmPassphrasePendingBadge.
+  /// Live validation badge prompting the user to fill in the confirmation passphrase field.
   ///
   /// In en, this message translates to:
   /// **'Confirmation Required'**
   String get confirmPassphrasePendingBadge;
 
-  /// No description provided for @confirmAndInitializeVaultButton.
+  /// Primary button caption shown when confirming a passphrase to initialize a new vault canary.
   ///
   /// In en, this message translates to:
   /// **'Confirm & Initialize Vault'**
   String get confirmAndInitializeVaultButton;
 
-  /// No description provided for @confirmAndInitializeVaultSemantic.
+  /// Accessibility label for the button that confirms the passphrase and initializes the zero-knowledge vault.
   ///
   /// In en, this message translates to:
   /// **'Confirm passphrase and initialize zero-knowledge vault'**
   String get confirmAndInitializeVaultSemantic;
 
-  /// No description provided for @drmViewportSemanticSummary.
+  /// Anti-exfiltration screen-reader summary for the DRM pixel canvas announcing file path, line position, and navigation keys.
   ///
   /// In en, this message translates to:
   /// **'DRM-protected pixel viewport for {filePath}, line {currentLine} of {totalLines}. Verbatim source text is intentionally excluded from screen readers by anti-exfiltration policy; use arrow, Page Up, Page Down, Home, and End keys to scroll.'**
@@ -2776,115 +2674,115 @@ abstract class AppLocalizations {
     String totalLines,
   );
 
-  /// No description provided for @drmZoomChangedAnnouncement.
+  /// Screen-reader announcement spoken when the DRM Code Vault zoom percentage changes.
   ///
   /// In en, this message translates to:
   /// **'Code viewport zoom {percent}%'**
   String drmZoomChangedAnnouncement(int percent);
 
-  /// No description provided for @drmSplitPaneOpenedAnnouncement.
+  /// Screen-reader announcement spoken when a new split pane is added in Code Vault.
   ///
   /// In en, this message translates to:
   /// **'Opened split pane {paneCount} viewing {filePath}'**
   String drmSplitPaneOpenedAnnouncement(int paneCount, String filePath);
 
-  /// No description provided for @drmSplitPaneClosedAnnouncement.
+  /// Screen-reader announcement spoken when a split pane is closed in Code Vault.
   ///
   /// In en, this message translates to:
   /// **'Closed split pane ({paneCount} active)'**
   String drmSplitPaneClosedAnnouncement(int paneCount);
 
-  /// No description provided for @drmSplitWidthsEqualizedAnnouncement.
+  /// Screen-reader announcement spoken when double-tapping a divider equalizes split pane widths.
   ///
   /// In en, this message translates to:
   /// **'Equalized split pane widths'**
   String get drmSplitWidthsEqualizedAnnouncement;
 
-  /// No description provided for @drmActivePaneSwitchedAnnouncement.
+  /// Screen-reader announcement spoken when keyboard or pointer focus switches the active Code Vault pane.
   ///
   /// In en, this message translates to:
   /// **'Active pane {paneNumber}: {filePath}'**
   String drmActivePaneSwitchedAnnouncement(int paneNumber, String filePath);
 
-  /// No description provided for @drmJumpedToLineAnnouncement.
+  /// Screen-reader announcement spoken when jumping to the start or end line in Code Vault.
   ///
   /// In en, this message translates to:
   /// **'Line {currentLine} of {totalLines}'**
   String drmJumpedToLineAnnouncement(int currentLine, String totalLines);
 
-  /// No description provided for @drmSplitDividerSemantic.
+  /// Accessibility label for the draggable resizer handle between two adjacent Code Vault split panes.
   ///
   /// In en, this message translates to:
   /// **'Resize split panes {leftPane} and {rightPane} (double-tap to equalize)'**
   String drmSplitDividerSemantic(int leftPane, int rightPane);
 
-  /// No description provided for @diagnosticsSectionTitle.
+  /// Card heading in Settings for the zero-telemetry local diagnostics log.
   ///
   /// In en, this message translates to:
   /// **'Local Diagnostics (Zero-Telemetry)'**
   String get diagnosticsSectionTitle;
 
-  /// No description provided for @diagnosticsSectionSubtitle.
+  /// Privacy notice explaining that diagnostic errors are redacted locally in RAM and never sent over the network.
   ///
   /// In en, this message translates to:
   /// **'Unhandled framework and async errors are sanitized locally in memory (all credentials, keys, and tokens redacted) and never transmitted over the network.'**
   String get diagnosticsSectionSubtitle;
 
-  /// No description provided for @diagnosticsCountBadge.
+  /// Badge showing the number of sanitized unhandled error events recorded in the current session.
   ///
   /// In en, this message translates to:
   /// **'{count} recorded events'**
   String diagnosticsCountBadge(int count);
 
-  /// No description provided for @diagnosticsEmptyMessage.
+  /// Placeholder text shown in the Local Diagnostics card when zero errors have occurred.
   ///
   /// In en, this message translates to:
   /// **'No unhandled framework or async errors recorded in this session.'**
   String get diagnosticsEmptyMessage;
 
-  /// No description provided for @copyDiagnosticReportButton.
+  /// Button caption in Settings that copies the sanitized diagnostic report to the system clipboard.
   ///
   /// In en, this message translates to:
   /// **'Copy Bug Report'**
   String get copyDiagnosticReportButton;
 
-  /// No description provided for @copyDiagnosticReportSemantic.
+  /// Accessibility label for copying the sanitized local diagnostic bug report.
   ///
   /// In en, this message translates to:
   /// **'Copy sanitized local diagnostic bug report to clipboard'**
   String get copyDiagnosticReportSemantic;
 
-  /// No description provided for @clearDiagnosticLogsButton.
+  /// Button caption in Settings that clears all recorded in-memory diagnostic log entries.
   ///
   /// In en, this message translates to:
   /// **'Clear Log'**
   String get clearDiagnosticLogsButton;
 
-  /// No description provided for @clearDiagnosticLogsSemantic.
+  /// Accessibility label for clearing the in-memory local diagnostic log.
   ///
   /// In en, this message translates to:
   /// **'Clear recorded local diagnostic log entries from memory'**
   String get clearDiagnosticLogsSemantic;
 
-  /// No description provided for @diagnosticReportCopiedSnackbar.
+  /// Snackbar confirmation shown after copying the sanitized diagnostic report to the clipboard.
   ///
   /// In en, this message translates to:
   /// **'Sanitized diagnostic report copied to clipboard.'**
   String get diagnosticReportCopiedSnackbar;
 
-  /// No description provided for @diagnosticReportCopiedAnnouncement.
+  /// Screen-reader announcement spoken after copying the sanitized diagnostic report.
   ///
   /// In en, this message translates to:
   /// **'Sanitized diagnostic report copied to clipboard.'**
   String get diagnosticReportCopiedAnnouncement;
 
-  /// No description provided for @diagnosticLogsClearedAnnouncement.
+  /// Screen-reader announcement spoken after clearing all local diagnostic log entries.
   ///
   /// In en, this message translates to:
   /// **'Local diagnostic log cleared.'**
   String get diagnosticLogsClearedAnnouncement;
 
-  /// No description provided for @diagnosticEntrySemantic.
+  /// Accessibility summary for a single sanitized diagnostic event row including ID, source, timestamp, and summary.
   ///
   /// In en, this message translates to:
   /// **'Diagnostic event {id} from {source} at {timestamp}: {summary}'**
@@ -2895,181 +2793,181 @@ abstract class AppLocalizations {
     String summary,
   );
 
-  /// No description provided for @devServerSandboxSectionTitle.
+  /// Card heading on desktop debug builds for the local --devnet developer sandbox launcher.
   ///
   /// In en, this message translates to:
   /// **'Developer Sandbox (Local --devnet)'**
   String get devServerSandboxSectionTitle;
 
-  /// No description provided for @devServerSandboxNotice.
+  /// Developer notice explaining temporary s3nomi_srv_<port> directory lifecycle and explicit sandbox reset.
   ///
   /// In en, this message translates to:
   /// **'Developer-only local devnet sandbox (s3nomi_srv_<port> in OS temp directory). Closing the app stops the daemon and preserves s3nomi.db and spool/ across restarts until OS temp cleanup or an explicit sandbox reset.'**
   String get devServerSandboxNotice;
 
-  /// No description provided for @resetLocalDevSandboxButton.
+  /// Destructive button caption for stopping the local dev daemon and wiping its temporary database.
   ///
   /// In en, this message translates to:
   /// **'Reset Dev Sandbox DB'**
   String get resetLocalDevSandboxButton;
 
-  /// No description provided for @resetLocalDevSandboxSemantic.
+  /// Accessibility label for resetting the local developer server and deleting its temporary Fjall database and spool.
   ///
   /// In en, this message translates to:
   /// **'Stop local developer server and permanently delete its temporary s3nomi.db database and spool directory'**
   String get resetLocalDevSandboxSemantic;
 
-  /// No description provided for @resetLocalDevSandboxDialogTitle.
+  /// Confirmation dialog title asking whether to purge the local developer sandbox database.
   ///
   /// In en, this message translates to:
   /// **'Reset Local Developer Sandbox?'**
   String get resetLocalDevSandboxDialogTitle;
 
-  /// No description provided for @resetLocalDevSandboxDialogBody.
+  /// Confirmation dialog warning naming the daemon port whose temporary s3nomi.db and spool directory will be deleted.
   ///
   /// In en, this message translates to:
   /// **'This will stop the local s3nomi daemon on port {port} and permanently delete its temporary Fjall database (s3nomi.db) and spool directory.'**
   String resetLocalDevSandboxDialogBody(int port);
 
-  /// No description provided for @resetLocalDevSandboxConfirmButton.
+  /// Destructive dialog confirmation button caption that deletes the local developer sandbox database.
   ///
   /// In en, this message translates to:
   /// **'Delete Sandbox DB'**
   String get resetLocalDevSandboxConfirmButton;
 
-  /// No description provided for @localDevSandboxResetSuccessStatus.
+  /// Status banner message confirming the local developer sandbox on the given port was stopped and purged.
   ///
   /// In en, this message translates to:
   /// **'Local developer sandbox on port {port} stopped and reset.'**
   String localDevSandboxResetSuccessStatus(int port);
 
-  /// No description provided for @errorCancelled.
+  /// Localized summary for S3nomiErrorCode.cancelled when a transfer is cooperatively aborted.
   ///
   /// In en, this message translates to:
   /// **'Transfer cancelled'**
   String get errorCancelled;
 
-  /// No description provided for @errorRateLimited.
+  /// Localized summary for S3nomiErrorCode.rateLimited when the S3 gateway returns SlowDown or HTTP 429/503.
   ///
   /// In en, this message translates to:
   /// **'S3 gateway rate limit reached; please retry shortly'**
   String get errorRateLimited;
 
-  /// No description provided for @errorNotFound.
+  /// Localized summary for S3nomiErrorCode.notFound when a requested bucket or object key does not exist.
   ///
   /// In en, this message translates to:
   /// **'Requested bucket or object was not found'**
   String get errorNotFound;
 
-  /// No description provided for @errorAlreadyExists.
+  /// Localized summary for S3nomiErrorCode.alreadyExists when a target local file or bucket already exists.
   ///
   /// In en, this message translates to:
   /// **'Target file or bucket already exists'**
   String get errorAlreadyExists;
 
-  /// No description provided for @errorObjectTooLargeForBuffer.
+  /// Localized summary for S3nomiErrorCode.objectTooLargeForBuffer when an object exceeds bounded RAM limits.
   ///
   /// In en, this message translates to:
   /// **'Object exceeds in-memory buffer limit; use streaming transfer instead'**
   String get errorObjectTooLargeForBuffer;
 
-  /// No description provided for @errorStreamInterrupted.
+  /// Localized summary for S3nomiErrorCode.streamInterrupted when a network stream drops mid-transfer.
   ///
   /// In en, this message translates to:
   /// **'Network stream was interrupted before completion'**
   String get errorStreamInterrupted;
 
-  /// No description provided for @errorAeadDecryptionFailed.
+  /// Localized summary for S3nomiErrorCode.aeadDecryptionFailed when ChaCha20-Poly1305 tag verification fails.
   ///
   /// In en, this message translates to:
   /// **'Zero-knowledge AEAD authentication failed; verify your vault passphrase and tenant ID'**
   String get errorAeadDecryptionFailed;
 
-  /// No description provided for @errorVaultPassphraseMismatch.
+  /// Localized summary for S3nomiErrorCode.vaultPassphraseMismatch when the passphrase fails vault canary verification.
   ///
   /// In en, this message translates to:
   /// **'Vault passphrase does not match this encrypted bucket'**
   String get errorVaultPassphraseMismatch;
 
-  /// No description provided for @errorVaultTenantMismatch.
+  /// Localized summary for S3nomiErrorCode.vaultTenantMismatch when the tenant ID does not match the encrypted vault.
   ///
   /// In en, this message translates to:
   /// **'Vault tenant ID does not match this encrypted bucket'**
   String get errorVaultTenantMismatch;
 
-  /// No description provided for @errorTenantIdMismatch.
+  /// Localized summary for S3nomiErrorCode.tenantIdMismatch when the configured tenant ID conflicts with gateway credentials.
   ///
   /// In en, this message translates to:
   /// **'Configured Tenant ID does not match these S3 gateway credentials'**
   String get errorTenantIdMismatch;
 
-  /// No description provided for @errorTenantIdCaseMismatch.
+  /// Localized summary for S3nomiErrorCode.tenantIdCaseMismatch when tenant ID letter casing differs from gateway credentials.
   ///
   /// In en, this message translates to:
   /// **'Tenant ID capitalization does not match these S3 gateway credentials'**
   String get errorTenantIdCaseMismatch;
 
-  /// No description provided for @errorInsecureEndpoint.
+  /// Localized summary for S3nomiErrorCode.insecureEndpoint when a non-loopback cleartext HTTP URL is rejected.
   ///
   /// In en, this message translates to:
   /// **'Remote cleartext HTTP endpoint blocked; HTTPS or loopback is required'**
   String get errorInsecureEndpoint;
 
-  /// No description provided for @errorInvalidEndpoint.
+  /// Localized summary for S3nomiErrorCode.invalidEndpoint when the S3 endpoint URL syntax is invalid.
   ///
   /// In en, this message translates to:
   /// **'Invalid S3 gateway endpoint URL'**
   String get errorInvalidEndpoint;
 
-  /// No description provided for @errorInvalidBucketName.
+  /// Localized summary for S3nomiErrorCode.invalidBucketName when a bucket name violates S3 naming constraints.
   ///
   /// In en, this message translates to:
   /// **'Invalid S3 bucket name'**
   String get errorInvalidBucketName;
 
-  /// No description provided for @errorInvalidObjectKey.
+  /// Localized summary for S3nomiErrorCode.invalidObjectKey when an object key fails path safety validation.
   ///
   /// In en, this message translates to:
   /// **'Invalid S3 object key'**
   String get errorInvalidObjectKey;
 
-  /// No description provided for @errorInvalidTenantName.
+  /// Localized summary for S3nomiErrorCode.invalidTenantName when a tenant identifier fails validation.
   ///
   /// In en, this message translates to:
   /// **'Invalid Tenant ID'**
   String get errorInvalidTenantName;
 
-  /// No description provided for @errorMissingVaultKey.
+  /// Localized summary for S3nomiErrorCode.missingVaultKey when encryption or decryption is attempted without an unlocked key.
   ///
   /// In en, this message translates to:
   /// **'Vault passphrase is required for zero-knowledge encryption and decryption'**
   String get errorMissingVaultKey;
 
-  /// No description provided for @errorAuthFailed.
+  /// Localized summary for S3nomiErrorCode.authFailed when S3 SigV4 authentication or authorization is rejected.
   ///
   /// In en, this message translates to:
   /// **'S3 gateway authentication or authorization failed'**
   String get errorAuthFailed;
 
-  /// No description provided for @errorCorsHeaderMissing.
+  /// Localized summary for S3nomiErrorCode.corsHeaderMissing when browser CORS headers are not exposed by a proxy.
   ///
   /// In en, this message translates to:
   /// **'Required S3nomi CORS response headers are not exposed by the reverse proxy'**
   String get errorCorsHeaderMissing;
 
-  /// No description provided for @errorFilesystemSecurity.
+  /// Localized summary for S3nomiErrorCode.filesystemSecurity when local path traversal or symlink checks reject a path.
   ///
   /// In en, this message translates to:
   /// **'Local filesystem security policy rejected the target path'**
   String get errorFilesystemSecurity;
 
-  /// No description provided for @errorLocalDaemon.
+  /// Localized summary for S3nomiErrorCode.localDaemon when spawning or managing the local s3nomi server fails.
   ///
   /// In en, this message translates to:
   /// **'Local S3nomi daemon operation failed'**
   String get errorLocalDaemon;
 
-  /// No description provided for @errorInternal.
+  /// Localized fallback summary for S3nomiErrorCode.internal when an unexpected runtime or FFI error occurs.
   ///
   /// In en, this message translates to:
   /// **'Unexpected S3nomi operation error'**

@@ -47,7 +47,6 @@ class FolderUploadExecutionContext {
   final int bucketGen, maxUploadWorkers;
   final bool fastMode;
   final Map<String, UploadingFolderItem> folderItemMap;
-  final AppLocalizations Function() currentL10n;
 
   const FolderUploadExecutionContext({
     required this.host,
@@ -59,7 +58,6 @@ class FolderUploadExecutionContext {
     required this.fastMode,
     required this.maxUploadWorkers,
     required this.folderItemMap,
-    required this.currentL10n,
   });
 
   S3NomiSession get session => host.session;
@@ -167,7 +165,6 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
               walkStartIndex: ctx.cleanPrefix.length,
               folderItemMap: ctx.folderItemMap,
               fileNameWithSize: '$fileName$sizeStr',
-              l10n: ctx.currentL10n(),
             );
 
             bool forceNotify = false;
@@ -186,22 +183,21 @@ Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
                 rootFolderKey: ctx.rootFolderKey,
                 folderItemMap: ctx.folderItemMap,
                 datamap: dm,
-                l10n: ctx.currentL10n(),
               );
             } catch (e) {
               if (isCancelled || S3nomiErrorFormatter.isCancelled(e)) break;
               lastError = e;
               errorCount++;
               forceNotify = true;
-              final errL10n = ctx.currentL10n();
               ctx.controller.updateUploadAncestorFailed(
                 fileKey: fileKey,
                 walkStartIndex: ctx.cleanPrefix.length,
                 rootFolderKey: ctx.rootFolderKey,
                 folderItemMap: ctx.folderItemMap,
-                formattedStatus: errL10n.uploadingFolderFileError(
-                  fileName,
-                  S3nomiErrorFormatter.format(e, errL10n),
+                errorDetail: FolderTransferErrorDetail(
+                  fileName: fileName,
+                  error: e,
+                  errorCode: S3nomiErrorFormatter.codeOf(e),
                 ),
               );
             }
@@ -417,7 +413,6 @@ class PosixIsolateUploadSource implements UploadFolderSource {
           rootFolderKey: ctx.rootFolderKey,
           folderItemMap: ctx.folderItemMap,
           datamap: dm,
-          l10n: ctx.currentL10n(),
         );
       }
       return meta;
@@ -440,7 +435,6 @@ class PosixIsolateUploadSource implements UploadFolderSource {
             walkStartIndex: ctx.cleanPrefix.length,
             folderItemMap: ctx.folderItemMap,
             fileNameWithSize: '${msg['fileName']}$sizeStr',
-            l10n: ctx.currentL10n(),
           );
           if (externalWorker) scheduleThrottledUi();
         case 'success':
@@ -486,19 +480,20 @@ class PosixIsolateUploadSource implements UploadFolderSource {
           final errCode = S3nomiErrorFormatter.tryParseCodeName(
             msg['errorCode'] as String?,
           );
-          lastError = errCode != null
+          final structuredErr = errCode != null
               ? S3nomiError(code: errCode, message: errStr)
               : errStr;
+          lastError = structuredErr;
           errorCount++;
-          final l10n = ctx.currentL10n();
           ctx.controller.updateUploadAncestorFailed(
             fileKey: msg['key'] as String,
             walkStartIndex: ctx.cleanPrefix.length,
             rootFolderKey: ctx.rootFolderKey,
             folderItemMap: ctx.folderItemMap,
-            formattedStatus: l10n.uploadingFolderFileError(
-              msg['fileName'] as String,
-              S3nomiErrorFormatter.format(errStr, l10n, errorCode: errCode),
+            errorDetail: FolderTransferErrorDetail(
+              fileName: msg['fileName'] as String,
+              error: structuredErr,
+              errorCode: errCode,
             ),
           );
           if (externalWorker) {
@@ -840,7 +835,7 @@ class FolderUploadCoordinator {
 
     final item = UploadingFolderItem(
       key: cleanNormalized,
-      status: context.l10n.synchronizingWithAutonomiStatus,
+      phase: FolderTransferPhase.synchronizingAutonomi,
     );
     controller.mutate(() => controller.uploadingFolders.add(item));
 
@@ -887,10 +882,11 @@ class FolderUploadCoordinator {
         controller.mutate(() {
           item
             ..progress = 1.0
-            ..status = meta.dataMap == 'spooled'
-                ? l10n.folderSpooledStatus
-                : l10n.datamapConfirmedStatus(meta.dataMap)
-            ..resultMeta = meta;
+            ..resultMeta = meta
+            ..latestDatamap = meta.dataMap
+            ..phase = meta.dataMap == 'spooled'
+                ? FolderTransferPhase.folderSpooled
+                : FolderTransferPhase.datamapConfirmed;
           controller.uploadingFolders.remove(item);
         });
         unawaited(host.loadStateFromRust(syncGateway: true));
@@ -957,10 +953,6 @@ class FolderUploadCoordinator {
     if (controller.hasAnyOverlappingFolderTransfer(rootFolderKey)) {
       return (uploadedCount: 0, errorCount: 0);
     }
-
-    final fallbackL10n = context.l10n;
-    AppLocalizations currentL10n() =>
-        context.mounted ? context.l10n : fallbackL10n;
 
     controller.mutate(() {
       if (source.usesScanningIndicator) {
@@ -1064,16 +1056,13 @@ class FolderUploadCoordinator {
         return (uploadedCount: created, errorCount: errors);
       }
 
-      final uploadL10n = currentL10n();
       final rootItem = UploadingFolderItem(
         key: rootFolderKey,
         totalFiles: plan.fileKeys.length,
         completedFiles: 0,
         progress: 0.0,
-        status: uploadL10n.uploadingFolderConfirmingProgress(
-          0,
-          plan.fileKeys.length,
-        ),
+        phase: FolderTransferPhase.inProgress,
+        targetFolderName: source.baseDirName,
       );
       final folderItemMap = <String, UploadingFolderItem>{
         rootFolderKey: rootItem,
@@ -1090,7 +1079,7 @@ class FolderUploadCoordinator {
           totalFiles: e.value,
           completedFiles: 0,
           progress: 0.0,
-          status: uploadL10n.uploadingFolderConfirmingProgress(0, e.value),
+          phase: FolderTransferPhase.inProgress,
         );
         folderItemMap[e.key] = sub;
         newFolderItems.add(sub);
@@ -1113,7 +1102,6 @@ class FolderUploadCoordinator {
             fastMode: fastMode,
             maxUploadWorkers: maxWorkersOverride ?? host.maxWorkers,
             folderItemMap: folderItemMap,
-            currentL10n: currentL10n,
           ),
         );
 
@@ -1132,18 +1120,15 @@ class FolderUploadCoordinator {
         }
 
         if (context.mounted) {
-          final l10n = context.l10n;
           controller.mutate(() {
             rootItem
+              ..completedFiles = outcome.uploadedCount
               ..progress = 1.0
-              ..isErrorStatus = false
-              ..hasCustomStatus = true
-              ..status = (fastMode || outcome.spooledCount > 0)
-                  ? l10n.uploadedFilesToDiskStatus(outcome.uploadedCount)
-                  : l10n.uploadedFilesIntoFolderStatus(
-                      outcome.uploadedCount,
-                      source.baseDirName,
-                    );
+              ..errorDetail = null
+              ..targetFolderName = source.baseDirName
+              ..phase = (fastMode || outcome.spooledCount > 0)
+                  ? FolderTransferPhase.completedSpooled
+                  : FolderTransferPhase.completedCommitted;
           });
         }
         if (source.rootCompletionDwell > Duration.zero) {

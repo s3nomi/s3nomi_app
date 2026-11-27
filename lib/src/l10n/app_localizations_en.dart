@@ -162,9 +162,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsAndAppearanceTitle => 'Settings & Appearance';
 
   @override
-  String get doneButton => 'Done';
-
-  @override
   String get startingLocalServerAnnouncement =>
       'Starting local S3nomi daemon, setting up user and vault...';
 
@@ -689,6 +686,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Object keys/paths (filenames) and bucket names are visible in cleartext to the S3 gateway — avoid sensitive PII/PHI in filenames.';
 
   @override
+  String get payloadStudioSamplePlaintext =>
+      'This is plaintext company data that must never be sent in the clear.';
+
+  @override
   String get payloadDataSemantic => 'Payload data and text input';
 
   @override
@@ -932,9 +933,15 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get preparingDownloadStatus => 'Preparing download...';
+
+  @override
   String filesDownloadedProgress(int completed, int total, int percent) {
     return '$completed of $total files downloaded ($percent%)';
   }
+
+  @override
+  String get defaultDownloadDestinationDisk => 'disk';
 
   @override
   String downloadingFolderSemantic(
@@ -949,6 +956,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String downloadingFileLabel(String fileName) {
     return 'Downloading: $fileName';
   }
+
+  @override
+  String get preparingDeletionStatus => 'Preparing deletion...';
 
   @override
   String itemsDeletedProgress(int deleted, int total, int percent) {
@@ -1434,73 +1444,10 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get transferStatusPaused => 'Paused';
-
-  @override
-  String get transferStatusCancelled => 'Cancelled';
-
-  @override
-  String transferStatusCompletedWithErrors(int failedCount) {
-    return 'Completed ($failedCount failed)';
-  }
-
-  @override
-  String get transferStatusCompleted => 'Completed';
-
-  @override
-  String get transferStatusPreparing => 'Preparing...';
-
-  @override
-  String get transferDirectionUploading => 'Uploading';
-
-  @override
-  String get transferDirectionDownloading => 'Downloading';
-
-  @override
-  String transferCancelConfirmTitle(String direction) {
-    return 'Cancel $direction?';
-  }
-
-  @override
-  String transferCancelConfirmBody(String directionLower, String folderName) {
-    return 'Stop $directionLower \"$folderName\"? Completed files will remain, and remaining files will be skipped.';
-  }
-
-  @override
-  String get keepRunningButton => 'Keep Running';
-
-  @override
-  String get cancelTransferButton => 'Cancel Transfer';
-
-  @override
-  String get pauseTooltip => 'Pause';
-
-  @override
-  String get resumeTooltip => 'Resume';
-
-  @override
-  String get cancelTooltip => 'Cancel';
-
-  @override
-  String get dismissTooltip => 'Dismiss';
-
-  @override
   String get drmOpenSplitPaneTooltip => 'Open Split View Pane';
 
   @override
   String get drmCloseSplitPaneTooltip => 'Close Split View Pane';
-
-  @override
-  String get drmSyntaxHighlightedLabel => 'Syntax Highlighted';
-
-  @override
-  String get drmBinaryHexDumpLabel => 'Binary / Hex Dump';
-
-  @override
-  String get drmOverlayProtected => 'DRM PROTECTED';
-
-  @override
-  String get drmOverlayZeroPlaintext => 'ZERO PLAINTEXT';
 
   @override
   String drmSplitPaneLabel(int index) {
@@ -1593,20 +1540,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get synchronizingWithAutonomiStatus =>
       'Synchronizing with Autonomi...';
-
-  @override
-  String uploadingFolderConfirmingProgress(int completed, int total) {
-    return '$completed/$total confirmed';
-  }
-
-  @override
-  String uploadingFolderFileProgress(
-    String fileName,
-    int completed,
-    int total,
-  ) {
-    return 'Uploading $fileName ($completed/$total)...';
-  }
 
   @override
   String uploadingFolderFileError(String fileName, String error) {
@@ -1759,6 +1692,9 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get confirmPassphraseHiddenAnnouncement =>
       'Confirmation passphrase hidden';
+
+  @override
+  String get defaultVaultLabel => 'default';
 
   @override
   String newVaultConfirmPassphrasePrompt(String bucket) {
