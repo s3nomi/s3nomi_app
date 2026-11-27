@@ -47,7 +47,7 @@
 
 ### 2. Tampering
 - **Threat T1:** Attacker modifies, reorders, or truncates stored ciphertext chunks in transit or on Autonomi nodes, or mutates envelope header metadata.
-  - **Mitigation:** ChaCha20-Poly1305 v3 STREAM framing authenticates every 8 MiB segment with a 128-bit Poly1305 MAC tag bound to the 37-byte AAD `header_32B || chunk_index_BE_4B || [is_final]`, and Web `Range` downloads enforce `If-Match: "<etag>"` (`412 Precondition Failed` on mid-download overwrite). Any header bit flip, chunk swap, truncation before `is_final == 1`, or trailing data causes immediate decryption failure before committing `.part` files.
+  - **Mitigation:** ChaCha20-Poly1305 v3 STREAM framing authenticates every 8 MiB segment with a 128-bit Poly1305 MAC tag bound to the 37-byte AAD `header_32B || chunk_index_BE_4B || [is_final]`, and Web, Android SAF, and iOS Save-to-Files `Range` downloads (`StreamingDownloadCore`) enforce `If-Match: "<etag>"` (`412 Precondition Failed` on mid-download overwrite). Any header bit flip, chunk swap, truncation before `is_final == 1`, or trailing data causes immediate decryption failure before committing `.part` files.
   - **DREAD Score:** 1.8 (Mitigated / Very Low).
 - **Threat T2:** Path traversal, symlink race, or concurrent file clobbering in file downloads (`../../etc/passwd`).
   - **Mitigation:** `download_object_to_path()` walks every path component via `symlink_metadata`, opens sibling `.s3nomi.part` files with `0600` + `create_new` + `O_NOFOLLOW`, calls `sync_all()`, and commits via `std::fs::hard_link` (with `RENAME_NOREPLACE` / `RENAME_EXCL` / `O_CREAT|O_EXCL|O_NOFOLLOW` cross-filesystem fallbacks) when `overwrite == false` or atomic `rename` when `overwrite == true`.
@@ -77,7 +77,7 @@
   - **Mitigation:** File uploads (`<= ~80 GiB` / `10,000` parts) and downloads stream in bounded `8 MiB` (`1 << 23`) v3 AEAD frames via S3 Multipart Upload (`AbortMultipartUpload` RAII guard on failure/cancel) and HTTP `Range` / streaming `GET` readers (`FileSystemWritableFileStream` on Chromium or `1 GiB`-capped multi-part `Blob` fallback on Safari/Firefox); in-memory studio `S3nomiPayload` buffers cap at `64 MiB` (`MAX_PAYLOAD_BUFFER_BYTES`), and shared WebAssembly linear memory caps at `256 MiB` (`4096` pages).
   - **DREAD Score:** 2.0 (Low).
 - **Threat D2:** Network timeout or unreachable gateway freezes UI thread.
-  - **Mitigation:** Bounded network timeouts (`10s` connect, `30s` control plane, `5s` metrics, and `300s+` size-scaled transfer timeouts with `25ms` cancellable sleep slices); off-UI-thread Argon2id warm-up (`warm_vault_key()`) and background worker pools keep UI rendering responsive.
+  - **Mitigation:** Bounded network timeouts (`5s` connect, `30s` control plane, `5s` metrics, and `300s+` size-scaled transfer timeouts with `20ms` cancellable sleep slices); off-UI-thread Argon2id warm-up (`warm_vault_key()`) and background worker pools keep UI rendering responsive.
   - **DREAD Score:** 2.0 (Low).
 
 ### 6. Elevation of Privilege
@@ -92,4 +92,4 @@
 1. **Cleartext S3 Metadata Hygiene:** Because S3 bucket names, object keys/folder paths, `tenant_id`, timestamps, and exact framed sizes (`plaintext_len + 48` for single-chunk objects) are visible to the S3nomi gateway in cleartext, never place patient names, ePHI, SSNs, or secret project codenames inside filenames or bucket names.
 2. **Remote TLS Certificate Hygiene:** All non-loopback gateways are enforced over `https://`; operators should deploy valid CA-signed TLS certificates (and hardened CORS headers from `deploy/nginx/s3nomi.conf` or `deploy/caddy/Caddyfile` for Web clients).
 3. **Passphrase Entropy & Backup:** Select unique passphrases with $\ge 12$ characters mixing character classes (rated `Good` or `Strong` by `evaluate_passphrase_strength`) and back them up securely offline.
-4. **Client-Side DRM Trust Boundary:** `SecureCodeView` blocks DOM/accessibility-tree text scraping (`ExcludeSemantics`), but client-side code executing on untrusted user hardware cannot prevent host-level memory inspection or reverse engineering (`TODO.md` Items 28.3 & 29.10).
+4. **Client-Side DRM Trust Boundary:** `SecureCodeView` blocks DOM/accessibility-tree text scraping (`ExcludeSemantics`), but client-side code executing on untrusted user hardware cannot prevent host-level memory inspection or reverse engineering ([`TODO.md`](TODO.md) Items 28.3 & 29.10).

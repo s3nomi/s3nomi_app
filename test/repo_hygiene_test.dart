@@ -2880,7 +2880,7 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
       expect(agentDoc, contains('`maximum: 4096` WASM pages = `256 MiB`'));
     });
 
-    test('AGENT.md, README.md, CONTRIBUTING.md, SETUP.md, and SPECIFICATION.md contain zero broken Markdown links or nonexistent repo paths', () {
+    test('All active Markdown documentation files contain zero broken Markdown links or nonexistent repo paths', () {
       final repoRoot = Directory.current;
       const docsToVerify = <String>[
         'AGENT.md',
@@ -2888,6 +2888,12 @@ apply_cargokit(probe_plugin "$repoRoot/rust" rust_lib_s3nomi_app "")
         'CONTRIBUTING.md',
         'SETUP.md',
         'SPECIFICATION.md',
+        'SECURITY.md',
+        'PRIVACY.md',
+        'COMPLIANCE.md',
+        'THREAT_MODEL.md',
+        'DISCLAIMER.md',
+        'ACCESSIBILITY.md',
       ];
 
       final allBroken = <String>[];

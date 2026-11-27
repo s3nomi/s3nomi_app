@@ -60,7 +60,7 @@ The application is engineered around a strict **Dual-Language Separation of Conc
 |                 +--------------------------------+-------------------------------+                |
 |                                                  |                                                |
 |  +-----------------------------------------------+---------------------------------------------+  |
-|  | ShellNavigationMixin (IndexedStack: Connection | Explorer | DRM Vault | Durability | Config)|  |
+|  | ShellNavigationMixin (IndexedStack: Connection | Explorer | DRM Vault | Durability + Sheet) |  |
 |  +---------------+-------------------------------+-------------------------------+-------------+  |
 |                  |                               |                               |                |
 |  +---------------v---------------+ +-------------v---------------+ +-------------v-------------+  |
@@ -100,7 +100,7 @@ The application is engineered around a strict **Dual-Language Separation of Conc
 4. **Dual-Target Pure-Rust SigV4 Transport (`rust/src/s3_client/`, `rust/src/s3_utils.rs`):**
    A single pure-Rust AWS Signature Version 4 (`AWS4-HMAC-SHA256`) state machine drives both native OS builds (via `reqwest::blocking::Client` with connection pooling and adaptive throughput timeouts) and WebAssembly builds (via synchronous `XMLHttpRequest` inside Web Workers or the main `Window`, paired with `web/mini-coi.js` Cross-Origin-Isolation and zero-CPU `Atomics.wait` cancellable backoff).
 5. **Adaptive Tri-Shell UI & Multi-Isolate Transfer Engine (`lib/src/`):**
-   The user can switch instantaneously at runtime between **Material 3**, **Cupertino**, and **Fluent** shells (using decoupled `package:material_ui` and `package:cupertino_ui` packages), Light/Dark/System theme modes, 6 WCAG-verified color presets, and English/Spanish locales (`en`, `es`) without losing active transfer state or viewport scroll offsets (`IndexedStack`). Directory uploads and downloads are coordinated by `lib/src/transfers/` and bounded by a global 4-slot semaphore (`TransferWorkerPoolLimiter`) dispatching work across native `Isolate.spawn` workers (with pre-derived 32-byte master keys so Argon2id runs only once per folder) or asynchronous Web Worker slices, with automatic `SlowDown`/`503`/`429` exponential rate-limit backoff.
+   The user can switch instantaneously at runtime between Light/Dark/System theme modes, 6 WCAG-verified color presets (`AdaptiveShellStyle`, `ThemeColors`, `DrmCodePalette`), responsive layout modes, and English/Spanish locales (`en`, `es`) without losing active transfer state or viewport scroll offsets (`IndexedStack`), and can switch between **Material 3**, **Cupertino**, and **Fluent** shells (using decoupled `package:material_ui` and `package:cupertino_ui` packages) while preserving `S3NomiSession` and DRM session state (`DrmSessionViewState`) and cleanly aborting in-flight explorer transfers on shell unmount. Directory uploads and downloads are coordinated by `lib/src/transfers/` and bounded by a global 4-slot semaphore (`TransferWorkerPoolLimiter`) dispatching work across native `Isolate.spawn` workers (with pre-derived 32-byte master keys so Argon2id runs only once per folder) or asynchronous Web Worker / `Blob.slice` streams, with automatic `SlowDown`/`503`/`429` exponential rate-limit backoff.
 
 ---
 
@@ -191,7 +191,7 @@ sequenceDiagram
         Studio->>Payload: S3nomiPayload::from_file(file_path)
         Payload->>Payload: Reject "..", NUL, >64 MiB; walk symlink_metadata
         Payload->>Payload: Open with O_NOFOLLOW | O_NONBLOCK; verify (dev, ino)
-        Payload->>Payload: Pre-allocate Vec(len + 48) wrapped in Zeroizing
+        Payload->>Payload: Pre-allocate Vec(len + 48 for <=8 MiB, or + 32 + ceil(len/8MiB)*16) in Zeroizing
     else In-Memory Bytes / CSPRNG
         Studio->>Payload: S3nomiPayload::new(bytes) / random_bytes(size)
     end
@@ -204,7 +204,7 @@ sequenceDiagram
     opt User Encrypts in Payload Studio or Session Encrypts on Upload
         Studio->>Session: warm_vault_key() + encrypt_payload_envelope(&mut payload)
         Session->>Payload: derive_vault_key() -> Argon2id(passphrase, tenant_salt_16B, m=64MiB, t=3, p=1)
-        Payload->>Payload: EnvelopeHeaderV3::new_random(chunk_shift = 23) -> header_32B
+        Payload->>Payload: init_single_chunk_v3_context(chunk_shift = 23) -> EnvelopeHeaderV3 (32B)
         Payload->>Payload: BLAKE3::new_keyed(master_key, "s3nomi-v3-envelope-subkey:" || 0x01 || shift || salt)
         Payload->>Payload: ChaCha20Poly1305::encrypt_in_place_detached(nonce_0, AAD=37B, &mut data)
         Payload->>Payload: copy_within(0..len, 32); write header[32] || ct || tag[16] (or 8 MiB STREAM frames)
@@ -236,9 +236,8 @@ sequenceDiagram
 
     User->>View: Open Vault File / Scroll / Split Pane / Zoom (7.0..28.0px)
     View->>API: render_drm_viewport_from_vault(file_path, tenant_id, line_offset, width, height, font_size, preset, is_dark)
-    API->>Vault: verify_runtime_integrity()
-    Vault->>Vault: Check obfstr!("LD_PRELOAD"), obfstr!("DYLD_INSERT_LIBRARIES"), /proc/self/status TracerPid == 0
     API->>Vault: decrypt_vault_file(file_path)
+    Vault->>Vault: verify_runtime_integrity() -> Check obfstr!("LD_PRELOAD" / "DYLD_INSERT_LIBRARIES"), /proc/self/status TracerPid == 0
     Vault->>Vault: Reconstruct master_key = vault_key_share_1() ^ .. ^ vault_key_share_4()
     Vault->>Vault: Derive file_key = BLAKE3_keyed(master_key, "s3nomi-drm-vault-aead-v2:" || nonce || path)
     Vault->>Vault: ChaCha20Poly1305::decrypt(nonce, AAD=path, ciphertext) -> Zeroizing<String>
@@ -253,8 +252,8 @@ sequenceDiagram
     Raster->>WM: apply_forensic_watermark(&mut pixels, width, height, tenant_id, timestamp)
     WM->>WM: Reconstruct wm_key = watermark_key_share_1() ^ .. ^ watermark_key_share_4()
     WM->>WM: Build S3WM frame + 8B keyed BLAKE3 MAC; scatter bits across Blue LSBs at stride
-    Raster-->>API: DrmRasterOutput { width, height, pixels, visible_lines, total_lines, watermark_applied }
-    API-->>View: DrmViewportFrame { width, height, pixels: Uint8List, visible_lines, total_lines, watermark_detected, tenant_id }
+    Raster-->>API: DrmRasterOutput { pixels, width, height, total_lines, visible_lines, line_height, line_offset, watermark_embedded }
+    API-->>View: DrmViewportFrame { pixels: Uint8List, width, height, total_lines, visible_lines, line_height, line_offset, tenant_id, timestamp, watermark_detected }
     View->>View: ui.decodeImageFromPixels(pixels, PixelFormat.rgba8888) -> RawImage inside ExcludeSemantics
 ```
 
@@ -270,7 +269,7 @@ The application entry point `main()` in `lib/main.dart` performs deterministic i
 2. **Web Concurrency & FFI / WASM Bootstrap:** Caps `TransferWorkerPoolLimiter.maxGlobalWorkers` on Web (`getEffectiveWebTransferWorkers()`), calls `await RustLib.init()` (loading either the native library `librust_lib_s3nomi_app.{so,dylib,dll}` or the `256 MiB` shared-memory WebAssembly module `rust_lib_s3nomi_app_bg.wasm`), flushes pre-init diagnostics (`flushPreInitToRust`), and initializes mobile Downloads bridges (`AndroidSafBridge.initAndroidDownloadsDirBridge`, `AppleStorageBridge.initAppleDownloadsDirBridge`).
 3. **Session & Persistence Restoration (`stopSpawnedServer` Exit Contract):** Instantiates `S3NomiSession(config: ConnectionConfig.defaultConfig())`, restores persisted UI preferences and opt-in OS Keychain credentials via `AppPersistenceService.instance.restoreIntoSession(session)`, and registers both `registerProcessSignalHandlers` and `AppLifecycleListener(onExitRequested: ...)` calling `session.stopSpawnedServer()` — gracefully terminating any app-spawned `s3nomi` daemon while **preserving** `s3nomi.db` and `spool/` across restarts.
 4. **Root Stateful Widget (`S3nomiApp` / `_S3nomiAppState`):** Manages reactive presentation state synchronized with the Rust `S3NomiSession`:
-   - `activeDesignSystem(osName: defaultTargetPlatform.name)`: `AppDesignSystem` (`auto`, `material`, `cupertino`, `fluent`), resolving `auto` to `cupertino` on iOS/macOS, `fluent` on Windows, and `material` on Linux/Android/Web.
+   - `activeDesignSystem(osName: defaultTargetPlatform.name)`: `AppDesignSystem` (`auto`, `material`, `cupertino`, `fluent`), resolving `auto` (on both Native and Web via browser host-OS `defaultTargetPlatform.name`) to `cupertino` on iOS/macOS, `fluent` on Windows, and `material` on Linux/Android/BSD.
    - `getThemeMode()`: `AppThemeMode` (`system`, `light`, `dark`).
    - `getColorPreset()`: `AppColorPreset` (`oceanBlue`, `forestEmerald`, `nordicSlate`, `sunsetAmber`, `royalPurple`, `highContrastMono`).
    - `locale`: `Locale?` (`en` English and `es` Spanish supported via `AppLocalizations.supportedLocales`).
@@ -281,17 +280,15 @@ The application entry point `main()` in `lib/main.dart` performs deterministic i
 
 | Design System Enum | Shell Widget (`lib/src/shells/`) | Root App Container | Responsive Navigation Topology (`resolveScreenLayout` at `>= 800 dp`) | Typography & Surface Idioms |
 | :--- | :--- | :--- | :--- | :--- |
-| `AppDesignSystem.material` | `MaterialShell` (`material_shell.dart`) | `MaterialApp` (`package:material_ui`, Material 3, `ColorScheme.fromSeed` driven by `AppColorPreset`) | Desktop/Tablet (`>= 800 dp`): `NavigationRail`. Compact (`< 800 dp`): `NavigationBar`. | Material 3 Expressive pills, `FilledButton`, `Dialog` / `ModalBottomSheet`. |
-| `AppDesignSystem.cupertino` | `CupertinoShell` (`cupertino_shell.dart`) | `CupertinoApp` (`package:cupertino_ui`) wrapped with `AppLocalizations` & `ScaffoldMessenger` | Desktop/Tablet (`>= 800 dp`): macOS-style sidebar. Compact (`< 800 dp`): `CupertinoTabBar`. | `.SF Pro Display` / `.SF Pro Text` / `Menlo`, `CupertinoNavigationBar`, `CupertinoAlertDialog`, `CupertinoActionSheet`. |
-| `AppDesignSystem.fluent` | `FluentShell` (`fluent_shell.dart`) | `fluent.FluentApp` (`FluentThemeData`, `AccentColor.swatch` driven by `AppColorPreset`) | `fluent.NavigationView` with `PaneDisplayMode.expanded` (`>= 800 dp`) or `PaneDisplayMode.top` (`< 800 dp`). | `Segoe UI` / `Cascadia Code`, `fluent.ContentDialog`, `fluent.ComboBox`, `fluent.FilledButton`. |
+| `AppDesignSystem.material` | `MaterialShell` (`material_shell.dart`) | `MaterialApp` (`package:material_ui`, Material 3, `ColorScheme.fromSeed` driven by `AppColorPreset`) | Desktop/Tablet (`>= 800 dp`): `NavigationRail`. Compact (`< 800 dp`): `NavigationBar`. | Material 3 Expressive pills, `monospace`, `FilledButton`, `Dialog` / `ModalBottomSheet`. |
+| `AppDesignSystem.cupertino` | `CupertinoShell` (`cupertino_shell.dart`) | `CupertinoApp` (`package:cupertino_ui`) wrapped with `AppLocalizations` & `ScaffoldMessenger` | Desktop/Tablet (`>= 800 dp`): macOS-style sidebar. Compact (`< 800 dp`): `CupertinoTabBar`. | `.SF Pro Text` / `Menlo` (`AdaptiveShellStyle`), `ShellCupertinoNavigationBar`, `CupertinoAlertDialog`, `CupertinoActionSheet`. |
+| `AppDesignSystem.fluent` | `FluentShell` (`fluent_shell.dart`) | `fluent.FluentApp` (`FluentThemeData`, `AccentColor.swatch` driven by `AppColorPreset`) | `fluent.NavigationView` with `PaneDisplayMode.expanded` (`>= 800 dp`) or `PaneDisplayMode.top` (`< 800 dp`). | `Segoe UI` / `Cascadia Code` (`AdaptiveShellStyle`), `fluent.ContentDialog`, `fluent.ComboBox`, `fluent.FilledButton`. |
 
 ### 2.3 Navigation State Machine & `ShellNavigationMixin` (`lib/src/shells/shell_navigation_mixin.dart`)
 
-All three shells mix in `ShellNavigationMixin<T extends StatefulWidget>`, which enforces a unified navigation state machine backed by an `IndexedStack` (`buildShellIndexedStack`) so that switching tabs or switching design systems preserves:
-- The active `S3NomiSession` (`shellSession`),
-- Active directory upload/download worker pools in `BucketExplorerView`,
-- Multi-pane split ratios, scroll line offsets, and font zoom in `SecureCodeView` (persisted per session via `DrmSessionViewState` in `lib/src/views/secure_code/drm_pane_controller.dart`), and
-- Object durability inspection in `DurabilityInspectorView`.
+All three shells mix in `ShellNavigationMixin<T extends StatefulWidget>`, which enforces a unified navigation state machine backed by an `IndexedStack` (`buildShellIndexedStack`) so that switching tabs (as well as live theme, color-preset, layout, and locale changes) preserves active transfer worker pools in `BucketExplorerView` and `DurabilityInspectorView` state, while switching top-level design-system shells preserves:
+- The active `S3NomiSession` (`shellSession`), and
+- Multi-pane split ratios, scroll line offsets, and font zoom in `SecureCodeView` (persisted per session via `DrmSessionViewState` in `lib/src/views/secure_code/drm_pane_controller.dart`), while cleanly aborting in-flight explorer transfers on shell unmount.
 
 ```mermaid
 stateDiagram-v2
@@ -326,11 +323,11 @@ stateDiagram-v2
 - **Index 3 (`DurabilityInspectorView`):** Activated whenever `inspectingItem != null`, displaying Autonomi DataMap coordinates (`autonomi://...` vs `"spooled"`), container `batch_offset`, `file_length`, and chunk durability details.
 - **Focus Management (`AppAccessibility`):** Trigger `FocusNode`s (`settingsButtonFocusNode`, `bucketDropdownFocusNode`, `addBucketFocusNode`, `deleteBucketFocusNode`) and `AppAccessibility.recordTriggerFocus` / `restoreFocus` guarantee keyboard focus returns to the originating control when dialogs or subviews close.
 
-### 2.4 WCAG AAA Palette Engine (`ThemeColors`) & Accessibility (`AppAccessibility`)
+### 2.4 WCAG AA/AAA Palette Engine (`AdaptiveShellStyle`, `ThemeColors`) & Accessibility (`AppAccessibility`)
 
-- **`ThemeColors` (`lib/src/utils/theme_colors.dart`):** Centralizes semantic foreground, badge, banner, and code-syntax colors across Dark and Light modes and all 6 `AppColorPreset` themes so every status indicator meets **WCAG 2.1 Level AA/AAA** contrast ratios (`>= 4.5:1` to `>= 7.0:1`).
+- **`AdaptiveShellStyle` (`lib/src/widgets/adaptive/adaptive_context.dart`) & `ThemeColors` (`lib/src/utils/theme_colors.dart`):** `ThemeColors` constructs Light and Dark `Material`, `Cupertino`, and `Fluent` themes across all 6 `AppColorPreset` presets, while `AdaptiveShellStyle` centralizes semantic foreground, badge, banner, muted-text, and destructive-button (`#991B1B`, `8.31:1`) colors so every status indicator meets **WCAG 2.1 Level AAA** (`>= 7.0:1`) contrast ratios (and Light accent button fills meet **Level AA** `>= 4.5:1`).
 - **`AppAccessibility` (`lib/src/utils/accessibility.dart`):**
-  - `announce(BuildContext context, String message)`: Dispatches `SemanticsService.sendAnnouncement(view, message, Directionality.of(context))` on the current `FlutterView` so screen readers vocalize asynchronous state transitions (navigation changes, bucket switches, upload completions, DRM zoom/split updates).
+  - `announce(BuildContext context, String message, {Assertiveness assertiveness = Assertiveness.polite, TextDirection textDirection = TextDirection.ltr})`: Dispatches `SemanticsService.sendAnnouncement(view, message, textDirection, assertiveness: assertiveness)` on `View.maybeOf(context)` so screen readers vocalize asynchronous state transitions (navigation changes, bucket switches, upload completions, DRM zoom/split updates).
   - `recordTriggerFocus` / `consumeTriggerFocus` / `restoreFocus`: Restores keyboard focus deterministically after modal routes or inspector views pop.
 
 ### 2.5 Internationalization (`l10n`)
@@ -351,10 +348,12 @@ rust_root: rust/
 dart_output: lib/src/rust
 ```
 
-All public Rust APIs under `rust/src/api/{mod,client,payload,drm}.rs` (and `rust/src/api/client/*.rs`) are compiled into `lib/src/rust/api/*.dart` and `lib/src/rust/frb_generated.dart`, returning structured `Result<T, S3nomiError>` (`rust/src/errors.rs`). Three core structures cross the boundary as **opaque Rust-owned handles** (`#[frb(opaque)]`):
-1. `S3nomiSession` (Dart: `S3NomiSession`, defined in `rust/src/api/client/session.rs`) — Thread-safe session controller wrapping `RwLock<S3nomiSessionInner>` and a dedicated non-contending `RwLock<UiPreferences>`.
-2. `S3nomiPayload` (Dart: `S3NomiPayload`, defined in `rust/src/api/payload.rs`) — Zeroizing memory vault for plaintext/encrypted object bytes.
+All public Rust APIs under `rust/src/api/{mod,client,payload,drm}.rs` (and `rust/src/api/client/*.rs`) are compiled into `lib/src/rust/api/*.dart` and `lib/src/rust/frb_generated.dart`, returning structured `Result<T, S3nomiError>` (`rust/src/errors.rs`). Five core structures cross the boundary as **opaque Rust-owned handles** (`#[frb(opaque)]`):
+1. `S3nomiSession` (Dart: `S3NomiSession`, defined in `rust/src/api/client/session.rs`) — Thread-safe session controller wrapping `RwLock<S3nomiSessionInner>` and a dedicated non-contending `RwLock<UiPreferences>` (`ZeroizeOnDrop`).
+2. `S3nomiPayload` (Dart: `S3NomiPayload`, defined in `rust/src/api/payload.rs`) — Zeroizing memory vault for plaintext/encrypted object bytes (`<= 64 MiB`).
 3. `GatewayListSource` (Dart: `GatewayListSource`, defined in `rust/src/api/client/transfers.rs`) — Zeroizing opaque credential handle for paginated `streamGatewayObjects` without copying `secret_key` onto the Dart heap.
+4. `StreamingUploadSession` (Dart: `StreamingUploadSession`, defined in `rust/src/api/client/transfers.rs`) — Opaque `StreamingUploadCore` handle for `8 MiB` chunked AEAD + S3 Multipart uploads (firing RAII `AbortMultipartUpload` on drop if unfinalized).
+5. `StreamingDownloadSession` (Dart: `StreamingDownloadSession`, defined in `rust/src/api/client/transfers.rs`) — Opaque `StreamingDownloadCore` handle for `8 MiB` `Range` + `If-Match` streaming AEAD downloads.
 
 ### 3.2 `S3nomiSession` Internal State & Modular Sub-Stores (`rust/src/session_core/`, `rust/src/api/client/session.rs`)
 
@@ -366,7 +365,7 @@ pub struct S3nomiSession {
 }
 ```
 
-`S3nomiSessionInner` delegates domain invariants to four cohesive sub-stores in `rust/src/session_core/` (`VaultAuthState`, `BucketCatalogStore`, `QuotaTracker`, plus dedicated-lock `UiPreferences`) and implements `Zeroize` and `Drop`:
+`S3nomiSessionInner` delegates domain invariants to three sub-stores in `rust/src/session_core/` (`VaultAuthState`, `BucketCatalogStore`, `QuotaTracker`, implementing `Zeroize`), while `S3nomiSession` pairs `inner` with dedicated-lock `UiPreferences` and implements `Zeroize` + `ZeroizeOnDrop` (`Drop`):
 
 | Sub-Store / Field | Rust Type | Default Value | Purpose & Invariants |
 | :--- | :--- | :--- | :--- |
@@ -375,7 +374,7 @@ pub struct S3nomiSession {
 | `vault_auth.http_client` | `S3HttpClient` | Configured from `config` | Pure-Rust SigV4 HTTP client with shared endpoint cancellation flag (`Arc<AtomicBool>`). |
 | `vault_auth.metrics_token` | `Option<Zeroizing<String>>` | `None` | Optional Bearer token for `GET /metrics` scraping, zeroized on update/drop. |
 | `catalog` | `BucketCatalogStore` | Empty catalog | Invariant-enforcing multi-bucket catalog (`buckets`, `current_bucket`, `objects`, `bucket_objects`), streamed/snapshot sync merge & unseen-key pruning, `.s3nomi-vault-canary.v3` filtering, and unverified/pre-metrics pending-upload accounting. |
-| `quota` | `QuotaTracker` | `100 GiB` default | Tracks live Prometheus `/metrics` & `ListBuckets` tenant/monthly/spool counters (`tenant_used_bytes`, `total_quota_bytes`, `pending_uploads`, `spool_*`) and optimistic local deltas. |
+| `quota` | `QuotaTracker` | `100 GiB` remote (`20 GiB` local sandbox) | Tracks live Prometheus `/metrics` & `ListBuckets` tenant/monthly/spool counters (`tenant_used_bytes`, `total_quota_bytes`, `pending_uploads`, `spool_*`) and optimistic local deltas. |
 | `ui_prefs` | `RwLock<UiPreferences>` | Platform defaults | Dedicated lightweight lock holding `AppDesignSystem`, `AppThemeMode`, `AppColorPreset`, and `AppScreenLayoutPreference` so synchronous UI shell reads never contend with catalog or vault mutations. |
 | `spawned_server` | `Option<LocalServerInfo>` | `None` | Child `s3nomi` daemon metadata (`ZeroizeOnDrop`, redacting `secret_key` in `Debug`). |
 | `fast_mode` | `bool` | `true` | When `true`, uploads omit `x-s3nomi-sync: true` for immediate gateway spooling; when `false`, sends `x-s3nomi-sync: true`. |
@@ -387,22 +386,23 @@ pub struct S3nomiSession {
 2. Drops the read guard,
 3. Executes the network request (`S3HttpClient`) or Argon2id/AEAD operation (`S3nomiPayload`), and
 4. Acquires `write_inner()` briefly to reconcile `objects`, `bucket_objects`, or quota/spool telemetry deltas.
-Furthermore, `fetch_pending_datamaps(&self)` (network `GET /_s3nomi/manifest/{bucket}` or parallel `HEAD` phase) and `apply_datamap_updates(&self, updates)` (in-memory state reconciliation phase) are explicitly split so background polling never blocks UI reads.
+Furthermore, `fetch_pending_datamaps(&self)` (network `GET /_s3nomi/manifest/{bucket}?versions=true` or parallel `HEAD` phase) and `apply_datamap_updates(&self, updates)` (in-memory state reconciliation phase) are explicitly split so background polling never blocks UI reads.
 
 ### 3.3 Endpoint SSRF Validation, Credentials & Connection Handshake (`rust/src/s3_utils.rs`, `rust/src/api/client/config.rs`, `rust/src/session_core/vault_auth.rs`)
 
 - **Endpoint Security & SSRF Defense (`validate_endpoint`, `is_endpoint_secure`, `ensure_endpoint_secure_transport`):**
-  - Parses the URL via `url::Url::parse`, rejecting embedded credentials (`username`/`password`), query strings (`?`), fragments (`#`), and path segments other than `/`.
-  - **Transport Security Gate:** Requires `https://` for all remote hosts; `http://` is permitted strictly for loopback addresses (`127.0.0.0/8`, `[::1]`, `localhost`), and HTTP redirects (`Policy::none()`) are strictly disabled.
-  - **IPv4 SSRF Filter (`validate_endpoint_ipv4`):** Blocks unspecified (`0.0.0.0/8`), link-local and cloud metadata (`169.254.0.0/16`, including AWS/GCP/Azure `169.254.169.254`), Alibaba Cloud metadata (`100.100.100.200`), multicast (`224.0.0.0/4`), and broadcast (`255.255.255.255`).
-  - **IPv6 SSRF Filter (`validate_endpoint_ipv6`):** Blocks unspecified (`::`), multicast (`ff00::/8`), link-local (`fe80::/10`), AWS EC2 IMDSv2 IPv6 (`fd00:ec2::254` / `fd00:ec2::/32`), and recursively validates embedded IPv4 addresses (`to_ipv4_mapped`, `to_ipv4`, and NAT64 well-known prefix `64:ff9b::/96`).
-  - **Cloud Metadata Hostname Filter (`validate_endpoint_domain`):** Blocks `metadata.google.internal`, `metadata.goog`, `metadata`, `instance-data`, `instance-data.ec2.internal`, and `metadata.azure.internal`.
+  - Parses the URL via `url::Url::parse`, rejecting embedded credentials (`username`/`password`), query strings (`?`), fragments (`#`), path segments other than `/`, and non-canonical IPv4 shorthand/octal/hex host notations (`looks_like_non_canonical_ipv4_host`).
+  - **Transport Security Gate:** Requires `https://` for all remote hosts; `http://` is permitted strictly for loopback addresses (`127.0.0.0/8`, `[::1]`, `localhost`), and HTTP redirects (`Policy::none()` and WASM `validate_xhr_response_url()`) are strictly disabled.
+  - **IPv4 SSRF Filter (`validate_endpoint_ipv4`):** Blocks unspecified (`0.0.0.0/8`), link-local and cloud metadata (`169.254.0.0/16`, including AWS/GCP/Azure `169.254.169.254`), Alibaba Cloud metadata (`100.100.100.200`), multicast (`224.0.0.0/4`), and broadcast (`255.255.255.255`) (plus RFC 1918 private ranges over cleartext `http://`).
+  - **IPv6 SSRF Filter (`validate_endpoint_ipv6`):** Blocks unspecified (`::`), multicast (`ff00::/8`), link-local (`fe80::/10`), AWS EC2 IMDSv2 IPv6 (`fd00:ec2::/32`, including `fd00:ec2::254`), and recursively validates embedded IPv4 addresses (`to_ipv4_mapped`, SIIT IPv4-translated `::ffff:0:w.x.y.z`, legacy IPv4-compatible `::w.x.y.z`, and NAT64 prefixes `64:ff9b::/96` & `64:ff9b:1::/48`).
+  - **Cloud Metadata Hostname Filter (`validate_endpoint_domain`):** Blocks `metadata.google.internal` (and `*.metadata.google.internal`), `metadata.goog` (and `*.metadata.goog`), `metadata`, `instance-data`, `instance-data.ec2.internal`, and `metadata.azure.internal`.
 - **Credential & Key Hygiene (`ConnectionConfig` & `with_derived_key`):**
   - `ConnectionConfig` derives `Zeroize` and `ZeroizeOnDrop`; its custom `fmt::Debug` redacts `secret_key` and `passphrase` as `"***REDACTED***"`.
   - Worker isolates created via `S3nomiSession::with_derived_key(config, derived_key)` immediately zeroize `config.passphrase` and `derived_key` after storing `Some(Zeroizing::new(derived_key))` (rejecting all-zero `[0u8; 32]` buffers).
 - **Connection Handshake (`verify_and_connect`):**
-  - Validates endpoint security, bucket name (`validate_bucket_name`), S3 credentials (`http_client.is_configured()`), and vault key availability (`has_vault_key_configured()`), and verifies or initializes `.s3nomi-vault-canary.v3` (`probe_or_init_bucket_vault_remote`).
-  - Authenticates against the gateway via SigV4 `ListBuckets` (`GET /`) and verifies bucket access via `list_objects_page(bucket, None, 1)` (accepting `200 OK` or `404 NoSuchBucket` for lazily provisioned buckets while rejecting `403 AccessDenied`).
+  - Validates endpoint security (`ensure_endpoint_secure_transport`), bucket name (`validate_bucket_name`), S3 credentials (`http_client.is_configured()`), and vault key availability (`has_vault_key_configured()`) pre-flight before opening any socket.
+  - Authenticates against the gateway via SigV4 `ListBuckets` (`GET /`), resolves and verifies the canonical gateway `tenant_id` (`resolve_and_verify_gateway_tenant` via `x-s3nomi-tenant-id` or `<Owner><ID>`), and when `bucket` was not already returned in `ListBuckets`, verifies bucket access via `list_objects_page(bucket, None, 1)` (accepting `200 OK` or `404 NoSuchBucket` for lazily provisioned buckets while rejecting `403 AccessDenied`).
+  - Derives the `64 MiB` Argon2id vault master key (`derive_vault_key_bytes`) using the verified canonical `tenant_id`, and verifies or initializes `.s3nomi-vault-canary.v3` (`probe_or_init_bucket_vault_remote`).
   - Scrapes `GET /metrics` (with optional Bearer token) via `parse_metrics_response_for_tenant` to populate spool and tenant quota counters.
 
 ### 3.4 Local `s3nomi` Daemon Process Lifecycle (`rust/src/local_daemon/`, `rust/src/api/client/local_server.rs`)
@@ -412,11 +412,11 @@ For desktop developer sandbox evaluation and integration testing, `rust/src/loca
 1. **Input Sanitization (`validate_tenant_name` & `validate_bucket_name`):**
    Validates `tenant` (`1..=63` ASCII `[A-Za-z0-9._-]`, no leading `-`, no control characters, and not `.`, containing `..`, or reserved `__batch__` / `__system__` / `__autonomi_batch__`) and `bucket` (`1..=63` trimmed UTF-8 bytes, no path separators `/` or `\`, null bytes `\0`, whitespace, or control characters, and not `.`, containing `..`, or reserved `__batch__` / `__system__`).
 2. **Symlink-Safe `0700` Run Directory & Process-Tree Reaping:**
-   Creates `<temp_dir>/s3nomi_srv_<port>` with `0700` permissions on Unix (`ensure_secure_server_dir`), verifying no symlink components exist and terminating any prior Fjall lock holder verified via `/proc/<pid>/cmdline` (or `ps`/`pgrep` descendant inspection) while guarding against self-PID termination and foreign-process port collisions.
+   Creates `<temp_dir>/s3nomi_srv_<port>` with `0700` permissions on Unix (`ensure_secure_server_dir`), verifying no symlink components exist and terminating any prior Fjall lock holder verified via `/proc/<pid>/cmdline` (and `pgrep -P` / `/proc/<pid>/task/*/children` descendant inspection) while guarding against self-PID termination and foreign-process port collisions.
 3. **Tenant Provisioning (`onboard` + Fjall LSM-Tree):**
-   Reuses existing `credentials.env` when restarting a stopped sandbox or executes `onboard --db <run_dir>/s3nomi.db --tenant <tenant> --bucket <bucket> --quota-gb 100`, parsing credentials into `Zeroizing<String>` and writing `0600`-permissioned `credentials.env` (`open_secure_daemon_file_write`).
+   Reuses existing `credentials.env` when restarting a stopped sandbox or executes `onboard --db <run_dir>/s3nomi.db --tenant <tenant> --bucket <bucket> --quota-gb 20`, parsing credentials into `Zeroizing<String>` and writing `0600`-permissioned `credentials.env` (`write_secure_server_file`).
 4. **Daemon Spawn, Health Loop & Data-Preserving Exit:**
-   Spawns `s3nomi --devnet` in its own process group on `127.0.0.1:<port>` and polls `GET http://127.0.0.1:<port>/metrics` until healthy, returning `LocalServerInfo`. On app exit (`S3nomiApp`), `stop_spawned_server` stops the process tree cleanly while **preserving** `s3nomi.db` and `spool/`; `shutdown_and_cleanup_server` is reserved strictly for explicit **Reset Dev Sandbox DB** actions.
+   Spawns `s3nomi --devnet ... --max-spool-gb 20` in its own process group on `127.0.0.1:<port>` and polls `GET http://127.0.0.1:<port>/metrics` (up to `35s`) until healthy, returning `LocalServerInfo`. On app exit (`S3nomiApp`), `stop_spawned_server` stops the process tree cleanly while **preserving** `s3nomi.db` and `spool/`; `shutdown_and_cleanup_server` is reserved strictly for explicit **Reset Dev Sandbox DB** actions.
 
 ---
 
@@ -525,9 +525,9 @@ Every v3 encrypted object begins with a **32-byte `EnvelopeHeaderV3`** (`b"S3N\x
 
 ### 4.4 Anti-Symlink & Anti-TOCTOU File Ingestion (`rust/src/fs_security.rs`)
 
-`open_verified_regular_file_read` (in `rust/src/fs_security.rs`) backs both `S3nomiPayload::from_file` (capped at `MAX_PAYLOAD_BUFFER_BYTES = 64 MiB` for in-memory Payload Studio buffers) and `S3nomiSession::upload_file_from_path_mode` (capped at `MAX_STREAM_UPLOAD_BYTES = 10,000 * 8 MiB` / `~80 GiB` for streaming S3 Multipart uploads), enforcing six defense-in-depth filesystem checks before reading a single byte:
-1. **Path Syntax Validation:** Rejects empty strings, NUL bytes (`'\0'`), and any `Component::ParentDir` (`".."`).
-2. **Component-by-Component Symlink Walk:** Iterates over `Path::new(trimmed).components()`, accumulating `cur: PathBuf` and calling `std::fs::symlink_metadata(&cur)` at every prefix component. If any directory component or the leaf file has `meta.file_type().is_symlink()`, ingestion aborts immediately with `"Path traversal error: refusing to follow symlink at '...'"`.
+`open_verified_regular_file_read` (in `rust/src/fs_security.rs`) backs both `S3nomiPayload::from_file` (capped at `MAX_PAYLOAD_BUFFER_BYTES = 64 MiB` for in-memory Payload Studio buffers) and `S3nomiSession::upload_file_from_path_mode_in_bucket` (`#[frb(name = "upload_file_from_path_mode")]`, capped at `MAX_STREAM_UPLOAD_BYTES = 10,000 * 8 MiB` / `~80 GiB` for streaming S3 Multipart uploads), enforcing six defense-in-depth filesystem checks before reading a single byte:
+1. **Path Syntax & Platform Component Validation:** Rejects empty/whitespace-only strings (opening the untrimmed `file_path` so filenames with significant leading/trailing spaces are preserved), NUL bytes (`'\0'`), any `Component::ParentDir` (`".."`), and Windows ADS (`:`) / reserved DOS device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1..9`, `LPT1..9` via `validate_windows_normal_component`).
+2. **Component-by-Component Symlink Walk:** Normalizes Darwin Signed System Volume root symlinks (`/var` -> `/private/var`, `/tmp` -> `/private/tmp`, `/etc` -> `/private/etc`) and iterates over `Path::new(&normalized_path).components()`, accumulating `cur: PathBuf` and calling `std::fs::symlink_metadata(&cur)` at every prefix component. If any directory component or the leaf file has `meta.file_type().is_symlink()`, ingestion aborts immediately with `"Path traversal error: refusing to follow symlink at '...'"`.
 3. **Regular File & Size Gate:** Verifies `metadata.is_file()` and `metadata.len() <= max_bytes` (`64 MiB` for `S3nomiPayload::from_file`; `83,886,080,000` bytes / `~80 GiB` for streaming uploads).
 4. **Non-Following Open Flags:**
    - **Unix:** Opens with `OpenOptionsExt::custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)`.
@@ -553,11 +553,12 @@ All inspection functions operate on at most the first **`MAX_INSPECTION_BYTES = 
 | `4096 <= eval_len < 8192` | `entropy_threshold.min(7.85)` | `7.85` bits/byte |
 | `eval_len >= 8192` | `entropy_threshold` | `7.90` bits/byte |
 
-`check_slice_security_status` executes four sequential stages over `&slice[..slice.len().min(MAX_INSPECTION_BYTES)]`:
-1. **Container Ciphertext Extraction (`extract_encrypted_container_payload`):** Extracts inner encrypted streams from container formats (ZIP AES/ZipCrypto, 7z `7zAES`, RAR5, PDF `/Encrypt`, OLE2 `EncryptedPackage`, OpenPGP/CMS/age/LUKS/KeePass) or skips the first `512` header bytes when `bytes.len() >= 768`.
-2. **Magic-Byte & Structural Unencrypted Format Detection (`detect_unencrypted_format_slice`):** Checks 60+ magic signatures and deep structural parsers (`mimetype::detect`, ZIP/7z/RAR/PDF/OLE2/TAR/GZIP/PNG/JPEG/ELF/PE/Mach-O/SQLite/JSON/XML/HTML/UTF-8 text) to classify unencrypted formats as `PayloadSecurityStatus::UnencryptedPlaintext(format_name)`.
-3. **Short Printable-ASCII Guard:** Rejects buffers `< 256` bytes consisting entirely of `is_ascii_graphic() || is_ascii_whitespace()` as `PayloadSecurityStatus::LowEntropyUnencrypted`.
-4. **Shannon Entropy Gate:** Admits the payload as `PayloadSecurityStatus::EncryptedBlob` if and only if `entropy >= effective_threshold`.
+`check_slice_security_status` executes five sequential checks over `&slice[..slice.len().min(MAX_INSPECTION_BYTES)]`:
+1. **Minimum Floor (`< 10` Bytes):** Immediately rejects slices shorter than `10` bytes as `PayloadSecurityStatus::LowEntropyUnencrypted`.
+2. **Container Ciphertext Extraction (`extract_encrypted_container_payload`):** Extracts inner encrypted streams from container formats (ZIP AES/ZipCrypto, 7z `7zAES`, RAR5, PDF `/Encrypt`, OLE2 `EncryptedPackage`, OpenPGP/CMS/age/LUKS/KeePass) and recursively runs `detect_unencrypted_format_slice(extracted_payload)` on the inner stream.
+3. **Magic-Byte & Structural Unencrypted Format Detection (`detect_unencrypted_format_slice`) + Header-Skip Guard:** Checks 60+ magic signatures and deep structural parsers (`mimetype::detect`, ZIP/7z/RAR/PDF/OLE2/TAR/GZIP/PNG/JPEG/ELF/PE/Mach-O/SQLite/JSON/XML/HTML/UTF-8 text) over the full slice first (preventing header-skip smuggling), then skips the first `512` custom-header bytes when `bytes.len() >= 768` and re-verifies `detect_unencrypted_format_slice(&bytes[512..])`.
+4. **Short Printable-ASCII Guard:** Rejects buffers `< 256` bytes consisting entirely of `is_ascii_graphic() || is_ascii_whitespace()` as `PayloadSecurityStatus::LowEntropyUnencrypted`.
+5. **Shannon Entropy Gate:** Admits the payload as `PayloadSecurityStatus::EncryptedBlob` if and only if `entropy >= effective_threshold`.
 
 ---
 
@@ -568,8 +569,8 @@ All inspection functions operate on at most the first **`MAX_INSPECTION_BYTES = 
 `S3HttpClient` compiles to two target-specific HTTP backends sharing an identical request builder and response interface:
 
 1. **Native OS Targets (`#[cfg(not(target_arch = "wasm32"))]`) — `reqwest::blocking::Client`:**
-   - Configured with `connect_timeout = Duration::from_secs(5)` (`5s`), `timeout = DEFAULT_DATA_TRANSFER_TIMEOUT (300s)`, `redirect(Policy::none())`, `pool_max_idle_per_host = 32`, `pool_idle_timeout = Duration::from_secs(90)`, and `tcp_keepalive = Duration::from_secs(60)`.
-   - Each request overrides `.timeout(...)` dynamically based on operation type (`DEFAULT_CONTROL_PLANE_TIMEOUT = 30s`, `DEFAULT_METRICS_TIMEOUT = 5s`, or size-scaled `upload_timeout_for` / `download_timeout_for`).
+   - Configured in `get_shared_client()` with `connect_timeout = Duration::from_secs(5)` (`5s`), `redirect(Policy::none())`, `pool_max_idle_per_host = 32`, `pool_idle_timeout = Duration::from_secs(90)`, and `tcp_keepalive = Duration::from_secs(60)`.
+   - Every request explicitly sets `.timeout(...)` dynamically based on operation type (`DEFAULT_CONTROL_PLANE_TIMEOUT = 30s`, `DEFAULT_METRICS_TIMEOUT = 5s`, or size-scaled `upload_timeout_for` / `download_timeout_for` anchored at `DEFAULT_DATA_TRANSFER_TIMEOUT = 300s`).
 2. **WebAssembly Target (`#[cfg(target_arch = "wasm32")]`) — `wasm_http::ReqwestClient` / `RequestBuilder::send`:**
    - Uses `XMLHttpRequest` via `js_sys::Reflect` in **synchronous mode** (`open(method, url, false)`) so the synchronous Rust API surface works identically across native threads and WASM contexts.
    - **Environment Detection (`is_worker`):** Checks whether `document` on `js_sys::global()` is undefined/null:
@@ -582,14 +583,14 @@ On WebAssembly (`wasm32`), `std::thread::sleep` is unsupported and busy-spinning
 
 1. **Service Worker COOP/COEP/CORP Header Injection (`web/mini-coi.js` & `web/index.html`):**
    - `web/index.html` loads `mini-coi.js` before `flutter_bootstrap.js`.
-   - `mini-coi.js` registers itself as a Service Worker that intercepts same-origin `fetch` responses and injects:
+   - `mini-coi.js` (also served as `web/flutter_service_worker.js`) registers itself as a Service Worker that intercepts same-origin `fetch` responses and injects:
      - `Cross-Origin-Opener-Policy: same-origin`
      - `Cross-Origin-Embedder-Policy: require-corp`
-     - `Cross-Origin-Resource-Policy: cross-origin`
+     - `Cross-Origin-Resource-Policy: same-origin` (if not already present)
    - This enables `window.crossOriginIsolated === true`, unlocking `SharedArrayBuffer` and `Atomics.wait` in the browser.
 2. **Cancellable Sleep (`cancellable_sleep` in `rust/src/s3_client/cancel.rs`):**
    - Slices any sleep duration into `20ms` (`Duration::from_millis(20)`) intervals, polling `cancel_flag.load(Ordering::Acquire)` before each slice so `cancel_active_transfers()` aborts retry backoffs within $\le 20\text{ ms}$.
-   - On `wasm32` inside a Web Worker (`document` undefined on `js_sys::global()`), `cancellable_sleep` allocates a `js_sys::SharedArrayBuffer::new(4)` viewed as `js_sys::Int32Array` and invokes `Atomics.wait(i32_arr, 0, 0, slice_ms)` via `Reflect::get`, putting the worker thread into a true kernel sleep with **0% CPU utilization**.
+   - On `wasm32` inside a Web Worker (`document` undefined on `js_sys::global()`), `cancellable_sleep` allocates a 4-byte `SharedArrayBuffer` viewed as `Int32Array` (`Reflect::construct`) and invokes `Atomics.wait(i32_arr, 0, 0, slice_ms)` via `Reflect::get` + `Reflect::apply`, putting the worker thread into a true kernel sleep with **0% CPU utilization**.
 
 ### 5.3 AWS Signature Version 4 (`AWS4-HMAC-SHA256`) Signing Pipeline (`rust/src/s3_client/sigv4.rs`, `rust/src/s3_utils.rs`)
 
@@ -618,7 +619,7 @@ Signature =
 ```
 
 - **URI & Query Encoding (`uri_encode` in `rust/src/s3_utils.rs`):** Implements strict RFC 3986 percent-encoding (`A-Z`, `a-z`, `0-9`, `-`, `_`, `.`, `~` unescaped; `'/'` preserved when `keep_slash == true`).
-- **Signed Headers:** Sorts header keys lexicographically in a `BTreeMap<String, String>` (`host`, `x-amz-content-sha256`, `x-amz-date`, plus `content-type`, `x-amz-meta-x-amz-key`, `x-amz-meta-x-amz-key-v2`, and optional `x-s3nomi-sync: true`).
+- **Signed Headers:** Sorts header keys lexicographically in a `BTreeMap<String, String>` (`host`, `x-amz-content-sha256`, `x-amz-date`, plus `content-type`, `x-amz-meta-x-amz-key`, `x-amz-meta-x-amz-key-v2`, and optional `x-s3nomi-sync: true`; on Native `not(wasm32)`, `range` and `if-match` are also included in `SignedHeaders`, whereas on `wasm32` they are attached unsigned after SigV4 signing to minimize browser CORS preflight constraints).
 
 ### 5.4 Adaptive Timeout Scaling & Retry Backoff Calculus
 
@@ -626,15 +627,15 @@ Rather than using a static timeout that either prematurely aborts large Autonomi
 
 $$\text{SizeAllowance}(\text{bytes}) = \left\lfloor \frac{\text{bytes}}{\text{MIN\_TRANSFER\_THROUGHPUT\_BYTES\_PER\_SEC } (524{,}288\text{ B/s})} \right\rfloor\text{ seconds}$$
 
-$$\text{UploadTimeout}(\text{bytes}, \text{is\_sync}) = \text{data\_transfer\_timeout } (300\text{s}) + \text{SizeAllowance}(\text{bytes}) + \begin{cases} 120\text{s} & \text{if } \text{is\_sync} \\ 0\text{s} & \text{otherwise} \end{cases}$$
+$$\text{UploadTimeout}(\text{bytes}, \text{is\_sync}) = \text{data\_transfer\_timeout } (300\text{s}) + \text{SizeAllowance}(\text{bytes}) + \begin{cases} 120\text{s} \text{ (or } \lfloor T_{\text{data}} / 2 \rfloor \text{ if custom } T_{\text{data}} < 300\text{s)} & \text{if } \text{is\_sync} \\ 0\text{s} & \text{otherwise} \end{cases}$$
 
 $$\text{DownloadTimeout}(\text{expected\_bytes}) = \text{data\_transfer\_timeout } (300\text{s}) + \text{SizeAllowance}(\text{expected\_bytes})$$
 
 - **Bounded Retry Policy (`execute_with_retry`) & S3 Multipart / `Range` Streaming:**
-  - `put_object_advanced` and `upload_part` retry up to `6` attempts; `delete_object` up to `5` attempts; `create_multipart_upload`, `complete_multipart_upload`, `get_object_with_size_hint`, `get_object_range`, `head_object`, `fetch_list_objects_page`, `list_buckets`, and `get_bucket_manifest` up to `4` attempts on transient transport errors and `is_slow_down_response` (`status == 503 || status == 429 || err_text.contains("SlowDown" | "Rate limit" | "Server busy")`).
-  - Exponential backoff schedule: `base_ms = 100 * 2^(attempt - 1)` plus `0..50ms` subsecond jitter via `cancellable_sleep`.
-  - **S3 Multipart Upload (`> 8 MiB` up to `MAX_STREAM_PARTS = 10,000` parts / `~80 GiB`):** `create_multipart_upload` (`POST /{bucket}/{key}?uploads`), `upload_part` (`PUT ?partNumber=N&uploadId=ID`), `complete_multipart_upload` (`POST ?uploadId=ID`), and RAII `MultipartAbortGuard` (`DELETE ?uploadId=ID` on error, cancellation, or drop).
-  - **Streaming Downloads (`stream_v3_object_to_file` & `get_object_range`):** Native file downloads stream the `reqwest::blocking::Response` reader directly through `decrypt_v3_reader_to_writer` (`~8 MiB` buffer, up to `MAX_STREAM_PARTS = 10,000` frames / `~80 GiB`); Web downloads fetch `8 MiB` ciphertext frames via `Range: bytes=start-end` paired with `If-Match: <etag>` on chunks $\ge 1$ (`412 Precondition Failed` immediately aborts concurrent overwrites; gateway CORS exposes `ETag, Content-Length, Content-Range, Accept-Ranges`), writing to `FileSystemWritableFileStream` (`showSaveFilePicker`) or a `1 GiB`-capped multi-part `Blob` fallback (`kMaxWebBlobDownloadBytes`). In-memory `get_object_with_size_hint` retains a `1 GiB` (`MAX_OBJECT_BYTES`) transport ceiling (and `64 MiB` `MAX_PAYLOAD_BUFFER_BYTES` ceiling in `download_object_to_payload`).
+  - `put_object_advanced` and `upload_part` retry up to `6` attempts; `delete_object` up to `5` attempts; `create_multipart_upload`, `complete_multipart_upload`, `stream_v3_object_to_file`, `get_object_with_size_hint`, `get_object_optional`, `get_object_range`, `head_object`, `fetch_list_objects_page`, `list_buckets`, and `get_bucket_manifest` up to `4` attempts; and `abort_multipart_upload` up to `2` attempts on transient transport errors and `is_slow_down_response` (`status == 429` or `status == 503` paired with XML `<Error><Code>` `SlowDown` / `ServiceUnavailable` / `RequestLimitExceeded` / `Throttling` or plain-text `"SlowDown"` / `"Rate limit"` / `"Server busy"`).
+  - Exponential backoff schedule: `base_ms = 100 * 2^(attempt - 1)` via `cancellable_sleep` (plus `0..50ms` subsecond jitter on HTTP `429`/`503` retries; `0ms` jitter on low-level transport retries).
+  - **S3 Multipart Upload (`> 8 MiB` up to `MAX_STREAM_PARTS = 10,000` parts / `~80 GiB`):** `create_multipart_upload` (`POST /{bucket}/{key}?uploads=`), `upload_part` (`PUT ?partNumber=N&uploadId=ID`), `complete_multipart_upload` (`POST ?uploadId=ID`), and RAII `MultipartAbortGuard` (`DELETE ?uploadId=ID` on error, cancellation, or drop).
+  - **Streaming Downloads (`stream_v3_object_to_file` & `StreamingDownloadCore` / `get_object_range`):** Desktop file downloads stream the `reqwest::blocking::Response` reader directly through `decrypt_v3_reader_to_writer` (`~8 MiB` buffer, up to `MAX_STREAM_PARTS = 10,000` frames / `~80 GiB`); Web, Android SAF (`AndroidSafBridge`), and iOS Save-to-Files (`AppleStorageBridge`) downloads fetch `8 MiB` ciphertext frames via `Range: bytes=start-end` paired with `If-Match: "<etag>"` on chunks $\ge 1$ (`412 Precondition Failed` immediately aborts concurrent overwrites; gateway CORS exposes `ETag, Content-Length, Content-Range, Accept-Ranges`), writing on Web to `FileSystemWritableFileStream` (`showSaveFilePicker`), a `1 GiB`-capped multi-part `Blob` fallback (`kMaxWebBlobDownloadBytes`), or streaming ZIP (`zip_stream_writer.dart`). In-memory `get_object_with_size_hint` retains a `1 GiB` (`MAX_OBJECT_BYTES`) transport ceiling (and `64 MiB` `MAX_PAYLOAD_BUFFER_BYTES` ceiling in `download_object_to_payload`).
 
 ### 5.5 Streaming Root-Scoped XML State Machines (`rust/src/s3_client/xml.rs`)
 
@@ -649,7 +650,7 @@ All S3 XML responses are parsed using zero-DOM streaming `quick_xml::Reader` vis
 3. **`parse_initiate_multipart_upload_xml`, `parse_complete_multipart_upload_xml` & `parse_s3_error_xml`:**
    - Verifies `<InitiateMultipartUploadResult>` (`<UploadId>`), `<CompleteMultipartUploadResult>` (`<ETag>`), and `<Error>` (`<Code>` / `<Message>`), explicitly detecting and classifying S3 `<Error>` XML bodies returned even with HTTP `200 OK` during `CompleteMultipartUpload`.
 4. **Manifest JSON Fast-Path (`get_bucket_manifest`):**
-   - Queries `GET /_s3nomi/manifest/{bucket}`, parsing `Vec<ManifestEntry>` (`key`, `size`, `etag`, `datamap`, `batch_offset`, `file_length`, `is_latest`) via `serde_json` to resolve committed `autonomi://` datamaps and container offsets in a single round-trip.
+   - Queries `GET /_s3nomi/manifest/{bucket}?versions=true`, parsing `Vec<ManifestEntry>` (`key`, `size`, `etag`, `datamap`, `datamap_json`, `batch_offset`, `file_length`, `created_at`, `version_id`, `is_latest`) via `serde_json` to resolve committed `autonomi://` datamaps and container offsets in a single round-trip.
 
 ---
 
@@ -682,8 +683,8 @@ flowchart LR
         Batcher["Batch Aggregator<br/>60ms Trailing Flush Window"]
     end
 
-    subgraph WebPool["Web Worker Slice Pool (folder_transfer_workers_web.dart)"]
-        WebSlice1["Async Worker Slice 1..4<br/>Adaptive Rate-Limit Backoff (50..500ms)"]
+    subgraph WebPool["Web Upload & Worker Slice Pool (folder_upload_coordinator.dart + folder_transfer_workers_web.dart)"]
+        WebSlice1["Blob.slice Streaming (streamUploadSlicesOnWeb)<br/>& In-Memory Worker Slices 1..4 (50..500ms Backoff)"]
     end
 
     UploadReq --> Limiter
@@ -701,7 +702,7 @@ flowchart LR
 When uploading a local directory on Linux, macOS, Windows, iOS, or Android (`runDirectoryUploadIsolatePool` / `directoryUploadWorkerEntryPoint` delegating slice execution to `runUploadWorkerBatchSlice` in `lib/src/transfers/worker_batch_runner.dart`):
 
 1. **Asynchronous Master Key Warm-Up & Pre-Derivation:**
-   Before spawning workers, if `!session.hasCachedVaultKey()`, `FolderUploadCoordinator` awaits `await session.warmVaultKey()` so the `64 MiB` Argon2id derivation runs once on FRB's background worker pool off the UI thread, then obtains the 32-byte master key (`session.deriveVaultKey()`) and passes a per-worker copy `derivedKey: Uint8List(32)` to each worker isolate, wiping all copies (`fillRange(0, 32, 0)`) in `finally` blocks. On Web, files stream in `8 MiB` `Blob.slice` (`openRead(offset, end)`) chunks via `beginStreamingUpload` -> `uploadStreamingChunk` -> `abortStreamingUpload`.
+   Before spawning workers, if `!session.hasCachedVaultKey()`, `FolderUploadCoordinator` awaits `await session.warmVaultKey()` so the `64 MiB` Argon2id derivation runs once on FRB's background worker pool off the UI thread, then obtains the 32-byte master key (`session.deriveVaultKey()`) and passes a per-worker copy `derivedKey: Uint8List(32)` to each worker isolate, wiping all copies (`fillRange(0, 32, 0)`) in `finally` blocks. On Web, `WebSliceTreeUploadSource` directory trees stream in `8 MiB` `Blob.slice` chunks (`FolderUploadCoordinator._runConcurrentStreamUploadWorkers` -> `streamUploadSlicesOnWeb` -> `beginStreamingUpload` / `uploadStreamingChunk` / `abortStreamingUpload`), while in-memory Web file maps dispatch through `folder_transfer_workers_web.dart`.
 2. **Round-Robin Stride Partitioning Across $W \in [1, 4]$ Isolates:**
    - Given $F$ files and $W = \text{acquiredSlots.clamp}(1, \text{desiredWorkers}) \in [1, 4]$ workers:
    - Worker $w \in [0, W-1]$ receives every $W$-th file (`for (int i = w; i < filePaths.length; i += workerCount)`), balancing large and small files evenly across isolates.
@@ -726,13 +727,13 @@ Both datamap polling and bulk object deletions bypass single-request serializati
 | Operation | Rust Function | Worker Count (`MAX_WORKERS`) | Concurrency & Cancellation Contract |
 | :--- | :--- | :--- | :--- |
 | **Parallel Datamap HEAD Fallback** | `collect_datamap_updates_via_head_with_verified` (`datamap_sync.rs`) | `min(pending.len(), 16)` (`MAX_CONCURRENT_HEADS`) | Shared `AtomicUsize` cursor over `pending`; aborts immediately if `http_client.is_cancelled()` or non-404 transport error occurs. |
-| **Folder / Batch Delete** | `session_delete_folder` / `delete_remote_objects_batch` (`folder_ops.rs`) | `min(to_delete.len(), 16)` (`MAX_DELETE_WORKERS = 16`) | Shared `AtomicUsize` cursor over `to_delete`; aborts immediately if `http_client.is_cancelled()`; retains any undeleted keys in local state on partial failure. |
+| **Folder / Batch Delete** | `session_delete_folder` / `delete_remote_objects_batch` (`folder_ops.rs`) | `min(to_delete.len(), 16)` (`MAX_DELETE_WORKERS = 16`) | Shared `AtomicUsize` cursor over `to_delete`; aborts immediately if `http_client.is_cancelled()`; `session_delete_folder` returns `Err` on partial remote failure (leaving local catalog intact until next sync, whereas `session_delete_objects_batch` retains only undeleted keys). |
 | **Bucket Purge (`delete_bucket`)** | `delete_all_objects_in_bucket` (`control_plane.rs`) | `min(keys_to_delete.len(), 8)` (`MAX_DELETE_WORKERS = 8`) | Deletes all objects discovered via `list_objects` + local catalog in parallel across up to 8 scoped threads. |
 
 ### 6.4 Overlap Guards, Cancellation Tokens & Atomic Downloads
 
 - **Prefix Overlap Prevention (`doTransferPrefixesOverlap` & `doesKeyFallUnderPrefix`):**
-  Defined in `lib/src/models/folder_transfer_models.dart`, `doTransferPrefixesOverlap(prefixA, prefixB)` returns `true` iff normalized `cleanA.startsWith(cleanB) || cleanB.startsWith(cleanA)`. Overlapping concurrent folder uploads, downloads, or deletions are rejected at admission.
+  Defined in `lib/src/models/folder_transfer_models.dart`, `doTransferPrefixesOverlap(prefixA, prefixB)` returns `false` if either normalized prefix is empty (`cleanA.isEmpty || cleanB.isEmpty`), and otherwise returns `true` iff normalized `cleanA.startsWith(cleanB) || cleanB.startsWith(cleanA)`. Overlapping concurrent folder uploads, downloads, or deletions are rejected at admission.
 - **Endpoint-Scoped Cancellation Registry (`endpoint_cancel_registry`):**
   `S3nomiSession::cancel_active_transfers()` triggers `S3HttpClient::cancel_and_reset()`, which sets the shared `AtomicBool` in `rust/src/s3_client/cancel.rs` for that endpoint across all active worker isolates and installs a fresh `Arc<AtomicBool>` for subsequent transfers.
 - **Symlink-Safe Streaming `.part` Downloads (`AtomicPartFile` in `rust/src/fs_security.rs` & `rust/src/transfer_engine/single_transfer.rs`):**
@@ -749,8 +750,8 @@ Both datamap polling and bulk object deletions bypass single-request serializati
 
 At compile time (`cargo build`), `rust/build.rs` scans `../../s3nomi` (or `$S3NOMI_DIR`, falling back hermetically to non-test crate sources when absent), generating `$OUT_DIR/vault_ciphertexts.bin`, `$OUT_DIR/vault_data.rs`, and `$OUT_DIR/watermark_key_shares.rs` via `write_if_changed`:
 
-1. **Deterministic Keyed-BLAKE3 Build Seed & Key Derivation:**
-   - Hashes `(is_standalone_fallback, Option<S3NOMI_BUILD_SEED>, sorted (rel_path, content))` via length-prefixed `blake3` into a 32-byte `build_seed` (zeroized after build), then derives distinct non-zero 32-byte `master_key` and `wm_master_key` values so builds remain byte-for-byte reproducible without invalidating incremental compilation on test edits.
+1. **Deterministic BLAKE3 Build Seed & Keyed-BLAKE3 Key Derivation:**
+   - Hashes `(is_standalone_fallback, Option<S3NOMI_BUILD_SEED>, sorted (rel_path, content))` via unkeyed length-prefixed `blake3::Hasher::new()` into a 32-byte `build_seed` (zeroized after build), then derives distinct non-zero 32-byte `master_key` and `wm_master_key` values via `blake3::Hasher::new_keyed(&build_seed)` so builds remain byte-for-byte reproducible without invalidating incremental compilation on test edits.
 2. **4-Share XOR Split-Key Construction:**
    - Derives three independent non-zero, pairwise-distinct 32-byte shares $S_1, S_2, S_3$ and computes non-degenerate $S_4 = K_{\text{master}} \oplus S_1 \oplus S_2 \oplus S_3$.
    - Emits `vault_key_share_1..4()` in `$OUT_DIR/vault_data.rs` and `watermark_key_share_1..4()` in `$OUT_DIR/watermark_key_shares.rs` as separate `#[inline(never)]` functions wrapping their byte arrays in `std::hint::black_box(...)` so the compiler cannot constant-fold the keys into `.rodata`.
@@ -768,8 +769,8 @@ At compile time (`cargo build`), `rust/build.rs` scans `../../s3nomi` (or `$S3NO
 +--------------------------------------------------------------------------------------------------+
 |  BUILD TIME (rust/build.rs)                                                                      |
 |  +---------------------------+     +----------------------------------------------------------+  |
-|  | Keyed-BLAKE3 build_seed   |---->| 4-Share XOR Split: S1 ^ S2 ^ S3 ^ S4 = master_key        |  |
-|  | master_key & wm_key [32B] |     | Emitted as #[inline(never)] + std::hint::black_box       |  |
+|  | BLAKE3 build_seed ->      |---->| 4-Share XOR Split: S1 ^ S2 ^ S3 ^ S4 = master_key        |  |
+|  | keyed master & wm_key     |     | Emitted as #[inline(never)] + std::hint::black_box       |  |
 |  +-------------+-------------+     +----------------------------------------------------------+  |
 |                |                                                                                 |
 |                v                                                                                 |
@@ -805,7 +806,7 @@ To highlight an arbitrary scroll window `[line_offset, line_offset + visible_lin
    Tokenizes only the visible lines into zero-copy borrowed slices `Vec<SyntaxSpan<'a> { text: &'a str, kind: SyntaxKind }>`, classifying spans into 10 `SyntaxKind` variants:
    - `Keyword`, `Type`, `Function`, `Comment`, `StringLiteral`, `Number`, `Macro`, `Punctuation`, `Operator`, and `Plain`.
 3. **6 WCAG AAA Color Palettes (`DrmCodePalette::for_preset(Option<AppColorPreset>, is_dark)`):**
-   Supports 6 user-selectable `AppColorPreset` syntax themes (`OceanBlue`, `ForestEmerald`, `NordicSlate`, `SunsetAmber`, `RoyalPurple`, and `HighContrastMono`), each verified via `RgbaColor::contrast_ratio` (WCAG 2.1 relative luminance $L = 0.2126 R + 0.7152 G + 0.0722 B$) across both Dark and Light modes:
+   Supports 6 user-selectable `AppColorPreset` syntax themes (`OceanBlue`, `ForestEmerald`, `NordicSlate`, `SunsetAmber`, `RoyalPurple`, and `HighContrastMono`), each defining 15 RGBA fields (the 14 surface/gutter/syntax tokens below plus a low-opacity `badge` token for the bottom-right deterrent micro-badge) and verified via `RgbaColor::contrast_ratio` (WCAG 2.1 relative luminance $L = 0.2126 R + 0.7152 G + 0.0722 B$) across both Dark and Light modes:
 
 | `AppColorPreset` | Mode | `bg` | `gutter_bg` | `gutter_border` | `gutter_text` | `keyword` | `type` | `function` | `string` | `number` | `comment` | `macro` | `punctuation` | `operator` | `plain` |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -834,7 +835,7 @@ To highlight an arbitrary scroll window `[line_offset, line_offset + visible_lin
 3. **Viewport Layout, Exponential Row Fill & Alpha-Blended Composition:**
    - Viewport dimensions are clamped to `1..=8192` (`width.clamp(1, 8192)`, `height.clamp(1, 8192)`).
    - First row (`row 0`) is populated with gutter background, 1px gutter border, and editor background, and then duplicated across all `height` rows via exponential `pixels.copy_within(0..copy_bytes, filled_rows * row_bytes)` in $O(\log H)$ `memcpy` passes.
-   - Renders right-aligned 1-based line numbers, syntax-colored token glyphs, and a top-right `DRM PROTECTED // <TENANT>` badge using integer alpha blending:
+   - Renders right-aligned 1-based line numbers, syntax-colored token glyphs, and a bottom-right `"S3NOMI DRM PROTECTED • TENANT: <tenant> • TS: <timestamp>"` micro-badge (`palette.badge`) using integer alpha blending:
      $$C_{\text{out}} = \frac{C_{\text{fg}} \cdot \alpha + C_{\text{bg}} \cdot (255 - \alpha)}{255}$$
 
 ### 7.5 LSB Blue-Channel Forensic Watermark Protocol (`rust/src/drm/watermark.rs`)
@@ -874,18 +875,18 @@ Every rendered DRM frame is signed and watermarked in-place via `apply_forensic_
    - Prepends `payload_len: u16` (big-endian) for `total_bits = 16 + payload.len() * 8` bits (`192..=2240` bits; `200..=2240` bits for normalized non-empty tenants of `1..=256` bytes).
    - Computes pixel stride across `total_pixels = width * height`:
      $$\text{stride} = \max\!\left(1,\; \left\lfloor \frac{\text{total\_pixels}}{\text{total\_bits} + 1} \right\rfloor\right)$$
-   - **Minimum Viewport Capacity Bound (`total_pixels >= payload_bits + 128` Runtime Guard; `total_pixels >= total_bits + 1` Stride Injectivity):** Mathematically, `watermark_pixel_index` guarantees $\text{stride} \ge 1$ with zero bit collisions whenever $\text{total\_pixels} \ge \text{total\_bits} + 1$ ($\ge 2241$ pixels for max `278B` / `2240` bits, $\ge 201$ for min `23B` / `200` bits; `theorem_watermark_stride_injective`, Section 15.4). At runtime, `apply_forensic_watermark` and `extract_forensic_watermark` enforce an additional headroom floor `total_pixels >= payload_bits + 128` (`total_bits + 112`, plus `total_pixels >= 256` on extraction), requiring $\text{total\_pixels} \ge 2352$ (e.g. $\ge 49 \times 48 = 2352$ pixels) for a max `278B` (`2224`-bit) payload and $\text{total\_pixels} \ge 312$ for a min `23B` (`184`-bit) payload (returning `false` / `None` below that threshold).
+   - **Minimum Viewport Capacity Bound (`total_pixels >= payload_bits + 128` Runtime Guard; `total_pixels >= total_bits + 1` Stride Injectivity):** Mathematically, the reference index model `watermark_pixel_index` (Section 12.2 / `theorem_watermark_stride_injective`, Section 15.4) guarantees $\text{stride} \ge 1$ with zero bit collisions whenever $\text{total\_pixels} \ge \text{total\_bits} + 1$ ($\ge 2241$ pixels for max `278B` / `2240` bits, $\ge 201$ for min `23B` / `200` bits). At runtime, `apply_forensic_watermark` (`-> bool`) and `extract_forensic_watermark` (`-> Result<WatermarkPayload, S3nomiError>`) inline this stride arithmetic and enforce an additional headroom floor `total_pixels >= payload_bits + 128` (`total_bits + 112`, plus `total_pixels >= 256` on extraction), requiring $\text{total\_pixels} \ge 2352$ (e.g. $\ge 49 \times 48 = 2352$ pixels) for a max `278B` (`2224`-bit) payload and $\text{total\_pixels} \ge 312$ for a min `23B` (`184`-bit) payload (returning `false` / `Err(...)` below that threshold).
    - For bit index $k \in [0, \text{total\_bits})$ (MSB-first within each byte), computes target pixel $p_k = (k \cdot \text{stride}) \bmod \text{total\_pixels}$ and sets the least-significant bit of the **Blue channel** (`pixels[p_k * 4 + 2]`):
      $$\text{Blue}'_{p_k} = (\text{Blue}_{p_k} \mathbin{\&} \texttt{0xFE}) \mathbin{|} b_k$$
-   - Modifying only 1 LSB of the Blue channel changes luminance by $< 0.04\%$, making the watermark imperceptible to the human eye while surviving lossless PNG screenshots.
+   - Modifying only 1 LSB of the Blue channel changes the Blue byte by $< 0.4\%$ ($1/255$, and WCAG relative luminance by $\le 0.065\%$), making the watermark imperceptible to the human eye while surviving lossless PNG screenshots.
 4. **Constant-Time Extraction & Verification (`extract_forensic_watermark` in `rust/src/drm/watermark.rs` & `verify_forensic_watermark` in `rust/src/api/drm.rs`):**
-   - Reads the 16-bit length prefix, reconstructs the payload at the deterministic stride for that length (`WatermarkPayload::from_bytes`), checks magic `b"S3WM"`, recomputes the keyed BLAKE3 MAC, and compares all 8 MAC bytes using a constant-time accumulator (`diff |= a ^ b`).
+   - Scans candidate payload lengths `22..=278`, reads the 16-bit length prefix, reconstructs the payload at the deterministic stride for that length (`WatermarkPayload::from_bytes`), checks magic `b"S3WM"`, recomputes the keyed BLAKE3 MAC, and compares all 8 MAC bytes using a constant-time accumulator (`diff |= a ^ b`).
 
 ### 7.6 Multi-Pane Viewport UI & Encrypted S3 Object Preview (`lib/src/views/secure_code/`)
 
 - **Up to 4 Resizable Split Panes (`_maxSplitPanes = 4`):**
   - Users can split the DRM viewport horizontally into 1, 2, 3, or 4 independent panes (`AppKeys.btnDrmSplitAdd`, `AppKeys.btnDrmSplitRemove`), each with its own selected vault file, vertical `DrmScrollbarOverlay` scrollbar, line offset, and `ui.Image` buffer (`lib/src/views/secure_code/{secure_code_view,drm_pane_controller,drm_pane_viewport,drm_shell_toolbar}.dart`).
-  - Dragging a splitter handle adjusts `_paneWeights` (enforcing a `15%` `sumWeights * 0.15` minimum width per pane) while double-tapping equalizes all pane weights (`1.0 / paneCount`).
+  - Dragging a splitter handle adjusts `_paneWeights` (initialized to `1.0` per pane and enforcing a `15%` `sumWeights * 0.15` minimum width per pane) while double-tapping resets `_paneWeights` to `List.filled(paneCount, 1.0)` (equal `1.0 / paneCount` width shares).
 - **Dynamic Font Zoom (`7.0px .. 28.0px`):**
   - Zoom Out (`AppKeys.btnDrmZoomOut`), Zoom Reset (`AppKeys.btnDrmZoomReset`, `100%` = `14.0px`), and Zoom In (`AppKeys.btnDrmZoomIn`) adjust `_fontSize` in `_zoomStep = 1.4` (`10%`) increments across `[_minFontSize (7.0), _maxFontSize (28.0)]` and re-rasterize all visible panes immediately.
 - **Zero-Plaintext S3 Object Preview (`render_drm_viewport_from_payload` & `render_drm_viewport_from_s3_object_in_bucket`):**
@@ -899,14 +900,14 @@ Every rendered DRM frame is signed and watermarked in-place via `apply_forensic_
 
 ## 8. Master Constants, Thresholds & Configuration Parameters
 
-### 8.1 Cryptographic, Inspection & DRM Constants (Rust Core)
+### 8.1 Cryptographic, Inspection & DRM Viewport Constants (Rust Core & DRM UI)
 
 | Constant / Domain Identifier | Defined In | Exact Value | Purpose & Enforcement Boundary |
 | :--- | :--- | :--- | :--- |
 | `ENVELOPE_MAGIC_V3` | `rust/src/crypto_v3/header.rs` | `b"S3N\x03"` (4B) | Versioned magic prefix at offset `[0..4)` of every S3nomi v3 envelope header. |
 | `KDF_PROFILE_ARGON2ID_64MIB` | `rust/src/crypto_v3/header.rs` | `0x01` (1B) | Cross-platform Argon2id profile (`m = 65,536 KiB`, `t = 3`, `p = 1`) at header offset `4`. |
 | `derive_tenant_master_salt` context | `rust/src/crypto_v3/kdf.rs` | `"s3nomi-v3-argon2id-tenant-salt"` | BLAKE3 `derive_key` context deriving the 16B per-tenant Argon2id salt from `tenant_id.trim()`. |
-| `ARGON2ID_M_COST_KIB` / `ARGON2ID_T_COST` | `rust/src/crypto_v3/header.rs` | `65_536` KiB (`64 MiB`), `t = 3`, `p = 1` | Unified Native & WASM Argon2id memory and iteration parameters. |
+| `ARGON2ID_M_COST_KIB` / `ARGON2ID_T_COST` / `ARGON2ID_P_COST` | `rust/src/crypto_v3/header.rs` | `65_536` KiB (`64 MiB`), `t = 3`, `p = 1` | Unified Native & WASM Argon2id memory, iteration, and parallelism parameters. |
 | `SUBKEY_DOMAIN` | `rust/src/crypto_v3/kdf.rs` | `b"s3nomi-v3-envelope-subkey:"` (26B) | Domain-separation prefix for per-object BLAKE3 keyed subkey derivation. |
 | `ENVELOPE_SALT_LEN` | `rust/src/crypto_v3/header.rs` | `16` bytes | Per-object CSPRNG salt length at header offset `[8..24)`. |
 | `ENVELOPE_BASE_NONCE_LEN` | `rust/src/crypto_v3/header.rs` | `8` bytes | Per-object CSPRNG STREAM base nonce prefix at header offset `[24..32)`. |
@@ -939,7 +940,7 @@ Every rendered DRM frame is signed and watermarked in-place via `apply_forensic_
 | `MAX_PAGES` | `rust/src/s3_client/control_plane.rs` | `100_000` pages | Maximum `ListObjectsV2` continuation pages before loop abort. |
 | `MAX_CONCURRENT_HEADS` | `rust/src/transfer_engine/datamap_sync.rs` | `16` threads | Maximum scoped threads in `collect_datamap_updates_via_head_with_verified`. |
 | `MAX_DELETE_WORKERS` (Folder / Bucket) | `rust/src/transfer_engine/folder_ops.rs`, `rust/src/s3_client/control_plane.rs` | `16` threads (`folder_ops.rs`) / `8` threads (`control_plane.rs`) | Maximum scoped threads in `delete_remote_objects_batch` (`16`) and `delete_all_objects_in_bucket` (`8`). |
-| `maxGlobalWorkers` | `lib/src/models/folder_transfer_models.dart` | `4` workers | Global concurrency cap across all active directory uploads/downloads. |
+| `maxGlobalWorkers` | `lib/src/models/folder_transfer_models.dart` | `4` workers (`2` on mobile/low-memory Web) | Global concurrency cap (`static int`) across all active directory uploads/downloads. |
 | `_maxSplitPanes` | `lib/src/views/secure_code/secure_code_view.dart` | `4` panes | Maximum simultaneous horizontal split panes in `SecureCodeView`. |
 
 ---
@@ -963,6 +964,7 @@ erDiagram
         AppDesignSystem design_system
         AppThemeMode theme_mode
         AppColorPreset color_preset
+        AppScreenLayoutPreference screen_layout_pref
     }
 
     ConnectionConfig {
@@ -990,40 +992,58 @@ erDiagram
     }
 
     DrmViewportFrame {
+        Vec_u8 pixels "width * height * 4 RGBA bytes"
         u32 width
         u32 height
-        Vec_u8 pixels "width * height * 4 RGBA bytes"
-        usize visible_lines
         usize total_lines
-        bool watermark_detected
+        usize visible_lines
+        u32 line_height
+        usize line_offset
         string tenant_id
+        u64 timestamp
+        bool watermark_detected
     }
 
     ConnectionStatus {
         bool is_connected
         string message
-        u64 spool_used_bytes
-        u64 spool_max_bytes
-        u64 pending_uploads
+        Option_u64 spool_used_bytes
+        Option_u64 spool_max_bytes
+        Option_u64 pending_uploads
         Option_u64 tenant_used_bytes
         Option_u64 tenant_quota_bytes
         Option_u64 tenant_monthly_used_bytes
         Option_u64 tenant_monthly_quota_bytes
     }
+
+    StorageQuotaInfo {
+        u64 used_bytes
+        u64 total_bytes
+        string used_display
+        string total_display
+        f64 ratio
+        u64 monthly_used_bytes
+        u64 monthly_total_bytes
+        string monthly_used_display
+        string monthly_total_display
+        f64 monthly_ratio
+        u64 pending_uploads
+    }
 ```
 
 ### 9.2 Structured `S3nomiError` Classification & Recovery Contract (`rust/src/errors.rs`, `lib/src/utils/s3nomi_error_formatter.dart`)
 
-Every fallible Rust function returns `Result<T, S3nomiError>` (`S3nomiError { code: S3nomiErrorCode, message: String }`, plus `[s3nomi:<code>]` wire-tag encoding across FRB `StreamSink::add_error`), mapped deterministically in Dart by `S3nomiErrorFormatter`:
+Every fallible Rust function returns `Result<T, S3nomiError>` (`S3nomiError { code: S3nomiErrorCode, message: String }` across all **22** `S3nomiErrorCode` variants, plus `[s3nomi:<code>]` wire-tag encoding across FRB `StreamSink::add_error`), mapped deterministically in Dart by `S3nomiErrorFormatter`:
 
-| Layer / Module | Error Condition | `S3nomiErrorCode` Variant | Client Recovery & UI Presentation |
+| Layer / Module | Error Condition | `S3nomiErrorCode` Variant (or Pre-Flight Gate) | Client Recovery & UI Presentation |
 | :--- | :--- | :--- | :--- |
-| **Endpoint & SSRF Guard (`s3_utils.rs`)** | Non-HTTPS remote endpoint or private/metadata IP (`169.254.169.254`, `fd00:ec2::254`, etc.) | `InsecureEndpoint` / `InvalidEndpoint` | Rejects connection attempt before any socket is opened; displays localized error banner in `ConnectionView`. |
-| **Payload Inspection (`s3nomi_inspection`)** | Unencrypted format (`UnencryptedPlaintext`) or low Shannon entropy (`LowEntropyUnencrypted`) | `is_entropy_valid() == false` | Highlights security warning in `UploadDialog` and prompts user to apply client-side ChaCha20-Poly1305 encryption. |
-| **Cryptographic Vault & Canary (`crypto_v3/`)** | Wrong passphrase, wrong tenant, tampered Poly1305 tag, or `.s3nomi-vault-canary.v3` mismatch | `AeadDecryptionFailed` / `VaultPassphraseMismatch` / `VaultTenantMismatch` / `TenantIdMismatch` / `TenantIdCaseMismatch` / `MissingVaultKey` | Preserves original buffer untouched; wipes stale cached OS Keychain derived keys on vault/tenant mismatch and surfaces localized error dialog. |
+| **Endpoint, Identifier & SSRF Guards (`s3_utils.rs`)** | Non-HTTPS remote endpoint, SSRF IP/domain, or invalid bucket/key/tenant identifier | `InsecureEndpoint` / `InvalidEndpoint` / `InvalidBucketName` / `InvalidObjectKey` / `InvalidTenantName` | Rejects connection or S3 request before opening a socket; displays localized validation error in `ConnectionView` / dialogs. |
+| **Payload Inspection (`s3nomi_inspection`)** | Unencrypted format (`UnencryptedPlaintext`) or low Shannon entropy (`LowEntropyUnencrypted`) | Boolean `is_entropy_valid() == false` (pre-flight gate) | Highlights security warning in `UploadDialog` and applies client-side v3 ChaCha20-Poly1305 encryption before upload. |
+| **Cryptographic Vault & Canary (`crypto_v3/`)** | Wrong passphrase, wrong tenant, tampered Poly1305 tag, malformed header, or `.s3nomi-vault-canary.v3` mismatch | `AeadDecryptionFailed` / `VaultPassphraseMismatch` / `VaultTenantMismatch` / `TenantIdMismatch` / `TenantIdCaseMismatch` / `MissingVaultKey` | Preserves original buffer untouched; wipes stale cached OS Keychain derived keys on vault/tenant mismatch and surfaces localized error dialog. |
 | **Filesystem Guard (`fs_security.rs`)** | Symlink component, `".."`, NUL, `(dev, ino)` mismatch, or existing target when `overwrite == false` | `FilesystemSecurity` / `AlreadyExists` | Immediately aborts file read/write; `AlreadyExists` preserves sibling `.s3nomi.part` during unique `stem (n).ext` Downloads retries. |
 | **S3 Gateway HTTP (`s3_client/*`)** | HTTP `429` / `503 SlowDown` vs truncated stream / `408 RequestTimeout` vs missing CORS headers | `RateLimited` / `StreamInterrupted` / `CorsHeaderMissing` / `NotFound` / `AuthFailed` | Retries transient `RateLimited` / `StreamInterrupted` in Rust + adaptive isolate backoff (`50..500ms`); downgrades sync-commit timeouts (`400`/`408`) to `"spooled"`. |
 | **DRM Vault (`drm/vault.rs`, `api/drm.rs`)** | `LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, `TracerPid != 0`, or `> 64 MiB` S3 object preview | `AuthFailed` (DRM violation) / `ObjectTooLargeForBuffer` | Refuses vault decryption on debugger/preload hooks; automatically switches `> 64 MiB` S3 DRM previews to `8 MiB` HTTP `Range` Chunk-0 mode. |
+| **Local Daemon & Internal Guards (`local_daemon/*`, `errors.rs`)** | `onboard` / `s3nomi --devnet` spawn or port-lock failure, or unexpected protocol/XML invariant violation | `LocalDaemon` / `Internal` | Surfaces redacted error diagnostics in `ConnectionView` / `AppDiagnosticLogger` without exposing secrets. |
 | **Transfer Cancellation (`s3_client/cancel.rs`)** | `cancel_active_transfers()` / bucket switch | `Cancelled` (`TransferCancelledException`) within $\le 20\text{ ms}$ | Unwinds worker threads/isolates cleanly; releases `TransferWorkerPoolLimiter` slots. |
 
 ---
@@ -1081,13 +1101,13 @@ flowchart LR
     SubCrate --> SerdeJson
 ```
 
-### 10.2 Complete Direct Rust Dependencies (`rust/Cargo.toml` & `rust/Cargo.lock`)
+### 10.2 Direct & Key Transitive Rust Dependencies (`rust/Cargo.toml` & `rust/Cargo.lock`)
 
 | Crate | Declared Spec | Locked Version (`Cargo.lock`) | SHA-256 Checksum (`Cargo.lock`) | Target Scope | Primary Call Sites in `s3nomi_app` | Replacement / Verification Complexity |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `flutter_rust_bridge` | `=2.13.0` | `2.13.0` | `24a973d15b8fc7de9fb29cdfbec58a2ac41f6252492d3b882abfdc603e32b34f` | All (`cdylib`, `staticlib`, `wasm32`) | `rust/src/frb_generated.rs`, `#[frb]` macros across `api/*` | **High** — Generates C-ABI / Dart FFI & WebAssembly bindings. |
-| `s3nomi_inspection` | `path = "s3nomi_inspection"` | `0.1.0` | Local workspace subcrate | All | `rust/src/api/payload.rs`, `rust/src/transfer_engine/*` | **Core Owned** — Shared byte-for-byte with `s3nomi` server gateway. |
-| `argon2` | `0.6.0` | `0.6.0` | `134c52ddac6d63c576bef8168db10c83c49c26444ecbc68060fef078925a901c` | All | `rust/src/crypto_v3/kdf.rs` (`derive_argon2id_key`) | **Medium** — RFC 9106 Argon2id v0x13 (`m=65536 KiB / 64 MiB, t=3, p=1`, `[profile.dev.package.argon2] opt-level = 3`). |
+| `s3nomi_inspection` | `path = "s3nomi_inspection"` | `0.1.0` | Local workspace subcrate | All | `rust/src/api/payload.rs`, `rust/src/crypto_v3/canary.rs` | **Core Owned** — Shared byte-for-byte with `s3nomi` server gateway. |
+| `argon2` | `0.6.0` (`alloc`, `zeroize`, no default) | `0.6.0` | `134c52ddac6d63c576bef8168db10c83c49c26444ecbc68060fef078925a901c` | All | `rust/src/crypto_v3/kdf.rs` (`derive_argon2id_key`) | **Medium** — RFC 9106 Argon2id v0x13 (`m=65536 KiB / 64 MiB, t=3, p=1`, `[profile.dev.package.argon2] opt-level = 3`). |
 | `blake3` | `1.8.5` (`zeroize`) | `1.8.7` | `6d9e454fc11f76977dc803893aff6304ed33d6a26efae8696573bea74baa27ae` | All (Runtime + Build) | `crypto_v3/kdf.rs` (`derive_payload_key_v3`), `vault.rs` (`decrypt_vault_file`), `watermark.rs` (`WatermarkPayload::to_bytes`), `build.rs` | **Low** — Keyed PRF (`Hasher::new_keyed`) & 64-bit MAC. |
 | `chacha20poly1305` | `0.10.1` | `0.10.1` | `10cd79432192d1c0f4e1a0fef9527696cc039165d729fb41b3f4f4f354c2dc35` | All (Runtime + Build) | `crypto_v3/stream_aead.rs` (`StreamEncryptorV3`, `StreamDecryptorV3`), `vault.rs` (`decrypt_vault_file`), `build.rs` | **Low** — RFC 8439 IETF AEAD (`96-bit` nonce, `128-bit` Poly1305 tag). |
 | `zeroize` | `1.8` (`derive`) | `1.9.1` | `e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879` | All (Runtime + Build) | `crypto_v3/*`, `api/payload.rs` (`Zeroizing<Vec<u8>>`), `config.rs` (`ConnectionConfig`), `session_core/*`, `vault.rs`, `watermark.rs`, `build.rs` | **Trivial** — Volatile wipe + compiler fence. |
@@ -1105,12 +1125,12 @@ flowchart LR
 | `url` | `2.5.9` | `2.5.9` | `f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a` | All | `rust/src/s3_utils.rs`, `rust/src/s3_client/*` (`validate_endpoint`, SSRF host extraction) | **Low** — WHATWG URL parsing & SSRF host extraction. |
 | `bytes` | `1.0` | `1.12.1` | `fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04` | All | `rust/src/s3_client/*`, `rust/src/api/payload.rs` (`into_envelope_bytes_with_key` zero-copy retry body) | **Trivial** — Reference-counted byte slice. |
 | `byteorder` | `1` | `1.5.0` | `1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b` | `s3nomi_inspection` | `s3nomi_inspection` (`LittleEndian`/`BigEndian` header readers in `mimetype`) | **Trivial** — Replaced in std by `u32::from_le_bytes`. |
-| `reqwest` | `0.12` (`blocking`, `rustls-tls`) | `0.12.28` | `eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147` | `not(wasm32)` | `rust/src/s3_client/*` (`reqwest::blocking::Client`) | **Medium** — Native HTTP/1.1 + TLS (`rustls 0.23.46`) transport. |
-| `dirs` | `7.0.0` | `7.0.0` | `8d57d423b3c82e89b9a24ca3091fee61f456a26edbd28d26c65906f4bc1dcd8f` | `not(wasm32)` | `rust/src/fs_security/downloads_dir.rs` (`get_platform_downloads_dir`) | **Trivial** — XDG / macOS / Windows `Downloads` directory lookup. |
+| `reqwest` | `0.12` (`blocking`, `rustls-tls`) | `0.12.28` | `eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147` | `[dependencies]` (`HeaderMap` on all targets; `blocking::Client` on `not(wasm32)`) | `rust/src/s3_client/*` (`reqwest::blocking::Client`, `HeaderMap`) | **Medium** — Native HTTP/1.1 + TLS (`rustls 0.23.46`) transport. |
+| `dirs` | `7.0.0` | `7.0.0` | `8d57d423b3c82e89b9a24ca3091fee61f456a26edbd28d26c65906f4bc1dcd8f` | `[dependencies]` (active on `not(wasm32)`) | `rust/src/fs_security/downloads_dir.rs` (`get_platform_downloads_dir`) | **Trivial** — XDG / macOS / Windows `Downloads` directory lookup. |
 | `libc` | `0.2` | `0.2.190` | `ce5d3ddc6d3fa000eb1536d85e147bfe31aacaba692ed6a876f95cb7c855be78` | `unix` | `rust/src/fs_security.rs` (`O_NOFOLLOW \| O_NONBLOCK`), `rust/src/local_daemon/process_tree.rs` (`kill`, `SIGTERM`, `SIGKILL`) | **Trivial** — POSIX syscall constants & process group signaling. |
 | `wasm-bindgen` | `0.2` | `0.2.129` | `9bb54f33acc68fd454578d9820b0bde1a1a3d17aa17bb7b6595806d02886d409` | `wasm32` | `rust/src/s3_client/wasm_http.rs`, `rust/src/transfer_engine/wasm_dom_download.rs` | **Medium** — WASM/JS interface types & `JsCast`. |
 | `js-sys` | `0.3` | `0.3.106` | `7883d941dae510fb2d978fc3fe018c71c9e2892fd38854de3e8b92c2e5ad9cc5` | `wasm32` | `rust/src/s3_client/wasm_http.rs` (`Reflect`, `Uint8Array`, `ArrayBuffer`), `rust/src/s3_client/cancel.rs` (`SharedArrayBuffer`, `Int32Array`, `Atomics.wait`) | **Low** — ECMAScript standard built-in bindings. |
-| `web-sys` | `0.3` (via FRB/wasm) | `0.3.106` | `88261b9deccee56594c11a3460c462c41f58d148598fe70ad77070126a68aba4` | `wasm32` | Transitive browser bindings via `flutter_rust_bridge` | **Low** — Browser DOM & Worker bindings. |
+| `web-sys` | Transitive (`0.3` via FRB) | `0.3.106` | `88261b9deccee56594c11a3460c462c41f58d148598fe70ad77070126a68aba4` | `wasm32` (Transitive) | Transitive browser bindings via `flutter_rust_bridge` | **Low** — Browser DOM & Worker bindings. |
 
 ---
 
@@ -1140,7 +1160,7 @@ flowchart LR
 
 ## 12. Macro-Free Binary & Wire Codecs
 
-Every binary format produced or consumed by `s3nomi_app` is parsed and serialized **without derive macros**, using explicit big-endian/fixed-offset slice arithmetic so that every byte offset is amenable to formal verification (see Part IV).
+Every binary format produced or consumed by `s3nomi_app` is parsed and serialized **without derive macros**, using explicit big-endian/fixed-offset slice arithmetic (`EnvelopeHeaderV3::encode`/`decode` in `rust/src/crypto_v3/header.rs`, `WatermarkPayload::to_bytes`/`from_bytes` in `rust/src/drm/watermark.rs`, and 4-share XOR reconstruction in `rust/src/drm/vault.rs`). The standalone reference codecs below mirror those exact production byte layouts so that every byte offset is directly bridged to formal verification in Part IV (`Section 15.6`; note that `WatermarkPayload::new` normalizes empty tenants to `"anonymous-tenant"` so emitted `S3WM` frames always satisfy `1 <= tenant_len <= 256` and exact length `22 + tenant_len`, whereas `WatermarkPayload::from_bytes` also tolerates `tenant_len == 0` / trailing bytes on untrusted inputs).
 
 ### 12.1 ChaCha20-Poly1305 32-Byte Header / 48-Byte Single-Frame v3 Envelope Codec (`rust/src/crypto_v3/header.rs`, `rust/src/api/payload.rs`)
 
@@ -1767,6 +1787,8 @@ pub proof fn theorem_watermark_stride_injective(
 
 // ============================================================================
 // 15.5 Prefix Overlap Reflexivity, Symmetry & Descendant Containment
+//      (Models non-empty normalized folder prefixes; Dart's
+//      `doTransferPrefixesOverlap` returns `false` if either input is empty.)
 // ============================================================================
 
 pub open spec fn spec_prefixes_overlap(a: Seq<char>, b: Seq<char>) -> bool {
@@ -2000,7 +2022,7 @@ Because v3 transfers already stream in `8 MiB` (`DEFAULT_STREAM_CHUNK_SHIFT = 23
 | :--- | :--- | :--- | :--- | :--- |
 | **`Control_Ring`** | `PD1 <-> PD2` | `64 KiB` | `64 KiB` | Command/status RPC descriptors and progress telemetry. |
 | **`DRM_Framebuffer_RGBA`** | `PD3 -> PD1` (`RO`) | `64 MiB` (up to `4096 x 4096 x 4`) | `8 MiB` (`1920 x 1080 x 4` 1080p cap) | Watermarked RGBA8888 scanout; satisfies `total_pixels >= payload_bits + 128` (`>= 2352` pixels for max `278B` payload; `INV-19`). |
-| **`Ciphertext_Ring`** | `PD2 <-> PD4` | `68 MiB` (`64 MiB` studio + `16 MiB` double-buffered stream) | `8.5 MiB` (`8 MiB + 48B` v3 STREAM frame) | Streams v3 AEAD frames (`S3N\x03`) to `S3_SigV4_Net_PD` (`PutObject` / `UploadPart`). |
+| **`Ciphertext_Ring`** | `PD2 <-> PD4` | `68 MiB` (`64 MiB + 48B` studio envelope + `~4 MiB` staging, or `8` `8 MiB` stream frames) | `8.5 MiB` (`8 MiB + 48B` v3 STREAM frame) | Streams v3 AEAD frames (`S3N\x03`) to `S3_SigV4_Net_PD` (`PutObject` / `UploadPart`). |
 | **`Plaintext_Ingest_Ring`** | `PD5 <-> PD2` | `64 MiB` (`MAX_PAYLOAD_BUFFER_BYTES`) | `8 MiB` (`DEFAULT_STREAM_CHUNK_SHIFT = 23`) | First frame carries full `MAX_INSPECTION_BYTES` (`256 KiB`) sample for `s3nomi_inspection`. |
 | **`Download_Stream_Ring`** | `PD4 <-> PD5` | `16 MiB` (double-buffered `8 MiB` frames) | `8 MiB` (`1` v3 STREAM frame) | Streams authenticated plaintext frames to sibling `.s3nomi.part` file. |
 | **Total Static SHM Footprint** | **All 5 PDs** | **`212.06 MiB`** | **`32.56 MiB`** | Supports up to **`~80 GiB`** streaming objects with bounded static DMA memory. |
@@ -2015,14 +2037,14 @@ Every buffer in `s3nomi_app` has a strict compile-time or runtime-enforced upper
 | :--- | :--- | :--- | :--- |
 | **Argon2id Working Memory** | `ARGON2ID_M_COST_KIB = 65_536` KiB | $65{,}536 \times 1024\text{ B}$ | `67,108,864` B (`64.00 MiB`, zeroized on completion) |
 | **Session Master Key Cache** | `derived_key` | `Zeroizing<[u8; 32]>` | `32` B |
-| **Streaming AEAD Frame Buffer** | `STREAM_FRAME_WIRE_LEN` (`chunk_shift = 23`) | $8{,}388{,}608 + 16\text{ B}$ (`+ 32B` on chunk 0) | `8,388,656` B (`8.000046 MiB` per active worker) |
+| **Streaming AEAD Frame Buffer** | `ENVELOPE_HEADER_LEN + STREAM_FRAME_WIRE_LEN` (`chunk_shift = 23`) | $8{,}388{,}608 + 16\text{ B}$ (`8,388,624` B on frames `i >= 1`; `+ 32B` header on chunk 0) | `8,388,656` B (`8.000046 MiB` chunk-0 peak per worker) |
 | **Single `S3nomiPayload` Studio Buffer** | `MAX_PAYLOAD_BUFFER_BYTES + ENVELOPE_OVERHEAD_LEN` | $67{,}108{,}864 + 48\text{ B}$ | `67,108,912` B (`64.000046 MiB` studio ceiling) |
 | **Payload Inspection Prefix Slice** | `MAX_INSPECTION_BYTES` | $\min(\text{len}, 262{,}144)\text{ B}$ | `0` B copy (borrowed slice `&self.data[..262_144]`) |
-| **DRM Glyph Table (Per Font Size)** | `FontSizeGlyphTable` (`Box<[CachedGlyph; 128]>`) | $128 \times \text{CachedGlyph} \approx 128 \times 240\text{ B}$ | `~30,720` B (`30.0 KiB` per cached font size) |
+| **DRM Glyph Table (Per Font Size)** | `FontSizeGlyphTable` (`Box<[CachedGlyph; 128]>`) | $128 \times (48\text{ B } \text{CachedGlyph} + \sim 192\text{ B bitmap})$ | `~30,720` B (`~30.0 KiB` incl. ASCII coverage bitmaps per cached font size) |
 | **DRM RGBA8888 Framebuffer (Typical 1080p)** | `1920 x 1080 x 4` | $1920 \times 1080 \times 4\text{ B}$ | `8,294,400` B (`7.91 MiB`) |
 | **DRM RGBA8888 Framebuffer (Hard Cap)** | `width/height.clamp(1, 8192)` | $8192 \times 8192 \times 4\text{ B}$ | `268,435,456` B (`256.00 MiB` hard ceiling) |
 | **Web `Blob` Download Fallback Ceiling** | `kMaxWebBlobDownloadBytes` / `MAX_OBJECT_BYTES` | $1{,}073{,}741{,}824\text{ B}$ | `1,073,741,824` B (`1.00 GiB`; unlimited via `showSaveFilePicker`) |
-| **Sanitized Diagnostic Ring Buffer (Per Scope)** | `MAX_DIAGNOSTIC_LOG_ENTRIES` $\times$ (`summary` + `details` + `source` + `timestamp_utc`) | $100 \times (2 \times (4096 + 14) + (64 + 14) + 20)\text{ B}$ (up to `MAX_DIAGNOSTIC_SCOPES = 64`) | `831,800` B (`812.30 KiB` UTF-8 payload ceiling per scope in `rust/src/api/client/diagnostics.rs`) |
+| **Sanitized Diagnostic Ring Buffer (Per Scope)** | `MAX_DIAGNOSTIC_LOG_ENTRIES` $\times$ (`summary` + `details` + `source` + `timestamp_utc`) | $100 \times (2 \times (4096 + 14) + (64 + 14) + 20)\text{ B}$ (up to `MAX_DIAGNOSTIC_SCOPES = 64` named + `1` default scope) | `831,800` B (`812.30 KiB` UTF-8 payload ceiling per scope in `rust/src/api/client/diagnostics.rs`) |
 
 ---
 
@@ -2032,7 +2054,7 @@ Every buffer in `s3nomi_app` has a strict compile-time or runtime-enforced upper
 
 | ID | Category | Formal / Operational Invariant Statement | Primary Enforcement Site |
 | :--- | :--- | :--- | :--- |
-| **`INV-01`** | **Zeroization** | Every `S3nomiPayload` buffer is stored inside `zeroize::Zeroizing<Vec<u8>>` and overwritten with `0x00` on `dispose()` or Rust `Drop`. | `rust/src/api/payload.rs` (`S3nomiPayload`, `dispose`) |
+| **`INV-01`** | **Zeroization** | Every `S3nomiPayload` buffer is stored inside `zeroize::Zeroizing<Vec<u8>>` and overwritten with `0x00` on Rust `Drop` (including when Dart `S3NomiPayload.dispose()` releases the opaque FFI handle). | `rust/src/api/payload.rs` (`S3nomiPayload`) |
 | **`INV-02`** | **Zeroization** | `ConnectionConfig` overwrites `access_key`, `secret_key`, and `passphrase` via `Zeroize` in `Drop` and redacts secrets in `fmt::Debug`. | `rust/src/api/client/config.rs` (`ConnectionConfig`) |
 | **`INV-03`** | **Zeroization** | All intermediate 32-byte master keys, per-payload subkeys, DRM file keys, and watermark keys are wrapped in `Zeroizing<[u8; 32]>`. | `rust/src/crypto_v3/{kdf,stream_aead}.rs`, `rust/src/drm/{vault,watermark}.rs` |
 | **`INV-04`** | **Per-Tenant KDF** | Master keys are derived via Argon2id v0x13 (`m=65_536 KiB / 64 MiB, t=3, p=1` across Native & WASM) salted with `BLAKE3::derive_key("s3nomi-v3-argon2id-tenant-salt", tenant_id.trim())[..16]`, invalidated if `passphrase` or `tenant` changes, and per-object subkeys via `BLAKE3::new_keyed(master_key, b"s3nomi-v3-envelope-subkey:" \|\| 0x01 \|\| chunk_shift \|\| salt_16B)`. | `rust/src/crypto_v3/kdf.rs`, `rust/src/session_core/vault_auth.rs` |
@@ -2043,7 +2065,7 @@ Every buffer in `s3nomi_app` has a strict compile-time or runtime-enforced upper
 | **`INV-09`** | **Size Gates** | In-memory `S3nomiPayload::from_file` caps buffers at `64 MiB` (`MAX_PAYLOAD_BUFFER_BYTES`), while streaming file uploads enforce `MAX_STREAM_UPLOAD_BYTES` (`~80 GiB`) both pre-open (`metadata.len()`) and during `Read::take`. | `rust/src/api/payload.rs`, `rust/src/transfer_engine/single_transfer.rs` |
 | **`INV-10`** | **Shared Inspection** | Client pre-flight MIME & Shannon entropy inspection executes the exact `s3nomi` server gateway code over `&data[..min(len, 262_144)]`, verified by `test_fallback_sources_match_s3nomi_gateway_inspection`. | `rust/s3nomi_inspection/build.rs`, `rust/s3nomi_inspection/src/lib.rs` |
 | **`INV-11`** | **Size-Scaled Entropy** | `effective_entropy_threshold_with_cap` scales thresholds by evaluated sample length (`((eval_len as f64).log2() * 0.82).min(entropy_threshold)` = `2.72..6.56` for `10..256B`, `6.60` for `256..512B`, `7.10` for `512..1024B`, `7.50` for `1024..2048B`, `7.75` for `2048..4096B`, `7.85` for `4096..8192B`, and `7.90` for `>=8192B`) and extracts inner container streams (PDF, ZIP, 7z, RAR, OLE2, CMS, age) before measuring entropy. | `rust/s3nomi_inspection/src/lib.rs`, `rust/s3nomi_inspection/fallback/inspection.rs` |
-| **`INV-12`** | **Pre-Flight Gate** | `S3nomiSession::upload_payload` and `UploadDialog` inspect payloads locally and ensure client-side ChaCha20-Poly1305 envelope encryption before transmitting to the S3 gateway. | `rust/src/transfer_engine/single_transfer.rs`, `lib/src/views/upload_studio/payload_studio_controller.dart` |
+| **`INV-12`** | **Pre-Flight Gate** | `UploadDialog` inspects payloads locally via `s3nomi_inspection`, and `S3nomiSession::upload_payload` enforces v3 ChaCha20-Poly1305 envelope encryption before transmitting to the S3 gateway. | `rust/src/transfer_engine/single_transfer.rs`, `lib/src/views/upload_studio/payload_studio_controller.dart` |
 | **`INV-13`** | **DRM Split-Key** | Compile-time DRM vault master key and watermark key are each split into 4 deterministic XOR shares (`S1 ^ S2 ^ S3 ^ S4`) inside `#[inline(never)]` functions guarded by `std::hint::black_box`. | `rust/build.rs`, `rust/src/drm/vault.rs`, `rust/src/drm/watermark.rs` |
 | **`INV-14`** | **DRM Per-File AEAD** | Every embedded vault file (`EncryptedVaultFile`) is encrypted with ChaCha20-Poly1305 using a unique non-zero 12B nonce, `AAD = path.as_bytes()`, and per-file key `BLAKE3_keyed(master_key, "s3nomi-drm-vault-aead-v2:" \|\| nonce \|\| path)`. | `rust/build.rs`, `rust/src/drm/vault.rs` |
 | **`INV-15`** | **Anti-Debug Guard** | `verify_runtime_integrity` blocks all vault directory listings and viewport renders if `LD_PRELOAD` or `DYLD_INSERT_LIBRARIES` is set or Linux `/proc/self/status` `TracerPid != 0`. | `rust/src/drm/vault.rs` (`verify_runtime_integrity`) |
@@ -2055,21 +2077,21 @@ Every buffer in `s3nomi_app` has a strict compile-time or runtime-enforced upper
 | **`INV-21`** | **SigV4 Canonical** | All authenticated S3 requests sign canonical URI, sorted query parameters, sorted lowercase headers, and SHA-256 payload digest using `AWS4-HMAC-SHA256`. | `rust/src/s3_client/sigv4.rs`, `rust/src/s3_utils.rs` |
 | **`INV-22`** | **Adaptive Timeouts** | `PUT` and `GET` timeouts scale dynamically with payload size at floor throughput `512 KiB/s` (`300s + floor(bytes / 512 KiB/s) + 120s if is_sync`). | `rust/src/s3_client/retry.rs` (`upload_timeout_for`, `download_timeout_for`) |
 | **`INV-23`** | **Cancellable Sleep** | All retry backoffs sleep in `20ms` slices checking `cancel_flag` (`Ordering::Acquire`); on `wasm32` Web Workers, `Atomics.wait` on a 4-byte `Int32Array(SharedArrayBuffer(4))` achieves 0% CPU sleep. | `rust/src/s3_client/cancel.rs` (`cancellable_sleep`) |
-| **`INV-24`** | **COOP/COEP Isolation** | `web/mini-coi.js` injects `COOP: same-origin`, `COEP: require-corp`, and `CORP: cross-origin` via Service Worker before `flutter_bootstrap.js` boots. | `web/mini-coi.js`, `web/index.html` |
+| **`INV-24`** | **COOP/COEP Isolation** | `web/mini-coi.js` (and `web/flutter_service_worker.js`) injects `COOP: same-origin`, `COEP: require-corp`, and `CORP: same-origin` via Service Worker before `flutter_bootstrap.js` boots. | `web/mini-coi.js`, `web/flutter_service_worker.js`, `web/index.html` |
 | **`INV-25`** | **Depth-Tracked XML** | `parse_list_objects_page_xml` and `parse_list_buckets_xml_with_owner` track exact XML tag paths (`walk_root_scoped_xml`), and `list_objects_paged` aborts pagination on duplicate continuation tokens (`seen_tokens`) or `> 100,000` pages (`MAX_PAGES`). | `rust/src/s3_client/xml.rs`, `rust/src/s3_client/control_plane.rs` |
-| **`INV-26`** | **Streaming & Range Caps** | Native `stream_v3_object_to_file` and Web `Range` + `If-Match` (`412` guard) stream up to `~80 GiB` in `~8 MiB` RAM; single buffered `get_object_with_size_hint` and Web `Blob` fallback enforce a `1 GiB` ceiling (`64 MiB` for `download_object_to_payload`). | `rust/src/s3_client/data_plane.rs`, `lib/src/utils/web/web_stream_downloads.dart` |
+| **`INV-26`** | **Streaming & Range Caps** | Desktop `stream_v3_object_to_file` and Web / Android SAF / iOS Save-to-Files `Range` + `If-Match` (`412` guard via `StreamingDownloadCore`) stream up to `~80 GiB` in `~8 MiB` RAM; single buffered `get_object_with_size_hint` and Web `Blob` fallback enforce a `1 GiB` ceiling (`64 MiB` for `download_object_to_payload`). | `rust/src/s3_client/data_plane.rs`, `rust/src/transfer_engine/streaming_download.rs`, `lib/src/utils/web/web_stream_downloads.dart` |
 | **`INV-27`** | **Atomic `.part` Commit** | Native downloads stream into a sibling `.filename.<pid>.<rand>.s3nomi.part` (`0600`, `create_new`, `O_NOFOLLOW`), verify `is_final == 1` + exact wire byte count, call `sync_all()`, and commit via non-clobbering `hard_link` + `remove_file` (`overwrite == false`) or `rename` (`overwrite == true`). | `rust/src/fs_security.rs` (`AtomicPartFile`), `rust/src/transfer_engine/single_transfer.rs` |
 | **`INV-28`** | **Worker Pool Cap** | `TransferWorkerPoolLimiter` caps total concurrent directory upload/download workers to `maxGlobalWorkers = 4` with FIFO waiter wakeup and abort hooks. | `lib/src/models/folder_transfer_models.dart` |
 | **`INV-29`** | **Async Key Warm-Up** | Directory uploads warm the `64 MiB` Argon2id master key asynchronously off the UI thread (`warmVaultKey()`), pass per-worker 32B copies into `S3NomiSession.withDerivedKey`, and wipe all key arrays in `finally`. | `lib/src/transfers/folder_upload_coordinator.dart`, `lib/src/utils/folder_transfer_workers_io.dart` |
 | **`INV-30`** | **Worker Batching** | Upload worker slices (`runUploadWorkerBatchSlice`) flush `pendingSuccesses` pre-upload when `elapsed >= 60ms` or `fileSize >= 256 KiB` and post-upload when `pendingSuccesses.length >= 32` or `elapsed >= 60ms` (with a trailing `60ms` `Timer`). | `lib/src/transfers/worker_batch_runner.dart`, `lib/src/utils/folder_transfer_workers_io.dart` |
-| **`INV-31`** | **Rate-Limit Backoff** | Isolate and Web upload workers (`runUploadWorkerBatchSlice`) back off exponentially (`50ms -> 100ms -> 200ms -> 400ms -> 500ms`, via `.clamp(10, 500)`) on `S3nomiErrorFormatter.isRateLimited` (`S3nomiErrorCode.rateLimited`), decay delay by `* 0.9` on success, and abort after `>= 50` consecutive errors. | `lib/src/transfers/worker_batch_runner.dart`, `lib/src/utils/folder_transfer_workers_{io,web}.dart` |
+| **`INV-31`** | **Rate-Limit Backoff** | Isolate, Web slice, and `WebSliceTreeUploadSource` upload workers (`runUploadWorkerBatchSlice`, `_runConcurrentStreamUploadWorkers`) back off exponentially (`50ms -> 100ms -> 200ms -> 400ms -> 500ms`, via `.clamp(10, 500)`) on `S3nomiErrorFormatter.isRateLimited` (`S3nomiErrorCode.rateLimited`), decay delay by `* 0.9` on success, and abort after `>= 50` consecutive errors. | `lib/src/transfers/{worker_batch_runner,folder_upload_coordinator}.dart`, `lib/src/utils/folder_transfer_workers_{io,web}.dart` |
 | **`INV-32`** | **Scoped Delete Pool** | Native folder/batch deletions (`MAX_DELETE_WORKERS = 16`) and bucket purges (`MAX_DELETE_WORKERS = 8`) parallelize across scoped Rust threads (`run_cancellable_work_queue`). | `rust/src/transfer_engine/folder_ops.rs`, `rust/src/s3_client/control_plane.rs` |
 | **`INV-33`** | **Overlap & Gen Guard** | Concurrent overlapping folder prefixes (`doTransferPrefixesOverlap`, `doesKeyFallUnderPrefix`) are rejected, and `bucketSwitchGeneration` aborts stale transfers upon bucket switch or disconnect. | `lib/src/models/folder_transfer_models.dart`, `lib/src/views/explorer/explorer_catalog_controller.dart` |
 | **`INV-34`** | **Lock-Free I/O** | `S3nomiSession` never holds `self.read_inner()` or `self.write_inner()` across HTTP requests, file I/O, or Argon2id derivation. | `rust/src/api/client/{session,transfers}.rs`, `rust/src/transfer_engine/*` |
-| **`INV-35`** | **Local Daemon Guard** | `start_local_s3nomi_gateway` validates `tenant`/`bucket` against injection/reserved names, enforces `0700` symlink-free run directories, verifies `/proc/<pid>/cmdline` before killing stale PIDs, and `stopSpawnedServer()` preserves `s3nomi.db` & `spool/` on exit. | `rust/src/local_daemon/*`, `lib/main.dart`, `scripts/test_server.sh` |
-| **`INV-36`** | **Tri-Shell Parity** | `MaterialShell`, `CupertinoShell`, and `FluentShell` preserve session state, active transfers, and DRM viewports across live design-system, theme, and locale switches via `ShellNavigationMixin`. | `lib/src/shells/{material_shell,cupertino_shell,fluent_shell,shell_navigation_mixin}.dart` |
-| **`INV-37`** | **Focus & Semantics** | Off-screen `IndexedStack` tabs are wrapped in `ExcludeFocus` + `ExcludeSemantics`, modals record and restore trigger focus via `AppAccessibility.recordTriggerFocus` / `restoreFocus`, and async events fire `SemanticsService.sendAnnouncement`. | `lib/src/utils/accessibility.dart`, `lib/src/shells/shell_navigation_mixin.dart` |
-| **`INV-38`** | **WCAG AAA Contrast** | All semantic status indicators (`ThemeColors`) and all 6 DRM syntax palettes (`DrmCodePalette`) maintain WCAG 2.1 Level AA/AAA contrast ratios in both Dark and Light modes. | `lib/src/utils/theme_colors.dart`, `rust/src/drm/syntax.rs` |
+| **`INV-35`** | **Local Daemon Guard** | `start_local_s3nomi_gateway` validates `tenant`/`bucket` against injection/reserved names, enforces `0700` symlink-free run directories and `0600` `credentials.env` (`write_secure_server_file`), verifies `/proc/<pid>/cmdline` before killing stale PIDs, and `stopSpawnedServer()` preserves `s3nomi.db` & `spool/` on exit. | `rust/src/local_daemon/*`, `lib/main.dart`, `scripts/test_server.sh` |
+| **`INV-36`** | **Tri-Shell Parity** | `MaterialShell`, `CupertinoShell`, and `FluentShell` preserve `IndexedStack` state and active transfers across live theme, color-preset, layout, and locale switches, and preserve `S3NomiSession` and `DrmSessionViewState` across live design-system shell switches (`ShellNavigationMixin`). | `lib/src/shells/{material_shell,cupertino_shell,fluent_shell,shell_navigation_mixin}.dart` |
+| **`INV-37`** | **Focus & Semantics** | Inactive `IndexedStack` tabs are isolated via Flutter `Offstage` semantics/focus gating plus explicit `ExcludeFocus` on `StorageExplorerView`, modals record and restore trigger focus via `AppAccessibility.recordTriggerFocus` / `restoreFocus`, and async events fire `SemanticsService.sendAnnouncement`. | `lib/src/utils/accessibility.dart`, `lib/src/views/bucket_explorer_view.dart`, `lib/src/shells/shell_navigation_mixin.dart` |
+| **`INV-38`** | **WCAG AA/AAA Contrast** | Semantic status indicators (`AdaptiveShellStyle`), shell theme builders (`ThemeColors`), and all 6 DRM syntax palettes (`DrmCodePalette`) maintain WCAG 2.1 Level AA/AAA contrast ratios in both Dark and Light modes. | `lib/src/widgets/adaptive/adaptive_context.dart`, `lib/src/utils/theme_colors.dart`, `rust/src/drm/syntax.rs` |
 
 ---
 
@@ -2080,8 +2102,8 @@ Every buffer in `s3nomi_app` has a strict compile-time or runtime-enforced upper
 | **1. Symlink swap during local file upload (TOCTOU)** | Attacker replaces regular file with symlink or swaps inode between path check and `open()` | `S3nomiPayload::from_file` (`open_verified_regular_file_read`) opens with `O_NOFOLLOW \| O_NONBLOCK` and compares `(fd_meta.dev(), fd_meta.ino()) == (metadata.dev(), metadata.ino())`, aborting immediately on mismatch. | `rust/src/api/payload/tests.rs::test_from_file_and_get_data_branches` + `INV-08` |
 | **2. Symlink in parent directory of download target** | `download_object_to_path` given `/tmp/symlink_dir/secret.txt` | `verify_path_no_symlinks` and `validate_and_prepare_download_target` walk every component via `symlink_metadata` and reject before creating the sibling `.s3nomi.part` file. | `rust/src/api/client/tests/transfer_tests.rs` + `INV-27` |
 | **3. Double envelope encryption attempt** | `encrypt_envelope_with_key` called on an already `envelope_encrypted` `S3nomiPayload` | Idempotently zeroizes `key` and returns `Ok(())` without re-encrypting or modifying `self.data`. | `rust/src/api/payload/tests.rs::test_single_allocation_in_place_envelope_and_zero_copy_bytes_pipeline` + `INV-06` |
-| **4. Wrong passphrase, wrong tenant, or 1-bit flipped header/ciphertext** | `decrypt_envelope_with_key` / `decrypt_envelope` called with wrong passphrase, different `tenant_id`, or mutated byte in `data[0..]` | Poly1305 tag verification over 37-byte header AAD + ciphertext fails; `self.data` remains intact in its encrypted state and returns `Err(S3nomiError { code: AeadDecryptionFailed, .. })`. | `rust/src/api/payload/tests.rs::test_v3_per_tenant_argon2id_salt_isolation_and_header_aad_tamper_rejection` + `INV-04`, `INV-06` |
-| **5. High-entropy encrypted blob disguised as `.txt` or `.jpg`** | Uploading unencrypted or format-mismatched payload in `UploadDialog` | `s3nomi_inspection` classifies format/entropy via `check_slice_security_status` (`256 KiB` window) and `UploadDialog` / `S3nomiSession::upload_payload` ensures envelope encryption before upload. | `rust/s3nomi_inspection/src/lib.rs` + `rust/src/transfer_engine/tests.rs` + `INV-10..12` |
+| **4. Wrong passphrase, wrong tenant, or 1-bit flipped header/ciphertext** | `decrypt_envelope_with_key` / `decrypt_envelope` called with wrong passphrase, different `tenant_id`, or mutated byte in `data[0..]` | Mutating header prefix `data[0..8]` fails `EnvelopeHeaderV3::decode` with `Err(S3nomiError { code: Internal, .. })`, while wrong keys/tenants or mutated bytes in `data[8..]` fail Poly1305 verification over the 37-byte header AAD + ciphertext with `Err(S3nomiError { code: AeadDecryptionFailed, .. })`; `self.data` remains intact in both cases. | `rust/src/api/payload/tests.rs::test_v3_per_tenant_argon2id_salt_isolation_and_header_aad_tamper_rejection` + `INV-04`, `INV-06` |
+| **5. High-entropy encrypted blob disguised as `.txt` or `.jpg`** | Uploading unencrypted or format-mismatched payload in `UploadDialog` | `s3nomi_inspection` classifies format/entropy via `check_slice_security_status` (`256 KiB` window) in `UploadDialog`, and `S3nomiSession::upload_payload` enforces v3 ChaCha20-Poly1305 envelope encryption before upload. | `rust/s3nomi_inspection/src/lib.rs` + `rust/src/transfer_engine/tests.rs` + `INV-10..12` |
 | **6. Valid encrypted PDF / ZIP / 7z container** | Inspecting an encrypted `.pdf`, `.zip`, `.7z`, `.rar`, or OLE2 container | Structural container stream extractors (`extract_encrypted_container_payload`) extract the inner ciphertext stream and validate entropy without false-positive rejection. | `rust/src/api/payload/tests.rs::test_shared_s3nomi_inspection_container_bypass_and_detector_parity` + `INV-11` |
 | **7. `LD_PRELOAD` or `gdb`/`lldb` attached during DRM view** | Launching app with `LD_PRELOAD=/tmp/hook.so` or attaching `ptrace` debugger on Linux | `verify_runtime_integrity` detects obfuscated env var / non-zero `TracerPid` and blocks vault decryption and viewport rendering. | `rust/src/drm/vault.rs` + `INV-15` |
 | **8. Screenshot of DRM viewport leaked by tenant** | User captures lossless PNG screenshot of `SecureCodeView` | `extract_forensic_watermark` recovers `S3WM` header, exact `tenant_id`, and `timestamp` from Blue-channel LSBs and verifies the 8-byte keyed BLAKE3 MAC in constant time. | `rust/src/drm/watermark.rs::test_apply_and_extract_watermark_in_pixels` + Verus `14.2`, `15.3`, `15.4`, `15.6` |
@@ -2090,4 +2112,4 @@ Every buffer in `s3nomi_app` has a strict compile-time or runtime-enforced upper
 | **11. Broken S3 server returning identical `NextContinuationToken`** | `ListObjectsV2` returns `IsTruncated=true` with the same token on page 2 | `list_objects_paged` detects `!seen_tokens.insert(next_token)` and returns `Err(S3nomiError { code: Internal, .. })`. | `rust/src/s3_client/tests.rs` + `INV-25` |
 | **12. Bucket switched or session disconnected mid-folder-upload** | User switches from `bucket-a` to `bucket-b` while 4 isolates are uploading 1,000 files | `bucketSwitchGeneration` increments, `cancelActiveTransfers()` sets the endpoint's `AtomicBool` in `endpoint_cancel_registry`, `cancellable_sleep` wakes within `20ms`, and workers abort without polluting `bucket-b`. | `lib/src/views/explorer/explorer_catalog_controller.dart` + `lib/src/transfers/folder_upload_coordinator.dart` + `INV-23`, `INV-33` |
 | **13. Widget test running under `FakeAsync` virtual clock** | `flutter test` executes directory upload where `Isolate.spawn` real timers do not advance | `FolderUploadCoordinator` detects `isFlutterTestEnvironment()` and executes deterministic in-process `runUploadWorkerBatchSlice` slices without spawning background isolates. | `lib/src/transfers/folder_upload_coordinator.dart`, `lib/src/transfers/worker_batch_runner.dart` + `INV-30` |
-| **14. Live switch between Material, Cupertino, and Fluent shells mid-session** | User opens Settings and switches shell or locale (`es` Spanish) while viewing DRM split panes | `S3nomiApp` swaps shell widget around `ShellNavigationMixin`'s `IndexedStack` state; active `S3nomiSession`, split panes, and focus restoration remain intact. | `lib/src/shells/*` + `INV-36`, `INV-37` |
+| **14. Live switch between Material, Cupertino, and Fluent shells mid-session** | User opens Settings and switches shell or locale (`es` Spanish) while viewing DRM split panes | Locale, theme, color-preset, and layout updates rebuild in place preserving active transfers; design-system shell switches preserve `S3NomiSession` and `DrmSessionViewState` split panes/zoom while cleanly aborting in-flight explorer transfers on shell unmount. | `lib/src/shells/*` + `INV-36`, `INV-37` |

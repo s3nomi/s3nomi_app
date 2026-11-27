@@ -20,7 +20,7 @@ Thank you for contributing to **`s3nomi_app`**! Before opening a pull request, r
    - Enforce `https://` for all non-loopback endpoints, SSRF/IMDS/redirect blocking (`Policy::none()`), and `rust/src/fs_security.rs` `O_NOFOLLOW` + `(dev, ino)` + sibling `.s3nomi.part` (`AtomicPartFile`) guards.
 5. **Tri-Shell Parity & WCAG 2.1 AAA Accessibility:**
    - Maintain parity across `MaterialShell`, `CupertinoShell`, and `FluentShell` (`lib/src/shells/*` and `lib/src/widgets/adaptive/*`).
-   - Every interactive control must meet or exceed **$48 \times 48\text{ dp}$**, expose descriptive `Semantics` + `AppAccessibility.announce` vocalizations, maintain WCAG AAA contrast ($\ge 7.0:1$ via `ThemeColors`), and render with **zero `RenderFlex` overflows** at $2.0\times$ text magnification down to `375 dp` width (`SecureCodeView` preserves `ExcludeSemantics(excluding: true)` on its `RawImage` canvas alongside `AppKeys.drmViewportSemantics`).
+   - Every interactive control must meet or exceed **$48 \times 48\text{ dp}$**, expose descriptive `Semantics` + `AppAccessibility.announce` vocalizations, maintain WCAG AA/AAA contrast ($\ge 7.0:1$ on semantic status/text tokens via `AdaptiveShellStyle`, `ThemeColors`, and `DrmCodePalette`), and render with **zero `RenderFlex` overflows** at $2.0\times$ text magnification down to `375 dp` width (`SecureCodeView` preserves `ExcludeSemantics(excluding: true)` on its `RawImage` canvas alongside `AppKeys.drmViewportSemantics`).
 
 ---
 

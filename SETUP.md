@@ -125,9 +125,9 @@ sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config openssl cur
 curl -L https://foundry.paradigm.xyz | bash && foundryup
 anvil --version
 
-# Clone & build ../s3nomi alongside s3nomi_app
+# Place or clone your s3nomi gateway checkout alongside s3nomi_app (or export S3NOMI_DIR)
 cd ..
-git clone https://github.com/autonomi/s3nomi.git
+git clone <your-s3nomi-repo-url> s3nomi
 cd s3nomi && cargo build --release
 ls -la target/release/onboard target/release/s3nomi
 ```
@@ -185,7 +185,7 @@ flutter build web --release
 ### Method A: In-App Developer Sandbox Launcher (Desktop Debug / `--dart-define=S3NOMI_ENABLE_DEV_SERVER=true`)
 1. Launch desktop debug mode (`flutter run -d linux` with `../s3nomi` built, or pass `--dart-define=S3NOMI_ENABLE_DEV_SERVER=true`; hidden on Web, Android, iOS, and end-user release builds).
 2. On **Connection & Vault**, enter a loopback endpoint (e.g. `http://127.0.0.1:8080`) and click **"Start Local S3nomi Server (Dev Sandbox)"** (`AppKeys.btnStartLocalServer`).
-3. `rust/src/local_daemon/` provisions or reuses `s3nomi_srv_<port>`, runs `onboard --db`, spawns `s3nomi --devnet`, polls `/metrics`, and auto-populates the credentials form. Closing the app calls `session.stopSpawnedServer()`, stopping the daemon gracefully while **preserving** `s3nomi.db` and `spool/` across restarts until you click **Reset Dev Sandbox DB** (`shutdownAndCleanupServer`).
+3. `rust/src/local_daemon/` provisions or reuses `s3nomi_srv_<port>`, runs `onboard --db ... --quota-gb 20`, spawns `s3nomi --devnet ... --max-spool-gb 20`, polls `/metrics`, and auto-populates the credentials form. Closing the app calls `session.stopSpawnedServer()`, stopping the daemon gracefully while **preserving** `s3nomi.db` and `spool/` across restarts until you click **Reset Dev Sandbox DB** (`shutdownAndCleanupServer`).
 
 ### Method B: Standalone Script Runner
 ```bash
@@ -246,8 +246,8 @@ flutter test -d linux integration_test/live_driver_walkthrough_test.dart
 
 ## 10. Troubleshooting Common Issues
 
-### 1. `"Bad state: s3nomi failed health check on port X within 45s"`
-- **Cause:** A lingering `anvil` or `s3nomi` process from an aborted run is holding ports or the Fjall lock.
+### 1. `"Bad state: s3nomi failed health check on port X within 90s"`
+- **Cause:** A lingering `anvil` or `s3nomi` process from an aborted run is holding ports or the Fjall lock (note: `S3nomiTestFixture` waits up to `90s`, `start_local_s3nomi_gateway` waits up to `35s`, and `scripts/test_server.sh` waits up to `30s`).
 - **Remedy:** `killall -9 anvil s3nomi 2>/dev/null || true` and verify with `pgrep -a -f "anvil|s3nomi"`.
 
 ### 2. Port Contention During Live `--devnet` Tests

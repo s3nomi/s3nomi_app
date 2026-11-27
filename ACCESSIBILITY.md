@@ -10,13 +10,13 @@
 ## 1. Executive Summary & Scope Qualification
 
 Accessibility is a core engineering pillar of `s3nomi_app`. Cryptographic privacy and decentralized storage workflows across **Connection & Vault**, **Storage Explorer**, **Cryptographic Payload Studio (`UploadDialog`)**, **Durability Inspector**, and **Settings & Appearance** are engineered and tested against **WCAG 2.1 Level AA** and key **Level AAA** criteria (`1.4.6 Contrast (Enhanced)` and `2.5.5 Target Size`) across all three adaptive design systems:
-- **Material 3** (Android, Linux, BSD, Web)
-- **Cupertino** (macOS, iOS)
-- **Fluent UI** (Windows)
+- **Material 3** (Android, Linux, BSD; and Web on Linux/Android/other hosts via `defaultTargetPlatform.name`)
+- **Cupertino** (macOS, iOS; and Web on macOS/iOS hosts when `AppDesignSystem.auto` is active)
+- **Fluent UI** (Windows; and Web on Windows hosts when `AppDesignSystem.auto` is active)
 
 > [!IMPORTANT]
 > **Documented Security Exception (`SecureCodeView` Anti-Exfiltration DRM Canvas):**
-> By explicit anti-exfiltration security design, the pixel-streaming code and binary preview canvas (`Key('drm_dumb_canvas')` / `Key('drm_dumb_canvas_<n>')` in [`lib/src/views/secure_code_view.dart`](lib/src/views/secure_code_view.dart)) renders rasterized glyph pixels inside `ExcludeSemantics(excluding: true)` so OS accessibility-tree scrapers and automated UI dumpers cannot extract protected source text. Consequently, **verbatim code lines rendered inside the DRM pixel canvas are intentionally unavailable to screen readers**, while all surrounding `SecureCodeView` navigation, file selection, zoom/split controls, line telemetry, and viewport status summaries (`drm_viewport_semantics`) remain keyboard-operable and screen-reader accessible (see [Section 2.1](#21-documented-security-exception--securecodeview-drm-anti-exfiltration-canvas-excludesemantics)).
+> By explicit anti-exfiltration security design, the pixel-streaming code and binary preview canvas (`AppKeys.drmDumbCanvas` / `AppKeys.drmPaneDumbCanvas`, i.e. `'drm_dumb_canvas'` / `'drm_dumb_canvas_<n>'` in [`lib/src/views/secure_code/drm_pane_viewport.dart`](lib/src/views/secure_code/drm_pane_viewport.dart) and [`lib/src/views/secure_code/secure_code_view.dart`](lib/src/views/secure_code/secure_code_view.dart), re-exported via [`lib/src/views/secure_code_view.dart`](lib/src/views/secure_code_view.dart)) renders rasterized glyph pixels inside `ExcludeSemantics(excluding: true)` so OS accessibility-tree scrapers and automated UI dumpers cannot extract protected source text. Consequently, **verbatim code lines rendered inside the DRM pixel canvas are intentionally unavailable to screen readers**, while all surrounding `SecureCodeView` navigation, file selection, zoom/split controls, line telemetry, and viewport status summaries (`drm_viewport_semantics`) remain keyboard-operable and screen-reader accessible (see [Section 2.1](#21-documented-security-exception--securecodeview-drm-anti-exfiltration-canvas-excludesemantics)).
 
 ---
 
@@ -26,7 +26,7 @@ Accessibility is a core engineering pillar of `s3nomi_app`. Cryptographic privac
 | :--- | :---: | :---: | :--- |
 | **1.1.1 Non-text Content** | A | **Supports with Exception** | All icons, entropy gauges, quota meters, and status badges include explicit Flutter `Semantics(label: ...)` descriptions. **Exception:** `SecureCodeView`'s `RawImage` pixel canvas (`drm_dumb_canvas`) is wrapped in `ExcludeSemantics(excluding: true)` to prevent source-text exfiltration; an outer `Semantics` container (`drm_viewport_semantics`) announces the active file path, line position, and DRM policy explanation without exposing source code. |
 | **1.3.1 Info and Relationships** | A | **Supports** | Explicit `Semantics` headers (`header: true`), containers (`container: true`), and input types (`textField: true`, `obscured: true`) define structural hierarchy across all forms and modals. |
-| **1.3.2 Meaningful Sequence** | A | **Supports** | Logical reading and tab sequence enforced across responsive modes (Side Navigation Rail on desktop vs Bottom Navigation Bar on compact windows) with `ExcludeFocus` + `ExcludeSemantics` on inactive `IndexedStack` tabs. |
+| **1.3.2 Meaningful Sequence** | A | **Supports** | Logical reading and tab sequence enforced across responsive modes (Side Navigation Rail on desktop vs Bottom Navigation Bar on compact windows) with Flutter `IndexedStack` `Offstage` semantics/focus isolation on inactive tabs and explicit `ExcludeFocus(excluding: !widget.isActive)` on `StorageExplorerView`. |
 | **1.4.1 Use of Color** | A | **Supports** | Color is never used as the sole conveyor of information. Entropy compliance, passphrase strength, cleartext-HTTP blocks, spooled/committed badges, and quota warnings always pair colors with text labels and icons. |
 | **1.4.3 Contrast (Minimum)** | AA | **Supports** | All interactive controls, status banners, body text, and syntax tokens meet or exceed $4.5:1$ contrast across both Light and Dark themes. |
 | **1.4.4 Resize Text** | AA | **Supports** | UI layouts dynamically reflow via `Wrap`, `Flexible`, and `LayoutBuilder` with **zero layout overflow exceptions** under $2.0\times$ (200%) text magnification across `375 dp` mobile and desktop viewports in both English (`en`) and Spanish (`es`). |
@@ -49,7 +49,7 @@ Accessibility is a core engineering pillar of `s3nomi_app`. Cryptographic privac
 ### 2.1 Documented Security Exception — `SecureCodeView` DRM Anti-Exfiltration Canvas (`ExcludeSemantics`)
 
 1. **Technical Reason for Exception:**
-   `SecureCodeView` (`lib/src/views/secure_code_view.dart`) is an anti-exfiltration pixel viewport designed to prevent automated accessibility-tree scrapers (`UIAutomator`, `AccessibilityService`, DOM/MSAA dumpers) from harvesting plaintext code strings out of the UI hierarchy. To enforce this security boundary (`INV-16`), `drm_dumb_canvas` (and secondary split-pane canvases `drm_dumb_canvas_1..3`) rasterize glyphs in Rust into an RGBA8888 `ui.Image` wrapped in `ExcludeSemantics(excluding: true)`.
+   `SecureCodeView` ([`lib/src/views/secure_code/secure_code_view.dart`](lib/src/views/secure_code/secure_code_view.dart) and [`lib/src/views/secure_code/drm_pane_viewport.dart`](lib/src/views/secure_code/drm_pane_viewport.dart), re-exported via [`lib/src/views/secure_code_view.dart`](lib/src/views/secure_code_view.dart)) is an anti-exfiltration pixel viewport designed to prevent automated accessibility-tree scrapers (`UIAutomator`, `AccessibilityService`, DOM/MSAA dumpers) from harvesting plaintext code strings out of the UI hierarchy. To enforce this security boundary (`INV-16`), `drm_dumb_canvas` (and secondary split-pane canvases `drm_dumb_canvas_1..3`) rasterize glyphs in Rust into an RGBA8888 `ui.Image` wrapped in `ExcludeSemantics(excluding: true)`.
 2. **Accessible Surrounding Chrome & Screen-Reader Feedback:**
    - Focusing the viewport (`drm_viewport_semantics`) announces the active file path, current and total line numbers, and a clear explanation that source text is excluded from screen readers by DRM anti-exfiltration policy.
    - All toolbar controls — Back (`btn_drm_back`), Vault File Selector (`vault_file_dropdown`), Zoom Out/Reset/In (`btn_drm_zoom_out`, `btn_drm_zoom_reset`, `btn_drm_zoom_in`), Split Add/Remove (`btn_drm_split_add`, `btn_drm_split_remove`), and per-pane selectors/close buttons — meet $\ge 48\times 48\text{ dp}$ targets and vocalize state changes via `AppAccessibility.announce`.
@@ -60,16 +60,19 @@ Accessibility is a core engineering pillar of `s3nomi_app`. Cryptographic privac
 
 ## 3. High-Contrast Color Presets & Contrast Ratios
 
-All color presets are defined in Rust domain code (`rust/src/api/client/config.rs`) with verified contrast ratios:
+All color presets are defined in Rust domain code ([`rust/src/session_core/ui_preferences.rs`](rust/src/session_core/ui_preferences.rs), exposed via [`rust/src/api/client/config.rs`](rust/src/api/client/config.rs)):
 
 | Preset Name | Light Mode Primary | Dark Mode Primary | Light Contrast Ratio | Dark Contrast Ratio | Rating |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Ocean Blue (Default)** | `#1565C0` | `#90CAF9` | **8.4 : 1** | **12.1 : 1** | **WCAG AAA** |
+| **Ocean Blue (Autonomi Default)** | `#1565C0` | `#90CAF9` | **8.4 : 1** | **12.1 : 1** | **WCAG AAA** |
 | **Forest Emerald** | `#1B5E20` | `#81C784` | **9.3 : 1** | **10.5 : 1** | **WCAG AAA** |
 | **Nordic Slate** | `#263238` | `#B0BEC5` | **12.8 : 1** | **11.2 : 1** | **WCAG AAA** |
 | **Sunset Amber** | `#BF360C` | `#FFB74D` | **7.9 : 1** | **10.8 : 1** | **WCAG AAA** |
 | **Royal Purple** | `#4A148C` | `#CE93D8` | **11.4 : 1** | **9.8 : 1** | **WCAG AAA** |
-| **High Contrast Monochrome** | `#000000` | `#FFFFFF` | **21.0 : 1** | **21.0 : 1** | **WCAG AAA (Max)** |
+| **High Contrast Monochrome** | `#000000` | `#FFFFFF` | **21.0 : 1** | **21.0 : 1** | **WCAG AAA (Maximum)** |
+
+> [!NOTE]
+> The table above reports the `ColorPresetDetails` metadata returned by `preset_details()` (`rust/src/session_core/ui_preferences.rs`) for primary text/surface pairings. On Light accent button fills where `#FFFFFF` foreground renders directly over `OceanBlue` (`#1565C0`, `5.75:1`) or `SunsetAmber` (`#BF360C`, `5.60:1`), contrast satisfies **WCAG 2.1 Level AA** (`>= 4.5:1`), while destructive actions enforce `AdaptiveShellStyle.destructiveButtonBackground` (`#991B1B`, `8.31:1` AAA), semantic status/badge tokens (`AdaptiveShellStyle` in `lib/src/widgets/adaptive/adaptive_context.dart`) enforce `>= 7.0:1` AAA, and all 6 `DrmCodePalette` syntax themes (`rust/src/drm/syntax.rs`) are mathematically verified via `RgbaColor::contrast_ratio`.
 
 ---
 
@@ -108,8 +111,8 @@ flutter run -d linux
 
 Accessibility invariants are enforced in widget and desktop driver test suites:
 ```bash
-# Headless widget & 2.0x text-scaling / semantics tests
-flutter test --concurrency=1 test/
+# Fast headless widget, 2.0x text-scaling & semantics tests (excludes live-daemon / build-smoke)
+./tool/dev.sh quick
 
 # Native desktop accessibility driver suite
 flutter test -d linux integration_test/accessibility_driver_test.dart
