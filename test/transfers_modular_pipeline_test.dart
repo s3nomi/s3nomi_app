@@ -1,0 +1,866 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:s3nomi_app/src/constants/widget_keys.dart';
+import 'package:s3nomi_app/src/l10n/l10n.dart';
+import 'package:s3nomi_app/src/models/folder_transfer_models.dart';
+import 'package:s3nomi_app/src/rust/api/client.dart';
+import 'package:s3nomi_app/src/transfers/explorer_transfer_controller.dart';
+import 'package:s3nomi_app/src/transfers/folder_download_coordinator.dart';
+import 'package:s3nomi_app/src/transfers/folder_upload_coordinator.dart';
+import 'package:s3nomi_app/src/transfers/single_file_transfer_service.dart';
+import 'package:s3nomi_app/src/transfers/worker_batch_runner.dart';
+import 'package:s3nomi_app/src/utils/folder_transfer_workers.dart';
+import 'package:s3nomi_app/src/utils/platform_io.dart';
+import 'package:s3nomi_app/src/utils/s3nomi_error_formatter.dart';
+
+import 'test_helpers/mock_s3_server.dart';
+import 'test_helpers/test_rust_lib.dart';
+
+class _TestHost extends StatelessWidget {
+  final Widget Function(BuildContext context) builder;
+  final Locale locale;
+  final double textScale;
+
+  const _TestHost({
+    required this.builder,
+    this.locale = const Locale('en'),
+    this.textScale = 1.0,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      locale: locale,
+      localizationsDelegates: s3nomiLocalizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      builder: (ctx, child) => MediaQuery(
+        data: MediaQuery.of(ctx)
+            .copyWith(textScaler: TextScaler.linear(textScale)),
+        child: child!,
+      ),
+      home: Scaffold(body: Builder(builder: builder)),
+    );
+  }
+}
+
+class _FakeDownloadSink implements DownloadFolderSink {
+  final Future<FolderDownloadRunOutcome?> Function(
+    FolderDownloadExecutionContext ctx,
+  )
+  onExecute;
+
+  const _FakeDownloadSink(this.onExecute);
+
+  @override
+  Future<FolderDownloadRunOutcome?> execute(
+    FolderDownloadExecutionContext ctx,
+  ) => onExecute(ctx);
+}
+
+ExplorerTransferHost _makeHost({
+  required S3NomiSession Function() getSession,
+  String prefix = '',
+}) {
+  return ExplorerTransferHost(
+    getSession: getSession,
+    getBucketSwitchGeneration: () => 0,
+    getCurrentPrefix: () => prefix,
+    setCurrentPrefixRaw: (_) {},
+    getSubfolders: () => const <String>[],
+    getFastMode: () => true,
+    getSyncInProgress: () => false,
+    getMaxWorkers: () => 2,
+    isMounted: () => true,
+    isSameBucketSession: (_, _) => true,
+    refreshLocalState: () {},
+    loadStateFromRust: ({bool syncGateway = true}) async {},
+    syncRemotePrefixIntoSession: (_, _) async {},
+  );
+}
+
+void main() {
+  late MockS3Server mockServer;
+
+  setUpAll(() async {
+    await initTestRustLib();
+    mockServer = await MockS3Server.start();
+  });
+
+  tearDownAll(() async {
+    await mockServer.stop();
+  });
+
+  group('worker_batch_runner (30.16)', () {
+    test('scan path helpers normalize slashes, discover ancestor prefixes, build O(N) counts, and reject traversal segments', () {
+      expect(
+        normalizeCleanScanDirPath(r'C:\Users\dev\\vault\project///'),
+        equals('C:/Users/dev/vault/project'),
+      );
+      expect(normalizeCleanScanDirPath('/'), equals('/'));
+
+      final discovered = <String>{'root/'};
+      addDiscoveredAncestorFolders(discovered, 'root/a/b/c.txt', 0);
+      expect(discovered, equals({'root/', 'root/a/', 'root/a/b/'}));
+
+      final counts = buildFolderFileCountMap([
+        'pfx/pkg/a.txt',
+        'pfx/pkg/sub/b.txt',
+        'pfx/pkg/sub/c.txt',
+      ], 'pfx/'.length);
+      expect(counts, equals({'pfx/pkg/': 3, 'pfx/pkg/sub/': 2}));
+      expect(counts.containsKey('pfx/'), isFalse);
+
+      expect(isSafeDownloadRelativePath('docs/sub/report.pdf'), isTrue);
+      expect(isSafeDownloadRelativePath('docs/.../dots_name.txt'), isTrue);
+      expect(isSafeDownloadRelativePath('../escape.bin'), isFalse);
+      expect(isSafeDownloadRelativePath('docs/../escape.bin'), isFalse);
+      expect(isSafeDownloadRelativePath(r'docs\..\escape.bin'), isFalse);
+      expect(isSafeDownloadRelativePath('./local.bin'), isFalse);
+    });
+
+    test('runUploadWorkerBatchSlice scrubs short/valid derivedKey, batches successes, flushes before >=256KiB files, and halts on cancellation or 50 errors', () async {
+      final shortKey = Uint8List.fromList(List<int>.filled(16, 0xAA));
+      final shortEvents = <Map<String, dynamic>>[];
+      await runUploadWorkerBatchSlice(
+        sendMessage: shortEvents.add,
+        derivedKey: shortKey,
+        filePaths: const ['a.bin'],
+        fileKeys: const ['pkg/a.bin'],
+        emptyFolderKeys: const [],
+        bucket: 'b1',
+        isFastMode: true,
+        workerId: 1,
+        shouldStop: () => false,
+        readFileSize: (_) => 4,
+        uploadSingleFile: (_, _, _) => throw UnimplementedError(),
+      );
+      expect(shortKey.every((b) => b == 0), isTrue);
+      expect(shortEvents.single['type'], equals('fatal_error'));
+      expect(
+        shortEvents.single['errorCode'],
+        equals(S3nomiErrorCode.missingVaultKey.name),
+      );
+
+      final session = S3NomiSession(config: mockServer.config());
+      addTearDown(session.dispose);
+
+      final batchEvents = <Map<String, dynamic>>[];
+      await runUploadWorkerBatchSlice(
+        sendMessage: batchEvents.add,
+        borrowedSession: session,
+        filePaths: const ['p0', 'p1', 'p2', 'p3'],
+        fileKeys: const [
+          'skip/already.bin',
+          'pkg/small_1.bin',
+          'pkg/small_2.bin',
+          'pkg/large_300k.bin',
+        ],
+        emptyFolderKeys: const ['pkg/empty_leaf/'],
+        skipKeys: const {'skip/already.bin'},
+        bucket: session.currentBucket(),
+        isFastMode: true,
+        workerId: 0,
+        shouldStop: () => false,
+        readFileSize: (p) => p == 'p3' ? 300 * 1024 : 32,
+        uploadSingleFile: (_, key, _) async => ObjectMetadata(
+          key: key,
+          sizeBytes: BigInt.from(32),
+          lastModifiedEpochMs: 1700000000000,
+          dataMap: 'spooled',
+          batchOffset: BigInt.zero,
+          fileLength: BigInt.from(32),
+        ),
+      );
+
+      expect(session.isDisposed, isFalse);
+      expect(
+        batchEvents.any(
+          (m) =>
+              m['type'] == 'batch_success' && (m['items'] as List).length == 2,
+        ),
+        isTrue,
+      );
+      final doneEvent = batchEvents.lastWhere((m) => m['type'] == 'done');
+      expect(doneEvent['uploadedCount'], equals(3));
+      expect(
+        (doneEvent['createdEmptyFolders'] as List).single['key'],
+        equals('pkg/empty_leaf/'),
+      );
+
+      final cancelEvents = <Map<String, dynamic>>[];
+      await runUploadWorkerBatchSlice(
+        sendMessage: cancelEvents.add,
+        borrowedSession: session,
+        filePaths: const ['c0', 'c1'],
+        fileKeys: const ['cancel_pkg/c0.bin', 'cancel_pkg/c1.bin'],
+        emptyFolderKeys: const ['cancel_pkg/never_created/'],
+        bucket: session.currentBucket(),
+        isFastMode: true,
+        workerId: 0,
+        shouldStop: () => false,
+        readFileSize: (_) => 10,
+        uploadSingleFile: (_, _, _) async =>
+            throw const TransferCancelledException(),
+      );
+      final cancelDone = cancelEvents.lastWhere((m) => m['type'] == 'done');
+      expect(cancelDone['uploadedCount'], equals(0));
+      expect(cancelDone['createdEmptyFolders'], isEmpty);
+
+      int attempted = 0;
+      await runUploadWorkerBatchSlice(
+        sendMessage: (_) {},
+        borrowedSession: session,
+        filePaths: List<String>.generate(65, (i) => 'f_$i'),
+        fileKeys: List<String>.generate(65, (i) => 'err/f_$i.bin'),
+        emptyFolderKeys: const [],
+        bucket: session.currentBucket(),
+        isFastMode: true,
+        workerId: 0,
+        immediateFlush: true,
+        shouldStop: () => false,
+        readFileSize: (_) => 10,
+        uploadSingleFile: (_, _, _) async {
+          attempted++;
+          throw const S3nomiError(
+            code: S3nomiErrorCode.streamInterrupted,
+            message: 'Gateway offline',
+          );
+        },
+      );
+      expect(attempted, equals(50));
+    });
+
+    test('runSharedUploadWorkerPool & runDirectoryUploadIsolatePool never deadlock or leak slots when shouldAbort flips mid-flight before shutdownAll', () async {
+      TransferWorkerPoolLimiter.resetForTesting();
+      addTearDown(TransferWorkerPoolLimiter.resetForTesting);
+
+      // 1. Simulated Web StreamController path where shouldAbort flips true BEFORE shutdownAll runs:
+      //    worker emits 'done' while isPoolShutDown() is still false -> message must NOT be dropped!
+      final cfg = mockServer.config();
+      final streamCtrl = StreamController<Map<dynamic, dynamic>>();
+      final keyBytes = Uint8List.fromList(List<int>.filled(32, 0x5C));
+      var abortFlag = false;
+
+      final ran = await runSharedUploadWorkerPool(
+        config: cfg,
+        derivedVaultKey: keyBytes,
+        filePaths: const ['p0', 'p1'],
+        fileKeys: const ['k0', 'k1'],
+        emptyFolderKeys: const [],
+        maxUploadWorkers: 2,
+        registerCancel: (_) {},
+        unregisterCancel: (_) {},
+        shouldAbort: () => abortFlag,
+        messageStream: streamCtrl.stream,
+        closeMessageChannel: () {
+          if (!streamCtrl.isClosed) unawaited(streamCtrl.close());
+        },
+        launchWorkerSlice:
+            ({
+              required workerId,
+              required slicePaths,
+              required sliceKeys,
+              required emptyFolderKeys,
+              required workerKeyCopy,
+              required isPoolShutDown,
+              required isWorkerCompletedOrShutDown,
+              required shouldStopWorker,
+            }) async {
+              workerKeyCopy?.fillRange(0, workerKeyCopy.length, 0);
+              if (workerId == 1) {
+                unawaited(
+                  Future<void>.delayed(const Duration(milliseconds: 20), () {
+                    // Flip shouldAbort true mid-flight before shutdownAll has run!
+                    abortFlag = true;
+                    expect(shouldStopWorker(), isTrue);
+                    expect(isPoolShutDown(), isFalse);
+                    expect(isWorkerCompletedOrShutDown(), isFalse);
+                    if (!streamCtrl.isClosed && !isPoolShutDown()) {
+                      streamCtrl.add({'type': 'done', 'workerId': 0});
+                    }
+                  }),
+                );
+              }
+              return true;
+            },
+        onMessage: (_, shutdownAll, decrementAndCheckDone) {
+          if (decrementAndCheckDone()) shutdownAll();
+        },
+      ).timeout(const Duration(seconds: 3));
+
+      expect(ran, isTrue);
+      expect(keyBytes.every((b) => b == 0), isTrue);
+      expect(TransferWorkerPoolLimiter.activeWorkers, equals(0));
+
+      // 2. Real IO Isolate pool abort mid-flight releases all worker slots without hanging
+      final tempDir = Directory.systemTemp.createTempSync('s3nomi_iso_abort_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+      final files = <String>[];
+      final keys = <String>[];
+      for (var i = 0; i < 4; i++) {
+        final p = '${tempDir.path}/f_$i.txt';
+        File(p).writeAsStringSync('payload_$i');
+        files.add(p);
+        keys.add('abort_pkg/f_$i.txt');
+      }
+      final session = S3NomiSession(config: cfg);
+      addTearDown(session.dispose);
+      final rawKey = await session.warmVaultKey();
+      var ioAbort = false;
+
+      await runDirectoryUploadIsolatePool(
+        config: cfg,
+        bucket: cfg.bucket,
+        derivedVaultKey: Uint8List.fromList(rawKey),
+        filePaths: files,
+        fileKeys: keys,
+        emptyFolderKeys: const [],
+        isFastMode: true,
+        maxUploadWorkers: 2,
+        registerCancel: (_) {},
+        unregisterCancel: (_) {},
+        shouldAbort: () => ioAbort,
+        onMessage: (msg, shutdownAll, dec) {
+          if (msg['type'] == 'starting') {
+            ioAbort = true;
+          }
+          if ((msg['type'] == 'done' || msg['type'] == 'fatal_error') &&
+              dec()) {
+            shutdownAll();
+          }
+        },
+      ).timeout(const Duration(seconds: 5));
+      expect(TransferWorkerPoolLimiter.activeWorkers, equals(0));
+    });
+  });
+
+  group('ExplorerTransferController (30.16)', () {
+    test('isolates in-place progress ticks from structural rebuilds, enforces overlap guards, and disambiguates reserved target dirs', () {
+      final ctrl = ExplorerTransferController();
+      addTearDown(ctrl.dispose);
+
+      int structuralCount = 0, progressCount = 0;
+      ctrl.addListener(() => structuralCount++);
+      ctrl.progressListenable.addListener(() => progressCount++);
+
+      ctrl.recordRenderedStructure();
+      final item = UploadingFolderItem(
+        key: 'project/',
+        totalFiles: 2,
+        status: 'init',
+      );
+
+      ctrl.mutate(() => ctrl.uploadingFolders.add(item));
+      expect(structuralCount, equals(1));
+      expect(progressCount, equals(1));
+      ctrl.recordRenderedStructure();
+
+      ctrl.mutate(() {
+        item.completedFiles = 1;
+        item.progress = 0.5;
+      });
+      expect(structuralCount, equals(1));
+      expect(progressCount, equals(2));
+
+      expect(ctrl.hasAnyOverlappingFolderTransfer('project/sub/'), isTrue);
+      expect(ctrl.hasAnyOverlappingFolderTransfer('project_v2/'), isFalse);
+      expect(ctrl.hasAnyActiveObjectTransfer('project/sub/doc.txt'), isTrue);
+      expect(ctrl.hasAnyActiveObjectTransfer('project_v2/doc.txt'), isFalse);
+
+      final tempDir = Directory.systemTemp.createTempSync('s3nomi_res_dir_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+      final existingForeign = Directory('${tempDir.path}/reports')
+        ..createSync();
+      ctrl.downloadedTargetDirOwners[existingForeign.path] =
+          'bucket-a::team1/reports/';
+
+      final sameOwnerDir = ctrl.reserveDownloadTargetDirectory(
+        selectedDirectory: tempDir.path,
+        folderDirName: 'reports',
+        ownerKey: 'bucket-a::team1/reports/',
+      );
+      expect(sameOwnerDir, equals('${tempDir.path}/reports'));
+
+      final secondDir = ctrl.reserveDownloadTargetDirectory(
+        selectedDirectory: tempDir.path,
+        folderDirName: 'reports',
+        ownerKey: 'bucket-a::team2/reports/',
+      );
+      expect(secondDir, equals('${tempDir.path}/reports (1)'));
+    });
+
+    testWidgets(
+      'completeFolderDownloadWithFeedback renders all 4 outcome states in EN & ES at 2.0x text scale and cleans up after 2500ms',
+      (tester) async {
+        final ctrl = ExplorerTransferController();
+        addTearDown(ctrl.dispose);
+
+        for (final locale in const [Locale('en'), Locale('es')]) {
+          late BuildContext hostCtx;
+          await tester.pumpWidget(
+            _TestHost(
+              locale: locale,
+              textScale: 2.0,
+              builder: (ctx) {
+                hostCtx = ctx;
+                return const SizedBox.expand();
+              },
+            ),
+          );
+          ScaffoldMessenger.of(hostCtx).removeCurrentSnackBar();
+          await tester.pumpAndSettle();
+
+          // 1. Partial warning (downloaded > 0 && failed > 0)
+          final partialItem = DownloadingFolderItem(key: 'docs/');
+          ctrl.downloadingFolders.add(partialItem);
+          ctrl.completeFolderDownloadWithFeedback(
+            hostCtx,
+            downloadItem: partialItem,
+            folderDirName: 'docs',
+            targetLabel: '/tmp/docs',
+            downloadedFiles: 2,
+            failedFiles: 1,
+            lastError: const S3nomiError(
+              code: S3nomiErrorCode.rateLimited,
+              message: 'SlowDown',
+            ),
+            isExplorerMounted: () => true,
+          );
+          await tester.pump();
+          expect(
+            find.byKey(AppKeys.snackbarDownloadFolderWarning),
+            findsOneWidget,
+          );
+          expect(tester.takeException(), isNull);
+          await tester.pump(const Duration(milliseconds: 2600));
+          expect(ctrl.downloadingFolders, isEmpty);
+
+          // 2. Total failure (downloaded == 0 && failed > 0)
+          ScaffoldMessenger.of(hostCtx).removeCurrentSnackBar();
+          await tester.pumpAndSettle();
+          final failedItem = DownloadingFolderItem(key: 'broken/');
+          ctrl.downloadingFolders.add(failedItem);
+          ctrl.completeFolderDownloadWithFeedback(
+            hostCtx,
+            downloadItem: failedItem,
+            folderDirName: 'broken',
+            targetLabel: '/tmp/broken',
+            downloadedFiles: 0,
+            failedFiles: 2,
+            lastError: 'AccessDenied',
+            lastErrorCode: S3nomiErrorCode.authFailed,
+            isExplorerMounted: () => true,
+          );
+          await tester.pump();
+          expect(
+            find.byKey(AppKeys.snackbarDownloadFolderFailed),
+            findsOneWidget,
+          );
+          expect(tester.takeException(), isNull);
+          await tester.pump(const Duration(milliseconds: 2600));
+          expect(ctrl.downloadingFolders, isEmpty);
+
+          // 3. Full success (downloaded > 0 && failed == 0) & 4. Empty folder (0 && 0)
+          for (final dlCount in [1, 0]) {
+            ScaffoldMessenger.of(hostCtx).removeCurrentSnackBar();
+            await tester.pumpAndSettle();
+            final okItem = DownloadingFolderItem(key: 'ok_$dlCount/');
+            ctrl.downloadingFolders.add(okItem);
+            ctrl.completeFolderDownloadWithFeedback(
+              hostCtx,
+              downloadItem: okItem,
+              folderDirName: 'ok_$dlCount',
+              targetLabel: '/tmp/ok_$dlCount',
+              downloadedFiles: dlCount,
+              failedFiles: 0,
+              lastError: null,
+              isExplorerMounted: () => true,
+            );
+            await tester.pump();
+            expect(
+              find.byKey(AppKeys.snackbarDownloadFolderSuccess),
+              findsOneWidget,
+            );
+            expect(tester.takeException(), isNull);
+            await tester.pump(const Duration(milliseconds: 2600));
+            expect(ctrl.downloadingFolders, isEmpty);
+          }
+        }
+      },
+    );
+  });
+
+  group('Coordinators & SingleFileTransferService (30.16)', () {
+    testWidgets(
+      'WebSliceTreeUploadSource uploads slice streams + empty folders with zero dwell timer, rejects unkeyed sessions, and surfaces snackbarFolderUploadPartial on partial failure',
+      (tester) async {
+        final ctrl = ExplorerTransferController();
+        addTearDown(ctrl.dispose);
+
+        final unkeyedSession = S3NomiSession(
+          config: ConnectionConfig(
+            endpoint: mockServer.endpoint,
+            tenant: 'test-tenant',
+            bucket: 'web-slice-bucket',
+            accessKey: 'AKIA_TEST',
+            secretKey: 'SECRET_TEST',
+            passphrase: '',
+          ),
+        );
+        addTearDown(unkeyedSession.dispose);
+
+        final keyedSession = S3NomiSession(
+          config: mockServer.config(bucket: 'web-slice-bucket'),
+        );
+        addTearDown(keyedSession.dispose);
+
+        var activeSession = unkeyedSession;
+        late BuildContext hostCtx;
+        await tester.pumpWidget(
+          _TestHost(
+            builder: (ctx) {
+              hostCtx = ctx;
+              return const SizedBox.expand();
+            },
+          ),
+        );
+
+        final host = _makeHost(
+          getSession: () => activeSession,
+          prefix: 'team/',
+        );
+        final singleService = SingleFileTransferService(
+          host: host,
+          controller: ctrl,
+        );
+        final uploadCoord = FolderUploadCoordinator(
+          host: host,
+          controller: ctrl,
+          singleFileService: singleService,
+        );
+
+        final helloBytes = Uint8List.fromList(
+          utf8.encode('Web slice payload!'),
+        );
+        final picked = WebPickedDirectoryForUpload(
+          folderName: 'browser_drop',
+          files: [
+            WebUploadFileSliceSource(
+              relPath: 'sub/hello.txt',
+              sizeBytes: helloBytes.length,
+              getLength: () async => helloBytes.length,
+              openRead: ([start, end]) => Stream<List<int>>.value(
+                helloBytes.sublist(start ?? 0, end ?? helloBytes.length),
+              ),
+            ),
+            WebUploadFileSliceSource(
+              relPath: 'sub/fail_me.txt',
+              sizeBytes: 4,
+              getLength: () async => 4,
+              openRead: ([start, end]) =>
+                  Stream<List<int>>.value(const [1, 2, 3, 4]),
+            ),
+          ],
+          emptyDirs: const ['empty_notes/'],
+        );
+
+        // 1. Negative: unkeyed session throws structured missingVaultKey error
+        await expectLater(
+          () => uploadCoord.uploadFromSource(
+            context: hostCtx,
+            source: WebSliceTreeUploadSource(picked: picked),
+          ),
+          throwsA(
+            isA<S3nomiError>().having(
+              (e) => e.code,
+              'code',
+              S3nomiErrorCode.missingVaultKey,
+            ),
+          ),
+        );
+
+        // 2. Partial upload (1 ok + 1 error): surfaces snackbarFolderUploadPartial when emitCompletionSnackbars == true,
+        //    and suppresses snackbar when emitCompletionSnackbars == false (Web multi-drop batch mode).
+        activeSession = keyedSession;
+        await tester.runAsync(() => keyedSession.warmVaultKey());
+
+        Future<ObjectMetadata> partialSliceUploader({
+          required S3NomiSession session,
+          required Future<int> Function() getLength,
+          required Stream<List<int>> Function([int? start, int? end]) openRead,
+          required String key,
+          required bool isSync,
+          required String bucket,
+          required bool Function() shouldAbort,
+        }) async {
+          if (key.endsWith('fail_me.txt')) {
+            throw const S3nomiError(
+              code: S3nomiErrorCode.rateLimited,
+              message: 'SlowDown',
+            );
+          }
+          final builder = BytesBuilder(copy: false);
+          await for (final chunk in openRead()) {
+            builder.add(chunk);
+          }
+          return session.uploadObjectMode(
+            key: key,
+            rawBytes: builder.takeBytes(),
+            isSync: isSync,
+            bucket: bucket,
+          );
+        }
+
+        // 2a. Silent Web drop mode (`emitCompletionSnackbars: false`): zero snackbar emitted
+        var silentDone = false;
+        late ({int uploadedCount, int errorCount}) silentRes;
+        unawaited(
+          uploadCoord
+              .uploadFromSource(
+                context: hostCtx,
+                source: WebSliceTreeUploadSource(
+                  picked: picked,
+                  streamUploader: partialSliceUploader,
+                ),
+                syncGatewayOnComplete: false,
+                emitCompletionSnackbars: false,
+              )
+              .then((r) {
+                silentRes = r;
+                silentDone = true;
+              }),
+        );
+        for (int i = 0; i < 40 && !silentDone; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump();
+        }
+        await tester.pump();
+        expect(silentDone, isTrue);
+        expect(silentRes.uploadedCount, equals(1));
+        expect(silentRes.errorCount, equals(1));
+        expect(find.byKey(AppKeys.snackbarFolderUploadPartial), findsNothing);
+
+        // 2b. Interactive Web picker mode (`emitCompletionSnackbars: true`): surfaces snackbarFolderUploadPartial
+        ScaffoldMessenger.of(hostCtx).removeCurrentSnackBar();
+        await tester.pumpAndSettle();
+        var interactiveDone = false;
+        late ({int uploadedCount, int errorCount}) interactiveRes;
+        unawaited(
+          uploadCoord
+              .uploadFromSource(
+                context: hostCtx,
+                source: WebSliceTreeUploadSource(
+                  picked: picked,
+                  streamUploader: partialSliceUploader,
+                ),
+                syncGatewayOnComplete: false,
+                emitCompletionSnackbars: true,
+              )
+              .then((r) {
+                interactiveRes = r;
+                interactiveDone = true;
+              }),
+        );
+        for (int i = 0; i < 40 && !interactiveDone; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump();
+        }
+        await tester.pump();
+        expect(interactiveDone, isTrue);
+        expect(interactiveRes.uploadedCount, equals(1));
+        expect(interactiveRes.errorCount, equals(1));
+        expect(find.byKey(AppKeys.snackbarFolderUploadPartial), findsOneWidget);
+        expect(
+          keyedSession.listObjects().any(
+            (o) => o.key == 'team/browser_drop/empty_notes/',
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    testWidgets(
+      'SingleFileTransferService scrubs mobile temp copies eagerly AND passes full pickedPaths list to native wipe bridges on completion & error',
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync(
+          's3nomi_pick_wipe_',
+        );
+        addTearDown(() {
+          debugDefaultTargetPlatformOverride = null;
+          if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+        });
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+
+        final filePickerCached =
+            File('${tempDir.path}/cache/file_picker/eager_copy.txt')
+              ..createSync(recursive: true)
+              ..writeAsStringSync('SENSITIVE_PICKER_CACHE_1');
+        // Staged file outside `/file_picker/` (e.g. OEM provider cache path) that MUST still reach wipeAndroidFiles!
+        final nonStandardCached =
+            File('${tempDir.path}/cache/oem_staged/external_copy.txt')
+              ..createSync(recursive: true)
+              ..writeAsStringSync('SENSITIVE_OEM_CACHE_2');
+
+        final ctrl = ExplorerTransferController();
+        addTearDown(ctrl.dispose);
+        final session = S3NomiSession(config: mockServer.config());
+        addTearDown(session.dispose);
+
+        late BuildContext hostCtx;
+        await tester.pumpWidget(
+          _TestHost(
+            builder: (ctx) {
+              hostCtx = ctx;
+              return const SizedBox.expand();
+            },
+          ),
+        );
+
+        final service = SingleFileTransferService(
+          host: _makeHost(getSession: () => session),
+          controller: ctrl,
+        );
+
+        List<String?>? androidWipedPaths;
+        List<String?>? iosWipedPaths;
+        var done = false;
+        unawaited(
+          service
+              .pickAndUploadFiles(
+                hostCtx,
+                pickNativeFilesOverride: () async => [
+                  (
+                    name: 'eager_copy.txt',
+                    path: filePickerCached.path,
+                    readBytes: filePickerCached.readAsBytes,
+                  ),
+                  (
+                    name: 'external_copy.txt',
+                    path: nonStandardCached.path,
+                    readBytes: nonStandardCached.readAsBytes,
+                  ),
+                ],
+                wipeAndroidFiles: (paths) async {
+                  androidWipedPaths = paths.toList();
+                },
+                wipeIOSFiles: (paths) async {
+                  iosWipedPaths = paths.toList();
+                },
+              )
+              .then((_) => done = true),
+        );
+        for (int i = 0; i < 40 && !done; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump();
+        }
+        expect(done, isTrue);
+        // Eager per-file scrub already deleted `/file_picker/` copy:
+        expect(filePickerCached.existsSync(), isFalse);
+        // Full `pickedPaths` (including `nonStandardCached.path`) was passed to native wipe bridges:
+        expect(
+          androidWipedPaths,
+          equals([filePickerCached.path, nonStandardCached.path]),
+        );
+        expect(
+          iosWipedPaths,
+          equals([filePickerCached.path, nonStandardCached.path]),
+        );
+      },
+    );
+
+    testWidgets(
+      'SingleFileTransferService & FolderDownloadCoordinator unify saver/sink cancellation, leaf extraction, overlap locks, and structured error formatting',
+      (tester) async {
+        final ctrl = ExplorerTransferController();
+        addTearDown(ctrl.dispose);
+        final session = S3NomiSession(config: mockServer.config());
+        addTearDown(session.dispose);
+
+        late BuildContext hostCtx;
+        await tester.pumpWidget(
+          _TestHost(
+            builder: (ctx) {
+              hostCtx = ctx;
+              return const SizedBox.expand();
+            },
+          ),
+        );
+
+        String? capturedLeaf;
+        int mode = 0;
+        final host = _makeHost(getSession: () => session);
+        final service = SingleFileTransferService(
+          host: host,
+          controller: ctrl,
+          downloadSaver:
+              ({
+                required session,
+                required key,
+                required leafName,
+                required bucket,
+              }) async {
+                capturedLeaf = leafName;
+                if (mode == 0) return null;
+                if (mode == 1) return '/tmp/saved/$leafName';
+                throw const S3nomiError(
+                  code: S3nomiErrorCode.vaultPassphraseMismatch,
+                  message: 'Vault passphrase mismatch',
+                );
+              },
+        );
+
+        await service.downloadObject(hostCtx, '/vault/reports/q4.pdf');
+        await tester.pump();
+        expect(capturedLeaf, equals('q4.pdf'));
+        expect(find.byKey(AppKeys.snackbarDownloadFailed), findsNothing);
+        expect(find.byKey(AppKeys.snackbarDownloadSuccess), findsNothing);
+        expect(ctrl.inFlightObjectDownloadKeys, isEmpty);
+
+        mode = 1;
+        await service.downloadObject(hostCtx, 'vault/reports/q4.pdf');
+        await tester.pump();
+        expect(find.byKey(AppKeys.snackbarDownloadSuccess), findsOneWidget);
+        expect(ctrl.inFlightObjectDownloadKeys, isEmpty);
+
+        ScaffoldMessenger.of(hostCtx).removeCurrentSnackBar();
+        await tester.pumpAndSettle();
+        mode = 2;
+        await service.downloadObject(hostCtx, 'vault/reports/q4.pdf');
+        await tester.pump();
+        expect(find.byKey(AppKeys.snackbarDownloadFailed), findsOneWidget);
+
+        ScaffoldMessenger.of(hostCtx).removeCurrentSnackBar();
+        await tester.pumpAndSettle();
+        final dlCoord = FolderDownloadCoordinator(host: host, controller: ctrl);
+        await dlCoord.downloadFolder(
+          context: hostCtx,
+          folderPrefix: 'vault/reports/',
+          confirmOverwrite: ({
+            required conflictCount,
+            required targetBaseDirPath,
+          }) async => false,
+          sinkOverride: _FakeDownloadSink((_) async => null),
+        );
+        await tester.pump();
+        expect(find.byKey(AppKeys.snackbarDownloadFolderFailed), findsNothing);
+        expect(ctrl.inFlightDownloadKeys, isEmpty);
+      },
+    );
+  });
+}

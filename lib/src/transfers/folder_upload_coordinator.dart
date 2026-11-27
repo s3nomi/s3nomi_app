@@ -1,0 +1,1316 @@
+import 'dart:async';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../constants/widget_keys.dart';
+import '../l10n/l10n.dart';
+import '../models/folder_transfer_models.dart';
+import '../rust/api/client.dart';
+import '../utils/accessibility.dart';
+import '../utils/android_saf_bridge.dart';
+import '../utils/apple_storage_bridge.dart';
+import '../utils/folder_transfer_workers.dart';
+import '../utils/platform_io.dart';
+import '../utils/s3nomi_error_formatter.dart';
+import '../utils/s3nomi_ffi_validators.dart';
+import 'explorer_transfer_controller.dart';
+import 'single_file_transfer_service.dart';
+import 'worker_batch_runner.dart';
+
+typedef WebSliceStreamUploader = Future<ObjectMetadata> Function({
+  required S3NomiSession session,
+  required Future<int> Function() getLength,
+  required Stream<List<int>> Function([int? start, int? end]) openRead,
+  required String key,
+  required bool isSync,
+  required String bucket,
+  required bool Function() shouldAbort,
+});
+
+class PreparedFolderUploadPlan {
+  final List<String> fileKeys;
+  final List<String> emptyFolderKeys;
+  final Map<String, int> folderCountMap;
+  const PreparedFolderUploadPlan({
+    required this.fileKeys,
+    required this.emptyFolderKeys,
+    required this.folderCountMap,
+  });
+}
+
+class FolderUploadExecutionContext {
+  final ExplorerTransferHost host;
+  final ExplorerTransferController controller;
+  final String bucket, cleanPrefix, rootFolderKey;
+  final int bucketGen, maxUploadWorkers;
+  final bool fastMode;
+  final Map<String, UploadingFolderItem> folderItemMap;
+  final AppLocalizations Function() currentL10n;
+
+  const FolderUploadExecutionContext({
+    required this.host,
+    required this.controller,
+    required this.bucket,
+    required this.bucketGen,
+    required this.cleanPrefix,
+    required this.rootFolderKey,
+    required this.fastMode,
+    required this.maxUploadWorkers,
+    required this.folderItemMap,
+    required this.currentL10n,
+  });
+
+  S3NomiSession get session => host.session;
+  bool get isMounted => host.isMounted();
+  bool get isSameBucket => host.isSameBucketSession(bucket, bucketGen);
+}
+
+class FolderUploadBatchOutcome {
+  final int uploadedCount, spooledCount, errorCount;
+  final Object? lastError;
+  final bool cancelled;
+  const FolderUploadBatchOutcome({
+    required this.uploadedCount,
+    required this.spooledCount,
+    required this.errorCount,
+    required this.lastError,
+    this.cancelled = false,
+  });
+}
+
+/// Pluggable folder-upload source adapter (`PosixIsolateUploadSource`,
+/// `AndroidSafTreeUploadSource`, `WebSliceTreeUploadSource`).
+abstract interface class UploadFolderSource {
+  String get baseDirName;
+  bool get usesScanningIndicator;
+  Duration get rootCompletionDwell;
+  bool checkPreconditions();
+  Future<PreparedFolderUploadPlan?> scan({
+    required String cleanPrefix,
+    required String rootFolderKey,
+    required bool Function() isActiveBucketSession,
+  });
+  Future<FolderUploadBatchOutcome> uploadFiles(
+    FolderUploadExecutionContext ctx,
+  );
+}
+
+Future<FolderUploadBatchOutcome> _runConcurrentStreamUploadWorkers<TEntry>({
+  required List<TEntry> entries,
+  required List<String> emptyFolderKeys,
+  required FolderUploadExecutionContext ctx,
+  required String Function(TEntry) relPathOf,
+  required int Function(TEntry) sizeBytesOf,
+  required Future<ObjectMetadata> Function(
+    TEntry entry,
+    String fileKey,
+    bool Function() shouldAbort,
+  )
+  uploadEntry,
+}) async {
+  if (!ctx.session.hasCachedVaultKey() && !isFlutterTestEnvironment()) {
+    await ctx.session.warmVaultKey();
+  }
+  if (!ctx.isMounted || !ctx.isSameBucket) {
+    return const FolderUploadBatchOutcome(
+      uploadedCount: 0,
+      spooledCount: 0,
+      errorCount: 0,
+      lastError: null,
+      cancelled: true,
+    );
+  }
+
+  int uploadedCount = 0, spooledCount = 0, errorCount = 0, lastUiUpdateMs = 0;
+  Object? lastError;
+  bool isCancelled = false;
+
+  void cancelUpload() {
+    if (isCancelled) return;
+    isCancelled = true;
+    TransferWorkerPoolLimiter.notifyWaiters();
+    if (!ctx.session.isDisposed) ctx.session.cancelActiveTransfers();
+  }
+
+  ctx.controller.registerCancel(cancelUpload);
+  try {
+    final desired = entries.length.clamp(1, ctx.maxUploadWorkers);
+    final slots = await TransferWorkerPoolLimiter.acquireWorkerSlots(
+      desired,
+      shouldAbort: () => isCancelled || !ctx.isSameBucket,
+    );
+    if (slots > 0) {
+      final workers = slots.clamp(1, desired);
+      if (slots > workers) {
+        TransferWorkerPoolLimiter.releaseWorkerSlots(slots - workers);
+      }
+      int nextIdx = 0;
+
+      Future<void> runStreamWorker() async {
+        try {
+          while (!isCancelled && ctx.isSameBucket) {
+            final i = nextIdx++;
+            if (i >= entries.length) break;
+            final entry = entries[i];
+            final cleanRel = relPathOf(entry).replaceAll('\\', '/');
+            final fileKey = '${ctx.rootFolderKey}$cleanRel';
+            final fileName = cleanRel.substring(cleanRel.lastIndexOf('/') + 1);
+            final sizeBytes = sizeBytesOf(entry);
+            final sizeStr = sizeBytes > 0
+                ? ' (${formatBytes(bytes: BigInt.from(sizeBytes))})'
+                : '';
+
+            ctx.controller.updateUploadAncestorStarting(
+              fileKey: fileKey,
+              walkStartIndex: ctx.cleanPrefix.length,
+              folderItemMap: ctx.folderItemMap,
+              fileNameWithSize: '$fileName$sizeStr',
+              l10n: ctx.currentL10n(),
+            );
+
+            bool forceNotify = false;
+            try {
+              final meta = await uploadEntry(
+                entry,
+                fileKey,
+                () => isCancelled || !ctx.isMounted || !ctx.isSameBucket,
+              );
+              uploadedCount++;
+              final dm = meta.dataMap.isNotEmpty ? meta.dataMap : 'spooled';
+              if (dm == 'spooled') spooledCount++;
+              forceNotify = ctx.controller.updateUploadAncestorCompleted(
+                fileKey: fileKey,
+                walkStartIndex: ctx.cleanPrefix.length,
+                rootFolderKey: ctx.rootFolderKey,
+                folderItemMap: ctx.folderItemMap,
+                datamap: dm,
+                l10n: ctx.currentL10n(),
+              );
+            } catch (e) {
+              if (isCancelled || S3nomiErrorFormatter.isCancelled(e)) break;
+              lastError = e;
+              errorCount++;
+              forceNotify = true;
+              final errL10n = ctx.currentL10n();
+              ctx.controller.updateUploadAncestorFailed(
+                fileKey: fileKey,
+                walkStartIndex: ctx.cleanPrefix.length,
+                rootFolderKey: ctx.rootFolderKey,
+                folderItemMap: ctx.folderItemMap,
+                formattedStatus: errL10n.uploadingFolderFileError(
+                  fileName,
+                  S3nomiErrorFormatter.format(e, errL10n),
+                ),
+              );
+            }
+
+            final now = DateTime.now().millisecondsSinceEpoch;
+            if (forceNotify ||
+                now - lastUiUpdateMs >= 80 ||
+                i == entries.length - 1) {
+              lastUiUpdateMs = now;
+              if (ctx.isMounted && ctx.isSameBucket) {
+                ctx.controller.mutate(() {});
+                ctx.host.refreshLocalState();
+              }
+            }
+          }
+        } finally {
+          TransferWorkerPoolLimiter.releaseWorkerSlots(1);
+        }
+      }
+
+      await Future.wait(
+        List<Future<void>>.generate(workers, (_) => runStreamWorker()),
+      );
+    }
+
+    if (!isCancelled && ctx.isMounted && ctx.isSameBucket) {
+      for (final emptyKey in emptyFolderKeys) {
+        if (isCancelled || !ctx.isMounted || !ctx.isSameBucket) break;
+        try {
+          await ctx.session.createFolder(
+            folderPath: emptyKey,
+            bucket: ctx.bucket,
+          );
+        } catch (e) {
+          lastError = e;
+          errorCount++;
+        }
+      }
+    }
+    return FolderUploadBatchOutcome(
+      uploadedCount: uploadedCount,
+      spooledCount: spooledCount,
+      errorCount: errorCount,
+      lastError: lastError,
+      cancelled: isCancelled,
+    );
+  } finally {
+    ctx.controller.unregisterCancel(cancelUpload);
+  }
+}
+
+class PosixIsolateUploadSource implements UploadFolderSource {
+  final String dirPath;
+  @override
+  final String baseDirName;
+  final DirectoryUploadPoolRunner? customPoolRunner;
+  final SingleFileTransferService singleFileService;
+  final bool Function(String path) directoryExistsSync;
+
+  List<String> _filePaths = const [],
+      _fileKeys = const [],
+      _emptyDirs = const [];
+
+  PosixIsolateUploadSource({
+    required this.dirPath,
+    required this.baseDirName,
+    required this.singleFileService,
+    this.customPoolRunner,
+    this.directoryExistsSync = localDirectoryExistsSync,
+  });
+
+  @override
+  bool get usesScanningIndicator => true;
+  @override
+  Duration get rootCompletionDwell => const Duration(milliseconds: 150);
+  @override
+  bool checkPreconditions() => directoryExistsSync(dirPath);
+
+  @override
+  Future<PreparedFolderUploadPlan?> scan({
+    required String cleanPrefix,
+    required String rootFolderKey,
+    required bool Function() isActiveBucketSession,
+  }) async {
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    if (!isActiveBucketSession()) return null;
+    final scanArgs = DirectoryScanArgs(
+      dirPath: dirPath,
+      baseDirName: baseDirName,
+      currentPrefix: cleanPrefix,
+    );
+    DirectoryScanResult res;
+    if (isFlutterTestEnvironment() || kIsWeb) {
+      res = scanDirectoryWorker(scanArgs);
+    } else {
+      try {
+        res = await compute(scanDirectoryWorker, scanArgs);
+      } catch (err, st) {
+        debugPrint(
+          'Directory scan isolate error: $err\n$st; running direct scan',
+        );
+        logStderr(
+          'Directory scan isolate error: $err\n$st; running direct scan',
+        );
+        res = scanDirectoryWorker(scanArgs);
+      }
+    }
+    _filePaths = res.filePaths;
+    _fileKeys = res.fileKeys;
+    _emptyDirs = [
+      for (final f in res.discoveredFolders)
+        if (f.startsWith(rootFolderKey) && (res.folderCountMap[f] ?? 0) == 0) f,
+    ];
+    return PreparedFolderUploadPlan(
+      fileKeys: _fileKeys,
+      emptyFolderKeys: _emptyDirs,
+      folderCountMap: res.folderCountMap,
+    );
+  }
+
+  @override
+  Future<FolderUploadBatchOutcome> uploadFiles(
+    FolderUploadExecutionContext ctx,
+  ) async {
+    if (ctx.session.isVaultCanaryEnforcementActive() &&
+        ctx.bucket.trim().isNotEmpty) {
+      await ctx.session.verifyBucketVault(
+        bucket: ctx.bucket,
+        createCanaryIfEmpty: true,
+      );
+      if (!ctx.isMounted || !ctx.isSameBucket) {
+        return const FolderUploadBatchOutcome(
+          uploadedCount: 0,
+          spooledCount: 0,
+          errorCount: 0,
+          lastError: null,
+          cancelled: true,
+        );
+      }
+    }
+
+    int uploadedCount = 0, spooledCount = 0, errorCount = 0;
+    int lastUiMs = 0, lastRustMs = 0;
+    Object? lastError;
+    final uploadedFileKeys = <String>{};
+    Timer? uiTimer, rustTimer;
+
+    void flushUi({bool syncRust = false}) {
+      uiTimer?.cancel();
+      uiTimer = null;
+      lastUiMs = DateTime.now().millisecondsSinceEpoch;
+      if (!ctx.isMounted || !ctx.isSameBucket) return;
+      if (syncRust) {
+        rustTimer?.cancel();
+        rustTimer = null;
+        lastRustMs = lastUiMs;
+        ctx.host.refreshLocalState();
+      } else {
+        ctx.controller.mutate(() {});
+      }
+    }
+
+    void scheduleThrottledUi({bool includeRustSync = false}) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (includeRustSync) {
+        final rustElapsed = now - lastRustMs;
+        if (rustElapsed >= 1000) {
+          flushUi(syncRust: true);
+          return;
+        }
+        rustTimer ??= Timer(
+          Duration(milliseconds: (1000 - rustElapsed).clamp(1, 1000)),
+          () {
+            rustTimer = null;
+            if (ctx.isMounted && ctx.isSameBucket) flushUi(syncRust: true);
+          },
+        );
+      }
+      final uiElapsed = now - lastUiMs;
+      if (uiElapsed >= 100) {
+        flushUi(syncRust: false);
+      } else {
+        uiTimer ??= Timer(
+          Duration(milliseconds: (100 - uiElapsed).clamp(1, 100)),
+          () {
+            uiTimer = null;
+            if (ctx.isMounted && ctx.isSameBucket) flushUi(syncRust: false);
+          },
+        );
+      }
+    }
+
+    ObjectMetadata recordSuccess(Map<dynamic, dynamic> msg) {
+      final fileKey = msg['key'] as String;
+      final rawDm = msg['dataMap'] as String?;
+      final dm = (rawDm != null && rawDm.isNotEmpty) ? rawDm : 'spooled';
+      final meta = ObjectMetadata(
+        key: fileKey,
+        sizeBytes: BigInt.from(msg['sizeBytes'] as int),
+        lastModifiedEpochMs: toPlatformInt64(
+          (msg['lastModifiedEpochMs'] as num).toInt(),
+        ),
+        dataMap: dm,
+        batchOffset: BigInt.from(msg['batchOffset'] as int),
+        fileLength: BigInt.from(msg['fileLength'] as int),
+      );
+      if (uploadedFileKeys.add(fileKey)) {
+        uploadedCount++;
+        if (dm == 'spooled') spooledCount++;
+        ctx.controller.updateUploadAncestorCompleted(
+          fileKey: fileKey,
+          walkStartIndex: ctx.cleanPrefix.length,
+          rootFolderKey: ctx.rootFolderKey,
+          folderItemMap: ctx.folderItemMap,
+          datamap: dm,
+          l10n: ctx.currentL10n(),
+        );
+      }
+      return meta;
+    }
+
+    void onWorkerMsg(
+      Map<dynamic, dynamic> msg, {
+      required bool externalWorker,
+      void Function()? shutdownAll,
+      bool Function()? decrementAndCheckDone,
+    }) {
+      switch (msg['type']) {
+        case 'starting':
+          final fileSize = msg['fileSize'] as int? ?? 0;
+          final sizeStr = fileSize > 0
+              ? ' (${formatBytes(bytes: BigInt.from(fileSize))})'
+              : '';
+          ctx.controller.updateUploadAncestorStarting(
+            fileKey: msg['key'] as String,
+            walkStartIndex: ctx.cleanPrefix.length,
+            folderItemMap: ctx.folderItemMap,
+            fileNameWithSize: '${msg['fileName']}$sizeStr',
+            l10n: ctx.currentL10n(),
+          );
+          if (externalWorker) scheduleThrottledUi();
+        case 'success':
+          final meta = recordSuccess(msg);
+          if (externalWorker) {
+            ctx.session.addObjectsBatch(items: [meta], bucket: ctx.bucket);
+            scheduleThrottledUi(includeRustSync: true);
+          } else {
+            final idx = (msg['index'] as int?) ?? 0;
+            final now = DateTime.now().millisecondsSinceEpoch;
+            if (SingleFileTransferService.isDirectChildKey(
+                  meta.key,
+                  ctx.host.currentPrefix,
+                ) ||
+                now - lastUiMs >= 80 ||
+                idx == _fileKeys.length - 1) {
+              lastUiMs = now;
+              if (ctx.isMounted) {
+                ctx.controller.mutate(() {});
+                ctx.host.refreshLocalState();
+              }
+            }
+          }
+        case 'batch_success':
+          final items = msg['items'];
+          if (items is List) {
+            final batch = [
+              for (final item in items)
+                if (item is Map) recordSuccess(item),
+            ];
+            if (externalWorker && batch.isNotEmpty) {
+              ctx.session.addObjectsBatch(items: batch, bucket: ctx.bucket);
+            }
+          }
+          if (externalWorker) {
+            scheduleThrottledUi(includeRustSync: true);
+          } else if (ctx.isMounted) {
+            ctx.controller.mutate(() {});
+            ctx.host.refreshLocalState();
+          }
+        case 'file_error':
+          final errStr = msg['error'] as String;
+          final errCode = S3nomiErrorFormatter.tryParseCodeName(
+            msg['errorCode'] as String?,
+          );
+          lastError = errCode != null
+              ? S3nomiError(code: errCode, message: errStr)
+              : errStr;
+          errorCount++;
+          final l10n = ctx.currentL10n();
+          ctx.controller.updateUploadAncestorFailed(
+            fileKey: msg['key'] as String,
+            walkStartIndex: ctx.cleanPrefix.length,
+            rootFolderKey: ctx.rootFolderKey,
+            folderItemMap: ctx.folderItemMap,
+            formattedStatus: l10n.uploadingFolderFileError(
+              msg['fileName'] as String,
+              S3nomiErrorFormatter.format(errStr, l10n, errorCode: errCode),
+            ),
+          );
+          if (externalWorker) {
+            scheduleThrottledUi();
+          } else if (ctx.isMounted) {
+            ctx.controller.mutate(() {});
+          }
+        case 'done':
+          if (msg['lastError'] != null) {
+            final s = '${msg['lastError']}';
+            final c = S3nomiErrorFormatter.tryParseCodeName(
+              msg['lastErrorCode'] as String?,
+            );
+            lastError = c != null ? S3nomiError(code: c, message: s) : s;
+          }
+          final createdEmpty = msg['createdEmptyFolders'];
+          if (externalWorker &&
+              createdEmpty is List &&
+              createdEmpty.isNotEmpty) {
+            final existing = ctx.session
+                .listObjects(bucket: ctx.bucket)
+                .map((o) => o.key)
+                .toSet();
+            final emptyBatch = <ObjectMetadata>[
+              for (final e in createdEmpty)
+                if (e is Map && existing.add(e['key'] as String))
+                  ObjectMetadata(
+                    key: e['key'] as String,
+                    sizeBytes: BigInt.from((e['sizeBytes'] as int?) ?? 0),
+                    lastModifiedEpochMs: toPlatformInt64(
+                      ((e['lastModifiedEpochMs'] as num?) ?? 0).toInt(),
+                    ),
+                    dataMap: (e['dataMap'] as String?) ?? 'spooled',
+                    batchOffset: BigInt.from((e['batchOffset'] as int?) ?? 0),
+                    fileLength: BigInt.from((e['fileLength'] as int?) ?? 0),
+                  ),
+            ];
+            if (emptyBatch.isNotEmpty) {
+              ctx.session.addObjectsBatch(
+                items: emptyBatch,
+                bucket: ctx.bucket,
+              );
+            }
+          }
+          if (externalWorker) {
+            flushUi(syncRust: true);
+            if (decrementAndCheckDone != null && decrementAndCheckDone()) {
+              shutdownAll?.call();
+            }
+          }
+        case 'fatal_error':
+          final c = S3nomiErrorFormatter.tryParseCodeName(
+            msg['errorCode'] as String?,
+          );
+          final s = S3nomiErrorFormatter.cleanMessage(msg['error'])
+              .split('\n')
+              .first
+              .trim();
+          lastError = c != null ? S3nomiError(code: c, message: s) : s;
+          errorCount++;
+          if (externalWorker) {
+            flushUi(syncRust: true);
+            if (decrementAndCheckDone != null && decrementAndCheckDone()) {
+              shutdownAll?.call();
+            }
+          }
+      }
+    }
+
+    try {
+      bool isolateRan = false;
+      final poolRunner =
+          customPoolRunner ??
+          (!isFlutterTestEnvironment() ? runDirectoryUploadIsolatePool : null);
+      if (poolRunner != null) {
+        Uint8List? derivedKey;
+        if (ctx.session.hasVaultKey()) {
+          final raw = ctx.session.hasCachedVaultKey()
+              ? ctx.session.deriveVaultKey()
+              : await ctx.session.warmVaultKey();
+          derivedKey = Uint8List.fromList(raw);
+          raw.fillRange(0, raw.length, 0);
+        }
+        try {
+          isolateRan = await poolRunner(
+            config: ctx.session.getConfig(),
+            bucket: ctx.bucket,
+            derivedVaultKey: derivedKey,
+            filePaths: _filePaths,
+            fileKeys: _fileKeys,
+            emptyFolderKeys: _emptyDirs,
+            isFastMode: ctx.fastMode,
+            maxUploadWorkers: ctx.maxUploadWorkers,
+            registerCancel: ctx.controller.registerCancel,
+            unregisterCancel: ctx.controller.unregisterCancel,
+            shouldAbort: () {
+              final abort = !ctx.isSameBucket;
+              if (abort && !ctx.session.isDisposed) {
+                ctx.session.cancelActiveTransfers();
+              }
+              return abort;
+            },
+            onMessage: (msg, shutdownAll, dec) => onWorkerMsg(
+              msg,
+              externalWorker: true,
+              shutdownAll: shutdownAll,
+              decrementAndCheckDone: dec,
+            ),
+          );
+        } finally {
+          derivedKey?.fillRange(0, derivedKey.length, 0);
+        }
+      }
+      if (!isolateRan) {
+        await runUploadWorkerBatchSlice(
+          sendMessage: (msg) => onWorkerMsg(msg, externalWorker: false),
+          borrowedSession: ctx.session,
+          filePaths: _filePaths,
+          fileKeys: _fileKeys,
+          emptyFolderKeys: _emptyDirs,
+          bucket: ctx.bucket,
+          isFastMode: ctx.fastMode,
+          workerId: 0,
+          skipKeys: uploadedFileKeys,
+          immediateFlush: true,
+          yieldBeforeUpload: true,
+          shouldStop: () => !ctx.isMounted || !ctx.isSameBucket,
+          readFileSize: localFileLengthSync,
+          uploadSingleFile: (_, key, path) => singleFileService.uploadFile(
+            key,
+            path,
+            isSync: !ctx.fastMode,
+            bucket: ctx.bucket,
+          ),
+        );
+      }
+    } finally {
+      uiTimer?.cancel();
+      rustTimer?.cancel();
+    }
+    return FolderUploadBatchOutcome(
+      uploadedCount: uploadedCount,
+      spooledCount: spooledCount,
+      errorCount: errorCount,
+      lastError: lastError,
+    );
+  }
+}
+
+PreparedFolderUploadPlan _buildRelativeEntriesUploadPlan<TEntry>({
+  required List<TEntry> entries,
+  required Iterable<String> emptyDirs,
+  required String Function(TEntry) relPathOf,
+  required String cleanPrefix,
+  required String rootFolderKey,
+}) {
+  final normalizedEmpty =
+      emptyDirs
+          .map((rel) => s3NormalizeFolderPrefix(rel.replaceAll('\\', '/')))
+          .where((s) => s.isNotEmpty)
+          .map((s) => '$rootFolderKey$s')
+          .toSet()
+          .toList()
+        ..sort();
+  final keys = [
+    for (final e in entries)
+      '$rootFolderKey${relPathOf(e).replaceAll('\\', '/')}',
+  ];
+  return PreparedFolderUploadPlan(
+    fileKeys: keys,
+    emptyFolderKeys: normalizedEmpty,
+    folderCountMap: buildFolderFileCountMap(keys, cleanPrefix.length),
+  );
+}
+
+class AndroidSafTreeUploadSource implements UploadFolderSource {
+  final String treeUri;
+  @override
+  final String baseDirName;
+  final Future<AndroidSafTreeListing> Function(String treeUri) listTree;
+  List<AndroidSafTreeFileEntry> _files = const [];
+  List<String> _emptyDirs = const [];
+
+  AndroidSafTreeUploadSource({
+    required this.treeUri,
+    required String rawDisplayName,
+    this.listTree = AndroidSafBridge.listTreeDocuments,
+  }) : baseDirName = rawDisplayName.trim().isNotEmpty
+           ? rawDisplayName.trim()
+           : 'folder';
+
+  @override
+  bool get usesScanningIndicator => true;
+  @override
+  Duration get rootCompletionDwell => Duration.zero;
+  @override
+  bool checkPreconditions() => true;
+
+  @override
+  Future<PreparedFolderUploadPlan?> scan({
+    required String cleanPrefix,
+    required String rootFolderKey,
+    required bool Function() isActiveBucketSession,
+  }) async {
+    final listing = await listTree(treeUri);
+    if (!isActiveBucketSession()) return null;
+    _files = listing.files;
+    final plan = _buildRelativeEntriesUploadPlan(
+      entries: _files,
+      emptyDirs: listing.emptyDirs,
+      relPathOf: (e) => e.relPath,
+      cleanPrefix: cleanPrefix,
+      rootFolderKey: rootFolderKey,
+    );
+    _emptyDirs = plan.emptyFolderKeys;
+    return plan;
+  }
+
+  @override
+  Future<FolderUploadBatchOutcome> uploadFiles(
+    FolderUploadExecutionContext ctx,
+  ) => _runConcurrentStreamUploadWorkers<AndroidSafTreeFileEntry>(
+    entries: _files,
+    emptyFolderKeys: _emptyDirs,
+    ctx: ctx,
+    relPathOf: (e) => e.relPath,
+    sizeBytesOf: (e) => e.sizeBytes,
+    uploadEntry: (e, key, shouldAbort) =>
+        AndroidSafBridge.streamUploadSafDocument(
+          session: ctx.session,
+          uri: e.uri,
+          key: key,
+          reportedSizeBytes: e.sizeBytes,
+          isSync: !ctx.fastMode,
+          bucket: ctx.bucket,
+          shouldAbort: shouldAbort,
+        ),
+  );
+}
+
+class WebSliceTreeUploadSource implements UploadFolderSource {
+  final WebPickedDirectoryForUpload picked;
+  @override
+  final String baseDirName;
+  final WebSliceStreamUploader streamUploader;
+  List<String> _emptyDirs = const [];
+
+  WebSliceTreeUploadSource({
+    required this.picked,
+    this.streamUploader = streamUploadSlicesOnWeb,
+  }) : baseDirName = picked.folderName.trim().isNotEmpty
+           ? picked.folderName.trim()
+           : 'folder';
+
+  @override
+  bool get usesScanningIndicator => false;
+  @override
+  Duration get rootCompletionDwell => Duration.zero;
+  @override
+  bool checkPreconditions() => true;
+
+  @override
+  Future<PreparedFolderUploadPlan?> scan({
+    required String cleanPrefix,
+    required String rootFolderKey,
+    required bool Function() isActiveBucketSession,
+  }) async {
+    if (!isActiveBucketSession()) return null;
+    final plan = _buildRelativeEntriesUploadPlan(
+      entries: picked.files,
+      emptyDirs: picked.emptyDirs,
+      relPathOf: (e) => e.relPath,
+      cleanPrefix: cleanPrefix,
+      rootFolderKey: rootFolderKey,
+    );
+    _emptyDirs = plan.emptyFolderKeys;
+    return plan;
+  }
+
+  @override
+  Future<FolderUploadBatchOutcome> uploadFiles(
+    FolderUploadExecutionContext ctx,
+  ) => _runConcurrentStreamUploadWorkers<WebUploadFileSliceSource>(
+    entries: picked.files,
+    emptyFolderKeys: _emptyDirs,
+    ctx: ctx,
+    relPathOf: (e) => e.relPath,
+    sizeBytesOf: (e) => e.sizeBytes,
+    uploadEntry: (e, key, shouldAbort) => streamUploader(
+      session: ctx.session,
+      getLength: e.getLength,
+      openRead: e.openRead,
+      key: key,
+      isSync: !ctx.fastMode,
+      bucket: ctx.bucket,
+      shouldAbort: shouldAbort,
+    ),
+  );
+}
+
+class FolderUploadCoordinator {
+  final ExplorerTransferHost host;
+  final ExplorerTransferController controller;
+  final SingleFileTransferService singleFileService;
+
+  const FolderUploadCoordinator({
+    required this.host,
+    required this.controller,
+    required this.singleFileService,
+  });
+
+  Future<void> createNewSyncFolder(
+    BuildContext context,
+    String fullPath,
+  ) async {
+    final cleanNormalized = s3NormalizeFolderPrefix(fullPath);
+    if (cleanNormalized.isEmpty) return;
+    final session = host.session;
+    final initialBucket = session.currentBucket();
+    final initialBucketGen = host.bucketSwitchGeneration;
+    final exists = session
+        .listObjects(bucket: initialBucket)
+        .any(
+          (o) => o.key == cleanNormalized || o.key.startsWith(cleanNormalized),
+        );
+
+    if (host.subfolders.contains(cleanNormalized) ||
+        exists ||
+        controller.hasOverlappingUpload(cleanNormalized) ||
+        controller.hasOverlappingDownload(cleanNormalized) ||
+        controller.hasOverlappingDelete(cleanNormalized)) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.l10n.folderAlreadyExistsSnackbar)),
+        );
+      }
+      return;
+    }
+
+    final item = UploadingFolderItem(
+      key: cleanNormalized,
+      status: context.l10n.synchronizingWithAutonomiStatus,
+    );
+    controller.mutate(() => controller.uploadingFolders.add(item));
+
+    try {
+      final created = await session.createFolder(
+        folderPath: cleanNormalized,
+        bucket: initialBucket,
+      );
+      if (!context.mounted ||
+          !host.isSameBucketSession(initialBucket, initialBucketGen)) {
+        if (host.isMounted()) {
+          controller.mutate(() => controller.uploadingFolders.remove(item));
+        }
+        return;
+      }
+      if (!created) {
+        controller.mutate(() => controller.uploadingFolders.remove(item));
+        host.refreshLocalState();
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(content: Text(context.l10n.folderAlreadyExistsSnackbar)),
+        );
+        return;
+      }
+
+      final meta = session
+          .listObjects(bucket: initialBucket)
+          .firstWhere(
+            (o) => o.key == cleanNormalized,
+            orElse: () => ObjectMetadata(
+              key: cleanNormalized,
+              sizeBytes: BigInt.zero,
+              lastModifiedEpochMs: toPlatformInt64(
+                DateTime.now().millisecondsSinceEpoch,
+              ),
+              dataMap: 'spooled',
+              batchOffset: BigInt.zero,
+              fileLength: BigInt.zero,
+            ),
+          );
+
+      if (context.mounted &&
+          host.isSameBucketSession(initialBucket, initialBucketGen)) {
+        final l10n = context.l10n;
+        controller.mutate(() {
+          item
+            ..progress = 1.0
+            ..status = meta.dataMap == 'spooled'
+                ? l10n.folderSpooledStatus
+                : l10n.datamapConfirmedStatus(meta.dataMap)
+            ..resultMeta = meta;
+          controller.uploadingFolders.remove(item);
+        });
+        unawaited(host.loadStateFromRust(syncGateway: true));
+        AppAccessibility.announce(
+          context,
+          meta.dataMap == 'spooled'
+              ? l10n.folderSpooledAnnouncement(cleanNormalized)
+              : l10n.folderCreatedWithDatamapAnnouncement(
+                  cleanNormalized,
+                  meta.dataMap,
+                ),
+        );
+      }
+    } catch (e) {
+      controller.uploadingFolders.remove(item);
+      if (context.mounted &&
+          host.isSameBucketSession(initialBucket, initialBucketGen)) {
+        final msg = context.l10n.failedToSyncFolderMessage(
+          S3nomiErrorFormatter.format(e, context.l10n),
+        );
+        controller.mutate(() {});
+        host.refreshLocalState();
+        ScaffoldMessenger.maybeOf(context)
+          ?..clearSnackBars()
+          ..showSnackBar(
+            SnackBar(
+              key: AppKeys.snackbarFolderCreateError,
+              content: Text(msg),
+              backgroundColor: Colors.red,
+            ),
+          );
+        AppAccessibility.announce(context, msg);
+      }
+    } finally {
+      controller.uploadingFolders.remove(item);
+    }
+  }
+
+  Future<({int uploadedCount, int errorCount})> uploadFromSource({
+    required BuildContext context,
+    required UploadFolderSource source,
+    String? bucket,
+    String? prefix,
+    bool syncGatewayOnComplete = true,
+    bool emitCompletionSnackbars = false,
+    bool showPartialWarningWhenSilent = false,
+    int? maxWorkersOverride,
+  }) async {
+    if (!source.checkPreconditions()) return (uploadedCount: 0, errorCount: 0);
+    final session = host.session;
+    if (!session.hasVaultKey()) {
+      throw const S3nomiError(
+        code: S3nomiErrorCode.missingVaultKey,
+        message: kMissingVaultKeyMessage,
+      );
+    }
+
+    final cleanPrefix = s3NormalizeFolderPrefix(
+      (prefix ?? host.currentPrefix).replaceAll(r'\', '/'),
+    );
+    final rootFolderKey = '$cleanPrefix${source.baseDirName}/';
+    final initialBucket = bucket ?? session.currentBucket();
+    final initialBucketGen = host.bucketSwitchGeneration;
+    if (controller.hasAnyOverlappingFolderTransfer(rootFolderKey)) {
+      return (uploadedCount: 0, errorCount: 0);
+    }
+
+    final fallbackL10n = context.l10n;
+    AppLocalizations currentL10n() =>
+        context.mounted ? context.l10n : fallbackL10n;
+
+    controller.mutate(() {
+      if (source.usesScanningIndicator) {
+        controller.scanningFolders.add(rootFolderKey);
+      }
+      controller.activeUploadRootPrefixes.add(rootFolderKey);
+    });
+
+    final newFolderItems = <UploadingFolderItem>[];
+    try {
+      if (source.usesScanningIndicator && context.mounted) {
+        AppAccessibility.announce(
+          context,
+          context.l10n.scanningAndIndexingFolderAnnouncement(
+            source.baseDirName,
+          ),
+        );
+      }
+      PreparedFolderUploadPlan? plan;
+      try {
+        plan = await source.scan(
+          cleanPrefix: cleanPrefix,
+          rootFolderKey: rootFolderKey,
+          isActiveBucketSession: () =>
+              host.isMounted() &&
+              host.isSameBucketSession(initialBucket, initialBucketGen),
+        );
+      } finally {
+        if (source.usesScanningIndicator &&
+            host.bucketSwitchGeneration == initialBucketGen &&
+            !session.isDisposed &&
+            session.currentBucket() == initialBucket) {
+          controller.scanningFolders.remove(rootFolderKey);
+          if (host.isMounted()) controller.mutate(() {});
+        }
+      }
+      if (plan == null ||
+          !host.isMounted() ||
+          !host.isSameBucketSession(initialBucket, initialBucketGen)) {
+        return (uploadedCount: 0, errorCount: 0);
+      }
+
+      if (plan.fileKeys.isEmpty) {
+        final folders = <String>{
+          rootFolderKey,
+          ...plan.emptyFolderKeys,
+        }.toList()..sort();
+        int created = 0, errors = 0;
+        Object? err;
+        for (final fk in folders) {
+          if (!host.isMounted() ||
+              !host.isSameBucketSession(initialBucket, initialBucketGen)) {
+            break;
+          }
+          try {
+            if (await session.createFolder(
+              folderPath: fk,
+              bucket: initialBucket,
+            )) {
+              created++;
+            }
+          } catch (e) {
+            err = e;
+            errors++;
+          }
+        }
+        if (host.isMounted() &&
+            host.isSameBucketSession(initialBucket, initialBucketGen)) {
+          if (syncGatewayOnComplete) {
+            unawaited(host.loadStateFromRust(syncGateway: true));
+          } else {
+            host.refreshLocalState();
+          }
+        }
+        if (created == 0 && err != null) {
+          S3nomiErrorFormatter.throwPreservingStructuredError(err);
+        }
+        if (context.mounted &&
+            host.isSameBucketSession(initialBucket, initialBucketGen)) {
+          if (emitCompletionSnackbars) {
+            controller.showFolderUploadCompletedFeedback(
+              context,
+              baseDirName: source.baseDirName,
+              uploadedCount: created,
+              errorCount: errors,
+              totalCount: folders.length,
+              cleanPrefix: cleanPrefix,
+              lastError: err,
+              showPartialWarning: false,
+            );
+          } else if (showPartialWarningWhenSilent && errors > 0) {
+            controller.showPartialFolderUploadSnackbar(
+              context,
+              uploadedCount: created,
+              totalCount: folders.length,
+              errorCount: errors,
+              lastError: err,
+            );
+          }
+        }
+        return (uploadedCount: created, errorCount: errors);
+      }
+
+      final uploadL10n = currentL10n();
+      final rootItem = UploadingFolderItem(
+        key: rootFolderKey,
+        totalFiles: plan.fileKeys.length,
+        completedFiles: 0,
+        progress: 0.0,
+        status: uploadL10n.uploadingFolderConfirmingProgress(
+          0,
+          plan.fileKeys.length,
+        ),
+      );
+      final folderItemMap = <String, UploadingFolderItem>{
+        rootFolderKey: rootItem,
+      };
+      newFolderItems.add(rootItem);
+      for (final e in plan.folderCountMap.entries) {
+        if (e.key == rootFolderKey ||
+            !e.key.startsWith(rootFolderKey) ||
+            e.value <= 0) {
+          continue;
+        }
+        final sub = UploadingFolderItem(
+          key: e.key,
+          totalFiles: e.value,
+          completedFiles: 0,
+          progress: 0.0,
+          status: uploadL10n.uploadingFolderConfirmingProgress(0, e.value),
+        );
+        folderItemMap[e.key] = sub;
+        newFolderItems.add(sub);
+      }
+      newFolderItems.sort((a, b) => a.key.compareTo(b.key));
+      controller.mutate(
+        () => controller.uploadingFolders.addAll(newFolderItems),
+      );
+
+      try {
+        final fastMode = host.fastMode;
+        final outcome = await source.uploadFiles(
+          FolderUploadExecutionContext(
+            host: host,
+            controller: controller,
+            bucket: initialBucket,
+            bucketGen: initialBucketGen,
+            cleanPrefix: cleanPrefix,
+            rootFolderKey: rootFolderKey,
+            fastMode: fastMode,
+            maxUploadWorkers: maxWorkersOverride ?? host.maxWorkers,
+            folderItemMap: folderItemMap,
+            currentL10n: currentL10n,
+          ),
+        );
+
+        if (outcome.cancelled ||
+            !host.isMounted() ||
+            !host.isSameBucketSession(initialBucket, initialBucketGen)) {
+          return (
+            uploadedCount: outcome.uploadedCount,
+            errorCount: outcome.errorCount,
+          );
+        }
+        if (outcome.uploadedCount == 0 && outcome.lastError != null) {
+          S3nomiErrorFormatter.throwPreservingStructuredError(
+            outcome.lastError!,
+          );
+        }
+
+        if (context.mounted) {
+          final l10n = context.l10n;
+          controller.mutate(() {
+            rootItem
+              ..progress = 1.0
+              ..isErrorStatus = false
+              ..hasCustomStatus = true
+              ..status = (fastMode || outcome.spooledCount > 0)
+                  ? l10n.uploadedFilesToDiskStatus(outcome.uploadedCount)
+                  : l10n.uploadedFilesIntoFolderStatus(
+                      outcome.uploadedCount,
+                      source.baseDirName,
+                    );
+          });
+        }
+        if (source.rootCompletionDwell > Duration.zero) {
+          await Future<void>.delayed(source.rootCompletionDwell);
+        }
+
+        if (context.mounted &&
+            host.isSameBucketSession(initialBucket, initialBucketGen)) {
+          if (emitCompletionSnackbars) {
+            controller.showFolderUploadCompletedFeedback(
+              context,
+              baseDirName: source.baseDirName,
+              uploadedCount: outcome.uploadedCount,
+              errorCount: outcome.errorCount,
+              totalCount: plan.fileKeys.length,
+              cleanPrefix: cleanPrefix,
+              lastError: outcome.lastError,
+            );
+          } else if (showPartialWarningWhenSilent && outcome.errorCount > 0) {
+            controller.showPartialFolderUploadSnackbar(
+              context,
+              uploadedCount: outcome.uploadedCount,
+              totalCount: plan.fileKeys.length,
+              errorCount: outcome.errorCount,
+              lastError: outcome.lastError,
+            );
+          }
+        }
+        return (
+          uploadedCount: outcome.uploadedCount,
+          errorCount: outcome.errorCount,
+        );
+      } finally {
+        if (host.isMounted() && newFolderItems.isNotEmpty) {
+          controller.mutate(
+            () => newFolderItems.forEach(controller.uploadingFolders.remove),
+          );
+        }
+        if (host.isMounted() &&
+            host.isSameBucketSession(initialBucket, initialBucketGen)) {
+          if (syncGatewayOnComplete) {
+            unawaited(host.loadStateFromRust(syncGateway: true));
+          } else {
+            host.refreshLocalState();
+          }
+        }
+      }
+    } finally {
+      if (host.bucketSwitchGeneration == initialBucketGen &&
+          !session.isDisposed &&
+          session.currentBucket() == initialBucket) {
+        controller.scanningFolders.remove(rootFolderKey);
+        controller.activeUploadRootPrefixes.remove(rootFolderKey);
+      }
+    }
+  }
+
+  Future<void> pickAndUploadFolder({
+    required BuildContext context,
+    Future<String?> Function()? onPickDirectory,
+    DirectoryUploadPoolRunner? directoryUploadPoolRunner,
+  }) async {
+    final initialBucket = host.session.currentBucket();
+    final initialBucketGen = host.bucketSwitchGeneration;
+    final initialPrefix = host.currentPrefix;
+    AppleSecurityScopedDirectory? iosScopedDir;
+
+    try {
+      if (AndroidSafBridge.isAndroidPlatform && onPickDirectory == null) {
+        final picked = await AndroidSafBridge.pickDocumentTree(write: false);
+        if (picked == null ||
+            !context.mounted ||
+            !host.isSameBucketSession(initialBucket, initialBucketGen)) {
+          return;
+        }
+        await uploadFromSource(
+          context: context,
+          source: AndroidSafTreeUploadSource(
+            treeUri: picked.treeUri,
+            rawDisplayName: picked.displayName,
+          ),
+          bucket: initialBucket,
+          prefix: initialPrefix,
+          syncGatewayOnComplete: true,
+          emitCompletionSnackbars: true,
+          maxWorkersOverride: 4,
+        );
+        return;
+      }
+
+      if (kIsWeb && onPickDirectory == null) {
+        final picked = await pickDirectoryForUploadOnWeb();
+        if (picked == null ||
+            !context.mounted ||
+            !host.isSameBucketSession(initialBucket, initialBucketGen)) {
+          return;
+        }
+        await uploadFromSource(
+          context: context,
+          source: WebSliceTreeUploadSource(picked: picked),
+          bucket: initialBucket,
+          prefix: initialPrefix,
+          syncGatewayOnComplete: true,
+          emitCompletionSnackbars: true,
+        );
+        return;
+      }
+
+      final String? selectedDir;
+      if (onPickDirectory != null) {
+        selectedDir = await onPickDirectory();
+      } else if (AppleStorageBridge.isIOSPlatform) {
+        iosScopedDir = await AppleStorageBridge.pickSecurityScopedDirectory();
+        selectedDir = iosScopedDir?.path;
+      } else {
+        selectedDir = await FilePicker.getDirectoryPath();
+      }
+      if (selectedDir == null ||
+          !host.isSameBucketSession(initialBucket, initialBucketGen) ||
+          !await localDirectoryExists(selectedDir) ||
+          !host.isSameBucketSession(initialBucket, initialBucketGen) ||
+          !context.mounted) {
+        return;
+      }
+
+      final baseDirName =
+          (iosScopedDir != null && iosScopedDir.displayName.trim().isNotEmpty)
+          ? iosScopedDir.displayName.trim()
+          : localDirectoryLeafName(selectedDir, fallback: 'folder');
+      final res = await uploadFromSource(
+        context: context,
+        source: PosixIsolateUploadSource(
+          dirPath: selectedDir,
+          baseDirName: baseDirName,
+          singleFileService: singleFileService,
+          customPoolRunner: directoryUploadPoolRunner,
+        ),
+        bucket: initialBucket,
+        prefix: initialPrefix,
+        syncGatewayOnComplete: false,
+        showPartialWarningWhenSilent: true,
+      );
+      if (context.mounted &&
+          host.isSameBucketSession(initialBucket, initialBucketGen)) {
+        unawaited(host.loadStateFromRust(syncGateway: true));
+        controller.showFolderUploadCompletedFeedback(
+          context,
+          baseDirName: baseDirName,
+          uploadedCount: res.uploadedCount,
+          errorCount: res.errorCount,
+          totalCount: res.uploadedCount + res.errorCount,
+          cleanPrefix: s3NormalizeFolderPrefix(
+            initialPrefix.replaceAll(r'\', '/'),
+          ),
+          lastError: null,
+          showPartialWarning: false,
+        );
+      }
+    } catch (e, st) {
+      debugPrint('Folder picker upload error: $e\n$st');
+      logStderr('Folder picker upload error: $e\n$st');
+      if (context.mounted &&
+          host.isSameBucketSession(initialBucket, initialBucketGen)) {
+        controller.showFolderPickerUploadError(context, e);
+      }
+    } finally {
+      await iosScopedDir?.release();
+    }
+  }
+}

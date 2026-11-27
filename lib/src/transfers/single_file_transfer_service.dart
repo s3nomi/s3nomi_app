@@ -1,0 +1,682 @@
+import 'dart:async';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../constants/widget_keys.dart';
+import '../l10n/l10n.dart';
+import '../models/folder_transfer_models.dart';
+import '../rust/api/client.dart';
+import '../utils/accessibility.dart';
+import '../utils/android_saf_bridge.dart';
+import '../utils/apple_storage_bridge.dart';
+import '../utils/platform_io.dart';
+import '../utils/s3nomi_error_formatter.dart';
+import '../utils/s3nomi_ffi_validators.dart';
+import 'explorer_transfer_controller.dart';
+
+typedef PickedLocalFileEntry = ({
+  String name,
+  String? path,
+  Future<Uint8List> Function() readBytes,
+});
+
+typedef SingleObjectDownloadSaver = Future<String?> Function({
+  required S3NomiSession session,
+  required String key,
+  required String leafName,
+  required String bucket,
+});
+
+Future<String?> defaultPlatformSingleObjectDownloadSaver({
+  required S3NomiSession session,
+  required String key,
+  required String leafName,
+  required String bucket,
+}) {
+  if (kIsWeb) {
+    return streamDownloadObjectOnWeb(
+      session: session,
+      key: key,
+      targetPathOrName: leafName,
+      bucket: bucket,
+      allowFilePicker: true,
+    );
+  }
+  if (AndroidSafBridge.isAndroidPlatform) {
+    return AndroidSafBridge.streamDownloadObjectOnAndroid(
+      session: session,
+      key: key,
+      suggestedFileName: leafName,
+      bucket: bucket,
+    );
+  }
+  if (AppleStorageBridge.isIOSPlatform) {
+    return AppleStorageBridge.streamDownloadObjectOnIOS(
+      session: session,
+      key: key,
+      suggestedFileName: leafName,
+      bucket: bucket,
+    );
+  }
+  return session.downloadObjectToDownloadsFolder(key: key, bucket: bucket);
+}
+
+/// Unifies single-file upload/picker flows, 4-way platform single-object
+/// downloads, single-object deletion, and batched folder deletion.
+class SingleFileTransferService {
+  final ExplorerTransferHost host;
+  final ExplorerTransferController controller;
+  final SingleObjectDownloadSaver downloadSaver;
+
+  const SingleFileTransferService({
+    required this.host,
+    required this.controller,
+    this.downloadSaver = defaultPlatformSingleObjectDownloadSaver,
+  });
+
+  static bool isDirectChildKey(String fileKey, String prefix) {
+    final cleanPrefix = prefix.isEmpty ? '' : s3NormalizeFolderPrefix(prefix);
+    if (!fileKey.startsWith(cleanPrefix)) return false;
+    final rel = fileKey.substring(cleanPrefix.length);
+    return rel.isNotEmpty && !rel.contains('/');
+  }
+
+  static String extractLeafFileName(String cleanKey) => cleanKey.contains('/')
+      ? cleanKey.substring(cleanKey.lastIndexOf('/') + 1)
+      : cleanKey;
+
+  static void scrubPickedMobileTempFileIfApplicable(String filePath) {
+    final norm = filePath.replaceAll('\\', '/');
+    if ((AndroidSafBridge.isAndroidPlatform &&
+            norm.contains('/file_picker/')) ||
+        (AppleStorageBridge.isIOSPlatform &&
+            norm.contains('/flutter_file_picker/'))) {
+      scrubAndDeleteLocalTempFileSync(filePath);
+    }
+  }
+
+  Future<ObjectMetadata> uploadBytes(
+    String targetKey,
+    Uint8List rawBytes, {
+    bool? isSync,
+    String? bucket,
+  }) {
+    validateObjectKey(key: targetKey);
+    final session = host.session;
+    return isSync != null
+        ? session.uploadObjectMode(
+            key: targetKey,
+            rawBytes: rawBytes,
+            isSync: isSync,
+            bucket: bucket,
+          )
+        : session.uploadObject(
+            key: targetKey,
+            rawBytes: rawBytes,
+            bucket: bucket,
+          );
+  }
+
+  Future<ObjectMetadata> uploadFile(
+    String targetKey,
+    String filePath, {
+    bool? isSync,
+    String? bucket,
+  }) async {
+    validateObjectKey(key: targetKey);
+    if (kIsWeb) {
+      final rawBytes = readLocalFileBytesSync(filePath);
+      try {
+        return await uploadBytes(
+          targetKey,
+          rawBytes,
+          isSync: isSync,
+          bucket: bucket,
+        );
+      } finally {
+        rawBytes.fillRange(0, rawBytes.length, 0);
+      }
+    }
+    final session = host.session;
+    return isSync != null
+        ? session.uploadFileFromPathMode(
+            key: targetKey,
+            filePath: filePath,
+            isSync: isSync,
+            bucket: bucket,
+          )
+        : session.uploadFileFromPath(
+            key: targetKey,
+            filePath: filePath,
+            bucket: bucket,
+          );
+  }
+
+  void _finishPickedFilesFeedback(
+    BuildContext context, {
+    required int count,
+    required String initialPrefix,
+  }) {
+    if (!context.mounted) return;
+    unawaited(host.loadStateFromRust(syncGateway: true));
+    if (count <= 0) return;
+    final l10n = context.l10n;
+    final label = initialPrefix.isEmpty ? l10n.rootCrumbLabel : initialPrefix;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(l10n.uploadedFilesIntoPrefixSnackbar(count, label)),
+          backgroundColor: Colors.green,
+        ),
+      );
+    AppAccessibility.announce(
+      context,
+      l10n.uploadedFilesIntoCurrentDirAnnouncement(count),
+    );
+  }
+
+  void _showFilesPickedError(BuildContext context, Object error) {
+    if (!context.mounted) return;
+    final l10n = context.l10n;
+    controller.showDismissibleErrorSnackbar(
+      context,
+      l10n.filePickerUploadErrorSnackbar(
+        S3nomiErrorFormatter.format(error, l10n),
+      ),
+    );
+  }
+
+  Future<void> pickAndUploadFiles(
+    BuildContext context, {
+    Future<List<PickedLocalFileEntry>> Function()? pickNativeFilesOverride,
+    Future<void> Function(Iterable<String?> paths) wipeAndroidFiles =
+        AndroidSafBridge.wipeAndClearAndroidPickedFiles,
+    Future<void> Function(Iterable<String?> paths) wipeIOSFiles =
+        AppleStorageBridge.wipeAndClearIOSPickedFiles,
+  }) async {
+    final session = host.session;
+    final initialBucket = session.currentBucket();
+    final initialBucketGen = host.bucketSwitchGeneration;
+    final initialPrefix = host.currentPrefix;
+    List<String?> pickedPaths = const <String?>[];
+    bool hadPickedFiles = false;
+
+    try {
+      int count = 0;
+      if (kIsWeb && pickNativeFilesOverride == null) {
+        final webFiles = await pickFilesForUploadOnWeb(allowMultiple: true);
+        if (webFiles == null ||
+            webFiles.isEmpty ||
+            !host.isSameBucketSession(initialBucket, initialBucketGen)) {
+          return;
+        }
+        for (final file in webFiles) {
+          if (!host.isMounted() ||
+              !host.isSameBucketSession(initialBucket, initialBucketGen)) {
+            break;
+          }
+          await streamUploadSlicesOnWeb(
+            session: session,
+            getLength: file.getLength,
+            openRead: file.openRead,
+            key: '$initialPrefix${file.relPath}',
+            isSync: !host.fastMode,
+            bucket: initialBucket,
+            shouldAbort: () =>
+                !host.isMounted() ||
+                !host.isSameBucketSession(initialBucket, initialBucketGen),
+          );
+          if (!host.isMounted() ||
+              !host.isSameBucketSession(initialBucket, initialBucketGen)) {
+            break;
+          }
+          count++;
+          host.refreshLocalState();
+        }
+      } else {
+        final List<PickedLocalFileEntry> files = pickNativeFilesOverride != null
+            ? await pickNativeFilesOverride()
+            : [
+                for (final f in await FilePicker.pickFiles())
+                  (name: f.name, path: f.path, readBytes: f.xFile.readAsBytes),
+              ];
+        if (files.isEmpty) return;
+        hadPickedFiles = true;
+        pickedPaths = files.map((f) => f.path).toList(growable: false);
+        if (!host.isSameBucketSession(initialBucket, initialBucketGen)) return;
+
+        for (final file in files) {
+          if (!host.isMounted() ||
+              !host.isSameBucketSession(initialBucket, initialBucketGen)) {
+            break;
+          }
+          final targetKey = '$initialPrefix${file.name}';
+          final filePath = file.path;
+          try {
+            if (filePath != null && filePath.isNotEmpty) {
+              await uploadFile(
+                targetKey,
+                filePath,
+                isSync: !host.fastMode,
+                bucket: initialBucket,
+              );
+            } else {
+              final bytes = await file.readBytes();
+              try {
+                if (!host.isMounted() ||
+                    !host.isSameBucketSession(
+                      initialBucket,
+                      initialBucketGen,
+                    )) {
+                  break;
+                }
+                await uploadBytes(
+                  targetKey,
+                  bytes,
+                  isSync: !host.fastMode,
+                  bucket: initialBucket,
+                );
+              } finally {
+                bytes.fillRange(0, bytes.length, 0);
+              }
+            }
+          } finally {
+            if (filePath != null && filePath.isNotEmpty) {
+              scrubPickedMobileTempFileIfApplicable(filePath);
+            }
+          }
+          if (!host.isMounted() ||
+              !host.isSameBucketSession(initialBucket, initialBucketGen)) {
+            break;
+          }
+          count++;
+          host.refreshLocalState();
+        }
+      }
+
+      if (context.mounted &&
+          host.isSameBucketSession(initialBucket, initialBucketGen)) {
+        _finishPickedFilesFeedback(
+          context,
+          count: count,
+          initialPrefix: initialPrefix,
+        );
+      }
+    } catch (e, st) {
+      debugPrint('File picker upload error: $e\n$st');
+      logStderr('File picker upload error: $e\n$st');
+      if (context.mounted &&
+          host.isSameBucketSession(initialBucket, initialBucketGen)) {
+        _showFilesPickedError(context, e);
+      }
+    } finally {
+      if (hadPickedFiles) {
+        await wipeAndroidFiles(pickedPaths);
+        await wipeIOSFiles(pickedPaths);
+      }
+    }
+  }
+
+  Future<void> downloadObject(BuildContext context, String key) async {
+    final cleanKey = key.replaceAll(RegExp(r'^/+'), '');
+    if (cleanKey.isEmpty || controller.hasAnyActiveObjectTransfer(cleanKey)) {
+      return;
+    }
+    controller.inFlightObjectDownloadKeys.add(cleanKey);
+    final session = host.session;
+    final initialBucket = session.currentBucket();
+    final initialBucketGen = host.bucketSwitchGeneration;
+    try {
+      final savedPath = await downloadSaver(
+        session: session,
+        key: key,
+        leafName: extractLeafFileName(cleanKey),
+        bucket: initialBucket,
+      );
+      if (savedPath == null) return;
+      if (context.mounted &&
+          host.isSameBucketSession(initialBucket, initialBucketGen)) {
+        final l10n = context.l10n;
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              key: AppKeys.snackbarDownloadSuccess,
+              content: Text(l10n.downloadedObjectSnackbar(key, savedPath)),
+              backgroundColor: Colors.teal,
+              duration: const Duration(seconds: 4),
+            ),
+          );
+        AppAccessibility.announce(
+          context,
+          l10n.downloadedObjectAnnouncement(key, savedPath),
+        );
+      }
+    } catch (e) {
+      if (context.mounted &&
+          host.isSameBucketSession(initialBucket, initialBucketGen)) {
+        final l10n = context.l10n;
+        final cleanErr = S3nomiErrorFormatter.format(e, l10n);
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              key: AppKeys.snackbarDownloadFailed,
+              content: Text(l10n.downloadFailedSnackbar(cleanErr)),
+              backgroundColor: Colors.red,
+            ),
+          );
+        AppAccessibility.announce(
+          context,
+          l10n.downloadFailedForObjectAnnouncement(key, cleanErr),
+        );
+      }
+    } finally {
+      if (host.bucketSwitchGeneration == initialBucketGen &&
+          !session.isDisposed &&
+          session.currentBucket() == initialBucket) {
+        controller.inFlightObjectDownloadKeys.remove(cleanKey);
+      }
+    }
+  }
+
+  Future<void> deleteObject(
+    BuildContext context,
+    String objectKey, {
+    String? bucket,
+  }) async {
+    final cleanKey = objectKey.replaceAll(RegExp(r'^/+'), '');
+    if (cleanKey.trim().isEmpty ||
+        controller.hasAnyActiveObjectTransfer(cleanKey)) {
+      return;
+    }
+    controller.inFlightObjectDeleteKeys.add(cleanKey);
+    final session = host.session;
+    final targetBucket = bucket ?? session.currentBucket();
+    final initialBucketGen = host.bucketSwitchGeneration;
+    try {
+      final deleted = await session.removeObject(
+        key: objectKey,
+        bucket: targetBucket,
+      );
+      if (!context.mounted ||
+          !host.isSameBucketSession(targetBucket, initialBucketGen)) {
+        return;
+      }
+      final l10n = context.l10n;
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      if (deleted) {
+        unawaited(host.loadStateFromRust(syncGateway: true));
+        AppAccessibility.announce(
+          context,
+          l10n.objectRemovedFromBucketAnnouncement(objectKey, targetBucket),
+        );
+        messenger
+          ?..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              key: AppKeys.snackbarFileDeleted,
+              content: Text(l10n.objectRemovedFromBucketSnackbar),
+            ),
+          );
+      } else {
+        host.refreshLocalState();
+        AppAccessibility.announce(
+          context,
+          l10n.failedToRemoveObjectAnnouncement(objectKey),
+        );
+        messenger
+          ?..clearSnackBars()
+          ..showSnackBar(
+            SnackBar(
+              key: AppKeys.snackbarFileDeleteError,
+              content: Text(l10n.failedToRemoveObjectKeySnackbar(objectKey)),
+              backgroundColor: Colors.red,
+            ),
+          );
+      }
+    } catch (e) {
+      if (context.mounted &&
+          host.isSameBucketSession(targetBucket, initialBucketGen)) {
+        final msg = context.l10n.failedToRemoveObjectError(
+          S3nomiErrorFormatter.format(e, context.l10n),
+        );
+        host.refreshLocalState();
+        AppAccessibility.announce(context, msg);
+        ScaffoldMessenger.maybeOf(context)
+          ?..clearSnackBars()
+          ..showSnackBar(
+            SnackBar(
+              key: AppKeys.snackbarFileDeleteError,
+              content: Text(msg),
+              backgroundColor: Colors.red,
+            ),
+          );
+      }
+    } finally {
+      if (host.bucketSwitchGeneration == initialBucketGen &&
+          !session.isDisposed &&
+          session.currentBucket() == targetBucket) {
+        controller.inFlightObjectDeleteKeys.remove(cleanKey);
+      }
+    }
+  }
+
+  Future<void> deleteFolder(BuildContext context, String folderPrefix) async {
+    final normalizedPrefix = s3NormalizeFolderPrefix(folderPrefix);
+    if (normalizedPrefix.isEmpty ||
+        controller.hasAnyOverlappingFolderTransfer(normalizedPrefix)) {
+      return;
+    }
+
+    final session = host.session;
+    final initialBucket = session.currentBucket();
+    final initialBucketGen = host.bucketSwitchGeneration;
+    final keysToDelete = session
+        .listObjects(bucket: initialBucket)
+        .where(
+          (o) =>
+              o.key.startsWith(normalizedPrefix) || o.key == normalizedPrefix,
+        )
+        .map((o) => o.key)
+        .toList();
+
+    var totalCount = keysToDelete.isEmpty ? 1 : keysToDelete.length;
+    final fallbackL10n = context.l10n;
+    AppLocalizations currentL10n() =>
+        context.mounted ? context.l10n : fallbackL10n;
+
+    final deleteItem = DeletingFolderItem(
+      key: normalizedPrefix,
+      totalFiles: totalCount,
+      deletedFiles: 0,
+      progress: 0.0,
+      status: fallbackL10n.itemsDeletedProgress(0, totalCount, 0),
+    );
+    controller.mutate(() => controller.deletingFolders.add(deleteItem));
+
+    bool cancelled = false;
+    void cancelDelete() {
+      if (cancelled) return;
+      cancelled = true;
+      if (!session.isDisposed) session.cancelActiveTransfers();
+    }
+
+    bool canContinue() =>
+        host.isMounted() &&
+        !cancelled &&
+        host.isSameBucketSession(initialBucket, initialBucketGen);
+
+    controller.registerCancel(cancelDelete);
+    try {
+      int totalRemoved = 0;
+      if (host.syncInProgress) {
+        try {
+          await host.syncRemotePrefixIntoSession(
+            normalizedPrefix,
+            initialBucket,
+          );
+        } catch (_) {}
+        if (!canContinue()) return;
+        final known = keysToDelete.toSet();
+        for (final o in session.listObjects(bucket: initialBucket)) {
+          if ((o.key.startsWith(normalizedPrefix) ||
+                  o.key == normalizedPrefix) &&
+              known.add(o.key)) {
+            keysToDelete.add(o.key);
+          }
+        }
+        totalCount = keysToDelete.isEmpty ? 1 : keysToDelete.length;
+        deleteItem
+          ..totalFiles = totalCount
+          ..status = currentL10n().itemsDeletedProgress(0, totalCount, 0);
+        if (host.isMounted()) controller.mutate(() {});
+      }
+
+      if (keysToDelete.isEmpty) {
+        await session.deleteFolderRemote(
+          folderPrefix: normalizedPrefix,
+          bucket: initialBucket,
+        );
+        if (!canContinue()) return;
+        totalRemoved = session
+            .removeLocalFolder(
+              folderPrefix: normalizedPrefix,
+              bucket: initialBucket,
+            )
+            .toInt();
+        deleteItem
+          ..deletedFiles = 1
+          ..progress = 1.0
+          ..status = currentL10n().itemsDeletedProgress(1, 1, 100);
+        if (host.isMounted()) controller.mutate(() {});
+      } else {
+        int lastUiMs = 0;
+        for (int i = 0; i < keysToDelete.length; i += 16) {
+          if (!canContinue()) return;
+          final end = (i + 16 < keysToDelete.length)
+              ? i + 16
+              : keysToDelete.length;
+          final chunk = keysToDelete.sublist(i, end);
+          final shortName = chunk.last.substring(
+            chunk.last.lastIndexOf('/') + 1,
+          );
+          deleteItem.currentFileName = shortName.isNotEmpty
+              ? shortName
+              : chunk.last;
+
+          await session.deleteRemoteObjects(keys: chunk, bucket: initialBucket);
+          if (!canContinue()) return;
+          totalRemoved += session
+              .removeLocalObjects(keys: chunk, bucket: initialBucket)
+              .toInt();
+
+          deleteItem
+            ..deletedFiles = end
+            ..progress = (end / totalCount).clamp(0.0, 1.0);
+          deleteItem.status = currentL10n().itemsDeletedProgress(
+            end,
+            totalCount,
+            (deleteItem.progress * 100).toInt(),
+          );
+          final now = DateTime.now().millisecondsSinceEpoch;
+          if (now - lastUiMs >= 80 || end == keysToDelete.length) {
+            lastUiMs = now;
+            if (host.isMounted()) controller.mutate(() {});
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        if (!canContinue()) return;
+        await session.deleteFolderRemote(
+          folderPrefix: normalizedPrefix,
+          bucket: initialBucket,
+        );
+        if (!canContinue()) return;
+        totalRemoved += session
+            .removeLocalFolder(
+              folderPrefix: normalizedPrefix,
+              bucket: initialBucket,
+            )
+            .toInt();
+      }
+
+      if (host.isMounted() &&
+          host.isSameBucketSession(initialBucket, initialBucketGen)) {
+        deleteItem
+          ..progress = 1.0
+          ..currentFileName = null;
+        controller.mutate(() {});
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+
+      if (context.mounted &&
+          !cancelled &&
+          host.isSameBucketSession(initialBucket, initialBucketGen)) {
+        final l10n = context.l10n;
+        final underDeleted = doesKeyFallUnderPrefix(
+          host.currentPrefix,
+          normalizedPrefix,
+        );
+        controller.mutate(() {
+          controller.deletingFolders.remove(deleteItem);
+          if (underDeleted) {
+            final stripped = normalizedPrefix.substring(
+              0,
+              normalizedPrefix.length - 1,
+            );
+            final slash = stripped.lastIndexOf('/');
+            host.setCurrentPrefixRaw(
+              slash >= 0 ? stripped.substring(0, slash + 1) : '',
+            );
+          }
+        }, forceStructural: underDeleted);
+        unawaited(host.loadStateFromRust(syncGateway: true));
+
+        final count = totalRemoved > 0 ? totalRemoved : totalCount;
+        AppAccessibility.announce(
+          context,
+          l10n.folderAndItemsDeletedAnnouncement(folderPrefix, count),
+        );
+        ScaffoldMessenger.maybeOf(context)
+          ?..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              key: AppKeys.snackbarFolderDeleted,
+              content: Text(l10n.folderDeletedSnackbar(folderPrefix, count)),
+              backgroundColor: Colors.orange,
+            ),
+          );
+      }
+    } catch (e) {
+      if (context.mounted &&
+          !cancelled &&
+          host.isSameBucketSession(initialBucket, initialBucketGen)) {
+        final msg = context.l10n.deleteFolderFailedMessage(
+          S3nomiErrorFormatter.format(e, context.l10n),
+        );
+        controller.mutate(() => controller.deletingFolders.remove(deleteItem));
+        host.refreshLocalState();
+        ScaffoldMessenger.maybeOf(context)
+          ?..clearSnackBars()
+          ..showSnackBar(
+            SnackBar(
+              key: AppKeys.snackbarFolderDeleteError,
+              content: Text(msg),
+              backgroundColor: Colors.red,
+            ),
+          );
+        AppAccessibility.announce(context, msg);
+      }
+    } finally {
+      controller.unregisterCancel(cancelDelete);
+      if (host.isMounted() && controller.deletingFolders.contains(deleteItem)) {
+        controller.mutate(() => controller.deletingFolders.remove(deleteItem));
+      } else {
+        controller.deletingFolders.remove(deleteItem);
+      }
+    }
+  }
+}

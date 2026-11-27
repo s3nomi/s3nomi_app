@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:cupertino_ui/cupertino_ui.dart' as cupertino;
 import 'package:desktop_drop/desktop_drop.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -12,11 +11,12 @@ import '../constants/widget_keys.dart';
 import '../l10n/l10n.dart';
 import '../models/folder_transfer_models.dart';
 import '../rust/api/client.dart';
+import '../transfers/explorer_transfer_controller.dart';
+import '../transfers/folder_download_coordinator.dart';
+import '../transfers/folder_upload_coordinator.dart';
+import '../transfers/single_file_transfer_service.dart';
 import '../utils/accessibility.dart';
-import '../utils/android_saf_bridge.dart';
 import '../utils/app_persistence.dart';
-import '../utils/apple_storage_bridge.dart';
-import '../utils/folder_transfer_workers.dart';
 import '../utils/platform_io.dart';
 import '../utils/s3nomi_error_formatter.dart';
 import '../utils/s3nomi_ffi_validators.dart';
@@ -32,8 +32,6 @@ import 'explorer/transfer_folder_tiles.dart';
 import 'secure_code_view.dart';
 import 'upload_dialog.dart';
 
-part 'explorer/explorer_transfer_orchestrator.dart';
-
 typedef BucketExplorerView = StorageExplorerView;
 
 class ExplorerNavigateUpIntent extends Intent {
@@ -46,22 +44,6 @@ class ExplorerDeleteFocusedIntent extends Intent {
 
 class ExplorerRefreshIntent extends Intent {
   const ExplorerRefreshIntent();
-}
-
-class _ExplorerTransferProgressNotifier extends ChangeNotifier {
-  bool _isDisposed = false;
-
-  void notify() {
-    if (!_isDisposed) {
-      notifyListeners();
-    }
-  }
-
-  @override
-  void dispose() {
-    _isDisposed = true;
-    super.dispose();
-  }
 }
 
 class StorageExplorerView extends StatefulWidget {
@@ -96,56 +78,18 @@ const int _maxUploadWorkers = 4;
 class _StorageExplorerViewState extends State<StorageExplorerView> {
   final ExplorerFocusRegistry _focusRegistry = ExplorerFocusRegistry();
   final ValueNotifier<bool> _isDraggingNotifier = ValueNotifier<bool>(false);
-  final _ExplorerTransferProgressNotifier _transferProgressNotifier =
-      _ExplorerTransferProgressNotifier();
+  final ExplorerTransferController _transfers = ExplorerTransferController();
 
   late final ExplorerCatalogController _catalog;
+  late final SingleFileTransferService _singleFileTransfers;
+  late final FolderUploadCoordinator _folderUploads;
+  late final FolderDownloadCoordinator _folderDownloads;
   late final ExplorerDropHandler _dropHandler;
-
-  // Active transfer collections (orchestrated in `explorer_transfer_orchestrator.dart`;
-  // unified into `ExplorerTransferController` in item 30.16).
-  final List<UploadingFolderItem> _uploadingFolders = [];
-  final List<DownloadingFolderItem> _downloadingFolders = [];
-  final List<DeletingFolderItem> _deletingFolders = [];
-  final Set<String> _scanningFolders = {};
-  final Set<String> _activeUploadRootPrefixes = {};
-  final Set<String> _inFlightDownloadKeys = {};
-  final Set<String> _reservedDownloadTargetDirs = {};
-  final Map<String, String> _downloadedTargetDirOwners = {};
-  final Set<String> _inFlightObjectDownloadKeys = {};
-  final Set<String> _inFlightObjectDeleteKeys = {};
-  final List<VoidCallback> _activeTransferCancels = [];
-
-  // Last-rendered structural transfer snapshot used to isolate 80-100ms
-  // in-place progress ticks onto `_transferProgressNotifier` without calling
-  // `setState()` on static breadcrumbs/header/folder/object slivers.
-  Set<String> _lastRenderedScanningFolders = const <String>{};
-  List<UploadingFolderItem> _lastRenderedUploadingItems =
-      const <UploadingFolderItem>[];
-  List<String> _lastRenderedUploadingKeys = const <String>[];
-  List<DownloadingFolderItem> _lastRenderedDownloadingItems =
-      const <DownloadingFolderItem>[];
-  List<String> _lastRenderedDownloadingKeys = const <String>[];
-  List<DeletingFolderItem> _lastRenderedDeletingItems =
-      const <DeletingFolderItem>[];
-  List<String> _lastRenderedDeletingKeys = const <String>[];
 
   int get debugCachedFocusNodeCount => _focusRegistry.cachedNodeCount;
 
-  // Delegated accessors bridging `_ExplorerTransferOrchestrator` to extracted
-  // `ExplorerCatalogController` and `ExplorerFocusRegistry`.
-  int get _bucketSwitchGeneration => _catalog.bucketSwitchGeneration;
-  String get _currentPrefix => _catalog.currentPrefix;
-  set _currentPrefix(String value) => _catalog.setCurrentPrefixRaw(value);
-  String get _selectedBucket => _catalog.selectedBucket;
-  List<String> get _subfolders => _catalog.subfolders;
-  bool get _fastMode => _catalog.fastMode;
-  bool get _syncInProgress => _catalog.syncInProgress;
   FocusNode get _explorerFocusNode => _focusRegistry.explorerFocusNode;
   FocusNode get _fabUploadFocusNode => _focusRegistry.fabUploadFocusNode;
-  FocusNode? get _lastTriggerFocusNode => _focusRegistry.lastTriggerFocusNode;
-  set _lastTriggerFocusNode(FocusNode? node) =>
-      _focusRegistry.lastTriggerFocusNode = node;
 
   AppDesignSystem get _activeDesignSystem =>
       AdaptiveShellStyle.resolveDesignSystem(context, session: widget.session);
@@ -159,111 +103,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   bool _isSameBucketSession(String bucket, int generation) =>
       mounted && _catalog.isSameBucketGeneration(bucket, generation);
 
-  bool _isDirectChildFile(String fileKey, String prefix) =>
-      ExplorerCatalogController.isDirectChildFile(fileKey, prefix);
-
-  void _handleCatalogChanged() {
+  void _handleControllerChanged() {
     if (mounted) {
       setState(() {});
     }
-  }
-
-  void _abortActiveViewTransfers({required bool clearLocalDirOwnership}) {
-    for (final cancel in List<VoidCallback>.from(_activeTransferCancels)) {
-      cancel();
-    }
-    _activeTransferCancels.clear();
-    for (final item in _uploadingFolders) {
-      item.timer?.cancel();
-    }
-    for (final item in _downloadingFolders) {
-      item.timer?.cancel();
-    }
-    _uploadingFolders.clear();
-    _downloadingFolders.clear();
-    _deletingFolders.clear();
-    _scanningFolders.clear();
-    _activeUploadRootPrefixes.clear();
-    _inFlightDownloadKeys.clear();
-    if (clearLocalDirOwnership) {
-      _reservedDownloadTargetDirs.clear();
-      _downloadedTargetDirOwners.clear();
-    }
-    _inFlightObjectDownloadKeys.clear();
-    _inFlightObjectDeleteKeys.clear();
-    TransferWorkerPoolLimiter.notifyWaiters();
-  }
-
-  static bool _sameKeyedItems<T>(
-    List<T> prevItems,
-    List<String> prevKeys,
-    List<T> currentItems,
-    String Function(T) keyOf,
-  ) {
-    if (prevItems.length != currentItems.length ||
-        prevKeys.length != currentItems.length) {
-      return false;
-    }
-    for (int i = 0; i < currentItems.length; i++) {
-      final item = currentItems[i];
-      if (!identical(prevItems[i], item) || prevKeys[i] != keyOf(item)) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  bool _hasTransferStructureChanged() {
-    if (!setEquals(_lastRenderedScanningFolders, _scanningFolders)) {
-      return true;
-    }
-    if (!_sameKeyedItems(
-      _lastRenderedUploadingItems,
-      _lastRenderedUploadingKeys,
-      _uploadingFolders,
-      (u) => u.key,
-    )) {
-      return true;
-    }
-    if (!_sameKeyedItems(
-      _lastRenderedDownloadingItems,
-      _lastRenderedDownloadingKeys,
-      _downloadingFolders,
-      (d) => d.key,
-    )) {
-      return true;
-    }
-    if (!_sameKeyedItems(
-      _lastRenderedDeletingItems,
-      _lastRenderedDeletingKeys,
-      _deletingFolders,
-      (d) => d.key,
-    )) {
-      return true;
-    }
-    return false;
-  }
-
-  void _recordRenderedTransferStructure() {
-    _lastRenderedScanningFolders = Set<String>.unmodifiable(_scanningFolders);
-    _lastRenderedUploadingItems = List<UploadingFolderItem>.unmodifiable(
-      _uploadingFolders,
-    );
-    _lastRenderedUploadingKeys = List<String>.unmodifiable(
-      _uploadingFolders.map((u) => u.key),
-    );
-    _lastRenderedDownloadingItems = List<DownloadingFolderItem>.unmodifiable(
-      _downloadingFolders,
-    );
-    _lastRenderedDownloadingKeys = List<String>.unmodifiable(
-      _downloadingFolders.map((d) => d.key),
-    );
-    _lastRenderedDeletingItems = List<DeletingFolderItem>.unmodifiable(
-      _deletingFolders,
-    );
-    _lastRenderedDeletingKeys = List<String>.unmodifiable(
-      _deletingFolders.map((d) => d.key),
-    );
   }
 
   @override
@@ -288,20 +131,94 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         }
       },
     );
-    _catalog.addListener(_handleCatalogChanged);
+    _catalog.addListener(_handleControllerChanged);
+    _transfers.addListener(_handleControllerChanged);
     _catalog.startDatamapPolling(
       isViewActive: () => mounted && widget.isActive,
       onDatamapsConfirmed: _handleDatamapsConfirmed,
+    );
+
+    final transferHost = ExplorerTransferHost(
+      getSession: () => widget.session,
+      getBucketSwitchGeneration: () => _catalog.bucketSwitchGeneration,
+      getCurrentPrefix: () => _catalog.currentPrefix,
+      setCurrentPrefixRaw: _catalog.setCurrentPrefixRaw,
+      getSubfolders: () => _catalog.subfolders,
+      getFastMode: () => _catalog.fastMode,
+      getSyncInProgress: () => _catalog.syncInProgress,
+      getMaxWorkers: () => _effectiveMaxUploadWorkers,
+      isMounted: () => mounted,
+      isSameBucketSession: _isSameBucketSession,
+      refreshLocalState: _refreshLocalStateFromRust,
+      loadStateFromRust: ({bool syncGateway = true}) =>
+          _loadStateFromRust(syncGateway: syncGateway),
+      syncRemotePrefixIntoSession: _syncRemotePrefixIntoSession,
+    );
+
+    _singleFileTransfers = SingleFileTransferService(
+      host: transferHost,
+      controller: _transfers,
+    );
+    _folderUploads = FolderUploadCoordinator(
+      host: transferHost,
+      controller: _transfers,
+      singleFileService: _singleFileTransfers,
+    );
+    _folderDownloads = FolderDownloadCoordinator(
+      host: transferHost,
+      controller: _transfers,
     );
 
     _dropHandler = ExplorerDropHandler(
       getSession: () => widget.session,
       isMounted: () => mounted,
       isSameBucketSession: _isSameBucketSession,
-      uploadDirectoryRecursive: _uploadDirectoryRecursive,
-      uploadWebSliceEntriesRecursive: _uploadWebSliceEntriesRecursive,
-      uploadFile: _uploadFile,
-      uploadBytes: _uploadBytes,
+      uploadDirectoryRecursive:
+          (
+            dirPath,
+            baseDirName, {
+            required bucket,
+            required prefix,
+            required syncGatewayOnComplete,
+          }) {
+            if (!mounted) {
+              return Future.value((uploadedCount: 0, errorCount: 0));
+            }
+            return _folderUploads.uploadFromSource(
+              context: context,
+              source: PosixIsolateUploadSource(
+                dirPath: dirPath,
+                baseDirName: baseDirName,
+                singleFileService: _singleFileTransfers,
+                customPoolRunner: widget.directoryUploadPoolRunner,
+              ),
+              bucket: bucket,
+              prefix: prefix,
+              syncGatewayOnComplete: syncGatewayOnComplete,
+              showPartialWarningWhenSilent: true,
+            );
+          },
+      uploadWebSliceEntriesRecursive:
+          ({
+            required picked,
+            required bucket,
+            required prefix,
+            required emitCompletionSnackbars,
+          }) {
+            if (!mounted) {
+              return Future.value((uploadedCount: 0, errorCount: 0));
+            }
+            return _folderUploads.uploadFromSource(
+              context: context,
+              source: WebSliceTreeUploadSource(picked: picked),
+              bucket: bucket,
+              prefix: prefix,
+              syncGatewayOnComplete: emitCompletionSnackbars,
+              emitCompletionSnackbars: emitCompletionSnackbars,
+            );
+          },
+      uploadFile: _singleFileTransfers.uploadFile,
+      uploadBytes: _singleFileTransfers.uploadBytes,
       refreshLocalState: _refreshLocalStateFromRust,
       syncGatewayAfterDrop: () => _loadStateFromRust(syncGateway: true),
     );
@@ -344,7 +261,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         explicitSelectedBucket: widget.selectedBucket,
         nextBucket: nextBucket,
         onAbortViewTransfers: () =>
-            _abortActiveViewTransfers(clearLocalDirOwnership: false),
+            _transfers.abortActiveTransfers(clearLocalDirOwnership: false),
       );
       unawaited(_loadStateFromRust(syncGateway: widget.isActive));
     } else {
@@ -375,10 +292,10 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
 
   @override
   void dispose() {
-    _catalog.removeListener(_handleCatalogChanged);
-    _abortActiveViewTransfers(clearLocalDirOwnership: true);
+    _catalog.removeListener(_handleControllerChanged);
+    _transfers.removeListener(_handleControllerChanged);
+    _transfers.dispose();
     _catalog.dispose();
-    _transferProgressNotifier.dispose();
     _isDraggingNotifier.dispose();
     _focusRegistry.dispose();
     super.dispose();
@@ -400,66 +317,6 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       context,
       l10n.updatedDatamapsAnnouncement(updated),
     );
-  }
-
-  bool _hasOverlappingUpload(String folderPrefix) {
-    return _scanningFolders.any(
-          (p) => doTransferPrefixesOverlap(p, folderPrefix),
-        ) ||
-        _activeUploadRootPrefixes.any(
-          (p) => doTransferPrefixesOverlap(p, folderPrefix),
-        ) ||
-        _uploadingFolders.any(
-          (u) => doTransferPrefixesOverlap(u.key, folderPrefix),
-        );
-  }
-
-  bool _hasOverlappingDownload(String folderPrefix) {
-    return _inFlightDownloadKeys.any(
-          (p) => doTransferPrefixesOverlap(p, folderPrefix),
-        ) ||
-        _downloadingFolders.any(
-          (d) => doTransferPrefixesOverlap(d.key, folderPrefix),
-        );
-  }
-
-  bool _hasOverlappingDelete(String folderPrefix) {
-    return _deletingFolders.any(
-      (d) => doTransferPrefixesOverlap(d.key, folderPrefix),
-    );
-  }
-
-  bool _hasActiveChildObjectTransfer(String folderPrefix) {
-    return _inFlightObjectDownloadKeys.any(
-          (k) => doesKeyFallUnderPrefix(k, folderPrefix),
-        ) ||
-        _inFlightObjectDeleteKeys.any(
-          (k) => doesKeyFallUnderPrefix(k, folderPrefix),
-        );
-  }
-
-  bool _hasAnyOverlappingFolderTransfer(String folderPrefix) {
-    return _hasOverlappingUpload(folderPrefix) ||
-        _hasOverlappingDownload(folderPrefix) ||
-        _hasOverlappingDelete(folderPrefix) ||
-        _hasActiveChildObjectTransfer(folderPrefix);
-  }
-
-  bool _hasAnyActiveObjectTransfer(String key) {
-    final cleanKey = key.replaceAll(RegExp(r'^/+'), '');
-    if (cleanKey.isEmpty) return false;
-    return _inFlightObjectDownloadKeys.contains(cleanKey) ||
-        _inFlightObjectDeleteKeys.contains(cleanKey) ||
-        _scanningFolders.any((p) => doesKeyFallUnderPrefix(cleanKey, p)) ||
-        _activeUploadRootPrefixes.any(
-          (p) => doesKeyFallUnderPrefix(cleanKey, p),
-        ) ||
-        _uploadingFolders.any((u) => doesKeyFallUnderPrefix(cleanKey, u.key)) ||
-        _inFlightDownloadKeys.any((k) => doesKeyFallUnderPrefix(cleanKey, k)) ||
-        _downloadingFolders.any(
-          (d) => doesKeyFallUnderPrefix(cleanKey, d.key),
-        ) ||
-        _deletingFolders.any((d) => doesKeyFallUnderPrefix(cleanKey, d.key));
   }
 
   void _refreshLocalStateFromRust() {
@@ -515,7 +372,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }
 
   void _navigateIntoFolder(String folder) {
-    if (_hasOverlappingDelete(folder)) return;
+    if (_transfers.hasOverlappingDelete(folder)) return;
     _focusRegistry.clearFocusedRowSelection();
     _catalog.navigateToPrefix(folder);
     if (mounted) {
@@ -618,8 +475,136 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
         isFluent: _isFluent,
         currentPrefix: _catalog.currentPrefix,
         returnFocusNode: _focusRegistry.newFolderFocusNode,
-        onFolderConfirmed: (fullPath) =>
-            unawaited(_startSyncFolderUpload(fullPath)),
+        onFolderConfirmed: (fullPath) {
+          if (mounted) {
+            unawaited(_folderUploads.createNewSyncFolder(context, fullPath));
+          }
+        },
+      ),
+    );
+  }
+
+  void _showUploadDialog() {
+    _focusRegistry.lastTriggerFocusNode = _fabUploadFocusNode;
+    final dialogBucket = _catalog.selectedBucket;
+    unawaited(
+      showDialog(
+        context: context,
+        builder: (ctx) => UploadDialog(
+          session: widget.session,
+          bucket: dialogBucket,
+          prefix: _catalog.currentPrefix,
+          returnFocusNode: _fabUploadFocusNode,
+          onUploaded: (newItem) {
+            try {
+              unawaited(_loadStateFromRust());
+              if (mounted) {
+                AppAccessibility.announce(
+                  context,
+                  context.l10n.objectUploadedToBucketAnnouncement(
+                    newItem.key,
+                    dialogBucket,
+                  ),
+                );
+              }
+            } catch (e) {
+              if (mounted) {
+                final l10n = context.l10n;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      l10n.errorAddingObjectSnackbar(
+                        S3nomiErrorFormatter.format(e, l10n),
+                      ),
+                    ),
+                    backgroundColor: Colors.red,
+                  ),
+                );
+              }
+            }
+          },
+        ),
+      ).whenComplete(() {
+        if (mounted) {
+          AppAccessibility.restoreFocus(
+            _fabUploadFocusNode,
+            _explorerFocusNode,
+          );
+        }
+      }),
+    );
+  }
+
+  void _openUploadPickerMenu() {
+    final l10n = context.l10n;
+    _focusRegistry.lastTriggerFocusNode = _fabUploadFocusNode;
+    final currentPrefix = _catalog.currentPrefix;
+    final selectedBucket = _catalog.selectedBucket;
+    final title = l10n.uploadPickerTitle(
+      currentPrefix.isEmpty ? selectedBucket : '$selectedBucket/$currentPrefix',
+    );
+    unawaited(
+      showAdaptiveActionMenu(
+        context: context,
+        isCupertino: _isCupertino,
+        isFluent: _isFluent,
+        menuKey: AppKeys.sheetUploadPicker,
+        title: title,
+        message: l10n.uploadPickerMessage,
+        cancelLabel: l10n.cancelButton,
+        returnFocusNode: _fabUploadFocusNode,
+        fallbackFocusNode: _explorerFocusNode,
+        canRestoreFocus: () => mounted,
+        items: [
+          AdaptiveActionMenuItem(
+            key: AppKeys.btnPickFiles,
+            title: l10n.uploadFilesOptionTitle,
+            subtitle: l10n.uploadFilesOptionSubtitle,
+            materialIcon: Icons.upload_file,
+            cupertinoIcon: cupertino.CupertinoIcons.doc,
+            fluentIcon: fluent.FluentIcons.page,
+            iconColor: Colors.blueAccent,
+            cupertinoIconColor: cupertino.CupertinoColors.activeBlue,
+            onSelected: () {
+              if (mounted) {
+                unawaited(_singleFileTransfers.pickAndUploadFiles(context));
+              }
+            },
+          ),
+          AdaptiveActionMenuItem(
+            key: AppKeys.btnPickFolder,
+            title: l10n.uploadFolderOptionTitle,
+            subtitle: l10n.uploadFolderOptionSubtitle,
+            materialIcon: Icons.drive_folder_upload,
+            cupertinoIcon: cupertino.CupertinoIcons.folder,
+            fluentIcon: fluent.FluentIcons.folder,
+            iconColor: Colors.amber,
+            cupertinoIconColor: cupertino.CupertinoColors.systemYellow,
+            onSelected: () {
+              if (mounted) {
+                unawaited(
+                  _folderUploads.pickAndUploadFolder(
+                    context: context,
+                    onPickDirectory: widget.onPickDirectory,
+                    directoryUploadPoolRunner: widget.directoryUploadPoolRunner,
+                  ),
+                );
+              }
+            },
+          ),
+          AdaptiveActionMenuItem(
+            key: AppKeys.btnOpenCustomPayload,
+            title: l10n.payloadStudioOptionTitle,
+            subtitle: l10n.payloadStudioOptionSubtitle,
+            materialIcon: Icons.security,
+            cupertinoIcon: cupertino.CupertinoIcons.shield,
+            fluentIcon: fluent.FluentIcons.security_group,
+            iconColor: Colors.teal,
+            cupertinoIconColor: cupertino.CupertinoColors.systemTeal,
+            opensSubModal: true,
+            onSelected: _showUploadDialog,
+          ),
+        ],
       ),
     );
   }
@@ -691,6 +676,26 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     }
   }
 
+  Future<void> _downloadFolder(String folder) {
+    return _folderDownloads.downloadFolder(
+      context: context,
+      folderPrefix: folder,
+      onPickDirectory: widget.onPickDirectory,
+      confirmOverwrite: ({required conflictCount, required targetBaseDirPath}) {
+        if (!mounted) return Future.value(false);
+        return confirmOverwriteFilesDialog(
+          context: context,
+          isCupertino: _isCupertino,
+          isFluent: _isFluent,
+          conflictCount: conflictCount,
+          targetBaseDirPath: targetBaseDirPath,
+          returnFocusNode:
+              _focusRegistry.lastTriggerFocusNode ?? _explorerFocusNode,
+        );
+      },
+    );
+  }
+
   Future<void> _handleFolderContextMenu(
     BuildContext menuContext,
     Offset globalPosition,
@@ -742,7 +747,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     }
     switch (selected) {
       case ExplorerFileMenuAction.download:
-        await _downloadObject(item.key);
+        await _singleFileTransfers.downloadObject(context, item.key);
         if (mounted) {
           AppAccessibility.restoreFocus(returnFocusNode, _explorerFocusNode);
         }
@@ -773,21 +778,27 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
   }) async {
     final normalizedPrefix = s3NormalizeFolderPrefix(folder);
     if (normalizedPrefix.isEmpty) return;
-    if (_hasAnyOverlappingFolderTransfer(normalizedPrefix)) {
+    if (_transfers.hasAnyOverlappingFolderTransfer(normalizedPrefix)) {
       if (mounted) {
         AppAccessibility.restoreFocus(returnFocusNode, _explorerFocusNode);
       }
       return;
     }
     final initialBucket = widget.session.currentBucket();
-    final confirmed = await _confirmDeleteFolderDialog(
-      folder,
-      returnFocusNode: returnFocusNode,
+    final confirmed = await confirmDeleteFolderDialog(
+      context: context,
+      isCupertino: _isCupertino,
+      isFluent: _isFluent,
+      folder: folder,
+      returnFocusNode:
+          returnFocusNode ??
+          _focusRegistry.lastTriggerFocusNode ??
+          _explorerFocusNode,
     );
     if (!mounted || widget.session.currentBucket() != initialBucket) return;
     if (confirmed) {
       _focusRegistry.clearFocusedFolderIfEquals(folder);
-      await _deleteFolder(folder);
+      await _singleFileTransfers.deleteFolder(context, folder);
       if (mounted) {
         AppAccessibility.restoreFocus(_explorerFocusNode);
       }
@@ -800,21 +811,31 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     ObjectMetadata item, {
     FocusNode? returnFocusNode,
   }) async {
-    if (_hasAnyActiveObjectTransfer(item.key)) {
+    if (_transfers.hasAnyActiveObjectTransfer(item.key)) {
       if (mounted) {
         AppAccessibility.restoreFocus(returnFocusNode, _explorerFocusNode);
       }
       return;
     }
     final initialBucket = widget.session.currentBucket();
-    final confirmed = await _confirmDeleteFileDialog(
-      item.key,
-      returnFocusNode: returnFocusNode,
+    final confirmed = await confirmDeleteFileDialog(
+      context: context,
+      isCupertino: _isCupertino,
+      isFluent: _isFluent,
+      fileKey: item.key,
+      returnFocusNode:
+          returnFocusNode ??
+          _focusRegistry.lastTriggerFocusNode ??
+          _explorerFocusNode,
     );
     if (!mounted || widget.session.currentBucket() != initialBucket) return;
     if (confirmed) {
       _focusRegistry.clearFocusedObjectIfEquals(item.key);
-      await _deleteObject(item.key, bucket: initialBucket);
+      await _singleFileTransfers.deleteObject(
+        context,
+        item.key,
+        bucket: initialBucket,
+      );
       if (mounted) {
         AppAccessibility.restoreFocus(_explorerFocusNode);
       }
@@ -823,20 +844,9 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     }
   }
 
-  void _updateExplorerState(VoidCallback fn) {
-    final prevPrefix = _catalog.currentPrefix;
-    fn();
-    if (!mounted) return;
-    _transferProgressNotifier.notify();
-    if (_catalog.currentPrefix != prevPrefix ||
-        _hasTransferStructureChanged()) {
-      setState(() {});
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
-    _recordRenderedTransferStructure();
+    _transfers.recordRenderedStructure();
 
     final screenWidth = MediaQuery.of(context).size.width;
     final screenMode = widget.session.isDisposed
@@ -854,6 +864,11 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
     final files = _catalog.files;
     final gatewaySyncError = _catalog.gatewaySyncError;
 
+    final scanningFolders = _transfers.scanningFolders;
+    final uploadingFolders = _transfers.uploadingFolders;
+    final downloadingFolders = _transfers.downloadingFolders;
+    final deletingFolders = _transfers.deletingFolders;
+
     Widget buildScrollableExplorerContents(
       BuildContext context,
       BoxConstraints outerConstraints,
@@ -870,12 +885,12 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       final horizontalPadding = 24.0 + extraHorizontal / 2.0;
 
       final l10n = context.l10n;
-      final uploadingKeySet = _uploadingFolders.map((u) => u.key).toSet();
-      final downloadingKeySet = _downloadingFolders.map((d) => d.key).toSet();
-      final deletingKeySet = _deletingFolders.map((d) => d.key).toSet();
+      final uploadingKeySet = uploadingFolders.map((u) => u.key).toSet();
+      final downloadingKeySet = downloadingFolders.map((d) => d.key).toSet();
+      final deletingKeySet = deletingFolders.map((d) => d.key).toSet();
       final normalizedCurrentPrefix = s3NormalizeFolderPrefix(currentPrefix);
 
-      final visibleScanningFolders = _scanningFolders
+      final visibleScanningFolders = scanningFolders
           .where(
             (k) => ExplorerCatalogController.isDirectChildFolder(
               k,
@@ -889,7 +904,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           })
           .toList(growable: false);
 
-      final visibleUploadingFolders = _uploadingFolders
+      final visibleUploadingFolders = uploadingFolders
           .where(
             (u) => ExplorerCatalogController.isDirectChildFolder(
               u.key,
@@ -898,7 +913,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           )
           .toList(growable: false);
 
-      final visibleDownloadingFolders = _downloadingFolders
+      final visibleDownloadingFolders = downloadingFolders
           .where(
             (d) =>
                 ExplorerCatalogController.isDirectChildFolder(
@@ -910,7 +925,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
           )
           .toList(growable: false);
 
-      final visibleDeletingFolders = _deletingFolders
+      final visibleDeletingFolders = deletingFolders
           .where(
             (d) =>
                 ExplorerCatalogController.isDirectChildFolder(
@@ -925,14 +940,14 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
       final visibleSubfolders = subfolders
           .where(
             (f) =>
-                !_scanningFolders.contains(f) &&
+                !scanningFolders.contains(f) &&
                 !uploadingKeySet.contains(f) &&
                 !downloadingKeySet.contains(f) &&
                 !deletingKeySet.contains(f),
           )
           .toList(growable: false);
 
-      final directChildDownloadingCount = _downloadingFolders
+      final directChildDownloadingCount = downloadingFolders
           .where(
             (d) => ExplorerCatalogController.isDirectChildFolder(
               d.key,
@@ -940,7 +955,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
             ),
           )
           .length;
-      final directChildDeletingCount = _deletingFolders
+      final directChildDeletingCount = deletingFolders
           .where(
             (d) => ExplorerCatalogController.isDirectChildFolder(
               d.key,
@@ -1033,7 +1048,7 @@ class _StorageExplorerViewState extends State<StorageExplorerView> {
               ),
               sliver: SliverToBoxAdapter(
                 child: ListenableBuilder(
-                  listenable: _transferProgressNotifier,
+                  listenable: _transfers.progressListenable,
                   builder: (context, _) {
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,

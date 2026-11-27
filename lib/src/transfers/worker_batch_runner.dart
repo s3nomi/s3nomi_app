@@ -1,0 +1,526 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../models/folder_transfer_models.dart';
+import '../rust/api/client.dart';
+import '../rust/frb_generated.dart';
+import '../utils/s3nomi_error_formatter.dart';
+import '../utils/s3nomi_ffi_validators.dart';
+
+String normalizeCleanScanDirPath(String dirPath) {
+  var clean = dirPath.replaceAll(r'\', '/');
+  while (clean.contains('//')) {
+    clean = clean.replaceAll('//', '/');
+  }
+  while (clean.length > 1 && clean.endsWith('/')) {
+    clean = clean.substring(0, clean.length - 1);
+  }
+  return clean;
+}
+
+void addDiscoveredAncestorFolders(
+  Set<String> discoveredFolders,
+  String fileKey,
+  int startIndex,
+) {
+  var slashIdx = fileKey.indexOf('/', startIndex);
+  while (slashIdx != -1) {
+    discoveredFolders.add(fileKey.substring(0, slashIdx + 1));
+    slashIdx = fileKey.indexOf('/', slashIdx + 1);
+  }
+}
+
+Map<String, int> buildFolderFileCountMap(
+  Iterable<String> fileKeys,
+  int startIndex,
+) {
+  final counts = <String, int>{};
+  for (final fileKey in fileKeys) {
+    var slashIdx = fileKey.indexOf('/', startIndex);
+    while (slashIdx != -1) {
+      final prefix = fileKey.substring(0, slashIdx + 1);
+      counts[prefix] = (counts[prefix] ?? 0) + 1;
+      slashIdx = fileKey.indexOf('/', slashIdx + 1);
+    }
+  }
+  return counts;
+}
+
+bool isSafeDownloadRelativePath(String relPath) =>
+    !relPath.replaceAll('\\', '/').split('/').any((s) => s == '.' || s == '..');
+
+DirectoryScanResult buildDirectoryScanResult({
+  required DirectoryScanArgs args,
+  required bool Function(String cleanDirPath) dirExists,
+  required void Function(
+    String cleanDirPath,
+    void Function(String filePath, String cleanRelPath) onFile,
+    void Function(String cleanRelPath) onDir,
+  )
+  enumerate,
+}) {
+  final cleanPrefix = s3NormalizeFolderPrefix(
+    args.currentPrefix.replaceAll(r'\', '/'),
+  );
+  final rootFolderKey = '$cleanPrefix${args.baseDirName}/';
+  final filePaths = <String>[];
+  final fileKeys = <String>[];
+  final discoveredFolders = <String>{rootFolderKey};
+
+  if (args.dirPath.trim().isEmpty) {
+    return DirectoryScanResult(
+      filePaths: filePaths,
+      fileKeys: fileKeys,
+      discoveredFolders: discoveredFolders.toList(),
+      folderCountMap: const <String, int>{},
+    );
+  }
+  final cleanDirPath = normalizeCleanScanDirPath(args.dirPath);
+  if (!dirExists(cleanDirPath)) {
+    return DirectoryScanResult(
+      filePaths: filePaths,
+      fileKeys: fileKeys,
+      discoveredFolders: discoveredFolders.toList(),
+      folderCountMap: const <String, int>{},
+    );
+  }
+
+  enumerate(
+    cleanDirPath,
+    (filePath, cleanRel) {
+      if (cleanRel.isEmpty) return;
+      final fileKey = '$cleanPrefix${args.baseDirName}/$cleanRel';
+      filePaths.add(filePath);
+      fileKeys.add(fileKey);
+      addDiscoveredAncestorFolders(
+        discoveredFolders,
+        fileKey,
+        cleanPrefix.length,
+      );
+    },
+    (cleanRel) {
+      if (cleanRel.isEmpty) return;
+      final suffix = cleanRel.endsWith('/') ? cleanRel : '$cleanRel/';
+      discoveredFolders.add('$cleanPrefix${args.baseDirName}/$suffix');
+    },
+  );
+
+  return DirectoryScanResult(
+    filePaths: filePaths,
+    fileKeys: fileKeys,
+    discoveredFolders: discoveredFolders.toList(),
+    folderCountMap: buildFolderFileCountMap(fileKeys, cleanPrefix.length),
+  );
+}
+
+typedef WorkerSingleFileUploader = Future<ObjectMetadata> Function(
+  S3NomiSession session,
+  String key,
+  String path,
+);
+
+const String kMissingVaultKeyMessage =
+    'Vault passphrase is required for zero-knowledge encryption/decryption';
+
+Future<void> runUploadWorkerBatchSlice({
+  required void Function(Map<String, dynamic> msg) sendMessage,
+  required List<String> filePaths,
+  required List<String> fileKeys,
+  required List<String> emptyFolderKeys,
+  required String bucket,
+  required bool isFastMode,
+  required int workerId,
+  required bool Function() shouldStop,
+  required int Function(String path) readFileSize,
+  required WorkerSingleFileUploader uploadSingleFile,
+  String endpoint = '',
+  String tenant = '',
+  String accessKey = '',
+  String secretKey = '',
+  Uint8List? derivedKey,
+  Future<void> Function()? initRustLib,
+  S3NomiSession? borrowedSession,
+  Set<String>? skipKeys,
+  bool immediateFlush = false,
+  bool yieldBeforeUpload = false,
+  String workerLogLabel = 'Directory upload worker',
+}) async {
+  Timer? flushTimer;
+  Uint8List? workerKeyBytes;
+  S3NomiSession? ownedSession;
+  try {
+    final S3NomiSession activeSession;
+    if (borrowedSession != null) {
+      activeSession = borrowedSession;
+    } else {
+      if (!RustLib.instance.initialized && initRustLib != null) {
+        await initRustLib();
+      }
+      if (derivedKey != null && derivedKey.length == 32) {
+        workerKeyBytes = Uint8List.fromList(derivedKey);
+        derivedKey.fillRange(0, derivedKey.length, 0);
+      }
+      if (workerKeyBytes == null) {
+        throw const S3nomiError(
+          code: S3nomiErrorCode.missingVaultKey,
+          message: kMissingVaultKeyMessage,
+        );
+      }
+      ownedSession = S3NomiSession.withDerivedKey(
+        config: ConnectionConfig(
+          endpoint: endpoint,
+          tenant: tenant,
+          bucket: bucket,
+          accessKey: accessKey,
+          secretKey: secretKey,
+          passphrase: '',
+        ),
+        derivedKey: U8Array32(workerKeyBytes),
+      );
+      workerKeyBytes.fillRange(0, workerKeyBytes.length, 0);
+      if (filePaths.isNotEmpty && !ownedSession.hasVaultKey()) {
+        throw const S3nomiError(
+          code: S3nomiErrorCode.missingVaultKey,
+          message: kMissingVaultKeyMessage,
+        );
+      }
+      ownedSession.selectBucket(name: bucket);
+      ownedSession.setFastMode(enabled: isFastMode);
+      activeSession = ownedSession;
+    }
+
+    int uploadedCount = 0, consecutiveErrors = 0, adaptiveDelayMs = 0;
+    int lastStartingSentMs = 0;
+    int lastFlushMs = DateTime.now().millisecondsSinceEpoch;
+    bool cancelled = false;
+    Object? lastError;
+    final pendingSuccesses = <Map<String, dynamic>>[];
+
+    void flushSuccesses() {
+      flushTimer?.cancel();
+      flushTimer = null;
+      if (pendingSuccesses.isEmpty) return;
+      sendMessage(
+        pendingSuccesses.length == 1
+            ? pendingSuccesses.first
+            : {
+                'type': 'batch_success',
+                'items': List<Map<String, dynamic>>.from(pendingSuccesses),
+              },
+      );
+      pendingSuccesses.clear();
+      lastFlushMs = DateTime.now().millisecondsSinceEpoch;
+    }
+
+    for (int i = 0; i < filePaths.length; i++) {
+      if (shouldStop()) {
+        cancelled = true;
+        break;
+      }
+      final path = filePaths[i], key = fileKeys[i];
+      if (skipKeys != null && skipKeys.contains(key)) continue;
+      if (adaptiveDelayMs > 0) {
+        await Future<void>.delayed(Duration(milliseconds: adaptiveDelayMs));
+      }
+
+      final fileName = key.substring(key.lastIndexOf('/') + 1);
+      final fileSize = readFileSize(path);
+      final startNowMs = DateTime.now().millisecondsSinceEpoch;
+      if (pendingSuccesses.isNotEmpty &&
+          (immediateFlush ||
+              startNowMs - lastFlushMs >= 60 ||
+              fileSize >= 256 * 1024)) {
+        flushSuccesses();
+      }
+      if (immediateFlush || i == 0 || startNowMs - lastStartingSentMs >= 80) {
+        lastStartingSentMs = startNowMs;
+        sendMessage({
+          'type': 'starting',
+          'key': key,
+          'fileName': fileName,
+          'fileSize': fileSize,
+          'index': i,
+        });
+      }
+      if (yieldBeforeUpload) {
+        await Future<void>.delayed(Duration.zero);
+        if (shouldStop()) {
+          cancelled = true;
+          break;
+        }
+      }
+
+      try {
+        final meta = await uploadSingleFile(activeSession, key, path);
+        if (shouldStop()) {
+          cancelled = true;
+          break;
+        }
+        uploadedCount++;
+        consecutiveErrors = 0;
+        if (adaptiveDelayMs > 0) {
+          adaptiveDelayMs = (adaptiveDelayMs * 0.9).toInt();
+        }
+        pendingSuccesses.add({
+          'type': 'success',
+          'key': key,
+          'fileName': fileName,
+          'dataMap': meta.dataMap,
+          'sizeBytes': meta.sizeBytes.toInt(),
+          'batchOffset': meta.batchOffset.toInt(),
+          'fileLength': meta.fileLength.toInt(),
+          'lastModifiedEpochMs': meta.lastModifiedEpochMs.toInt(),
+          'index': i,
+        });
+        final doneNowMs = DateTime.now().millisecondsSinceEpoch;
+        if (immediateFlush ||
+            pendingSuccesses.length >= 32 ||
+            doneNowMs - lastFlushMs >= 60) {
+          flushSuccesses();
+        } else if (pendingSuccesses.isNotEmpty && flushTimer == null) {
+          final rem = (60 - (doneNowMs - lastFlushMs)).clamp(1, 60);
+          flushTimer = Timer(Duration(milliseconds: rem), flushSuccesses);
+        }
+      } catch (e) {
+        flushSuccesses();
+        lastError = e;
+        consecutiveErrors++;
+        if (S3nomiErrorFormatter.isRateLimited(e) && !immediateFlush) {
+          adaptiveDelayMs = (adaptiveDelayMs == 0 ? 50 : adaptiveDelayMs * 2)
+              .clamp(10, 500);
+        }
+        sendMessage({
+          'type': 'file_error',
+          'key': key,
+          'fileName': fileName,
+          'error': S3nomiErrorFormatter.cleanMessage(e),
+          'errorCode': S3nomiErrorFormatter.codeOf(e)?.name,
+        });
+        if (S3nomiErrorFormatter.isCancelled(e)) {
+          cancelled = true;
+          break;
+        }
+        if (consecutiveErrors >= 50) break;
+      }
+    }
+
+    flushSuccesses();
+    final createdEmptyFolders = <Map<String, dynamic>>[];
+    if (!cancelled) {
+      for (final emptyKey in emptyFolderKeys) {
+        if (shouldStop()) break;
+        final cleanEmpty = s3NormalizeFolderPrefix(emptyKey);
+        if (cleanEmpty.isEmpty) continue;
+        try {
+          if (await activeSession.createFolder(
+            folderPath: cleanEmpty,
+            bucket: bucket,
+          )) {
+            final matches = activeSession
+                .listObjects(bucket: bucket)
+                .where((o) => o.key == cleanEmpty);
+            if (matches.isNotEmpty) {
+              final m = matches.first;
+              createdEmptyFolders.add({
+                'key': m.key,
+                'dataMap': m.dataMap,
+                'sizeBytes': m.sizeBytes.toInt(),
+                'batchOffset': m.batchOffset.toInt(),
+                'fileLength': m.fileLength.toInt(),
+                'lastModifiedEpochMs': m.lastModifiedEpochMs.toInt(),
+              });
+            }
+          }
+        } catch (e) {
+          lastError = e;
+          sendMessage({
+            'type': 'file_error',
+            'key': cleanEmpty,
+            'fileName': cleanEmpty,
+            'error': S3nomiErrorFormatter.cleanMessage(e),
+            'errorCode': S3nomiErrorFormatter.codeOf(e)?.name,
+          });
+          if (S3nomiErrorFormatter.isCancelled(e)) break;
+        }
+      }
+    }
+
+    sendMessage({
+      'type': 'done',
+      'workerId': workerId,
+      'uploadedCount': uploadedCount,
+      'totalCount': filePaths.length,
+      'lastError': lastError != null
+          ? S3nomiErrorFormatter.cleanMessage(lastError)
+          : null,
+      'lastErrorCode': S3nomiErrorFormatter.codeOf(lastError)?.name,
+      'createdEmptyFolders': createdEmptyFolders,
+    });
+  } catch (e, st) {
+    debugPrint('$workerLogLabel $workerId fatal error: $e\n$st');
+    sendMessage({
+      'type': 'fatal_error',
+      'workerId': workerId,
+      'error': S3nomiErrorFormatter.cleanMessage(e),
+      'errorCode': S3nomiErrorFormatter.codeOf(e)?.name,
+    });
+  } finally {
+    flushTimer?.cancel();
+    ownedSession?.dispose();
+    workerKeyBytes?.fillRange(0, workerKeyBytes.length, 0);
+    derivedKey?.fillRange(0, derivedKey.length, 0);
+  }
+}
+
+typedef WorkerSliceLauncher = Future<bool> Function({
+  required int workerId,
+  required List<String> slicePaths,
+  required List<String> sliceKeys,
+  required List<String> emptyFolderKeys,
+  required Uint8List? workerKeyCopy,
+  required bool Function() isPoolShutDown,
+  required bool Function() isWorkerCompletedOrShutDown,
+  required bool Function() shouldStopWorker,
+});
+
+Future<bool> runSharedUploadWorkerPool({
+  required ConnectionConfig config,
+  required Uint8List? derivedVaultKey,
+  required List<String> filePaths,
+  required List<String> fileKeys,
+  required List<String> emptyFolderKeys,
+  required int maxUploadWorkers,
+  required void Function(void Function() cancel) registerCancel,
+  required void Function(void Function() cancel) unregisterCancel,
+  required bool Function() shouldAbort,
+  required Stream<dynamic> messageStream,
+  required void Function() closeMessageChannel,
+  required WorkerSliceLauncher launchWorkerSlice,
+  required void Function(
+    Map<dynamic, dynamic> msg,
+    void Function() shutdownAll,
+    bool Function() decrementAndCheckDone,
+  )
+  onMessage,
+  void Function(Object err, StackTrace st)? onPoolError,
+}) async {
+  final desiredWorkers = filePaths.isEmpty
+      ? 1
+      : maxUploadWorkers.clamp(1, filePaths.length);
+  final completedWorkers = <int>{};
+  int pendingWorkers = 0, heldWorkerSlots = 0;
+  bool isShutDown = false, workersRan = false;
+
+  void shutdownAll() {
+    if (isShutDown) return;
+    isShutDown = true;
+    unregisterCancel(shutdownAll);
+    if (heldWorkerSlots > 0) {
+      TransferWorkerPoolLimiter.releaseWorkerSlots(heldWorkerSlots);
+      heldWorkerSlots = 0;
+    } else {
+      TransferWorkerPoolLimiter.notifyWaiters();
+    }
+    derivedVaultKey?.fillRange(0, derivedVaultKey.length, 0);
+    if (pendingWorkers > 0 && RustLib.instance.initialized) {
+      try {
+        final cancelSession = S3NomiSession(config: config);
+        try {
+          cancelSession.cancelActiveTransfers();
+        } finally {
+          cancelSession.dispose();
+        }
+      } catch (_) {}
+    }
+    closeMessageChannel();
+  }
+
+  registerCancel(shutdownAll);
+  try {
+    final acquiredSlots = await TransferWorkerPoolLimiter.acquireWorkerSlots(
+      desiredWorkers,
+      shouldAbort: () => isShutDown || shouldAbort(),
+    );
+    if (acquiredSlots <= 0 || isShutDown || shouldAbort()) {
+      if (acquiredSlots > 0) {
+        TransferWorkerPoolLimiter.releaseWorkerSlots(acquiredSlots);
+      }
+      shutdownAll();
+      return false;
+    }
+    final workerCount = acquiredSlots.clamp(1, desiredWorkers);
+    if (acquiredSlots > workerCount) {
+      TransferWorkerPoolLimiter.releaseWorkerSlots(acquiredSlots - workerCount);
+    }
+    heldWorkerSlots = workerCount;
+
+    for (int w = 0; w < workerCount; w++) {
+      if (isShutDown || shouldAbort()) {
+        shutdownAll();
+        break;
+      }
+      final slicePaths = <String>[], sliceKeys = <String>[];
+      for (int i = w; i < filePaths.length; i += workerCount) {
+        slicePaths.add(filePaths[i]);
+        sliceKeys.add(fileKeys[i]);
+      }
+      final keyCopy = derivedVaultKey != null
+          ? Uint8List.fromList(derivedVaultKey)
+          : null;
+      final launched = await launchWorkerSlice(
+        workerId: w,
+        slicePaths: slicePaths,
+        sliceKeys: sliceKeys,
+        emptyFolderKeys: w == 0 ? emptyFolderKeys : const [],
+        workerKeyCopy: keyCopy,
+        isPoolShutDown: () => isShutDown,
+        isWorkerCompletedOrShutDown: () =>
+            isShutDown || completedWorkers.contains(w),
+        shouldStopWorker: () => isShutDown || shouldAbort(),
+      );
+      if (!launched) {
+        shutdownAll();
+        break;
+      }
+      pendingWorkers++;
+      workersRan = true;
+    }
+    derivedVaultKey?.fillRange(0, derivedVaultKey.length, 0);
+
+    await for (final msg in messageStream) {
+      if (shouldAbort()) {
+        shutdownAll();
+        break;
+      }
+      if (msg is Map) {
+        final msgType = msg['type'], workerId = msg['workerId'];
+        if ((msgType == 'done' || msgType == 'fatal_error') &&
+            workerId is int &&
+            completedWorkers.contains(workerId)) {
+          continue;
+        }
+        onMessage(msg, shutdownAll, () {
+          if (workerId is int && !completedWorkers.add(workerId)) {
+            return pendingWorkers <= 0;
+          }
+          if (heldWorkerSlots > 0) {
+            heldWorkerSlots--;
+            TransferWorkerPoolLimiter.releaseWorkerSlots(1);
+          }
+          final done = --pendingWorkers <= 0;
+          if (done) closeMessageChannel();
+          return done;
+        });
+        if (isShutDown) break;
+      }
+    }
+  } catch (err, st) {
+    onPoolError?.call(err, st);
+    shutdownAll();
+    workersRan = false;
+  } finally {
+    shutdownAll();
+  }
+  return workersRan;
+}
